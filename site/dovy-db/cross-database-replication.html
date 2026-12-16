@@ -308,6 +308,104 @@ trait BillingCustomers : sql.Crud&lt;BillingCustomer, Int&gt; {
 <li><strong>Read-only rows.</strong> The rows of a <code>@Replicated</code> type are written by its subscription only, so <code>insert</code>, <code>update</code>, <code>save</code> and <code>delete</code> of its repository, and SQL in <code>@Query</code> that writes its table, are compile errors. Reading, derived queries and relations work as for any table.</li>
 </ul>
 <p>At startup, the program creates its subscription, or changes it when the type changed (<code>create subscription if not exists</code>, then <code>alter subscription ... as select ...</code>, which resyncs the copy). Its health check (24.7) reports it down while its lag passes <code>maxLag</code>, and <code>replicationOf&lt;BillingCustomer&gt;()</code> gives its status. The owner's side declares a publication the same way, on the type that describes it: <code>@Published("customers", version = 1)</code> on a value whose fields are the publication's columns, with its query, checked against the owner's own schema.</p>
+<h2 id="two-examples-end-to-end">Two examples, end to end</h2>
+<h3 id="a-simple-table-products-for-the-shop">A simple table: products for the shop</h3>
+<p>The catalogue service owns <code>products</code>. The shop service shows them and must never write them.</p>
+<p>In the <strong>catalogue</strong> service, the owner publishes the columns it offers, under a version:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">-- catalogue database (owner)
+create table products (
+  id bigint primary key, sku text not null, name text not null,
+  price_cents bigint not null, stock int not null, supplier_cost_cents bigint
+);
+
+create publication products version 1 (key id) as
+  select id, sku, name, price_cents, stock from products;   -- the supplier's cost stays private
+
+grant subscribe on publication products to shop_sync;</code></pre></div>
+<p>or, in the catalogue's Dovy code:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Published("products", version = 1)
+value ProductV1(@Id id: Int, sku: String, name: String, priceCents: Int, stock: Int)</code></pre></div>
+<p>In the <strong>shop</strong> service, the consumer pulls the contract once (<code>dovy db contracts pull catalogue</code>, which writes <code>contracts/catalogue.toml</code>), then subscribes, keeping every column:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">-- shop database (consumer)
+create subscription products_from_catalogue
+  from 'postgresql://shop_sync@catalogue-db:5432/catalogue'
+  publication products version 1
+  into products
+  with (password_from = 'env:CATALOGUE_SYNC_PASSWORD');</code></pre></div>
+<p>or declares it on the type it reads, which the compiler checks against <code>contracts/catalogue.toml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Table("products")
+@Replicated(from = "catalogue", publication = "products", version = 1, maxLag = 2s)
+value Product(@Id id: Int, sku: String, name: String, priceCents: Int, stock: Int)
+
+@Repository
+trait Products : sql.Crud&lt;Product, Int&gt; {
+    fun findBySku(sku: String): Result&lt;Product?&gt;
+}</code></pre></div>
+<p>What happens: the subscription backfills <code>products</code> in the shop database, then each commit of the catalogue that changes a product reaches it, in order, once. <code>update products set stock = 0 where id = 7</code> on the catalogue becomes one <code>Update</code> of row 7 in the shop; a change of <code>supplier_cost_cents</code> sends nothing, since no published column changed. <code>products.insert(...)</code> in the shop's code does not compile: those rows belong to the subscription.</p>
+<h3 id="a-combination-of-tables-the-shipping-view-of-orders">A combination of tables: the shipping view of orders</h3>
+<p>The orders service owns <code>orders</code>, <code>order_lines</code>, <code>customers</code> and <code>addresses</code>. The shipping service needs one row per order to ship: who, where, how many items, how heavy, and nothing else.</p>
+<p>In the <strong>orders</strong> service, the owner publishes what shipping may see, one row per order, already joined:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">-- orders database (owner)
+create publication shippable_orders version 1 (key order_id) as
+  select o.id as order_id, o.status, o.placed_at,
+         c.id as customer_id, c.first_name, c.last_name, c.phone,
+         a.street, a.postcode, a.city, a.country,
+         count(l.id) as items, sum(l.quantity * l.weight_grams) as weight_grams
+  from orders o
+  join customers c on c.id = o.customer_id
+  left join addresses a on a.id = o.shipping_address_id
+  join order_lines l on l.order_id = o.id
+  group by o.id, o.status, o.placed_at, c.id, c.first_name, c.last_name, c.phone,
+           a.street, a.postcode, a.city, a.country;
+
+grant subscribe on publication shippable_orders to shipping_sync;</code></pre></div>
+<p>In the <strong>shipping</strong> service, the consumer keeps only what it ships, computes its own columns, and names them its way:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">-- shipping database (consumer)
+create subscription to_ship
+  from 'postgresql://shipping_sync@orders-db:5432/orders'
+  publication shippable_orders version 1
+  into parcels (key order_id)
+  as select order_id,
+            first_name || ' ' || last_name as recipient,
+            phone,
+            street || ', ' || postcode || ' ' || city as address,
+            upper(country) as country,
+            items,
+            weight_grams / 1000.0 as weight_kg,
+            case when weight_grams &gt; 30000 then 'freight' else 'parcel' end as service
+     from shippable_orders
+     where status = 'paid' and country is not null
+  with (password_from = 'env:ORDERS_SYNC_PASSWORD', on_row_error = 'quarantine');</code></pre></div>
+<p>or, in the shipping service's Dovy code:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Table("parcels")
+@Replicated(
+    from = "orders", publication = "shippable_orders", version = 1,
+    where = "status = 'paid' and country is not null",
+    onRowError = RowError.Quarantine, maxLag = 5s,
+)
+value Parcel(
+    @Id orderId: Int,
+    @Computed("first_name || ' ' || last_name") recipient: String,
+    phone: String?,
+    @Computed("street || ', ' || postcode || ' ' || city") address: String,
+    @Computed("upper(country)") country: String,
+    items: Int,
+    @Computed("weight_grams / 1000.0") weightKg: f64,
+    @Computed("case when weight_grams &gt; 30000 then 'freight' else 'parcel' end") service: String,
+)</code></pre></div>
+<p>What happens, change by change:</p>
+<div class="table"><table>
+<tr><th>On the orders side</th><th>In <code>parcels</code>, on the shipping side</th></tr>
+<tr><td>An order is paid (<code>status</code> becomes <code>paid</code>)</td><td>Its row appears</td></tr>
+<tr><td>A line is added to a paid order</td><td><code>items</code> and <code>weight_kg</code> change, and <code>service</code> with them past 30 kg</td></tr>
+<tr><td>A customer changes their phone</td><td>The row of each of their paid orders changes, in the same batch</td></tr>
+<tr><td>An address is corrected</td><td>Each paid order shipped there changes</td></tr>
+<tr><td>An order is shipped (<code>status</code> becomes <code>shipped</code>) or cancelled</td><td>Its row leaves <code>parcels</code></td></tr>
+<tr><td>A customer's e-mail changes</td><td>Nothing: the e-mail is not published</td></tr>
+<tr><td>The orders team moves <code>phone</code> to a <code>contacts</code> table and changes the publication's query, with the same columns</td><td>Nothing: the contract did not change</td></tr>
+<tr><td>An order with a 300-character street meets a <code>varchar(200)</code> column in <code>parcels</code></td><td>With <code>quarantine</code>, that order goes to <code>dovy_replication_rejects</code> with the error, and every other order goes on</td></tr>
+</table></div>
+<p>The compiler checks, in the shipping service, that <code>shippable_orders</code> version 1 has <code>first_name</code>, <code>weight_grams</code> and every other column named, that <code>weight_grams / 1000.0</code> fits an <code>f64</code> and <code>items</code> an <code>Int</code>, that <code>phone</code> may be null (so the field is <code>String?</code>), and that <code>order_id</code> is the publication's key.</p>
 <h2 id="in-a-program">In a program</h2>
 <p>A program that embeds Dovy-DB runs the replications of its databases with <code>Replications</code>, which reads their definitions from the catalog, runs each on a fiber of its own and keeps going until it is closed:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.*
@@ -362,6 +460,7 @@ fun main(): Result&lt;Unit&gt; {
 <li><a href="#between-services-publications-and-subscriptions">Between services: publications and subscriptions</a></li>
 <li><a href="#on-the-wire">On the wire</a></li>
 <li><a href="#declared-in-dovy-replicated">Declared in Dovy: <code>@Replicated</code></a></li>
+<li><a href="#two-examples-end-to-end">Two examples, end to end</a></li>
 <li><a href="#in-a-program">In a program</a></li>
 <li><a href="#what-it-is-not">What it is not</a></li>
 <li><a href="#later">Later</a></li>
