@@ -1,0 +1,550 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A replication's target that is a topic of Dovy-Stream, or of any Kafka
+// cluster: `create replication r to 'dovy-stream://host:9092' into topic t`.
+//
+// Each key of the result is one record of the topic, keyed by the key's
+// columns as JSON (the value alone for a one-column key, an array
+// otherwise), its value the row as a JSON object; a key that leaves the
+// result is a tombstone. The topic is compacted, so it always holds the
+// whole current result, and any Kafka consumer can rebuild a copy from it.
+//
+// What the target holds for each replication (its source token, its
+// phase, the columns, the quarantined rows) is kept in the compacted topic
+// `dovy_replication_state`, and each batch is one Kafka transaction holding
+// both its records and its state: a `read_committed` consumer sees a batch
+// whole or not at all, and a replication restarted after a crash goes on
+// from the state the last committed transaction wrote, so no change is
+// lost and none appears twice. The producer's `transactional.id` is
+// `dovy-replication-<name>`: a second program running the same replication
+// fences the first.
+
+import dovydb.*
+import dovydb_sql.*
+import dovydb_replicate.*
+import kafka.{Producer, Consumer, Admin, Outgoing, Record, KafkaError}
+import json
+import json.{JsonValue, JsonMember}
+
+// The topic that holds the replications' states.
+pub const STATE_TOPIC: String = "dovy_replication_state"
+
+// The kinds of target this package adds, for `Replications.start(db,
+// kinds = streamTargets())`: URLs `dovy-stream://` and `kafka://`.
+pub fun streamTargets(): List<TargetKind> = [
+    TargetKind("dovy-stream", { d -> StreamTarget.open(d) }),
+    TargetKind("kafka", { d -> StreamTarget.open(d) }),
+]
+
+internal fun kafkaError(e: KafkaError): ReplicateError =
+    ReplicateError("${e.name}: ${e.detail}", "08006", retry = not e.fatal or e.name == "_FENCED" or e.name == "PRODUCER_FENCED")
+
+// The servers of a `dovy-stream://h1:9092,h2:9092` URL.
+pub fun bootstrapOf(url: String): String {
+    let at = url.indexOf("://")?.byte ?? return url
+    var rest = url.__slice(at + 3, url.byteCount)
+    let slash = rest.indexOf("/")
+    if slash != null {
+        rest = rest.__slice(0, slash.byte)
+    }
+    return rest
+}
+
+// A datum as JSON.
+pub fun datumJson(d: Datum): JsonValue = match d {
+    Datum.Null -> JsonValue.Null
+    Datum.I(v) -> JsonValue.Integer(v)
+    Datum.F(v) -> JsonValue.Number(v)
+    Datum.S(v) -> JsonValue.Str(v)
+    Datum.B(v) -> JsonValue.Bool(v)
+}
+
+// The record key of a row's key columns: the value alone for one column,
+// an array for several.
+pub fun recordKey(key: List<Datum>): String {
+    if key.count == 1 {
+        return datumJson(key[0]).show()
+    }
+    return JsonValue.Array(key.map(datumJson)).show()
+}
+
+// The record value of a row: an object of its columns.
+pub fun recordValue(columns: List<Column>, row: List<Datum>): String {
+    var members = List<JsonMember>()
+    for (i, c) in columns.indexed() {
+        members.add(JsonMember(c.name, if i < row.count { datumJson(row[i]) } else { JsonValue.Null }))
+    }
+    return JsonValue.Object(members).show()
+}
+
+internal fun typeName(t: ColumnType): String = match t {
+    ColumnType.Integer -> "bigint"
+    ColumnType.Float -> "double precision"
+    ColumnType.Text -> "text"
+    ColumnType.Boolean -> "boolean"
+}
+
+internal fun typeOf(name: String): ColumnType = match name {
+    "bigint" -> ColumnType.Integer
+    "double precision" -> ColumnType.Float
+    "boolean" -> ColumnType.Boolean
+    else -> ColumnType.Text
+}
+
+internal fun text(v: JsonValue?): String = match v {
+    JsonValue.Str(s) -> s
+    else -> ""
+}
+
+internal fun number(v: JsonValue?): Int = match v {
+    JsonValue.Integer(n) -> n
+    JsonValue.Number(f) -> Int(f)
+    else -> 0
+}
+
+internal fun stateJson(st: TargetState): String = JsonValue.Object([
+    JsonMember("token", JsonValue.Integer(st.token)),
+    JsonMember("wall", JsonValue.Integer(st.wall)),
+    JsonMember("phase", JsonValue.Str(st.phase)),
+    JsonMember("backfill_token", JsonValue.Integer(st.backfillToken)),
+    JsonMember("position", JsonValue.Integer(st.position)),
+    JsonMember("generation", JsonValue.Integer(st.generation)),
+    JsonMember("rebuild", JsonValue.Integer(st.rebuild)),
+    JsonMember("columns", JsonValue.Str(st.columns)),
+    JsonMember("history", JsonValue.Str(st.history)),
+]).show()
+
+internal fun stateFrom(v: JsonValue): TargetState = TargetState(
+    number(v.get("token")),
+    number(v.get("wall")),
+    text(v.get("phase")),
+    number(v.get("backfill_token")),
+    number(v.get("position")),
+    number(v.get("generation")),
+    number(v.get("rebuild")),
+    text(v.get("columns")),
+    text(v.get("history")),
+)
+
+// The schema record of a topic: its columns and key.
+internal value TopicSchema(internal columns: List<Column>, internal key: List<String>)
+
+internal fun schemaJson(s: TopicSchema): String = JsonValue.Object([
+    JsonMember("columns", JsonValue.Array(s.columns.map { c -> JsonValue.Object([JsonMember("name", JsonValue.Str(c.name)), JsonMember("type", JsonValue.Str(typeName(c.type)))]) })),
+    JsonMember("key", JsonValue.Array(s.key.map { JsonValue.Str(it) })),
+]).show()
+
+internal fun schemaFrom(v: JsonValue): TopicSchema {
+    var columns = List<Column>()
+    var key = List<String>()
+    match v.get("columns") {
+        JsonValue.Array(items) -> {
+            for c in items {
+                columns.add(Column(text(c.get("name")), typeOf(text(c.get("type")))))
+            }
+        }
+        else -> {}
+    }
+    match v.get("key") {
+        JsonValue.Array(items) -> {
+            for k in items {
+                key.add(text(k))
+            }
+        }
+        else -> {}
+    }
+    return TopicSchema(columns, key)
+}
+
+// What the state topic holds, read whole.
+internal class StateCache() {
+    internal var states = Map<String, TargetState>()
+    internal var schemas = Map<String, TopicSchema>()
+    // Quarantined keys, by replication.
+    internal var rejects = Map<String, Set<String>>()
+}
+
+// A replication's target that is a Kafka topic.
+pub class StreamTarget(internal def: ReplicationDef, internal bootstrap: String) : ReplicationTarget {
+    internal var producer: Producer? = null
+    internal var cache: StateCache? = null
+    // The record keys each topic holds, once read.
+    internal var held = Map<String, Set<String>>()
+
+    pub static fun open(d: ReplicationDef): Result<any ReplicationTarget, ReplicateError> {
+        let servers = bootstrapOf(d.target)
+        if servers == "" {
+            return Err(ReplicateError("the target URL ${d.target} names no server", "22023", retry = false))
+        }
+        return Ok(StreamTarget(d, servers))
+    }
+
+    pub fun targetName(): String = def.target
+
+    internal fun settings(): Map<String, String> {
+        var m: Map<String, String> = Map()
+        m["bootstrap.servers"] = bootstrap
+        m["broker.address.family"] = "v4"
+        return m
+    }
+
+    // The transactional producer, opened on first use and after an error.
+    internal fun producerNow(): Result<Producer, ReplicateError> {
+        let p = producer
+        if p != null {
+            return Ok(p)
+        }
+        var m = settings()
+        m["transactional.id"] = "dovy-replication-${def.name}"
+        m["linger.ms"] = "1"
+        let opened = match Producer.open(m) {
+            Ok(v) -> v
+            Err(e) -> return Err(kafkaError(e))
+        }
+        producer = opened
+        return Ok(opened)
+    }
+
+    // Forget what was read and the producer: after an error, the next
+    // step reads the committed state again.
+    internal fun reset() {
+        let p = producer
+        if p != null {
+            p.close()
+        }
+        producer = null
+        cache = null
+        held = Map()
+    }
+
+    internal fun admin(): Result<Admin, ReplicateError> = match Admin.open(settings()) {
+        Ok(a) -> Ok(a)
+        Err(e) -> Err(kafkaError(e))
+    }
+
+    // Create `topic`, compacted, unless it exists.
+    internal fun ensureTopic(topic: String, partitions: Int): Result<Unit, ReplicateError> {
+        let a = admin()?
+        var configs: Map<String, String> = Map()
+        configs["cleanup.policy"] = "compact"
+        let made = a.createTopic(topic, partitions = partitions, configs = configs)
+        a.close()
+        return match made {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> if e.name == "TOPIC_ALREADY_EXISTS" { Ok(Unit) } else { Err(kafkaError(e)) }
+        }
+    }
+
+    // The partitions of `topic`, or null when there is no such topic.
+    internal fun partitionsOf(topic: String): Result<Int?, ReplicateError> {
+        let a = admin()?
+        let listed = a.topics()
+        a.close()
+        let all = match listed {
+            Ok(v) -> v
+            Err(e) -> return Err(kafkaError(e))
+        }
+        for t in all {
+            if t.name == topic {
+                return Ok(t.partitions)
+            }
+        }
+        return Ok(null)
+    }
+
+    // Every committed record of `topic`, in order within each partition.
+    internal fun readAll(topic: String, partitions: Int, each: (Record) -> Unit): Result<Unit, ReplicateError> {
+        var m = settings()
+        m["group.id"] = "dovy-replication-reader"
+        m["enable.auto.commit"] = "false"
+        m["enable.partition.eof"] = "true"
+        m["isolation.level"] = "read_committed"
+        m["fetch.wait.max.ms"] = "10"
+        let c = match Consumer.open(m) {
+            Ok(v) -> v
+            Err(e) -> return Err(kafkaError(e))
+        }
+        var parts = List<(String, Int, Int)>()
+        for p in 0..<partitions {
+            parts.add((topic, p, -2))
+        }
+        match c.assign(parts) {
+            Ok(_) -> {}
+            Err(e) -> {
+                c.close()
+                return Err(kafkaError(e))
+            }
+        }
+        // Each partition ends with one end-of-partition, read as null.
+        var ended = 0
+        while ended < partitions {
+            match c.poll(10s) {
+                Ok(r) -> {
+                    if r == null {
+                        ended += 1
+                    } else {
+                        each(r)
+                    }
+                }
+                Err(e) -> {
+                    c.close()
+                    return Err(kafkaError(e))
+                }
+            }
+        }
+        c.close()
+        return Ok(Unit)
+    }
+
+    // The state topic, read once.
+    internal fun loaded(): Result<StateCache, ReplicateError> {
+        let have = cache
+        if have != null {
+            return Ok(have)
+        }
+        ensureTopic(STATE_TOPIC, 1)?
+        let c = StateCache()
+        readAll(STATE_TOPIC, 1) { r ->
+            let k = r.key ?? ""
+            if k.startsWith("state/") {
+                let name = k.__slice(6, k.byteCount)
+                if r.tombstone {
+                    _ = c.states.remove(name)
+                } else {
+                    let v = json.parse(r.text ?? "").ok()
+                    if v != null {
+                        c.states[name] = stateFrom(v)
+                    }
+                }
+            } else if k.startsWith("schema/") {
+                let topic = k.__slice(7, k.byteCount)
+                if r.tombstone {
+                    _ = c.schemas.remove(topic)
+                } else {
+                    let v = json.parse(r.text ?? "").ok()
+                    if v != null {
+                        c.schemas[topic] = schemaFrom(v)
+                    }
+                }
+            } else if k.startsWith("reject/") {
+                let rest = k.__slice(7, k.byteCount)
+                let cut = rest.indexOf("/")?.byte ?? return
+                let name = rest.__slice(0, cut)
+                let key = rest.__slice(cut + 1, rest.byteCount)
+                var set = c.rejects[name] ?? Set<String>()
+                if r.tombstone {
+                    set.remove(key)
+                } else {
+                    set.add(key)
+                }
+                c.rejects[name] = set
+            }
+        }?
+        cache = c
+        return Ok(c)
+    }
+
+    // The record keys `topic` holds now.
+    internal fun heldKeys(topic: String): Result<Set<String>, ReplicateError> {
+        let have = held[topic]
+        if have != null {
+            return Ok(have)
+        }
+        let partitions = partitionsOf(topic)? ?? 0
+        var keys = Set<String>()
+        if partitions > 0 {
+            readAll(topic, partitions) { r ->
+                let k = r.key ?? return
+                if r.tombstone {
+                    keys.remove(k)
+                } else {
+                    keys.add(k)
+                }
+            }?
+        }
+        held[topic] = keys
+        return Ok(keys)
+    }
+
+    pub fun stateOf(replication: String): Result<TargetState?, ReplicateError> {
+        let c = loaded()?
+        return Ok(c.states[replication])
+    }
+
+    pub fun tableColumns(table: String): Result<List<Column>?, ReplicateError> {
+        let c = loaded()?
+        let s = c.schemas[table] ?? return Ok(null)
+        return Ok(s.columns)
+    }
+
+    // Send `records` in one transaction; on any error, forget what was
+    // read, since the transaction may or may not have been committed.
+    internal fun commit(records: List<Outgoing>): Result<Unit, ReplicateError> {
+        let p = producerNow()?
+        let sent = p.transaction<Unit> {
+            let r: Result<Unit, KafkaError> = match p.sendAll(records) {
+                Ok(_) -> Ok(())
+                Err(e) -> Err(e)
+            }
+            r
+        }
+        return match sent {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> {
+                reset()
+                Err(kafkaError(e))
+            }
+        }
+    }
+
+    pub fun createTable(table: String, columns: List<Column>, key: List<String>): Result<Unit, ReplicateError> {
+        let c = loaded()?
+        let partitions = def.option("partitions", "1").toInt() ?? 1
+        ensureTopic(table, max(partitions, 1))?
+        let schema = TopicSchema(columns, key)
+        commit([Outgoing(STATE_TOPIC, schemaJson(schema).bytes(), "schema/$table")])?
+        c.schemas[table] = schema
+        return Ok(Unit)
+    }
+
+    // Records are JSON objects: a column more is just a member more.
+    pub fun addColumns(table: String, columns: List<Column>): Result<Bool, ReplicateError> {
+        let c = loaded()?
+        let old = c.schemas[table] ?? return Ok(false)
+        var all = old.columns
+        for col in columns {
+            all.add(col)
+        }
+        let schema = TopicSchema(all, old.key)
+        commit([Outgoing(STATE_TOPIC, schemaJson(schema).bytes(), "schema/$table")])?
+        c.schemas[table] = schema
+        return Ok(true)
+    }
+
+    pub fun dropTable(table: String): Result<Unit, ReplicateError> {
+        let c = loaded()?
+        let a = admin()?
+        let gone = a.deleteTopic(table)
+        a.close()
+        match gone {
+            Ok(_) -> {}
+            Err(e) -> {
+                if e.name != "UNKNOWN_TOPIC_OR_PART" {
+                    return Err(kafkaError(e))
+                }
+            }
+        }
+        commit([Outgoing(STATE_TOPIC, Bytes.empty(), "schema/$table", tombstone = true)])?
+        _ = c.schemas.remove(table)
+        _ = held.remove(table)
+        return Ok(Unit)
+    }
+
+    pub fun apply(b: Batch): Result<Unit, ReplicateError> {
+        let c = loaded()?
+        var records = List<Outgoing>()
+        var written = Set<String>()
+        var gone = Set<String>()
+        let kept = b.keep
+        if b.clear or kept != null {
+            // Every key the topic holds that the result no longer gives.
+            var keep = Set<String>()
+            if not b.clear and kept != null {
+                for k in kept {
+                    keep.add(recordKey(k))
+                }
+            }
+            for k in heldKeys(b.table)? {
+                if not keep.contains(k) {
+                    gone.add(k)
+                }
+            }
+        }
+        for k in b.deletes {
+            gone.add(recordKey(k))
+        }
+        var keyAt = List<Int>()
+        for k in b.key {
+            for (i, col) in b.columns.indexed() {
+                if col.name == k {
+                    keyAt.add(i)
+                }
+            }
+        }
+        for r in b.upserts {
+            let k = recordKey(keyAt.map { r[it] })
+            written.add(k)
+        }
+        for k in gone {
+            if not written.contains(k) {
+                records.add(Outgoing(b.table, Bytes.empty(), k, tombstone = true))
+            }
+        }
+        for r in b.upserts {
+            records.add(Outgoing(b.table, recordValue(b.columns, r).bytes(), recordKey(keyAt.map { r[it] })))
+        }
+        var rejects = c.rejects[b.replication] ?? Set<String>()
+        if b.clearRejects {
+            for k in rejects {
+                records.add(Outgoing(STATE_TOPIC, Bytes.empty(), "reject/${b.replication}/$k", tombstone = true))
+            }
+            rejects = Set()
+        }
+        for k in b.cleared {
+            if rejects.contains(k) {
+                records.add(Outgoing(STATE_TOPIC, Bytes.empty(), "reject/${b.replication}/$k", tombstone = true))
+                rejects.remove(k)
+            }
+        }
+        for r in b.rejects {
+            let v = JsonValue.Object([
+                JsonMember("token", JsonValue.Integer(r.token)),
+                JsonMember("row", JsonValue.Str(r.row)),
+                JsonMember("error", JsonValue.Str(r.error)),
+                JsonMember("at", JsonValue.Integer(__wallNanos() / 1000000)),
+            ]).show()
+            records.add(Outgoing(STATE_TOPIC, v.bytes(), "reject/${b.replication}/${r.key}"))
+            rejects.add(r.key)
+        }
+        records.add(Outgoing(STATE_TOPIC, stateJson(b.state).bytes(), "state/${b.replication}"))
+        commit(records)?
+        c.states[b.replication] = b.state
+        c.rejects[b.replication] = rejects
+        let have = held[b.table]
+        if have != null {
+            var keys = have
+            for k in gone {
+                keys.remove(k)
+            }
+            for k in written {
+                keys.add(k)
+            }
+            held[b.table] = keys
+        }
+        return Ok(Unit)
+    }
+
+    // A topic takes any row.
+    pub fun probe(b: Batch): ReplicateError? = null
+
+    pub fun rejectedKeys(replication: String): Result<List<String>, ReplicateError> {
+        let c = loaded()?
+        var out = List<String>()
+        for k in c.rejects[replication] ?? Set<String>() {
+            out.add(k)
+        }
+        return Ok(out)
+    }
+
+    pub fun forget(replication: String): Result<Unit, ReplicateError> {
+        let c = loaded()?
+        commit([Outgoing(STATE_TOPIC, Bytes.empty(), "state/$replication", tombstone = true)])?
+        _ = c.states.remove(replication)
+        return Ok(Unit)
+    }
+
+    pub fun closeTarget() {
+        reset()
+    }
+}

@@ -15,7 +15,7 @@
 
 import dovydb.*
 import dovydb_sql.*
-import dovydb_server.{ReplicationService, ReplicationLink, LinkState}
+import dovydb_server.{CatalogSession, snapshotToken, lsnText, ReplicationService, ReplicationLink, CatalogAnswer}
 
 // Serve `db`'s publications: `PgServer.start(db, replication = { Publisher() })`.
 pub class Publisher() : ReplicationService {
@@ -58,8 +58,19 @@ pub class Publisher() : ReplicationService {
                 Err(e) -> return Err(e)
             }
         }
+        // PostgreSQL's own subscribers (protocol 2 and later) copy the
+        // relation themselves (`COPY ... TO STDOUT` at the slot's
+        // snapshot) and stream from the slot: no backfill here.
+        var from = start
+        if (options["proto_version"] ?? "1").replace("'", "").trim() != "1" and from <= 0 {
+            let (slots, _) = match one.slots() {
+                Ok(v) -> v
+                Err(e) -> return Err(SqlError(e.detail, e.sqlState))
+            }
+            from = slots[publicationSlot(slot)] ?? return Err(SqlError("replication slot \"$slot\" does not exist", "42704"))
+        }
         let stop = StopFlag()
-        let target = WireTarget(link, start, d, projection)
+        let target = WireTarget(link, from, d, projection)
         let r = Replication(d, one, target, fromCatalog = true, stop = stop)
         r.entry = PUBLICATION_ENTRY
         r.slotOverride = publicationSlot(slot)
@@ -79,6 +90,290 @@ pub class Publisher() : ReplicationService {
         scope.close()
         return Ok(Unit)
     }
+
+    // What PostgreSQL's subscriber and Debezium's PostgreSQL connector ask
+    // of the catalog, recognised by the shape of each query (PostgreSQL
+    // 16's subscriber, pgjdbc's metadata queries): the publications, the
+    // relation each one is seen as (`public.<publication name>`), its
+    // columns and key, the types, the slots, and the relation's rows, by
+    // `COPY ... TO STDOUT` or by a select at the snapshot a slot exported.
+    // Anything else is null and runs as any other query.
+    pub fun catalogQuery(db: any Store, user: String, sql: String, conn: CatalogSession): Result<CatalogAnswer?, SqlError> {
+        let text = sql.lower().replace("\n", " ").replace("\t", " ").replace("\r", " ")
+        var q = squeeze(text)
+        while q.endsWith(";") {
+            q = q.__slice(0, q.byteCount - 1).trim()
+        }
+        let kind = catalogKind(q, conn)
+        if kind == "" {
+            if q == "rollback" or q == "commit" or q == "end" or q == "abort" {
+                // The transaction that read at an exported snapshot ends.
+                conn.snapshot = 0
+            }
+            return Ok(null)
+        }
+        let one = db.oneDatabase() ?? return Ok(null)
+        let dbname = if conn.database == "" { "dovy" } else { conn.database }
+        match kind {
+            "search_path" -> return Ok(answer(["set_config"], [[Datum.S("")]]))
+            "wal_level" -> return Ok(answer(["wal_level"], [[Datum.S("logical")]]))
+            "recovery" -> return Ok(answer(["pg_is_in_recovery"], [[Datum.B(false)]]))
+            "catalog" -> return Ok(answer(["current_catalog"], [[Datum.S(dbname)]]))
+            "snapshot" -> {
+                let name = quotedAfter(q, "set transaction snapshot ") ?? return Err(SqlError("invalid snapshot identifier", "22023"))
+                conn.snapshot = snapshotToken(name) ?? return Err(SqlError("invalid snapshot identifier: \"$name\"", "22023"))
+                return Ok(CatalogAnswer([], [], [], tag = "SET"))
+            }
+            "roles" -> return Ok(answer(["oid", "rolname", "rolsuper", "rolinherit", "rolcreaterole", "rolcreatedb", "rolcanlogin", "rolreplication"],
+                [[Datum.I(10), Datum.S(user), Datum.B(false), Datum.B(true), Datum.B(false), Datum.B(false), Datum.B(true), Datum.B(true)]]))
+            "role_flags" -> return Ok(answer(["rolcanlogin", "rolreplication", "aws_superuser", "aws_admin", "aws_repladmin", "aws_replication"],
+                [[Datum.B(true), Datum.B(true), Datum.B(false), Datum.B(false), Datum.B(false), Datum.B(false)]]))
+            "types" -> {
+                var rows = List<List<Datum>>()
+                for t in PG_TYPES {
+                    rows.add([Datum.S(t.name), Datum.B(false), Datum.S("b"), Datum.I(1), Datum.I(t.oid)])
+                    rows.add([Datum.S("_${t.name}"), Datum.B(true), Datum.S("b"), Datum.I(1), Datum.I(t.array)])
+                }
+                return Ok(answer(["typname", "?column?", "typtype", "r", "oid"], rows))
+            }
+            "type_registry" -> {
+                var rows = List<List<Datum>>()
+                for t in PG_TYPES {
+                    rows.add([Datum.I(t.oid), Datum.S(t.name), Datum.S("pg_catalog"), Datum.I(0), Datum.I(0), Datum.I(-1), Datum.S(t.category), Datum.Null])
+                    rows.add([Datum.I(t.array), Datum.S("_${t.name}"), Datum.S("pg_catalog"), Datum.I(t.oid), Datum.I(0), Datum.I(-1), Datum.S("A"), Datum.Null])
+                }
+                return Ok(CatalogAnswer(["oid", "name", "schema_name", "element", "parentoid", "modifiers", "category", "enum_values"],
+                    [ColumnType.Integer, ColumnType.Text, ColumnType.Text, ColumnType.Integer, ColumnType.Integer, ColumnType.Integer, ColumnType.Text, ColumnType.Text], rows))
+            }
+            "type_schema" -> {
+                let oid = quotedNumber(q, "where t.oid = ")
+                let rows = typeRows(oid).map { (name, _) -> [Datum.B(true), Datum.S("pg_catalog"), Datum.S(name)] }
+                return Ok(answer(["?column?", "nspname", "typname"], rows))
+            }
+            "type_info" -> {
+                let oid = quotedNumber(q, "where pg_type.oid = ")
+                let rows = typeRows(oid).map { (name, array) -> [Datum.B(array), Datum.S("b"), Datum.S(name), Datum.I(oid ?? 0)] }
+                return Ok(answer(["is_array", "typtype", "typname", "oid"], rows))
+            }
+            "wal_lsn" -> {
+                let newest = (one.slots().ok()?.1) ?? 0
+                return Ok(answer(["pg_current_wal_lsn"], [[Datum.S(lsnText(newest))]]))
+            }
+            "txid" -> {
+                let newest = (one.slots().ok()?.1) ?? 0
+                return Ok(answer(["pg_current_txid"], [[Datum.I(newest)]]))
+            }
+            "slots" -> {
+                let name = quotedAfter(q, "slot_name = ") ?? ""
+                let (slots, _) = match one.slots() {
+                    Ok(v) -> v
+                    Err(e) -> return Err(SqlError(e.detail, e.sqlState))
+                }
+                var rows = List<List<Datum>>()
+                let token = slots[publicationSlot(name)]
+                if token != null {
+                    rows.add([Datum.S(name), Datum.S("pgoutput"), Datum.S("logical"), Datum.I(16384), Datum.S(dbname), Datum.B(false), Datum.B(false), Datum.Null,
+                        Datum.Null, Datum.I(token), Datum.S(lsnText(token)), Datum.S(lsnText(token)), Datum.S("reserved"), Datum.Null, Datum.B(false), Datum.B(false)])
+                }
+                return Ok(CatalogAnswer(["slot_name", "plugin", "slot_type", "datoid", "database", "temporary", "active", "active_pid", "xmin", "catalog_xmin", "restart_lsn", "confirmed_flush_lsn", "wal_status", "safe_wal_size", "two_phase", "conflicting"],
+                    [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Integer, ColumnType.Text, ColumnType.Boolean, ColumnType.Boolean, ColumnType.Integer,
+                     ColumnType.Integer, ColumnType.Integer, ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Integer, ColumnType.Boolean, ColumnType.Boolean], rows))
+            }
+            else -> {}
+        }
+        // The rest needs the publications the role may read.
+        let t = one.begin(Isolation.ReadCommitted)
+        let all = publicationDefs(t)
+        t.rollback()
+        let defs = match all {
+            Ok(v) -> v.filter { mayDescribe(it, user) }.sortedBy { it.name }
+            Err(e) -> return Err(SqlError(e.detail, e.sqlState))
+        }
+        let named = inList(q)
+        match kind {
+            "pub_all_tables" -> {
+                let name = quotedAfter(q, "where pubname = ") ?? ""
+                return Ok(answer(["puballtables"], defs.filter { it.name == name }.map { [Datum.B(false)] }))
+            }
+            "publications" -> return Ok(answer(["pubname"], defs.filter { named.contains(it.name) }.map { [Datum.S(it.name)] }))
+            "publication_tables" -> return Ok(CatalogAnswer(["nspname", "relname", "attrs"], [ColumnType.Text, ColumnType.Text, ColumnType.Text], defs.filter { named.contains(it.name) }.map { [Datum.S("public"), Datum.S(relationOf(it)), Datum.Null] }))
+            "relation" -> {
+                let rel = quotedAfter(q, "c.relname = ") ?? return Ok(null)
+                let rows = defs.filter { relationOf(it) == rel }.map { [Datum.I(relationOid(rel)), Datum.S("d"), Datum.S("r")] }
+                return Ok(CatalogAnswer(["oid", "relreplident", "relkind"], [ColumnType.Integer, ColumnType.Text, ColumnType.Text], rows.take(1)))
+            }
+            "replident" -> {
+                let rel = quotedAfter(q, "c.relname=") ?? quotedAfter(q, "c.relname = ") ?? ""
+                return Ok(answer(["relreplident"], defs.filter { relationOf(it) == rel }.take(1).map { [Datum.S("d")] }))
+            }
+            "column_list" -> return Ok(CatalogAnswer(["attrs"], [ColumnType.Text], [[Datum.Null]]))
+            "row_filter" -> return Ok(CatalogAnswer(["pg_get_expr"], [ColumnType.Text], [[Datum.Null]]))
+            "attributes" -> {
+                let oid = numberAfter(q, "a.attrelid = ") ?? return Ok(null)
+                var rows = List<List<Datum>>()
+                let found = defs.find { relationOid(relationOf(it)) == oid }
+                if found != null {
+                    for (n, c) in contractColumns(found).indexed() {
+                        rows.add([Datum.I(n + 1), Datum.S(c.name), Datum.I(oidOfType(c.type)), Datum.B(found.key.contains(c.name))])
+                    }
+                }
+                return Ok(CatalogAnswer(["attnum", "attname", "atttypid", "?column?"], [ColumnType.Integer, ColumnType.Text, ColumnType.Integer, ColumnType.Boolean], rows))
+            }
+            "tables" -> {
+                let schemas = likeAfter(q, "n.nspname like ")
+                let names = likeAfter(q, "c.relname like ")
+                var rows = List<List<Datum>>()
+                if likeMatches(schemas, "public") {
+                    for d in defs {
+                        let rel = relationOf(d)
+                        if likeMatches(names, rel) {
+                            rows.add([Datum.S(dbname), Datum.S("public"), Datum.S(rel), Datum.S("TABLE"), Datum.Null, Datum.S(""), Datum.S(""), Datum.S(""), Datum.S(""), Datum.S("")])
+                        }
+                    }
+                }
+                return Ok(answer(["TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "TABLE_TYPE", "REMARKS", "TYPE_CAT", "TYPE_SCHEM", "TYPE_NAME", "SELF_REFERENCING_COL_NAME", "REF_GENERATION"], rows))
+            }
+            "columns" -> {
+                let schemas = likeAfter(q, "n.nspname like ")
+                let names = likeAfter(q, "c.relname like ")
+                var rows = List<List<Datum>>()
+                if likeMatches(schemas, "public") {
+                    for d in defs {
+                        let rel = relationOf(d)
+                        if not likeMatches(names, rel) {
+                            continue
+                        }
+                        for (n, c) in contractColumns(d).indexed() {
+                            let oid = oidOfType(c.type)
+                            rows.add([Datum.S(dbname), Datum.S("public"), Datum.S(rel), Datum.S(c.name), Datum.I(oid), Datum.B(d.key.contains(c.name)), Datum.I(-1), Datum.I(typeLength(oid)), Datum.I(-1), Datum.I(n + 1),
+                                Datum.Null, Datum.Null, Datum.Null, Datum.Null, Datum.I(0), Datum.S("b")])
+                        }
+                    }
+                }
+                return Ok(CatalogAnswer(["current_database", "nspname", "relname", "attname", "atttypid", "attnotnull", "atttypmod", "attlen", "typtypmod", "attnum", "attidentity", "attgenerated", "adsrc", "description", "typbasetype", "typtype"],
+                    [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Integer, ColumnType.Boolean, ColumnType.Integer, ColumnType.Integer, ColumnType.Integer, ColumnType.Integer,
+                     ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Integer, ColumnType.Text], rows))
+            }
+            "primary_keys" -> {
+                let schema = quotedAfter(q, "n.nspname = ") ?? "public"
+                let rel = quotedAfter(q, "ct.relname = ") ?? ""
+                var rows = List<List<Datum>>()
+                if schema == "public" {
+                    let d = defs.find { relationOf(it) == rel }
+                    if d != null {
+                        for (n, k) in d.key.indexed() {
+                            rows.add([Datum.S(dbname), Datum.S("public"), Datum.S(rel), Datum.S(k), Datum.I(n + 1), Datum.S("${rel}_pkey")])
+                        }
+                    }
+                }
+                return Ok(CatalogAnswer(["TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "COLUMN_NAME", "KEY_SEQ", "PK_NAME"],
+                    [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Integer, ColumnType.Text], rows))
+            }
+            "copy" -> {
+                // COPY public.<relation> (columns) TO STDOUT, at the snapshot.
+                var rel = q.__slice(5, q.byteCount)
+                let cut = rel.indexOf(" ")?.byte ?? rel.byteCount
+                rel = rel.__slice(0, cut).replace("\"", "")
+                if rel.startsWith("public.") {
+                    rel = rel.__slice(7, rel.byteCount)
+                }
+                let d = defs.find { relationOf(it) == rel } ?? return Ok(null)
+                let (cols, rows) = publicationRows(one, d, conn.snapshot)?
+                return Ok(CatalogAnswer(cols.map { it.name }, cols.map { it.type }, rows, copy = true))
+            }
+            "snapshot_select" -> {
+                // select "a", "b" from "public"."<relation>", at the
+                // snapshot a slot exported, or now when none was set
+                // (Debezium's snapshot, also when it takes one again).
+                let at = q.indexOf(" from ")?.byte ?? return Ok(null)
+                let wanted = q.__slice(7, at).split(",").map { it.trim().replace("\"", "") }
+                var rel = q.__slice(at + 6, q.byteCount).trim().replace("\"", "")
+                let space = rel.indexOf(" ")?.byte ?? rel.byteCount
+                rel = rel.__slice(0, space)
+                if rel.startsWith("public.") {
+                    rel = rel.__slice(7, rel.byteCount)
+                }
+                let d = defs.find { relationOf(it) == rel } ?? return Ok(null)
+                let (cols, rows) = publicationRows(one, d, conn.snapshot)?
+                let names = cols.map { it.name }
+                let places = if wanted == ["*"] { (0..<cols.count).toList() } else { wanted.map { w -> names.indexOf(w) ?? -1 } }
+                if places.contains(-1) {
+                    return Err(SqlError("column of \"$rel\" not published", "42703"))
+                }
+                return Ok(CatalogAnswer(places.map { names[it] }, places.map { cols[it].type }, rows.map { r -> places.map { r[it] } }))
+            }
+            else -> return Ok(null)
+        }
+    }
+}
+
+// A publication version as PostgreSQL's subscribers and Debezium see it:
+// a relation of schema `public` named like the PostgreSQL publication
+// (`customers_v1`), so it never takes the name of one of the owner's
+// tables.
+pub fun relationOf(d: ReplicationDef): String = d.name
+
+// The publication's columns, from its contract (`id bigint, name text`).
+internal fun contractColumns(d: ReplicationDef): List<Column> {
+    var columns = List<Column>()
+    for part in d.option("columns", "").split(", ") {
+        let space = part.indexOf(" ") ?? continue
+        let name = part.__slice(0, space.byte)
+        let type = match part.__slice(space.byte + 1, part.byteCount) {
+            "bigint" -> ColumnType.Integer
+            "double precision" -> ColumnType.Float
+            "boolean" -> ColumnType.Boolean
+            else -> ColumnType.Text
+        }
+        columns.add(Column(name, type))
+    }
+    return columns
+}
+
+// `text` with every run of spaces made one.
+internal fun squeeze(text: String): String {
+    var out = StringBuilder()
+    var space = false
+    for c in text.chars() {
+        if c == ' ' {
+            if not space {
+                out.append(" ")
+            }
+            space = true
+        } else {
+            out.append("$c")
+            space = false
+        }
+    }
+    return out.build().trim()
+}
+
+// The quoted names of the first `in (...)` list of `text`.
+internal fun inList(text: String): List<String> {
+    let at = text.indexOf(" in (")?.byte ?? return []
+    let rest = text.__slice(at + 5, text.byteCount)
+    let end = rest.indexOf(")")?.byte ?? return []
+    return rest.__slice(0, end).split(",").map { it.trim().replace("'", "") }.filter { it != "" }
+}
+
+internal fun quotedAfter(text: String, marker: String): String? {
+    let at = text.indexOf(marker)?.byte ?? return null
+    let rest = text.__slice(at + marker.byteCount, text.byteCount)
+    if not rest.startsWith("'") {
+        return null
+    }
+    let end = rest.__slice(1, rest.byteCount).indexOf("'")?.byte ?? return null
+    return rest.__slice(1, end + 1)
+}
+
+internal fun numberAfter(text: String, marker: String): Int? {
+    let at = text.indexOf(marker)?.byte ?? return null
+    let rest = text.__slice(at + marker.byteCount, text.byteCount)
+    var end = 0
+    while end < rest.byteCount and rest.byteAt(end) >= 48 and rest.byteAt(end) <= 57 {
+        end += 1
+    }
+    return rest.__slice(0, end).toInt()
 }
 
 pub fun publicationSlot(slot: String): String = "publication.$slot"
@@ -179,6 +474,16 @@ internal fun tupleData(b: ByteBuffer, row: List<Datum>) {
 
 internal const RELATION_OID: Int = 16384
 
+// The oid a subscriber knows a published relation by: stable across
+// connections, from its name.
+pub fun relationOid(name: String): Int {
+    var h: u32 = 2166136261
+    for b in name.bytes() {
+        h = (h ^ u32(b)).wrappingMul(16777619)
+    }
+    return RELATION_OID + Int(h % 1000000)
+}
+
 // A replication target that is a subscriber's connection.
 internal class WireTarget(internal link: ReplicationLink, internal start: Int, internal def: ReplicationDef, internal projection: Projection?) : ReplicationTarget {
     internal var sentColumns = ""
@@ -272,9 +577,9 @@ internal class WireTarget(internal link: ReplicationLink, internal start: Int, i
         if shape != sentColumns {
             let r = ByteBuffer()
             r.add(u8(82))
-            r.addU32(RELATION_OID, true)
+            r.addU32(relationOid(relationOf(def)), true)
             cstring(r, "public")
-            cstring(r, def.option("publication", def.name))
+            cstring(r, relationOf(def))
             r.add(u8(100))
             r.addU16(columns.count, true)
             for (i, c) in columns.indexed() {
@@ -291,13 +596,13 @@ internal class WireTarget(internal link: ReplicationLink, internal start: Int, i
             tr.add(u8(84))
             tr.addU32(1, true)
             tr.add(u8(0))
-            tr.addU32(RELATION_OID, true)
+            tr.addU32(relationOid(relationOf(def)), true)
             send(tr, token)?
         }
         for r in upserts {
             let m = ByteBuffer()
             m.add(u8(if given.clear or given.fresh.contains(keyText(keyPlace.map { r[it] })) { 73 } else { 85 }))
-            m.addU32(RELATION_OID, true)
+            m.addU32(relationOid(relationOf(def)), true)
             m.add(u8(78))
             tupleData(m, r)
             send(m, token)?
@@ -305,7 +610,7 @@ internal class WireTarget(internal link: ReplicationLink, internal start: Int, i
         for k in deletes {
             let m = ByteBuffer()
             m.add(u8(68))
-            m.addU32(RELATION_OID, true)
+            m.addU32(relationOid(relationOf(def)), true)
             m.add(u8(75))
             var row = List<Datum>()
             for i in 0..<columns.count {

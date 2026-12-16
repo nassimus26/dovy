@@ -1,0 +1,21 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Replications into Dovy-Stream topics, or any Kafka cluster's
+# (db/docs/cross-database-replication.md): each key of a query's result one
+# record of a compacted topic, written with Kafka's transactions together
+# with the replication's state, so each batch appears once. A package of
+# its own, so that only the programs that use it link librdkafka.
+[package]
+name = "dovydb_replicate_stream"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovydb = { path = "../core" }
+dovydb_sql = { path = "../sql" }
+dovydb_replicate = { path = "../replicate" }
+kafka = { path = "../../packages/kafka" }
+
+[dev-dependencies]
+dovystream = { path = "../../stream/broker" }

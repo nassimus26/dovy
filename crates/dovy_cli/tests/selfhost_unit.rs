@@ -824,6 +824,256 @@ fn resolved(cmd: &mut Command, app: &Path, home: &Path, out: &Path) -> (bool, St
     (run.status.success(), said.join("\n"), lock, layout.replace(&home, "HOME"))
 }
 
+/// A workspace keeps one lock file, at its root, for all its members
+/// (chapter 12.6), and `dovyc` keeps it as `dovy` does: a package that
+/// several members depend on has one version wherever their requirements
+/// allow, it moves only when asked and as far as the others allow, what
+/// no member uses any more leaves, the members' older lock files are the
+/// starting point of the first one, and members whose requirements
+/// exclude each other each keep a version. The tests of several members
+/// are built at once and run one member after the other.
+#[test]
+fn dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does() {
+    if cfg!(windows) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // A library with two versions.
+    let lib = base.join("lib");
+    std::fs::create_dir_all(lib.join("src")).unwrap();
+    git_in(&lib, &["init", "-q"]);
+    for (version, ten) in [("1.0.0", 10), ("1.1.0", 11)] {
+        write(&lib, "dovy.toml", &format!("[package]\nname = \"nums\"\nversion = \"{version}\"\n"));
+        write(&lib, "src/lib.dovy", &format!("pub fun ten(): Int = {ten}\n"));
+        git_in(&lib, &["add", "-A"]);
+        git_in(&lib, &["commit", "-q", "-m", version]);
+        git_in(&lib, &["tag", "-a", &format!("v{version}"), "-m", version]);
+    }
+    let first = git_in(&lib, &["rev-parse", "v1.0.0^{commit}"]);
+    let url = format!("file://{}", lib.display());
+    // What each member asks of the library, `None` for nothing.
+    let asks = |hello: Option<&str>, solo: Option<&str>| {
+        for who in ["rust", "dovy"] {
+            let ws = base.join(who).join("ws");
+            let nums = |v: Option<&str>| match v {
+                Some(v) => format!("nums = {{ git = \"{url}\", version = \"{v}\" }}\n"),
+                None => String::new(),
+            };
+            let main = |v: Option<&str>| match v {
+                Some(_) => "import nums.ten\n\nfun main() {\n    print(ten())\n}\n",
+                None => "fun main() {\n    print(0)\n}\n",
+            };
+            write(&ws, "dovy.toml", "[workspace]\nmembers = [\"packages/*\", \"apps/*\"]\n");
+            write(&ws, "packages/util/dovy.toml", "[package]\nname = \"util\"\n");
+            write(&ws, "packages/util/src/lib.dovy", "pub fun twice(x: Int): Int = x * 2\n");
+            write(
+                &ws,
+                "apps/hello/dovy.toml",
+                &format!(
+                    "[package]\nname = \"hello\"\n\n[dependencies]\nutil = {{ path = \"../../packages/util\" }}\n{}",
+                    nums(hello)
+                ),
+            );
+            write(&ws, "apps/hello/src/main.dovy", main(hello));
+            write(&ws, "apps/solo/dovy.toml", &format!("[package]\nname = \"solo\"\n\n[dependencies]\n{}", nums(solo)));
+            write(&ws, "apps/solo/src/main.dovy", main(solo));
+        }
+    };
+    let run = |who: &str, member: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let at = base.join(who);
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        let dir = at.join("ws").join(member);
+        let out = cmd
+            .args(args)
+            .current_dir(&dir)
+            .env("PWD", &dir)
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", at.join("home"))
+            .output()
+            .expect("runs");
+        let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(&at.display().to_string(), "ROOT");
+        (out.status.code(), shown(&out.stdout), shown(&out.stderr))
+    };
+    // Both compilers answer alike and leave the same lock file: what
+    // they said, and the versions of the library the file holds.
+    let same = |member: &str, args: &[&str]| -> (String, Vec<String>) {
+        let (a, b) = (run("rust", member, args), run("dovy", member, args));
+        assert_eq!(a, b, "{member} {args:?}: `dovy` (left) and `dovyc` (right) differ");
+        assert_eq!(b.0, Some(0), "{member} {args:?}: {}", b.2);
+        let lock = |who: &str| std::fs::read_to_string(base.join(who).join("ws/dovy.lock")).unwrap();
+        let text = lock("dovy");
+        assert_eq!(lock("rust"), text, "{member} {args:?}: the lock files of `dovy` (left) and `dovyc` (right)");
+        assert!(text.contains("source   = \"path+packages/util\""), "{text}");
+        for who in ["rust", "dovy"] {
+            for own in ["apps/solo/dovy.lock", "packages/util/dovy.lock"] {
+                assert!(!base.join(who).join("ws").join(own).exists(), "{who} wrote {own}");
+            }
+        }
+        let versions = text
+            .split("[[package]]")
+            .filter(|entry| entry.contains("name     = \"nums\""))
+            .flat_map(|entry| entry.lines().filter_map(|l| l.strip_prefix("version  = ")))
+            .map(|v| v.trim_matches('"').to_string())
+            .collect();
+        (b.2, versions)
+    };
+    let prints = |member: &str, expected: &str| {
+        for who in ["rust", "dovy"] {
+            let (code, out, err) = run(who, member, &["run"]);
+            assert_eq!((code, out.as_str()), (Some(0), expected), "{who} {member}: {err}");
+        }
+    };
+
+    // One member alone settles the file for all: the version that every
+    // member accepts, not the newest its own requirement allows.
+    asks(Some("=1.0.0"), Some("1"));
+    let (_, versions) = same("apps/solo", &["check"]);
+    assert_eq!(versions, ["1.0.0"]);
+    // All members at once, from the root.
+    let (said, versions) = same("", &["build", "--jobs", "3"]);
+    assert_eq!(versions, ["1.0.0"]);
+    assert!(said.ends_with("Built ROOT/ws/apps/solo/target/dev/solo\n"), "{said}");
+    prints("apps/solo", "10\n");
+    // A requirement that widens moves nothing; `dovy update` does.
+    asks(Some("1"), Some("1"));
+    let (_, versions) = same("", &["build"]);
+    assert_eq!(versions, ["1.0.0"]);
+    let (_, versions) = same("apps/solo", &["update"]);
+    assert_eq!(versions, ["1.1.0"]);
+    prints("apps/hello", "11\n");
+    // A member that now excludes the locked version brings all to one
+    // they accept, and an update elsewhere stays within it.
+    asks(Some("=1.0.0"), Some("1"));
+    let (_, versions) = same("apps/hello", &["build"]);
+    assert_eq!(versions, ["1.0.0"]);
+    let (_, versions) = same("apps/solo", &["update"]);
+    assert_eq!(versions, ["1.0.0"]);
+    prints("apps/solo", "10\n");
+    // Requirements that exclude each other: each keeps a version.
+    asks(Some("=1.0.0"), Some("=1.1.0"));
+    let (_, versions) = same("", &["build", "-j", "1"]);
+    assert_eq!(versions, ["1.0.0", "1.1.0"]);
+    prints("apps/hello", "10\n");
+    prints("apps/solo", "11\n");
+    // What no member depends on any more leaves the file.
+    asks(None, None);
+    let (_, versions) = same("apps/hello", &["build"]);
+    assert!(versions.is_empty(), "{versions:?}");
+    // A workspace whose members had lock files of their own starts from
+    // what they pin, and says once, before anything else, that they are
+    // no longer read.
+    asks(Some("1"), Some("1"));
+    for who in ["rust", "dovy"] {
+        let ws = base.join(who).join("ws");
+        std::fs::remove_file(ws.join("dovy.lock")).unwrap();
+        write(
+            &ws,
+            "apps/hello/dovy.lock",
+            &format!(
+                "[[package]]\nname     = \"nums\"\nsource   = \"git+{url}\"\nversion  = \"1.0.0\"\ntag      = \"v1.0.0\"\ncommit   = \"{first}\"\n"
+            ),
+        );
+    }
+    let (said, versions) = same("", &["build", "--jobs", "3"]);
+    assert_eq!(versions, ["1.0.0"]);
+    assert!(
+        said.starts_with("note: the workspace now keeps one lock file, ROOT/ws/dovy.lock; its members' own are no longer read and can be removed: apps/hello/dovy.lock\n"),
+        "{said}"
+    );
+    let (said, _) = same("", &["build"]);
+    assert!(!said.contains("note:"), "{said}");
+
+    // The tests of several members are built at once and run one member
+    // after the other, in the members' order whichever was built first:
+    // the output is that of one member at a time, and no two members'
+    // tests ever run together.
+    for who in ["rust", "dovy"] {
+        let ws = base.join(who).join("ws");
+        let turns = ws.join("turns");
+        for (member, sum) in [("packages/util", 2), ("apps/hello", 3), ("apps/solo", 2)] {
+            let name = member.rsplit('/').next().unwrap();
+            let note = |what: &str| {
+                format!(
+                    "    let _ = fs.File.append(\"{}\").orFail(\"opens\").writeLine(\"{name} {what}\")\n",
+                    turns.display()
+                )
+            };
+            write(
+                &ws,
+                &format!("{member}/src/turn_test.dovy"),
+                &format!(
+                    "import fs\n\ntest \"{name} takes its turn\" {{\n{}    sleep(300ms)\n{}    assert 1 + 1 == {sum}\n}}\n",
+                    note("in"),
+                    note("out")
+                ),
+            );
+        }
+    }
+    let timeless = |text: &str| -> String {
+        let mut out = String::new();
+        for line in text.lines() {
+            let line = match line.rfind("; ") {
+                Some(at) if line.starts_with("test result: ") => &line[..at],
+                _ => line,
+            };
+            let line = match (line.find(".dovy, "), line.ends_with(" ms)")) {
+                (Some(at), true) => &line[..at],
+                _ => line,
+            };
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    };
+    let mut seen = Vec::new();
+    for args in [&["test", "--jobs", "1"][..], &["test"], &["test", "--no-run"], &["test", "-p", "util"]] {
+        for who in ["rust", "dovy"] {
+            let _ = std::fs::remove_file(base.join(who).join("ws/turns"));
+            let (code, out, err) = run(who, "", args);
+            let turns = std::fs::read_to_string(base.join(who).join("ws/turns")).unwrap_or_default();
+            seen.push((code, timeless(&out), timeless(&err), turns));
+        }
+        let (rust, dovy) = (&seen[seen.len() - 2], &seen[seen.len() - 1]);
+        assert_eq!(rust, dovy, "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+    }
+    // One at a time and at once say the same, and fail alike.
+    assert_eq!(seen[1], seen[3]);
+    let (code, out, err, turns) = &seen[3];
+    assert_eq!(*code, Some(1), "{err}");
+    assert_eq!(
+        turns, "util in\nutil out\nhello in\nhello out\nsolo in\nsolo out\n",
+        "the members' tests ran together, or not in the members' order"
+    );
+    let said = format!("{out}{err}");
+    for line in [
+        "Testing ROOT/ws/packages/util",
+        "Testing ROOT/ws/apps/hello",
+        "FAIL test \"hello takes its turn\" (apps/hello/src/turn_test",
+        "test result: FAILED. 0 passed, 1 failed",
+        "test result: ok. 1 passed, 0 failed",
+    ] {
+        assert!(said.contains(line), "no `{line}` in:\n{said}");
+    }
+    assert_eq!(seen[5].0, Some(0), "{}", seen[5].2);
+    assert_eq!(seen[5].3, "", "`--no-run` ran tests");
+    assert_eq!(seen[7].0, Some(0), "{}", seen[7].2);
+}
+
 /// Requirements the lock file does not pin yet are resolved as `dovy`
 /// resolves them: version tags listed and the newest that fits taken,
 /// ranges, pre-releases, tags, branches and abbreviated commits, conflicts
@@ -2177,6 +2427,15 @@ fn dovyc_builds_libraries_and_members_as_dovy_does() {
     let (_, together) = same("ws", &["check", "--group", "all", "--jobs", "3"]);
     let (_, in_turn) = same("ws", &["check", "--group", "all", "--jobs", "1"]);
     assert_eq!(together, in_turn);
+    // The members keep one cache of what they compiled, at the root.
+    for (who, cache) in [("rust", "cache"), ("dovy", "dovyc-cache")] {
+        let at = base.join(who).join("ws");
+        assert!(at.join("target/dev").join(cache).is_dir(), "{who}: no shared cache");
+        for member in ["apps/book", "apps/hello"] {
+            assert!(at.join(member).join("target/dev").is_dir(), "{who}: {member} was not built");
+            assert!(!at.join(member).join("target/dev").join(cache).exists(), "{who}: {member} has its own cache");
+        }
+    }
     // `check` covers the same members, naming each before its problems;
     // one member is checked as if alone.
     let (code, said) = same("ws", &["check"]);

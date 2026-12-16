@@ -1,0 +1,339 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replications declared on types (chapter 24.6): a `@Published` type
+// describes a publication of this database, a `@Replicated` row type a
+// copy of one kept by a subscription. It follows crates/dovy_hir/src/
+// replicated.rs of the compiler written in Rust, and writes the same text
+// and errors.
+
+import syntax.{Tree, Kind}
+
+// The argument of an annotation written with the name `name`, or -1.
+fun namedArg(tree: Tree, a: Int, name: String): Int {
+    let list = tree.child(a, Kind.ARG_LIST)
+    if list < 0 {
+        return -1
+    }
+    for arg in tree.nodes(list) {
+        if tree.kinds[arg] == Kind.ARG and (nameOf(tree, arg) ?? "") == name {
+            return arg
+        }
+    }
+    return -1
+}
+
+// The string given to the argument `name`, only when it is written with
+// that name.
+fun namedString(tree: Tree, a: Int, name: String): String? {
+    let arg = namedArg(tree, a, name)
+    if arg < 0 {
+        return null
+    }
+    let lit = descendant(tree, arg, Kind.STRING_LIT)
+    return if lit >= 0 then unescape(trimQuotes(tree.textOf(lit))) else null
+}
+
+// The whole number given to `name`, or `otherwise`.
+fun namedInt(tree: Tree, a: Int, name: String, otherwise: Int): Int {
+    let arg = namedArg(tree, a, name)
+    if arg < 0 {
+        return otherwise
+    }
+    let text = tree.textOf(arg)
+    let at = text.indexOf("=") ?? return otherwise
+    return text.__slice(at.byte + 1, text.byteCount).trim().toInt() ?? otherwise
+}
+
+// A field of a type, as the replication reads it.
+internal value RepCol(name: String, ty: String, id: Bool, computed: String?)
+
+fun repColumns(tree: Tree, decl: Int): List<RepCol> {
+    var out: List<RepCol> = []
+    let header = tree.child(decl, Kind.HEADER)
+    let members = if header >= 0 then tree.nodes(header) else []
+    for f in members {
+        if tree.kinds[f] != Kind.FIELD and tree.kinds[f] != Kind.PARAM {
+            continue
+        }
+        let name = nameOf(tree, f) ?? continue
+        let c = annotationNamed(tree, f, "Computed")
+        var computed: String? = null
+        if c >= 0 {
+            let s = annotationString(tree, c)
+            if s != null {
+                computed = unescape(s)
+            }
+        }
+        out.add(RepCol(name, noSpaces(typeText(tree, f)), annotationNamed(tree, f, "Id") >= 0, computed))
+    }
+    return out
+}
+
+// Words of SQL that are not columns.
+const SQL_WORDS: List<String> = [
+    "and", "or", "not", "null", "true", "false", "is", "in", "like", "ilike", "between", "case", "when", "then", "else",
+    "end", "as", "cast", "distinct", "interval", "int", "integer", "bigint", "text", "boolean", "float", "double",
+    "precision", "real", "numeric", "varchar", "date", "timestamp", "escape", "similar", "to", "asc", "desc",
+]
+
+// The columns an SQL expression reads: its words that are not SQL's own
+// and not called.
+fun columnsRead(sql: String): List<String> {
+    let toks = sqlTokens(sql)
+    var out: List<String> = []
+    var i = 0
+    while i < toks.count {
+        let t = toks[i]
+        i += 1
+        if t.kind != TOK_WORD or SQL_WORDS.contains(t.text) {
+            continue
+        }
+        if i < toks.count and toks[i].kind == TOK_PUNCT and toks[i].text == "(" {
+            continue
+        }
+        if i >= 2 and toks[i - 2].kind == TOK_PUNCT and (toks[i - 2].text == "." or toks[i - 2].text == ":" or toks[i - 2].text == "::") {
+            continue
+        }
+        if not out.contains(t.text) {
+            out.add(t.text)
+        }
+    }
+    return out
+}
+
+internal value PublishedAt(tree: Tree, decl: Int, ty: String)
+
+// The `@Published` type of `publication` at `version` among `files`.
+fun publishedType(files: List<Tree>, publication: String, version: Int): PublishedAt? {
+    for tree in files {
+        for decl in tree.nodes(0) {
+            let k = tree.kinds[decl]
+            if k != Kind.VALUE_DECL and k != Kind.CLASS_DECL {
+                continue
+            }
+            let a = annotationNamed(tree, decl, "Published")
+            if a < 0 {
+                continue
+            }
+            let name = namedString(tree, a, "name") ?? annotationString(tree, a) ?? ""
+            if name == publication and namedInt(tree, a, "version", 1) == version {
+                return PublishedAt(tree, decl, nameOf(tree, decl) ?? "")
+            }
+        }
+    }
+    return null
+}
+
+// Whether the row type `row` is `@Replicated`.
+fun isReplicated(files: List<Tree>, row: String): Bool {
+    for tree in files {
+        for decl in tree.nodes(0) {
+            let k = tree.kinds[decl]
+            if (k == Kind.VALUE_DECL or k == Kind.CLASS_DECL) and (nameOf(tree, decl) ?? "") == row and annotationNamed(tree, decl, "Replicated") >= 0 {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+internal class Replicated {
+    internal var text: String = ""
+    internal var errors: List<GenError> = []
+}
+
+// The functions of the `@Replicated` and `@Published` types of `tree`, and
+// the errors found in them and in repositories that would write
+// replicated rows.
+internal fun replicationFunctions(tree: Tree, files: List<Tree>, schema: Schema): Replicated {
+    let out = Replicated()
+    let text = StringBuilder()
+    for decl in tree.nodes(0) {
+        let k = tree.kinds[decl]
+        if k == Kind.TRAIT_DECL and annotationNamed(tree, decl, "Repository") >= 0 {
+            checkReplicatedRepository(tree, decl, files, out)
+            continue
+        }
+        if k != Kind.VALUE_DECL and k != Kind.CLASS_DECL {
+            continue
+        }
+        let r = annotationNamed(tree, decl, "Replicated")
+        if r >= 0 {
+            let made = subscriptionFunction(tree, decl, r, files)
+            if made.error == "" {
+                text.append(made.text)
+            } else {
+                out.errors.add(traitError(tree, decl, made.error))
+            }
+        }
+        let p = annotationNamed(tree, decl, "Published")
+        if p >= 0 {
+            let made = publicationFunction(tree, decl, p, schema)
+            if made.error == "" {
+                text.append(made.text)
+            } else {
+                out.errors.add(traitError(tree, decl, made.error))
+            }
+        }
+    }
+    out.text = text.build()
+    return out
+}
+
+// A repository of replicated rows reads only.
+fun checkReplicatedRepository(tree: Tree, decl: Int, files: List<Tree>, out: Replicated) {
+    let p = parentNamed(tree, decl, ["Crud", "Paging", "Repository"]) ?? return
+    if not isReplicated(files, p.row) {
+        return
+    }
+    let name = nameOf(tree, decl) ?? ""
+    let row = p.row
+    if p.last != "Repository" {
+        out.errors.add(traitError(tree, decl, "the rows of `$row` are written by its subscription (`@Replicated`) only: the repository `$name` extends `sql.Repository<$row, ${p.key}>`, which reads, not `Crud`"))
+    }
+    let body = tree.child(decl, Kind.BODY)
+    let members = if body >= 0 then tree.nodes(body) else []
+    for member in members {
+        if tree.kinds[member] != Kind.FUN_DECL {
+            continue
+        }
+        let q = annotationNamed(tree, member, "Query")
+        if q < 0 {
+            continue
+        }
+        let toks = sqlTokens(annotationString(tree, q) ?? "")
+        let first = if toks.count > 0 and toks[0].kind == TOK_WORD then toks[0].text else ""
+        if ["insert", "update", "delete", "merge", "truncate"].contains(first) {
+            let fname = nameOf(tree, member) ?? ""
+            out.errors.add(traitError(tree, member, "`$fname` writes rows of `$row`, which its subscription (`@Replicated`) writes alone"))
+        }
+    }
+}
+
+// A column's name as compared: `order_id`, `orderId` and `ORDERID` are
+// the same column.
+fun columnWord(name: String): String = name.lower().replace("_", "")
+
+fun findCol(cols: List<RepCol>, name: String): RepCol? {
+    let n = columnWord(name)
+    for c in cols {
+        if columnWord(c.name) == n {
+            return c
+        }
+    }
+    return null
+}
+
+fun dropQuestion(t: String): String = if t.endsWith("?") then t.__slice(0, t.byteCount - 1) else t
+
+fun subscriptionFunction(tree: Tree, decl: Int, a: Int, files: List<Tree>): RepoText {
+    let ty = nameOf(tree, decl) ?? ""
+    let from = namedString(tree, a, "from") ?? return repoError("`@Replicated` of `$ty` needs `from`, the database it copies")
+    let publication = namedString(tree, a, "publication") ?? return repoError("`@Replicated` of `$ty` needs `publication`, the publication it copies")
+    let version = namedInt(tree, a, "version", 1)
+    let filter = namedString(tree, a, "filter") ?? ""
+    let tableAt = annotationNamed(tree, decl, "Table")
+    let table = (if tableAt >= 0 then annotationString(tree, tableAt) else null) ?? return repoError("`$ty` has no `@Table(\"name\")`, the table its subscription keeps")
+    let found = publishedType(files, publication, version) ?? return repoError("`$ty` copies the publication `$publication` version $version of `$from`, which no `@Published(\"$publication\", version = $version)` type of this program declares: depend on the package of `$from`'s contracts")
+    let offered = repColumns(found.tree, found.decl)
+    let names = offered.map { it.name }
+    let listed = names.join(", ")
+    let pty = found.ty
+    fun unknown(what: String, word: String): RepoText {
+        let c = closestName(word, names)
+        let hint = if c != null then "; did you mean `$c`?" else ""
+        return repoError("$what reads `$word`, which is not a column of the publication `$publication` (`$pty`: $listed)$hint")
+    }
+    let fields = repColumns(tree, decl)
+    var items: List<String> = []
+    for f in fields {
+        let sql = f.computed
+        if sql != null {
+            for w in columnsRead(sql) {
+                if findCol(offered, w) == null {
+                    return unknown("`@Computed` of `$ty.${f.name}`", w)
+                }
+            }
+            items.add("$sql as ${f.name}")
+            continue
+        }
+        let c = findCol(offered, f.name) ?? return unknown("`$ty.${f.name}`", f.name)
+        if dropQuestion(f.ty) != dropQuestion(c.ty) {
+            return repoError("`$ty.${f.name}` has the type `${f.ty}`, but the column `${c.name}` of the publication `$publication` has the type `${c.ty}`")
+        }
+        if c.ty.endsWith("?") and not f.ty.endsWith("?") {
+            return repoError("the column `${c.name}` of the publication `$publication` may be null: make `$ty.${f.name}` a `${c.ty}`")
+        }
+        items.add(if c.name == f.name then f.name else "${c.name} as ${f.name}")
+    }
+    for w in columnsRead(filter) {
+        if findCol(offered, w) == null {
+            return unknown("the `filter` of `$ty`", w)
+        }
+    }
+    let key = fields.filter { it.id }.map { it.name }
+    let theirKey = offered.filter { it.id }.map { columnWord(it.name) }
+    if key.isEmpty {
+        return repoError("`$ty` needs a key: mark the publication's key `@Id`")
+    }
+    if not theirKey.isEmpty {
+        let mine = key.map { columnWord(it) }.sorted()
+        let theirs = theirKey.sorted()
+        if mine != theirs {
+            return repoError("the key of `$ty` (${key.join(", ")}) is not the key of the publication `$publication` (${offered.filter { it.id }.map { it.name }.join(", ")}): each row of the copy is one row of the publication")
+        }
+    }
+    let head = "create or replace subscription ${table}_from_$from from '"
+    var tail = "' publication $publication version $version into $table (key ${key.join(", ")}) as select ${items.join(", ")} from $publication"
+    if filter != "" {
+        tail = "$tail where $filter"
+    }
+    let f = lowerFirst(ty)
+    let q = "\""
+    var lag = "0s"
+    let lagAt = namedArg(tree, a, "maxLag")
+    if lagAt >= 0 {
+        let text = tree.textOf(lagAt)
+        let at = text.indexOf("=")
+        if at != null {
+            lag = text.__slice(at.byte + 1, text.byteCount).trim()
+        }
+    }
+    return RepoText("\n/// The subscription of `$ty` (`@Replicated`): its name, its table and its `maxLag`.\npub fun ${f}Replication(): ReplicatedTable = ReplicatedTable($q${table}_from_$from$q, $q$table$q, $lag)\n\n/// The SQL that creates the subscription keeping the table of `$ty`\n/// (`@Replicated`), from the database at `url`, with `options`.\npub fun ${f}Subscription(url: String, options: String = $q$q): String = $q${literal(head)}$q + url.replace($q'$q, $q''$q) + $q${literal(tail)}$q + (if options == $q$q then $q$q else $q with ($q + options + $q)$q)\n", "")
+}
+
+fun publicationFunction(tree: Tree, decl: Int, a: Int, schema: Schema): RepoText {
+    let ty = nameOf(tree, decl) ?? ""
+    let name = namedString(tree, a, "name") ?? annotationString(tree, a) ?? return repoError("`@Published` of `$ty` needs the publication's name")
+    let version = namedInt(tree, a, "version", 1)
+    let query = namedString(tree, a, "query") ?? ""
+    let fields = repColumns(tree, decl)
+    if fields.isEmpty {
+        return repoError("`$ty` has no fields: they are the columns of the publication `$name`")
+    }
+    let cols = fields.map { it.name }
+    var select = query
+    if query == "" {
+        let tableAt = annotationNamed(tree, decl, "Table")
+        // Neither: a contract of another database's publication, which
+        // this program reads but does not create.
+        let table = (if tableAt >= 0 then annotationString(tree, tableAt) else null) ?? return RepoText("", "")
+        if schema.given and schema.error == "" {
+            let t = schema.table(table) ?? return repoError("`$ty` publishes the table `$table`, which no migration creates")
+            for c in cols {
+                if not hasColumn(t, c) {
+                    return repoError("`$ty` has a field `$c`, which the table `$table` has not (its columns, from ${t.from}: ${t.columns.join(", ")})")
+                }
+            }
+        }
+        select = "select ${cols.join(", ")} from $table"
+    }
+    let key = fields.filter { it.id }.map { it.name }
+    if key.isEmpty {
+        return repoError("`$ty` needs the publication's key: mark it `@Id`")
+    }
+    let sql = "create publication $name version $version (key ${key.join(", ")}) as $select"
+    let f = lowerFirst(ty)
+    return RepoText("\n/// The SQL that creates the publication `$name` version $version (`@Published` on `$ty`).\npub fun ${f}Publication(): String = \"${literal(sql)}\"\n", "")
+}
