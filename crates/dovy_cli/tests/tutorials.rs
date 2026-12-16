@@ -743,7 +743,7 @@ const PRODUCTS: &[Product] = &[
         groups: &[
             ("Start here", &["overview", "getting-started", "building"]),
             ("Concepts", &["data-models", "transactions", "storage-format"]),
-            ("Guides", &["reactive", "backup-and-restore", "security", "replication", "clusters", "operations"]),
+            ("Guides", &["reactive", "backup-and-restore", "security", "replication", "cross-database-replication", "clusters", "operations"]),
             ("Reference", &["sql-reference", "api-reference", "status"]),
         ],
     },
@@ -753,8 +753,8 @@ const PRODUCTS: &[Product] = &[
         name: "Dovy-Cache",
         tagline: "The distributed cache that Redis clients connect to, sharded and rebalanced by itself, with scripts in Dovy.",
         intro: "Dovy-Cache is an in-memory data store written in Dovy that speaks Redis's protocol, shards itself across a cluster and \
-                moves its slots online when nodes join or fail. The server runs as one node today and passes most of Redis's own test suite; \
-                the cluster is next. The cache inside one program, <code>cache.Cache</code> and <code>@Cached</code>, works too. Each page says which is which.",
+                moves its slots online when nodes join or fail. One node passes most of Redis's own test suite, and the cluster moves slots \
+                online, fails over, grows by itself and restarts from its logs. The cache inside one program, <code>cache.Cache</code> and <code>@Cached</code>, works too. Each page says which is which.",
         groups: &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["data-types", "expiry-and-eviction", "transactions-and-scripts"]),

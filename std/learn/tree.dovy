@@ -30,15 +30,38 @@ internal shared class Growth(internal let maxDepth: Int, internal let minSplit: 
 // indices when classifying, targets otherwise.
 internal fun grow(v: List<f64>, d: Int, y: List<f64>, rows: List<Int>, g: Growth, random: inout Random): Tree {
     let tree = Tree(width = if g.classify { g.classes } else { 1 })
-    var stack: List<(Int, List<Int>, Int)> = []
+    // Each node's rows in increasing order of every feature: sorted once
+    // here, then split in order, so no node sorts again. When each split
+    // looks at a few random features (forests), sorting those few at each
+    // node costs less than keeping every order, and `orders` holds only
+    // the node's rows.
+    var sorted: List<List<Int>> = []
+    if presorts(g, d) {
+        for f in 0..<d {
+            var keys: List<f64> = []
+            keys.reserve(rows.count)
+            for r in rows {
+                keys.add(v[r * d + f])
+            }
+            var order = rows
+            sortPairs(&keys, &order)
+            sorted.add(order)
+        }
+    } else {
+        sorted.add(rows)
+    }
+    var goesLeft: List<Bool> = []
+    goesLeft.__addCopies(false, v.count / d)
+    var stack: List<(Int, List<List<Int>>, Int)> = []
     tree.feature.add(-1)
     tree.threshold.add(0.0)
     tree.left.add(-1)
     tree.right.add(-1)
-    stack.add((0, rows, 0))
+    stack.add((0, sorted, 0))
     while stack.count > 0 {
-        let (node, part, depth) = stack[stack.count - 1]
+        let (node, orders, depth) = stack[stack.count - 1]
         stack.removeLast()
+        let part = orders[0]
         // The node's value.
         let w = tree.width
         var value = repeatedF(0.0, w)
@@ -64,15 +87,24 @@ internal fun grow(v: List<f64>, d: Int, y: List<f64>, rows: List<Int>, g: Growth
         if depth >= g.maxDepth or part.count < g.minSplit or pure(y, part) {
             continue
         }
-        let (f, t) = bestSplit(v, d, y, part, g, &random) ?? continue
-        var lo: List<Int> = []
-        var hi: List<Int> = []
+        let (f, t) = bestSplit(v, d, y, orders, g, &random) ?? continue
         for r in part {
-            if v[r * d + f] <= t {
-                lo.add(r)
-            } else {
-                hi.add(r)
+            goesLeft[r] = v[r * d + f] <= t
+        }
+        var lo: List<List<Int>> = []
+        var hi: List<List<Int>> = []
+        for order in orders {
+            var a: List<Int> = []
+            var b: List<Int> = []
+            for r in order {
+                if goesLeft[r] {
+                    a.add(r)
+                } else {
+                    b.add(r)
+                }
             }
+            lo.add(a)
+            hi.add(b)
         }
         let l = tree.feature.count
         for _ in 0..<2 {
@@ -91,6 +123,80 @@ internal fun grow(v: List<f64>, d: Int, y: List<f64>, rows: List<Int>, g: Growth
     return tree
 }
 
+// Whether nodes keep their rows in the order of every feature: when a
+// split looks at a quarter of the features or more.
+internal fun presorts(g: Growth, d: Int): Bool = g.features * 4 >= d
+
+// `keys` in increasing order, `rows` moved with them: a quicksort with a
+// median of three, insertion sort below 16 elements. Not stable, which
+// no split depends on: thresholds fall between distinct values only.
+internal fun sortPairs(keys: inout List<f64>, rows: inout List<Int>) {
+    var ranges: List<(Int, Int)> = [(0, keys.count - 1)]
+    while ranges.count > 0 {
+        var (lo, hi) = ranges[ranges.count - 1]
+        ranges.removeLast()
+        while hi - lo >= 16 {
+            let mid = lo + (hi - lo) / 2
+            if keys[mid] < keys[lo] {
+                swapPair(&keys, &rows, mid, lo)
+            }
+            if keys[hi] < keys[lo] {
+                swapPair(&keys, &rows, hi, lo)
+            }
+            if keys[hi] < keys[mid] {
+                swapPair(&keys, &rows, hi, mid)
+            }
+            let pivot = keys[mid]
+            var i = lo
+            var j = hi
+            while i <= j {
+                while keys[i] < pivot {
+                    i += 1
+                }
+                while keys[j] > pivot {
+                    j -= 1
+                }
+                if i <= j {
+                    swapPair(&keys, &rows, i, j)
+                    i += 1
+                    j -= 1
+                }
+            }
+            // Loop on the smaller side, keep the larger for later.
+            if j - lo < hi - i {
+                ranges.add((i, hi))
+                hi = j
+            } else {
+                ranges.add((lo, j))
+                lo = i
+            }
+        }
+        var a = lo + 1
+        while a <= hi {
+            let key = keys[a]
+            let row = rows[a]
+            var b = a - 1
+            while b >= lo and keys[b] > key {
+                keys[b + 1] = keys[b]
+                rows[b + 1] = rows[b]
+                b -= 1
+            }
+            keys[b + 1] = key
+            rows[b + 1] = row
+            a += 1
+        }
+    }
+}
+
+internal fun swapPair(keys: inout List<f64>, rows: inout List<Int>, a: Int, b: Int) {
+    let k = keys[a]
+    keys[a] = keys[b]
+    keys[b] = k
+    let r = rows[a]
+    rows[a] = rows[b]
+    rows[b] = r
+}
+
 // Depth without limit.
 internal const NO_LIMIT = 1 << 62
 
@@ -106,7 +212,9 @@ internal fun pure(y: List<f64>, part: List<Int>): Bool {
 
 // The feature and threshold that most reduce impurity, if any split
 // leaves `minLeaf` rows on both sides.
-internal fun bestSplit(v: List<f64>, d: Int, y: List<f64>, part: List<Int>, g: Growth, random: inout Random): (Int, f64)? {
+internal fun bestSplit(v: List<f64>, d: Int, y: List<f64>, orders: List<List<Int>>, g: Growth, random: inout Random): (Int, f64)? {
+    let part = orders[0]
+    let presorted = presorts(g, d)
     let n = part.count
     var candidates: List<Int> = []
     if g.features >= d {
@@ -122,7 +230,16 @@ internal fun bestSplit(v: List<f64>, d: Int, y: List<f64>, part: List<Int>, g: G
     let w = if g.classify { g.classes } else { 1 }
     for f in candidates {
         var order = part
-        order = order.sortedBy { v[it * d + f] }
+        if presorted {
+            order = orders[f]
+        } else {
+            var keys: List<f64> = []
+            keys.reserve(n)
+            for r in part {
+                keys.add(v[r * d + f])
+            }
+            sortPairs(&keys, &order)
+        }
         // Running sums on the left side; right = total - left.
         var leftCounts = repeatedF(0.0, w)
         var totalCounts = repeatedF(0.0, w)

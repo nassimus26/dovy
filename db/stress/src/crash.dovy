@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Real crashes: the server runs as its own process (this program's
+// `serve` command), clients send transfers through the wire protocol,
+// and at a random moment the process is killed with SIGKILL, in the
+// middle of commits, log writes, flushes and compactions. The server is
+// started again on the same directory and the bank is checked: every
+// acknowledged transfer is there, no transfer is there that no client
+// sent, the transfers in flight are there whole or not at all, and the
+// balances agree with the transfers. Then the next round of clients
+// starts on the recovered database. (A SIGKILL keeps what the kernel
+// had been given; the simulated disks of the cluster tests and the
+// crash tests of db/core cover writes lost before an fsync.)
+
+import os
+import os.{Process}
+import dovydb.{Isolation}
+
+pub value CrashConfig(
+    pub rounds: Int = 5,
+    pub accounts: Int = 50,
+    pub clients: Int = 16,
+    pub level: Isolation = Isolation.ReadCommitted,
+    pub minRun: Duration = 300ms,
+    pub maxRun: Duration = 2s,
+    pub seed: Int = 1,
+)
+
+internal value Served(internal process: Process, internal port: Int)
+
+// Start `serve` on `dir` and wait for its port.
+internal fun startServer(exe: String, dir: String): Result<Served, String> {
+    let p = match os.start(exe, ["serve", dir, "0"], stderr = os.Stdio.Inherit) {
+        Ok(p) -> p
+        Err(e) -> return Err("start: ${e.message}")
+    }
+    var text = ""
+    let started = now()
+    while not text.contains("\n") {
+        if now() - started > 60000000000 {
+            p.close()
+            return Err("the server did not start within a minute: $text")
+        }
+        let got = match p.stdout.read(4096) {
+            Ok(s) -> s
+            Err(e) -> return Err("reading the server: ${e.message}")
+        }
+        if got == "" {
+            return Err("the server ended before listening: $text (status ${p.status().ok() ?? null})")
+        }
+        text = text + got
+    }
+    let line = text.split("\n")[0]
+    let port = line.drop("listening on ".charCount()).trim().toInt() ?? return Err("unexpected first line: $line")
+    return Ok(Served(p, port))
+}
+
+pub fun crashLoop(dir: String, c: CrashConfig): Report {
+    let stats = Stats()
+    let settings = "${c.rounds} kills, ${isolationLabel(c.level)}, ${c.clients} connections, ${c.accounts} accounts, seed ${c.seed}"
+    let start = now()
+    let exe = os.executablePath() ?? {
+        stats.failure("cannot find this program's path")
+        return reportOf("crash loop", settings, stats, start)
+    }
+    let rng = Rng.seeded(c.seed)
+    let transfers = Transfers()
+    let opening = 1000
+    var created = false
+    for round in 0..<(c.rounds + 1) {
+        let served = match startServer(exe, dir) {
+            Ok(s) -> s
+            Err(e) -> {
+                stats.failure("round $round: $e")
+                break
+            }
+        }
+        let admin = match connectTo(served.port) {
+            Ok(x) -> x
+            Err(e) -> {
+                stats.failure("round $round: connect: ${e.detail}")
+                served.process.close()
+                break
+            }
+        }
+        if not created {
+            match createBank(admin, c.accounts, opening) {
+                Ok(_) -> {}
+                Err(e) -> stats.failure("create: ${e.detail}")
+            }
+            created = true
+        } else {
+            // What survived the kill.
+            checkBank(admin, c.accounts, opening, transfers, stats, "after kill $round")
+            stats.count("recoveries")
+        }
+        if round == c.rounds {
+            served.process.close()
+            break
+        }
+        let span = c.maxRun.nanos - c.minRun.nanos
+        let run = c.minRun.nanos + (if span > 0 { rng.next(Int(span / 1000000) + 1) * 1000000 } else { 0 })
+        let killAt = now() + run
+        let scope = TaskScope()
+        let process = served.process
+        scope.spawn {
+            sleep(Duration(max(0, killAt - now())))
+            _ = process.kill()
+            _ = process.wait()
+        }
+        let wc = WireConfig(accounts = c.accounts, clients = c.clients, auditors = 1, level = c.level, seed = c.seed * 31 + round, opening = opening)
+        // The clients run past the kill; each stops when its connection
+        // is lost.
+        wireClients(served.port, wc, transfers, stats, killAt + 5000000000)
+        scope.join()
+        process.close()
+    }
+    stats.count("transfers sent", transfers.sentAll().count)
+    stats.count("transfers acknowledged", transfers.ackedAll().count)
+    return reportOf("crash loop", settings, stats, start)
+}

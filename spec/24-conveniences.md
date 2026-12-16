@@ -768,6 +768,27 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 
 Status: `@Transactional` is implemented on methods of a class with a `sql.Database` field: the method's body moves to a private `__tx_<name>` and the method runs it through `Database.run`, so calls from inside the class go through the transaction too. `Required`, `Nested` (a savepoint), `Mandatory`, `Supports`, `NotSupported` and `Never` are honoured, and `readOnly` refuses writes with an error. A function that is not a method, a class with no database and a method not returning `Result<T>` are compile errors. Not yet: `RequiresNew` (it needs a second connection, a compile error for now), `isolation` and `timeout` (accepted, not applied), and `@Retry` on a transaction.
 
+### Replicating between databases
+
+With one database per service, a table owned by one service is often needed, whole or in part, in the databases of others. Dovy-DB keeps such copies itself: a replication keeps a table of another database equal to the result of a query over this one, whatever that query does (a whole table, some columns, computed columns, a filter, joins of several tables, groups with aggregates), from a backfill at one commit and then after every commit, exactly once and in commit order ([Replicating between databases](../db/docs/cross-database-replication.md), under CC BY-NC-SA 4.0 like this chapter).
+
+```sql
+create replication customers_for_billing
+  to 'postgresql://sync@billing-db:5432/billing'
+  into customers (key id)
+  as select c.id, c.name, lower(c.email) as email, a.city
+     from customers c left join addresses a on a.id = c.address_id
+     where c.active
+```
+
+- **Results, not events.** For each source commit the replication finds the keys of the result the commit can change (the query restricted to each changed row, before and after the commit), computes those rows at the commit, and writes them, with the deletions of the keys that left the result, to the target. The target receives rows, never increments, so writing a batch twice gives the same table.
+- **Exactly once, in order.** The source commit token is written to the target (its `dovy_replication` table) in the same transaction as the rows, and the replication goes on from the target's token after any crash; a slot on the source keeps the log and the row versions after it. After each target commit the target holds the query's result at one source commit, and those commits only move forward.
+- **Schema changes** of the tables the query reads stop the replication at their commit, plan the query again, and resync the target (only the rows that differ are written); a result that gains columns adds them to the target (`on_schema_change = 'evolve'`), and a query that no longer runs stops it with state `failed` until `alter replication ... as select ...`.
+- **Lag** is a view, `dovy_replications` (state, applied and newest source tokens, commits behind, `lag_ms`, rows written, the slot's retained bytes, the last error), and `Replications.status()` in a program.
+- **In a program**, `dovydb_replicate.Replications.start(db)` runs the replications defined in a database's catalog; `Replication(...)` runs one without SQL and takes a `transform` function from each result row to the row written. Targets implement the trait `ReplicationTarget` (read the token held for a replication; write rows, deletions and the token at once): `DatabaseTarget` for a Dovy-DB database in the same program, `SqlTarget` for a Dovy-DB or PostgreSQL server through the `postgres` driver (24.6).
+
+Status: specified on 2026-12-16; being built in `db/replicate`.
+
 ## 24.7 Caching, scheduling and resilience
 
 ```kotlin dovy
@@ -788,7 +809,7 @@ fun charge(payment: Payment): Result<Receipt> = gateway.charge(payment, idempote
 
 | Annotation | Effect |
 |---|---|
-| `@Cached(ttl, size)` | Keeps results per argument tuple. The arguments must implement `Hash`. Only `Ok` results of a `Result` are kept. Safe from every fiber. `cache.invalidate(exchangeRate)` clears it. The store is a trait, so an external cache can be plugged in |
+| `@Cached(ttl, size, store)` | Keeps results per argument tuple. The arguments must implement `Hash`. Only `Ok` results of a `Result` are kept. Safe from every fiber. `cache.invalidate(exchangeRate)` clears it. With `store`, the results go to the external store registered under that name (`cache.useStore`), such as a Dovy-Cache cluster shared by every instance |
 | `@Every(d)`, `@Cron(expr, zone)` | Runs a function of a component on a schedule, under the application's supervisor. A run that would overlap the previous one is skipped and logged |
 | `@Retry(times, delay, backoff)` | Retries a function returning `Result` when the error reports `isTransient`; other errors return at once. A retry repeats the call, so the function must be idempotent: a timeout does not mean the first attempt failed. Calls that change state elsewhere pass an idempotency key, as `charge` does above. |
 | `@Timeout(d)` | Cancels the call after `d` and returns `Err(TimedOut)` |
@@ -797,7 +818,7 @@ fun charge(payment: Payment): Result<Receipt> = gateway.charge(payment, idempote
 
 Each annotation is also a function in the `resilience`, `cache` and `schedule` modules, for use inside a body: `retry(times = 3) { gateway.charge(p) }`.
 
-**Status:** the `resilience` package is written in Dovy under `std/resilience/`: `retry`, `withTimeout` (the function form of `@Timeout`), the circuit `Breaker`, `RateLimiter` and `Bulkhead`, each safe to share between fibers, with `ResilienceError` for the calls they stop (`run/resilience.dovy`). The `schedule` package has `CronExpression` and a `Scheduler` that runs `every`, `after` and `cron` jobs on fibers until they are done or stopped, skipping and logging overlapped runs and logging failures (`run/schedule.dovy`), and the `cache` package has `Cache` with a size bound and a time to live, `getOrLoad` and `getOrTry` loading each key once at a time, and `memoize` (`run/cache.dovy`). The annotations are written in the same packages over 13.6 (`run/wrapping.dovy`): `@Cached`, `@Retry`, `@Timeout`, `@CircuitBreaker` and `@RateLimit` wrap free functions and methods, each with a cache, breaker or limiter of the function's own, which on a method every instance shares, as on a service; `@Every` and `@Cron` register their functions, which `schedule.scheduled()` gathers into a `Scheduler` to run, or to `start` in the background in a task scope. Several wrapping annotations nest in the order written, the first outermost. Not yet: `@Every` and `@Cron` on methods, `cache.invalidate(f)`, a pluggable cache store, and running `@Every` and `@Cron` under the application's supervisor without being asked.
+**Status:** the `resilience` package is written in Dovy under `std/resilience/`: `retry`, `withTimeout` (the function form of `@Timeout`), the circuit `Breaker`, `RateLimiter` and `Bulkhead`, each safe to share between fibers, with `ResilienceError` for the calls they stop (`run/resilience.dovy`). The `schedule` package has `CronExpression` and a `Scheduler` that runs `every`, `after` and `cron` jobs on fibers until they are done or stopped, skipping and logging overlapped runs and logging failures (`run/schedule.dovy`), and the `cache` package has `Cache` with a size bound and a time to live, `getOrLoad` and `getOrTry` loading each key once at a time, and `memoize` (`run/cache.dovy`). The annotations are written in the same packages over 13.6 (`run/wrapping.dovy`): `@Cached`, `@Retry`, `@Timeout`, `@CircuitBreaker` and `@RateLimit` wrap free functions and methods, each with a cache, breaker or limiter of the function's own, which on a method every instance shares, as on a service; `@Every` and `@Cron` register their functions, which `schedule.scheduled()` gathers into a `Scheduler` to run, or to `start` in the background in a task scope. Several wrapping annotations nest in the order written, the first outermost. `@Cached(store = "name")` keeps its results in the `cache.CacheStore` registered under that name with `cache.useStore`, three functions safe to share (`get`, `put`, `remove`), keyed by the function's name and its arguments in the binary encoding of 29.3, only `Ok` values of a `Result`; Dovy-Cache's `CacheClient` is one (`cacheStore(client)`), and the function keeps its results in the process until a store is registered (`run/cache_store.dovy`). Not yet: `@Every` and `@Cron` on methods, `cache.invalidate(f)`, stores named in `dovy.toml`, and running `@Every` and `@Cron` under the application's supervisor without being asked.
 
 ## 24.8 Observability
 

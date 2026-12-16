@@ -1,6 +1,6 @@
 # Caching in services
 
-Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, `@Cached`, and with `memoize` for a function value. Both work today, in one program; the Dovy-Cache server will become their shared store.
+Most caching in an application is a function whose results are worth keeping. Dovy does that with one annotation, `@Cached`, and with `memoize` for a function value. Both work today, in one program, and `@Cached` can keep its results in a Dovy-Cache cluster shared by every instance of a service.
 
 ## @Cached (works today)
 
@@ -39,23 +39,34 @@ let slowSquare = cache.memoize(size = 10) { n: Int -> n * n }
 print("${slowSquare(7)} ${slowSquare(7)}")    // 49 49, computed once
 ```
 
-## A cache shared by every instance (planned)
+## A cache shared by every instance (works today)
 
-> **Planned.** A pluggable store for `@Cached` and `cache.invalidate(f)` are specified (chapter 24.7 of the specification) and not built yet.
-
-A service running on several machines wants one cache, not one per process. The store behind `@Cached` is a trait, and Dovy-Cache is its first remote store:
+A service running on several machines wants one cache, not one per process. `@Cached(store = "name")` keeps its results in the store registered under that name, and a Dovy-Cache client is such a store:
 
 ```kotlin dovy preview
-@Cached(ttl = 10min, store = "orders-cache")
-fun exchangeRate(from: Currency, to: Currency): Result<Decimal> = ratesApi.get(from, to)
+import cache
+import cache.{Cached}
+import dovycache.{CacheClient, cacheStore}
+
+@Cached(ttl = 10min, store = "rates")
+fun exchangeRate(from: String, to: String): Result<f64, RateError> = ratesApi.get(from, to)
+
+fun main() {
+    let client = CacheClient.connect("cache1", 7301, prefix = "orders:")
+    cache.useStore("rates", cacheStore(client))
+    print(exchangeRate("EUR", "USD"))    // computed, then kept in the cluster
+}
 ```
 
-```toml
-[cache.orders-cache]
-url = "dovy-cache://cache1:6379,cache2:6379,cache3:6379"
-```
+- The key is the function's name and its arguments in Dovy's binary encoding, under the client's `prefix`; the value is the result in the same encoding, sent with `SET ... PX` when `ttl` is given. The arguments and the result must be able to cross machines (values, enums, collections and the like).
+- Of a function returning `Result`, only `Ok` values are kept.
+- Until a store is registered under the name, and after `cache.dropStore(name)`, the function keeps its results in the process, as without `store`.
+- `CacheClient` sends each command to the node that owns the key's slot, learned from `MOVED` answers, waits out `TRYAGAIN`, and keeps its connections for the next call. It speaks RESP2, so it works against a Redis server or cluster too.
+- A store is a `cache.CacheStore`: three functions, `get`, `put` and `remove`, safe to share between fibers, so any client can be one.
 
-Values cross the network in Dovy's binary encoding, keys are derived from the function and its arguments, and `cache.invalidate(exchangeRate)` drops every entry of a function across the cluster.
+Tested by `cache/core/src/cluster_test.dovy` (a three-node cluster shared by two clients) and the conformance program `tests/conformance/run/cache_store.dovy`.
+
+Not yet: `cache.invalidate(f)` to drop every entry of a function across the cluster, and stores named in `dovy.toml`.
 
 ---
 

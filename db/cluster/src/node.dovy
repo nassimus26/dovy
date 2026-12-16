@@ -138,19 +138,22 @@ internal value VoteReply(leader: Int, served: Bool, vote: Bool, error: String = 
 // Each range's last applied entry, and the votes of recent entries.
 shared class RangeState() {
     var applied = Map<Int, Int>()
-    var votes = Map<String, Bool>()
+    // Each vote with the fingerprint of the entry that cast it: after a
+    // change of leader another entry can take the index a proposal was
+    // given, and its vote must not answer for the lost proposal.
+    var votes = Map<String, (Int, Bool)>()
 
     internal fun appliedOf(range: Int): Int = applied[range] ?? 0
 
-    internal fun reached(range: Int, index: Int, vote: Bool?) {
+    internal fun reached(range: Int, index: Int, vote: Bool?, data: Bytes) {
         applied[range] = index
         if vote != null {
-            votes["$range/$index"] = vote
+            votes["$range/$index"] = (fingerprint(data), vote)
         }
         // Only the node that proposed an entry takes its vote: drop the
         // ones nobody took, long applied.
         if votes.count > 8192 {
-            var keep = Map<String, Bool>()
+            var keep = Map<String, (Int, Bool)>()
             for (k, v) in votes {
                 let parts = k.split("/")
                 let r = parts[0].toInt() ?? 0
@@ -173,8 +176,12 @@ shared class RangeState() {
     }
 
     // The vote of entry `index` of `range`, null when this node never
-    // applied it itself (it copied the range past it from another).
-    internal fun takeVote(range: Int, index: Int): Bool? = votes.remove("$range/$index")
+    // applied it itself (it copied the range past it from another), or
+    // when the entry applied there is not `data`.
+    internal fun takeVote(range: Int, index: Int, data: Bytes): Bool? {
+        let (print, vote) = votes.remove("$range/$index") ?? return null
+        return if print == fingerprint(data) { vote } else { null }
+    }
 }
 
 // The leader each range last named, so calls go to it first.
@@ -210,6 +217,19 @@ shared class PeerList(first: List<RaftPeer>) {
 
     internal fun leave(id: Int) {
         leaving.add(id)
+    }
+
+    internal fun isLeaving(id: Int): Bool = leaving.contains(id)
+
+    // Whether `gap` has passed since the last repair, starting one if so.
+    var repairedAt = 0
+
+    internal fun due(now: Int, gap: Int): Bool {
+        if now - repairedAt < gap {
+            return false
+        }
+        repairedAt = now
+        return true
     }
 }
 
@@ -338,17 +358,31 @@ pub shared class ClusterDatabase(
         for r in mine {
             must(node.keepBounds(r))
         }
+        // The Raft service never waits for the applier: committed entries
+        // are moved at once from its channel to a backlog without bound.
+        // (While the applier copied a range from its leader after a
+        // snapshot, a full channel stopped the service itself: no ticks,
+        // no votes, so ranges this node had just joined lost their
+        // majority, and the copy waited on the stopped service.)
+        let backlog = Backlog()
+        node.applier.spawn {
+            while true {
+                let c = feed.receive() ?? break
+                backlog.put(c)
+            }
+            backlog.close()
+        }
         node.applier.spawn {
             // Entries that arrived together are applied in one local
             // transaction: one engine commit for many entries.
             var held: Committed? = null
             while true {
-                let first = held ?? (feed.receive() ?? break)
+                let first = held ?? (backlog.take() ?? break)
                 held = null
                 var batch = [first]
                 if not first.snapshot {
                     while batch.count < 128 {
-                        let more = feed.tryReceive() ?? break
+                        let more = backlog.tryTake() ?? break
                         if more.snapshot {
                             held = more
                             break
@@ -366,7 +400,7 @@ pub shared class ClusterDatabase(
                             if votes[i] ?? false {
                                 node.afterSplit(e.group, e.data)
                             }
-                            state.reached(e.group, e.index, votes[i])
+                            state.reached(e.group, e.index, votes[i], e.data)
                             i += 1
                         }
                         continue
@@ -390,7 +424,7 @@ pub shared class ClusterDatabase(
                         if vote ?? false {
                             node.afterSplit(c.group, c.data)
                         }
-                        state.reached(c.group, c.index, vote)
+                        state.reached(c.group, c.index, vote, c.data)
                     }
                 }
             }
@@ -428,7 +462,7 @@ pub shared class ClusterDatabase(
     override fun placeKeys(start: Bytes, end: Bytes?, factor: Int): Result<Unit, DbError> = replicate(start, end, factor)
 
     // Start a transaction, run from this node over every range.
-    pub fun begin(): ClusterTransaction = ClusterTransaction(self, "${id}-${ids.take()}")
+    pub fun begin(): ClusterTransaction = ClusterTransaction(self, "${id}-${ids.boot}-${ids.take()}")
 
     // Run `body` in a transaction and commit it, again after a
     // serialization failure, up to `attempts` times.
@@ -735,7 +769,8 @@ pub shared class ClusterDatabase(
         if prep != null and not fits(layout().range(req.range), prep) {
             return Ok(binary.encode(VoteReply(id, true, false, MOVED)))
         }
-        let p = service.propose(req.range, binary.encode(req.entry), term = status.term, limit = limit)
+        let proposed = binary.encode(req.entry)
+        let p = service.propose(req.range, proposed, term = status.term, limit = limit)
         if p.unknown {
             return Ok(binary.encode(VoteReply(id, true, false, p.error ?? "", unknown = true)))
         }
@@ -752,7 +787,7 @@ pub shared class ClusterDatabase(
         // unknown to the caller rather than guessed. (A guessed "no" on an
         // anchor's commit decision made the coordinator abort the other
         // ranges of a transaction the anchor had committed.)
-        let vote = state.takeVote(req.range, p.index) ?? return Ok(binary.encode(VoteReply(id, true, false, "the entry's vote is not known here", unknown = true)))
+        let vote = state.takeVote(req.range, p.index, proposed) ?? return Ok(binary.encode(VoteReply(id, true, false, "the entry's vote is not known here", unknown = true)))
         return Ok(binary.encode(VoteReply(id, true, vote)))
     }
 
@@ -1020,7 +1055,7 @@ pub shared class ClusterDatabase(
     // returns stops it.
     pub fun rebalanceOnMembership(grace: Duration = Duration(10000000000), every: Duration = Duration(500000000), by: Balance = Balance.Ranges): cluster.Rebalancer {
         let me = self
-        return cluster.rebalancing(on, DATABASE_LABEL, grace, every) { change, coordinating ->
+        let react: shared (MemberChange, Bool) -> Unit = { change, coordinating ->
             match change {
                 MemberChange.Joined(n) -> {
                     let joined = databaseId(n) ?? return
@@ -1034,12 +1069,69 @@ pub shared class ClusterDatabase(
                 }
                 MemberChange.Lost(n) -> {
                     let lost = databaseId(n) ?? return
+                    // A node that restarted is a new member under the same
+                    // id: the loss of its earlier self is no loss.
+                    if me.liveIds().contains(lost) {
+                        return
+                    }
+                    // Every node notes the loss, so whichever node
+                    // coordinates later still copies its ranges back.
+                    me.known.leave(lost)
                     if coordinating {
                         _ = retrying { me.drain(lost) }
                     }
                 }
             }
         }
+        // A loss whose ranges were not all copied back (a move failed while
+        // leaders changed, or the coordinator itself went away): the
+        // coordinator tries again, at most once a second.
+        let idle: shared (Bool) -> Unit = { coordinating ->
+            if coordinating and me.known.due(__monotonicNanos(), 1000000000) {
+                _ = me.repair()
+            }
+        }
+        return cluster.watching(on, DATABASE_LABEL, grace, every, react, idle)
+    }
+
+    // How the Raft groups of the ranges this node runs stand, in one line:
+    // role, term, leader, commit index and members, for diagnostics.
+    pub fun describeGroups(): String {
+        var out = List<String>()
+        for r in layout().ranges {
+            let st = service.status(r.id) ?? continue
+            out.add("r${r.id}:${st.role} t${st.term} L${st.leader} c${st.commit} m${st.membership}")
+        }
+        return out.join(" ")
+    }
+
+    // The database ids of the members this node sees alive.
+    internal fun liveIds(): Set<Int> {
+        var live = Set<Int>()
+        for n in on.nodes(DATABASE_LABEL) {
+            let i = databaseId(n) ?? continue
+            live.add(i)
+        }
+        return live
+    }
+
+    // Copy back the ranges still held by nodes that left: those this node
+    // saw lost, and those no live member knows of; the number of moves.
+    pub fun repair(): Result<Int, DbError> {
+        let live = liveIds()
+        var gone = Set<Int>()
+        for r in layout().ranges {
+            for n in r.replicas {
+                if not live.contains(n) and (known.isLeaving(n) or nodeOf(n) == null) {
+                    gone.add(n)
+                }
+            }
+        }
+        var moves = 0
+        for n in gone {
+            moves += drain(n)?
+        }
+        return Ok(moves)
     }
 
     // Move ranges between nodes until no move evens them out further, by
@@ -1178,6 +1270,7 @@ pub shared class ClusterDatabase(
         known.leave(node)
         let targets = known.placeable()
         var moves = 0
+        var failed: DbError? = null
         for r in layout().rangesOf(node) {
             let l = layout()
             let def = l.range(r.id) ?? continue
@@ -1193,9 +1286,21 @@ pub shared class ClusterDatabase(
             if best == 0 {
                 continue
             }
-            if move(r.id, node, best)? {
-                moves += 1
+            // A failed move does not stop the others; the first failure is
+            // returned once every range was tried.
+            match move(r.id, node, best) {
+                Ok(true) -> {
+                    moves += 1
+                }
+                Ok(false) -> {}
+                Err(e) -> {
+                    failed ??= e
+                }
             }
+        }
+        let e = failed
+        if e != null {
+            return Err(e)
         }
         return Ok(moves)
     }
@@ -1553,7 +1658,15 @@ pub shared class ClusterDatabase(
                 target = def.replicas[turn % def.replicas.count]
             }
             turn += 1
-            let node = nodeOf(target) ?? return Err(DbError(DbErrorKind.Schema, "no node $target"))
+            // A replica this node no longer knows (lost, and not yet
+            // replaced in the layout) is passed over for the others.
+            let node = nodeOf(target) ?? {
+                leaders.set(range, 0)
+                if def.replicas.all({ nodeOf(it) == null }) {
+                    return Err(DbError(DbErrorKind.Io, "no replica of range $range is known here", "08006"))
+                }
+                continue
+            }
             match on.call(node, name, payload, Duration(2000000000)) {
                 Ok(bytes) -> {
                     let hint = leaderIn(name, bytes)
@@ -1621,8 +1734,57 @@ internal fun leaderIn(name: String, bytes: Bytes): Hint {
     return Hint(r.leader, r.served, r.error == MOVED)
 }
 
+// Committed entries on their way from the Raft service to the applier, in
+// order; `take` waits for one, and gives null once closed and empty.
+shared class Backlog() {
+    var items = List<Committed>()
+    var head = 0
+    var closed = false
+
+    internal fun put(c: Committed) {
+        items.add(c)
+    }
+
+    internal fun close() {
+        closed = true
+    }
+
+    internal fun take(): Committed? {
+        waitUntil { head < items.count or closed }
+        return tryTake()
+    }
+
+    internal fun tryTake(): Committed? {
+        if head >= items.count {
+            return null
+        }
+        let c = items[head]
+        head += 1
+        if head >= 1024 and head * 2 >= items.count {
+            items = items.drop(head)
+            head = 0
+        }
+        return c
+    }
+}
+
+// FNV-1a over the bytes of an entry.
+internal fun fingerprint(data: Bytes): Int {
+    var h = -3750763034362895579
+    for b in data {
+        h = (h ^ Int(b)).wrappingMul(1099511628211)
+    }
+    return h
+}
+
+// Transaction names are recorded in the ranges (`Q/t/<range>/<txn>`) and
+// outlive the node that chose them: each start of a node takes a fresh
+// random prefix, so a restarted node never reuses the name of a
+// transaction it ran before (a one-phase commit that found the old
+// record "C" was acknowledged without being applied).
 shared class TxnIds() {
     var next = 0
+    pub let boot: String = crypto.random(6).hex()
 
     internal fun take(): Int {
         next += 1

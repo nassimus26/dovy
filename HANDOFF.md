@@ -541,8 +541,24 @@ that compares their dumps.
    needs `lldb-dap` and skips without it. Both adapters now end an
    lldb-dap that does not leave within 5 s of its input closing
    (LLVM 18 hangs there now and then, which left debuggers behind).
-   Still only in `dovy`: `migrate` (CLAIMED 16 Dec by the thread on
-   branch `claude/project-thread-sv90ll`).
+   `dovyc migrate` is done (16 Dec): `compiler/src/migratecmd.dovy`
+   (migrate.rs): `kit`, `profile` and `--from python FILES`. `dovy`
+   carries the kit's files; `dovyc` reads them beside its standard
+   library (`spec`, `docs`, `tests/porting` next to `std`), and says so
+   when they are not there. `py_profile.py` and `py_units.py` are copies
+   in compiler/src, like the kernel and the fibers plugin (test
+   `the_scripts_dovyc_carries_are_those_of_dovy`). The pipeline needed
+   `dovyc check [PATH]` (load, check, lower, print, build nothing),
+   which was missing and is in build.dovy now. Tests:
+   `dovyc_migrates_python_as_dovy_does` (selfhost_unit, with
+   tests/porting/migrate/fake_model.py as the model) and
+   compiler/src/migrate_test.dovy.
+   Fixed on the way in hir/packages.dovy (`item`): a function of a
+   test file that named a private type of its project in its signature
+   was refused by `dovyc` alone (19.2).
+   Every command of `dovy` is now in `dovyc`. Still only in `dovy`:
+   `check --watch` and `check --effects NAME` (both CLAIMED 16 Dec by
+   the thread on branch `claude/project-thread-sv90ll`).
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
@@ -900,11 +916,16 @@ that compares their dumps.
    focused item kept built, changed state retained, reach by index, key,
    cell or declared label), the display list and CPU reference
    rasterizer with PNG golden images (`toMatchGolden`, `dovy test
-   --update-goldens`, images in `ui/core/goldens/`).
+   --update-goldens`, images in `ui/core/goldens/`), themes, `provide`/
+   `ambient`, `ErrorBoundary`. M2 step 2 (call sites for the program's
+   own `@View` functions) needs the wrap to add a hidden `@CallSite`
+   parameter in both compilers, with signatures and ids kept identical:
+   deferred, the next compiler task of this lane.
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
-   identity is function name + ordinal until the compiler pass (M2) gives
-   real call sites. Before pushing ui code, run the selfhost tests: they
+   built-in components get their identity from `@CallSite` parameters
+   (both compilers, 13.2); a program's own `@View` functions still use
+   name + ordinal until the wrap passes a site too (M2 step 2). Before pushing ui code, run the selfhost tests: they
    compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
    block and `Reach.Scroll` (M4), the
    `@View` compiler pass in both compilers (M2), theme and full component
@@ -936,12 +957,39 @@ that compares their dumps.
    --no-latency --clients 1`. Strings, incr, zset and stream pass fully;
    list 246/248, set 113/115, hash 73/75; `unit/sort` needs `EVAL`;
    keyspace and stream-cgroups have a few gaps (entries-read shown as nil,
-   COPY of a stream's node count, consumer active-time). Left, in order:
-   the cluster (hash slots, a Raft group per slot range on
-   `cluster.consensus`, MOVED/ASK, online resharding), persistence on
-   Dovy-DB's log, the `cache` backend for `@Cached`, keyspace
-   notifications and CLIENT TRACKING, redis-py's suite, benchmarks against
-   Redis (in the cloud), simulated fault runs.
+   COPY of a stream's node count, consumer active-time). The cluster
+   (`cache/core/src/cluster.dovy`, tests in `cluster_test.dovy`): a
+   metadata Raft group (1) on every node holds the layout as
+   `MetaCommand`s; data groups (100 on) own slot ranges, each kept on
+   `replicas` nodes, and each group's keys sit in a `Db` of their own on a
+   node (`Spaces`), so a group's log only touches its own keys. Writes go
+   through `CacheLink.write` to the group's leader; replicas apply with
+   the same time and seed. A slot moves by EXPORTSLOTS (the old group
+   freezes it), IMPORTSLOTS, meta `Move`, DROPSLOTS, `Settled`, each step
+   idempotent and driven by the metadata leader. The metadata leader's
+   `reconcile` makes live labelled nodes (`cacheLabels(id)`) voters, moves
+   lost nodes' replicas, gives a new node a group (`AddGroup`) and spreads
+   slots; every node hands groups it leads beyond its share to a replica
+   (`RaftService.transferLeader`, added to std). `dovy-cache --node-id N
+   --cluster HOST:PORT --seeds ... [--join]` runs a node; redis-cli -c and
+   redis-py's `RedisCluster` kept every key through a join and a kill -9
+   (replicas must be 3: a group of 2 stops when one is lost).
+   Persistence: `--dir` / `CacheOptions.logs` keeps the groups' FileLogs;
+   a restarting node opens the groups it has `group-N` dirs of (`Local`),
+   applies metadata side effects only after it replayed to the META
+   leader's commit (`settleLocal`); whole-cluster restart tested.
+   `client.dovy`: `CacheClient` (shared class, follows MOVED, keeps
+   connections; I/O outside its lock) and `cacheStore(client)`, the
+   `cache.CacheStore` (a value of three shared functions, in std/cache)
+   behind `@Cached(store = "name")` registered with `cache.useStore`.
+   `cluster_test.dovy` writes `@cache.Cached` (not `import cache.{Cached}`):
+   in the library view dovyc reports an annotation import used only in a
+   test file as unused and the Rust compiler does not (selfhost warnings).
+   Left, in order: compacting group logs into snapshots, follower reads,
+   `cache.invalidate(f)`, keyspace
+   notifications and CLIENT TRACKING, redis-py's own suite, benchmarks
+   against the latest Redis (in the cloud), simulated fault runs from a
+   seed.
 
 11. **5.4 Dovy-AI** (cloud thread, 15-16 Dec; `std/tensor`, `std/ml`,
    `std/learn`, `bench/ai`, `ai/docs`). Done this lane: the AI suite
@@ -961,10 +1009,13 @@ that compares their dumps.
    PyPI (download.pytorch.org is blocked): `python3 -m venv /opt/torchenv
    && /opt/torchenv/bin/pip install torch numpy scikit-learn`. Release
    builds of the `ml_*` conformance programs take 5 to 10 minutes each
-   in the 4-core container. Left, in order: CNN speed (unfold, fold and
-   max-pooling are scalar loops; the weight gradient's skinny product),
-   the typed `python.sklearn` binding, MLIR and fusion, the `gpu`
-   package with CUDA and Metal, genta.
+   in the 4-core container. `Conv2d` unfolds into `[c*k*k, positions]`
+   rows (`unfoldRows`/`foldRows`, runs copied in lanes) and multiplies
+   `weight @ columns`; trees keep each node's rows in order of every
+   feature (`presorts`) or sort with `sortPairs`. Left, in order: fewer
+   allocations per step (every op allocates its result), the typed
+   `python.sklearn` binding, MLIR and fusion, the `gpu` package with
+   CUDA and Metal, genta.
 
 ## Deploying dovy.cc
 

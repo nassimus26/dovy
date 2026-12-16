@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+@Serial
+@Timeout(600s)
+test "a cluster under churn (joins, crashes, losses, partitions) keeps every acknowledged transfer on every live node" {
+    let r = clusterChaos(ChaosConfig(nodes = 3, maxNodes = 5, writers = 8, rounds = 6, seed = 5))
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+    assert r.ok
+    assert r.counters["transfers"] ?? 0 > 20
+}

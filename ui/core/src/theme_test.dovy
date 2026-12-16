@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Themes, ambient values and error boundaries (30.2, 30.5).
+
+value Units(name: String) {}
+
+@View
+fun Distance(meters: Int) {
+    let u = ambient<Units>()
+    Text(if u.name == "km" then "${meters / 1000} km" else "$meters m")
+}
+
+@View
+fun Trip(units: State<Units>) {
+    provide(units.value) {
+        Column {
+            Distance(12000)
+            Text("static")
+        }
+    }
+}
+
+test "an ambient value reaches the components below, and a change reruns its readers" {
+    var cell: State<Units>? = null
+    let screen = render {
+        let u = state(Units("m"))
+        cell = u
+        Trip(u)
+    }
+    expect(screen.find(byText("12000 m"))).toFindOne()
+    (cell ?? fail("no state")).value = Units("km")
+    expect(screen.find(byText("12 km"))).toFindOne()
+}
+
+test "an ambient with no provider fails, naming the component" {
+    let r = catchFailure { render { Distance(5) } }
+    let message = match r {
+        Ok(_)  -> ""
+        Err(f) -> f.message
+    }
+    assert(message.contains("ambient<") and message.contains("Distance"))
+}
+
+@View
+fun Themed() {
+    let t = theme()
+    Text(if t == Theme.dark then "dark" else "light")
+}
+
+test "the theme is an ambient every component reads, and changing it restyles the window" {
+    let screen = render(width = 200, height = 100) { Themed() }
+    expect(screen.find(byText("light"))).toFindOne()
+    assert(screen.image().at(150, 80) == Theme.light.palette.paper)
+    screen.window.setTheme(Theme.dark)
+    expect(screen.find(byText("dark"))).toFindOne()
+    assert(screen.image().at(150, 80) == Theme.dark.palette.paper)
+}
+
+@View
+fun Fragile(n: State<Int>) {
+    Column {
+        Text("header")
+        ErrorBoundary(fallback = { msg -> Text("could not show the total") }) {
+            Text("before")
+            let parts = [1, 2, 3]
+            Text("total ${parts[n.value]}")
+        }
+        Button("Next") { n.value = 0 }
+    }
+}
+
+test "an error boundary shows its fallback, and the rest of the window keeps working" {
+    let screen = render {
+        let n = state(7)
+        Fragile(n)
+    }
+    expect(screen.find(byText("could not show the total"))).toFindOne()
+    expect(screen.find(byText("before"))).toFindNone()
+    expect(screen.find(byText("header"))).toFindOne()
+    assert(screen.window.problems.count == 1)
+    screen.find(byLabel("Next")).click()
+    expect(screen.find(byText("total 1"))).toFindOne()
+    expect(screen.find(byText("could not show the total"))).toFindNone()
+}

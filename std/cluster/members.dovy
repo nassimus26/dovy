@@ -107,6 +107,18 @@ pub fun rebalancing(
     grace: Duration = Duration(10000000000),
     every: Duration = Duration(500000000),
     react: shared (MemberChange, Bool) -> Unit,
+): Rebalancer = watching(on, label, grace, every, react, { _ -> })
+
+// As `rebalancing`, and call `idle` after every look, with whether this
+// node coordinates: the coordinator can finish there what a change left
+// undone, such as a node lost while another node coordinated.
+pub fun watching(
+    on: Cluster,
+    label: String?,
+    grace: Duration,
+    every: Duration,
+    react: shared (MemberChange, Bool) -> Unit,
+    idle: shared (Bool) -> Unit,
 ): Rebalancer {
     let view = MemberView()
     view.start(on.nodes(label))
@@ -120,6 +132,10 @@ pub fun rebalancing(
             for change in view.changes(on.nodes(label), __monotonicNanos(), grace.nanos) {
                 react(change, coordinates(on, label))
             }
+            if view.isStopped() {
+                break
+            }
+            idle(coordinates(on, label))
         }
     }
     return Rebalancer(view, scope)
