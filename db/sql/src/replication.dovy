@@ -120,7 +120,7 @@ pub fun decodeReplication(b: Bytes): ReplicationDef {
 pub fun replicationDefs(kv: any Kv): Result<List<ReplicationDef>, DbError> {
     var out = List<ReplicationDef>()
     for e in Catalog([ReplicationDefs()]).list(kv)? {
-        if e.model == "replication" {
+        if e.model == "replication" and e.name.startsWith(REPLICATION_ENTRY) {
             out.add(decodeReplication(e.definition))
         }
     }
