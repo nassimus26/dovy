@@ -14,6 +14,7 @@ internal const ERR_REQUEST_TIMED_OUT: Int = 7
 internal const ERR_MESSAGE_TOO_LARGE: Int = 10
 internal const ERR_COORDINATOR_NOT_AVAILABLE: Int = 15
 internal const ERR_NOT_COORDINATOR: Int = 16
+internal const ERR_TRANSACTIONAL_ID_NOT_FOUND: Int = 105
 internal const ERR_INVALID_TOPIC_EXCEPTION: Int = 17
 internal const ERR_RECORD_LIST_TOO_LARGE: Int = 18
 internal const ERR_INVALID_REQUIRED_ACKS: Int = 21
@@ -65,6 +66,10 @@ internal const API_ADD_OFFSETS_TO_TXN: Int = 25
 internal const API_END_TXN: Int = 26
 internal const API_TXN_OFFSET_COMMIT: Int = 28
 internal const API_DESCRIBE_CONFIGS: Int = 32
+internal const API_DESCRIBE_CLUSTER: Int = 60
+internal const API_DESCRIBE_PRODUCERS: Int = 61
+internal const API_DESCRIBE_TRANSACTIONS: Int = 65
+internal const API_LIST_TRANSACTIONS: Int = 66
 
 // An API the broker serves, with the versions it accepts. Every version
 // listed is one whose request and response the broker reads and writes in
@@ -73,20 +78,20 @@ internal const API_DESCRIBE_CONFIGS: Int = 32
 internal value Api(internal key: Int, internal min: Int, internal max: Int, internal flexibleFrom: Int)
 
 internal fun apis(): List<Api> = [
-    Api(API_PRODUCE, 3, 8, 9),
-    Api(API_FETCH, 4, 11, 12),
-    Api(API_LIST_OFFSETS, 1, 5, 6),
-    Api(API_METADATA, 0, 8, 9),
+    Api(API_PRODUCE, 3, 11, 9),
+    Api(API_FETCH, 4, 12, 12),
+    Api(API_LIST_OFFSETS, 1, 10, 6),
+    Api(API_METADATA, 0, 12, 9),
     Api(API_OFFSET_COMMIT, 2, 7, 8),
     Api(API_OFFSET_FETCH, 1, 5, 6),
-    Api(API_FIND_COORDINATOR, 0, 2, 3),
+    Api(API_FIND_COORDINATOR, 0, 6, 3),
     Api(API_JOIN_GROUP, 0, 5, 6),
     Api(API_HEARTBEAT, 0, 3, 4),
     Api(API_LEAVE_GROUP, 0, 3, 4),
     Api(API_SYNC_GROUP, 0, 3, 4),
     Api(API_DESCRIBE_GROUPS, 0, 4, 5),
     Api(API_LIST_GROUPS, 0, 2, 3),
-    Api(API_API_VERSIONS, 0, 3, 3),
+    Api(API_API_VERSIONS, 0, 4, 3),
     Api(API_CREATE_TOPICS, 0, 4, 5),
     Api(API_DELETE_TOPICS, 0, 3, 4),
     Api(API_DELETE_RECORDS, 0, 1, 2),
@@ -96,6 +101,10 @@ internal fun apis(): List<Api> = [
     Api(API_END_TXN, 0, 2, 3),
     Api(API_TXN_OFFSET_COMMIT, 0, 2, 3),
     Api(API_DESCRIBE_CONFIGS, 0, 3, 4),
+    Api(API_DESCRIBE_CLUSTER, 0, 1, 0),
+    Api(API_DESCRIBE_PRODUCERS, 0, 0, 0),
+    Api(API_DESCRIBE_TRANSACTIONS, 0, 0, 0),
+    Api(API_LIST_TRANSACTIONS, 0, 2, 0),
 ]
 
 internal fun apiOf(key: Int): Api? {

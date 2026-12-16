@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+test "transactional id patterns match like Java's regular expressions" {
+    assert matchesPattern("orders-1", "orders-.*")
+    assert matchesPattern("orders-1", ".*-1")
+    assert matchesPattern("orders-1", "orders-1")
+    assert matchesPattern("orders-1", "o.ders-.")
+    assert matchesPattern("", ".*")
+    assert matchesPattern("aaa", "a*")
+    assert not matchesPattern("orders-12", "orders-.")
+    assert not matchesPattern("payments-1", "orders-.*")
+    assert not matchesPattern("orders", "orders-.*")
+}

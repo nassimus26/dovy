@@ -524,6 +524,15 @@ internal shared class Partition(internal db: Database, internal topic: String, i
 
     internal fun replicaList(): List<Int> = replicas
 
+    // The producers that wrote here, by producer id.
+    internal fun producerList(): List<(Int, ProducerState)> {
+        var out = List<(Int, ProducerState)>()
+        for (id, s) in producers {
+            out.add((id, s))
+        }
+        return out
+    }
+
     // What the log cleaner works from.
     internal fun cleanView(): CleanView = CleanView(entries, lastStable(), aborted, cleanedTo)
 
