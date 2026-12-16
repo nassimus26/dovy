@@ -461,12 +461,11 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if link != null or inMulti or subscriptions > 0 or not authenticated {
             return false
         }
-        let cmd = text(a[0]).lower()
-        if isConnectionCommand(cmd) {
+        let spec = lookupCommand(a[0]) ?? return false
+        if isConnectionCommand(spec.name) {
             return false
         }
-        let spec = commandSpec(cmd) ?? return false
-        return arityOk(spec, a.count) and not spec.has("blocking")
+        return arityOk(spec, a.count) and not spec.blocking
     }
 
     fun reply(r: Reply) {

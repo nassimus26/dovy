@@ -349,14 +349,26 @@ pub shared class Store(databases: Int = 16) {
 
     // Runs pipelined commands under one hold of the lock, as Redis runs
     // what one read brought; a bug in one answers that one with an error.
+    // The batch shares one reading of the clock, as Redis's commands share
+    // the time cached for one turn of its event loop.
     pub fun runBatch(db: Int, batch: List<List<Bytes>>, proto: Int): List<Reply> {
         var out: List<Reply> = []
-        for a in batch {
-            let now = nowMillis()
-            out.add(match catchFailure({ runOne(db, a, proto, now) }) {
-                Ok(r) -> r
-                Err(f) -> err("internal error in '${text(a[0])}': ${f.message}")
+        let now = nowMillis()
+        var i = 0
+        while i < batch.count {
+            let ran = catchFailure({
+                while i < batch.count {
+                    out.add(runOne(db, batch[i], proto, now))
+                    i += 1
+                }
             })
+            match ran {
+                Err(f) -> {
+                    out.add(err("internal error in '${text(batch[i][0])}': ${f.message}"))
+                    i += 1
+                }
+                Ok(_) -> {}
+            }
         }
         return out
     }
@@ -430,13 +442,13 @@ pub shared class Store(databases: Int = 16) {
     // Runs one command and keeps its statistics; `rerun` is a blocked
     // command run again, which Redis counts as one call.
     fun runOne(db: Int, a: List<Bytes>, proto: Int, now: Int, rerun: Bool = false): Reply {
-        let name = text(a[0]).lower()
-        let spec = commandSpec(name)
+        let spec = lookupCommand(a[0])
         if spec == null {
             let r = unknownCommand(a)
             countError(r)
             return r
         }
+        let name = spec.name
         if not arityOk(spec, a.count) {
             let r = wrongArity(name)
             countCommand(name, 0, 0, 1, 0)
@@ -446,7 +458,7 @@ pub shared class Store(databases: Int = 16) {
         if not rerun {
             commands += 1
         }
-        if spec.has("denyoom") and maxMemory > 0 and not freeMemory(now) {
+        if spec.denyoom and maxMemory > 0 and not freeMemory(now) {
             let r = Reply.Error("OOM command not allowed when used memory > 'maxmemory'.")
             countCommand(name, 0, 0, 1, 0)
             countError(r)
@@ -454,7 +466,7 @@ pub shared class Store(databases: Int = 16) {
         }
         let t0 = __monotonicNanos()
         let reply = execute(db, a, proto, now, name, spec)
-        let waiting = spec.has("blocking") and keepsWaiting(reply)
+        let waiting = spec.blocking and keepsWaiting(reply)
         let failed = isError(reply)
         if failed {
             countError(reply)
@@ -477,7 +489,7 @@ pub shared class Store(databases: Int = 16) {
             let changed = if name == "sort" { keys.drop(1) } else { keys }
             // A blocking command that found nothing changed nothing:
             // waking the other blocked clients would only wake this one.
-            let idle = spec.has("blocking") and keepsWaiting(reply)
+            let idle = spec.blocking and keepsWaiting(reply)
             if not isError(reply) and not idle and changed.count > 0 {
                 touchedKeys(db, changed)
             }
