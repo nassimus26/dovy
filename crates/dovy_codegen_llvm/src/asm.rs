@@ -111,6 +111,59 @@ pub fn dot_features(cpu: Option<&str>, triple: &Triple) -> DotFeatures {
     }
 }
 
+/// The instruction-set features of code built for `triple` and `cpu`, as
+/// `Target.cpuHas` names them, from what clang defines; the target's
+/// baseline if clang cannot be asked.
+pub fn cpu_features(cpu: Option<&str>, triple: &Triple) -> Vec<String> {
+    let arm = matches!(triple.architecture, target_lexicon::Architecture::Aarch64(_));
+    let baseline: Vec<String> =
+        if arm { vec!["neon".into(), "fma".into()] } else { vec!["sse".into(), "sse2".into()] };
+    let Ok(clang) = find_clang() else { return baseline };
+    let mut command = Command::new(clang);
+    command.args(["-target", &super::llvm_triple(triple), "-E", "-dM", "-x", "c"]).args(cpu_flag(cpu, triple));
+    command.arg(if cfg!(windows) { "NUL" } else { "/dev/null" });
+    let Ok(out) = command.stdin(std::process::Stdio::null()).output() else { return baseline };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let defined: std::collections::HashSet<&str> = text.lines().filter_map(|l| l.split_whitespace().nth(1)).collect();
+    if defined.is_empty() {
+        return baseline;
+    }
+    CPU_MACROS.iter().filter(|(m, _)| defined.contains(m)).map(|(_, name)| (*name).to_string()).collect()
+}
+
+/// clang's macro for each feature `Target.cpuHas` knows.
+const CPU_MACROS: &[(&str, &str)] = &[
+    ("__SSE__", "sse"),
+    ("__SSE2__", "sse2"),
+    ("__SSE3__", "sse3"),
+    ("__SSSE3__", "ssse3"),
+    ("__SSE4_1__", "sse4.1"),
+    ("__SSE4_2__", "sse4.2"),
+    ("__POPCNT__", "popcnt"),
+    ("__AVX__", "avx"),
+    ("__AVX2__", "avx2"),
+    ("__FMA__", "fma"),
+    ("__F16C__", "f16c"),
+    ("__BMI2__", "bmi2"),
+    ("__AVX512F__", "avx512f"),
+    ("__AVX512BW__", "avx512bw"),
+    ("__AVX512VL__", "avx512vl"),
+    ("__AVX512VNNI__", "avx512vnni"),
+    ("__AVX512BF16__", "avx512bf16"),
+    ("__AVX512FP16__", "avx512fp16"),
+    ("__AVXVNNI__", "avxvnni"),
+    ("__AMX_TILE__", "amx"),
+    ("__ARM_NEON", "neon"),
+    ("__ARM_FEATURE_FMA", "fma"),
+    ("__ARM_FEATURE_DOTPROD", "dotprod"),
+    ("__ARM_FEATURE_FP16_VECTOR_ARITHMETIC", "fp16"),
+    ("__ARM_FEATURE_BF16", "bf16"),
+    ("__ARM_FEATURE_MATMUL_INT8", "i8mm"),
+    ("__ARM_FEATURE_SVE", "sve"),
+    ("__ARM_FEATURE_SVE2", "sve2"),
+    ("__ARM_FEATURE_SME", "sme"),
+];
+
 /// The size of IR text from which a module is compiled to an object
 /// directly instead of through assembly text (see `build`).
 const DIRECT_IR: usize = 8 << 20;

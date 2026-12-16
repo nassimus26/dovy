@@ -105,15 +105,15 @@
 <h1>Retention and tiered storage</h1>
 <p class="hero-lead">A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.</p>
 </header>
-<div class="note"><strong>Status.</strong> Retention by time and size and log compaction work, on one node and in a cluster, and <code>DeleteRecords</code> moves a partition's start. Tiered storage is planned. The settings follow Kafka's topic configuration, so the same names apply.</div>
+<div class="note"><strong>Status.</strong> Retention by time and size, log compaction and tiered storage work, on one node and in a cluster, and <code>DeleteRecords</code> moves a partition's start. The settings follow Kafka's topic configuration, so the same names apply.</div>
 <h2 id="retention-by-time-and-size">Retention by time and size</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>Effect</th></tr>
 <tr><td><code>retention.ms</code></td><td>Segments whose newest record is older than this are deleted (7 days by default; <code>-1</code> keeps them forever)</td></tr>
 <tr><td><code>retention.bytes</code></td><td>Old segments are deleted while a partition is larger than this</td></tr>
-<tr><td><code>segment.ms</code>, <code>segment.bytes</code></td><td>When the active segment is closed and a new one started; only closed segments are deleted or moved</td></tr>
+<tr><td><code>segment.ms</code>, <code>segment.bytes</code></td><td>When a run of batches is closed as a segment for tiered storage (7 days, 1 GiB)</td></tr>
 </table></div>
-<p>Today the broker keeps each batch as one key of Dovy-DB and deletes whole batches, the oldest first, when it checks retention (every 30 seconds by default); <code>segment.ms</code> and <code>segment.bytes</code> are accepted and kept but not used, since there are no segment files to close. Deletion costs nothing per record.</p>
+<p>The broker keeps each batch as one key of Dovy-DB and deletes whole batches, the oldest first, when it checks retention (every 30 seconds by default). Deletion costs nothing per record. On a topic with tiered storage, retention counts the segments in the store and the local batches together, and removes whole segments from the store.</p>
 <h2 id="log-compaction">Log compaction</h2>
 <p>With <code>cleanup.policy=compact</code>, a partition keeps at least the latest record of each key, and a record with a null value (a tombstone) deletes its key after <code>delete.retention.ms</code>. Compaction suits changelogs and state: a consumer that reads a compacted topic from the start gets the latest value of every key. <code>compact,delete</code> combines both policies; <code>compact</code> alone is never trimmed by time or size.</p>
 <div class="table"><table>
@@ -131,13 +131,28 @@
 </ul>
 <p>Tested by <code>stream/broker/src/compact_test.dovy</code>: 250 records written in five rounds, one per codec (none, gzip, Snappy, LZ4, zstd), over ten keys, cleaned down to the ten of the last round at their original offsets, with new records read after them. *Planned:* compressing rewritten batches again with their codec, and a key required on every record of a compacted topic, as Kafka requires.</p>
 <h2 id="tiered-storage">Tiered storage</h2>
-<p>Closed segments are copied to object storage (S3 and the stores that speak its protocol, through the standard library's <code>objectstore</code>), and deleted from local disk once copied and older than <code>local.retention.ms</code>. The partition's log still reaches back to <code>retention.ms</code>:</p>
+<p>A topic made with <code>remote.storage.enable=true</code> keeps its older records in object storage, and only the recent ones on the nodes' disks. The partition's log still reaches back to <code>retention.ms</code>, and nothing changes for clients:</p>
 <ul>
 <li>A consumer reading recent records reads from local disk, as before.</li>
-<li>A consumer reading old records is served from object storage, with segments fetched in ranges and cached, without the producer path noticing.</li>
-<li>A new replica, after a node joins, catches up from object storage instead of copying the whole log from its leader, so rebalancing moves far less data.</li>
+<li>A consumer reading old records is served from the store: the segment holding the offset is fetched whole, checked, and kept in a cache (64 MiB by default, <code>StreamOptions.tierCacheBytes</code>), so reading on through it costs one request.</li>
+<li><code>ListOffsets</code> answers the earliest local offset (<code>-4</code>, <code>kafka-get-offsets.sh --time -4</code>) and the latest tiered one (<code>-5</code>), and a lookup by time finds the batch inside a segment.</li>
+<li>A new replica, after a node joins or replicas move, receives a snapshot of the partition (its segments, producers and the batches not tiered yet) instead of the partition's whole log, and reads the tiered part from the store. In a test with 500,000 records over three partitions (52 MB), a fourth node took three replicas with 2 MB of local data.</li>
 </ul>
-<p>Tiered segments carry checksums, are written once and never modified, and are removed when retention passes. The settings follow Kafka's tiered storage (KIP-405): <code>remote.storage.enable</code>, <code>local.retention.ms</code>, <code>local.retention.bytes</code>.</p>
+<div class="table"><table>
+<tr><th>Setting</th><th>Effect</th></tr>
+<tr><td><code>remote.storage.enable</code></td><td>Tiered storage for the topic; refused (<code>INVALID_CONFIG</code>) when the broker has no store, and for compacted topics, as in Kafka</td></tr>
+<tr><td><code>segment.bytes</code>, <code>segment.ms</code></td><td>A run of batches is closed as a segment, and copied, once it reaches this size or its oldest batch this age; only batches below the last stable offset are copied, so no open transaction is</td></tr>
+<tr><td><code>local.retention.ms</code>, <code>local.retention.bytes</code></td><td>How long, and up to what size, copied batches also stay on local disk (<code>-2</code>, the default, means the same as <code>retention.ms</code> and <code>retention.bytes</code>)</td></tr>
+</table></div>
+<p>The store is a directory (on a shared disk, <code>--tier-dir DIR</code>) or an S3 bucket and the stores that speak its protocol (<code>--tier-s3 s3://BUCKET/PREFIX</code>, through the standard library's <code>objectstore</code>, with the credentials and endpoint of the usual <code>AWS_*</code> variables). In a program, <code>StreamOptions(tier = TierStore.directory(...))</code> or <code>TierStore.s3(StoreAt(...), prefix)</code>.</p>
+<p>How it works (<code>stream/broker/src/tier.dovy</code>, <code>snapshot.dovy</code>), as often as retention is checked:</p>
+<ul>
+<li>The partition's leader reads the next closed run of batches, writes it as one object, <code>TOPIC/PARTITION/BASE-LAST.seg</code> (the batches as stored, between a header and a CRC-32C), and records the segment through the partition's Raft group, so every replica knows it. An object is written once and never changed; a leader lost during an upload leaves an object that the next leader writes again, identical.</li>
+<li>Each replica then drops its own copies of the tiered batches that are past local retention.</li>
+<li>Right after a segment is recorded, each replica replaces the partition's Raft log by a snapshot, which holds only the batches not tiered yet: the Raft logs stop growing with the data (in the test above, from 53 MB to 1 MB per node).</li>
+<li>Retention moves the partition's start as before; the segments that fall below it are deleted from the store, and a deleted topic's segments go with it.</li>
+</ul>
+<p>Tested by <code>stream/broker/src/tier_test.dovy</code> (a directory store: records read back from the store, also after a restart; retention emptying the store; a topic refused without a store; an S3 bucket served in-process, with signed requests) and <code>cluster_test.dovy</code> (segments recorded through Raft serving a new leader's readers; a new replica installing a snapshot and leaving the tiered batches in the store), and by three <code>dovy-stream</code> processes with Kafka 4.4's tools: 500,000 records tiered and read back, a node killed and a new one joining. *Planned:* fetching segments in ranges rather than whole, and reads of tiered data from followers.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

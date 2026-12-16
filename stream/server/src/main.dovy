@@ -10,6 +10,9 @@
 //   --partitions N         partitions of a topic made on first use (1)
 //   --no-auto-create       refuse topics no one created
 //   --no-sync              acknowledge before the log is synced
+//   --tier-dir DIR         keep tiered segments in DIR (a shared disk)
+//   --tier-s3 URL          keep them in S3: s3://BUCKET/PREFIX, with the
+//                          credentials and endpoint of the AWS_* variables
 //
 // A cluster: each node gets an id, its own cluster port and the seeds,
 // and waits for `--nodes` nodes before it serves:
@@ -28,7 +31,8 @@ import cluster
 import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer}
 import dovydb.{Database}
-import dovystream.{StreamServer, StreamOptions, streamLabels}
+import dovystream.{StreamServer, StreamOptions, TierStore, streamLabels}
+import objectstore.{StoreAt}
 
 value UsageError(text: String) : Error {
     get message = text
@@ -49,6 +53,7 @@ fun main(args: List<String>): Result<Unit> {
     var expected = 3
     var join = false
     var reassign = 30
+    var tier: TierStore? = null
     var i = 0
     while i < args.count {
         let a = args[i]
@@ -105,6 +110,18 @@ fun main(args: List<String>): Result<Unit> {
                 reassign = next.toInt() ?? return Err(UsageError("not a number of seconds: $next"))
                 i += 1
             }
+            "--tier-dir" -> {
+                tier = TierStore.directory(next)
+                i += 1
+            }
+            "--tier-s3" -> {
+                let (at, prefix) = match StoreAt.fromUrl(next) {
+                    Ok(p) -> p
+                    Err(e) -> return Err(UsageError(e.message))
+                }
+                tier = TierStore.s3(at, prefix = if prefix.isEmpty or prefix.endsWith("/") { prefix } else { "$prefix/" })
+                i += 1
+            }
             "--nodes" -> {
                 expected = next.toInt() ?? return Err(UsageError("not a number: $next"))
                 i += 1
@@ -116,7 +133,7 @@ fun main(args: List<String>): Result<Unit> {
     let dir = data ?? return Err(UsageError("usage: dovy-stream --data DIR [--listen HOST:PORT]"))
     _ = fs.createDir(dir, parents = true)
     let db = Database.open(dir)?
-    let options = StreamOptions(host = host, port = port, advertisedHost = advertise, autoCreateTopics = autoCreate, defaultPartitions = partitions, syncWrites = sync, reassignAfter = Duration(reassign * 1000000000), join = join)
+    let options = StreamOptions(host = host, port = port, advertisedHost = advertise, autoCreateTopics = autoCreate, defaultPartitions = partitions, syncWrites = sync, reassignAfter = Duration(reassign * 1000000000), join = join, tier = tier)
     if nodeId == 0 {
         let server = StreamServer.start(db, options)?
         print("dovy-stream listening on ${server.bootstrap}, data in $dir")

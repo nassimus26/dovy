@@ -45,6 +45,8 @@ class TestRequest {
     internal var release = false
     // `--no-run`: the runner is built and its path printed.
     internal var noRun = false
+    // `--update-goldens`: `toMatchGolden` writes its images (30.12).
+    internal var updateGoldens = false
     // An option that is not there yet, which stops the run.
     internal var later = ""
     // `--group NAME[,NAME]` and `-p MEMBER`: the members of a workspace.
@@ -75,6 +77,8 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
             r.doc = true
         } else if a == "--no-run" {
             r.noRun = true
+        } else if a == "--update-goldens" {
+            r.updateGoldens = true
         } else if a == "--race" {
             // The number of schedules is optional: 20 without one.
             let n = value.toInt(10)
@@ -437,6 +441,9 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     var env: Map<String, String?> = [:]
     if coverage {
         env["DOVY_COVERAGE_OUT"] = keysFile
+    }
+    if args.updateGoldens {
+        env["DOVY_UPDATE_GOLDENS"] = "1"
     }
     // The runner's results come through a pipe, read as the tests end so
     // a test tree fills in live; what the tests write to standard error

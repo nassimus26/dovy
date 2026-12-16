@@ -15,6 +15,7 @@
 //   "s" topic 0 partition(4) producer(8)         an idempotent producer's state
 //   "o" group 0 topic 0 partition(4)             a group's committed offset
 //   "m" name                                     the broker's counters
+//   "R" topic 0 partition(4) offset(8)           a segment in tiered storage
 //
 // Offsets are big-endian, so a scan returns a partition's batches in
 // order. The index entries are small and loaded when the broker starts;
@@ -198,22 +199,44 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     var waiters = List<Channel<Int>>()
     // The log cleaner has cleaned below this offset since the start.
     var cleanedTo = 0
+    // The segments in tiered storage, oldest first, and their bytes; the
+    // local batches (`entries`) may start after the first of them.
+    var tiered = List<Segment>()
+    var tieredBytes = 0
+    // Segments retention removed, whose objects are to delete.
+    var doomed = List<Segment>()
+    // Entries of the partition's Raft log, and their bytes, applied since
+    // its last snapshot.
+    var sinceSnapshot = 0
+    var sinceSnapshotBytes = 0
 
     internal get logEnd: Int = next
     internal get logStart: Int = start
-    internal get size: Int = bytes
+    internal get size: Int = bytes + tieredBytes
+    // The first offset kept on local disk.
+    internal get localStart: Int = if entries.isEmpty { next } else { entries[0].base }
+    // The offset after the last one in tiered storage, 0 when none is.
+    internal get tieredTo: Int = if tiered.isEmpty { 0 } else { tiered[tiered.count - 1].last + 1 }
     internal get batchCount: Int = entries.count
 
     // Restore what `load` read.
-    internal fun restore(es: List<Entry>, bounds: (Int, Int)?, ps: Map<Int, ProducerState>, ab: List<AbortedTxn> = []) {
+    internal fun restore(es: List<Entry>, bounds: (Int, Int)?, ps: Map<Int, ProducerState>, ab: List<AbortedTxn> = [], segs: List<Segment> = []) {
         aborted = ab
         entries = es
         bytes = 0
         for e in es {
             bytes += e.size
         }
+        tiered = segs
+        tieredBytes = 0
+        for t in segs {
+            tieredBytes += t.size
+        }
         let (s, n) = bounds ?? (0, 0)
-        start = if es.isEmpty { s } else { es[0].base }
+        start = if not segs.isEmpty { segs[0].base } else if es.isEmpty { s } else { es[0].base }
+        if not segs.isEmpty and segs[segs.count - 1].last + 1 > next {
+            next = segs[segs.count - 1].last + 1
+        }
         next = if es.isEmpty { n } else { es[es.count - 1].last + 1 }
         if n > next {
             next = n
@@ -397,7 +420,19 @@ internal shared class Partition(internal db: Database, internal topic: String, i
             return ReadPlan(ERR_OFFSET_OUT_OF_RANGE, next, start, lso)
         }
         let limit = if committed { lso } else { next }
-        if offset >= limit or entries.isEmpty {
+        if offset >= limit {
+            return ReadPlan(ERR_NONE, next, start, lso)
+        }
+        // Below the local batches: the segment holding the offset.
+        if offset < localStart and not tiered.isEmpty {
+            for t in tiered {
+                if t.last >= offset {
+                    let ab = if committed { abortedIn(offset, t.last + 1) } else { [] }
+                    return ReadPlan(ERR_NONE, next, start, lso, aborted = ab, remote = t, from = offset, limit = limit, maxBytes = maxBytes)
+                }
+            }
+        }
+        if entries.isEmpty {
             return ReadPlan(ERR_NONE, next, start, lso)
         }
         // The last batch whose base is at or before `offset`.
@@ -458,10 +493,25 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     // are older than `retentionMs` (by their newest timestamp), or that
     // keep the partition above `retentionBytes` (-1: no limit).
     internal fun retentionTarget(retentionMs: Int, retentionBytes: Int, now: Int): Int {
+        // The log as retention sees it: the segments in tiered storage,
+        // then the local batches after them.
+        var units = List<Entry>()
+        var total = 0
+        for t in tiered {
+            units.add(Entry(t.base, t.last, t.maxTimestamp, t.size))
+            total += t.size
+        }
+        let after = tieredTo
+        for e in entries {
+            if e.base >= after {
+                units.add(e)
+                total += e.size
+            }
+        }
         var drop = 0
-        var left = bytes
-        while drop < entries.count {
-            let e = entries[drop]
+        var left = total
+        while drop < units.count {
+            let e = units[drop]
             let old = retentionMs >= 0 and now - e.maxTimestamp > retentionMs
             let big = retentionBytes >= 0 and left > retentionBytes
             if not old and not big {
@@ -473,7 +523,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         if drop == 0 {
             return start
         }
-        return if drop < entries.count { entries[drop].base } else { next }
+        return if drop < units.count { units[drop].base } else { next }
     }
 
     // Move the start to `newStart`, dropping every batch that ends before
@@ -504,7 +554,136 @@ internal shared class Partition(internal db: Database, internal topic: String, i
         aborted = aborted.filter { it.last >= newStart }
         entries = entries.drop(drop)
         bytes = left
+        var keep = List<Segment>()
+        for t in tiered {
+            if t.last < newStart {
+                writes.add(Change(segmentKey(topic, index, t.base), null))
+                doomed.add(t)
+                tieredBytes -= t.size
+            } else {
+                keep.add(t)
+            }
+        }
+        tiered = keep
         start = newStart
+        return writes
+    }
+
+    // The segments in tiered storage.
+    internal fun tieredList(): List<Segment> = tiered
+
+    // Count an applied entry of `bytes`: whether a snapshot is due.
+    internal fun noteApplied(bytes: Int, every: Int): Bool {
+        sinceSnapshot += 1
+        sinceSnapshotBytes += bytes
+        return sinceSnapshot >= every or sinceSnapshotBytes >= 33554432
+    }
+
+    internal fun snapshotTaken() {
+        sinceSnapshot = 0
+        sinceSnapshotBytes = 0
+    }
+
+    // What a snapshot of the partition holds, but its batches: the bounds,
+    // producers, aborted transactions and segments, and the local batches
+    // not in tiered storage, with their bytes.
+    internal fun snapshotView(): SnapshotView {
+        var ps = List<(Int, Bytes)>()
+        for (id, s) in producers {
+            ps.add((id, encodeProducer(s)))
+        }
+        let from = tieredTo
+        var local = List<Entry>()
+        var size = 0
+        for e in entries {
+            if e.base >= from {
+                local.add(e)
+                size += e.size
+            }
+        }
+        return SnapshotView(start, next, ps, aborted, tiered, local, size)
+    }
+
+    // The segments retention removed since the last call.
+    internal fun takeDoomed(): List<Segment> {
+        let out = doomed
+        doomed = []
+        return out
+    }
+
+    // The next run of local batches to copy to tiered storage: the oldest
+    // not copied yet, below the last stable offset, once they reach
+    // `segmentBytes` or the oldest is older than `segmentMs`; none
+    // otherwise.
+    internal fun tierRun(segmentBytes: Int, segmentMs: Int, now: Int): List<Entry> {
+        let from = tieredTo
+        let lso = lastStable()
+        var run = List<Entry>()
+        var total = 0
+        for e in entries {
+            if e.base < from {
+                continue
+            }
+            if e.last >= lso or total >= segmentBytes {
+                break
+            }
+            run.add(e)
+            total += e.size
+        }
+        if run.isEmpty {
+            return []
+        }
+        if total >= segmentBytes or now - run[0].maxTimestamp >= segmentMs {
+            return run
+        }
+        return []
+    }
+
+    // Record a segment copied to tiered storage, with `extra`, in one
+    // write; false if it does not follow the last one, or the write failed.
+    @ParksLocked
+    internal fun recordTiered(seg: Segment, extra: List<Change>): Bool {
+        if seg.base < tieredTo or seg.last < start {
+            if not extra.isEmpty {
+                _ = db.applyWrites(extra)
+            }
+            return false
+        }
+        var writes = extra
+        writes.add(Change(segmentKey(topic, index, seg.base), encodeSegment(seg)))
+        match db.applyWrites(writes) {
+            Ok(_) -> {}
+            Err(_) -> return false
+        }
+        tiered.add(seg)
+        tieredBytes += seg.size
+        return true
+    }
+
+    // Drop the local copies of batches in tiered storage that are older
+    // than `localMs`, or keep local disk above `localBytes` (-1: no
+    // limit); the keys to delete.
+    internal fun localTrim(localMs: Int, localBytes: Int, now: Int): List<Change> {
+        let upTo = tieredTo
+        var drop = 0
+        var left = bytes
+        while drop < entries.count and entries[drop].last < upTo {
+            let e = entries[drop]
+            let old = localMs >= 0 and now - e.maxTimestamp >= localMs
+            let big = localBytes >= 0 and left > localBytes
+            if not old and not big {
+                break
+            }
+            left -= e.size
+            drop += 1
+        }
+        var writes = List<Change>()
+        for i in 0..<drop {
+            writes.add(Change(batchKey(topic, index, entries[i].base), null))
+            writes.add(Change(indexKey(topic, index, entries[i].base), null))
+        }
+        entries = entries.drop(drop)
+        bytes = left
         return writes
     }
 
@@ -593,7 +772,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
 // Every key a partition keeps in `db`.
 internal fun keysOf(db: Database, topic: String, partition: Int): List<Change> {
     var writes = List<Change>()
-    for kind in ["b", "i", "p", "s", "A"] {
+    for kind in ["b", "i", "p", "s", "A", "R"] {
         let low = partitionPrefix(kind, topic, partition).toBytes()
         let kvs = scanKeys(db, low, prefixEnd(low)).ok() ?? continue
         for (k, _) in kvs {
@@ -602,6 +781,16 @@ internal fun keysOf(db: Database, topic: String, partition: Int): List<Change> {
     }
     return writes
 }
+
+internal value SnapshotView(
+    internal start: Int,
+    internal next: Int,
+    internal producers: List<(Int, Bytes)>,
+    internal aborted: List<AbortedTxn>,
+    internal segments: List<Segment>,
+    internal entries: List<Entry>,
+    internal bytes: Int,
+)
 
 // What the log cleaner reads of a partition.
 internal value CleanView(internal entries: List<Entry>, internal lastStable: Int, internal aborted: List<AbortedTxn>, internal cleanedTo: Int)
@@ -615,6 +804,12 @@ internal value ReadPlan(
     internal low: Bytes? = null,
     internal high: Bytes? = null,
     internal aborted: List<AbortedTxn> = [],
+    // A read from tiered storage: the segment, the offset read from, the
+    // end not to pass, and the most bytes.
+    internal remote: Segment? = null,
+    internal from: Int = 0,
+    internal limit: Int = 0,
+    internal maxBytes: Int = 0,
 )
 
 // Read what `plan` says, as the bytes of whole batches.

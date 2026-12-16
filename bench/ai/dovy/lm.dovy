@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// AI suite (27.9): the small transformer language model, decoder-only,
+// on characters: token and positional embeddings of 64, two pre-norm
+// blocks of causal attention with 4 heads and a GELU feed-forward of 256,
+// trained with AdamW and gradient clipping on 16 windows of 64 tokens per
+// step, as torch/lm.py.
+
+import tensor.{Tensor, tensor, loadNpy}
+import ml.{Layer, Sequential, Linear, GELU, Residual, LayerNorm, Embedding, PositionalEmbedding, MultiHeadAttention}
+import ml.{Adam, crossEntropy, clipGradients}
+import os
+import time.{Instant}
+
+const VOCAB = 32
+const SIZE = 64
+const LENGTH = 64
+
+fun block(seed: Int): List<any Layer> = [
+    Residual(Sequential([LayerNorm(SIZE), MultiHeadAttention(SIZE, 4, seed = seed)])),
+    Residual(Sequential([LayerNorm(SIZE), Linear(SIZE, 4 * SIZE, seed = seed + 1), GELU(), Linear(4 * SIZE, SIZE, seed = seed + 2)])),
+]
+
+// `count` windows of LENGTH tokens starting at `starts`, and the token
+// after each position.
+fun windows(ids: List<f32>, starts: List<Int>): (Tensor<f32>, List<Int>) {
+    var x: List<f32> = []
+    var next: List<Int> = []
+    for s in starts {
+        for t in 0..<LENGTH {
+            x.add(ids[s + t])
+            next.add(Int(ids[s + t + 1]))
+        }
+    }
+    return (tensor(x, [starts.count, LENGTH]), next)
+}
+
+fun median(xs: List<f64>): f64 {
+    let s = xs.sortedBy { it }
+    return s[s.count / 2]
+}
+
+fun main(): Result<Unit> {
+    let dir = os.env("AI_DATA") ?? "target/ai-data"
+    let steps = (os.env("AI_STEPS") ?? "200").toInt() ?? 200
+    let train: Tensor<f32> = loadNpy("${dir}/lm-train.npy")?
+    let test: Tensor<f32> = loadNpy("${dir}/lm-test.npy")?
+    let ids = train.toList()
+    let batch = 16
+    var layers: List<any Layer> = [Embedding(VOCAB, SIZE, seed = 1), PositionalEmbedding(LENGTH, SIZE, seed = 2)]
+    layers.addAll(block(10))
+    layers.addAll(block(20))
+    layers.add(LayerNorm(SIZE))
+    layers.add(Linear(SIZE, VOCAB, seed = 30))
+    let model = Sequential(layers)
+    let parameters = model.parameters()
+    let optimizer = Adam(parameters, rate = f32(0.003), weightDecay = f32(0.01))
+    var times: List<f64> = []
+    var loss = f32(0)
+    let span = ids.count - LENGTH - 1
+    for step in 0..<steps {
+        let started = Instant.now()
+        var starts: List<Int> = []
+        for b in 0..<batch {
+            starts.add(((step * batch + b) * 7919) % span)
+        }
+        let (x, next) = windows(ids, starts)
+        let l = crossEntropy(model.forward(x).reshaped([batch * LENGTH, VOCAB]), next)
+        model.backward(l.grad.reshaped([batch, LENGTH, VOCAB]))
+        clipGradients(parameters, f32(1))
+        optimizer.step()
+        times.add(started.elapsed().toSeconds() * 1000.0)
+        loss = l.value
+    }
+    // Next-token accuracy on 32 windows of the held-out text.
+    let held = test.toList()
+    var starts: List<Int> = []
+    for i in 0..<32 {
+        starts.add(i * (LENGTH + 1))
+    }
+    let (tx, truth) = windows(held, starts)
+    let predicted = model.forward(tx).reshaped([32 * LENGTH, VOCAB]).argmax(1).toList()
+    var right = 0
+    for i in 0..<truth.count {
+        if predicted[i] == truth[i] {
+            right += 1
+        }
+    }
+    print("first_step_ms ${times[0]}")
+    print("step_ms ${median(times.drop(1))}")
+    print("items_per_step ${batch * LENGTH}")
+    print("loss ${loss}")
+    print("accuracy ${f64(right) / f64(truth.count)}")
+    return Ok(Unit)
+}
