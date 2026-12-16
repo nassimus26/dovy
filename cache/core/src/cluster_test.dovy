@@ -424,6 +424,22 @@ test "pipelined writes to one group share one entry, and each gets its own answe
     closeRing(r)
 }
 
+test "after READONLY a replica answers reads of its slots, and sends writes to the leader" {
+    let r = ring("cache-readonly")
+    let f = Follower(r)
+    assert f.call(["SET", "ro", "1"]) == "OK"
+    // A node that keeps the slot's group but does not lead it.
+    let other = (f.at + 1) % 3
+    let c = Client(TcpStream.connect("127.0.0.1", r.servers[other].port).ok() ?? fail("connect"))
+    assert c.call(["GET", "ro"]).startsWith("(error) MOVED")
+    assert c.call(["READONLY"]) == "OK"
+    assert soon({ c.call(["GET", "ro"]) == "\"1\"" })
+    assert c.call(["SET", "ro", "2"]).startsWith("(error) MOVED")
+    assert c.call(["READWRITE"]) == "OK"
+    assert c.call(["GET", "ro"]).startsWith("(error) MOVED")
+    closeRing(r)
+}
+
 internal fun removeTree(path: String) {
     for name in fs.list(path).ok() ?? [] {
         let p = "$path/$name"
