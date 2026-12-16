@@ -303,3 +303,31 @@ test "each call has its own identity, so a field keeps focus when one before it 
     expect(screen.find(byLabel("Second"))).toBeFocused()
     assert(second.focused)
 }
+
+@View
+fun TwoTallies(first: State<Bool>) {
+    Column {
+        if first.value {
+            Tally("a")
+        }
+        Tally("b")
+    }
+}
+
+test "a program's own component keeps its state when a call before it goes (30.2)" {
+    var cell: State<Bool>? = null
+    let screen = render {
+        let first = state(true)
+        cell = first
+        TwoTallies(first)
+    }
+    screen.find(byText("b 0")).click()
+    screen.find(byText("b 1")).click()
+    (cell ?? fail("no state")).value = false
+    screen.idle()
+    expect(screen.find(byText("b 2"))).toFindOne()
+    (cell ?? fail("no state")).value = true
+    screen.idle()
+    expect(screen.find(byText("a 0"))).toFindOne()
+    expect(screen.find(byText("b 2"))).toFindOne()
+}

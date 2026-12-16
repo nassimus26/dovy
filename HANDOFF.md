@@ -1022,20 +1022,23 @@ that compares their dumps.
    to a value with the 24.1 validation annotations (`form { }`,
    `FormField`, `submit`), the accessibility audit (labels, tap targets,
    contrast, Tab vs reading order), `animate()` on the window's clock
-   (`screen.advance`, reduced motion). M2 step 2 (call sites for the program's
-   own `@View` functions) needs the wrap to add a hidden `@CallSite`
-   parameter in both compilers, with signatures and ids kept identical:
-   deferred, the next compiler task of this lane.
+   (`screen.advance`, reduced motion). M2 step 2 done: a wrap block that
+   reads `call.site` makes both compilers add a hidden last parameter
+   `__dovy_site` to the wrapped function (wrap.rs / hir/wrap.dovy
+   SITE_PARAM), filled at each call with FNV(caller name, callee name,
+   k), k = count of earlier calls to the same callee text in the
+   caller's declaration with if/match arms counted from the same number
+   (check.rs site_walk / checker.dovy siteWalk), so `Mail`'s
+   `MessageList` is one place in every `Adaptive` arm (spec 30.2).
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
-   built-in components get their identity from `@CallSite` parameters
-   (both compilers, 13.2); a program's own `@View` functions still use
-   name + ordinal until the wrap passes a site too (M2 step 2). Before pushing ui code, run the selfhost tests: they
-   compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
-   block and `Reach.Scroll` (M4), the
-   `@View` compiler pass in both compilers (M2), theme and full component
-   set, Linux shell and application tests, then GPU rendering (needs
-   hardware the cloud lacks).
+   identity comes from `@CallSite` (built-ins) and `call.site` (own
+   components). Before pushing ui code, run the selfhost tests: they
+   compare the compiler in Dovy on `ui/core`. Left, in order: typed
+   handles (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time
+   checks of 30.11 (M2 rest), sizes per block and `Reach.Scroll` (M4),
+   full component set, Linux shell and application tests (M7), then GPU
+   rendering (needs hardware the cloud lacks).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
