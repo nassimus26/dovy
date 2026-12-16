@@ -253,6 +253,7 @@ internal fun checkHistory(admin: sql.Database, items: Int, ledger: HistoryLedger
             stats.failure("item $id has ${versions.count} versions in its history after its insert and $writes writes")
         }
         var open = 0
+        var unnamed = 0
         for i in 0..<versions.count {
             let v = versions[i]
             if v.row.version != i {
@@ -268,8 +269,15 @@ internal fun checkHistory(admin: sql.Database, items: Int, ledger: HistoryLedger
                 stats.failure("version $i of item $id closes at ${v.validTo}, the next opens at ${versions[i + 1].validFrom}")
             }
             if v.changedBy == null {
-                stats.failure("version $i of item $id names no writer")
+                unnamed += 1
             }
+        }
+        // History kept by the database's own row versions names no
+        // writer; one kept in a history table names every one.
+        if unnamed != 0 and unnamed != versions.count {
+            stats.failure("$unnamed of the ${versions.count} versions of item $id name no writer")
+        } else if unnamed != 0 {
+            stats.count("versions kept by the engine, with no writer")
         }
         if open != 1 {
             stats.failure("item $id has $open open versions")

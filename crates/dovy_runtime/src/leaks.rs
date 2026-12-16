@@ -118,28 +118,44 @@ pub(crate) fn add(p: *mut u8) {
 /// record then the return address, and a chain ends at 0.
 #[inline(always)]
 fn frames(out: &mut [usize]) {
-    // SAFETY: as above; a record that does not look like one ends the walk.
+    // SAFETY: as above. The runtime itself may be built without frame
+    // pointers, so `rbp` can hold anything: a record is followed only
+    // while it lies above the current stack pointer, each one above the
+    // last and less than a megabyte further, which every real chain of
+    // records on a thread's or a fiber's stack meets.
     unsafe {
         let mut fp: usize;
+        let sp: usize;
         #[cfg(target_arch = "aarch64")]
-        core::arch::asm!("mov {}, x29", out(reg) fp);
+        {
+            core::arch::asm!("mov {}, x29", out(reg) fp);
+            core::arch::asm!("mov {}, sp", out(reg) sp);
+        }
         #[cfg(target_arch = "x86_64")]
-        core::arch::asm!("mov {}, rbp", out(reg) fp);
+        {
+            core::arch::asm!("mov {}, rbp", out(reg) fp);
+            core::arch::asm!("mov {}, rsp", out(reg) sp);
+        }
         #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             fp = 0;
+            sp = 0;
         }
+        const SPAN: usize = 1 << 20;
+        let fits = |next: usize, low: usize| next != 0 && next & 7 == 0 && next > low && next - low < SPAN;
         // The calling function's record: the next one is the runtime
         // function's, whose return address is in its caller.
-        if fp == 0 || fp & 7 != 0 {
+        if !fits(fp, sp) {
             return;
         }
+        let mut low = fp;
         fp = *(fp as *const usize);
         for slot in out.iter_mut() {
-            if fp == 0 || fp & 7 != 0 {
+            if !fits(fp, low) {
                 break;
             }
             *slot = *((fp + 8) as *const usize);
+            low = fp;
             fp = *(fp as *const usize);
         }
     }
