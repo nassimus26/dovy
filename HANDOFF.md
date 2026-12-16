@@ -991,9 +991,12 @@ that compares their dumps.
    slowing as the store grew; perf showed Dovy-DB merging tables inside
    the write path (`Db.flush` -> `compactTiers`) and software CRC-32C.
    Fixed: `dovy_rt_crc32c` uses SSE 4.2 / Arm CRC; `dovy-stream` opens its
-   DB with `Options(memtableBytes = 64 MiB, maxTables = 10)`. Rerun: one
-   node producers 33 to 79% of Kafka, steady; three nodes 12 to 24%;
-   consumers 74 to 91%. Left (5.3 at 95%): merge tables off the write
+   DB with `Options(memtableBytes = 64 MiB, maxTables = 10)`; Raft's
+   FileLog CRC uses `Bytes.crc32c()` (was a byte loop, a third of a
+   leader's CPU). Rerun: one node producers 33 to 79% of Kafka; three
+   nodes 23 to 47%; consumers 74% (one node) and 108% (three); the third
+   three-node run still slows during big inline merges. Now ~45% of a
+   leader's CPU is fiber parking and context switches (runtime). Left (5.3 at 95%): merge tables off the write
    path (a background fiber reopening tables by path; Sst objects can't be
    shared), the per-record cost on a cluster, finish the docs.
 
