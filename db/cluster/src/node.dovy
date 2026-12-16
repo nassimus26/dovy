@@ -119,7 +119,7 @@ internal value SplitEntry(at: Bytes, newId: Int)
 // One entry of a range's log: `kind` 1 prepare, 2 decide, 3 one phase,
 // 4 split, 5 new replicas, 6 forget the records of transactions decided
 // before wall time `before`.
-internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null, replicas: List<Int> = [], before: Int = 0)
+internal value RangeEntry(kind: Int, prepare: PrepareEntry? = null, decide: DecideEntry? = null, split: SplitEntry? = null, replicas: List<Int> = [], before: Int = 0, factor: Int = 0)
 
 internal value SnapshotRequest(range: Int)
 
@@ -223,6 +223,14 @@ shared class PeerList(first: List<RaftPeer>) {
 
     // Whether `gap` has passed since the last repair, starting one if so.
     var repairedAt = 0
+    // Why the last repair on this node failed, "" when it did not.
+    var repairError = ""
+
+    internal fun noteRepair(problem: String) {
+        repairError = problem
+    }
+
+    internal fun lastRepairError(): String = repairError
 
     internal fun due(now: Int, gap: Int): Bool {
         if now - repairedAt < gap {
@@ -1188,7 +1196,10 @@ pub shared class ClusterDatabase(
         // coordinator tries again, at most once a second.
         let idle: shared (Bool) -> Unit = { coordinating ->
             if coordinating and me.known.due(__monotonicNanos(), 1000000000) {
-                _ = me.repair()
+                me.known.noteRepair(match me.repair() {
+                    Ok(_) -> ""
+                    Err(e) -> e.message
+                })
             }
         }
         return cluster.watching(on, DATABASE_LABEL, grace, every, react, idle)
@@ -1204,6 +1215,10 @@ pub shared class ClusterDatabase(
         }
         return out.join(" ")
     }
+
+    // Why the last repair this node ran as coordinator failed; "" if it
+    // did not, or it ran none.
+    pub fun lastRepairError(): String = known.lastRepairError()
 
     // The database ids of the members this node sees alive.
     internal fun liveIds(): Set<Int> {
@@ -1234,10 +1249,26 @@ pub shared class ClusterDatabase(
         // Moves a crash cut short between adding the new replica and taking
         // out the old one.
         for r in layout().ranges {
-            if r.leaving != 0 and r.replicas.contains(r.leaving) and r.replicas.count > 1 {
-                if removeReplica(r.id, r.leaving)? {
+            let def = layout().range(r.id) ?? continue
+            if def.leaving != 0 and def.replicas.contains(def.leaving) and (def.factor == 0 or def.replicas.count > def.factor) and def.replicas.count > 1 {
+                if removeReplica(def.id, def.leaving)? {
                     moves += 1
                 }
+            }
+        }
+        // Ranges a fault left with fewer replicas than their factor gain
+        // replicas on the live nodes that hold the fewest ranges.
+        // (Nodes started without the database label are all taken as live.)
+        let placeable = known.placeable().filter({ live.isEmpty or live.contains(it) })
+        for r in layout().ranges {
+            let l = layout()
+            let def = l.range(r.id) ?? continue
+            if def.factor == 0 or def.replicas.count >= def.factor {
+                continue
+            }
+            let to = leastLoaded(l, placeable.filter({ not def.replicas.contains(it) })) ?? continue
+            if addReplica(def.id, to)? {
+                moves += 1
             }
         }
         return Ok(moves)
@@ -1499,8 +1530,8 @@ pub shared class ClusterDatabase(
         return Ok(true)
     }
 
-    internal fun recordReplicas(range: Int, next: List<Int>, leaving: Int = 0): Result<Unit, DbError> {
-        let entry = RangeEntry(5, replicas = next, before = leaving)
+    internal fun recordReplicas(range: Int, next: List<Int>, leaving: Int = 0, factor: Int = 0): Result<Unit, DbError> {
+        let entry = RangeEntry(5, replicas = next, before = leaving, factor = factor)
         // Recording the same replicas twice changes nothing, so an outcome
         // the leader could not learn (it copied the range past the entry)
         // is proposed again rather than reported.
@@ -1560,6 +1591,11 @@ pub shared class ClusterDatabase(
                     let from = mostLoaded(l, def.replicas) ?? break
                     _ = removeReplica(def.id, from)?
                 } else {
+                    // The range keeps its factor, for the repair loop.
+                    if def.factor != factor {
+                        recordReplicas(def.id, def.replicas, 0, factor)?
+                        _ = refreshLayout(leaders.get(def.id))
+                    }
                     break
                 }
             }
@@ -1708,7 +1744,10 @@ pub shared class ClusterDatabase(
     // A node a range moved away from: stop its group and drop its copy.
     internal fun serveDrop(r: Request): Result<Bytes, String> {
         let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a drop request")
-        service.drop(req.range)
+        // Its Raft log goes too: were the range to come back here, the
+        // old log would make this node ask the range's old members for
+        // votes before the leader reached it.
+        service.drop(req.range, erase = true)
         held.forget(req.range)
         let t = local.begin(Isolation.ReadCommitted)
         let raw = t.get(boundsKey(req.range)).ok() ?? null
@@ -2044,8 +2083,8 @@ internal fun applySplit(t: Transaction, range: Int, sp: SplitEntry, version: Int
     if not (t.scan(spans, upTo(spans))?).isEmpty {
         return Ok(false)
     }
-    t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, sp.at, def.replicas, def.gen + 1, def.leaving)))?
-    t.put(boundsKey(sp.newId), binary.encode(RangeDef(sp.newId, sp.at, def.end, def.replicas, def.gen + 1, def.leaving)))?
+    t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, sp.at, def.replicas, def.gen + 1, def.leaving, def.factor)))?
+    t.put(boundsKey(sp.newId), binary.encode(RangeDef(sp.newId, sp.at, def.end, def.replicas, def.gen + 1, def.leaving, def.factor)))?
     let mark = ByteBuffer()
     putFixed8(mark, version)
     t.put(baseKey(sp.newId), mark.toBytes())?
@@ -2227,7 +2266,8 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
         let raw = t.get(boundsKey(range))? ?? return Ok(false)
         let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
         // `before` of a replicas entry is the replica a move takes out next.
-        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before)))?
+        // Its `factor`, when not 0, is the range's new replication factor.
+        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before, if e.factor > 0 { e.factor } else { def.factor })))?
         return Ok(true)
     }
     if e.kind == 2 {

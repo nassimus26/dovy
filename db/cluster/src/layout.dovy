@@ -15,8 +15,9 @@
 // `leaving`: a replica a move is taking out (0: none). A move adds the new
 // replica and marks the old one leaving in the same entry, so a move cut
 // short by a crash is finished by the repair loop, not left with one
-// replica too many.
-pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas: List<Int>, pub gen: Int = 0, pub leaving: Int = 0) {
+// replica too many. `factor`: the replicas the range should have (0: not
+// recorded), which the repair loop restores when a fault left it fewer.
+pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas: List<Int>, pub gen: Int = 0, pub leaving: Int = 0, pub factor: Int = 0) {
     pub fun holds(key: Bytes): Bool {
         if compareKeys(key, start) < 0 {
             return false
@@ -94,7 +95,7 @@ pub value Layout(pub ranges: List<RangeDef>) {
             for k in 0..<copies {
                 replicas.add(nodes[(i + k) % nodes.count])
             }
-            out.add(RangeDef(i + 1, start, end, replicas))
+            out.add(RangeDef(i + 1, start, end, replicas, factor = copies))
             if i < splits.count {
                 start = splits[i]
             }

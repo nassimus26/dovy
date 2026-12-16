@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `fs.removeAll` (chapter 17.10): a file, or a directory with everything
+// in it; a symbolic link is deleted, never what it leads to; nothing at
+// the path is not an error.
+
+import fs
+
+fun main() {
+    let root = fs.join("/tmp", "dovy-remove-all-${__wallNanos()}")
+    let _ = fs.createDir("$root/tree/a/deep/deeper", parents = true)
+    let _ = fs.createDir("$root/tree/empty", parents = true)
+    let _ = fs.createDir("$root/kept", parents = true)
+    let _ = fs.writeText("$root/tree/top.txt", "1")
+    let _ = fs.writeText("$root/tree/a/deep/deeper/low.txt", "2")
+    let _ = fs.writeText("$root/kept/precious.txt", "3")
+    let _ = fs.writeText("$root/alone.txt", "4")
+    // Links into what must stay: one to a directory, one to a file, one
+    // that leads nowhere. Windows makes links only with a privilege.
+    let linked = fs.symlink("../../kept", "$root/tree/a/to-kept").ok() != null
+    if linked {
+        let _ = fs.symlink("../kept/precious.txt", "$root/tree/to-file")
+        let _ = fs.symlink("nowhere", "$root/tree/dangling")
+    }
+
+    print("file: ${fs.removeAll("$root/alone.txt").ok() != null} left: ${fs.exists("$root/alone.txt")}")
+    print("missing: ${fs.removeAll("$root/never-there").ok() != null}")
+    print("tree: ${fs.removeAll("$root/tree").ok() != null} left: ${fs.exists("$root/tree")}")
+    print("kept: ${fs.readText("$root/kept/precious.txt").ok() ?? "LOST"}")
+    if linked {
+        // A link given itself is deleted, and what it leads to stays.
+        let _ = fs.symlink("kept", "$root/link")
+        let gone = fs.removeAll("$root/link").ok() != null and not fs.isLink("$root/link")
+        if not gone or fs.readText("$root/kept/precious.txt").ok() != "3" {
+            print("a link was followed")
+        }
+    }
+    print("all: ${fs.removeAll(root).ok() != null} left: ${fs.exists(root)}")
+    print("again: ${fs.removeAll(root).ok() != null}")
+}
