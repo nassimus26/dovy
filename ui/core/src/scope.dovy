@@ -237,6 +237,9 @@ extend Window {
         }
         let k = nextIdentity("\u{1}slot")
         sc.keyedSeen.add(k)
+        if lazyDepth > 0 {
+            retainable.add(k)
+        }
         return SlotAddr(composing, -1, k)
     }
 

@@ -184,6 +184,9 @@ extend Window {
         if isFocusable(container) {
             return container
         }
+        if arena.kind[Int(container)] == K_LAZY {
+            return self.lazyEntry(container)
+        }
         var inner: List<u32> = []
         for m in orderedMembers(container) {
             if isSingleStop(m) {
@@ -273,6 +276,7 @@ extend Window {
             }
             c = arena.parent[Int(c)]
         }
+        self.noteLazyFocus(e, keyboard)
         lastStopIndex = tabStops().indexOf(e) ?? lastStopIndex
     }
 
@@ -405,7 +409,7 @@ extend Window {
             }
             // A single stop keeps arrows inside it, and so does a trap.
             if (
-                isSingleStop(c) and arena.kind[Int(c)] != K_GRID
+                isSingleStop(c) and arena.kind[Int(c)] != K_GRID and not self.isLazyGrid(c)
             ) or arena.kind[Int(c)] == K_DIALOG {
                 return
             }
@@ -419,6 +423,9 @@ extend Window {
     // axis.
     internal fun neighbour(container: u32, from: u32, d: Direction): u32 {
         let k = arena.kind[Int(container)]
+        if k == K_LAZY {
+            return self.lazyNeighbour(container, from, d)
+        }
         if k == K_GRID {
             let g = grids.get(arena.props[Int(container)])
             let holder = memberHolding(container, from)
