@@ -457,6 +457,23 @@ test "a node drained from a range every other node already holds just leaves it"
     stop(r)
 }
 
+test "a range a fault left with fewer replicas than its factor gets them back from the repair" {
+    let r = ring("top-up")
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        t.put(ck("apple"), ck("v-apple"))
+        Ok(Unit)
+    }.must()
+    assert (db0.layout().range(1)?.factor ?? 0) == 2
+    assert db0.removeReplica(1, 2).must()
+    assert soon { r.dbs.all({ (it.layout().range(1)?.replicas ?? []) == [1] }) }
+    _ = db0.repair().must()
+    assert soon { r.dbs.all({ (it.layout().range(1)?.replicas ?? []).count == 2 }) }
+    let added = (db0.layout().range(1)?.replicas ?? []).last ?? 0
+    assert soon { cv(r.dbs[added - 1], "apple") == "v-apple" }
+    stop(r)
+}
+
 test "a node that joins takes its share of the ranges, and a node drained holds none" {
     let r = ring("grow4")
     let db0 = r.dbs[0]

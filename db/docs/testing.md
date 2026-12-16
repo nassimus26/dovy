@@ -102,6 +102,10 @@ Measured in a 4-core cloud container, release build, on 2026-12-16. Every run be
 
 The 28 chaos runs above checked 110,278 acknowledged transfers on every live node, and the isolation checker read a history of 149,836 cluster transactions (77,820 committed appends) with no anomaly; crashes during a split or a move are also counted among the crashes.
 
+![Long runs on one node: 10 minutes of bank transfers at serializable with 256 clients, 5 minutes of lock storms and of SQL over the wire, 3 minutes of isolation-checked appends](../../site/img/dovy-db/stress-long.svg)
+
+The long runs above also passed with 1,000 SQL connections at serializable (about 30 transactions a second: most are refused with 40001, as they should be, and retried), with 100 kill -9 of the server on small memtables so that kills land in flushes and compactions (74,541 acknowledged operations, nothing lost), and with every edge scenario at 64 clients for a minute each.
+
 Also passed: list-append with 128 clients for 30 s at each level (3,877, 3,764 and 2,970 transactions a second, no anomaly); lock storms at 36,764 lock operations a second with 64 clients and 14,687 with 256; 25 kills of the server with nothing acknowledged lost and the integrity pass clean after each.
 
 ## Bugs these runs found
@@ -119,6 +123,9 @@ Each was fixed with a regression test in the package where it lived:
 - Rows inserted while `alter table ... set storage` rewrote their table were lost: the rewrite read the rows at its snapshot and the writer wrote into the table it replaced. Statements now take PostgreSQL's table locks (AccessShare to read, RowShare to lock rows, RowExclusive to write, Share to create an index, AccessExclusive to rewrite or drop), and a repeatable read or serializable writer whose snapshot is older than a schema change of its table fails with 40001.
 - Lock waits were not first come first: a newcomer could take a lock while earlier waiters still waited, so under a hot row one client waited 60 s while the others went ahead. Waiters now queue in order as in PostgreSQL (a holder strengthening its lock goes first), the deadlock detector follows the queue, and the hot-row run fails if any client waits 30 s. The longest wait fell to 0.3 s and the rate went up by 60%.
 - The fix above left a gap: a node that had missed a split and then caught up from a copy of the parent range never started the new range, so once another of its replicas was lost the range had no majority and stopped. A node now runs every range it is listed in: one whose state it lacks as a passive member, which votes but never stands for leader, and whose entries wait until it holds the range, by applying the split or by a copy from the range's leader.
+- Two transactions updating one row of a column-stored table at read committed: the second, once the first committed, failed with a duplicate key, or wrote over the first with the row as it was before the wait. An update moves a row of a column table to a new id; the old id now points at the new one, and a writer that waited follows it, as PostgreSQL follows a row's update chain. `insert ... on conflict do update` on a column table changed nothing for the same reason.
+- A replica move cut short by a crash, after adding the new replica and before taking the old one out, left the range with one replica too many for ever, and when the extra one was later lost there was no free node to move it to. A move now marks the replica it takes out in the same log entry that adds the new one, the repair loop finishes such moves, and a lost replica that no live node can replace just leaves.
+- A range that moved away from a node and later came back to it reopened the node's old Raft log, with the members the range had back then, so the node could ask old members for votes before the leader reached it. A node a range leaves now erases its log of that range, and comes back from an empty one.
 - After every node of a cluster lost power at once, none could come back, as each waited for a seed that was also down: `ClusterConfig(startAlone = true)` starts a node anyway and keeps asking its seeds.
 
 ## Running the tests

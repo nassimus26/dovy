@@ -518,7 +518,8 @@ pub fun clusterChaos(c: ChaosConfig): Report {
             if not within(c.grace + 60s, { rest.all({ m -> m.db.layout().rangesOf(victim.id).isEmpty and m.db.layout().ranges.all({ r -> r.replicas.count == c.factor }) }) }) {
                 var views = List<String>()
                 for m in rest {
-                    views.add("node ${m.id} sees " + m.db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" "))
+                    let why = m.db.lastRepairError()
+                    views.add("node ${m.id} sees " + m.db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" ") + (if why != "" { " (its last repair failed: $why)" } else { "" }))
                 }
                 stats.failure("round $round: the ranges of lost node ${victim.id} were not copied back to ${c.factor} replicas (${views.join("; ")})")
             }
