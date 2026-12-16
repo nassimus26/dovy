@@ -207,6 +207,14 @@ pub shared class Store(databases: Int = 16) {
     var slowerThan = 10000
     var slowMax = 128
 
+    // In a cluster, the databases of the groups this node leads, which
+    // INFO counts.
+    var countedDbs: List<Int> = []
+
+    pub fun setCounted(list: List<Int>) {
+        countedDbs = list
+    }
+
     pub fun clusterMode() {
         inCluster = true
     }
@@ -1732,9 +1740,24 @@ pub shared class Store(databases: Int = 16) {
         section("cpu", "used_cpu_sys:0.0\r\nused_cpu_user:0.0\r\n")
         section("cluster", "cluster_enabled:${if inCluster { 1 } else { 0 }}\r\n")
         let ks = StringBuilder()
-        for d in dbs {
-            if d.count > 0 {
-                ks.append("db${d.id}:keys=${d.count},expires=${d.volatileCount},avg_ttl=0\r\n")
+        if inCluster {
+            // A cluster node shows the keys of the groups it leads, as db0.
+            var keys = 0
+            var expires = 0
+            for i in countedDbs {
+                if i < dbs.count {
+                    keys += dbs[i].count
+                    expires += dbs[i].volatileCount
+                }
+            }
+            if keys > 0 {
+                ks.append("db0:keys=$keys,expires=$expires,avg_ttl=0\r\n")
+            }
+        } else {
+            for d in dbs {
+                if d.count > 0 {
+                    ks.append("db${d.id}:keys=${d.count},expires=${d.volatileCount},avg_ttl=0\r\n")
+                }
             }
         }
         section("keyspace", ks.build())

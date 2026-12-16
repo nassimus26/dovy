@@ -881,6 +881,10 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if not authenticated and cmd != "auth" and cmd != "hello" and cmd != "quit" and cmd != "reset" {
             return Reply.Error("NOAUTH Authentication required.")
         }
+        let cl = link
+        if cmd == "info" and cl != null {
+            store.setCounted(cl.slots.groups().filter { cl.leads(it) }.map { cl.spaces.dbOf(it) })
+        }
         let w = store.scriptWatch
         let since = w.started.load()
         if since > 0 {
