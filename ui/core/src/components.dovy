@@ -1,0 +1,291 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The built-in components: text, input and the layout containers (30.2,
+// 30.4). Each is a plain function that emits one element at the cursor;
+// a content block runs inside it.
+
+internal fun win(): Window = currentWindow.get() ?? fail("a component is called outside a window")
+
+/// A run of text.
+pub fun Text(text: String, style: Type = Type.Body, modifier: Modifier = Modifier.NONE) {
+    let w = win()
+    let e = w.emit(K_TEXT, modifier)
+    let st = style.style()
+    let p = w.texts.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.texts.put(TextProps(text, st.size, st.heading))
+    } else {
+        p.text = text
+        p.size = st.size
+        p.heading = st.heading
+    }
+}
+
+/// A button that runs `onClick` when pressed by pointer, touch or keys.
+pub fun Button(
+    label: String,
+    enabled: Bool = true,
+    role: ButtonRole = ButtonRole.Normal,
+    modifier: Modifier = Modifier.NONE,
+    onClick: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_BUTTON, modifier)
+    let p = w.buttons.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.buttons.put(ButtonProps(label, enabled, role, onClick))
+    } else {
+        p.label = label
+        p.enabled = enabled
+        p.role = role
+        p.onClick = onClick
+    }
+    w.arena.set(e, F_FOCUSABLE, true)
+}
+
+/// A text field bound two ways to `value`: typing writes the state, and
+/// writing the state shows in the field.
+pub fun TextField(
+    value: State<String>,
+    label: String,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+) {
+    field(value, label, false, enabled, modifier)
+}
+
+/// A text field whose text is not shown, and is never readable through a
+/// found handle (30.10).
+pub fun SecureField(
+    value: State<String>,
+    label: String,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+) {
+    field(value, label, true, enabled, modifier)
+}
+
+internal fun field(
+    value: State<String>,
+    label: String,
+    secure: Bool,
+    enabled: Bool,
+    modifier: Modifier,
+) {
+    let w = win()
+    let e = w.emit(K_FIELD, modifier)
+    let p = w.fields.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.fields.put(FieldProps(value, label, secure, enabled))
+    } else {
+        p.value = value
+        p.label = label
+        p.secure = secure
+        p.enabled = enabled
+    }
+    w.arena.set(e, F_FOCUSABLE, true)
+}
+
+/// A checkbox bound two ways to `value`.
+pub fun Checkbox(
+    value: State<Bool>,
+    label: String,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+) {
+    let w = win()
+    let e = w.emit(K_CHECK, modifier)
+    let p = w.checks.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.checks.put(CheckProps(value, label, enabled))
+    } else {
+        p.value = value
+        p.label = label
+        p.enabled = enabled
+    }
+    w.arena.set(e, F_FOCUSABLE, true)
+}
+
+/// Empty space; with `Modifier.weight` it takes what a row or column
+/// leaves.
+pub fun Spacer(modifier: Modifier = Modifier.NONE) {
+    win().emit(K_SPACER, modifier)
+}
+
+internal fun line(kind: u16, gap: Dp, align: Align, modifier: Modifier, content: () -> Unit) {
+    let w = win()
+    let e = w.emit(kind, modifier)
+    let p = w.lines.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.lines.put(LineProps(gap.v, align, gap.v))
+    } else {
+        p.gap = gap.v
+        p.align = align
+        p.lineGap = gap.v
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+/// Children side by side; arrows Left and Right move focus along it.
+pub fun Row(
+    gap: Dp = 0.dp,
+    align: Align = Align.Start,
+    modifier: Modifier = Modifier.NONE,
+    content: () -> Unit,
+) {
+    line(K_ROW, gap, align, modifier, content)
+}
+
+/// Children one under the other; arrows Up and Down move focus along it.
+pub fun Column(
+    gap: Dp = 0.dp,
+    align: Align = Align.Start,
+    modifier: Modifier = Modifier.NONE,
+    content: () -> Unit,
+) {
+    line(K_COLUMN, gap, align, modifier, content)
+}
+
+/// Children on top of each other, the last on top.
+pub fun Stack(align: Align = Align.Start, modifier: Modifier = Modifier.NONE, content: () -> Unit) {
+    line(K_STACK, 0.dp, align, modifier, content)
+}
+
+/// Children left to right, wrapping into lines.
+pub fun Flow(gap: Dp = 0.dp, modifier: Modifier = Modifier.NONE, content: () -> Unit) {
+    line(K_FLOW, gap, Align.Start, modifier, content)
+}
+
+/// A container with no layout of its own: its children are stacked.
+pub fun Box(modifier: Modifier = Modifier.NONE, content: () -> Unit) {
+    line(K_BOX, 0.dp, Align.Start, modifier, content)
+}
+
+/// Children in columns of fixed, fraction or automatic size; arrows move
+/// focus by row and column.
+pub fun Grid(
+    columns: List<Track>,
+    gap: Dp = 0.dp,
+    rowGap: Dp = 0.dp,
+    modifier: Modifier = Modifier.NONE,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_GRID, modifier)
+    let p = w.grids.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.grids.put(GridProps(columns, gap.v, rowGap.v))
+    } else {
+        p.columns = columns
+        p.gap = gap.v
+        p.rowGap = rowGap.v
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+/// Content larger than the space given, scrolled.
+pub fun Scroll(vertical: Bool = true, modifier: Modifier = Modifier.NONE, content: () -> Unit) {
+    let w = win()
+    let e = w.emit(K_SCROLL, modifier)
+    if w.scrolls.find(w.arena.props[Int(e)]) == null {
+        w.arena.props[Int(e)] = w.scrolls.put(ScrollProps(vertical, 0))
+    } else {
+        w.scrolls.get(w.arena.props[Int(e)]).vertical = vertical
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+/// Two panes sharing the space by `ratio`.
+pub fun Split(
+    ratio: f32 = 0.5,
+    vertical: Bool = false,
+    modifier: Modifier = Modifier.NONE,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_SPLIT, modifier)
+    let p = w.splits.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.splits.put(SplitProps(ratio, vertical))
+    } else {
+        p.ratio = ratio
+        p.vertical = vertical
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+/// Makes its content one unit of the focus order (30.9): with `Tab.Each`
+/// Tab visits every member then leaves; with `Tab.Single` it is one stop.
+/// Members are reordered by `Modifier.focusOrder`, numbered locally.
+pub fun FocusGroup(
+    tab: Tab = Tab.Each,
+    directional: Directional = Directional.Structural,
+    modifier: Modifier = Modifier.NONE,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_GROUP, modifier)
+    let p = w.groups.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.groups.put(GroupProps(tab, directional))
+    } else {
+        p.tab = tab
+        p.directional = directional
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}
+
+/// Chooses a layout by the space it is given, not by the screen (30.4):
+/// its content runs again, in the same frame, when the size class of that
+/// space changes.
+pub fun Adaptive(modifier: Modifier = Modifier.NONE, content: (AdaptiveSize) -> Unit) {
+    let w = win()
+    let e = w.emit(K_ADAPTIVE, modifier)
+    var p = w.adaptives.find(w.arena.props[Int(e)])
+    if p == null {
+        let st =
+            State<AdaptiveSize>(AdaptiveSize(w.width, w.height), w.tracker, sameFor<AdaptiveSize>())
+        let np = AdaptiveProps(st)
+        w.arena.props[Int(e)] = w.adaptives.put(np)
+        p = np
+    }
+    let props = p ?? fail("lost")
+    let size = props.size.value
+    w.open(e)
+    content(size)
+    w.close(e)
+}
+
+/// A modal surface (30.9): it traps focus, so Tab cycles inside it and
+/// nothing behind it can be reached, and gives focus back to what opened
+/// it when it closes. Escape calls `onDismiss`.
+pub fun Dialog(
+    title: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier.NONE,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_DIALOG, modifier)
+    let p = w.dialogs.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.dialogs.put(DialogProps(title, onDismiss))
+    } else {
+        p.title = title
+        p.onDismiss = onDismiss
+    }
+    w.open(e)
+    content()
+    w.close(e)
+}

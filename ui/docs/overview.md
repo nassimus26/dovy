@@ -2,7 +2,7 @@
 
 Dovy-UI is the `ui` package: one declarative toolkit that lays out and draws the same interface, pixel for pixel, on macOS, Windows, Linux, the web, iOS and Android, and adapts it to every screen, from a phone held upright to a desktop window on a wide monitor.
 
-> **Planned.** Dovy-UI is specified ([chapter 30 of the specification](../../spec/30-user-interfaces.md)) and not built yet. See [Status](status.md).
+> **Being built.** The core of Dovy-UI runs headless today: components, state, layout, focus, finding and acting on elements, and component tests ([Status](status.md)). Windows, drawing and the GPU come next. Examples on this page that use parts not built yet are marked in [Status](status.md).
 
 ## The principles
 
