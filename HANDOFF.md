@@ -571,6 +571,13 @@ that compares their dumps.
    bodies of the prelude were checked again after every edit. Not
    keyed yet: a property that reads a field for a trait, and the
    `main` of a script. tests/incremental has `classes_*` versions.
+   Specified in 18.1 and 18.7 and in neither compiler yet: `dovy run
+   --watch` (rebuild and restart on change), `dovy task NAME`
+   (`[tasks]` of dovy.toml), and the standard library has no way to
+   hear that the system asks the program to end (SIGTERM, Ctrl-C), so
+   a server cannot shut down in order. All three CLAIMED 16 Dec by the
+   thread on branch `claude/project-thread-sv90ll`, for both
+   compilers.
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
