@@ -165,6 +165,8 @@ pub value EncodingLimits(
     pub setValue: Int = 64,
     pub zsetEntries: Int = 128,
     pub zsetValue: Int = 64,
+    pub streamNodeEntries: Int = 100,
+    pub streamNodeBytes: Int = 4096,
 )
 
 // Moves a value to the encoding Redis would have moved it to; never
