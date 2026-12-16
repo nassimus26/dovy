@@ -7,7 +7,7 @@
 // members before it have printed theirs: the output reads the same
 // whatever finished first, and the same as with `--jobs 1`.
 
-import driver.colored
+import driver.{colored, removeTree}
 import fs
 import os
 
@@ -21,16 +21,86 @@ internal fun memberJobs(asked: Int, members: Int): Int {
     return if wanted < 1 then 1 else if wanted > most then most else wanted
 }
 
+// Name the directory of the turns, and the place of a member among the
+// members, for a step the members take one after the other, in their
+// order, while the rest of their work is done at once: member `i` may
+// take the step once the files `0` to `i - 1` are in the directory, and
+// file `i` is put there when the `dovyc` of member `i` has ended, whether
+// or not it came to the step.
+const MEMBER_TURNS: String = "DOVY_MEMBER_TURNS"
+const MEMBER_TURN: String = "DOVY_MEMBER_TURN"
+
+// The file of the turns' directory that the `dovyc` giving turns keeps
+// locked for as long as it runs.
+const TURNS_ALIVE: String = "alive"
+
+// The directory `dir` made ready for turns; what is returned is kept
+// open for as long as turns are given.
+internal fun giveTurns(dir: String): Result<fs.File, String> {
+    removeTree(dir)
+    match fs.createDir(dir, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+    }
+    let alive = match fs.File.append(fs.join(dir, TURNS_ALIVE)) {
+        Ok(f)  -> f
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+    }
+    // Where the system has no file locks, a member cannot tell that
+    // this `dovyc` was stopped, and waits as long as the directory is
+    // there.
+    let _ = alive.lock()
+    return Ok(alive)
+}
+
+// Wait for the turn of this `dovyc`, when it works on a member for a
+// `dovyc` that gives turns. Whether to go on: not when that `dovyc` has
+// been stopped, since nothing reads what this one would say.
+internal fun awaitTurn(): Bool {
+    let dir = os.env(MEMBER_TURNS) ?? return true
+    let at = (os.env(MEMBER_TURN) ?? "").toInt(10) ?? return true
+    var before = 0
+    var waited = 0
+    while before < at {
+        if fs.exists(fs.join(dir, "$before")) {
+            before += 1
+            continue
+        }
+        waited += 1
+        if waited % 50 == 0 {
+            let alive = fs.File.append(fs.join(dir, TURNS_ALIVE)).ok() ?? return false
+            let free = alive.tryLock(shared = true).ok() ?? false
+            alive.close()
+            if free {
+                return false
+            }
+        }
+        sleep(10ms)
+    }
+    return true
+}
+
 // What one member said and how it ended, once one of the `slots` was
-// free for it.
+// free for it. The members take their slots in their order (`mine` is
+// told when the member before has one, `next` when this one has), so
+// that the first member that has not ended is always at work, which
+// turns need.
 fun memberRun(
     exe: String,
     args: List<String>,
     env: Map<String, String?>,
     slots: Channel<Int>,
+    mine: Channel<Bool>,
+    next: Channel<Bool>,
+    done: String,
 ): Result<os.Output, String> {
+    let _ = mine.receive()
     let slot = slots.receive() ?? 0
+    next.send(true)
     let ran = os.run(exe, args, env = env)
+    if done != "" {
+        let _ = fs.writeText(done, "")
+    }
     slots.send(slot)
     return match ran {
         Ok(out) -> Ok(out)
@@ -39,20 +109,25 @@ fun memberRun(
 }
 
 // Run the command `args` once for each of `members`, `jobs` at a time,
-// naming each with `--member`; `header`, when not empty, goes before the
-// member's path on a line before what the member said. Whether every
-// member succeeded.
+// naming each with `--member`, with turns in the directory `turns` when
+// it is not empty; `header`, when not empty, goes before the member's
+// path on a line before what the member said. Whether every member
+// succeeded.
 internal fun membersEach(
     members: List<String>,
     jobs: Int,
     args: List<String>,
     header: String,
+    turns: String = "",
 ): Result<Bool, String> {
     let exe = os.executablePath() ?? return Err("cannot find the running `dovyc`")
     // The members write to a pipe: they colour what this process would.
     var env: Map<String, String?> = [:]
     if colored() {
         env["CLICOLOR_FORCE"] = "1"
+    }
+    if turns != "" {
+        env[MEMBER_TURNS] = turns
     }
     let slots = Channel<Int>(jobs)
     var slot = 0
@@ -61,13 +136,25 @@ internal fun membersEach(
         slot += 1
     }
     var tasks: List<Task<Result<os.Output, String>>> = []
+    var mine = Channel<Bool>(1)
+    mine.send(true)
+    var at = 0
     for m in members {
         var named = args
         named.add("--member")
         named.add(m)
         let argv = named
-        let given = env
-        tasks.add(async { memberRun(exe, argv, given, slots) })
+        var given = env
+        if turns != "" {
+            given[MEMBER_TURN] = "$at"
+        }
+        let its = given
+        let start = mine
+        let next = Channel<Bool>(1)
+        let done = if turns != "" then fs.join(turns, "$at") else ""
+        tasks.add(async { memberRun(exe, argv, its, slots, start, next, done) })
+        mine = next
+        at += 1
     }
     var ok = true
     var i = 0

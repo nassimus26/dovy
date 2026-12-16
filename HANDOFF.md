@@ -259,7 +259,7 @@ that compares their dumps.
    Dovy-DB's projects. It runs as `dovyc test` in a project with
    `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
    `--prelude`, `--runtime`). Workspaces too (`--group`, `-p`, a virtual
-   root testing its members; `check` over the members as well; `build` and `check` run the members in parallel as children named with the hidden `--member`, `compiler/src/members.dovy` = `members.rs`; the shared `~/.dovy` is locked by `driver/cachelock.dovy` = `cachelock.rs`; members keep one build cache at the workspace root (`cache_dir` in main.rs, `cacheDir` in build.dovy) and one `dovy.lock` there (`lockfile.rs` + `workspace_graph` in project.rs = `driver/lockfile.dovy` + `workspaceGraph` in resolve.dovy; every reader and writer of a lock file goes through `lockfile::read|write|path`, `readLockOf|writeLockOf|lockPathOf`, which give a member its own view; test `dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does`); `compiler/src/driver/workspace.dovy`, a port
+   root testing its members; `check` over the members as well; `build` and `check` run the members in parallel as children named with the hidden `--member`, `test` too, with the members' test runs in turn (`give_turns`/`await_turn` = `giveTurns`/`awaitTurn`: a directory of markers named by `DOVY_MEMBER_TURNS`), `compiler/src/members.dovy` = `members.rs`; the shared `~/.dovy` is locked by `driver/cachelock.dovy` = `cachelock.rs`; (a `dovy` built before 12-16 evening still writes `dovy.lock` beside a member: rebuild `dovy` and do not commit those files, the test `committed_lock_files_name_local_packages_by_relative_paths` refuses them) members keep one build cache at the workspace root (`cache_dir` in main.rs, `cacheDir` in build.dovy) and one `dovy.lock` there (`lockfile.rs` + `workspace_graph` in project.rs = `driver/lockfile.dovy` + `workspaceGraph` in resolve.dovy; every reader and writer of a lock file goes through `lockfile::read|write|path`, `readLockOf|writeLockOf|lockPathOf`, which give a member its own view; test `dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does`); `compiler/src/driver/workspace.dovy`, a port
    of `dovy_pkg::workspace`). Its gap: TeamCity results are printed when the run ends, because `os.run`
    gives a program's output only once it has finished (std has no
    streaming process API yet). Hidden helpers for comparing: `dovy unit
@@ -991,11 +991,25 @@ that compares their dumps.
    slowing as the store grew; perf showed Dovy-DB merging tables inside
    the write path (`Db.flush` -> `compactTiers`) and software CRC-32C.
    Fixed: `dovy_rt_crc32c` uses SSE 4.2 / Arm CRC; `dovy-stream` opens its
-   DB with `Options(memtableBytes = 64 MiB, maxTables = 10)`. Rerun: one
-   node producers 33 to 79% of Kafka, steady; three nodes 12 to 24%;
-   consumers 74 to 91%. Left (5.3 at 95%): merge tables off the write
-   path (a background fiber reopening tables by path; Sst objects can't be
-   shared), the per-record cost on a cluster, finish the docs.
+   DB with `Options(memtableBytes = 64 MiB, maxTables = 10)`; Raft's
+   FileLog CRC uses `Bytes.crc32c()` (was a byte loop, a third of a
+   leader's CPU). Rerun: one node producers 33 to 79% of Kafka; three
+   nodes 23 to 47%; consumers 74% (one node) and 108% (three); the third
+   three-node run still slows during big inline merges. Now ~45% of a
+   leader's CPU is fiber parking and context switches (runtime). Then (16 Dec afternoon): Dovy-DB
+   `Options(backgroundMerges = true)` merges tables in a fiber
+   (`Db.startMerge`/`pollMerge`/`finishMerge`, `mergeFiles` reopens tables
+   by path; the new table is installed at the next flush or call; writes
+   wait only at 3 x maxTables), on in `dovy-stream`. And
+   `settleLogs` (snapshot.dovy, every second): past `raftLogBudget`, the
+   partitions holding the most Raft log get a `PartCommand.Settle`, so idle
+   partitions stop keeping a node over budget (which made every busy
+   partition snapshot after each entry: third 3-node run 3x slower).
+   Rerun: one node producers 44 to 81%, consumers 80%; three nodes
+   producers 20 to 39%, consumers 97%; 3-node runs vary ~25% (merges share
+   the 4 cores and disk). Left (5.3 at 96%): fiber switch cost in the
+   runtime (park_locked + context switches ~25% of a leader's CPU), finish
+   the docs.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files

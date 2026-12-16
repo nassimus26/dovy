@@ -39,15 +39,19 @@ internal fun maybeSnapshot(b: Broker, link: Replication, c: Committed) {
     let part = b.topics.ofGroup(c.group) ?? return
     // Right after a segment is recorded the snapshot is small, and the
     // Raft log gives back what the segment copied.
-    let tiered = match binary.decode<PartCommand>(c.data).ok() {
+    // So is a partition asked to settle.
+    let now = match binary.decode<PartCommand>(c.data).ok() {
         Tier(_) -> true
+        Settle -> true
         else -> false
     }
     // Every partition's log is in memory until its snapshot: past the
-    // node's budget, a partition that grows snapshots at once.
+    // node's budget, a partition that grows snapshots every eighth of
+    // `snapshotBytes`, and `settleLogs` settles the ones that stopped.
     let held = b.raftLogBytes.add(c.data.count)
-    let every = if tiered or held > b.options.raftLogBudget { 1 } else { b.options.snapshotEvery }
-    if not part.noteApplied(c.data.count, every, b.options.snapshotBytes) {
+    let every = if now { 1 } else { b.options.snapshotEvery }
+    let most = if held > b.options.raftLogBudget { b.options.snapshotBytes / 8 } else { b.options.snapshotBytes }
+    if not part.noteApplied(c.data.count, every, most) {
         return
     }
     let view = part.snapshotView()
@@ -290,3 +294,38 @@ internal fun pullBatches(b: Broker, part: Partition, snap: PartSnapshot, group: 
     }
     return held
 }
+
+// Past the node's budget, the partitions holding the most Raft log ask to
+// be snapshotted, until what they hold together is back under half the
+// budget. A partition that stopped getting writes would otherwise hold its
+// log until its next write, and a node with many such partitions stays
+// over budget for good.
+internal fun settleLogs(b: Broker, link: Replication) {
+    let budget = b.options.raftLogBudget
+    var total = b.raftLogBytes.load()
+    if total <= budget {
+        return
+    }
+    var holders = List<(Int, Int)>()
+    for t in b.topics.list() {
+        for p in t.partitions {
+            let held = p.heldLogBytes
+            if held >= SETTLE_MIN_BYTES and p.replicaList().contains(link.id) {
+                holders.add((held, p.group))
+            }
+        }
+    }
+    holders = holders.sortedWith { x, y -> y.0 - x.0 }
+    for (held, group) in holders {
+        if total <= budget / 2 {
+            return
+        }
+        if link.submit(group, binary.encode(PartCommand.Settle), 10s).ok() != null {
+            total -= held
+        }
+    }
+}
+
+// The least Raft log a partition must hold for `settleLogs` to ask for
+// its snapshot.
+const SETTLE_MIN_BYTES: Int = 65536
