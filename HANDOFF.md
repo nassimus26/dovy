@@ -1104,10 +1104,17 @@ that compares their dumps.
    `cluster_test.dovy` writes `@cache.Cached` (not `import cache.{Cached}`):
    in the library view dovyc reports an annotation import used only in a
    test file as unused and the Rust compiler does not (selfhost warnings).
-   Left, in order: compacting group logs into snapshots, follower reads,
-   `cache.invalidate(f)`, keyspace
+   Snapshots (16 Dec): every `snapshotEvery` entries (100,000,
+   `--snapshot-every`) a data group's keys at the last entry's time go into
+   `GroupSnapshot` via `service.compact`; the cache starts Raft with
+   `RaftConfig.replaySnapshot = true`, so a restarted replica gets its
+   snapshot first (others keep state on disk and leave it off). Pipelined
+   writes to one group share one entry (`clusterGroup` in server.dovy;
+   `applyEntry` answers an Array for several non-MULTI commands).
+   Left, in order: follower reads, `cache.invalidate(f)`, keyspace
    notifications and CLIENT TRACKING, redis-py's own suite, simulated
-   fault runs from a seed, then faster pipelined and replicated writes.
+   fault runs from a seed, a sync-once-a-second mode for `--dir`, and
+   faster writes (runtime wake-ups dominate).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
