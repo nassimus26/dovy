@@ -228,6 +228,7 @@ test result: ok. 1 passed, 0 failed, 4 filtered out
 | `dovy test --format teamcity` | Reports in the format IDE test trees read |
 | `dovy test --target linux-arm64` | Builds the tests for another target and runs them through qemu, wine or the `runner` of `[target.linux-arm64]` in `dovy.toml` |
 | `dovy test --no-run` | Builds the test runner and prints its path |
+| `dovy test --update-goldens` | Writes the golden images of user-interface tests instead of comparing with them |
 
 Annotations on a test change how it runs:
 
