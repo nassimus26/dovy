@@ -315,6 +315,11 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     } else if op == CPU_COUNT {
         job.push_int(sys::cpu_count() as i64);
     } else if op == SHUTDOWN_ASKED {
+        // `wait`: the fiber parks until the program is asked, it is
+        // cancelled, or an hour has passed; the caller asks again.
+        if a == b"wait" && sys::shutdown_asked() == 0 {
+            fiber::sleep_until_asked(3_600_000_000_000, || sys::shutdown_asked() != 0);
+        }
         job.push_int(sys::shutdown_asked());
     } else if op == HUGE_PAGES {
         let advised = huge_pages(a);

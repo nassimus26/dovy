@@ -752,6 +752,13 @@ mod imp {
     const SIGINT: c_int = 2;
     const SIGTERM: c_int = 15;
 
+    /// The pipe a request to end is told through: the handler writes a
+    /// byte to it, and a thread that waits for that byte wakes the fibers
+    /// in `os.awaitShutdown`. A handler may do little else: it runs in
+    /// the middle of any code, the scheduler's included.
+    static WAKE_READ: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(-1);
+    static WAKE_WRITE: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(-1);
+
     unsafe extern "C" fn on_ask(sig: c_int) {
         use core::sync::atomic::Ordering;
         let kind = if sig == SIGINT { 1 } else { 2 };
@@ -759,7 +766,36 @@ mod imp {
         // listening: whoever asks twice is not waiting any longer.
         if ASKED.compare_exchange(0, kind, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             fault::again(sig);
+            return;
         }
+        let fd = WAKE_WRITE.load(Ordering::SeqCst);
+        if fd >= 0 {
+            // SAFETY: `write` is safe in a handler; the code interrupted
+            // finds its `errno` as it left it.
+            unsafe {
+                let saved = *errno_location();
+                write(fd, (&raw const kind).cast(), 1);
+                *errno_location() = saved;
+            }
+        }
+    }
+
+    /// The thread that waits for the request to end and wakes the fibers
+    /// waiting for it.
+    fn ask_watcher(_: *mut u8) {
+        use core::sync::atomic::Ordering;
+        let fd = WAKE_READ.load(Ordering::SeqCst);
+        let mut byte = 0u8;
+        loop {
+            // SAFETY: one writable byte.
+            let n = unsafe { read(fd, (&raw mut byte).cast(), 1) };
+            // SAFETY: errno is thread-local and always readable.
+            if n < 0 && unsafe { *errno_location() } == EINTR {
+                continue;
+            }
+            break;
+        }
+        crate::fiber::wake_asked();
     }
 
     /// What the system asked of the program (0 nothing, 1 to stop, 2 to
@@ -768,6 +804,27 @@ mod imp {
     pub fn shutdown_asked() -> i64 {
         use core::sync::atomic::Ordering;
         if !LISTENING.swap(true, Ordering::SeqCst) {
+            unsafe extern "C" {
+                fn pipe(fds: *mut c_int) -> c_int;
+                fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+            }
+            // F_SETFD with FD_CLOEXEC: the programs this one starts do
+            // not get the pipe.
+            let mut fds: [c_int; 2] = [-1, -1];
+            // SAFETY: `fds` holds two descriptors.
+            if unsafe { pipe(fds.as_mut_ptr()) } == 0 {
+                // SAFETY: descriptors just made.
+                unsafe {
+                    fcntl(fds[0], 2, 1 as c_int);
+                    fcntl(fds[1], 2, 1 as c_int);
+                }
+                WAKE_READ.store(fds[0], Ordering::SeqCst);
+                if thread_spawn(ask_watcher, core::ptr::null_mut()) {
+                    WAKE_WRITE.store(fds[1], Ordering::SeqCst);
+                }
+            }
+            // Without the pipe or the thread, a fiber that waits looks
+            // again when its sleep ends.
             fault::handle(SIGINT, on_ask);
             fault::handle(SIGTERM, on_ask);
         }
@@ -1201,6 +1258,10 @@ mod imp {
             // the program.
             return 0;
         }
+        // The system runs this handler on a thread of its own, which may
+        // take the scheduler's lock: the fibers in `os.awaitShutdown`
+        // wake.
+        crate::fiber::wake_asked();
         if kind >= 2 {
             // The system ends the program when this handler returns, or
             // when its patience ends: the program has until then to end

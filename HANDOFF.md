@@ -590,8 +590,11 @@ that compares their dumps.
    ends the program at once). Test `programs_end_in_order_when_asked`.
    Left there: the Windows side is compiled and not run (Wine has no
    console to close), `SIGHUP` and a Windows service's stop are not
-   events yet, `awaitShutdown` looks every 20 ms instead of being
-   woken, and replacing functions in the running program (18.7).
+   events yet, and replacing functions in the running program (18.7).
+   A fiber in `awaitShutdown` is woken by the request since 16 Dec
+   (`sleep_until_asked` and `wake_asked` of fiber.rs: a sleep the
+   request ends early; `ask_watcher` of sys.rs reads the pipe the
+   handler writes to).
    `dovy test --watch` (19.12) is in both since 16 Dec (`watched` of
    test.rs, `watchedTests` of compiler/src/test.dovy, over what
    `run --watch` reads, with the test code; same test).
