@@ -4,7 +4,7 @@
 # started with default settings and no persistence. Cluster: three Redis
 # masters (no replicas) on 7311-7313, three dovy-cache nodes with three
 # replicas per group on 7301-7303 (see cache/docs/clusters.md).
-# Results go to res-PORT-PPIPE-RUN.csv and cl-PORT-PPIPE.csv; chart.py
+# Results go to res-PORT-PPIPE-RUN.csv and cl-PORT-PPIPE-RUN.csv; chart.py
 # turns them into the summary and the chart.
 set -e
 B=${REDIS_BENCHMARK:-redis-benchmark}
@@ -19,6 +19,6 @@ done
 T=set,get,incr,lpush,rpop,sadd,hset,zadd
 for P in 1 16; do
   for port in 7311 7301; do
-    $B --cluster -p $port -c 50 -n 200000 -P $P -t $T --csv -q > cl-$port-P$P.csv
+    for run in 1 2 3; do $B --cluster -p $port -c 50 -n 200000 -P $P -t $T --csv -q > cl-$port-P$P-$run.csv; done
   done
 done
