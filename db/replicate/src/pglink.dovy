@@ -164,6 +164,28 @@ pub class PgLink(internal config: postgres.Config, internal shown: String) : Sql
         }
     }
 
+    pub fun undone(statements: List<(String, List<Datum>)>): Result<Unit, ReplicateError> {
+        let c = open()?
+        var all: List<sql.Statement> = [sql.Statement("begin", [])]
+        for (text, params) in statements {
+            let (t, values) = placeheld(text, params)
+            all.add(sql.Statement(t, values))
+        }
+        all.add(sql.Statement("rollback", []))
+        return match c.pipeline(all) {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> {
+                // The block failed before its rollback ran.
+                _ = c.run("rollback", [])
+                let err = driverError(e)
+                if err.retry {
+                    broken()
+                }
+                Err(err)
+            }
+        }
+    }
+
     pub fun columnsOf(table: String): Result<List<Column>?, ReplicateError> {
         let c = open()?
         // A server without `information_schema` (Dovy-DB): the names.

@@ -149,7 +149,9 @@ pub value ReplicationStatus(
     pub batches: Int,
     pub retainedBytes: Int,
     pub lastError: String,
-    pub lastErrorAt: Int
+    pub lastErrorAt: Int,
+    // Rows quarantined in the target (`on_row_error = 'quarantine'`).
+    pub rejects: Int = 0
 )
 
 // The state the replications of each database report, by the database's
@@ -204,7 +206,7 @@ internal class ReplicationsView(internal database: String) : TableFunction {
         Column("state", ColumnType.Text), Column("applied_token", ColumnType.Integer), Column("source_token", ColumnType.Integer),
         Column("behind_commits", ColumnType.Integer), Column("lag_ms", ColumnType.Integer), Column("rows_written", ColumnType.Integer),
         Column("batches", ColumnType.Integer), Column("retained_bytes", ColumnType.Integer), Column("last_error", ColumnType.Text),
-        Column("last_error_at", ColumnType.Integer)
+        Column("last_error_at", ColumnType.Integer), Column("rejects", ColumnType.Integer)
     ]
 
     fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
@@ -219,7 +221,7 @@ internal class ReplicationsView(internal database: String) : TableFunction {
             }
             out.add([Datum.S(s.name), Datum.S(s.target), Datum.S(s.targetTable), Datum.S(s.state), Datum.I(s.appliedToken), Datum.I(s.sourceToken),
                 Datum.I(s.behindCommits), Datum.I(s.lagMs), Datum.I(s.rowsWritten), Datum.I(s.batches), Datum.I(s.retainedBytes),
-                if s.lastError == "" { Datum.Null } else { Datum.S(s.lastError) }, Datum.I(s.lastErrorAt)])
+                if s.lastError == "" { Datum.Null } else { Datum.S(s.lastError) }, Datum.I(s.lastErrorAt), Datum.I(s.rejects)])
         }
         return Ok(out)
     }
@@ -366,6 +368,10 @@ extend Session {
         } else if pause == 2 {
             // Resuming also asks a failed replication to try again.
             d = d.copy(paused = false, generation = d.generation + 1)
+        } else if pause == 3 {
+            // `retry rejects`: the result written again whole at the
+            // current commit, quarantined keys included.
+            d = d.copy(generation = d.generation + 1)
         }
         storeReplication(t, d)?
         return Ok(ResultSet([], [], [], "ALTER REPLICATION"))
