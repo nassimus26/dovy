@@ -211,7 +211,7 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
             match l.accept() {
                 Ok(tcp) -> {
                     let id = store.clientConnected()
-                    if not open.add(id, tcp, addressOf(tcp)) {
+                    if not open.add(id, tcp, addressOf(tcp), localOf(tcp)) {
                         tcp.close()
                         return
                     }
@@ -232,6 +232,7 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
                         }
                         h.dropClient(id)
                         clients.remove(id)
+                        st.monitorFeed.active.store(clients.monitorCount())
                         st.clientGone()
                         tcp.close()
                     }
@@ -276,7 +277,7 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
 }
 
 // What `CLIENT LIST` shows of a connection.
-pub value ClientInfo(pub id: Int, pub addr: String, pub name: String, pub db: Int, pub lastCommand: String, pub libName: String, pub libVersion: String)
+pub value ClientInfo(pub id: Int, pub addr: String, pub name: String, pub db: Int, pub lastCommand: String, pub libName: String, pub libVersion: String, pub user: String = "default", pub laddr: String = "?", pub born: Int = 0, pub pubsub: Bool = false)
 
 // The open connections, and whether the server is closing.
 internal shared class Clients() {
@@ -284,14 +285,25 @@ internal shared class Clients() {
     var infos: Map<Int, ClientInfo> = Map()
     var protos: Map<Int, Int> = Map()
     var sinks: Map<Int, Sink> = Map()
+    var monitors: Map<Int, Wire> = Map()
     var closed = false
 
-    internal fun add(id: Int, t: TcpStream, addr: String): Bool {
+    // MONITOR: the connections that watch every command; how many now.
+    internal fun addMonitor(id: Int, w: Wire): Int {
+        monitors[id] = w
+        return monitors.count
+    }
+
+    internal fun monitorCount(): Int = monitors.count
+
+    internal fun monitorWires(): List<Wire> = monitors.values
+
+    internal fun add(id: Int, t: TcpStream, addr: String, laddr: String = "?"): Bool {
         if closed {
             return false
         }
         streams[id] = t
-        infos[id] = ClientInfo(id, addr, "", 0, "", "", "")
+        infos[id] = ClientInfo(id, addr, "", 0, "", "", "", "default", laddr, nowMillis())
         return true
     }
 
@@ -300,6 +312,7 @@ internal shared class Clients() {
         _ = infos.remove(id)
         _ = protos.remove(id)
         _ = sinks.remove(id)
+        _ = monitors.remove(id)
     }
 
     internal fun setSink(id: Int, s: Sink) {
@@ -323,6 +336,17 @@ internal shared class Clients() {
     }
 
     internal fun list(): List<ClientInfo> = infos.values
+
+    internal fun infoOf(id: Int): ClientInfo? = infos[id]
+
+    // CLIENT KILL: the connection's socket, which the caller closes; its
+    // fiber then ends.
+    internal fun detach(id: Int): TcpStream? {
+        let t = streams[id] ?? return null
+        _ = streams.remove(id)
+        _ = infos.remove(id)
+        return t
+    }
 
     internal fun stream(id: Int): TcpStream? = streams[id]
 
@@ -391,6 +415,7 @@ internal shared class Sink(let wire: Wire) {
 // caused, which no command's reply carries out).
 internal fun deliverAll(store: Store, clients: Clients, hub: Hub) {
     publishNotices(store, hub)
+    deliverMonitor(store, clients)
     let ob = store.outbox
     if ob.waiting.load() == 0 {
         return
@@ -408,6 +433,23 @@ internal fun publishNotices(store: Store, hub: Hub) {
     }
     for n in store.notices.take() {
         _ = publish(hub, n.channel, n.message, false)
+    }
+}
+
+// Sends the lines of the commands run to the connections that monitor.
+internal fun deliverMonitor(store: Store, clients: Clients) {
+    let feed = store.monitorFeed
+    if feed.waiting.load() == 0 {
+        return
+    }
+    let lines = feed.take()
+    let all = ByteBuffer()
+    for l in lines {
+        _ = all.addBytes(l)
+    }
+    let data = all.toBytes()
+    for w in clients.monitorWires() {
+        _ = w.write(data)
     }
 }
 
@@ -761,7 +803,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     // The spec of a command that may run in a batch, or null.
     fun batchable(a: List<Bytes>): CommandSpec? {
-        if link != null or inMulti or subscriptions > 0 or not authenticated or tracker != null or not aclFree() {
+        if link != null or inMulti or subscriptions > 0 or not authenticated or tracker != null or not aclFree() or store.monitorFeed.active.load() > 0 {
             return null
         }
         let spec = lookupCommand(a[0]) ?? return null
@@ -785,6 +827,9 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     fun flush(): Bool {
         publishNotices(store, hub)
+        if store.monitorFeed.active.load() > 0 {
+            deliverMonitor(store, clients)
+        }
         let ob = store.outbox
         if ob.trackers.load() == 0 {
             if out.count == 0 {
@@ -805,11 +850,21 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         return sink.send(ob, hub, id, proto, b)
     }
 
-    fun info(lastCommand: String): ClientInfo = ClientInfo(id, address, name, db, lastCommand, libName, libVersion)
+    fun info(lastCommand: String): ClientInfo {
+        let known = clients.infoOf(id)
+        return ClientInfo(id, address, name, db, lastCommand, libName, libVersion, userName, known?.laddr ?? "?", known?.born ?? nowMillis(), subscriptions > 0)
+    }
 
     internal fun handle(a: List<Bytes>): Reply {
         let cmd = text(a[0]).lower()
+        let feed = store.monitorFeed
         let r = handleCommand(a, cmd)
+        if feed.active.load() > 0 and cmd != "monitor" and cmd != "auth" and not isError(r) {
+            let spec = commandSpec(cmd)
+            if spec != null and not spec.has("admin") {
+                feed.add(monitorLine(db, address, a))
+            }
+        }
         // CLIENT CACHING's answer holds for the next command only.
         if caching and cmd != "client" and not inMulti {
             caching = false
@@ -872,6 +927,17 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 OK
             }
             "reset" -> reset()
+            "monitor" -> {
+                if inMulti {
+                    return err("MONITOR not allowed in transactions")
+                }
+                reply(OK)
+                _ = flush()
+                store.monitorFeed.active.store(clients.addMonitor(id, wire))
+                // The OK went out before the first line; this one does not.
+                replyMode = 2
+                OK
+            }
             "select" -> {
                 if a.count != 2 {
                     return wrongArity("select")
@@ -1154,6 +1220,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             userName = user
             aclVersion = -1
             authenticated = true
+            clients.update(info("auth"))
             return true
         }
         acl.note("auth", if inMulti { "multi" } else { "toplevel" }, verb, user, clientLine(info(verb.lower())).trim(), nowMillis())
@@ -1409,12 +1476,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 }
                 return Reply.Integer(if store.unblock(who, mode) { 1 } else { 0 })
             }
-            "KILL" -> {
-                if a.count == 3 {
-                    return OK
-                }
-                return Reply.Integer(0)
-            }
+            "KILL" -> return clientKill(a)
             "PAUSE" | "UNPAUSE" | "NO-EVICT" | "NO-TOUCH" -> return OK
             "TRACKING" -> {
                 if a.count < 3 {
@@ -1583,7 +1645,113 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         }
     }
 
-    fun clientLine(c: ClientInfo): String = "id=${c.id} addr=${c.addr} laddr=? fd=0 name=${c.name} age=0 idle=0 flags=N db=${c.db} sub=0 psub=0 ssub=0 multi=-1 watch=0 qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 rbs=0 rbp=0 obl=0 oll=0 omem=0 events=r cmd=${c.lastCommand} user=${if c.id == id { userName } else { "default" }} redir=-1 resp=$proto lib-name=${c.libName} lib-ver=${c.libVersion}\n"
+    // `CLIENT KILL addr`, or `CLIENT KILL filter value...`: how many it
+    // closed.
+    fun clientKill(a: List<Bytes>): Reply {
+        if a.count == 3 {
+            let addr = text(a[2])
+            for c in clients.list() {
+                if c.addr == addr {
+                    clients.detach(c.id)?.close()
+                    if c.id == id {
+                        quitting = true
+                    }
+                    return OK
+                }
+            }
+            return err("No such client")
+        }
+        if a.count < 4 or a.count % 2 != 0 {
+            return syntaxError()
+        }
+        var byId: Int? = null
+        var addr: String? = null
+        var laddr: String? = null
+        var user: String? = null
+        var kind: String? = null
+        var maxAge: Int? = null
+        var skipMe = true
+        var i = 2
+        while i + 1 < a.count {
+            let v = text(a[i + 1])
+            match word(a[i]) {
+                "ID" -> {
+                    byId = parseInt(a[i + 1]) ?? return err("client-id should be greater than 0")
+                }
+                "ADDR" -> {
+                    addr = v
+                }
+                "LADDR" -> {
+                    laddr = v
+                }
+                "USER" -> {
+                    user = v
+                }
+                "TYPE" -> {
+                    let t = v.lower()
+                    if not ["normal", "master", "replica", "slave", "pubsub"].contains(t) {
+                        return err("Unknown client type '$v'")
+                    }
+                    kind = t
+                }
+                "SKIPME" -> {
+                    match v.lower() {
+                        "yes" -> {
+                            skipMe = true
+                        }
+                        "no" -> {
+                            skipMe = false
+                        }
+                        else -> return syntaxError()
+                    }
+                }
+                "MAXAGE" -> {
+                    maxAge = parseInt(a[i + 1]) ?? return notInteger()
+                }
+                else -> return syntaxError()
+            }
+            i += 2
+        }
+        let now = nowMillis()
+        var killed = 0
+        for c in clients.list() {
+            if skipMe and c.id == id {
+                continue
+            }
+            if byId != null and c.id != byId {
+                continue
+            }
+            if addr != null and c.addr != addr {
+                continue
+            }
+            if laddr != null and c.laddr != laddr {
+                continue
+            }
+            if user != null and c.user != user {
+                continue
+            }
+            if kind != null {
+                let k = kind ?? ""
+                if k == "master" or k == "replica" or k == "slave" or (k == "pubsub") != c.pubsub {
+                    continue
+                }
+            }
+            if maxAge != null and now - c.born < (maxAge ?? 0) * 1000 {
+                continue
+            }
+            let t = clients.detach(c.id)
+            if t != null {
+                t.close()
+                killed += 1
+                if c.id == id {
+                    quitting = true
+                }
+            }
+        }
+        return Reply.Integer(killed)
+    }
+
+    fun clientLine(c: ClientInfo): String = "id=${c.id} addr=${c.addr} laddr=${c.laddr} fd=0 name=${c.name} age=${(nowMillis() - c.born) / 1000} idle=0 flags=N db=${c.db} sub=0 psub=0 ssub=0 multi=-1 watch=0 qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 rbs=0 rbp=0 obl=0 oll=0 omem=0 events=r cmd=${c.lastCommand} user=${if c.id == id { userName } else { c.user }} redir=-1 resp=$proto lib-name=${c.libName} lib-ver=${c.libVersion}\n"
 
     // A store command, waiting for blocking ones.
     fun run(a: List<Bytes>, cmd: String): Reply {
@@ -2170,7 +2338,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
 // The commands a connection answers itself rather than the store.
 fun isConnectionCommand(cmd: String): Bool = match cmd {
-    "ping" | "quit" | "reset" | "select" | "hello" | "cluster" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
+    "ping" | "quit" | "reset" | "monitor" | "select" | "hello" | "cluster" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
     "subscribe" | "psubscribe" | "ssubscribe" | "unsubscribe" | "punsubscribe" | "sunsubscribe" | "publish" | "spublish" | "pubsub" -> true
     else -> false
 }
@@ -2179,6 +2347,11 @@ fun isEmptyReply(r: Reply): Bool = match r {
     Nil -> true
     NilArray -> true
     else -> false
+}
+
+fun localOf(tcp: TcpStream): String {
+    let a = tcp.localAddress().ok() ?? return "?"
+    return "${a.host}:${a.port}"
 }
 
 fun addressOf(tcp: TcpStream): String {

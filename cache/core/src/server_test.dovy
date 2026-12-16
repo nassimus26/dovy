@@ -208,6 +208,37 @@ test "keyspace notifications: notify-keyspace-events, keyspace and keyevent chan
     s.close()
 }
 
+test "MONITOR shows each command, those Lua scripts call too" {
+    let s = started()
+    let mon = connect(s)
+    let c = connect(s)
+    assert mon.call(["MONITOR"]) == "OK"
+    assert c.call(["SET", "foo\"bar", "v\n"]) == "OK"
+    let line = showReply(mon.next())
+    assert line.contains(" [0 127.0.0.1:")
+    assert line.endsWith("] \"SET\" \"foo\\\"bar\" \"v\\n\"")
+    assert c.call(["EVAL", "return redis.call('GET', 'k')", "0"]) == "(nil)"
+    assert showReply(mon.next()).endsWith(" [0 lua] \"GET\" \"k\"")
+    assert showReply(mon.next()).contains("\"EVAL\"")
+    s.close()
+}
+
+test "CLIENT KILL by address and by filters" {
+    let s = started()
+    let a = connect(s)
+    let b = connect(s)
+    assert b.call(["CLIENT", "SETNAME", "b"]) == "OK"
+    let id = b.call(["CLIENT", "ID"])
+    assert a.call(["CLIENT", "KILL", "ID", id.drop(10)]) == "(integer) 1"
+    assert a.call(["CLIENT", "KILL", "10.0.0.1:1"]).startsWith("(error) ERR No such client")
+    assert a.call(["CLIENT", "KILL", "TYPE", "caster"]).startsWith("(error)")
+    let c = connect(s)
+    assert c.call(["PING"]) == "PONG"
+    assert a.call(["CLIENT", "KILL", "USER", "default"]) == "(integer) 1"
+    assert a.call(["PING"]) == "PONG"
+    s.close()
+}
+
 test "eviction under a memory budget" {
     let s = started(CacheOptions(maxMemory = 20000, policy = "allkeys-lru"))
     let c = connect(s)

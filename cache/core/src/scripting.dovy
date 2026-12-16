@@ -13,6 +13,8 @@ pub const REDIS_SCRIPT_VERSION: String = "7.4.0"
 
 // What a running script works on; the `redis.*` functions read it.
 internal class ScriptContext() {
+    internal var monitoring = false
+    internal var calls: List<(Int, List<Bytes>)> = []
     internal var dbs: List<Db> = []
     internal var db = 0
     internal var now = 0
@@ -314,6 +316,9 @@ fun redisCall(ip: Interp, cx: ScriptContext, a: List<LuaValue>, raise: Bool): Re
             else -> return Err(scriptErr("ERR Lua redis lib command arguments must be strings or integers"))
         }
     }
+    if cx.monitoring {
+        cx.calls.add((cx.db, words))
+    }
     let r = scriptCommand(cx, words)
     match r {
         Error(t) -> {
@@ -565,6 +570,10 @@ pub class LuaEngine() {
     internal var functions: Map<String, LuaScriptFn> = [:]
     // The keys the last script wrote, by database.
     internal var written: List<(Int, Bytes)> = []
+    // MONITOR: whether the commands scripts call are kept, and those of
+    // the last script, with their databases.
+    internal var monitoring = false
+    internal var calls: List<(Int, List<Bytes>)> = []
 
     internal fun compile(sha: String, body: Bytes): Result<CachedScript, Reply> {
         let known = compiled[sha]
@@ -630,10 +639,14 @@ pub class LuaEngine() {
     fun run(ip: Interp, cx: ScriptContext, f: LuaValue, args: List<LuaValue>, funcname: String, source: String): Reply {
         cx.running = true
         cx.written = []
+        cx.monitoring = monitoring
+        cx.calls = []
         let r = ip.call(f, args)
         cx.running = false
         written = cx.written
         cx.written = []
+        calls = cx.calls
+        cx.calls = []
         return match r {
             Ok(values) -> luaToReply(if values.count > 0 { values[0] } else { NIL })
             Err(e) -> failureReply(e, funcname, source, ip.line)
