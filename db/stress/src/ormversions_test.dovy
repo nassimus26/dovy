@@ -28,7 +28,7 @@ test "@History reads the row versions Dovy-DB keeps itself" {
     let repo = PriceRepoImpl(conn)
     _ = repo.insert(Price(1, "tea", 300)).ok() ?? fail("insert")
     _ = repo.insert(Price(2, "cake", 450)).ok() ?? fail("insert")
-    _ = repo.save(Price(1, "tea", 320)).ok() ?? fail("save")
+    _ = conn.asAuditor("ada") { repo.save(Price(1, "tea", 320)) }.ok() ?? fail("save")
     let between = Instant.now()
     _ = repo.save(Price(1, "tea", 350)).ok() ?? fail("save")
     _ = repo.delete(2).ok() ?? fail("delete")
@@ -36,7 +36,7 @@ test "@History reads the row versions Dovy-DB keeps itself" {
     assert tea.map { it.row.cents } == [300, 320, 350]
     assert tea[2].validTo == null
     assert tea[0].validTo != null
-    assert tea.all { it.changedBy == null }
+    assert tea.map { it.changedBy ?? "-" } == ["-", "ada", "-"]
     let cake = repo.history(2).ok() ?? fail("history of a deleted row")
     assert cake.count == 1 and cake[0].validTo != null
     let earlier = repo.asOf(between).list().ok() ?? fail("asOf")

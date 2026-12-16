@@ -111,11 +111,15 @@ pub value ChangeEvent(pub commit: Int, pub wall: Int, pub writes: List<Change>)
 // `W/<token>` (the token in 8 big-endian bytes).
 internal const KEEP_SPACE: String = "Y/"
 internal const WALL_SPACE: String = "W/"
+// A transaction that writes this key names who made it: the value goes
+// into its commit's `W/<token>` record, after the time, and the key
+// itself is never stored.
+pub const CHANGED_BY_KEY: String = "W/by"
 
 // One version of a key whose versions are kept: the commit that wrote it,
 // that commit's wall-clock time in nanoseconds, and the value, or null
 // for a deletion.
-pub value KeyVersion(pub key: Bytes, pub commit: Int, pub wall: Int, pub value: Bytes?)
+pub value KeyVersion(pub key: Bytes, pub commit: Int, pub wall: Int, pub value: Bytes?, pub by: String? = null)
 
 // A value, or a deletion, as the memtable keeps it.
 internal value Slot(internal value: Bytes?)
@@ -541,6 +545,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         all = all.sortedWith { a, b -> compareIKeys(a.ikey, b.ikey) }
         var out = List<KeyVersion>()
         var walls = Map<Int, Int>()
+        var authors = Map<Int, String>()
         var previous: IKey? = null
         for e in all {
             let p = previous
@@ -549,13 +554,20 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
             previous = e.ikey
             var wall = walls[e.ikey.ts] ?? -1
+            var by: String? = authors[e.ikey.ts]
             if wall < 0 {
                 let w = read(WALL_SPACE.bytes().add(beKey(e.ikey.ts)), NEWEST)?
                 wall = if w != null { fixedAt(w, 0, 8) } else { 0 }
                 walls[e.ikey.ts] = wall
+                if w != null and w.count > 8 {
+                    by = w.slice(8, w.count).decodeUtf8()
+                    if by != null {
+                        authors[e.ikey.ts] = by ?? ""
+                    }
+                }
             }
             let v = e.value
-            out.add(KeyVersion(e.ikey.key, e.ikey.ts, wall, if v != null { opened(e.ikey.key, v)? } else { null }))
+            out.add(KeyVersion(e.ikey.key, e.ikey.ts, wall, if v != null { opened(e.ikey.key, v)? } else { null }, by))
         }
         return Ok(out)
     }
@@ -981,7 +993,13 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         var changes = List<Change>()
         var keys = List<Bytes>()
+        let byKey = CHANGED_BY_KEY.bytes()
+        var by: Bytes? = null
         for (k, s) in txn.writes.entries {
+            if compareBytes(k, byKey) == 0 {
+                by = s.value
+                continue
+            }
             var value = s.value
             let v = s.value
             if v != null {
@@ -996,7 +1014,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         }
         let wall = __wallNanos()
         if not kept.isEmpty and (keys.any { k -> keeps(k) }) {
-            changes.add(Change(WALL_SPACE.bytes().add(beKey(clock + 1)), beKey(wall)))
+            changes.add(Change(WALL_SPACE.bytes().add(beKey(clock + 1)), beKey(wall).add(by ?? Bytes.empty())))
         }
         let c = Commit(clock + 1, changes, wall)
         if not deferSync {
@@ -1017,7 +1035,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if feeds.count > 0 {
             var writes = List<Change>()
             for (k, s) in txn.writes.entries {
-                writes.add(Change(k, s.value))
+                if compareBytes(k, byKey) != 0 {
+                    writes.add(Change(k, s.value))
+                }
             }
             publish(ChangeEvent(c.ts, c.wall, writes))
         }

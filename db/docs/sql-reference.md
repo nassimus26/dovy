@@ -9,6 +9,7 @@ create table t (c type [column constraint ...], ... [, table constraint ...])
   [with (storage = rows | columns [, fillfactor = n, ...])]
 alter table t set storage = rows | columns
 alter table t set history = on | off
+set dovy.changed_by = 'name' | reset dovy.changed_by
 alter table t add table-constraint | drop constraint c
   | alter [column] c set not null | drop not null | set default e | drop default, ...
 create [unique] index [if not exists] i on t (c, ...)

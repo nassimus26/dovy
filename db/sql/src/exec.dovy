@@ -1492,9 +1492,18 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 _ = tableNamed(t, name)?
                 return Ok(ResultSet([], [], [], "LOCK TABLE"))
             }
-            Statement.Insert(name, columns, rows, conflict, ret) -> return insert(t, name, columns, rows, params, conflict, ret)
-            Statement.Update(name, sets, filter, ret) -> return update(t, name, sets, filter, params, ret)
-            Statement.Delete(name, filter, ret) -> return delete(t, name, filter, params, ret)
+            Statement.Insert(name, columns, rows, conflict, ret) -> {
+                self.changedBy(t)?
+                return insert(t, name, columns, rows, params, conflict, ret)
+            }
+            Statement.Update(name, sets, filter, ret) -> {
+                self.changedBy(t)?
+                return update(t, name, sets, filter, params, ret)
+            }
+            Statement.Delete(name, filter, ret) -> {
+                self.changedBy(t)?
+                return delete(t, name, filter, params, ret)
+            }
             Statement.Query(select) -> {
                 if select.from != null {
                     return query(t, select, params)
@@ -3546,6 +3555,16 @@ extend Session {
     // version older than the history) and `commit_token`.
     // `dovy_as_of(table, time)` (`for system_time as of time`): the rows
     // as they were at `time`.
+    // A write names who made it when the session says (`set
+    // dovy.changed_by = 'ada'`): history records it with the commit.
+    internal fun changedBy(t: any StoreTxn): Result<Unit, SqlError> {
+        let by = parameters["dovy.changed_by"] ?? return Ok(Unit)
+        if by != "" {
+            lift(t.kvPut(CHANGED_BY_KEY.bytes(), by.bytes()))?
+        }
+        return Ok(Unit)
+    }
+
     // The columns `versionRows` gives, for a description.
     internal fun versionColumns(t: any StoreTxn, name: String, args: List<Expr>): Result<List<Column>, SqlError> {
         let tableName = if args.isEmpty { "" } else {
@@ -3559,7 +3578,7 @@ extend Session {
         }
         var columns = (tableNamed(t, tableName)?).columns
         if name == "dovy_history" {
-            columns.addAll([Column("valid_from", ColumnType.Integer), Column("valid_to", ColumnType.Integer), Column("commit_token", ColumnType.Integer)])
+            columns.addAll([Column("valid_from", ColumnType.Integer), Column("valid_to", ColumnType.Integer), Column("commit_token", ColumnType.Integer), Column("changed_by", ColumnType.Text)])
         }
         return Ok(columns)
     }
@@ -3585,7 +3604,7 @@ extend Session {
         let versions = lift(t.kvVersions(low, after(low)))?
         var columns = tbl.columns
         if at == 1 {
-            columns.addAll([Column("valid_from", ColumnType.Integer), Column("valid_to", ColumnType.Integer), Column("commit_token", ColumnType.Integer)])
+            columns.addAll([Column("valid_from", ColumnType.Integer), Column("valid_to", ColumnType.Integer), Column("commit_token", ColumnType.Integer), Column("changed_by", ColumnType.Text)])
         }
         var rows = List<List<Datum>>()
         var i = 0
@@ -3612,6 +3631,8 @@ extend Session {
                             row.add(Datum.I(v.wall))
                             row.add(if validTo != null { Datum.I(validTo) } else { Datum.Null })
                             row.add(Datum.I(v.commit))
+                            let by = v.by
+                            row.add(if by != null { Datum.S(by) } else { Datum.Null })
                         }
                         rows.add(row)
                     }

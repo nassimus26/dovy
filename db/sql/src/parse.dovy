@@ -788,7 +788,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             p.expectWord("zone")?
             return Ok(Statement.SetParameter("timezone", parameterValue(p)))
         }
-        let name = p.name()?
+        let name = parameterName(p)?
         if not p.eatSym("=") {
             p.expectWord("to")?
         }
@@ -798,7 +798,7 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         if p.eatWord("all") {
             return Ok(Statement.SetParameter("all", "default"))
         }
-        return Ok(Statement.SetParameter(p.name()?, "default"))
+        return Ok(Statement.SetParameter(parameterName(p)?, "default"))
     }
     if p.eatWord("show") {
         if p.eatWord("transaction") {
@@ -1222,6 +1222,16 @@ internal fun systemTime(p: Parser, table: String): Result<(String, List<Expr>)?,
     p.expectWord("as")?
     p.expectWord("of")?
     return Ok(("dovy_as_of", [Expr.Lit(Datum.S(table)), expr(p)?]))
+}
+
+// A run-time parameter's name, which may be qualified as PostgreSQL's
+// custom ones are (`dovy.changed_by`).
+internal fun parameterName(p: Parser): Result<String, SqlError> {
+    var name = p.name()?
+    while p.eatSym(".") {
+        name = "$name.${p.name()?}"
+    }
+    return Ok(name)
 }
 
 internal fun tableAlias(p: Parser, table: String): String {

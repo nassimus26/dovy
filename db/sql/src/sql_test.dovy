@@ -856,6 +856,13 @@ test "history: alter table set history, for system_time all and as of" {
     assert q(s, "select a.balance from acct for system_time as of \$1 as a where a.id = 1", [Datum.I(third)]) == ["30"]
     assert q(s, "select count(*) from acct for system_time as of \$1", [Datum.I(third)]) == ["2"]
     assert q(s, "select balance from acct") == ["30"]
+    // A session that names its writer has it recorded with each version.
+    ok(s, "set dovy.changed_by = 'ada'")
+    ok(s, "update acct set balance = 40 where id = 1")
+    ok(s, "reset dovy.changed_by")
+    ok(s, "update acct set balance = 50 where id = 1")
+    assert q(s, "select balance, changed_by from acct for system_time all where id = 1 order by commit_token") == ["10|null", "20|null", "30|null", "40|ada", "50|null"]
+    assert q(s, "select balance from acct for system_time as of \$1", [Datum.I(third)]).count == 2
     // A column table keeps none; a table without history says so.
     ok(s, "create table plain (id integer primary key)")
     assert q(s, "select * from plain for system_time all") == ["error 55000"]

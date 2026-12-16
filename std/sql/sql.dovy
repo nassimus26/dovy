@@ -158,6 +158,9 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     var histories: Map<String, String> = Map()
     // Of those, the tables the database was asked to keep the versions of.
     var versioned: List<String> = []
+    // Whether a write here named its writer to a database that keeps
+    // versions: the next ones say who, or that no one is named.
+    var namedWriter = false
     // Tables whose reads are cached (`@CachedRows`), and what is cached.
     var cacheRules: Map<String, CacheRule> = Map()
     var cached: Map<String, Map<String, CachedRead>> = Map()
@@ -261,7 +264,28 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         }
         if driver.keepsVersions() {
             keepVersions(target.table)?
-            return current().execute(text, params)
+            let by = currentAuditor()
+            if by == null and not namedWriter {
+                return current().execute(text, params)
+            }
+            // The writer goes with the commit (`dovy.changed_by`), set in
+            // the transaction that writes, on its connection.
+            namedWriter = true
+            let naming = if by != null { "set dovy.changed_by = '${by.replace("'", "''")}'" } else { "reset dovy.changed_by" }
+            if depth > 0 {
+                current().execute(naming, [])?
+                return current().execute(text, params)
+            }
+            current().execute("begin", [])?
+            var out = current().execute(naming, [])
+            if out.ok() != null {
+                out = current().execute(text, params)
+            }
+            match out {
+                Ok(_) -> current().execute("commit", [])?
+                Err(_) -> current().execute("rollback", [])?
+            }
+            return out
         }
         if depth > 0 {
             return keptWrite(target, key, text, params)
@@ -345,8 +369,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     // A read of `<table>_history` as a read of the versions the database
-    // keeps: `<table> for system_time all`, whose columns are `valid_from`
-    // and `valid_to`, and which knows no `changedBy`.
+    // keeps: `<table> for system_time all`, whose columns are `valid_from`,
+    // `valid_to` and `changed_by`.
     fun onKeptVersions(text: String): Result<String, DbError> {
         if histories.count == 0 or not driver.keepsVersions() {
             return Ok(text)
@@ -356,7 +380,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             if out.contains("${table}_history") {
                 keepVersions(table)?
                 out = out.replace("${table}_history", "$table for system_time all")
-                out = out.replace(", changedBy", "").replace("validFrom", "valid_from").replace("validTo", "valid_to")
+                out = out.replace("changedBy", "changed_by").replace("validFrom", "valid_from").replace("validTo", "valid_to")
             }
         }
         return Ok(out)
@@ -1037,11 +1061,11 @@ pub value Version<T>(pub row: T, pub validFrom: Instant, pub validTo: Instant?, 
 pub fun versions<T>(db: Database, text: String, params: List<SqlValue>): Result<List<Version<T>>, DbError> {
     let rows = db.query(text, params)?
     var out: List<Version<T>> = []
-    // Versions Dovy-DB keeps itself come as `valid_from` and `valid_to`,
-    // with no `changedBy`.
+    // Versions Dovy-DB keeps itself come as `valid_from`, `valid_to` and
+    // `changed_by`.
     let from = rows.column("validFrom") ?? rows.column("valid_from") ?? return Err(DbError(DbErrorKind.Mapping, "no column `validFrom`"))
     let to = rows.column("validTo") ?? rows.column("valid_to") ?? return Err(DbError(DbErrorKind.Mapping, "no column `validTo`"))
-    let by = rows.column("changedBy")
+    let by = rows.column("changedBy") ?? rows.column("changed_by")
     var i = 0
     while i < rows.count {
         let x: T = decodeRow(rows, i)?

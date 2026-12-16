@@ -658,7 +658,7 @@ fun repriced(db: sql.Database, prices: any PriceRepo, clock: TestClock): Result<
 [100]
 ```
 
-On Dovy-DB there is no `<table>_history` to create: the database keeps the row versions itself (`alter table prices set history = on`, which the repository runs on first use), and `history` and `asOf` read them with `for system_time`. The engine knows when each version was written but not by whom, so `changedBy` is null there ([Dovy-DB's history](../db/docs/history.md)).
+On Dovy-DB there is no `<table>_history` to create: the database keeps the row versions itself (`alter table prices set history = on`, which the repository runs on first use), and `history` and `asOf` read them with `for system_time`. The auditor is kept with each commit, so `changedBy` reads the same ([Dovy-DB's history](../db/docs/history.md)).
 
 `@CachedRows(ttl = 10min)` keeps the rows read by key in the database's cache (`queries = true` caches every read of the table); a write through the database drops them, and a read inside a transaction never fills the cache. With `store = "rates"` the rows go to the `cache.CacheStore` registered under that name with `cache.useStore`, such as a Dovy-Cache cluster, shared by every process of the service. `sql.routed(primary, replicas)` sends writes to the primary and reads to a replica, except just after a write (`stickiness`, one second by default), and runs `readOnly` transactions on a replica:
 
