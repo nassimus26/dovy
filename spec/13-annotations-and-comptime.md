@@ -35,6 +35,7 @@ fun getCustomer(id: Int): Customer? = repo.find(id)
 | `@Data` | Classes | Equality, hashing, `show()`, `copy` and destructuring by content; [chapter 4](04-type-members.md#data-classes-data) |
 | `@Builder` | Types | Generate a builder; [chapter 4](04-type-members.md#builders-builder) |
 | `@Hidden` | Fields | Leave the field out of the generated `show()` |
+| `@CallSite` | Parameters | An `Int` parameter with a default that a call leaving it out fills with the call's site: a number telling this call apart from every other call in the calling function, the same at every build. A call inside a loop has one site; user interfaces (30.2) mix it with keys and counts to give each call its identity |
 | `@Key` | Fields | The only fields used by derived `Eq` and `Hash`; [chapter 4](04-type-members.md#equality-and-hashing-for-identity-classes) |
 | Validation, serialization, configuration, injection, HTTP, database, caching, scheduling, resilience, observability and event annotations | Various | [Chapter 24](24-conveniences.md) |
 | `@Deprecated("message")` | Any declaration | Warn at every use |

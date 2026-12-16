@@ -675,6 +675,75 @@ pub shared class Store(databases: Int = 16) {
         return gone.count
     }
 
+    // A new database, past the SELECT ones: a cluster keeps one for each
+    // group this node replicates.
+    pub fun addDb(): Int {
+        dbs.add(Db(dbs.count))
+        return dbs.count - 1
+    }
+
+    // Empties database `db` (a group this node takes or leaves).
+    pub fun clearDb(db: Int) {
+        dbs[db].clear()
+        touchAll(db)
+    }
+
+    // How many keys of `slot` this node keeps, in every database.
+    pub fun slotKeyCount(slot: Int): Int {
+        var n = 0
+        for d in 0..<dbs.count {
+            n += keysInSlot(d, slot, 0).count
+        }
+        return n
+    }
+
+    // Every key of the given slots, in every database, as DUMP payloads
+    // with their expiry (a slot leaving its group).
+    pub fun exportSlots(db: Int, slots: Set<Int>, now: Int): List<SlotKey> {
+        var out: List<SlotKey> = []
+        for k in dbs[db].keys(now) {
+            if slots.contains(keySlot(k)) {
+                let (o, at) = dbs[db].entry(k, now) ?? continue
+                out.add(SlotKey(0, k, serialize(o), at))
+            }
+        }
+        return out
+    }
+
+    // Puts keys exported from another group, replacing what is there; keys
+    // whose time ran out on the way are left out.
+    pub fun importKeys(db: Int, keys: List<SlotKey>, now: Int): Int {
+        var n = 0
+        for sk in keys {
+            if sk.at >= 0 and sk.at <= now {
+                continue
+            }
+            let o = deserialize(sk.payload) ?? continue
+            dbs[db].restore(sk.key, o, sk.at, now)
+            n += 1
+        }
+        touchAll(db)
+        return n
+    }
+
+    // Deletes every key of the given slots (a slot that left this node).
+    pub fun dropSlots(db: Int, slots: Set<Int>, now: Int): Int {
+        var n = 0
+        var gone: List<Bytes> = []
+        for k in dbs[db].keys(now) {
+            if slots.contains(keySlot(k)) {
+                gone.add(k)
+            }
+        }
+        for k in gone {
+            if dbs[db].delete(k, now) {
+                n += 1
+            }
+        }
+        touchAll(db)
+        return n
+    }
+
     // The keys of `slot` in database `db`, at most `count` (0 for all).
     pub fun keysInSlot(db: Int, slot: Int, count: Int): List<Bytes> {
         var out: List<Bytes> = []

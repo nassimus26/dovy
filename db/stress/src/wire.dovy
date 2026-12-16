@@ -1,0 +1,333 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The bank again, through the PostgreSQL wire protocol: each client its
+// own connection with the PostgreSQL driver, transfers written as SQL
+// (`select ... for update`, `update`, and a row in `transfers` naming the
+// transfer, in one transaction), auditors summing every balance in a
+// repeatable read block. The check needs nothing from the clients but
+// what was acknowledged: every acknowledged transfer has its row, every
+// row is a transfer some client sent, and each balance is its opening
+// balance plus the rows that name it. The same check runs after a crash
+// (crash.dovy), where transfers in flight may or may not have committed.
+
+import sql
+import sql.{SqlValue}
+import postgres
+import dovydb.{Database, Isolation}
+import dovydb_server.{PgServer}
+
+pub value WireConfig(
+    pub accounts: Int = 100,
+    pub clients: Int = 16,
+    pub auditors: Int = 2,
+    pub duration: Duration = 2s,
+    pub level: Isolation = Isolation.ReadCommitted,
+    pub seed: Int = 1,
+    pub opening: Int = 1000,
+)
+
+pub fun connectTo(port: Int): Result<sql.Database, sql.DbError> =
+    postgres.connect(postgres.Config(host = "127.0.0.1", port = port, tls = postgres.TlsMode.Disable))
+
+// The transfers each client sent and which were acknowledged.
+pub shared class Transfers() {
+    var sent: Map<Int, (Int, Int, Int)> = Map()
+    var acked: Set<Int> = Set()
+    var next = 0
+
+    pub fun take(from: Int, to: Int, amount: Int): Int {
+        next += 1
+        sent[next] = (from, to, amount)
+        return next
+    }
+
+    pub fun ack(id: Int) {
+        acked.add(id)
+    }
+
+    pub fun sentAll(): Map<Int, (Int, Int, Int)> = sent
+
+    pub fun ackedAll(): Set<Int> = acked
+}
+
+internal fun intOf(v: SqlValue): Int = match v {
+    SqlValue.Integer(n) -> n
+    SqlValue.Text(s) -> s.toInt() ?? -1
+    SqlValue.Real(x) -> Int(x.floor())
+    else -> -1
+}
+
+// What a failed statement means: an expected abort (its name), or null.
+internal fun abortKind(e: sql.DbError): String? {
+    if e.detail.contains("[40001]") {
+        return "serialization failures"
+    }
+    if e.detail.contains("[40P01]") {
+        return "deadlocks"
+    }
+    if e.detail.contains("[55P03]") {
+        return "lock timeouts"
+    }
+    return null
+}
+
+pub fun createBank(c: sql.Database, accounts: Int, opening: Int): Result<Unit, sql.DbError> {
+    _ = c.execute("create table accounts (id int primary key, balance int not null)")?
+    _ = c.execute("create table transfers (id int primary key, src int not null, dst int not null, amount int not null)")?
+    var i = 0
+    while i < accounts {
+        let end = min(accounts, i + 500)
+        var rows = List<String>()
+        for j in i..<end {
+            rows.add("($j, $opening)")
+        }
+        _ = c.execute("insert into accounts values ${rows.join(", ")}")?
+        i = end
+    }
+    return Ok(())
+}
+
+// One transfer through SQL: "acked", "aborted" (the database refused it,
+// so it did nothing), or "lost" (the connection failed: it may or may not
+// have committed).
+pub fun wireTransfer(c: sql.Database, level: Isolation, accounts: Int, rng: Rng, transfers: Transfers, stats: Stats): String {
+    let a = rng.next(accounts)
+    var b = rng.next(accounts - 1)
+    if b >= a {
+        b += 1
+    }
+    let amount = 1 + rng.next(50)
+    let started = now()
+    let begin = match level {
+        Isolation.Serializable -> "begin isolation level serializable"
+        Isolation.RepeatableRead -> "begin isolation level repeatable read"
+        Isolation.ReadCommitted -> "begin"
+    }
+    let lock = if level == Isolation.ReadCommitted { " for update" } else { "" }
+    fun failed(e: sql.DbError): String {
+        let kind = abortKind(e)
+        if kind != null {
+            stats.count(kind)
+            _ = c.execute("rollback")
+            return "aborted"
+        }
+        if e.kind == sql.DbErrorKind.Driver and (e.detail.contains("closed") or e.detail.contains("connection") or e.detail.contains("reset") or e.detail.contains("broken")) {
+            return "lost"
+        }
+        stats.failure("transfer: ${e.detail}")
+        _ = c.execute("rollback")
+        return "aborted"
+    }
+    match c.execute(begin) {
+        Ok(_) -> {}
+        Err(e) -> return failed(e)
+    }
+    var balance = 0
+    for id in [a, b] {
+        match c.query("select balance from accounts where id = ?$lock", [SqlValue.Integer(id)]) {
+            Ok(rows) -> {
+                if rows.count != 1 {
+                    stats.failure("account $id: ${rows.count} rows")
+                    _ = c.execute("rollback")
+                    return "aborted"
+                }
+                if id == a {
+                    balance = intOf(rows.rows[0][0])
+                }
+            }
+            Err(e) -> return failed(e)
+        }
+    }
+    if balance < amount {
+        _ = c.execute("rollback")
+        stats.count("refused (funds)")
+        return "aborted"
+    }
+    let tid = transfers.take(a, b, amount)
+    let steps = [
+        ("update accounts set balance = balance - ? where id = ?", [SqlValue.Integer(amount), SqlValue.Integer(a)]),
+        ("update accounts set balance = balance + ? where id = ?", [SqlValue.Integer(amount), SqlValue.Integer(b)]),
+        ("insert into transfers values (?, ?, ?, ?)", [SqlValue.Integer(tid), SqlValue.Integer(a), SqlValue.Integer(b), SqlValue.Integer(amount)])
+    ]
+    for (text, params) in steps {
+        match c.execute(text, params) {
+            Ok(_) -> {}
+            Err(e) -> return failed(e)
+        }
+    }
+    match c.execute("commit") {
+        Ok(_) -> {}
+        Err(e) -> return failed(e)
+    }
+    transfers.ack(tid)
+    stats.latency(now() - started)
+    stats.count("transfers")
+    return "acked"
+}
+
+// Check the tables against what the clients know. `inFlight` lists the
+// transfers whose outcome no client saw (a crash).
+pub fun checkBank(c: sql.Database, accounts: Int, opening: Int, transfers: Transfers, stats: Stats, what: String) {
+    let rows = match c.query("select id, src, dst, amount from transfers") {
+        Ok(r) -> r.rows
+        Err(e) -> {
+            stats.failure("$what: reading transfers: ${e.detail}")
+            return
+        }
+    }
+    let sent = transfers.sentAll()
+    let acked = transfers.ackedAll()
+    var present = Set<Int>()
+    var expect = List<Int>()
+    for _ in 0..<accounts {
+        expect.add(opening)
+    }
+    for r in rows {
+        let id = intOf(r[0])
+        let s = sent[id]
+        if s == null {
+            stats.failure("$what: transfer $id is in the table but no client sent it")
+            continue
+        }
+        let (from, to, amount) = s
+        if intOf(r[1]) != from or intOf(r[2]) != to or intOf(r[3]) != amount {
+            stats.failure("$what: transfer $id reads ${r}, the client sent ($from, $to, $amount)")
+        }
+        if present.contains(id) {
+            stats.failure("$what: transfer $id is in the table twice")
+        }
+        present.add(id)
+        expect[from] -= amount
+        expect[to] += amount
+    }
+    var missing = 0
+    for id in acked {
+        if not present.contains(id) {
+            missing += 1
+            if missing <= 5 {
+                stats.failure("$what: acknowledged transfer $id is missing")
+            }
+        }
+    }
+    stats.count("transfers in the table", rows.count)
+    stats.count("in flight, committed", present.count - acked.count)
+    let balances = match c.query("select id, balance from accounts") {
+        Ok(r) -> r.rows
+        Err(e) -> {
+            stats.failure("$what: reading accounts: ${e.detail}")
+            return
+        }
+    }
+    if balances.count != accounts {
+        stats.failure("$what: ${balances.count} accounts, not $accounts")
+    }
+    var wrong = 0
+    for r in balances {
+        let id = intOf(r[0])
+        if id >= 0 and id < accounts and intOf(r[1]) != expect[id] {
+            wrong += 1
+            if wrong <= 5 {
+                stats.failure("$what: account $id holds ${intOf(r[1])}; its transfers give ${expect[id]}")
+            }
+        }
+    }
+}
+
+// Clients and auditors against a server on `port`, until `deadline`.
+pub fun wireClients(port: Int, c: WireConfig, transfers: Transfers, stats: Stats, deadline: Int) {
+    let scope = TaskScope()
+    let total = c.accounts * c.opening
+    for w in 0..<c.clients {
+        let seed = c.seed * 15485863 + w
+        scope.spawn {
+            let rng = Rng.seeded(seed)
+            let conn = match connectTo(port) {
+                Ok(x) -> x
+                Err(e) -> {
+                    stats.count("connections refused")
+                    return
+                }
+            }
+            while now() < deadline {
+                if wireTransfer(conn, c.level, c.accounts, rng, transfers, stats) == "lost" {
+                    stats.count("connections lost")
+                    return
+                }
+            }
+        }
+    }
+    for _ in 0..<c.auditors {
+        scope.spawn {
+            let conn = match connectTo(port) {
+                Ok(x) -> x
+                Err(_) -> return
+            }
+            while now() < deadline {
+                if conn.execute("begin isolation level repeatable read").ok() == null {
+                    return
+                }
+                match conn.query("select sum(balance), count(*), min(balance) from accounts") {
+                    Ok(r) -> {
+                        let sum = intOf(r.rows[0][0])
+                        if sum != total {
+                            stats.failure("an audit summed to $sum, not $total")
+                        }
+                        if intOf(r.rows[0][2]) < 0 {
+                            stats.failure("an audit found a negative balance ${intOf(r.rows[0][2])}")
+                        }
+                        stats.count("audits")
+                    }
+                    Err(e) -> {
+                        if e.kind == sql.DbErrorKind.Driver {
+                            return
+                        }
+                        stats.failure("audit: ${e.detail}")
+                    }
+                }
+                _ = conn.execute("commit")
+                sleep(2ms)
+            }
+        }
+    }
+    scope.join()
+}
+
+// The bank through the wire protocol against a server in this process.
+pub fun wireBank(dir: String, c: WireConfig): Report {
+    let stats = Stats()
+    let settings = "${isolationLabel(c.level)}, ${c.clients} connections, ${c.accounts} accounts, seed ${c.seed}"
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("open: ${e.message}")
+            return reportOf("sql bank", settings, stats, now())
+        }
+    }
+    let server = match PgServer.start(db) {
+        Ok(s) -> s
+        Err(e) -> {
+            stats.failure("server: ${e.detail}")
+            return reportOf("sql bank", settings, stats, now())
+        }
+    }
+    let admin = match connectTo(server.port) {
+        Ok(x) -> x
+        Err(e) -> {
+            stats.failure("connect: ${e.detail}")
+            return reportOf("sql bank", settings, stats, now())
+        }
+    }
+    match createBank(admin, c.accounts, c.opening) {
+        Ok(_) -> {}
+        Err(e) -> stats.failure("create: ${e.detail}")
+    }
+    let transfers = Transfers()
+    let start = now()
+    wireClients(server.port, c, transfers, stats, start + c.duration.nanos)
+    let report = reportOf("sql bank", settings, stats, start)
+    checkBank(admin, c.accounts, c.opening, transfers, stats, "at the end")
+    server.close()
+    db.close()
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}

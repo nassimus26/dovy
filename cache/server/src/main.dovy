@@ -9,19 +9,47 @@
 //
 // Options take the names of Redis's configuration, so a command line
 // written for `redis-server` works for the options both know.
+//
+// A cluster: each node gets an id, its own cluster port and the seeds,
+// and waits for `--nodes` nodes before it serves:
+//
+//   --node-id N            this node's id (1, 2, 3...)
+//   --cluster HOST:PORT    where the node talks to the others
+//   --seeds HOST:PORT,...  nodes already running, to join through
+//   --nodes K              how many nodes the cluster starts with (3)
+//   --replicas R           on how many nodes each group is kept (3)
+//   --groups G             how many groups the slots start in (one a node)
+//   --join                 join a cluster already running, as a new node
+//   --lost-after SECS      how long a node may be missing before its
+//                          replicas move to the others (10)
+//   --dir DIR              keep the node's Raft logs in DIR, so the
+//                          cluster restarts with its data
 
 import dovycache.*
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus.{RaftPeer}
 
-fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD]"
+fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--groups G] [--join] [--lost-after SECS] [--dir DIR]]"
 
 fun main(args: List<String>): Result<Unit> {
     var options = CacheOptions()
+    var nodeId = 0
+    var clusterHost = "127.0.0.1"
+    var clusterPort = 0
+    var seeds: List<String> = []
+    var expected = 3
     var i = 0
     while i < args.count {
         let opt = args[i]
         if opt == "--help" or opt == "-h" {
             print(usage())
             return Ok(())
+        }
+        if opt == "--join" {
+            options = options.copy(join = true)
+            i += 1
+            continue
         }
         if i + 1 >= args.count {
             printError(usage())
@@ -50,6 +78,36 @@ fun main(args: List<String>): Result<Unit> {
             "--requirepass" -> {
                 options = options.copy(password = value)
             }
+            "--node-id" -> {
+                nodeId = value.toInt() ?? return Err(BadOption(opt))
+            }
+            "--cluster" -> {
+                let parts = value.split(":")
+                if parts.count != 2 {
+                    return Err(BadOption(opt))
+                }
+                clusterHost = parts[0]
+                clusterPort = parts[1].toInt() ?? return Err(BadOption(opt))
+            }
+            "--seeds" -> {
+                seeds = value.split(",")
+            }
+            "--nodes" -> {
+                expected = value.toInt() ?? return Err(BadOption(opt))
+            }
+            "--replicas" -> {
+                options = options.copy(replicas = value.toInt() ?? return Err(BadOption(opt)))
+            }
+            "--groups" -> {
+                options = options.copy(groups = value.toInt() ?? return Err(BadOption(opt)))
+            }
+            "--dir" -> {
+                options = options.copy(logs = value)
+            }
+            "--lost-after" -> {
+                let secs = value.toInt() ?? return Err(BadOption(opt))
+                options = options.copy(lostAfter = Duration(secs * 1000000000))
+            }
             else -> {
                 printError(usage())
                 return Err(BadOption(opt))
@@ -57,8 +115,42 @@ fun main(args: List<String>): Result<Unit> {
         }
         i += 2
     }
-    let server = CacheServer.start(options)?
-    print("Dovy-Cache $DOVY_CACHE_VERSION ready on ${options.host}:${server.port}")
+    if nodeId == 0 {
+        let server = CacheServer.start(options)?
+        print("Dovy-Cache $DOVY_CACHE_VERSION ready on ${options.host}:${server.port}")
+        while true {
+            sleep(1h)
+        }
+    }
+    let on = match cluster.join(ClusterConfig(name = "dovy-cache-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = cacheLabels(nodeId))) {
+        Ok(c) -> c
+        Err(e) -> return Err(BadOption("--cluster (${e.message})"))
+    }
+    // A new cluster waits for all its nodes; a node that joins takes the
+    // nodes it sees once it sees another one.
+    var peers = List<RaftPeer>()
+    while true {
+        peers = []
+        for n in on.nodes(CACHE_LABEL) {
+            for l in n.labels {
+                if l.startsWith("dovy-cache-node=") {
+                    let id = l.split("=")[1].toInt() ?? 0
+                    if id > 0 {
+                        peers.add(RaftPeer(id, n))
+                    }
+                }
+            }
+        }
+        if (options.join and peers.count > 1) or (not options.join and peers.count >= expected) {
+            break
+        }
+        sleep(200ms)
+    }
+    let server = match CacheServer.startCluster(on, nodeId, peers, options) {
+        Ok(s) -> s
+        Err(e) -> return Err(BadOption("cluster (${e.detail})"))
+    }
+    print("Dovy-Cache $DOVY_CACHE_VERSION node $nodeId ready on ${options.host}:${server.port}")
     while true {
         sleep(1h)
     }
