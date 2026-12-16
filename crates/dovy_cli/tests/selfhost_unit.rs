@@ -830,7 +830,8 @@ fn resolved(cmd: &mut Command, app: &Path, home: &Path, out: &Path) -> (bool, St
 /// allow, it moves only when asked and as far as the others allow, what
 /// no member uses any more leaves, the members' older lock files are the
 /// starting point of the first one, and members whose requirements
-/// exclude each other each keep a version.
+/// exclude each other each keep a version. The tests of several members
+/// are built at once and run one member after the other.
 #[test]
 fn dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does() {
     if cfg!(windows) {
@@ -996,6 +997,81 @@ fn dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does() {
     );
     let (said, _) = same("", &["build"]);
     assert!(!said.contains("note:"), "{said}");
+
+    // The tests of several members are built at once and run one member
+    // after the other, in the members' order whichever was built first:
+    // the output is that of one member at a time, and no two members'
+    // tests ever run together.
+    for who in ["rust", "dovy"] {
+        let ws = base.join(who).join("ws");
+        let turns = ws.join("turns");
+        for (member, sum) in [("packages/util", 2), ("apps/hello", 3), ("apps/solo", 2)] {
+            let name = member.rsplit('/').next().unwrap();
+            let note = |what: &str| {
+                format!(
+                    "    let _ = fs.File.append(\"{}\").orFail(\"opens\").writeLine(\"{name} {what}\")\n",
+                    turns.display()
+                )
+            };
+            write(
+                &ws,
+                &format!("{member}/src/turn_test.dovy"),
+                &format!(
+                    "import fs\n\ntest \"{name} takes its turn\" {{\n{}    sleep(300ms)\n{}    assert 1 + 1 == {sum}\n}}\n",
+                    note("in"),
+                    note("out")
+                ),
+            );
+        }
+    }
+    let timeless = |text: &str| -> String {
+        let mut out = String::new();
+        for line in text.lines() {
+            let line = match line.rfind("; ") {
+                Some(at) if line.starts_with("test result: ") => &line[..at],
+                _ => line,
+            };
+            let line = match (line.find(".dovy, "), line.ends_with(" ms)")) {
+                (Some(at), true) => &line[..at],
+                _ => line,
+            };
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
+    };
+    let mut seen = Vec::new();
+    for args in [&["test", "--jobs", "1"][..], &["test"], &["test", "--no-run"], &["test", "-p", "util"]] {
+        for who in ["rust", "dovy"] {
+            let _ = std::fs::remove_file(base.join(who).join("ws/turns"));
+            let (code, out, err) = run(who, "", args);
+            let turns = std::fs::read_to_string(base.join(who).join("ws/turns")).unwrap_or_default();
+            seen.push((code, timeless(&out), timeless(&err), turns));
+        }
+        let (rust, dovy) = (&seen[seen.len() - 2], &seen[seen.len() - 1]);
+        assert_eq!(rust, dovy, "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+    }
+    // One at a time and at once say the same, and fail alike.
+    assert_eq!(seen[1], seen[3]);
+    let (code, out, err, turns) = &seen[3];
+    assert_eq!(*code, Some(1), "{err}");
+    assert_eq!(
+        turns, "util in\nutil out\nhello in\nhello out\nsolo in\nsolo out\n",
+        "the members' tests ran together, or not in the members' order"
+    );
+    let said = format!("{out}{err}");
+    for line in [
+        "Testing ROOT/ws/packages/util",
+        "Testing ROOT/ws/apps/hello",
+        "FAIL test \"hello takes its turn\" (apps/hello/src/turn_test",
+        "test result: FAILED. 0 passed, 1 failed",
+        "test result: ok. 1 passed, 0 failed",
+    ] {
+        assert!(said.contains(line), "no `{line}` in:\n{said}");
+    }
+    assert_eq!(seen[5].0, Some(0), "{}", seen[5].2);
+    assert_eq!(seen[5].3, "", "`--no-run` ran tests");
+    assert_eq!(seen[7].0, Some(0), "{}", seen[7].2);
 }
 
 /// Requirements the lock file does not pin yet are resolved as `dovy`

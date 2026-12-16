@@ -565,3 +565,34 @@ test "replicas pull the batches a large partition's snapshot lists" {
         stopNode(r, i)
     }
 }
+
+test "partitions that stop getting writes are snapshotted once the node is past its Raft log budget" {
+    // A tiny budget and snapshots that would otherwise wait for a million
+    // entries: only the settling sweep can give the log back.
+    let r = ring("settle", options = StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, defaultReplicas = 3, snapshotEvery = 1000000, raftLogBudget = 4096))
+    var made = false
+    for s in r.servers {
+        if s.coordinates {
+            made = s.createTopic("quiet", 2, Map()).ok() != null
+        }
+    }
+    assert made
+    assert soon({ r.servers.any({ it.leads("quiet", 0) }) and r.servers.any({ it.leads("quiet", 1) }) })
+    var settings = base(r)
+    settings["linger.ms"] = "0"
+    settings["batch.num.messages"] = "25"
+    let producer = mustOk(Producer.open(settings))
+    var out = List<Outgoing>()
+    for i in 0..<200 {
+        out.add(Outgoing("quiet", "q$i ".repeat(200).bytes(), partition = i % 2))
+    }
+    assert mustOk(producer.sendAll(out)).count == 200
+    producer.close()
+    for s in r.servers {
+        assert soon({ s.raftLogHeld <= 2048 }, tries = 600) or fail("node still holds ${s.raftLogHeld} bytes of Raft log")
+    }
+    assert consumeAll(r, "after-settle", "quiet", 200) == 200
+    for i in 0..<3 {
+        stopNode(r, i)
+    }
+}

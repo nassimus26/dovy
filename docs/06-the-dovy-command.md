@@ -105,7 +105,7 @@ hello, Dana
 
 | Command | What it does |
 |---|---|
-| `dovy test` | Runs `test` blocks, `*_test.dovy` files and `tests/`, in parallel |
+| `dovy test` | Runs `test` blocks, `*_test.dovy` files and `tests/`, in parallel (in a workspace: `--group`, `-p`; the members' tests are built at once and run one member after the other) |
 | `dovy test --release` | The same tests against the optimized build |
 | `dovy test --watch` | Runs the tests again at every change, until stopped |
 | `dovy test --changed` | Only the tests that uncommitted changes can affect |

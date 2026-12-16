@@ -242,7 +242,7 @@ bench "parsing a large document" {
 | `dovy test pricing` | Tests whose package or name contains `pricing` |
 | `dovy test "lookup counts hits"` | One test by its exact name |
 | `dovy test --release` | The same tests against the optimized build |
-| `dovy test --jobs 4` | At most 4 tests at once; the default is the number of cores |
+| `dovy test --jobs 4` | At most 4 tests at once; the default is the number of cores. Over several members of a workspace ([12.6](12-modules-and-packages.md#126-workspaces)), their tests are built at once and run one member after the other |
 | `dovy test --fail-fast` | Stop at the first failure |
 | `dovy test --watch` | Run the tests, then again whenever a file of the project changes |
 | `dovy test --changed` | Only tests affected by uncommitted changes, found from the dependency graph of the packages |

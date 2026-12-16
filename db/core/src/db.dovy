@@ -92,7 +92,11 @@ pub value Options(
     pub blockCacheBytes: Int = 33554432,
     // Write the log with direct I/O, around the page cache (wal.dovy),
     // where the file system allows it.
-    pub directLog: Bool = false
+    pub directLog: Bool = false,
+    // Merge tables in a fiber of their own, beside the writes, instead of
+    // inside the flush that left too many: writes go on while a merge
+    // runs (made for steady streams of writes, such as a message broker's).
+    pub backgroundMerges: Bool = false,
 )
 
 // A commit as the change feed gives it: its timestamp (the commit token),
@@ -162,6 +166,9 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal var fileRing: Keyring? = null
     // The keys of encrypted objects (crypt.dovy).
     internal let objectKeys = ObjectKeys()
+    // The merge running beside the writes (`Options.backgroundMerges`).
+    internal var merge: MergeJob? = null
+    internal let mergeScope = TaskScope()
 
     // Open the database in `dir`, creating it when empty, and recover what
     // the log holds.
@@ -988,8 +995,109 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         retire(old.number)
         memtable = memtableOrder()
         memBytes = 0
-        if tables.count > options.maxTables {
+        if options.backgroundMerges {
+            pollMerge()?
+            if merge == null and tables.count > options.maxTables {
+                startMerge()
+            } else if tables.count > 3 * options.maxTables {
+                // Merges fall behind the flushes: wait for this one, then
+                // merge here, so reads never step over too many tables.
+                finishMerge()?
+                compactTiers()?
+            }
+        } else if tables.count > options.maxTables {
             compactTiers()?
+        }
+        return Ok(Unit)
+    }
+
+    // Start merging the newest tables beside the writes, chosen as
+    // `compactTiers` chooses them. The merge reads and writes only files:
+    // tables are never changed once written, and the ones it merges stay
+    // in place, serving reads, until `pollMerge` puts its table there.
+    internal fun startMerge() {
+        if tables.count < 2 {
+            return
+        }
+        var k = 2
+        var total = tables[0].size + tables[1].size
+        while k < tables.count and tables[k].size <= total {
+            total += tables[k].size
+            k += 1
+        }
+        let merged = tables.take(k)
+        let id = nextId
+        nextId += 1
+        let job = MergeJob(merged.map { it.id }, id, tableName(dir, id), Channel<String?>(capacity = 1))
+        let paths = merged.map { it.path }
+        let ids = merged.map { it.id }
+        let floor = oldestSnapshot()
+        // A deletion can go only when no older table may hold its key; with
+        // older tables the merge keeps every deletion (a later merge that
+        // reaches the oldest table drops them).
+        let dropDeletions = k == tables.count
+        let base = dir
+        let encryption = options.encryption
+        let out = job.path
+        let done = job.done
+        merge = job
+        mergeScope.spawn {
+            let r = mergeFiles(base, encryption, ids, paths, id, out, floor, dropDeletions)
+            done.send(match r {
+                Ok(_) -> null
+                Err(e) -> e.message
+            })
+        }
+    }
+
+    // Put a finished background merge's table in place of the tables it
+    // merged; nothing when none has finished.
+    internal fun pollMerge(): Result<Unit, DbError> {
+        let job = merge ?? return Ok(Unit)
+        let r = job.done.tryReceive() ?? return Ok(Unit)
+        return installMerge(job, r)
+    }
+
+    // Wait for the background merge, if any, and put its table in place.
+    internal fun finishMerge(): Result<Unit, DbError> {
+        let job = merge ?? return Ok(Unit)
+        let r = job.done.receive() ?? "the merge stopped"
+        return installMerge(job, r)
+    }
+
+    internal fun installMerge(job: MergeJob, failure: String?): Result<Unit, DbError> {
+        merge = null
+        if failure != null {
+            _ = fs.remove(job.path)
+            return Ok(Unit)
+        }
+        var at = -1
+        for i in 0..<tables.count {
+            if tables[i].id == job.ids[0] {
+                at = i
+                break
+            }
+        }
+        if at < 0 or at + job.ids.count > tables.count {
+            _ = fs.remove(job.path)
+            return Ok(Unit)
+        }
+        for j in 0..<job.ids.count {
+            if tables[at + j].id != job.ids[j] {
+                _ = fs.remove(job.path)
+                return Ok(Unit)
+            }
+        }
+        let table = match Sst.open(job.id, job.path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
+        let merged = tables.drop(at).take(job.ids.count)
+        var next = tables.take(at)
+        next.add(table)
+        next.addAll(tables.drop(at + job.ids.count))
+        tables = next
+        writeManifest()?
+        for t in merged {
+            t.close()
+            discard(t.path)
         }
         return Ok(Unit)
     }
@@ -1008,7 +1116,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     // Merge every table into one, keeping of each key the versions an open
     // transaction may still read, and no deletion with nothing under it.
-    pub fun compact(): Result<Unit, DbError> = mergeNewest(tables.count)
+    pub fun compact(): Result<Unit, DbError> {
+        finishMerge()?
+        return mergeNewest(tables.count)
+    }
 
     // After a flush leaves too many tables: merge the newest ones, taking
     // older ones in while each is no bigger than those taken together
@@ -1042,66 +1153,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         nextId += 1
         let path = tableName(dir, id)
         let w = match TableWriter.create(path, id, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
-        var cursors = List<TableCursor>()
-        for t in merged {
-            cursors.add(TableCursor(t))
-        }
-        var key: Bytes? = null
-        var settled = false
-        var previous: IKey? = null
-        while true {
-            var best = -1
-            var bestEntry: Entry? = null
-            for i in 0..<cursors.count {
-                let e = match cursors[i].peek() {
-                    Ok(v) -> v
-                    Err(e) -> {
-                        w.abandon()
-                        return Err(failed(e))
-                    }
-                }
-                if e != null {
-                    let b = bestEntry
-                    if b == null or compareIKeys(e.ikey, b.ikey) < 0 {
-                        best = i
-                        bestEntry = e
-                    }
-                }
-            }
-            let e = bestEntry ?? break
-            cursors[best].advance()
-            let p = previous
-            if p != null and compareIKeys(p, e.ikey) == 0 {
-                // The same version in two tables: once is enough.
-                continue
-            }
-            previous = e.ikey
-            let k = key
-            if k == null or compareBytes(k, e.ikey.key) != 0 {
-                key = e.ikey.key
-                settled = false
-            }
-            if settled {
-                continue
-            }
-            var keep = true
-            if e.ikey.ts <= floor {
-                // The newest version at or below every snapshot: the last
-                // one anyone can read. A deletion of it stays only while an
-                // older table may hold the key.
-                settled = true
-                keep = e.value != null or older.any({ t -> t.mayHold(e.ikey.key) })
-            }
-            if keep {
-                match w.add(e) {
-                    Ok(_) -> {}
-                    Err(x) -> {
-                        w.abandon()
-                        return Err(io(x))
-                    }
-                }
-            }
-        }
+        mergeEntries(w, merged, floor, { k -> older.any({ t -> t.mayHold(k) }) })?
         match w.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
         var next = [table]
@@ -1259,6 +1311,15 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             return
         }
         closed = true
+        let job = merge
+        if job != null {
+            // Let the merge end, and drop its table: the manifest never
+            // named it.
+            _ = job.done.receive()
+            _ = fs.remove(job.path)
+            merge = null
+        }
+        mergeScope.close()
         for f in feeds {
             f.close()
         }
@@ -1454,4 +1515,116 @@ pub class Txn(internal db: Db, pub readTs: Int, pub isolation: Isolation = Isola
             db.finished(readTs)
         }
     }
+}
+
+
+// Write into `w` the entries of `merged` (newest first), merged by key and
+// version: of each key the versions an open transaction may still read
+// (`floor`), and a deletion at the floor only where `olderMayHold` says an
+// older table may hold the key. `w` is abandoned on a failure.
+internal fun mergeEntries(w: TableWriter, merged: List<Sst>, floor: Int, olderMayHold: (Bytes) -> Bool): Result<Unit, DbError> {
+    var cursors = List<TableCursor>()
+    for t in merged {
+        cursors.add(TableCursor(t))
+    }
+    var key: Bytes? = null
+    var settled = false
+    var previous: IKey? = null
+    while true {
+        var best = -1
+        var bestEntry: Entry? = null
+        for i in 0..<cursors.count {
+            let e = match cursors[i].peek() {
+                Ok(v) -> v
+                Err(e) -> {
+                    w.abandon()
+                    return Err(failed(e))
+                }
+            }
+            if e != null {
+                let b = bestEntry
+                if b == null or compareIKeys(e.ikey, b.ikey) < 0 {
+                    best = i
+                    bestEntry = e
+                }
+            }
+        }
+        let e = bestEntry ?? break
+        cursors[best].advance()
+        let p = previous
+        if p != null and compareIKeys(p, e.ikey) == 0 {
+            // The same version in two tables: once is enough.
+            continue
+        }
+        previous = e.ikey
+        let k = key
+        if k == null or compareBytes(k, e.ikey.key) != 0 {
+            key = e.ikey.key
+            settled = false
+        }
+        if settled {
+            continue
+        }
+        var keep = true
+        if e.ikey.ts <= floor {
+            // The newest version at or below every snapshot: the last
+            // one anyone can read. A deletion of it stays only while an
+            // older table may hold the key.
+            settled = true
+            keep = e.value != null or olderMayHold(e.ikey.key)
+        }
+        if keep {
+            match w.add(e) {
+                Ok(_) -> {}
+                Err(x) -> {
+                    w.abandon()
+                    return Err(io(x))
+                }
+            }
+        }
+    }
+    return Ok(Unit)
+}
+
+// A merge running beside the writes: the tables it merges (newest first),
+// the table it writes, and where it says it ended (null) or failed.
+internal class MergeJob(internal ids: List<Int>, internal id: Int, internal path: String, internal done: Channel<String?>)
+
+// The background merge itself, from files alone: it opens the tables
+// `paths` and writes table `id` at `out`, sealed with the database's
+// current data key when its files are sealed.
+internal fun mergeFiles(dir: String, encryption: Encryption?, ids: List<Int>, paths: List<String>, id: Int, out: String, floor: Int, dropDeletions: Bool): Result<Unit, DbError> {
+    var ring: Keyring? = null
+    if encryption != null and encryption.files {
+        ring = Keyring.load(dir, encryption, false)?
+    }
+    let cache = BlockCache(4194304)
+    var tables = List<Sst>()
+    for i in 0..<paths.count {
+        match Sst.open(ids[i], paths[i], ring, cache) {
+            Ok(t) -> tables.add(t)
+            Err(e) -> {
+                for t in tables {
+                    t.close()
+                }
+                return Err(failed(e))
+            }
+        }
+    }
+    let w = match TableWriter.create(out, id, ring) {
+        Ok(v) -> v
+        Err(e) -> {
+            for t in tables {
+                t.close()
+            }
+            return Err(io(e))
+        }
+    }
+    let r = mergeEntries(w, tables, floor, { _ -> not dropDeletions })
+    for t in tables {
+        t.close()
+    }
+    r?
+    match w.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+    return Ok(Unit)
 }

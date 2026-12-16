@@ -135,7 +135,7 @@ fun main(args: List<String>): Result<Unit> {
     // A broker's records arrive in order and are read back mostly once: a
     // larger memtable and more tables before a merge rewrite them fewer
     // times than the database's defaults, made for rows changed in place.
-    let db = Database.open(dir, Options(memtableBytes = 67108864, maxTables = 10))?
+    let db = Database.open(dir, Options(memtableBytes = 67108864, maxTables = 10, backgroundMerges = true))?
     let options = StreamOptions(host = host, port = port, advertisedHost = advertise, autoCreateTopics = autoCreate, defaultPartitions = partitions, syncWrites = sync, reassignAfter = Duration(reassign * 1000000000), join = join, tier = tier)
     if nodeId == 0 {
         let server = StreamServer.start(db, options)?
