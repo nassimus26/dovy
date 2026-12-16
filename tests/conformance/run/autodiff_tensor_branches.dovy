@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tensor-valued `if`s in @Differentiable functions (27.8): each branch
+// gives a tensor, chains of `else if`, and branches inside a loop; the
+// gradients match central differences.
+
+import math.diff.{grad}
+import tensor.{Tensor, matrix}
+
+@Differentiable
+fun chained(w: Tensor<f64>, s: f64): f64 {
+    let h = if s > 0.0 { (w * w).tanh() } else { w * s }
+    let g = if s > 1.0 { h * 2.0 } else if s > 0.5 { h + w } else { h }
+    return (g * w).sum().item()
+}
+
+@Differentiable
+fun looped(w: Tensor<f64>, s: f64): f64 {
+    var h = w
+    for i in 0..<4 {
+        h = if i % 2 == 0 { (h * w).tanh() } else { h + w * s }
+    }
+    return h.sum().item()
+}
+
+fun close(a: f64, b: f64): Bool = (a - b).abs() < 1e-5
+
+fun main() {
+    let w = matrix([[0.5, -1.0], [2.0, 0.25]])
+    let e = 1e-6
+    let bump = matrix([[0.0, 0.0], [e, 0.0]])
+    for s in [-1.0, 0.7, 2.0] {
+        let (gw, _) = grad(chained)(w, s)
+        let numeric = (chained(w + bump, s) - chained(w - bump, s)) / (2.0 * e)
+        print("chained, s = ${s}: ${close(numeric, gw.toList()[2])}")
+    }
+    let (gw, gs) = grad(looped)(w, 0.3)
+    print("looped, w: ${close((looped(w + bump, 0.3) - looped(w - bump, 0.3)) / (2.0 * e), gw.toList()[2])}")
+    print("looped, s: ${close((looped(w, 0.3 + e) - looped(w, 0.3 - e)) / (2.0 * e), gs)}")
+}

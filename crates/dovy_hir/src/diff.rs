@@ -238,6 +238,9 @@ struct Writer<'a> {
     /// The function's name, and the calls under its budget so far.
     name: String,
     sites: usize,
+    /// A tensor parameter: the value a tensor temporary of a branch holds
+    /// until its branch assigns it (any tensor of the element type does).
+    placeholder: Option<String>,
 }
 
 /// What the body of a loop computed, iteration by iteration.
@@ -252,7 +255,8 @@ struct Frame {
 
 type Fail = (TextRange, String);
 
-const SCALAR_BRANCHES: &str = "an `if` in a @Differentiable function works on scalars only yet";
+const SCALAR_BRANCHES: &str =
+    "a tensor in an `if` of a @Differentiable function needs a tensor parameter, and no mesh operation, yet";
 
 impl Writer<'_> {
     fn temp(&mut self, value: String, tensor: bool, at: TextRange) -> Result<Operand, Fail> {
@@ -267,7 +271,7 @@ impl Writer<'_> {
         mesh: Option<&'static str>,
         at: TextRange,
     ) -> Result<Operand, Fail> {
-        if tensor && self.depth > 0 {
+        if tensor && self.depth > 0 && (mesh.is_some() || self.placeholder.is_none()) {
             return Err((at, SCALAR_BRANCHES.into()));
         }
         self.next += 1;
@@ -281,12 +285,21 @@ impl Writer<'_> {
             self.record(&t, ty, Some(tensor));
             return Ok(Operand { mesh, ..Operand::var(t, tensor) });
         }
-        let elem = self.elem.clone();
-        self.bind(&t, &elem, "0.0", value);
+        let ty = self.ty(tensor);
+        let initial = self.initial(tensor);
+        self.bind(&t, &ty, &initial, value);
         if self.frame.is_none() {
             self.vars.push((t.clone(), tensor));
         }
         Ok(Operand { mesh, ..Operand::var(t, tensor) })
+    }
+
+    /// What a temporary declared before the forward pass starts as.
+    fn initial(&self, tensor: bool) -> String {
+        match (&self.placeholder, tensor) {
+            (Some(p), true) => p.clone(),
+            _ => "0.0".into(),
+        }
     }
 
     /// The type of an operand's value.
@@ -626,10 +639,9 @@ impl Writer<'_> {
         let c = format!("__c{}", self.next);
         self.bind(&c, "Bool", "false", cond);
         let r = format!("__t{}", self.next);
-        self.hoisted.push(format!("var {r}: {} = 0.0", self.elem));
-        if self.frame.is_none() {
-            self.vars.push((r.clone(), false));
-        }
+        // The result's declaration, typed once the arms are known.
+        let decl = self.hoisted.len();
+        self.hoisted.push(String::new());
         let saved = std::mem::take(&mut self.backward);
         let marks = (marks.0, self.forward.len().max(marks.1));
         self.depth += 1;
@@ -645,8 +657,16 @@ impl Writer<'_> {
         let else_back = std::mem::take(&mut self.backward);
         self.forward.push("}".into());
         self.depth -= 1;
-        if a.tensor || b.tensor {
+        if a.tensor != b.tensor {
+            return Err((e.text_range(), "both branches of an `if` must give a tensor, or both a scalar".into()));
+        }
+        let tensor = a.tensor;
+        if a.mesh.is_some() || b.mesh.is_some() || (tensor && self.placeholder.is_none()) {
             return Err((e.text_range(), SCALAR_BRANCHES.into()));
+        }
+        self.hoisted[decl] = format!("var {r}: {} = {}", self.ty(tensor), self.initial(tensor));
+        if self.frame.is_none() {
+            self.vars.push((r.clone(), tensor));
         }
         self.backward = saved;
         let rev = |v: Vec<String>| v.into_iter().rev().collect::<Vec<_>>().join("\n");
@@ -658,12 +678,12 @@ impl Writer<'_> {
                 let Some((name, rest)) = d.trim_start_matches("var ").split_once(": ") else { continue };
                 let Some((ty, _)) = rest.split_once(" = ") else { continue };
                 let adjoint = (!name.starts_with("__pb") && !name.starts_with("__c") && !name.starts_with("__kept"))
-                    .then_some(false);
+                    .then_some(ty.starts_with("Tensor<"));
                 self.record(name, ty.to_string(), adjoint);
             }
             self.forward.splice(marks.1..marks.1, decls);
         }
-        Ok(Operand::var(r, false))
+        Ok(Operand::var(r, tensor))
     }
 
     /// The value of a block that is one expression.
@@ -1621,6 +1641,7 @@ fn derivatives(
         sizable,
         name: name.clone(),
         sites: 0,
+        placeholder: params.iter().find(|(_, t)| t.tensor && t.mesh.is_none()).map(|(p, _)| p.clone()),
     };
     let body = f.children().find(|c| c.kind() == FUN_BODY).ok_or((range, format!("`{name}` has no body")))?;
     let result = match body.children().next() {

@@ -1,0 +1,5 @@
+chained, s = -1: true
+chained, s = 0.7: true
+chained, s = 2: true
+looped, w: true
+looped, s: true
