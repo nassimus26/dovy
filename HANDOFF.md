@@ -1248,6 +1248,8 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   `dovy`, compile each program once with `dovy build -o`, and run the binaries
   in parallel.
 - The std is embedded in the `dovy` binary: rebuild `dovy` after changing `std/`.
+- The repository is a workspace with ONE `dovy.lock`, at its root (spec 12.6, since 16 Dec): rebuild `dovy` after pulling, and never commit a `dovy.lock` beside a member (`db/*`, `stream/*`, `cache/*`, `packages/*`, ...); a `dovy` built before that still writes them, and `committed_lock_files_name_local_packages_by_relative_paths` (build.rs) refuses them. After changing a member's dependencies, commit the root `dovy.lock` that the next build rewrites.
+- The `db` group needs librdkafka to build and test (`apt-get install -y librdkafka-dev`), since `db/replicate-stream`. A module's new dependency on another module is declared in `MODULE_DEPENDENCIES` / `MODULE_TEST_DEPENDENCIES` (build.rs) and in docs/03-building-by-module.md, in the same commit.
 - Background jobs in the container can be killed when it restarts. Check that
   each log ends with a result.
 - Windows-only failures: probe on the runner (`ci.yml` input `probe`) rather
