@@ -571,6 +571,32 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
         return Ok(Unit)
     }
 
+    // Compacts the log up to `index`, or further, up to what was applied,
+    // until the applied entries kept come to no more than `keepBytes` of
+    // data: a log is bounded by its size as well as by its count.
+    pub fun compactKeeping(index: Int, keepBytes: Int, data: Bytes): Result<Unit, RaftError> {
+        var cut = if index > applied { applied } else { index }
+        let first = store.firstIndex()
+        var kept = 0
+        var i = applied
+        while i > cut and i >= first {
+            let e = store.entries(i, i + 1)
+            if e.count == 0 {
+                break
+            }
+            kept += e[0].data.count + 32
+            if kept > keepBytes {
+                cut = i
+                break
+            }
+            i -= 1
+        }
+        if cut < first {
+            return Ok(Unit)
+        }
+        return compact(cut, data)
+    }
+
     // Ends quiescence: the replica ticks again.
     pub fun wake() {
         quiet = false

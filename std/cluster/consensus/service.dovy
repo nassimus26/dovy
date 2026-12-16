@@ -46,6 +46,7 @@ internal enum ServiceCommand {
     Open(group: Int, voters: List<Int>)
     Drop(group: Int, erase: Bool)
     Compact(group: Int, index: Int, data: Bytes)
+    CompactKeeping(group: Int, index: Int, keepBytes: Int)
     Transfer(group: Int, to: Int)
     Stop
 }
@@ -208,6 +209,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         let raft = host.group(group)
                         if raft != null {
                             _ = raft.compact(index, data)
+                        }
+                    }
+                    ServiceCommand.CompactKeeping(group, index, keepBytes) -> {
+                        let raft = host.group(group)
+                        if raft != null {
+                            _ = raft.compactKeeping(index, keepBytes, Bytes.empty())
                         }
                     }
                     ServiceCommand.Transfer(group, to) -> {
@@ -505,6 +512,13 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     // applied; a replica that needs those entries later gets a snapshot.
     pub fun compact(group: Int, index: Int, data: Bytes = Bytes.empty()) {
         _ = post(inbox, ServiceCommand.Compact(group, index, data))
+    }
+
+    // Drop group `group`'s log up to `index`, and further, up to what it
+    // applied, until the applied entries it keeps hold no more than
+    // `keepBytes` of data.
+    pub fun compactKeeping(group: Int, index: Int, keepBytes: Int) {
+        _ = post(inbox, ServiceCommand.CompactKeeping(group, index, keepBytes))
     }
 
     // Hand the leadership of `group`, which this node leads, to the voter

@@ -357,10 +357,13 @@ pub shared class ClusterDatabase(
         // requests a second over a `splitEvery` window is split at the
         // middle of the keys they named; 0 never splits by load.
         splitLoad: Int = 0,
-        // Each range's log keeps `keepEntries` applied entries, trimmed
-        // every `compactEvery`; a replica that falls further behind copies
-        // the range from its leader.
+        // Each range's log keeps at most `keepEntries` applied entries and
+        // `keepBytes` of their data, trimmed every `compactEvery`; a
+        // replica that falls further behind copies the range from its
+        // leader. The log is held in memory, so the bytes bound what each
+        // range costs whatever the size of its writes.
         keepEntries: Int = 10000,
+        keepBytes: Int = 4194304,
         compactEvery: Duration = Duration(30000000000),
         // Where this node archives every transaction its ranges commit,
         // for point-in-time recovery over a cluster backup (archive.dovy),
@@ -514,7 +517,7 @@ pub shared class ClusterDatabase(
         on.handle("dovydb.joinpart") { r -> node.serveJoinPart(r) }
         on.handle("dovydb.stats") { r -> node.serveStats(r) }
         node.applier.every(Duration(resolveAfter.nanos / 2)) { node.resolve(resolveAfter, keepRecords) }
-        node.applier.every(compactEvery) { node.compactLogs(keepEntries) }
+        node.applier.every(compactEvery) { node.compactLogs(keepEntries, keepBytes) }
         node.applier.every(pruneEvery) { node.pruneRecords(keepRecords) }
         if splitAbove > 0 {
             node.applier.every(splitEvery) { node.splitLarge(splitAbove) }
@@ -1316,6 +1319,10 @@ pub shared class ClusterDatabase(
         return out.join(" ")
     }
 
+    // How many committed entries this node holds for ranges it has no
+    // state of yet, for diagnostics.
+    pub fun heldEntries(): Int = held.count()
+
     // Why the last repair this node ran as coordinator failed; "" if it
     // did not, or it ran none.
     pub fun lastRepairError(): String = known.lastRepairError()
@@ -1923,7 +1930,7 @@ pub shared class ClusterDatabase(
     }
 
     // Keep at most `keep` applied entries in each local range's log.
-    internal fun compactLogs(keep: Int) {
+    internal fun compactLogs(keep: Int, keepBytes: Int) {
         // Applies are made durable lazily: sync them before any log entry
         // they came from is dropped.
         let t = local.begin(Isolation.ReadCommitted)
@@ -1932,8 +1939,8 @@ pub shared class ClusterDatabase(
         }
         for r in layout().rangesOf(id) {
             let a = state.appliedOf(r.id)
-            if a > keep {
-                service.compact(r.id, a - keep)
+            if a > 0 {
+                service.compactKeeping(r.id, a - keep, keepBytes)
             }
         }
     }
@@ -2714,6 +2721,14 @@ internal shared class HeldEntries() {
     }
 
     internal fun groups(): List<Int> = byGroup.keys
+
+    internal fun count(): Int {
+        var n = 0
+        for (_, l) in byGroup {
+            n += l.count
+        }
+        return n
+    }
 
     internal fun take(group: Int): List<Committed> {
         let l = byGroup[group] ?? []
