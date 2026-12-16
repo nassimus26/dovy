@@ -139,6 +139,11 @@ fun main(args: List<String>): Result<Unit> {
         let c = ReplicaCrashConfig(rounds = a.int("rounds", 8), seed = seed)
         ok = emit(replicaCrash(freshDir("replicate"), c), json) and ok
     }
+    if what == "pgsub" {
+        // Not part of `all`: it needs a running PostgreSQL.
+        let c = PgSubConfig(pgPort = a.int("pg-port", 5432), rows = a.int("rows", 200), changes = a.int("changes", 2000), seed = seed)
+        ok = emit(pgSubscriber(freshDir("pgsub"), c), json) and ok
+    }
     if what == "chaos" or what == "all" {
         let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed, appenders = a.int("appenders", 0), powerCut = a.has("power-cut"), midOperationCrashes = a.has("mid-op-crashes"))
         ok = emit(clusterChaos(c), json) and ok

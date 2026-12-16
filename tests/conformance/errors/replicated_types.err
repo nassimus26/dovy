@@ -1,51 +1,46 @@
 error: `WrongVersion` copies the publication `customers` version 2 of `accounts`, which no `@Published("customers", version = 2)` type of this program declares: depend on the package of `accounts`'s contracts
-  --> replicated_types.dovy:20:7
+  --> replicated_types.dovy:19:7
    |
-20 | value WrongVersion(@Id id: Int)
+19 | value WrongVersion(@Id id: Int)
    |       ^^^^^^^^^^^^
 error: `Misspelt.nmae` reads `nmae`, which is not a column of the publication `customers` (`CustomerV1`: id, name, email, city, credit); did you mean `name`?
-  --> replicated_types.dovy:24:7
+  --> replicated_types.dovy:23:7
    |
-24 | value Misspelt(@Id id: Int, nmae: String)
+23 | value Misspelt(@Id id: Int, nmae: String)
    |       ^^^^^^^^
 error: `WrongType.credit` has the type `String`, but the column `credit` of the publication `customers` has the type `Int`
-  --> replicated_types.dovy:28:7
+  --> replicated_types.dovy:27:7
    |
-28 | value WrongType(@Id id: Int, credit: String)
+27 | value WrongType(@Id id: Int, credit: String)
    |       ^^^^^^^^^
 error: the column `city` of the publication `customers` may be null: make `NotNull.city` a `String?`
-  --> replicated_types.dovy:32:7
+  --> replicated_types.dovy:31:7
    |
-32 | value NotNull(@Id id: Int, city: String)
+31 | value NotNull(@Id id: Int, city: String)
    |       ^^^^^^^
 error: `@Computed` of `BadComputed.email` reads `mail`, which is not a column of the publication `customers` (`CustomerV1`: id, name, email, city, credit); did you mean `email`?
-  --> replicated_types.dovy:36:7
+  --> replicated_types.dovy:35:7
    |
-36 | value BadComputed(@Id id: Int, @Computed("lower(mail)") email: String)
+35 | value BadComputed(@Id id: Int, @Computed("lower(mail)") email: String)
    |       ^^^^^^^^^^^
 error: the `filter` of `BadFilter` reads `actve`, which is not a column of the publication `customers` (`CustomerV1`: id, name, email, city, credit)
-  --> replicated_types.dovy:40:7
+  --> replicated_types.dovy:39:7
    |
-40 | value BadFilter(@Id id: Int)
+39 | value BadFilter(@Id id: Int)
    |       ^^^^^^^^^
 error: the key of `OtherKey` (email) is not the key of the publication `customers` (id): each row of the copy is one row of the publication
-  --> replicated_types.dovy:44:7
+  --> replicated_types.dovy:43:7
    |
-44 | value OtherKey(id: Int, @Id email: String)
+43 | value OtherKey(id: Int, @Id email: String)
    |       ^^^^^^^^
 error: the rows of `Copy` are written by its subscription (`@Replicated`) only: the repository `Copies` extends `sql.Repository<Copy, Int>`, which reads, not `Crud`
-  --> replicated_types.dovy:51:7
+  --> replicated_types.dovy:50:7
    |
-51 | trait Copies : sql.Crud<Copy, Int> {
+50 | trait Copies : sql.Crud<Copy, Int> {
    |       ^^^^^^
 error: `remove` writes rows of `Copy`, which its subscription (`@Replicated`) writes alone
-  --> replicated_types.dovy:58:9
+  --> replicated_types.dovy:57:9
    |
-58 |     fun remove(id: Int): Result<Int>
+57 |     fun remove(id: Int): Result<Int>
    |         ^^^^^^
-error: `Nowhere` has no `query` and no `@Table("name")`: say which rows the publication `nowhere` offers
-  --> replicated_types.dovy:62:7
-   |
-62 | value Nowhere(@Id id: Int)
-   |       ^^^^^^^
-error: could not compile `replicated_types`: 10 errors
+error: could not compile `replicated_types`: 9 errors

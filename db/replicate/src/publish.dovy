@@ -15,7 +15,7 @@
 
 import dovydb.*
 import dovydb_sql.*
-import dovydb_server.{ReplicationService, ReplicationLink, LinkState}
+import dovydb_server.{ReplicationService, ReplicationLink, LinkState, CatalogAnswer}
 
 // Serve `db`'s publications: `PgServer.start(db, replication = { Publisher() })`.
 pub class Publisher() : ReplicationService {
@@ -58,8 +58,19 @@ pub class Publisher() : ReplicationService {
                 Err(e) -> return Err(e)
             }
         }
+        // PostgreSQL's own subscribers (protocol 2 and later) copy the
+        // relation themselves (`COPY ... TO STDOUT` at the slot's
+        // snapshot) and stream from the slot: no backfill here.
+        var from = start
+        if (options["proto_version"] ?? "1").replace("'", "").trim() != "1" and from <= 0 {
+            let (slots, _) = match one.slots() {
+                Ok(v) -> v
+                Err(e) -> return Err(SqlError(e.detail, e.sqlState))
+            }
+            from = slots[publicationSlot(slot)] ?? return Err(SqlError("replication slot \"$slot\" does not exist", "42704"))
+        }
         let stop = StopFlag()
-        let target = WireTarget(link, start, d, projection)
+        let target = WireTarget(link, from, d, projection)
         let r = Replication(d, one, target, fromCatalog = true, stop = stop)
         r.entry = PUBLICATION_ENTRY
         r.slotOverride = publicationSlot(slot)
@@ -79,6 +90,149 @@ pub class Publisher() : ReplicationService {
         scope.close()
         return Ok(Unit)
     }
+
+    // What PostgreSQL's subscriber asks of the catalog (PostgreSQL 16's
+    // queries, by their shape): the publications, the relation each one
+    // is seen as (`public.<publication name>`), its columns and key, and
+    // its rows by `COPY ... TO STDOUT`. A publication is one relation,
+    // named after it, its oid from its name.
+    pub fun catalogQuery(db: any Store, user: String, sql: String, snapshot: Int): Result<CatalogAnswer?, SqlError> {
+        let one = db.oneDatabase() ?? return Ok(null)
+        let text = sql.lower().replace("\n", " ").replace("\t", " ")
+        let squeezed = squeeze(text)
+        if squeezed.contains("set_config('search_path'") {
+            return Ok(CatalogAnswer(["set_config"], [ColumnType.Text], [[Datum.S("")]]))
+        }
+        let t = one.begin(Isolation.ReadCommitted)
+        let all = publicationDefs(t)
+        t.rollback()
+        let defs = match all {
+            Ok(v) -> v.filter { mayDescribe(it, user) }.sortedBy { it.name }
+            Err(e) -> return Err(SqlError(e.detail, e.sqlState))
+        }
+        let named = inList(squeezed)
+        if squeezed.contains("from pg_catalog.pg_publication t where t.pubname in") {
+            return Ok(CatalogAnswer(["pubname"], [ColumnType.Text], defs.filter { named.contains(it.name) }.map { [Datum.S(it.name)] }))
+        }
+        if squeezed.contains("select distinct n.nspname, c.relname, gpt.attrs") {
+            return Ok(CatalogAnswer(["nspname", "relname", "attrs"], [ColumnType.Text, ColumnType.Text, ColumnType.Text], defs.filter { named.contains(it.name) }.map { [Datum.S("public"), Datum.S(relationOf(it)), Datum.Null] }))
+        }
+        if squeezed.contains("from pg_catalog.pg_class c inner join pg_catalog.pg_namespace n") {
+            let rel = quotedAfter(squeezed, "c.relname = ") ?? return Ok(null)
+            for d in defs {
+                if relationOf(d) == rel {
+                    return Ok(CatalogAnswer(["oid", "relreplident", "relkind"], [ColumnType.Integer, ColumnType.Text, ColumnType.Text], [[Datum.I(relationOid(rel)), Datum.S("d"), Datum.S("r")]]))
+                }
+            }
+            return Ok(CatalogAnswer(["oid", "relreplident", "relkind"], [ColumnType.Integer, ColumnType.Text, ColumnType.Text], []))
+        }
+        if squeezed.contains("array_length(gpt.attrs") {
+            return Ok(CatalogAnswer(["attrs"], [ColumnType.Text], [[Datum.Null]]))
+        }
+        if squeezed.contains("pg_get_expr(gpt.qual") {
+            return Ok(CatalogAnswer(["pg_get_expr"], [ColumnType.Text], [[Datum.Null]]))
+        }
+        if squeezed.contains("from pg_catalog.pg_attribute a") {
+            let oid = numberAfter(squeezed, "a.attrelid = ") ?? return Ok(null)
+            let d = defs.find { relationOid(relationOf(it)) == oid } ?? return Ok(CatalogAnswer(["attnum", "attname", "atttypid", "?column?"], [ColumnType.Integer, ColumnType.Text, ColumnType.Integer, ColumnType.Boolean], []))
+            var rows = List<List<Datum>>()
+            for (n, c) in contractColumns(d).indexed() {
+                rows.add([Datum.I(n + 1), Datum.S(c.name), Datum.I(oidOfType(c.type)), Datum.B(d.key.contains(c.name))])
+            }
+            return Ok(CatalogAnswer(["attnum", "attname", "atttypid", "?column?"], [ColumnType.Integer, ColumnType.Text, ColumnType.Integer, ColumnType.Boolean], rows))
+        }
+        if squeezed.startsWith("copy ") and squeezed.contains(" to stdout") {
+            // COPY public.<relation> (columns) TO STDOUT, at the snapshot.
+            var rel = squeezed.__slice(5, squeezed.byteCount)
+            let cut = rel.indexOf(" ")?.byte ?? rel.byteCount
+            rel = rel.__slice(0, cut).replace("\"", "")
+            if rel.startsWith("public.") {
+                rel = rel.__slice(7, rel.byteCount)
+            }
+            let d = defs.find { relationOf(it) == rel } ?? return Ok(null)
+            let select = parseSelect(d.select)?
+            let txn = if snapshot > 0 {
+                match one.beginAt(snapshot) {
+                    Ok(v) -> v
+                    Err(e) -> return Err(SqlError(e.detail, e.sqlState))
+                }
+            } else {
+                one.begin(Isolation.RepeatableRead)
+            }
+            let r = Session(one).resultIn(txn, select)
+            txn.rollback()
+            let (cols, rows) = r?
+            return Ok(CatalogAnswer(cols.map { it.name }, cols.map { it.type }, rows, copy = true))
+        }
+        return Ok(null)
+    }
+}
+
+// A publication version as PostgreSQL's subscribers see it: a relation of
+// schema `public` named after the publication.
+pub fun relationOf(d: ReplicationDef): String = d.option("publication", d.name)
+
+// The publication's columns, from its contract (`id bigint, name text`).
+internal fun contractColumns(d: ReplicationDef): List<Column> {
+    var columns = List<Column>()
+    for part in d.option("columns", "").split(", ") {
+        let space = part.indexOf(" ") ?? continue
+        let name = part.__slice(0, space.byte)
+        let type = match part.__slice(space.byte + 1, part.byteCount) {
+            "bigint" -> ColumnType.Integer
+            "double precision" -> ColumnType.Float
+            "boolean" -> ColumnType.Boolean
+            else -> ColumnType.Text
+        }
+        columns.add(Column(name, type))
+    }
+    return columns
+}
+
+// `text` with every run of spaces made one.
+internal fun squeeze(text: String): String {
+    var out = StringBuilder()
+    var space = false
+    for c in text.chars() {
+        if c == ' ' {
+            if not space {
+                out.append(" ")
+            }
+            space = true
+        } else {
+            out.append("$c")
+            space = false
+        }
+    }
+    return out.build().trim()
+}
+
+// The quoted names of the first `in (...)` list of `text`.
+internal fun inList(text: String): List<String> {
+    let at = text.indexOf(" in (")?.byte ?? return []
+    let rest = text.__slice(at + 5, text.byteCount)
+    let end = rest.indexOf(")")?.byte ?? return []
+    return rest.__slice(0, end).split(",").map { it.trim().replace("'", "") }.filter { it != "" }
+}
+
+internal fun quotedAfter(text: String, marker: String): String? {
+    let at = text.indexOf(marker)?.byte ?? return null
+    let rest = text.__slice(at + marker.byteCount, text.byteCount)
+    if not rest.startsWith("'") {
+        return null
+    }
+    let end = rest.__slice(1, rest.byteCount).indexOf("'")?.byte ?? return null
+    return rest.__slice(1, end + 1)
+}
+
+internal fun numberAfter(text: String, marker: String): Int? {
+    let at = text.indexOf(marker)?.byte ?? return null
+    let rest = text.__slice(at + marker.byteCount, text.byteCount)
+    var end = 0
+    while end < rest.byteCount and rest.byteAt(end) >= 48 and rest.byteAt(end) <= 57 {
+        end += 1
+    }
+    return rest.__slice(0, end).toInt()
 }
 
 pub fun publicationSlot(slot: String): String = "publication.$slot"
@@ -179,6 +333,16 @@ internal fun tupleData(b: ByteBuffer, row: List<Datum>) {
 
 internal const RELATION_OID: Int = 16384
 
+// The oid a subscriber knows a published relation by: stable across
+// connections, from its name.
+pub fun relationOid(name: String): Int {
+    var h: u32 = 2166136261
+    for b in name.bytes() {
+        h = (h ^ u32(b)).wrappingMul(16777619)
+    }
+    return RELATION_OID + Int(h % 1000000)
+}
+
 // A replication target that is a subscriber's connection.
 internal class WireTarget(internal link: ReplicationLink, internal start: Int, internal def: ReplicationDef, internal projection: Projection?) : ReplicationTarget {
     internal var sentColumns = ""
@@ -272,7 +436,7 @@ internal class WireTarget(internal link: ReplicationLink, internal start: Int, i
         if shape != sentColumns {
             let r = ByteBuffer()
             r.add(u8(82))
-            r.addU32(RELATION_OID, true)
+            r.addU32(relationOid(relationOf(def)), true)
             cstring(r, "public")
             cstring(r, def.option("publication", def.name))
             r.add(u8(100))
@@ -291,13 +455,13 @@ internal class WireTarget(internal link: ReplicationLink, internal start: Int, i
             tr.add(u8(84))
             tr.addU32(1, true)
             tr.add(u8(0))
-            tr.addU32(RELATION_OID, true)
+            tr.addU32(relationOid(relationOf(def)), true)
             send(tr, token)?
         }
         for r in upserts {
             let m = ByteBuffer()
             m.add(u8(if given.clear or given.fresh.contains(keyText(keyPlace.map { r[it] })) { 73 } else { 85 }))
-            m.addU32(RELATION_OID, true)
+            m.addU32(relationOid(relationOf(def)), true)
             m.add(u8(78))
             tupleData(m, r)
             send(m, token)?
@@ -305,7 +469,7 @@ internal class WireTarget(internal link: ReplicationLink, internal start: Int, i
         for k in deletes {
             let m = ByteBuffer()
             m.add(u8(68))
-            m.addU32(RELATION_OID, true)
+            m.addU32(relationOid(relationOf(def)), true)
             m.add(u8(75))
             var row = List<Datum>()
             for i in 0..<columns.count {
