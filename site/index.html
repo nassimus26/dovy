@@ -144,6 +144,9 @@ fun main() {
       <a href="https://nitroleaps.com" target="_blank" rel="noopener">
         <img src="img/nitroleaps.png" width="40" height="40" alt="">NitroLeaps
       </a>
+      <a href="https://github.com/nassimus26/dovy-crm" target="_blank" rel="noopener">
+        <img class="tile" src="img/dovy-crm.png" width="40" height="40" alt="">Dovy CRM
+      </a>
     </div>
   </section>
 
@@ -153,19 +156,6 @@ fun main() {
       <p class="section-lead">The Dovy ecosystem: a distributed database, a cache, a message broker, a deep-learning stack and a UI toolkit, each speaking the protocols you already use and benchmarked against the leader of its field.</p>
       <div class="poc-tiles"><a class="poc-tile p-db" href="ecosystem.html#db"><span class="p-name">Dovy-DB</span><span class="vs">vs <b>PostgreSQL, MongoDB</b></span><p>Every data model, one transaction, any number of nodes.</p><span class="poc-meter"><span class="track"><i style="width:98%"></i></span>98%</span></a><a class="poc-tile p-cache" href="ecosystem.html#cache"><span class="p-name">Dovy-Cache</span><span class="vs">vs <b>Redis</b></span><p>Redis clients connect. The cluster runs itself.</p><span class="poc-meter"><span class="track"><i style="width:90%"></i></span>90%</span></a><a class="poc-tile p-stream" href="ecosystem.html#stream"><span class="p-name">Dovy-Stream</span><span class="vs">vs <b>Kafka</b></span><p>Kafka's protocol, without the operations burden.</p><span class="poc-meter"><span class="track"><i style="width:96%"></i></span>96%</span></a><a class="poc-tile p-ai" href="ecosystem.html#ai"><span class="p-name">Dovy-AI</span><span class="vs">vs <b>PyTorch</b></span><p>Our own deep-learning stack. Not a PyTorch wrapper.</p><span class="poc-meter"><span class="track"><i style="width:43%"></i></span>43%</span></a><a class="poc-tile p-ui" href="ecosystem.html#ui"><span class="p-name">Dovy-UI</span><span class="vs">vs <b>Flutter</b></span><p>One interface. Every screen. Drawn natively.</p><span class="poc-meter"><span class="track"><i style="width:19%"></i></span>19%</span></a></div>
       <div class="poc-more"><a class="btn primary" href="ecosystem.html">Explore the ecosystem</a></div>
-    </div>
-  </section>
-
-  <section id="built-with-dovy">
-    <div class="wrap">
-      <h2>Built with Dovy: the first real project</h2>
-      <p class="section-lead">Dovy CRM is a business application, not a benchmark: a sales CRM for several products, written entirely in Dovy and kept in an embedded Dovy-DB. It is open source.</p>
-      <div class="cards three">
-        <article class="card"><div class="card-head"><h3>One executable</h3><span class="pill done">Works today</span></div><p>The web page, the API and the database ship as one native program that runs on your own computer. No server to rent, nothing else to install.</p></article>
-        <article class="card"><div class="card-head"><h3>Dovy-DB inside</h3><span class="pill done">Works today</span></div><p>Companies, contacts, deals, templates and every email sent are kept in Dovy-DB, embedded in the program.</p></article>
-        <article class="card"><div class="card-head"><h3>Amazon SES email</h3><span class="pill done">Works today</span></div><p>AWS request signing and the SES API are written in Dovy, with MIME from its standard library, daily limits, opt-outs and one email per person per day.</p></article>
-      </div>
-      <div class="poc-more"><a class="btn primary" href="https://github.com/nassimus26/dovy-crm" target="_blank" rel="noopener">Dovy CRM on GitHub</a></div>
     </div>
   </section>
 
@@ -289,7 +279,7 @@ fun main() {
     <div class="two taste" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai">
       <div>
         <h2>A neural network in one file</h2>
-        <p>A small network learns XOR with tensors and gradients the compiler writes, running today. The model is ordinary Dovy code, compiled ahead of time into one native executable, with no Python runtime.</p>
+        <p>A small network learns three targets with tensors and gradients the compiler writes, running today. The model is ordinary Dovy code, compiled ahead of time into one native executable, with no Python runtime.</p>
         <ul class="ticks">
           <li><code>@Differentiable</code> asks the compiler for the loss's gradient; <code>grad(loss)</code> returns one tensor per weight.</li>
           <li>No backward pass and no tape: the derivative is generated Dovy code, type-checked and optimized like the rest.</li>
@@ -299,13 +289,13 @@ fun main() {
         <p class="fine"><span class="pill done">Works today</span> This program and its output are checked against the compiler.</p>
       </div>
       <div class="code-card">
-        <div class="code-head"><span></span><span></span><span></span><em>xor.dovy</em></div>
+        <div class="code-head"><span></span><span></span><span></span><em>fit.dovy</em></div>
 <pre><code class="dovy">import math.diff.{grad}
 import tensor.{Tensor, matrix, randn}
 
 fun inputs(): Tensor&lt;f64&gt; =
-    matrix([[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]])
-fun targets(): Tensor&lt;f64&gt; = matrix([[0.0], [1.0], [1.0], [0.0]])
+    matrix([[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0]])
+fun targets(): Tensor&lt;f64&gt; = matrix([[0.0], [1.0], [1.0]])
 
 @Differentiable    // the compiler writes its gradient
 fun loss(w1: Tensor&lt;f64&gt;, w2: Tensor&lt;f64&gt;): f64 {
@@ -320,10 +310,10 @@ fun main() {
         let (g1, g2) = grad(loss)(w1, w2)
         (w1, w2) = (w1 - g1 * 0.1, w2 - g2 * 0.1)
     }
-    print("learned XOR, loss under 0.01: ${loss(w1, w2) &lt; 0.01}")
+    print("learned the 3 targets, loss under 0.01: ${loss(w1, w2) &lt; 0.01}")
 }</code></pre>
-        <div class="code-out"><span class="prompt">$ dovy run xor.dovy</span>
-learned XOR, loss under 0.01: true</div>
+        <div class="code-out"><span class="prompt">$ dovy run fit.dovy</span>
+learned the 3 targets, loss under 0.01: true</div>
       </div>
     </div>
     <div class="two taste" id="panel-web" role="tabpanel" aria-labelledby="tab-web" hidden>
