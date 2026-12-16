@@ -2564,6 +2564,260 @@ fn dovyc_runs_notebook_cells_as_dovy_does() {
     assert_eq!(run("dovy", &["jupyter", "cell"], "").0, Some(2));
 }
 
+/// One side of a debug session: an adapter (`dovy dap` or `dovyc dap`),
+/// the messages it sent and the requests made of it.
+struct Debugging {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    messages: std::sync::mpsc::Receiver<serde_json::Value>,
+    seq: i64,
+}
+
+impl Debugging {
+    fn send(&mut self, command: &str, arguments: serde_json::Value) -> i64 {
+        use std::io::Write;
+        self.seq += 1;
+        let body = serde_json::to_vec(
+            &serde_json::json!({ "seq": self.seq, "type": "request", "command": command, "arguments": arguments }),
+        )
+        .unwrap();
+        let input = self.input.as_mut().unwrap();
+        write!(input, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
+        input.write_all(&body).unwrap();
+        input.flush().unwrap();
+        self.seq
+    }
+
+    fn wait(&self, what: &str, matches: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        loop {
+            let m = self
+                .messages
+                .recv_timeout(std::time::Duration::from_secs(120))
+                .unwrap_or_else(|_| panic!("no {what} from the adapter"));
+            if matches(&m) {
+                return m;
+            }
+        }
+    }
+
+    /// The answer to a request, failed or not.
+    fn answer(&mut self, command: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let seq = self.send(command, arguments);
+        self.wait(command, |m| m["type"] == "response" && m["request_seq"] == seq)
+    }
+
+    fn request(&mut self, command: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let r = self.answer(command, arguments);
+        assert_eq!(r["success"], true, "{command}: {r}");
+        r["body"].clone()
+    }
+
+    /// Ends the session: the adapter's exit status. The adapter leaves
+    /// even when lldb-dap does not.
+    fn end(mut self) -> Option<i32> {
+        self.send("disconnect", serde_json::json!({ "terminateDebuggee": true }));
+        self.input.take();
+        self.child.wait().unwrap().code()
+    }
+}
+
+impl Drop for Debugging {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// `dovyc dap` (chapter 20.2) serves a debug session as `dovy dap` does:
+/// it builds the program a launch names, stops on a line, shows the stack
+/// and Dovy values, lists parked fibers as threads, and answers a launch
+/// of a program that does not compile with the same error.
+#[test]
+fn dovyc_serves_a_debug_session_as_dovy_does() {
+    use serde_json::{Value, json};
+    if cfg!(windows) {
+        // The session is driven through lldb-dap, which reads DWARF.
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    for who in ["rust", "dovy"] {
+        let at = base.join(who);
+        write(
+            &at,
+            "prog.dovy",
+            "value Point(x: Int, y: Int)\n\nfun add(a: Int, b: Int): Int {\n    let sum = a + b\n    return sum\n}\n\nfun main() {\n    let name = \"Dovy\"\n    var total = 0\n    let p = Point(3, 4)\n    for i in 1..3 {\n        total = add(total, i)\n    }\n    print(\"$name $total ${p.x}\")\n}\n",
+        );
+        write(
+            &at,
+            "fibers.dovy",
+            "fun waitFor(jobs: Channel<Int>): Int {\n    let job = jobs.receive() ?? 0\n    return job\n}\n\nfun stopHere(n: Int): Int = n + 1\n\nfun main() {\n    let jobs = Channel<Int>(capacity = 2)\n    let a = async { waitFor(jobs) }\n    let b = async { waitFor(jobs) }\n    sleep(50ms)\n    print(stopHere(1))\n    jobs.send(1)\n    jobs.send(2)\n    print(await a + await b)\n}\n",
+        );
+        write(&at, "bad.dovy", "fun main() {\n    print(missing)\n}\n");
+    }
+    // An adapter started and initialized, or None without `lldb-dap`.
+    let start = |who: &str| -> Option<Debugging> {
+        use std::io::{BufRead, BufReader, Read};
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        let mut child = cmd
+            .arg("dap")
+            .current_dir(base.join(who))
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", base.join("home"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let input = child.stdin.take();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let line = line.trim();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.strip_prefix("Content-Length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                if reader.read_exact(&mut body).is_err() || tx.send(serde_json::from_slice(&body).unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut s = Debugging { child, input, messages: rx, seq: 0 };
+        s.send(
+            "initialize",
+            json!({ "clientID": "dovy-test", "adapterID": "dovy", "pathFormat": "path", "linesStartAt1": true, "columnsStartAt1": true }),
+        );
+        let Ok(first) = s.messages.recv_timeout(std::time::Duration::from_secs(60)) else {
+            let _ = s.child.kill();
+            let mut err = String::new();
+            s.child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+            assert!(err.contains("lldb-dap was not found"), "{who} dap stopped: {err}");
+            return None;
+        };
+        assert_eq!(first["success"], true, "{first}");
+        Some(s)
+    };
+    // The program `name` launched and stopped on `line`.
+    let stopped = |who: &str, name: &str, line: u32| -> Option<(Debugging, Value)> {
+        let mut s = start(who)?;
+        let source = base.join(who).join(name).display().to_string();
+        s.send("launch", json!({ "program": name, "cwd": base.join(who).display().to_string() }));
+        s.wait("initialized", |m| m["event"] == "initialized");
+        let bps =
+            s.request("setBreakpoints", json!({ "source": { "path": source }, "breakpoints": [{ "line": line }] }));
+        assert_eq!(bps["breakpoints"][0]["verified"], true, "{who}: {bps}");
+        s.request("configurationDone", json!({}));
+        let stop = s.wait("stopped", |m| m["event"] == "stopped");
+        Some((s, stop))
+    };
+
+    // A line, its stack and the values there.
+    let values = |who: &str| -> Option<Vec<String>> {
+        let (mut s, stop) = stopped(who, "prog.dovy", 5)?;
+        let stack = s.request("stackTrace", json!({ "threadId": stop["body"]["threadId"] }));
+        let mut seen = Vec::new();
+        for frame in stack["stackFrames"].as_array().unwrap().iter().take(2) {
+            seen.push(format!("{} {}", frame["name"].as_str().unwrap(), frame["line"]));
+            let scopes = s.request("scopes", json!({ "frameId": frame["id"] }));
+            let vars =
+                s.request("variables", json!({ "variablesReference": scopes["scopes"][0]["variablesReference"] }));
+            let mut locals: Vec<String> = vars["variables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| v["name"] != "p")
+                .map(|v| format!("{} = {}", v["name"].as_str().unwrap(), v["value"].as_str().unwrap()))
+                .collect();
+            locals.sort();
+            seen.extend(locals);
+        }
+        assert_eq!(s.end(), Some(0), "{who}");
+        Some(seen)
+    };
+    let Some(by_rust) = values("rust") else {
+        eprintln!("skipped: lldb-dap is not installed");
+        return;
+    };
+    let by_dovy = values("dovy").expect("lldb-dap was there for `dovy`");
+    assert_eq!(by_rust, by_dovy);
+    assert_eq!(
+        by_dovy,
+        ["add 5", "a = 0", "b = 1", "sum = 1", "main 13", "i = 1", "name = \"Dovy\"", "total = 0"],
+        "the stack and the values at the breakpoint"
+    );
+
+    // Parked fibers are threads, each with its Dovy stack (20.3).
+    let fibers = |who: &str| -> Vec<Vec<String>> {
+        let (mut s, _) = stopped(who, "fibers.dovy", 6).unwrap();
+        let threads = s.request("threads", json!({}));
+        let ids: Vec<Value> = threads["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with("fiber ")))
+            .map(|t| t["id"].clone())
+            .collect();
+        let mut out = Vec::new();
+        for id in ids {
+            let stack = s.request("stackTrace", json!({ "threadId": id }));
+            out.push(
+                stack["stackFrames"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|f| f["name"] == "waitFor")
+                    .map(|f| format!("waitFor {}", f["line"]))
+                    .collect(),
+            );
+        }
+        assert_eq!(s.end(), Some(0), "{who}");
+        out
+    };
+    let (by_rust, by_dovy) = (fibers("rust"), fibers("dovy"));
+    assert_eq!(by_rust, by_dovy);
+    assert_eq!(by_dovy, [["waitFor 2"], ["waitFor 2"]]);
+
+    // A program that does not compile: the launch fails with the same
+    // answer, and the adapter goes on.
+    let refused = |who: &str| -> Value {
+        let mut s = start(who).unwrap();
+        let r = s.answer("launch", json!({ "program": "bad.dovy", "cwd": base.join(who).display().to_string() }));
+        assert_eq!(s.end(), Some(0), "{who}");
+        json!([r["success"], r["message"], r["command"], r["body"]])
+    };
+    let (by_rust, by_dovy) = (refused("rust"), refused("dovy"));
+    assert_eq!(by_rust, by_dovy);
+    assert_eq!(by_dovy[0], false);
+    assert_eq!(by_dovy[1], "the program does not compile; see the errors in the output");
+}
+
 /// The table of the runtime's components `dovyc` reads the symbols of a
 /// program with is the one written from the runtime's sources.
 #[test]

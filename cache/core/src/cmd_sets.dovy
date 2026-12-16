@@ -1,0 +1,1049 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The commands on sets and sorted sets.
+
+fun setAt(c: Cx, k: Bytes, create: Bool): Result<SetObj?, Reply> {
+    let o = c.db.get(k, c.now)
+    if o == null {
+        if not create {
+            return Ok(null)
+        }
+        let s = SetObj()
+        c.db.put(k, Obj.St(s), c.now)
+        return Ok(s)
+    }
+    let s = asSet(o) ?? return Err(wrongType())
+    return Ok(s)
+}
+
+fun zsetAt(c: Cx, k: Bytes, create: Bool): Result<ZSetObj?, Reply> {
+    let o = c.db.get(k, c.now)
+    if o == null {
+        if not create {
+            return Ok(null)
+        }
+        let z = ZSetObj()
+        c.db.put(k, Obj.Z(z), c.now)
+        return Ok(z)
+    }
+    let z = asZSet(o) ?? return Err(wrongType())
+    return Ok(z)
+}
+
+fun setReply(c: Cx, items: List<Bytes>): Reply = Reply.SetReply(items.map { Reply.Bulk(it) })
+
+// ---- Sets ----
+
+pub fun cmdSAdd(c: Cx, a: List<Bytes>): Reply {
+    let s = match setAt(c, a[1], true) {
+        Ok(s) -> s ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    var n = 0
+    for m in a.drop(2) {
+        if s.add(m) {
+            n += 1
+        }
+    }
+    return Reply.Integer(n)
+}
+
+pub fun cmdSRem(c: Cx, a: List<Bytes>): Reply {
+    let s = match setAt(c, a[1], false) {
+        Ok(s) -> s ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    var n = 0
+    for m in a.drop(2) {
+        if s.remove(m) {
+            n += 1
+        }
+    }
+    return Reply.Integer(n)
+}
+
+pub fun cmdSMembers(c: Cx, a: List<Bytes>): Reply = match setAt(c, a[1], false) {
+    Ok(s) -> setReply(c, s?.members() ?? [])
+    Err(e) -> e
+}
+
+pub fun cmdSIsMember(c: Cx, a: List<Bytes>): Reply = match setAt(c, a[1], false) {
+    Ok(s) -> Reply.Integer(if s?.contains(a[2]) ?? false { 1 } else { 0 })
+    Err(e) -> e
+}
+
+pub fun cmdSMIsMember(c: Cx, a: List<Bytes>): Reply = match setAt(c, a[1], false) {
+    Ok(s) -> Reply.Array(a.drop(2).map { Reply.Integer(if s?.contains(it) ?? false { 1 } else { 0 }) })
+    Err(e) -> e
+}
+
+pub fun cmdSCard(c: Cx, a: List<Bytes>): Reply = match setAt(c, a[1], false) {
+    Ok(s) -> Reply.Integer(s?.count ?? 0)
+    Err(e) -> e
+}
+
+// `SPOP key [count]`
+pub fun cmdSPop(c: Cx, a: List<Bytes>): Reply {
+    if a.count > 3 {
+        return syntaxError()
+    }
+    var count: Int? = null
+    if a.count == 3 {
+        let n = parseInt(a[2]) ?? return err("value is out of range, must be positive")
+        if n < 0 {
+            return err("value is out of range, must be positive")
+        }
+        count = n
+    }
+    let s = match setAt(c, a[1], false) {
+        Ok(s) -> s
+        Err(e) -> return e
+    }
+    let n = count
+    if s == null {
+        return if n == null { Reply.Nil } else { setReply(c, []) }
+    }
+    if n == null {
+        let m = s.memberAt(c.db.random() % s.count)
+        _ = s.remove(m)
+        return Reply.Bulk(m)
+    }
+    var out: List<Bytes> = []
+    while out.count < n and s.count > 0 {
+        let m = s.memberAt(c.db.random() % s.count)
+        _ = s.remove(m)
+        out.add(m)
+    }
+    return setReply(c, out)
+}
+
+// `SRANDMEMBER key [count]`
+pub fun cmdSRandMember(c: Cx, a: List<Bytes>): Reply {
+    if a.count > 3 {
+        return syntaxError()
+    }
+    var count: Int? = null
+    if a.count == 3 {
+        count = parseInt(a[2]) ?? return notInteger()
+    }
+    let s = match setAt(c, a[1], false) {
+        Ok(s) -> s
+        Err(e) -> return e
+    }
+    let n = count
+    if s == null {
+        return if n == null { Reply.Nil } else { Reply.Array([]) }
+    }
+    if n == null {
+        return Reply.Bulk(s.memberAt(c.db.random() % s.count))
+    }
+    if n < -4611686018427387903 {
+        return err("value is out of range")
+    }
+    return bulks(pickRandom(c, s.count, n).map { s.memberAt(it) })
+}
+
+pub fun cmdSMove(c: Cx, a: List<Bytes>): Reply {
+    let from = match setAt(c, a[1], false) {
+        Ok(s) -> s
+        Err(e) -> return e
+    }
+    let existing = c.db.peek(a[2], c.now)
+    if existing != null and asSet(existing) == null {
+        return wrongType()
+    }
+    if from == null {
+        return Reply.Integer(0)
+    }
+    if a[1] == a[2] {
+        return Reply.Integer(if from.contains(a[3]) { 1 } else { 0 })
+    }
+    if not from.remove(a[3]) {
+        return Reply.Integer(0)
+    }
+    c.db.refresh(a[1])
+    let to = match setAt(c, a[2], true) {
+        Ok(s) -> s ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    _ = to.add(a[3])
+    return Reply.Integer(1)
+}
+
+// The members of every set named, or the error of the first that is
+// not a set; a missing key is an empty set.
+fun setsOf(c: Cx, keys: List<Bytes>): Result<List<List<Bytes>>, Reply> {
+    var out: List<List<Bytes>> = []
+    for k in keys {
+        match setAt(c, k, false) {
+            Ok(s) -> out.add(s?.members() ?? [])
+            Err(e) -> return Err(e)
+        }
+    }
+    return Ok(out)
+}
+
+// 0 union, 1 intersection, 2 difference.
+fun combine(sets: List<List<Bytes>>, op: Int): List<Bytes> {
+    if sets.count == 0 {
+        return []
+    }
+    match op {
+        0 -> {
+            var seen: Set<Bytes> = Set()
+            var out: List<Bytes> = []
+            for s in sets {
+                for m in s {
+                    if not seen.contains(m) {
+                        seen.add(m)
+                        out.add(m)
+                    }
+                }
+            }
+            return out
+        }
+        1 -> {
+            var smallest = 0
+            for i in 0..<sets.count {
+                if sets[i].count < sets[smallest].count {
+                    smallest = i
+                }
+            }
+            let others = sets.map { Set<Bytes>().also(it) }
+            return sets[smallest].filter { m -> others.all { it.contains(m) } }
+        }
+        else -> {
+            let rest = sets.drop(1).map { Set<Bytes>().also(it) }
+            return sets[0].filter { m -> not rest.any { it.contains(m) } }
+        }
+    }
+}
+
+fun Set<Bytes>.also(items: List<Bytes>): Set<Bytes> {
+    var s = self
+    for m in items {
+        s.add(m)
+    }
+    return s
+}
+
+pub fun cmdSCombine(c: Cx, a: List<Bytes>, op: Int, store: Bool): Reply {
+    let keys = if store { a.drop(2) } else { a.drop(1) }
+    let sets = match setsOf(c, keys) {
+        Ok(s) -> s
+        Err(e) -> return e
+    }
+    let result = combine(sets, op)
+    if not store {
+        return setReply(c, result)
+    }
+    _ = c.db.delete(a[1], c.now)
+    if result.count > 0 {
+        let s = SetObj()
+        for m in result {
+            _ = s.add(m)
+        }
+        c.db.put(a[1], Obj.St(s), c.now)
+    }
+    return Reply.Integer(result.count)
+}
+
+// `SINTERCARD numkeys key... [LIMIT n]`
+pub fun cmdSInterCard(c: Cx, a: List<Bytes>): Reply {
+    let n = parseInt(a[1]) ?? return err("numkeys should be greater than 0")
+    if n <= 0 {
+        return err("numkeys should be greater than 0")
+    }
+    if 2 + n > a.count {
+        return err("Number of keys can't be greater than number of args")
+    }
+    var limit = 0
+    let r = Args(a, 2 + n)
+    while r.more {
+        if r.peekWord() == "LIMIT" {
+            r.at += 1
+            let given = r.next() ?? return syntaxError()
+            limit = parseInt(given) ?? return notInteger()
+            if limit < 0 {
+                return err("LIMIT can't be negative")
+            }
+        } else {
+            return syntaxError()
+        }
+    }
+    let sets = match setsOf(c, a.slice(2, 2 + n)) {
+        Ok(s) -> s
+        Err(e) -> return e
+    }
+    let size = combine(sets, 1).count
+    return Reply.Integer(if limit > 0 and size > limit { limit } else { size })
+}
+
+pub fun cmdSScan(c: Cx, a: List<Bytes>): Reply {
+    _ = parseCursor(a[2]) ?? return err("invalid cursor")
+    let pattern = match scanOptions(a, 3) {
+        Ok(p) -> p
+        Err(e) -> return e
+    }
+    let s = match setAt(c, a[1], false) {
+        Ok(s) -> s
+        Err(e) -> return e
+    }
+    let p = pattern
+    let items = (s?.members() ?? []).filter { p == null or globMatch(p, it) }
+    return Reply.Array([bulkText("0"), bulks(items)])
+}
+
+// ---- Sorted sets ----
+
+fun scoreReply(x: f64): Reply = Reply.Double(x)
+
+// Members with scores, as RESP2 (flat) or RESP3 (pairs) shows them.
+fun withScores(c: Cx, items: List<ZKey>, scores: Bool): Reply {
+    var out: List<Reply> = []
+    for k in items {
+        if scores and c.proto >= 3 {
+            out.add(Reply.Array([Reply.Bulk(k.member), scoreReply(k.score)]))
+        } else {
+            out.add(Reply.Bulk(k.member))
+            if scores {
+                out.add(scoreReply(k.score))
+            }
+        }
+    }
+    return Reply.Array(out)
+}
+
+// `ZADD key [NX | XX] [GT | LT] [CH] [INCR] score member ...`
+pub fun cmdZAdd(c: Cx, a: List<Bytes>, incrOnly: Bool): Reply {
+    var nx = false
+    var xx = false
+    var gt = false
+    var lt = false
+    var ch = false
+    var incr = incrOnly
+    var i = 2
+    while i < a.count {
+        match word(a[i]) {
+            "NX" -> {
+                nx = true
+            }
+            "XX" -> {
+                xx = true
+            }
+            "GT" -> {
+                gt = true
+            }
+            "LT" -> {
+                lt = true
+            }
+            "CH" -> {
+                ch = true
+            }
+            "INCR" -> {
+                incr = true
+            }
+            else -> break
+        }
+        i += 1
+    }
+    let pairs = a.count - i
+    if pairs == 0 or pairs % 2 != 0 {
+        return syntaxError()
+    }
+    if nx and xx {
+        return err("XX and NX options at the same time are not compatible")
+    }
+    if (gt and nx) or (lt and nx) or (gt and lt) {
+        return err("GT, LT, and/or NX options at the same time are not compatible")
+    }
+    if incr and pairs != 2 {
+        return err("INCR option supports a single increment-element pair")
+    }
+    var scores: List<f64> = []
+    var j = i
+    while j < a.count {
+        let s = parseDouble(a[j]) ?? return notFloat()
+        scores.add(s)
+        j += 2
+    }
+    let z = match zsetAt(c, a[1], not xx) {
+        Ok(z) -> z
+        Err(e) -> return e
+    }
+    if z == null {
+        return if incr { Reply.Nil } else { Reply.Integer(0) }
+    }
+    var added = 0
+    var changed = 0
+    var k = 0
+    while i < a.count {
+        let m = a[i + 1]
+        var s = scores[k]
+        k += 1
+        i += 2
+        let old = z.score(m)
+        if old == null {
+            if xx {
+                if incr {
+                    return Reply.Nil
+                }
+                continue
+            }
+            _ = z.set(m, s)
+            added += 1
+            if incr {
+                return scoreReply(s)
+            }
+            continue
+        }
+        if nx {
+            if incr {
+                return Reply.Nil
+            }
+            continue
+        }
+        if incr {
+            s = old + s
+            if s != s {
+                return err("resulting score is not a number (NaN)")
+            }
+        }
+        if (gt and s <= old) or (lt and s >= old) {
+            if incr {
+                return Reply.Nil
+            }
+            continue
+        }
+        if s != old {
+            _ = z.set(m, s)
+            changed += 1
+        }
+        if incr {
+            return scoreReply(s)
+        }
+    }
+    return Reply.Integer(if ch { added + changed } else { added })
+}
+
+pub fun cmdZIncrBy(c: Cx, a: List<Bytes>): Reply = cmdZAdd(c, [a[0], a[1], a[2], a[3]], true)
+
+pub fun cmdZRem(c: Cx, a: List<Bytes>): Reply {
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    var n = 0
+    for m in a.drop(2) {
+        if z.remove(m) {
+            n += 1
+        }
+    }
+    return Reply.Integer(n)
+}
+
+pub fun cmdZCard(c: Cx, a: List<Bytes>): Reply = match zsetAt(c, a[1], false) {
+    Ok(z) -> Reply.Integer(z?.count ?? 0)
+    Err(e) -> e
+}
+
+pub fun cmdZScore(c: Cx, a: List<Bytes>): Reply = match zsetAt(c, a[1], false) {
+    Ok(z) -> {
+        let s = z?.score(a[2])
+        if s != null { scoreReply(s) } else { Reply.Nil }
+    }
+    Err(e) -> e
+}
+
+pub fun cmdZMScore(c: Cx, a: List<Bytes>): Reply = match zsetAt(c, a[1], false) {
+    Ok(z) -> Reply.Array(a.drop(2).map { m ->
+        let s = z?.score(m)
+        if s != null { scoreReply(s) } else { Reply.Nil }
+    })
+    Err(e) -> e
+}
+
+// `ZRANK key member [WITHSCORE]` and `ZREVRANK`.
+pub fun cmdZRank(c: Cx, a: List<Bytes>, reverse: Bool): Reply {
+    if a.count > 4 {
+        return syntaxError()
+    }
+    let withScore = a.count == 4
+    if withScore and word(a[3]) != "WITHSCORE" {
+        return syntaxError()
+    }
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z ?? return if withScore { Reply.NilArray } else { Reply.Nil }
+        Err(e) -> return e
+    }
+    let r = z.rank(a[2]) ?? return if withScore { Reply.NilArray } else { Reply.Nil }
+    let rank = if reverse { z.count - 1 - r } else { r }
+    if withScore {
+        return Reply.Array([Reply.Integer(rank), scoreReply(z.score(a[2]) ?? 0.0)])
+    }
+    return Reply.Integer(rank)
+}
+
+// A score bound: `1.5`, `(1.5` (excluded), `-inf`, `+inf`.
+pub value ScoreBound(pub x: f64, pub inclusive: Bool)
+
+pub fun parseScoreBound(b: Bytes): ScoreBound? {
+    if b.count > 0 and b[0] == 0x28 {
+        let x = parseDouble(b.drop(1)) ?? return null
+        return ScoreBound(x, false)
+    }
+    let x = parseDouble(b) ?? return null
+    return ScoreBound(x, true)
+}
+
+// A lex bound: `[a` (included), `(a` (excluded), `-` and `+`.
+pub value LexBound(pub member: Bytes, pub inclusive: Bool, pub kind: Int)
+
+pub fun parseLexBound(b: Bytes): LexBound? {
+    if b.count == 1 and b[0] == 0x2D {
+        return LexBound(Bytes.empty(), true, -1)
+    }
+    if b.count == 1 and b[0] == 0x2B {
+        return LexBound(Bytes.empty(), true, 1)
+    }
+    if b.count > 0 and b[0] == 0x5B {
+        return LexBound(b.drop(1), true, 0)
+    }
+    if b.count > 0 and b[0] == 0x28 {
+        return LexBound(b.drop(1), false, 0)
+    }
+    return null
+}
+
+// The positions `[from, until)` of the members between two score bounds.
+fun scoreSpan(z: ZSetObj, lo: ScoreBound, hi: ScoreBound): (Int, Int) {
+    let from = z.firstAbove(lo.x, lo.inclusive)
+    let until = z.firstAbove(hi.x, not hi.inclusive)
+    return (from, max(from, until))
+}
+
+fun lexSpan(z: ZSetObj, lo: LexBound, hi: LexBound): (Int, Int) {
+    let from = match lo.kind {
+        -1 -> 0
+        1 -> z.count
+        else -> z.firstAboveLex(lo.member, lo.inclusive)
+    }
+    let until = match hi.kind {
+        -1 -> 0
+        1 -> z.count
+        else -> z.firstAboveLex(hi.member, not hi.inclusive)
+    }
+    return (from, max(from, until))
+}
+
+pub fun cmdZCount(c: Cx, a: List<Bytes>): Reply {
+    let lo = parseScoreBound(a[2]) ?? return err("min or max is not a float")
+    let hi = parseScoreBound(a[3]) ?? return err("min or max is not a float")
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    let (from, until) = scoreSpan(z, lo, hi)
+    return Reply.Integer(until - from)
+}
+
+pub fun cmdZLexCount(c: Cx, a: List<Bytes>): Reply {
+    let lo = parseLexBound(a[2]) ?? return err("min or max not valid string range item")
+    let hi = parseLexBound(a[3]) ?? return err("min or max not valid string range item")
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    let (from, until) = lexSpan(z, lo, hi)
+    return Reply.Integer(until - from)
+}
+
+// What a range of a sorted set asks for.
+value RangeQuery(by: Int, reverse: Bool, offset: Int, limit: Int, scores: Bool)
+
+// The members a range selects: `by` 0 rank, 1 score, 2 lex; the bounds
+// as written (for a reverse range, the first is the higher).
+fun selectRange(z: ZSetObj, startArg: Bytes, stopArg: Bytes, q: RangeQuery): Result<List<ZKey>, Reply> {
+    var out: List<ZKey> = []
+    if q.by == 0 {
+        let start = parseInt(startArg) ?? return Err(notInteger())
+        let stop = parseInt(stopArg) ?? return Err(notInteger())
+        let (s, e) = clampRange(start, stop, z.count) ?? return Ok(out)
+        if q.reverse {
+            let items = z.range(z.count - 1 - e, z.count - 1 - s)
+            return Ok(items.reversed())
+        }
+        return Ok(z.range(s, e))
+    }
+    var from = 0
+    var until = 0
+    if q.by == 1 {
+        let first = parseScoreBound(startArg) ?? return Err(err("min or max is not a float"))
+        let second = parseScoreBound(stopArg) ?? return Err(err("min or max is not a float"))
+        let span = if q.reverse { scoreSpan(z, second, first) } else { scoreSpan(z, first, second) }
+        from = span.0
+        until = span.1
+    } else {
+        let first = parseLexBound(startArg) ?? return Err(err("min or max not valid string range item"))
+        let second = parseLexBound(stopArg) ?? return Err(err("min or max not valid string range item"))
+        let span = if q.reverse { lexSpan(z, second, first) } else { lexSpan(z, first, second) }
+        from = span.0
+        until = span.1
+    }
+    if q.offset < 0 {
+        return Ok(out)
+    }
+    if q.reverse {
+        var i = until - 1 - q.offset
+        while i >= from and (q.limit < 0 or out.count < q.limit) {
+            out.add(z.at(i))
+            i -= 1
+        }
+    } else {
+        var i = from + q.offset
+        while i < until and (q.limit < 0 or out.count < q.limit) {
+            out.add(z.at(i))
+            i += 1
+        }
+    }
+    return Ok(out)
+}
+
+// `ZRANGE key start stop [BYSCORE | BYLEX] [REV] [LIMIT offset count]
+// [WITHSCORES]`, and the older forms as `ZRANGE` with their options
+// set: `by` and `reverse` are what the command's name implies.
+pub fun cmdZRange(c: Cx, a: List<Bytes>, by0: Int, reverse0: Bool, store: Bool): Reply {
+    let base = if store { 2 } else { 1 }
+    var by = by0
+    var reverse = reverse0
+    var offset = 0
+    var limit = -1
+    var scores = false
+    var limited = false
+    let r = Args(a, base + 3)
+    let generic = by0 == 0 and not reverse0 and text(a[0]).lower() != "zrevrange"
+    while r.more {
+        let opt = r.peekWord()
+        r.at += 1
+        match opt {
+            "WITHSCORES" -> {
+                if store or (by0 == 2 and not generic) {
+                    return syntaxError()
+                }
+                scores = true
+            }
+            "LIMIT" -> {
+                offset = r.nextInt() ?? return notInteger()
+                limit = r.nextInt() ?? return notInteger()
+                limited = true
+            }
+            "BYSCORE" -> {
+                if not generic or by == 2 {
+                    return syntaxError()
+                }
+                by = 1
+            }
+            "BYLEX" -> {
+                if not generic or by == 1 {
+                    return syntaxError()
+                }
+                by = 2
+            }
+            "REV" -> {
+                if not generic {
+                    return syntaxError()
+                }
+                reverse = true
+            }
+            else -> return syntaxError()
+        }
+    }
+    if limited and by == 0 {
+        return err("syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX")
+    }
+    if scores and by == 2 {
+        return err("syntax error, WITHSCORES not supported in combination with BYLEX")
+    }
+    let key = a[base]
+    let z = match zsetAt(c, key, false) {
+        Ok(z) -> z
+        Err(e) -> return e
+    }
+    let selected = if z == null {
+        // The bounds are still checked.
+        let probe = ZSetObj()
+        match selectRange(probe, a[base + 1], a[base + 2], RangeQuery(by, reverse, offset, limit, scores)) {
+            Ok(items) -> items
+            Err(e) -> return e
+        }
+    } else {
+        match selectRange(z, a[base + 1], a[base + 2], RangeQuery(by, reverse, offset, limit, scores)) {
+            Ok(items) -> items
+            Err(e) -> return e
+        }
+    }
+    if store {
+        _ = c.db.delete(a[1], c.now)
+        if selected.count > 0 {
+            let out = ZSetObj()
+            for k in selected {
+                _ = out.set(k.member, k.score)
+            }
+            c.db.put(a[1], Obj.Z(out), c.now)
+        }
+        return Reply.Integer(selected.count)
+    }
+    return withScores(c, selected, scores)
+}
+
+// `ZREMRANGEBYRANK`, `ZREMRANGEBYSCORE` and `ZREMRANGEBYLEX`.
+pub fun cmdZRemRange(c: Cx, a: List<Bytes>, by: Int): Reply {
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z
+        Err(e) -> return e
+    }
+    let target = z ?? ZSetObj()
+    let selected = match selectRange(target, a[2], a[3], RangeQuery(by, false, 0, -1, false)) {
+        Ok(items) -> items
+        Err(e) -> return e
+    }
+    for k in selected {
+        _ = target.remove(k.member)
+    }
+    return Reply.Integer(selected.count)
+}
+
+// `ZPOPMIN key [count]` and `ZPOPMAX key [count]`.
+pub fun cmdZPop(c: Cx, a: List<Bytes>, max: Bool): Reply {
+    if a.count > 3 {
+        return syntaxError()
+    }
+    var count = 1
+    let given = a.count == 3
+    if given {
+        count = parseInt(a[2]) ?? return notInteger()
+        if count < 0 {
+            return err("value is out of range, must be positive")
+        }
+    }
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z ?? return Reply.Array([])
+        Err(e) -> return e
+    }
+    var popped: List<ZKey> = []
+    while popped.count < count and z.count > 0 {
+        let k = z.at(if max { z.count - 1 } else { 0 })
+        _ = z.remove(k.member)
+        popped.add(k)
+    }
+    if not given and c.proto >= 3 {
+        if popped.count == 0 {
+            return Reply.Array([])
+        }
+        return Reply.Array([Reply.Bulk(popped[0].member), scoreReply(popped[0].score)])
+    }
+    return withScores(c, popped, true)
+}
+
+// `BZPOPMIN`/`BZPOPMAX` tried once: `[key, member, score]` or the null
+// array.
+pub fun cmdBZPop(c: Cx, a: List<Bytes>, max: Bool): Reply {
+    for k in a.slice(1, a.count - 1) {
+        let z = match zsetAt(c, k, false) {
+            Ok(z) -> z ?? continue
+            Err(e) -> return e
+        }
+        if z.count == 0 {
+            continue
+        }
+        let item = z.at(if max { z.count - 1 } else { 0 })
+        _ = z.remove(item.member)
+        return Reply.Array([Reply.Bulk(k), Reply.Bulk(item.member), scoreReply(item.score)])
+    }
+    return Reply.NilArray
+}
+
+// `ZMPOP numkeys key... MIN|MAX [COUNT n]`, and `BZMPOP` tried once.
+pub fun cmdZMPop(c: Cx, a: List<Bytes>, at: Int): Reply {
+    let numKeys = parseInt(a[at]) ?? return err("numkeys should be greater than 0")
+    if numKeys <= 0 {
+        return err("numkeys should be greater than 0")
+    }
+    if at + 1 + numKeys >= a.count {
+        return syntaxError()
+    }
+    let keys = a.slice(at + 1, at + 1 + numKeys)
+    let which = word(a[at + 1 + numKeys])
+    if which != "MIN" and which != "MAX" {
+        return syntaxError()
+    }
+    var count = 1
+    let r = Args(a, at + 2 + numKeys)
+    var countSeen = false
+    while r.more {
+        if r.peekWord() == "COUNT" and not countSeen {
+            r.at += 1
+            count = r.nextInt() ?? return err("count should be greater than 0")
+            if count <= 0 {
+                return err("count should be greater than 0")
+            }
+            countSeen = true
+        } else {
+            return syntaxError()
+        }
+    }
+    for k in keys {
+        let z = match zsetAt(c, k, false) {
+            Ok(z) -> z ?? continue
+            Err(e) -> return e
+        }
+        var popped: List<ZKey> = []
+        while popped.count < count and z.count > 0 {
+            let item = z.at(if which == "MAX" { z.count - 1 } else { 0 })
+            _ = z.remove(item.member)
+            popped.add(item)
+        }
+        if popped.count > 0 {
+            var items: List<Reply> = []
+            for p in popped {
+                items.add(Reply.Array([Reply.Bulk(p.member), scoreReply(p.score)]))
+            }
+            return Reply.Array([Reply.Bulk(k), Reply.Array(items)])
+        }
+    }
+    return Reply.NilArray
+}
+
+// The members and scores of a sorted set or a set (scores 1), for the
+// set operations.
+fun zsourceOf(c: Cx, k: Bytes): Result<List<ZKey>, Reply> {
+    let o = c.db.get(k, c.now) ?? return Ok([])
+    match o {
+        Z(z) -> return Ok(z.all())
+        St(s) -> return Ok(s.members().map { ZKey(1.0, it) })
+        else -> return Err(wrongType())
+    }
+}
+
+// `ZUNION`, `ZINTER` and `ZDIFF` (op 0, 1, 2) with `WEIGHTS`,
+// `AGGREGATE` and `WITHSCORES`, and their `STORE` forms.
+pub fun cmdZCombine(c: Cx, a: List<Bytes>, op: Int, store: Bool): Reply {
+    let at = if store { 2 } else { 1 }
+    let n = parseInt(a[at]) ?? return err("numkeys should be greater than 0")
+    if n <= 0 {
+        return err("at least 1 input key is needed for '${text(a[0]).lower()}' command")
+    }
+    if at + 1 + n > a.count {
+        return syntaxError()
+    }
+    let keys = a.slice(at + 1, at + 1 + n)
+    var weights: List<f64> = keys.map { _ -> 1.0 }
+    var aggregate = "SUM"
+    var scores = false
+    let r = Args(a, at + 1 + n)
+    while r.more {
+        let opt = r.peekWord()
+        r.at += 1
+        match opt {
+            "WEIGHTS" -> {
+                if op == 2 {
+                    return syntaxError()
+                }
+                for i in 0..<n {
+                    weights[i] = r.nextDouble() ?? return err("weight value is not a float")
+                }
+            }
+            "AGGREGATE" -> {
+                if op == 2 {
+                    return syntaxError()
+                }
+                aggregate = word(r.next() ?? return syntaxError())
+                if not ["SUM", "MIN", "MAX"].contains(aggregate) {
+                    return syntaxError()
+                }
+            }
+            "WITHSCORES" -> {
+                if store {
+                    return syntaxError()
+                }
+                scores = true
+            }
+            else -> return syntaxError()
+        }
+    }
+    var sources: List<List<ZKey>> = []
+    for k in keys {
+        match zsourceOf(c, k) {
+            Ok(s) -> sources.add(s)
+            Err(e) -> return e
+        }
+    }
+    var acc: Map<Bytes, f64> = Map()
+    var order: List<Bytes> = []
+    if op == 1 {
+        // Start from the first source and keep members every source has.
+        var counts: Map<Bytes, Int> = Map()
+        for i in 0..<sources.count {
+            for k in sources[i] {
+                let w = weighted(k.score, weights[i])
+                let old = acc[k.member]
+                if old == null {
+                    if i == 0 {
+                        acc[k.member] = w
+                        order.add(k.member)
+                        counts[k.member] = 1
+                    }
+                } else if (counts[k.member] ?? 0) == i {
+                    acc[k.member] = aggregateScores(old, w, aggregate)
+                    counts[k.member] = i + 1
+                }
+            }
+        }
+        order = order.filter { (counts[it] ?? 0) == sources.count }
+    } else if op == 0 {
+        for i in 0..<sources.count {
+            for k in sources[i] {
+                let w = weighted(k.score, weights[i])
+                let old = acc[k.member]
+                if old == null {
+                    acc[k.member] = w
+                    order.add(k.member)
+                } else {
+                    acc[k.member] = aggregateScores(old, w, aggregate)
+                }
+            }
+        }
+    } else {
+        var removed: Set<Bytes> = Set()
+        for s in sources.drop(1) {
+            for k in s {
+                removed.add(k.member)
+            }
+        }
+        for k in sources[0] {
+            if not removed.contains(k.member) {
+                acc[k.member] = k.score
+                order.add(k.member)
+            }
+        }
+    }
+    var result = order.map { ZKey(acc[it] ?? 0.0, it) }
+    result.sortWith(zorder)
+    if store {
+        _ = c.db.delete(a[1], c.now)
+        if result.count > 0 {
+            let z = ZSetObj()
+            for k in result {
+                _ = z.set(k.member, k.score)
+            }
+            c.db.put(a[1], Obj.Z(z), c.now)
+        }
+        return Reply.Integer(result.count)
+    }
+    return withScores(c, result, scores)
+}
+
+fun weighted(score: f64, weight: f64): f64 {
+    let x = score * weight
+    // inf * 0 is 0 in Redis.
+    return if x != x { 0.0 } else { x }
+}
+
+fun aggregateScores(a: f64, b: f64, how: String): f64 = match how {
+    "MIN" -> if a < b { a } else { b }
+    "MAX" -> if a > b { a } else { b }
+    else -> {
+        let s = a + b
+        if s != s { 0.0 } else { s }
+    }
+}
+
+// `ZINTERCARD numkeys key... [LIMIT n]`
+pub fun cmdZInterCard(c: Cx, a: List<Bytes>): Reply {
+    let n = parseInt(a[1]) ?? return err("numkeys should be greater than 0")
+    if n <= 0 {
+        return err("at least 1 input key is needed for 'zintercard' command")
+    }
+    if 2 + n > a.count {
+        return err("Number of keys can't be greater than number of args")
+    }
+    var limit = 0
+    let r = Args(a, 2 + n)
+    while r.more {
+        if r.peekWord() == "LIMIT" {
+            r.at += 1
+            let given = r.next() ?? return syntaxError()
+            limit = parseInt(given) ?? return notInteger()
+            if limit < 0 {
+                return err("LIMIT can't be negative")
+            }
+        } else {
+            return syntaxError()
+        }
+    }
+    var sets: List<List<Bytes>> = []
+    for k in a.slice(2, 2 + n) {
+        match zsourceOf(c, k) {
+            Ok(s) -> sets.add(s.map { it.member })
+            Err(e) -> return e
+        }
+    }
+    let size = combine(sets, 1).count
+    return Reply.Integer(if limit > 0 and size > limit { limit } else { size })
+}
+
+pub fun cmdZScan(c: Cx, a: List<Bytes>): Reply {
+    _ = parseCursor(a[2]) ?? return err("invalid cursor")
+    let pattern = match scanOptions(a, 3) {
+        Ok(p) -> p
+        Err(e) -> return e
+    }
+    let noScores = a.drop(3).any { word(it) == "NOSCORES" }
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z
+        Err(e) -> return e
+    }
+    var out: List<Reply> = []
+    for k in z?.all() ?? [] {
+        let p = pattern
+        if p != null and not globMatch(p, k.member) {
+            continue
+        }
+        out.add(Reply.Bulk(k.member))
+        if not noScores {
+            out.add(bulkText(formatDouble(k.score)))
+        }
+    }
+    return Reply.Array([bulkText("0"), Reply.Array(out)])
+}
+
+// `ZRANDMEMBER key [count [WITHSCORES]]`
+pub fun cmdZRandMember(c: Cx, a: List<Bytes>): Reply {
+    if a.count > 4 {
+        return syntaxError()
+    }
+    var count: Int? = null
+    if a.count >= 3 {
+        count = parseInt(a[2]) ?? return notInteger()
+    }
+    let scores = a.count == 4
+    if scores and word(a[3]) != "WITHSCORES" {
+        return syntaxError()
+    }
+    let z = match zsetAt(c, a[1], false) {
+        Ok(z) -> z
+        Err(e) -> return e
+    }
+    let n = count
+    if z == null {
+        return if n == null { Reply.Nil } else { Reply.Array([]) }
+    }
+    if n == null {
+        return Reply.Bulk(z.at(c.db.random() % z.count).member)
+    }
+    if n < -4611686018427387903 {
+        return err("value is out of range")
+    }
+    return withScores(c, pickRandom(c, z.count, n).map { z.at(it) }, scores)
+}
