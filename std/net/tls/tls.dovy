@@ -924,6 +924,11 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             }
         }
         let kind = Int(incoming[inAt])
+        // Not TLS at all (a plain-text client on a TLS port, say): say so
+        // now rather than wait for a record that never comes.
+        if kind < 20 or kind > 24 or Int(incoming[inAt + 1]) != 3 {
+            return Err(protocol("the peer does not speak TLS"))
+        }
         let length = Int(incoming[inAt + 3]) * 256 + Int(incoming[inAt + 4])
         if length > MAX_RECORD + 256 {
             return Err(protocol("a record of $length bytes"))
