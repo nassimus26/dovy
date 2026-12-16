@@ -718,7 +718,7 @@ pub shared class ClusterDatabase(
         let prefix = tablePrefix(table)
         let end = after(prefix)
         var asks = List<TableScanRequest>()
-        for r in layout().ranges {
+        for r in rangesCovering(prefix, end)? {
             if overlaps(r, prefix, end) {
                 asks.add(TableScanRequest(r.id, if compareKeys(prefix, r.start) > 0 { prefix } else { r.start }, upper(end, r.end), table.name, table.columns, table.storage, select, ranges, aggregate, part, parts, partColumn))
             }
@@ -1602,19 +1602,31 @@ pub shared class ClusterDatabase(
         let target = nodeOf(to) ?? return Err(DbError(DbErrorKind.Schema, "no node $to"))
         // A lost request or answer is asked again: a node that already
         // runs the range's group answers ok at once.
+        // The target learns this node's layout first: a range split
+        // moments ago may be news to it, and it copies from the range's
+        // leader as its own layout names it.
+        _ = on.call(target, "dovydb.layout", binary.encode(layout()), Duration(2000000000))
         var copied = false
         var tries = 0
-        while not copied and tries < 20 {
-            step("range $range: copying to node $to, try ${tries + 1}")
+        var why = ""
+        // Bounded in time too: a repair stuck on one copy holds up every
+        // other range it has to repair; it tries again on its next turn.
+        let began = __monotonicNanos()
+        while not copied and tries < 20 and __monotonicNanos() - began < 30000000000 {
+            step("range $range: copying to node $to, try ${tries + 1}${if why != "" { " (last: $why)" } else { "" }}")
             let got = on.call(target, "dovydb.receive", binary.encode(SnapshotRequest(range)), limit)
-            copied = (got.ok()?.decodeUtf8() ?? "") == "ok"
+            why = match got {
+                Ok(b) -> b.decodeUtf8() ?? "?"
+                Err(e) -> e.message
+            }
+            copied = why == "ok"
             if not copied {
                 tries += 1
                 sleep(Duration(nanos = 50000000 * tries))
             }
         }
         if not copied {
-            return Err(DbError(DbErrorKind.Io, "node $to could not copy range $range", "08006"))
+            return Err(DbError(DbErrorKind.Io, "node $to could not copy range $range: $why", "08006"))
         }
         var next = List<Int>()
         next.addAll(def.replicas)
@@ -1954,6 +1966,47 @@ pub shared class ClusterDatabase(
     }
 
     // --- called by transactions ---
+
+    // The ranges that hold the keys from `start` to `end` (null: no end),
+    // in key order, with no key left out. A view merged from what
+    // different nodes said can lack a range for a moment (the new range
+    // of a split heard of before the old one's new bounds); a scan over
+    // it would silently miss that range's rows, so the view is refreshed
+    // until the ranges meet, else the scan is refused as a conflict.
+    internal fun rangesCovering(start: Bytes, end: Bytes?): Result<List<RangeDef>, DbError> {
+        var tries = 0
+        while true {
+            let l = layout()
+            let picked = l.ranges.filter({ overlaps(it, start, end) }).sortedWith({ a, b -> compareKeys(a.start, b.start) })
+            var whole = not picked.isEmpty and compareKeys(picked[0].start, start) <= 0
+            var i = 0
+            while whole and i < picked.count {
+                let e = picked[i].end
+                if i + 1 < picked.count {
+                    whole = e != null and compareKeys(e, picked[i + 1].start) == 0
+                } else {
+                    whole = e == null or (end != null and compareKeys(end, e) <= 0)
+                }
+                i += 1
+            }
+            if whole {
+                return Ok(picked)
+            }
+            tries += 1
+            if tries > 10 {
+                return Err(DbError(DbErrorKind.Conflict, "this node's view of the ranges has a gap between $start and $end; it is being refreshed", "40001"))
+            }
+            for r in l.ranges {
+                let known = leaders.get(r.id)
+                let target = if known != 0 { known } else { r.replicas.first ?? 0 }
+                if target != 0 and target != id and refreshLayout(target) {
+                    break
+                }
+            }
+            sleep(Duration(20000000 * tries))
+        }
+        return Ok([])
+    }
 
     internal fun nodeOf(id: Int): Node? = known.all().find({ it.id == id })?.node
 
