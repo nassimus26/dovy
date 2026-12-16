@@ -259,7 +259,7 @@ that compares their dumps.
    Dovy-DB's projects. It runs as `dovyc test` in a project with
    `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
    `--prelude`, `--runtime`). Workspaces too (`--group`, `-p`, a virtual
-   root testing its members; `compiler/src/driver/workspace.dovy`, a port
+   root testing its members; `check` over the members as well; `compiler/src/driver/workspace.dovy`, a port
    of `dovy_pkg::workspace`). Its gap: TeamCity results are printed when the run ends, because `os.run`
    gives a program's output only once it has finished (std has no
    streaming process API yet). Hidden helpers for comparing: `dovy unit

@@ -105,6 +105,13 @@ enum Command {
     Check {
         /// A `.dovy` file, or a directory inside a project.
         path: Option<PathBuf>,
+        /// Check the members of these groups of the workspace (chapter
+        /// 12.6): names separated by commas, or `all`.
+        #[arg(long, value_name = "GROUP[,GROUP]")]
+        group: Option<String>,
+        /// Check one member of the workspace, by its directory or name.
+        #[arg(short = 'p', long = "package", value_name = "MEMBER")]
+        package: Option<String>,
         /// Check again whenever a file changes, re-checking only the
         /// function bodies the change affects.
         #[arg(long)]
@@ -487,17 +494,8 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
-        Command::Check { path, watch: true, .. } => watch(path.as_deref()),
-        Command::Check { path, watch: false, json: true, .. } => fix::check_json(path.as_deref()),
-        Command::Check { path, watch: false, effects, json: false } => {
-            if let Some(name) = &effects {
-                dovy_hir::effects::request_report(name);
-            }
-            let checked = frontend(path.as_deref(), &std::env::temp_dir());
-            if let Some(text) = dovy_hir::effects::take_report() {
-                print!("{text}");
-            }
-            checked.map(|_| ExitCode::SUCCESS)
+        Command::Check { path, group, package, watch, effects, json } => {
+            check(path.as_deref(), group.as_deref(), package.as_deref(), watch, effects.as_deref(), json)
         }
         Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
@@ -1320,6 +1318,61 @@ pub(crate) fn workspace_members(
         );
     }
     Ok(Some(members))
+}
+
+/// `dovy check`: one project or file, or the selected members of a
+/// workspace (12.6), each checked as if by `dovy check <member>` and
+/// named on standard error before its problems. `--watch` and `--json`
+/// follow one program: in a workspace they take one member.
+fn check(
+    path: Option<&Path>,
+    group: Option<&str>,
+    package: Option<&str>,
+    watching: bool,
+    effects: Option<&str>,
+    json: bool,
+) -> Result<ExitCode, Failure> {
+    let one = |path: Option<&Path>| -> Result<ExitCode, Failure> {
+        if watching {
+            return watch(path);
+        }
+        if json {
+            return fix::check_json(path);
+        }
+        if let Some(name) = effects {
+            dovy_hir::effects::request_report(name);
+        }
+        let checked = frontend(path, &std::env::temp_dir());
+        if let Some(text) = dovy_hir::effects::take_report() {
+            print!("{text}");
+        }
+        checked.map(|_| ExitCode::SUCCESS)
+    };
+    let Some(members) = workspace_members(path, group, package)? else {
+        return one(path);
+    };
+    if let [member] = members.as_slice() {
+        return one(Some(member));
+    }
+    if watching || json {
+        let option = if watching { "--watch" } else { "--json" };
+        return Err(
+            format!("`dovy check {option}` follows one program; choose a member of the workspace with `-p`").into()
+        );
+    }
+    let mut failed = false;
+    for m in members {
+        eprintln!("Checking {}", m.display());
+        match one(Some(&m)) {
+            Ok(_) => {}
+            Err(Failure::Reported) => failed = true,
+            Err(Failure::Message(e)) => {
+                eprintln!("error: {}: {e}", m.display());
+                failed = true;
+            }
+        }
+    }
+    if failed { Err(Failure::Reported) } else { Ok(ExitCode::SUCCESS) }
 }
 
 /// `dovy build`: one project or file, or the selected members of a

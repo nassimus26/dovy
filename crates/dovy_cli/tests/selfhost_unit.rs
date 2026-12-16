@@ -2163,6 +2163,44 @@ fn dovyc_builds_libraries_and_members_as_dovy_does() {
     assert_eq!((code, said.as_str()), (Some(0), "Checked package `util`\n"));
     let (code, said) = same("ws/packages/extra", &["build"]);
     assert_eq!((code, said.as_str()), (Some(0), "Checked package `extra`\n"));
+    // `check` covers the same members, naming each before its problems;
+    // one member is checked as if alone.
+    let (code, said) = same("ws", &["check"]);
+    assert_eq!((code, said.as_str()), (Some(0), "Checking ROOT/ws/apps/book\nChecking ROOT/ws/apps/hello\n"));
+    let (code, said) = same("ws", &["check", "--group", "all"]);
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(said.matches("Checking ").count(), 4, "{said}");
+    let (code, said) = same("ws", &["check", "-p", "util"]);
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    let (code, said) = same("ws", &["check", "-p", "hello", "--json"]);
+    assert_eq!((code, said.as_str()), (Some(0), ""));
+    for (args, why) in [
+        (&["check", "--group", "nope"][..], "the workspace has no group `nope`"),
+        (
+            &["check", "--watch"][..],
+            "`dovy check --watch` follows one program; choose a member of the workspace with `-p`",
+        ),
+        (
+            &["check", "--json"][..],
+            "`dovy check --json` follows one program; choose a member of the workspace with `-p`",
+        ),
+    ] {
+        let (code, said) = same("ws", args);
+        assert_eq!(code, Some(1), "{args:?}: {said}");
+        assert!(said.contains(why), "{args:?}: {said}");
+    }
+    // A member with a mistake fails the check, and the others are still
+    // checked.
+    for who in ["rust", "dovy"] {
+        write(&base.join(who), "ws/packages/extra/src/lib.dovy", "pub fun three(): Int = \"3\"\n");
+    }
+    let (code, said) = same("ws", &["check", "--group", "libs"]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.starts_with("Checking ROOT/ws/packages/extra\nerror: expected `Int`, found `String`"), "{said}");
+    assert!(said.ends_with("Checking ROOT/ws/packages/util\n"), "{said}");
+    for who in ["rust", "dovy"] {
+        write(&base.join(who), "ws/packages/extra/src/lib.dovy", "pub fun three(): Int = 3\n");
+    }
     // What is refused.
     for args in [
         &["build", "--group", "nope"][..],

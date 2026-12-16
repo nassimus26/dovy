@@ -11,7 +11,7 @@ One command does everything: it builds, runs, tests, formats and documents progr
 | `dovy run --watch` | Builds and starts the program again at every change; a build that fails leaves the last one running |
 | `dovy task [name]` | Runs a command the project named under `[tasks]`; without a name, lists them |
 | `dovy build [file]` | Builds an executable: `target/dev/<name>`, or `target/release/<name>` with `--release` |
-| `dovy check [file]` | Checks for errors without generating code: the fastest feedback (`--json` for tools) |
+| `dovy check [file]` | Checks for errors without generating code: the fastest feedback (`--json` for tools; `--group`, `-p` for the members of a workspace) |
 | `dovy fix [file]` | Applies the fixes that keep what the program does, and lists the others |
 | `dovy targets` | Lists the targets and whether this `dovy` can build for each |
 
