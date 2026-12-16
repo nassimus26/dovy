@@ -311,9 +311,11 @@ fn publication(decl: &SyntaxNode, a: &SyntaxNode) -> Result<String, String> {
     }
     let cols: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
     let select = if query.is_empty() {
-        let table = annotation_named(decl, "Table").and_then(|t| annotation_string(&t)).ok_or_else(|| {
-            format!("`{ty}` has no `query` and no `@Table(\"name\")`: say which rows the publication `{name}` offers")
-        })?;
+        // Neither: a contract of another database's publication, which
+        // this program reads but does not create.
+        let Some(table) = annotation_named(decl, "Table").and_then(|t| annotation_string(&t)) else {
+            return Ok(String::new());
+        };
         if let Some(Ok(s)) = crate::schema::current() {
             let Some(t) = s.table(&table) else {
                 return Err(format!("`{ty}` publishes the table `{table}`, which no migration creates"));
