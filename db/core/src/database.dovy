@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots }
 
 internal value Call(
     internal op: Op,
@@ -85,7 +85,8 @@ shared class Hooks() {
     internal fun get(): (shared (Transaction) -> Result<Int, DbError>)? = committer
 }
 
-pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null) : Closeable, Store {
+pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, internal encryption: Encryption? = null, pub directory: String = "") : Closeable, Store {
+    internal let openedAt: Int = __wallNanos()
     let ids = Counter()
     internal let commits = Commits()
     let hooks = Hooks()
@@ -95,7 +96,7 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     pub static fun open(dir: String, options: Options = Options()): Result<Database, DbError> {
         let calls = Channel<Call>(capacity = 64)
         let ready = Channel<Answer>(capacity = 1)
-        let db = Database(calls, Locks(), options.encryption)
+        let db = Database(calls, Locks(), options.encryption, dir)
         db.scope.spawn {
             match Db.open(dir, options) {
                 Ok(engine) -> {
@@ -118,6 +119,9 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
 
     override fun oneDatabase(): Database? = self
 
+    // This open of the database, apart from every other in the process.
+    override fun storeKey(): String = "$directory@$openedAt"
+
     pub fun begin(isolation: Isolation = Isolation.Serializable): Transaction {
         let id = ids.take()
         // The commits counted before the snapshot is taken: while none
@@ -125,6 +129,58 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
         let seen = commits.count
         let a = ask(Call(Op.Begin, id, isolation, reply = Channel<Answer>(capacity = 1)))
         return Transaction(self, id, isolation, seen, a.number)
+    }
+
+    // A read-only transaction on the snapshot of commit token `token`,
+    // which may be past: the engine holds the versions of every token a
+    // replication slot holds and after (`setSlot`). An older token fails
+    // with 55000, a newer one with 22023.
+    pub fun beginAt(token: Int): Result<Transaction, DbError> {
+        let id = ids.take()
+        let seen = commits.count
+        let a = ask(Call(Op.BeginAt, id, Isolation.RepeatableRead, point = token, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(Transaction(self, id, Isolation.RepeatableRead, seen, a.number, past = true))
+    }
+
+    // Create the replication slot `name` at commit token `token` (the
+    // newest commit when negative), or move it there: from then on the
+    // engine keeps the log and the row versions after the oldest slot, so
+    // `changes(since)` and `beginAt` reach them. The token it holds.
+    pub fun setSlot(name: String, token: Int = -1): Result<Int, DbError> {
+        let a = ask(Call(Op.Slot, 0, key = name.bytes(), point = token, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.number)
+    }
+
+    // Remove the slot `name`; whether there was one.
+    pub fun dropSlot(name: String): Result<Bool, DbError> {
+        let a = ask(Call(Op.DropSlot, 0, key = name.bytes(), reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.flag)
+    }
+
+    // Every slot with the token it holds, and the newest commit token.
+    pub fun slots(): Result<(Map<String, Int>, Int), DbError> {
+        let a = ask(Call(Op.Slots, 0, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        var out = Map<String, Int>()
+        for (k, v) in a.rows {
+            out[k.decodeUtf8() ?? ""] = fixedAt(v, 0, 8)
+        }
+        return Ok((out, a.number))
     }
 
     // Run `body` in a transaction and commit it; run it again, up to
@@ -407,6 +463,36 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
             call.reply.send(Answer(number = db.syncCount))
             continue
         }
+        if call.op == Op.BeginAt {
+            call.reply.send(match db.beginAt(call.point) {
+                Ok(begun) -> {
+                    txns[call.txn] = begun
+                    points[call.txn] = []
+                    Answer(number = begun.readTs)
+                }
+                Err(e) -> Answer(error = e)
+            })
+            continue
+        }
+        if call.op == Op.Slot {
+            call.reply.send(answer(db.setSlot(call.key.decodeUtf8() ?? "", call.point)))
+            continue
+        }
+        if call.op == Op.DropSlot {
+            call.reply.send(match db.dropSlot(call.key.decodeUtf8() ?? "") {
+                Ok(had) -> Answer(flag = had)
+                Err(e) -> Answer(error = e)
+            })
+            continue
+        }
+        if call.op == Op.Slots {
+            var rows = List<(Bytes, Bytes)>()
+            for (name, t) in db.slots {
+                rows.add((name.bytes(), beKey(t)))
+            }
+            call.reply.send(Answer(rows = rows, number = db.lastCommit))
+            continue
+        }
         if call.op == Op.Begin {
             let begun = db.begin(call.isolation)
             txns[call.txn] = begun
@@ -524,6 +610,11 @@ pub trait Store {
     // (live queries, reactive.dovy); null for a cluster.
     fun oneDatabase(): Database? = null
 
+    // What tells this store apart from every other the process opened,
+    // so that sessions on it share what they cache (a table's row ids
+    // above all); "" when nothing is shared.
+    fun storeKey(): String = ""
+
     // Keep `factor` copies of the keys from `start` to `end` (null: no
     // end): a cluster's per-table replication factor. One database keeps
     // one copy and refuses.
@@ -579,10 +670,16 @@ shared class PendingPuts() {
 // may be handed to others: each call waits for its own answer.
 // `snapshot` is the commit token of the snapshot it reads: every commit
 // up to it is seen, none after it.
-pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation, internal seen: Int = 0, pub snapshot: Int = 0) : StoreTxn {
+pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: Isolation, internal seen: Int = 0, pub snapshot: Int = 0, internal past: Bool = false) : StoreTxn {
     // Puts not yet sent to the engine: they go together, in order, before
     // any other call of this transaction, or when `PENDING_PUTS` gather.
     let pending = PendingPuts()
+    internal fun readOnly(): Result<Unit, DbError> {
+        if past {
+            return Err(DbError(DbErrorKind.Schema, "a transaction at a past commit token only reads", "25006"))
+        }
+        return Ok(Unit)
+    }
 
     internal fun call(op: Op, key: Bytes = Bytes.empty(), high: Bytes? = null, value: Bytes = Bytes.empty(), point: Int = 0): Answer =
         ask(Call(op, id, isolation, key, high, value, point, reply = Channel<Answer>(capacity = 1)))
@@ -627,6 +724,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     // Write `key`, after locking its row.
     pub fun put(key: Bytes, value: Bytes, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Unit, DbError> {
+        readOnly()?
         writable(key, RowLock.NoKeyUpdate, wait, limit)?
         // The row is locked now; the write itself waits for the next call,
         // so a load of many rows takes one trip to the engine per
@@ -646,6 +744,7 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
 
     // Delete `key`, after locking its row.
     pub fun delete(key: Bytes, wait: LockWait = LockWait.Block, limit: Duration? = null): Result<Unit, DbError> {
+        readOnly()?
         writable(key, RowLock.Update, wait, limit)?
         return check(call(Op.Delete, key, point = changeCheck()))
     }
@@ -864,6 +963,49 @@ pub class ChangeFeed(internal db: Database, internal var last: Int, internal cap
         }
         return null
     }
+
+    // The next commit if one is waiting, else null at once, without
+    // waiting; an error when the feed cannot go on. After the feed or the
+    // database is closed, always null (see `isClosed`).
+    pub fun poll(): Result<ChangeEvent?, DbError> {
+        while not stopped {
+            if at < backlog.count {
+                let e = backlog[at]
+                at += 1
+                if e.commit > last {
+                    last = e.commit
+                    return Ok(e)
+                }
+                continue
+            }
+            let e = live.tryReceive()
+            if e != null {
+                if e.commit > last {
+                    last = e.commit
+                    return Ok(e)
+                }
+                continue
+            }
+            if not live.isDrained {
+                return Ok(null)
+            }
+            // Dropped for lagging, or the database closed.
+            match subscribe() {
+                Ok(_) -> {}
+                Err(err) -> {
+                    if err.kind == DbErrorKind.Closed {
+                        stopped = true
+                        return Ok(null)
+                    }
+                    return Err(err)
+                }
+            }
+        }
+        return Ok(null)
+    }
+
+    // Whether the feed, or its database, is closed.
+    pub get isClosed: Bool = stopped
 
     pub fun close() {
         stopped = true

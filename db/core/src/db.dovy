@@ -129,6 +129,16 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     // The live change feeds; one that falls a channel's worth behind is
     // closed, and its reader starts again from the log.
     internal var feeds = List<Channel<ChangeEvent>>()
+    // Replication slots (db/docs/cross-database-replication.md): each
+    // name with the oldest commit token its replication still needs. The
+    // log segments and row versions after the oldest are kept.
+    internal var slots = Map<String, Int>()
+    // Log segments a flush finished that a slot still needs, oldest
+    // first: their number and the token of their last commit.
+    internal var feedSegments = List<(Int, Int)>()
+    // Snapshots older than this may have lost versions to a flush or a
+    // compaction; a read at a past token must be at or after it.
+    internal var horizon = 0
     // Group commit: while set, commits write their records without
     // waiting, and `syncLog` makes the whole group durable with one sync.
     internal var deferSync = false
@@ -295,7 +305,140 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
             }
         }
         db.loadObjectKeys()?
+        db.loadSlots(names)?
         return Ok(db)
+    }
+
+    // The slots and the segments kept for them, after a restart.
+    internal fun loadSlots(names: List<String>): Result<Unit, DbError> {
+        let path = "$dir/SLOTS"
+        if fs.exists(path) {
+            let text = match fs.readText(path) { Ok(t) -> t, Err(e) -> return Err(io(e)) }
+            for line in text.split("\n") {
+                let parts = line.split(" ")
+                if parts.count == 2 {
+                    slots[parts[0]] = parts[1].toInt() ?? 0
+                }
+            }
+        }
+        var kept = List<(Int, Int)>()
+        for name in names {
+            if name.startsWith("feed-") and name.endsWith(".log") {
+                let parts = name.__slice(5, name.byteCount - 4).split("-")
+                if parts.count == 2 {
+                    kept.add((parts[0].toInt() ?? 0, parts[1].toInt() ?? 0))
+                }
+            }
+        }
+        feedSegments = kept.sortedWith { a, b -> a.0 - b.0 }
+        // Every flush before the restart kept the versions after the
+        // oldest slot.
+        horizon = clock
+        for (_, t) in slots {
+            if t < horizon {
+                horizon = t
+            }
+        }
+        pruneFeedSegments()
+        return Ok(Unit)
+    }
+
+    internal fun writeSlots(): Result<Unit, DbError> {
+        var text = ""
+        for (name, t) in slots {
+            text = "$text$name $t\n"
+        }
+        let path = "$dir/SLOTS"
+        if slots.isEmpty {
+            if fs.exists(path) {
+                _ = fs.remove(path)
+            }
+            return Ok(Unit)
+        }
+        let file = match File.create(path) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        match file.write(text) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        match file.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        match fs.syncDir(dir) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        return Ok(Unit)
+    }
+
+    // Create the slot `name` at `token` (the newest commit when negative),
+    // or move it; a token older than what the engine still holds fails
+    // with 55000. The token the slot holds.
+    pub fun setSlot(name: String, token: Int): Result<Int, DbError> {
+        if name.byteCount == 0 or name.contains(" ") or name.contains("\n") {
+            return Err(DbError(DbErrorKind.Schema, "a slot name is one word: `$name`", "42602"))
+        }
+        let at = if token < 0 { clock } else { token }
+        if at > clock {
+            return Err(DbError(DbErrorKind.Schema, "token $at is newer than the newest commit, $clock", "22023"))
+        }
+        let had = slots[name]
+        if at < horizon and (had == null or at < had) {
+            return Err(DbError(DbErrorKind.Schema, "the database no longer holds the versions of token $at (it holds those from $horizon)", "55000"))
+        }
+        slots[name] = at
+        writeSlots()?
+        pruneFeedSegments()
+        return Ok(at)
+    }
+
+    // Remove the slot `name`; whether there was one.
+    pub fun dropSlot(name: String): Result<Bool, DbError> {
+        if slots.remove(name) == null {
+            return Ok(false)
+        }
+        writeSlots()?
+        pruneFeedSegments()
+        return Ok(true)
+    }
+
+    // The oldest token a slot holds, or null when there is none.
+    internal fun slotFloor(): Int? {
+        var floor: Int? = null
+        for (_, t) in slots {
+            let f = floor
+            if f == null or t < f {
+                floor = t
+            }
+        }
+        return floor
+    }
+
+    // Remove the kept segments no slot needs any more.
+    internal fun pruneFeedSegments() {
+        let floor = slotFloor()
+        var kept = List<(Int, Int)>()
+        for (n, last) in feedSegments {
+            if floor != null and last > floor {
+                kept.add((n, last))
+            } else {
+                discard("$dir/feed-$n-$last.log")
+            }
+        }
+        feedSegments = kept
+    }
+
+    // A finished segment the engine no longer needs for recovery: kept
+    // under another name while a slot needs its commits, else removed.
+    internal fun retire(n: Int) {
+        let path = segmentName(dir, n)
+        let floor = slotFloor()
+        if floor != null and pins == 0 {
+            let scan = scanSegment(path).ok()
+            if scan != null and scan.records.count > 0 {
+                let i = scan.records.count - 1
+                let record = unsealRecord(fileRing, n, scan.offsets[i], scan.records[i]).ok()
+                let c = if record == null { null } else { decodeCommit(record) }
+                if c != null and c.ts > floor {
+                    if fs.rename(path, "$dir/feed-$n-${c.ts}.log").ok() != null {
+                        feedSegments.add((n, c.ts))
+                        return
+                    }
+                }
+            }
+        }
+        discard(path)
     }
 
     internal fun loadObjectKeys(): Result<Unit, DbError> {
@@ -349,8 +492,11 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         if since >= clock {
             return Ok(out)
         }
+        var paths = feedSegments.map { ("$dir/feed-${it.0}-${it.1}.log", it.0) }
         for n in firstSegment..wal.number {
-            let path = segmentName(dir, n)
+            paths.add((segmentName(dir, n), n))
+        }
+        for (path, n) in paths {
             if not fs.exists(path) {
                 continue
             }
@@ -388,6 +534,20 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     pub fun begin(isolation: Isolation = Isolation.Serializable): Txn {
         active.add(clock)
         return Txn(self, clock, isolation)
+    }
+
+    // A read-only transaction on the snapshot of commit token `token`: a
+    // past one the engine still holds the versions of (a slot keeps
+    // them), else 55000.
+    pub fun beginAt(token: Int): Result<Txn, DbError> {
+        if token > clock {
+            return Err(DbError(DbErrorKind.Schema, "token $token is newer than the newest commit, $clock", "22023"))
+        }
+        if token < horizon {
+            return Err(DbError(DbErrorKind.Schema, "the database no longer holds the versions of token $token (it holds those from $horizon)", "55000"))
+        }
+        active.add(token)
+        return Ok(Txn(self, token, Isolation.RepeatableRead))
     }
 
     // Run `body` in a transaction and commit it, running it again, up to
@@ -436,16 +596,31 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
     internal fun finished(readTs: Int) {
         let at = active.indexOf(readTs) ?? return
         active.removeAt(at)
-        let floor = oldestSnapshot()
+        let floor = oldestActive()
         recent.removeWhere { r -> r.0 <= floor }
     }
 
-    internal fun oldestSnapshot(): Int {
+    // The oldest snapshot an open transaction reads.
+    internal fun oldestActive(): Int {
         var floor = clock
         for ts in active {
             if ts < floor {
                 floor = ts
             }
+        }
+        return floor
+    }
+
+    // The oldest snapshot whose versions must be kept: an open
+    // transaction's, or a slot's.
+    internal fun oldestSnapshot(): Int {
+        var floor = oldestActive()
+        let slot = slotFloor()
+        if slot != null and slot < floor {
+            floor = slot
+        }
+        if floor > horizon {
+            horizon = floor
         }
         return floor
     }
@@ -784,10 +959,10 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         archiveSegment(old.number)?
         for n in previous..<old.number {
             if fs.exists(segmentName(dir, n)) {
-                discard(segmentName(dir, n))
+                retire(n)
             }
         }
-        discard(segmentName(dir, old.number))
+        retire(old.number)
         memtable = memtableOrder()
         memBytes = 0
         if tables.count > options.maxTables {
@@ -858,7 +1033,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         // Every table is under the current key now; drop the keys nothing
         // live was sealed with.
         let ring = fileRing
-        if ring != null and firstSegment == wal.number {
+        if ring != null and firstSegment == wal.number and feedSegments.isEmpty {
             ring.prune(wal.keysUsed)?
         }
         return Ok(Unit)

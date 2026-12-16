@@ -937,7 +937,12 @@ that compares their dumps.
    cell or declared label), the display list and CPU reference
    rasterizer with PNG golden images (`toMatchGolden`, `dovy test
    --update-goldens`, images in `ui/core/goldens/`), themes, `provide`/
-   `ambient`, `ErrorBoundary`. M2 step 2 (call sites for the program's
+   `ambient`, `ErrorBoundary`; the router (routes as values, covered
+   routes dehydrated with state and focus kept by identity), forms bound
+   to a value with the 24.1 validation annotations (`form { }`,
+   `FormField`, `submit`), the accessibility audit (labels, tap targets,
+   contrast, Tab vs reading order), `animate()` on the window's clock
+   (`screen.advance`, reduced motion). M2 step 2 (call sites for the program's
    own `@View` functions) needs the wrap to add a hidden `@CallSite`
    parameter in both compilers, with signatures and ids kept identical:
    deferred, the next compiler task of this lane.

@@ -1,0 +1,154 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The accessibility audit (30.9, 30.12): labels, tap targets, text
+// contrast, and the Tab order checked against the reading order of the
+// layout. Geometry checks the order here; it never sets it.
+
+/// What an audit checks.
+pub enum Guideline {
+    Labels
+    TapTargets
+    Contrast
+    FocusOrder
+}
+
+extend Window {
+    /// The problems the audit finds on the window as it is now, one line
+    /// each, naming the element.
+    pub fun audit(
+        guidelines: List<Guideline> = [
+            Guideline.Labels,
+            Guideline.TapTargets,
+            Guideline.Contrast,
+            Guideline.FocusOrder,
+        ],
+    ): List<String> {
+        var out: List<String> = []
+        if root == 0 {
+            return out
+        }
+        self.auditWalk(root, guidelines, &out)
+        if guidelines.contains(Guideline.FocusOrder) {
+            for p in self.focusOrderProblems(8) {
+                out.add(p)
+            }
+        }
+        return out
+    }
+
+    internal fun auditWalk(e: u32, gs: List<Guideline>, out: inout List<String>) {
+        if isHidden(e) {
+            return
+        }
+        let focusable = isFocusable(e)
+        if focusable and gs.contains(Guideline.Labels) {
+            let l = labelOf(e) ?? ""
+            if l.trim().isEmpty {
+                out.add(
+                    "${describe(e)} can take focus but has no label: give it one, or `Modifier.label(...)`",
+                )
+            }
+        }
+        if focusable and gs.contains(Guideline.TapTargets) {
+            let b = boundsOf(e)
+            if b.w < 24 or b.h < 24 {
+                out.add("${describe(e)} is ${b.w} by ${b.h} dp: a target takes at least 24 by 24 dp")
+            }
+        }
+        if gs.contains(Guideline.Contrast) {
+            let pair = self.inkOn(e)
+            if pair != null {
+                let (ink, bg) = pair
+                let ratio = contrast(ink, bg)
+                if ratio < 4.5 {
+                    out.add("the text of ${describe(e)} has a contrast of ${Int((ratio * 100).floor())}/100 with what is behind it: text needs 4.5")
+                }
+            }
+        }
+        var c = arena.first[Int(e)]
+        while c != 0 {
+            self.auditWalk(c, gs, &out)
+            c = arena.next[Int(c)]
+        }
+    }
+
+    // The colour of an element's text and of what is behind it, as the
+    // reference renderer draws them; null for no text or a disabled
+    // control, which the guideline leaves out.
+    internal fun inkOn(e: u32): (Color, Color)? {
+        let pal = palette()
+        let k = arena.kind[Int(e)]
+        let behind = self.backgroundOf(e)
+        if k == K_TEXT {
+            return (pal.ink, behind)
+        }
+        if not isEnabled(e) {
+            return null
+        }
+        if k == K_BUTTON {
+            let p = buttons.get(arena.props[Int(e)])
+            return if p.role == ButtonRole.Default then (pal.onAccent, pal.accent) else (pal.ink, pal.surface)
+        }
+        if k == K_FIELD or k == K_CHECK {
+            return (pal.ink, pal.paper)
+        }
+        return null
+    }
+
+    // The nearest background set on the element or above it.
+    internal fun backgroundOf(e: u32): Color {
+        var c = e
+        while c != 0 {
+            let m = modsOf(c)
+            if m != null and m.background != null {
+                return m.background ?? palette().paper
+            }
+            c = arena.parent[Int(c)]
+        }
+        return palette().paper
+    }
+
+    // Where Tab runs against the reading order (30.9): a stop that comes
+    // after another in Tab order but is read clearly before it. Stops
+    // placed by `focusOrder` are the program's choice and are not checked.
+    internal fun focusOrderProblems(tolerance: f32): List<String> {
+        var out: List<String> = []
+        let stops = tabStops()
+        var i = 1
+        while i < stops.count {
+            let a = stops[i - 1]
+            let b = stops[i]
+            i += 1
+            if focusOrderOf(a) != null or focusOrderOf(b) != null {
+                continue
+            }
+            let ra = boundsOf(a)
+            let rb = boundsOf(b)
+            let above = rb.y + rb.h <= ra.y + tolerance and rb.y + tolerance < ra.y
+            let sameRow = not above and rb.y < ra.y + ra.h - tolerance and ra.y < rb.y + rb.h - tolerance
+            let before = if rtl then rb.x > ra.x + tolerance else rb.x + tolerance < ra.x
+            if above or (sameRow and before) {
+                out.add("Tab goes from ${describe(a)} to ${describe(b)}, which is read before it: put them in a `FocusGroup` with `focusOrder`, or in reading order in the source")
+            }
+        }
+        return out
+    }
+}
+
+// The contrast ratio of two colours (WCAG 2), from 1 to 21.
+pub fun contrast(a: Color, b: Color): f64 {
+    let la = luminance(a)
+    let lb = luminance(b)
+    let hi = max(la, lb)
+    let lo = min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
+}
+
+internal fun luminance(c: Color): f64 =
+    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+
+internal fun channel(v: u8): f64 {
+    let s = f64(v) / 255
+    return if s <= 0.04045 then s / 12.92 else ((s + 0.055) / 1.055) ** 2.4
+}

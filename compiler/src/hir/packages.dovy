@@ -411,6 +411,15 @@ internal class Packages {
     internal fun markUsed(k: Int) {
         used.add(k)
     }
+
+    // Records as used every import of `file` named `name`.
+    internal fun markNamed(file: Int, name: String) {
+        for k in importsOf(file) {
+            if imports[k].bind == name {
+                markUsed(k)
+            }
+        }
+    }
 }
 
 // The packages of `files`, named by `layout`; the prelude is the last file.
