@@ -99,6 +99,7 @@ extend Window {
                 arena.props[Int(e)],
             ).columns > 1 then Role.Grid else Role.List
             K_LAZY_ITEM -> Role.ListItem
+            K_CONTROL   -> self.controlRole(e)
             else        -> Role.None
         }
     }
@@ -115,32 +116,38 @@ extend Window {
             return m.label
         }
         return match arena.kind[Int(e)] {
-            K_BUTTON -> buttons.get(arena.props[Int(e)]).label
-            K_FIELD  -> fields.get(arena.props[Int(e)]).label
-            K_CHECK  -> checks.get(arena.props[Int(e)]).label
-            K_TEXT   -> texts.get(arena.props[Int(e)]).text
-            K_DIALOG -> dialogs.get(arena.props[Int(e)]).title
-            else     -> null
+            K_BUTTON  -> buttons.get(arena.props[Int(e)]).label
+            K_FIELD   -> fields.get(arena.props[Int(e)]).label
+            K_CHECK   -> checks.get(arena.props[Int(e)]).label
+            K_TEXT    -> texts.get(arena.props[Int(e)]).text
+            K_DIALOG  -> dialogs.get(arena.props[Int(e)]).title
+            K_CONTROL -> controls.get(arena.props[Int(e)]).label
+            else      -> null
         }
     }
 
     internal fun textOf(e: u32): String? = match arena.kind[Int(e)] {
-        K_TEXT   -> texts.get(arena.props[Int(e)]).text
-        K_BUTTON -> buttons.get(arena.props[Int(e)]).label
-        K_FIELD  -> {
+        K_CONTROL -> {
+            let p = controls.get(arena.props[Int(e)])
+            if p.style == C_LINK or p.style == C_TAB then p.label else null
+        }
+        K_TEXT    -> texts.get(arena.props[Int(e)]).text
+        K_BUTTON  -> buttons.get(arena.props[Int(e)]).label
+        K_FIELD   -> {
             let p = fields.get(arena.props[Int(e)])
             if p.secure then null else p.value.peek()
         }
-        else     -> null
+        else      -> null
     }
 
     // ---- the effective properties: declared, then rules, then overrides ----
 
     internal fun declaredEnabled(e: u32): Bool = match arena.kind[Int(e)] {
-        K_BUTTON -> buttons.get(arena.props[Int(e)]).enabled
-        K_FIELD  -> fields.get(arena.props[Int(e)]).enabled
-        K_CHECK  -> checks.get(arena.props[Int(e)]).enabled
-        else     -> true
+        K_BUTTON  -> buttons.get(arena.props[Int(e)]).enabled
+        K_FIELD   -> fields.get(arena.props[Int(e)]).enabled
+        K_CHECK   -> checks.get(arena.props[Int(e)]).enabled
+        K_CONTROL -> controls.get(arena.props[Int(e)]).enabled
+        else      -> true
     }
 
     internal fun layered(e: u32): Override? {
@@ -455,6 +462,54 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         let e = live()
         if e != 0 {
             window.activate(e)
+        }
+    }
+
+    /// Whether a checkbox or switch is on, or a radio button or tab is
+    /// chosen; `null` for other elements.
+    pub get checked: Bool? {
+        let e = live()
+        if e == 0 {
+            return null
+        }
+        return match window.arena.kind[Int(e)] {
+            K_CHECK   -> window.checks.get(window.arena.props[Int(e)]).value.peek()
+            K_CONTROL -> window.controlChecked(e)
+            else      -> null
+        }
+    }
+
+    /// A slider's value, or a progress bar's (`null` while not known);
+    /// `null` for other elements.
+    pub get value: f64? {
+        let e = live()
+        return if e != 0 and window.arena.kind[Int(e)] == K_CONTROL then window.controlValue(e) else null
+    }
+
+    /// Sets a slider's value, kept in its range and on its steps, as the
+    /// person would by dragging it.
+    pub fun setValue(v: f64) {
+        let e = live()
+        if e != 0 and window.arena.kind[Int(e)] == K_CONTROL and window.isEnabled(e) {
+            window.inWindow { window.setControlValue(e, v) }
+        }
+    }
+
+    /// Chooses the option or tab at `index` of a radio group or tab list
+    /// found by this handle (or of the one it is in).
+    pub fun select(index: Int) {
+        let e = live()
+        if e == 0 {
+            return
+        }
+        for c in window.descendantsOf(e) {
+            if window.arena.kind[Int(c)] == K_CONTROL {
+                let q = window.controls.get(window.arena.props[Int(c)])
+                if (q.style == C_RADIO or q.style == C_TAB) and q.index == index {
+                    window.activate(c)
+                    return
+                }
+            }
         }
     }
 

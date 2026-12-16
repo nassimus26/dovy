@@ -13,7 +13,7 @@ VOCAB, SIZE, LENGTH = 32, 64, 64
 steps = int(os.environ.get("AI_STEPS", "200"))
 ids = load("lm-train").long()
 held = load("lm-test").long()
-batch = 16
+batch = int(os.environ.get("AI_BATCH", "16"))
 
 
 class Attention(nn.Module):

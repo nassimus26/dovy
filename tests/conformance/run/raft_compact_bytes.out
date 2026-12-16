@@ -1,0 +1,6 @@
+applied at least 40: true
+kept about ten entries: true
+the newest entry is still there: true
+a larger bound drops nothing: true
+the count bound compacts further: true
+the group commits after: true

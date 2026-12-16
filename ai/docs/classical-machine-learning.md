@@ -46,7 +46,9 @@ The porting kit's `sklearn` pair (`dovy migrate kit --from python`) is a scikit-
 
 `bench/ai/learn/` fits the same models on the same data with both libraries, on one thread and on every core; the results are in the [benchmarks](../../bench/README.md) and on the website's benchmark page.
 
-> **Planned.** A typed `python.sklearn` binding for what `learn` does not cover (estimators and their parameters checked by the compiler, Dovy tensors lent without a copy), and `import py "sklearn"` binding `learn`'s facade with scikit-learn's own names ([15.10](../../spec/15-interop.md#1510-native-dovy-libraries-first)).
+For code that keeps scikit-learn itself, the typed [`python.sklearn`](../../docs/23-data-science-libraries.md#scikit-learn) binding makes its estimators with the same camelCase parameters, checked by the compiler, with arrays lent without a copy.
+
+> **Planned.** `import py "sklearn"` binding `learn`'s facade with scikit-learn's own names ([15.10](../../spec/15-interop.md#1510-native-dovy-libraries-first)).
 
 ---
 

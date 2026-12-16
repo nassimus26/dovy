@@ -177,6 +177,34 @@ test "pub/sub and blocking pops" {
     s.close()
 }
 
+test "keyspace notifications: notify-keyspace-events, keyspace and keyevent channels, expiry" {
+    let s = started()
+    let sub = connect(s)
+    let c = connect(s)
+    assert c.call(["CONFIG", "SET", "notify-keyspace-events", "KEA"]) == "OK"
+    assert c.call(["CONFIG", "GET", "notify-keyspace-events"]) == "[\"notify-keyspace-events\", \"AKE\"]"
+    assert c.call(["CONFIG", "SET", "notify-keyspace-events", "Q"]).startsWith("(error)")
+    assert sub.call(["PSUBSCRIBE", "__key*__:*"]) == "[\"psubscribe\", \"__key*__:*\", (integer) 1]"
+    assert c.call(["SET", "a", "1"]) == "OK"
+    assert showReply(sub.next()) == "[\"pmessage\", \"__key*__:*\", \"__keyspace@0__:a\", \"set\"]"
+    assert showReply(sub.next()) == "[\"pmessage\", \"__key*__:*\", \"__keyevent@0__:set\", \"a\"]"
+    assert c.call(["RPUSH", "l", "x"]) == "(integer) 1"
+    assert showReply(sub.next()).contains("\"rpush\"")
+    _ = sub.next()
+    assert c.call(["LPOP", "l"]) == "\"x\""
+    assert showReply(sub.next()).contains("\"lpop\"")
+    _ = sub.next()
+    // A write that changes nothing tells nothing; an expired key tells.
+    assert c.call(["DEL", "nothing"]) == "(integer) 0"
+    assert c.call(["SET", "t", "v", "PX", "20"]) == "OK"
+    _ = sub.next()
+    _ = sub.next()
+    sleep(250ms)
+    assert showReply(sub.next()) == "[\"pmessage\", \"__key*__:*\", \"__keyspace@0__:t\", \"expired\"]"
+    assert showReply(sub.next()) == "[\"pmessage\", \"__key*__:*\", \"__keyevent@0__:expired\", \"t\"]"
+    s.close()
+}
+
 test "eviction under a memory budget" {
     let s = started(CacheOptions(maxMemory = 20000, policy = "allkeys-lru"))
     let c = connect(s)

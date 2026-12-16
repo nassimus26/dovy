@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// cluster.consensus (29.9): `Raft.compactKeeping` bounds a log by the
+// size of its entries as well as by their count. A group of three
+// applies 40 commands of 100 bytes; compacting with room for about ten
+// of them drops the older ones, an index past that bound compacts
+// further, and the group goes on committing.
+
+import cluster.consensus.*
+
+fun run(nodes: List<Raft>, ticks: Int, propose: Int) {
+    var t = 0
+    var p = 0
+    while t < ticks {
+        for n in nodes { n.tick() }
+        for n in nodes {
+            if n.isLeader and p < propose {
+                _ = n.propose("c$p-${"x".repeat(96)}".bytes())
+                p += 1
+            }
+        }
+        var moving = true
+        while moving {
+            moving = false
+            for n in nodes {
+                let r = n.ready()
+                for e in r.messages {
+                    moving = true
+                    nodes[e.to - 1].step(e)
+                }
+            }
+        }
+        t += 1
+    }
+}
+
+fun main() {
+    var logs = List<MemoryLog>()
+    var nodes = List<Raft>()
+    for i in [1, 2, 3] {
+        let log = MemoryLog.bootstrap([1, 2, 3])
+        logs.add(log)
+        nodes.add(Raft.open(i, 1, log))
+    }
+    run(nodes, 80, 40)
+    let applied = nodes[0].status().applied
+    print("applied at least 40: ${applied >= 40}")
+    // No count bound (index 0): only the bytes decide.
+    _ = nodes[0].compactKeeping(0, 1400, "snap".bytes())
+    let kept = applied - logs[0].firstIndex() + 1
+    print("kept about ten entries: ${kept >= 8 and kept <= 11}")
+    print("the newest entry is still there: ${logs[0].lastIndex() == nodes[0].status().lastIndex}")
+    // Room for everything: nothing more goes.
+    let first = logs[0].firstIndex()
+    _ = nodes[0].compactKeeping(0, 1000000, "snap".bytes())
+    print("a larger bound drops nothing: ${logs[0].firstIndex() == first}")
+    // A count bound past the bytes one wins.
+    _ = nodes[0].compactKeeping(applied - 3, 1000000, "snap".bytes())
+    print("the count bound compacts further: ${logs[0].firstIndex() == applied - 2}")
+    run(nodes, 40, 10)
+    print("the group commits after: ${nodes.all({ it.status().commit >= applied + 10 })}")
+}

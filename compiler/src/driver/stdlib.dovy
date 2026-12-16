@@ -126,6 +126,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("python.polars", "python/polars.dovy"),
     StdFile("python.matplotlib", "python/matplotlib.dovy"),
     StdFile("python.scipy", "python/scipy.dovy"),
+    StdFile("python.sklearn", "python/sklearn.dovy"),
     StdFile("python.xgboost", "python/xgboost.dovy"),
     StdFile("python.lightgbm", "python/lightgbm.dovy"),
     StdFile("python.onnx", "python/onnx.dovy"),

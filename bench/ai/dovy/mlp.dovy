@@ -25,14 +25,18 @@ fun main(): Result<Unit> {
     let y: Tensor<f32> = loadNpy("${dir}/mlp-y.npy")?
     let tx: Tensor<f32> = loadNpy("${dir}/mlp-tx.npy")?
     let ty: Tensor<f32> = loadNpy("${dir}/mlp-ty.npy")?
-    let batch = 128
+    let batch = (os.env("AI_BATCH") ?? "128").toInt() ?? 128
     let rows = x.shape[0]
     let model = Sequential([Linear(784, 256, seed = 1), ReLU(), Linear(256, 128, seed = 2), ReLU(), Linear(128, 10, seed = 3)])
     let optimizer = Adam(model.parameters(), rate = f32(0.001))
     var times: List<f64> = []
     var loss = f32(0)
     for step in 0..<steps {
-        let from = (step * batch) % rows
+        // A batch that would run past the data starts again from row 0.
+        var from = (step * batch) % rows
+        if from + batch > rows {
+            from = 0
+        }
         let started = Instant.now()
         let xb = x.slice(0, from, from + batch)
         let l = crossEntropy(model.forward(xb), labels(y.slice(0, from, from + batch)))

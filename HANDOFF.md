@@ -768,8 +768,8 @@ that compares their dumps.
      If still slow, give macos-x64 its own conformance job or skip `mixed`.
    - "transfers under repeated partitions" failed once on windows-x64 (run
      49381345614), then passed 6 times in a row on the runner: a flake.
-5. **Packaging and releases**: see "Releases and packages". v0.1.1 is out
-   and every channel serves it. Left: submit winget (owner's account), the
+5. **Packaging and releases**: see "Releases and packages". v0.2.0 is
+   being published (16 Dec). Left: submit winget (owner's account), the
    optional `PACKAGES_TOKEN` secret, and the Marketplace tokens. VS Code
    Marketplace: publisher `nmoualek` (extension id `nmoualek.dovy`), trusted
    publishing from release.yml (OIDC, no secret). Open VSX: secret `OVSX_PAT`
@@ -1009,6 +1009,20 @@ that compares their dumps.
    the 4 cores and disk). Left (5.3 at 96%): fiber switch cost in the
    runtime (park_locked + context switches ~25% of a leader's CPU), finish
    the docs.
+   Findings of 16 Dec evening (not yet acted on): a 3-node leader uses only
+   ~0.6 core during a produce run, so the cluster waits, it is not CPU
+   bound; park_locked's self time is idle spinning (`spin`, SPIN_NANOS 50
+   us). DOVY_THREADS=2 per node gave ~+10%. Skipping the Raft log's fsync
+   (FileLog.sync/dataSync made no-ops, experiment only) took 3 nodes from
+   216k to 389k rec/s (100 B) and 25k to 48k (1 KiB) on the first run:
+   Kafka never fsyncs with acks=all, so next try an opt-in
+   `--no-sync` for clusters (durability by replication, Kafka's model,
+   documented as such) and group commit across Raft groups. Also
+   RaftService.serve (std/cluster/consensus/service.dovy) walks the whole
+   `waiting` list for every committed entry (quadratic under load): key it
+   by (group, index). Quick 3-node check script: two runs of p100-all and
+   p1k-all on 8-partition RF 3 topics with Kafka's perf tools against
+   bench/stream/dovy.sh 3 (DOVY_STREAM picks the binary).
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
@@ -1215,18 +1229,27 @@ that compares their dumps.
 
 ## Releases and packages
 
-State on 2026-12-15: **v0.1.1** is the latest release (published 14 Dec
-from `ceecd48f`): six binary archives, `.deb` and `.rpm` for x64 and Arm64,
-`dovy.vsix`, `dovy-intellij.zip`, and `SHA256SUMS` over all of them.
-`release.yml` took 16 min. apt, dnf and Scoop serve 0.1.1 (dovy-packages
-Publish, install-tested on Debian 12, Ubuntu 22.04/24.04 and Fedora), and so
-does the Homebrew tap (tested on macOS arm64, macOS x64 and Linux). The hourly
-schedules of both repos did not fire for hours after the release, so both
-were started by hand (`gh workflow run bump.yml|publish.yml -f tag=vX.Y.Z`);
-do that after each release until `PACKAGES_TOKEN` is set. The tap's
-`brew style` runs a different shfmt on macOS and Linux runners, which
-disagree on where a function's brace goes: `scripts/render-formula.sh` has no
-shell function for that reason. Check it with `brew style` before pushing.
+State on 2026-12-16 21:00 UTC: **v0.2.0** created (target 67037b7c, from the
+Mac through Remote Control; notes in project file dovy/release/v0.2.0-notes.md).
+release.yml: Linux, Windows and macOS x64 builds done, macos-arm64 was still
+queued; dovy.vsix and dovy-intellij.zip attached. The VS Code Marketplace step
+failed ("token could not be exchanged for publisher nmoualek": check the
+trusted-publishing policy on marketplace.visualstudio.com, or add a VSCE_PAT);
+it is now continue-on-error so Open VSX runs. After the checksums job, check
+SHA256SUMS covers dovy-intellij.zip, then dispatch
+`gh workflow run bump.yml --repo nassimus26/homebrew-dovy -f tag=v0.2.0` and
+`gh workflow run publish.yml --repo nassimus26/dovy-packages -f tag=v0.2.0`
+(the Mac Remote Control session was told to do all this and submit winget with
+`komac submit`; confirm it did). New channels on 16 Dec: Docker image
+ghcr.io/nassimus26/dovy (release.yml `docker` job; the first push makes a
+private package: make it public in the package settings), and a Nix flake in
+dovy-packages (`flake.nix`, `nix/sources.json` rendered by
+render-manifests.py, tested by `nix.yml` on Linux x64/Arm and macOS: passes
+with 0.1.1). The hourly schedules of the tap and packages repos are unreliable,
+so dispatch them by hand after each release until `PACKAGES_TOKEN` is set.
+The tap's `brew style` runs a different shfmt on macOS and Linux runners,
+which disagree on where a function's brace goes: `scripts/render-formula.sh`
+has no shell function for that reason. Check it with `brew style` before pushing.
 
 ### Every way to install, and where it lives
 
@@ -1239,6 +1262,8 @@ shell function for that reason. Check it with `brew style` before pushing.
 | dnf (Fedora 36+, RHEL 10+) | `/etc/yum.repos.d/dovy.repo` from `https://nassimus26.github.io/dovy-packages/rpm/dovy.repo` | `nassimus26/dovy-packages` |
 | Scoop (Windows) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` | `bucket/dovy.json` in dovy-packages |
 | winget (Windows) | `winget install NassimMoualek.Dovy` | manifests in dovy-packages `winget/`; **not yet submitted** to microsoft/winget-pkgs (needs a PR from the owner's account, then the optional `WINGET_TOKEN` secret automates updates with komac) |
+| Nix (macOS, Linux) | `nix profile install github:nassimus26/dovy-packages` | `flake.nix` + `nix/sources.json` in dovy-packages |
+| Docker | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` | release.yml `docker` job, `tools/packaging/Dockerfile` |
 | By hand | archives on the release page | `.github/workflows/release.yml` |
 
 All docs that list these: README Quick start, `docs/01-getting-started.md`

@@ -1,0 +1,255 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed scikit-learn (chapter 15.3): estimators and transformers made by
+// typed functions, so every parameter is checked by the compiler and
+// completed by editors, with scikit-learn's own defaults. Features and
+// labels cross as NumPy arrays over Dovy's own memory, without a copy
+// (`numpy.array`, `numpy.fromTensor`), and predictions come back as an
+// `NdArray`. Fitting bad input (rows of different lengths, one class
+// only) returns a `Result` with scikit-learn's error.
+//
+// The native `learn` package (written in Dovy, no Python) has the same
+// estimators under the same names; this binding is for code that keeps
+// scikit-learn, or for the estimators `learn` does not have yet.
+//
+// scikit-learn comes from the project's `[python-dependencies]`.
+
+import python
+import python.{PyObject, PyError}
+import python.numpy
+import python.numpy.NdArray
+
+pub fun ready(): Result<Unit, PyError> {
+    _ = python.module("sklearn")?
+    return Ok(())
+}
+
+fun part(name: String): PyObject =
+    python.module("sklearn.$name").orFail("scikit-learn is not installed: add `scikit-learn` to [python-dependencies]")
+
+fun make(module: String, name: String, kw: Map<String, dyn>): PyObject =
+    named(part(module), name, [], kw).orFail("sklearn.$module.$name")
+
+// `random_state` and `max_depth` take `None` for "not set".
+fun optional(kw: inout Map<String, dyn>, key: String, value: Int?) {
+    if value != null {
+        kw[key] = value
+    }
+}
+
+// --- Estimators ---
+
+// A model that predicts numbers.
+pub class Regressor(pub obj: PyObject) {
+    // The model fitted to rows `x` and targets `y`.
+    pub fun fit(x: NdArray, y: NdArray): Result<Regressor, PyError> {
+        _ = obj.invoke("fit", x.obj, y.obj)?
+        return Ok(self)
+    }
+    pub fun predict(x: NdArray): NdArray = NdArray(obj.invoke("predict", x.obj).orFail("predict"))
+    // R² on `x` and `y`.
+    pub fun score(x: NdArray, y: NdArray): f64 = obj.invoke("score", x.obj, y.obj).orFail("score").toFloat().orFail("score")
+    // `coef_` of a linear model (one per feature).
+    pub get coefficients: NdArray = NdArray(obj.attr("coef_").orFail("coef_: fit the model first"))
+    pub get intercept: f64 = obj.attr("intercept_").orFail("intercept_: fit the model first").toFloat().orFail("intercept_")
+    // `feature_importances_` of a tree model.
+    pub get importances: NdArray = NdArray(obj.attr("feature_importances_").orFail("feature_importances_"))
+}
+
+// A model that predicts classes.
+pub class Classifier(pub obj: PyObject) {
+    pub fun fit(x: NdArray, y: NdArray): Result<Classifier, PyError> {
+        _ = obj.invoke("fit", x.obj, y.obj)?
+        return Ok(self)
+    }
+    pub fun predict(x: NdArray): NdArray = NdArray(obj.invoke("predict", x.obj).orFail("predict"))
+    // One row per sample, one column per class, in the order of `classes`.
+    pub fun predictProba(x: NdArray): NdArray = NdArray(obj.invoke("predict_proba", x.obj).orFail("predict_proba"))
+    // Accuracy on `x` and `y`.
+    pub fun score(x: NdArray, y: NdArray): f64 = obj.invoke("score", x.obj, y.obj).orFail("score").toFloat().orFail("score")
+    pub get classes: NdArray = NdArray(obj.attr("classes_").orFail("classes_: fit the model first"))
+    pub get importances: NdArray = NdArray(obj.attr("feature_importances_").orFail("feature_importances_"))
+}
+
+// A model that groups rows (`KMeans`).
+pub class Clusterer(pub obj: PyObject) {
+    pub fun fit(x: NdArray): Result<Clusterer, PyError> {
+        _ = obj.invoke("fit", x.obj)?
+        return Ok(self)
+    }
+    // The nearest centre of each row.
+    pub fun predict(x: NdArray): NdArray = NdArray(obj.invoke("predict", x.obj).orFail("predict"))
+    pub get labels: NdArray = NdArray(obj.attr("labels_").orFail("labels_: fit the model first"))
+    pub get centers: NdArray = NdArray(obj.attr("cluster_centers_").orFail("cluster_centers_: fit the model first"))
+    // The sum of squared distances to the nearest centre.
+    pub get inertia: f64 = obj.attr("inertia_").orFail("inertia_").toFloat().orFail("inertia_")
+}
+
+// A step that changes the features (scalers, encoders, `PCA`).
+pub class Transformer(pub obj: PyObject) {
+    pub fun fit(x: NdArray): Result<Transformer, PyError> {
+        _ = obj.invoke("fit", x.obj)?
+        return Ok(self)
+    }
+    pub fun transform(x: NdArray): NdArray = NdArray(dense(obj.invoke("transform", x.obj).orFail("transform")))
+    pub fun fitTransform(x: NdArray): Result<NdArray, PyError> = Ok(NdArray(dense(obj.invoke("fit_transform", x.obj)?)))
+    pub fun inverseTransform(x: NdArray): NdArray = NdArray(obj.invoke("inverse_transform", x.obj).orFail("inverse_transform"))
+}
+
+// A sparse result (`OneHotEncoder`) as a dense array.
+fun dense(o: PyObject): PyObject = if o.has("toarray") { o.invoke("toarray").orFail("toarray") } else { o }
+
+// --- Linear models ---
+
+pub fun linearRegression(fitIntercept: Bool = true, positive: Bool = false): Regressor =
+    Regressor(make("linear_model", "LinearRegression", ["fit_intercept": fitIntercept, "positive": positive]))
+
+pub fun ridge(alpha: f64 = 1.0, fitIntercept: Bool = true, seed: Int? = null): Regressor {
+    var kw: Map<String, dyn> = ["alpha": alpha, "fit_intercept": fitIntercept]
+    optional(&kw, "random_state", seed)
+    return Regressor(make("linear_model", "Ridge", kw))
+}
+
+pub fun lasso(alpha: f64 = 1.0, fitIntercept: Bool = true, maxIter: Int = 1000): Regressor =
+    Regressor(make("linear_model", "Lasso", ["alpha": alpha, "fit_intercept": fitIntercept, "max_iter": maxIter]))
+
+// Logistic regression, two classes or a softmax over several. `alpha` is
+// the L2 penalty's strength (scikit-learn 1.10's name; `C` = 1 / alpha).
+pub fun logisticRegression(alpha: f64 = 1.0, maxIter: Int = 100, tolerance: f64 = 0.0001, fitIntercept: Bool = true): Classifier =
+    Classifier(make("linear_model", "LogisticRegression", ["alpha": alpha, "max_iter": maxIter, "tol": tolerance, "fit_intercept": fitIntercept]))
+
+// --- Trees and ensembles ---
+
+pub fun decisionTreeClassifier(maxDepth: Int? = null, minSamplesSplit: Int = 2, minSamplesLeaf: Int = 1, criterion: String = "gini", seed: Int? = null): Classifier {
+    var kw: Map<String, dyn> = ["min_samples_split": minSamplesSplit, "min_samples_leaf": minSamplesLeaf, "criterion": criterion]
+    optional(&kw, "max_depth", maxDepth)
+    optional(&kw, "random_state", seed)
+    return Classifier(make("tree", "DecisionTreeClassifier", kw))
+}
+
+pub fun decisionTreeRegressor(maxDepth: Int? = null, minSamplesSplit: Int = 2, minSamplesLeaf: Int = 1, seed: Int? = null): Regressor {
+    var kw: Map<String, dyn> = ["min_samples_split": minSamplesSplit, "min_samples_leaf": minSamplesLeaf]
+    optional(&kw, "max_depth", maxDepth)
+    optional(&kw, "random_state", seed)
+    return Regressor(make("tree", "DecisionTreeRegressor", kw))
+}
+
+// `jobs` is scikit-learn's `n_jobs` (-1: every core).
+pub fun randomForestClassifier(trees: Int = 100, maxDepth: Int? = null, minSamplesLeaf: Int = 1, seed: Int? = null, jobs: Int? = null): Classifier {
+    var kw: Map<String, dyn> = ["n_estimators": trees, "min_samples_leaf": minSamplesLeaf]
+    optional(&kw, "max_depth", maxDepth)
+    optional(&kw, "random_state", seed)
+    optional(&kw, "n_jobs", jobs)
+    return Classifier(make("ensemble", "RandomForestClassifier", kw))
+}
+
+pub fun randomForestRegressor(trees: Int = 100, maxDepth: Int? = null, minSamplesLeaf: Int = 1, seed: Int? = null, jobs: Int? = null): Regressor {
+    var kw: Map<String, dyn> = ["n_estimators": trees, "min_samples_leaf": minSamplesLeaf]
+    optional(&kw, "max_depth", maxDepth)
+    optional(&kw, "random_state", seed)
+    optional(&kw, "n_jobs", jobs)
+    return Regressor(make("ensemble", "RandomForestRegressor", kw))
+}
+
+pub fun gradientBoostingClassifier(trees: Int = 100, learningRate: f64 = 0.1, maxDepth: Int = 3, subsample: f64 = 1.0, seed: Int? = null): Classifier {
+    var kw: Map<String, dyn> = ["n_estimators": trees, "learning_rate": learningRate, "max_depth": maxDepth, "subsample": subsample]
+    optional(&kw, "random_state", seed)
+    return Classifier(make("ensemble", "GradientBoostingClassifier", kw))
+}
+
+pub fun gradientBoostingRegressor(trees: Int = 100, learningRate: f64 = 0.1, maxDepth: Int = 3, subsample: f64 = 1.0, seed: Int? = null): Regressor {
+    var kw: Map<String, dyn> = ["n_estimators": trees, "learning_rate": learningRate, "max_depth": maxDepth, "subsample": subsample]
+    optional(&kw, "random_state", seed)
+    return Regressor(make("ensemble", "GradientBoostingRegressor", kw))
+}
+
+// --- Neighbours and clustering ---
+
+pub fun kNeighborsClassifier(neighbors: Int = 5, weights: String = "uniform"): Classifier =
+    Classifier(make("neighbors", "KNeighborsClassifier", ["n_neighbors": neighbors, "weights": weights]))
+
+pub fun kMeans(clusters: Int = 8, maxIter: Int = 300, starts: Int = 1, seed: Int? = null): Clusterer {
+    var kw: Map<String, dyn> = ["n_clusters": clusters, "max_iter": maxIter, "n_init": starts]
+    optional(&kw, "random_state", seed)
+    return Clusterer(make("cluster", "KMeans", kw))
+}
+
+// --- Preprocessing and decomposition ---
+
+pub fun standardScaler(withMean: Bool = true, withStd: Bool = true): Transformer =
+    Transformer(make("preprocessing", "StandardScaler", ["with_mean": withMean, "with_std": withStd]))
+
+pub fun minMaxScaler(low: f64 = 0.0, high: f64 = 1.0, clip: Bool = false): Transformer {
+    let pair: List<dyn> = [low, high]
+    let range = python.eval("tuple").orFail("tuple").call(pair).orFail("tuple")
+    return Transformer(make("preprocessing", "MinMaxScaler", ["feature_range": range, "clip": clip]))
+}
+
+// One column per category of each feature; `ignoreUnknown` gives rows
+// of zeros for categories not seen by `fit` instead of an error.
+pub fun oneHotEncoder(ignoreUnknown: Bool = false): Transformer =
+    Transformer(make("preprocessing", "OneHotEncoder", ["handle_unknown": if ignoreUnknown { "ignore" } else { "error" }]))
+
+pub fun pca(components: Int, whiten: Bool = false, seed: Int? = null): Transformer {
+    var kw: Map<String, dyn> = ["n_components": components, "whiten": whiten]
+    optional(&kw, "random_state", seed)
+    return Transformer(make("decomposition", "PCA", kw))
+}
+
+// --- Pipelines ---
+
+// The transformers in order, then the classifier, as one classifier
+// (`sklearn.pipeline.make_pipeline`).
+pub fun classifierPipeline(steps: List<Transformer>, model: Classifier): Classifier =
+    Classifier(pipeline(steps.map { it.obj }, model.obj))
+
+pub fun regressorPipeline(steps: List<Transformer>, model: Regressor): Regressor =
+    Regressor(pipeline(steps.map { it.obj }, model.obj))
+
+fun pipeline(steps: List<PyObject>, model: PyObject): PyObject {
+    var all: List<dyn> = []
+    for s in steps {
+        all.add(s)
+    }
+    all.add(model)
+    return part("pipeline").attr("make_pipeline").orFail("make_pipeline").callWith(all, [:]).orFail("make_pipeline")
+}
+
+// --- Model selection and metrics ---
+
+// Rows and labels split into training and test parts:
+// `(xTrain, xTest, yTrain, yTest)`, shuffled with `seed`.
+pub fun trainTestSplit(x: NdArray, y: NdArray, testSize: f64 = 0.25, seed: Int? = null, stratify: Bool = false): Result<(NdArray, NdArray, NdArray, NdArray), PyError> {
+    var kw: Map<String, dyn> = ["test_size": testSize]
+    optional(&kw, "random_state", seed)
+    if stratify {
+        kw["stratify"] = y.obj
+    }
+    let parts = (named(part("model_selection"), "train_test_split", [x.obj, y.obj], kw)?).toList()?
+    return Ok((NdArray(parts[0]), NdArray(parts[1]), NdArray(parts[2]), NdArray(parts[3])))
+}
+
+// The score of each of `folds` cross-validation folds.
+pub fun crossValScore(model: Classifier, x: NdArray, y: NdArray, folds: Int = 5): Result<List<f64>, PyError> =
+    crossVal(model.obj, x, y, folds)
+
+pub fun crossValScoreRegressor(model: Regressor, x: NdArray, y: NdArray, folds: Int = 5): Result<List<f64>, PyError> =
+    crossVal(model.obj, x, y, folds)
+
+fun crossVal(model: PyObject, x: NdArray, y: NdArray, folds: Int): Result<List<f64>, PyError> =
+    (named(part("model_selection"), "cross_val_score", [model, x.obj, y.obj], ["cv": folds])?).toFloats()
+
+pub fun accuracy(truth: NdArray, predicted: NdArray): f64 = metric("accuracy_score", truth, predicted)
+pub fun r2(truth: NdArray, predicted: NdArray): f64 = metric("r2_score", truth, predicted)
+pub fun meanSquaredError(truth: NdArray, predicted: NdArray): f64 = metric("mean_squared_error", truth, predicted)
+pub fun meanAbsoluteError(truth: NdArray, predicted: NdArray): f64 = metric("mean_absolute_error", truth, predicted)
+// F1 of two classes, or averaged (`macro`, `micro`, `weighted`) over several.
+pub fun f1(truth: NdArray, predicted: NdArray, average: String = "binary"): f64 =
+    named(part("metrics"), "f1_score", [truth.obj, predicted.obj], ["average": average]).orFail("f1_score").toFloat().orFail("f1_score")
+
+fun metric(name: String, truth: NdArray, predicted: NdArray): f64 =
+    part("metrics").invoke(name, truth.obj, predicted.obj).orFail(name).toFloat().orFail(name)
+
+fun named(o: PyObject, name: String, args: List<dyn>, kw: Map<String, dyn>): Result<PyObject, PyError> =
+    (o.attr(name)?).callWith(args, kw)

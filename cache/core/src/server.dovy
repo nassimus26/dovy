@@ -147,6 +147,11 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         }
         let host = options.host
         let port = server.port
+        let st = store
+        let h = server.hub
+        s.every(100ms) {
+            publishNotices(st, h)
+        }
         // Tell the cluster where clients reach this node.
         s.spawn {
             while true {
@@ -385,6 +390,7 @@ internal shared class Sink(let wire: Wire) {
 // Sends every waiting invalidation message (those keys that expired
 // caused, which no command's reply carries out).
 internal fun deliverAll(store: Store, clients: Clients, hub: Hub) {
+    publishNotices(store, hub)
     let ob = store.outbox
     if ob.waiting.load() == 0 {
         return
@@ -392,6 +398,16 @@ internal fun deliverAll(store: Store, clients: Clients, hub: Hub) {
     for to in ob.targets() {
         let sk = clients.sink(to) ?? continue
         _ = sk.send(ob, hub, to, clients.protoOf(to), Bytes.empty())
+    }
+}
+
+// Publishes the keyspace notifications the store queued, outside its lock.
+internal fun publishNotices(store: Store, hub: Hub) {
+    if store.notices.waiting.load() == 0 {
+        return
+    }
+    for n in store.notices.take() {
+        _ = publish(hub, n.channel, n.message, false)
     }
 }
 
@@ -768,6 +784,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     }
 
     fun flush(): Bool {
+        publishNotices(store, hub)
         let ob = store.outbox
         if ob.trackers.load() == 0 {
             if out.count == 0 {

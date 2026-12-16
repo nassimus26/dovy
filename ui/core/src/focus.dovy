@@ -187,6 +187,14 @@ extend Window {
         if arena.kind[Int(container)] == K_LAZY {
             return self.lazyEntry(container)
         }
+        // A radio group or tab list is entered at its chosen member.
+        for c in arena.children(container) {
+            if arena.kind[
+                Int(c)
+            ] == K_CONTROL and isFocusable(c) and self.controlChecked(c) == true {
+                return c
+            }
+        }
         var inner: List<u32> = []
         for m in orderedMembers(container) {
             if isSingleStop(m) {
@@ -553,18 +561,19 @@ extend Window {
             return
         }
         match arena.kind[Int(e)] {
-            K_BUTTON -> {
+            K_BUTTON  -> {
                 focusElement(e, false)
                 let action = buttons.get(arena.props[Int(e)]).onClick
                 inWindow(action)
             }
-            K_CHECK  -> {
+            K_CHECK   -> {
                 focusElement(e, false)
                 let v = checks.get(arena.props[Int(e)]).value
                 v.value = not v.peek()
             }
-            K_FIELD  -> focusElement(e, false)
-            else     -> {}
+            K_FIELD   -> focusElement(e, false)
+            K_CONTROL -> self.activateControl(e)
+            else      -> {}
         }
     }
 
@@ -590,6 +599,9 @@ extend Window {
             return false
         }
         let kind = arena.kind[Int(focusedEl)]
+        if kind == K_CONTROL {
+            return self.controlKey(focusedEl, k)
+        }
         if kind == K_BUTTON or kind == K_CHECK {
             if k == Key.Space or k == Key.Enter {
                 activate(focusedEl)

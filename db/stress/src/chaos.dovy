@@ -507,7 +507,7 @@ pub fun clusterChaos(c: ChaosConfig): Report {
     for round in 0..<c.rounds {
         if round > 0 and round % 20 == 0 {
             let (rss, files) = processUse()
-            printError("round $round: ${rss} MB resident (${smallBlockMegabytes()} MB in small blocks), $files open files (${rssAtStart} MB and $filesAtStart at the start)")
+            printError("round $round: ${rss} MB resident (${smallBlockMegabytes()} MB in small blocks), $files open files (${rssAtStart} MB and $filesAtStart at the start); entries held: ${members.all().map({ m -> "${m.id}:${m.db.heldEntries()}" }).join(" ")}")
         }
         let live = members.all()
         let drawn = rng.next(if c.midOperationCrashes { 6 } else { 4 })

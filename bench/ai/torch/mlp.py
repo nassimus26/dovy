@@ -11,7 +11,7 @@ from common import load, train, report
 steps = int(os.environ.get("AI_STEPS", "192"))
 x, y = load("mlp-x"), load("mlp-y").long()
 tx, ty = load("mlp-tx"), load("mlp-ty").long()
-batch = 128
+batch = int(os.environ.get("AI_BATCH", "128"))
 model = nn.Sequential(nn.Linear(784, 256), nn.ReLU(), nn.Linear(256, 128), nn.ReLU(), nn.Linear(128, 10))
 optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
 loss_fn = nn.CrossEntropyLoss()
@@ -19,6 +19,8 @@ loss_fn = nn.CrossEntropyLoss()
 
 def step(i):
     start = (i * batch) % x.shape[0]
+    if start + batch > x.shape[0]:  # a batch past the data starts again from row 0
+        start = 0
     optimizer.zero_grad()
     loss = loss_fn(model(x[start:start + batch]), y[start:start + batch])
     loss.backward()

@@ -32,7 +32,8 @@ Releases are pre-1.0 (0.x) and every channel below serves the same binaries, tho
 | PowerShell script | Windows 10+ (x64, Arm64) | `irm https://dovy.cc/install.ps1 \| iex` |
 | Scoop | Windows 10+ (x64, Arm64) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
 | winget | Windows 10+ (x64, Arm64) | `winget install NassimMoualek.Dovy`, once Microsoft has accepted the package |
-| Docker | any system with Docker (x86-64, Arm) | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` |
+| Nix | Linux (x86-64, Arm), macOS (Apple silicon, Intel) | `nix profile install github:nassimus26/dovy-packages` |
+| Docker | any system with Docker (linux/amd64, linux/arm64 images) | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` |
 | By hand | every system | the archives in the [table above](#downloads) |
 
 The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems build `dovy` from source ([Getting started](01-getting-started.md)).
@@ -72,7 +73,7 @@ curl -fsSL https://nassimus26.github.io/dovy-packages/apt/dovy.sources | sudo te
 sudo apt update && sudo apt install dovy
 ```
 
-`sudo apt upgrade` then picks up new releases. The repository is signed with the key `084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5`, which apt trusts for this repository only (`Signed-By`). The `.deb` files are also attached to each release: `sudo apt install ./dovy_0.1.1_amd64.deb`.
+`sudo apt upgrade` then picks up new releases. The repository is signed with the key `084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5`, which apt trusts for this repository only (`Signed-By`). The `.deb` files are also attached to each release: `sudo apt install ./dovy_0.2.0_amd64.deb`.
 
 ### Fedora and RHEL (dnf)
 
@@ -102,14 +103,23 @@ scoop install dovy
 
 `scoop update dovy` updates it. With winget, once Microsoft's [winget-pkgs](https://github.com/microsoft/winget-pkgs) repository has accepted the package: `winget install NassimMoualek.Dovy`.
 
+### Nix
+
+```sh
+nix profile install github:nassimus26/dovy-packages
+nix run github:nassimus26/dovy-packages -- --version     # without installing
+```
+
+The flake in [nassimus26/dovy-packages](https://github.com/nassimus26/dovy-packages) installs the release's binary, checked against its SHA-256; on Linux it is patched for the Nix store and finds the C compiler it links programs with. `nix profile upgrade` picks up new releases. It needs flakes enabled (`experimental-features = nix-command flakes`).
+
 ### Docker
 
 ```sh
-docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run          # build and run the project in this folder
-docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy:0.2.0 test   # a given release
+docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
+cd hello && docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run
 ```
 
-The image `ghcr.io/nassimus26/dovy` holds the release's Linux `dovy` on Debian with the C toolchain it links with, for x86-64 and Arm. Its entry point is `dovy` and its working folder `/work`; `:latest` follows the latest release. The programs it builds are Linux executables.
+The image `ghcr.io/nassimus26/dovy` (tags `latest` and each version, such as `0.2.0`, for linux/amd64 and linux/arm64) is Debian with `dovy` and the C toolchain it links with; `dovy` is its entry point and `/work` its working directory. Use it in CI or as the base of your own build image (`FROM ghcr.io/nassimus26/dovy:0.2.0`).
 
 ### By hand
 

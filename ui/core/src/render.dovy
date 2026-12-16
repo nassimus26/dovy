@@ -105,6 +105,8 @@ extend Window {
                     if enabled then pal.ink else pal.line,
                 ),
             )
+        } else if k == K_CONTROL {
+            self.paintControl(e, b, &ops)
         } else if k == K_DIALOG {
             ops.add(Op.Fill(b, pal.paper))
             ops.add(Op.Stroke(b, pal.line, 1))
@@ -151,6 +153,23 @@ pub class Image(pub width: Int, pub height: Int) {
 
     init {
         px = filledBytes(u8(255), width * height * 4)
+    }
+
+    /// The pixels, row by row, four bytes each: red, green, blue, alpha.
+    pub fun rgba(): List<u8> = px
+
+    /// The pixels as most window systems take them: blue, green, red,
+    /// alpha.
+    pub fun bgra(): List<u8> {
+        var out = px
+        var i = 0
+        while i < out.count {
+            let r = out[i]
+            out[i] = out[i + 2]
+            out[i + 2] = r
+            i += 4
+        }
+        return out
     }
 
     /// The colour of a pixel.
