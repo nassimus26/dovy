@@ -166,30 +166,99 @@ pub shared class Store(databases: Int = 16) {
         return connections
     }
 
-    // Clients waiting for a write: each is signalled once, at the next
-    // write, and adds itself again to wait for another.
-    var waiters: List<Channel<Bool>> = []
+    // Clients waiting for a write, in the order they blocked. A write
+    // moves them all to `woken`, which is served one client at a time in
+    // that order, as Redis serves blocked clients: each, once it has run
+    // its command again, signals the next.
+    var waiters: List<Waiter> = []
+    var woken: List<Waiter> = []
+    var tickets = 0
 
-    pub fun addWaiter(c: Channel<Bool>) {
-        waiters.add(c)
+    pub fun ticket(): Int {
+        tickets += 1
+        return tickets
+    }
+
+    fun addWaiter(w: Waiter) {
+        var i = waiters.count
+        while i > 0 and waiters[i - 1].ticket > w.ticket {
+            i -= 1
+        }
+        waiters.insert(i, w)
+    }
+
+    // Takes the client out of both queues; true if it was the next to be
+    // served.
+    fun takeWaiter(c: Channel<Bool>): Bool {
+        let head = woken.count > 0 and woken[0].signal === c
+        waiters = waiters.filter { it.signal !== c }
+        woken = woken.filter { it.signal !== c }
+        return head
+    }
+
+    fun signalNext() {
+        if woken.count > 0 {
+            _ = woken[0].signal.trySend(true)
+        }
     }
 
     pub fun removeWaiter(c: Channel<Bool>) {
-        waiters = waiters.filter { it !== c }
+        if takeWaiter(c) {
+            signalNext()
+        }
     }
 
     fun wakeWaiters() {
         if waiters.count == 0 {
             return
         }
-        for w in waiters {
-            _ = w.trySend(true)
+        let idle = woken.count == 0
+        var merged: List<Waiter> = []
+        var i = 0
+        var j = 0
+        while i < woken.count or j < waiters.count {
+            if j >= waiters.count or (i < woken.count and woken[i].ticket < waiters[j].ticket) {
+                merged.add(woken[i])
+                i += 1
+            } else {
+                merged.add(waiters[j])
+                j += 1
+            }
         }
+        woken = merged
         waiters = []
+        if idle {
+            signalNext()
+        }
     }
 
-    pub fun blocking(by: Int) {
+    // Keys blocked clients wait on: how many clients each, and how many
+    // of those are unblocked by the key's deletion (XREADGROUP).
+    var blockingKeys: Map<WatchKey, (Int, Int)> = [:]
+
+    pub fun blocking(by: Int, db: Int, keys: List<Bytes>, onNoKey: Bool) {
         blockedClients += by
+        for k in keys {
+            let w = WatchKey(db, k)
+            let (n, m) = blockingKeys[w] ?? (0, 0)
+            let nn = n + by
+            let mm = if onNoKey { m + by } else { m }
+            if nn <= 0 {
+                blockingKeys.remove(w)
+            } else {
+                blockingKeys[w] = (nn, mm)
+            }
+        }
+    }
+
+    fun blockingKeysOnNoKey(): Int {
+        var n = 0
+        for (_, c) in blockingKeys {
+            if c.1 > 0 {
+                n += 1
+            }
+        }
+        return n
     }
 
     pub fun clientGone() {
@@ -252,7 +321,8 @@ pub shared class Store(databases: Int = 16) {
     // Runs a blocking command; when it finds nothing to take (or a key of
     // another type), `signal` is told of the next write, under the same
     // lock, so the command's own run never wakes it and no write is missed.
-    pub fun runOrWait(db: Int, a: List<Bytes>, proto: Int, signal: Channel<Bool>): Reply {
+    pub fun runOrWait(db: Int, a: List<Bytes>, proto: Int, signal: Channel<Bool>, ticket: Int): Reply {
+        let head = takeWaiter(signal)
         let now = nowMillis()
         let r = runOne(db, a, proto, now)
         let waits = match r {
@@ -260,11 +330,13 @@ pub shared class Store(databases: Int = 16) {
             else -> keepsWaiting(r)
         }
         if waits {
-            waiters.add(signal)
-            // An empty reply tells the caller to wait on.
-            return Reply.NilArray
+            addWaiter(Waiter(ticket, signal))
         }
-        return r
+        if head {
+            signalNext()
+        }
+        // An empty reply tells the caller to wait on.
+        return if waits { Reply.NilArray } else { r }
     }
 
     // Whether a key a blocking command takes from now holds another type:
@@ -300,15 +372,20 @@ pub shared class Store(databases: Int = 16) {
         if spec.has("denyoom") and maxMemory > 0 and not freeMemory(now) {
             return Reply.Error("OOM command not allowed when used memory > 'maxmemory'.")
         }
-        let cx = Cx(dbs[db], now, proto)
+        let cx = Cx(dbs[db], now, proto, limits)
         let reply = runKeyed(cx, a, name) ?? runServer(db, a, name, proto, now)
         if spec.isWrite {
             let keys = keysOf(spec, a)
             for k in keys {
                 dbs[db].refresh(k)
             }
-            if not isError(reply) {
-                touchedKeys(db, keys)
+            // SORT writes only with STORE, to its last key.
+            let changed = if name == "sort" { keys.drop(1) } else { keys }
+            // A blocking command that found nothing changed nothing:
+            // waking the other blocked clients would only wake this one.
+            let idle = spec.has("blocking") and keepsWaiting(reply)
+            if not isError(reply) and not idle and changed.count > 0 {
+                touchedKeys(db, changed)
             }
             let d = dbs[db]
             for k in keys {
@@ -812,7 +889,7 @@ pub shared class Store(databases: Int = 16) {
             }
         }
         let body = s.body
-        let result = body(ScriptCall(keys, args, Cx(d, now, proto)))
+        let result = body(ScriptCall(keys, args, Cx(d, now, proto, limits)))
         match result {
             Ok(r) -> {
                 touchedKeys(db, keys)
@@ -847,7 +924,7 @@ pub shared class Store(databases: Int = 16) {
         }
         let uptime = (now - started) / 1000
         section("server", "redis_version:$REDIS_VERSION\r\ndovy_cache_version:$DOVY_CACHE_VERSION\r\nredis_mode:standalone\r\narch_bits:64\r\nprocess_id:0\r\ntcp_port:${config["port"] ?? "6379"}\r\nuptime_in_seconds:$uptime\r\nuptime_in_days:${uptime / 86400}\r\nhz:10\r\nexecutable:dovy-cache\r\n")
-        section("clients", "connected_clients:$connected\r\nblocked_clients:$blockedClients\r\nmaxclients:10000\r\n")
+        section("clients", "connected_clients:$connected\r\nblocked_clients:$blockedClients\r\ntotal_blocking_keys:${blockingKeys.count}\r\ntotal_blocking_keys_on_nokey:${blockingKeysOnNoKey()}\r\nmaxclients:10000\r\n")
         let used = memory
         section("memory", "used_memory:$used\r\nused_memory_human:${used / 1024}K\r\nused_memory_dataset:$used\r\nmaxmemory:$maxMemory\r\nmaxmemory_policy:${config["maxmemory-policy"] ?? "noeviction"}\r\nmem_allocator:dovy\r\n")
         section("persistence", "loading:0\r\nrdb_changes_since_last_save:0\r\nrdb_bgsave_in_progress:0\r\nrdb_last_save_time:$lastSave\r\naof_enabled:0\r\n")
@@ -934,6 +1011,8 @@ fun limitsOf(config: Map<String, String>): EncodingLimits {
         limitOf(config, "set-max-listpack-value", 64),
         limitOf(config, "zset-max-listpack-entries", 128),
         limitOf(config, "zset-max-listpack-value", 64),
+        limitOf(config, "stream-node-max-entries", 100),
+        limitOf(config, "stream-node-max-bytes", 4096),
     )
 }
 
@@ -947,3 +1026,5 @@ internal fun isWrongTypeReply(r: Reply): Bool = match r {
     Error(t) -> t.startsWith("WRONGTYPE")
     else -> false
 }
+
+internal value Waiter(ticket: Int, signal: Channel<Bool>)

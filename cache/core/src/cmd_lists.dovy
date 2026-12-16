@@ -138,6 +138,9 @@ pub fun cmdHIncrBy(c: Cx, a: List<Bytes>): Reply {
 
 pub fun cmdHIncrByFloat(c: Cx, a: List<Bytes>): Reply {
     let by = parseDouble(a[3]) ?? return notFloat()
+    if by != by or by == 1.0 / 0.0 or by == -1.0 / 0.0 {
+        return err("value is NaN or Infinity")
+    }
     let h = match hashAt(c, a[1], true) {
         Ok(h) -> h ?? return Reply.Integer(0)
         Err(e) -> return e
