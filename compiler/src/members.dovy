@@ -8,7 +8,7 @@
 // the output reads the same whatever finished first, and the same as
 // with `--jobs 1`.
 
-import driver.{colored, removeTree}
+import driver.{askedFeatures, colored, removeTree}
 import fs
 import os
 
@@ -215,8 +215,17 @@ internal fun membersEach(
     var mine = Channel<Bool>(1)
     mine.send(true)
     var at = 0
+    // What the command line asks of every member (12.7).
+    let asked = askedFeatures()
     for m in members {
         var named = args
+        if asked.names.count > 0 {
+            named.add("--features")
+            named.add(asked.names.join(","))
+        }
+        if asked.noDefault {
+            named.add("--no-default-features")
+        }
         named.add("--member")
         named.add(m)
         let argv = named

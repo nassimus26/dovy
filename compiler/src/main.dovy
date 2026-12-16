@@ -12,7 +12,7 @@
 // directory that holds it, crates/dovy_hir/src, until this compiler
 // carries its own.
 
-import driver.{writeUnit, projectSignatures}
+import driver.{writeUnit, projectSignatures, withFeaturesAsked, FeaturesAsked}
 import fs
 import hir.{collect, collectProject, Layout, Migration, ProjectScope, schemaDiff}
 import hir.expanded
@@ -93,7 +93,8 @@ internal fun savedUnit(preludeDir: String, text: String, texts: List<String>, sq
                     prefixes.add(dep.__slice(eq + 1, dep.byteCount))
                 }
             }
-            layout.scopes.add(ProjectScope(parts[0], parts[1], parts[2] == "1", parts[3] == "1", keys, prefixes))
+            let features = if parts.count > 5 and parts[5] != "" then parts[5].split(",") else []
+            layout.scopes.add(ProjectScope(parts[0], parts[1], parts[2] == "1", parts[3] == "1", keys, prefixes, features))
         } else if line.startsWith("embed ") {
             let parts = line.drop(6).split("\t")
             if parts.count > 2 {
@@ -206,6 +207,52 @@ fun main(given: List<String>): Int {
         args = given.drop(1)
         args.add("--offline")
     }
+    // `--features a,b` and `--no-default-features` (12.7) go with every
+    // command, before or after its name, up to a `--`.
+    var names: List<String> = []
+    var noDefault = false
+    var rest: List<String> = []
+    var i = 0
+    var own = true
+    while i < args.count {
+        let a = args[i]
+        if own and a == "--" {
+            own = false
+        }
+        if own and a == "--no-default-features" {
+            noDefault = true
+        } else if own and a == "--features" and i + 1 < args.count {
+            i += 1
+            for name in args[i].split(",") {
+                if name != "" {
+                    names.add(name)
+                }
+            }
+        } else if own and a.startsWith("--features=") {
+            for name in a.drop(11).split(",") {
+                if name != "" {
+                    names.add(name)
+                }
+            }
+        } else {
+            rest.add(a)
+        }
+        i += 1
+    }
+    // `add` reads `--features` as those of the dependency it adds.
+    if rest.count > 0 and rest[0] == "add" {
+        if names.count > 0 {
+            rest.add("--features")
+            rest.add(names.join(","))
+        }
+        names = []
+    }
+    let asked = FeaturesAsked(names, noDefault)
+    let command = rest
+    return withFeaturesAsked(asked) { commandOf(command) }
+}
+
+fun commandOf(args: List<String>): Int {
     if args.count >= 1 and args[0] == "build" {
         return buildCommand(args)
     }

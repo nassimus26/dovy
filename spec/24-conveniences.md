@@ -712,6 +712,106 @@ The lambdas are not run: the compiler reads them at compile time (13.5) and writ
 
 Status: relations are implemented for the relational kind: `@HasMany`, `@HasOne` and `@BelongsTo` on `sql.Rel<T>` fields, checked at compile time (the field's type against the kind, the related type's `@Table`, the key named by `by` against the side that holds it, and the `@Id` the key points at); `@Load` paths on repository methods, checked against the relations with the known ones listed, and `repo.load(x, path)` on `Crud` repositories; each level of a path is one `where key in (?)` query. `@Version` makes `update` compare and bump the version, returning `Conflict` when the row changed. Loading is a fact on the type where the compiler follows the value: the result of a repository method carries its `@Load` paths, `repo.load(x, "orders")` adds one to `x`'s, a parameter marked `@Loaded("orders")` has its paths, and `let`, `?` and `for` over the rows keep them, `orders.lines` giving each order its `lines`; there a loaded relation reads as its rows (`c.orders` is a `List<Order>`, `c.profile` a `Profile?`), reading the rows of one that is not loaded is a compile error, and `.value` on a loaded one is an error that says to drop it (`errors/loaded_relations.dovy`). A value whose loading is not followed (a lambda's parameter, an element read by index, a field, another function's result) keeps `Rel<T>`, read with `.value`, which fails at run time naming `@Load` when it was not loaded; `@Loaded("orders")` on a parameter is required, at compile time, of a function that reads `p.orders.value`. `@ManyToMany(through = "links")` reads the link table's `by` and `to` columns (by default `<row>Id` and `<related>Id`) in one query and the related rows in a second, both ways and nested in paths; `@Embedded` stores a value's fields as columns named after the field then the value's field (`address.city` is `addressCity`), read, written and queried by that name (`findByAddressCity`) (`run/object_mapping.dovy`). `owned = true` on `@HasMany` and `@HasOne` makes the related rows part of the aggregate: `insert`, `update` and `save` write the rows of each loaded owned relation under the parent's key (whatever key the rows were given), insert the new ones, update the others and delete the rows no longer listed, nested owned relations first; a relation that was not loaded is left as it is; `delete` and `deleteAll` delete the owned rows, deepest first, before the parent; owned rows need an `@Id`, and `owned` on `@BelongsTo` or `@ManyToMany` is an error (`run/owned_aggregates.dovy`). Typed queries: `repo.query()` gives a `sql.Query<T>` with `filter`, `orderBy`, `orderByDescending`, `load`, `limit`, `offset`, `list`, `first`, `count` and `exists`; a lambda written where `sql.Where<T>` or `sql.Column<T>` is expected is checked over a `T`, never run, and read by the compiler into SQL: fields and `@Embedded` paths become columns, comparisons, `and`, `or`, `not`, arithmetic, `== null`, `contains`, `startsWith` and `endsWith` (as `like` with the text escaped), `lower`, `upper` and `list.contains(it.x)` (as `in`) their SQL, `it.orders.value.any { o -> ... }` and `all` on a `@HasMany` or `@HasOne` relation an `exists` (or `not exists`) over the related rows joined by the relation's key, columns qualified by their table, and every part that does not read the row a parameter evaluated where the query is built; anything else is an error naming it (`run/typed_queries.dovy`, the same output against PostgreSQL 16). The in-memory driver reads `exists (select ...)` with the enclosing row in scope, and `table.column`. Not yet: snapshots for partial updates, alternatives, `count` of a relation inside a typed query, and `@BelongsTo` there.
 
+### Versions, timestamps and lifecycle
+
+The object mapping takes the features that every major ORM converged on, each in the form that fits immutable values and code that can be read: nothing happens behind the program's back, and what a write does is written in the type.
+
+```kotlin dovy
+@Table("accounts")
+@SoftDelete                                       // delete marks the row; reads skip it
+value Account(
+    @Id(generated = true) id: Int,
+    @TenantId tenant: String,                     // every query is scoped to the current tenant
+    owner: String,
+    balance: Decimal,
+    @Version version: Int = 0,                    // optimistic locking
+    @CreatedAt createdAt: Instant = Instant(0),   // set once, by `insert`
+    @UpdatedAt updatedAt: Instant = Instant(0),   // set by every write
+    @CreatedBy createdBy: String? = null,         // the auditor in context
+    @UpdatedBy updatedBy: String? = null,
+    @DeletedAt deletedAt: Instant? = null,        // when `delete` marked it
+) {
+    @BeforeWrite
+    internal fun normalized(): Account = self.copy(owner = owner.trim())
+}
+```
+
+**`@Version`: optimistic locking.** A field `@Version` of type `Int` makes every write of the row conditional on the version it was read with, as JPA's `@Version`, Entity Framework's concurrency tokens, Rails' `lock_version`, Ecto's `optimistic_lock` and GORM's `optimisticlock` do:
+
+- `insert` writes the version given (0 by default). `update(x)` adds `where version = ?` with `x`'s version and sets it one higher; when no row matches, it returns `Err(Conflict)` if the row still exists (another writer changed it since it was read) and `Err(NotFound)` if it does not. `save(x)` does the same for a row that exists, and returns the row as written, with its new version, so a value saved twice in a row needs no read in between.
+- `remove(x)` deletes the row `x` was read as: `where id = ? and version = ?`, `Err(Conflict)` when it changed since. `delete(id)` stays unconditional, since it has no version to compare.
+- Owned rows (`owned = true`) are part of their parent's aggregate, so writing an aggregate bumps the parent's version whatever changed inside it: two writers changing different lines of one order conflict, as an aggregate requires.
+- Bulk writes through a typed query (`query().filter { ... }.set { ... }.update()`, below) bump the version of every row they change, so a value read before them is refused afterwards.
+- At most one field is `@Version`; it is an `Int`, not the `@Id`, and not inside an `@Embedded` value. Anything else is a compile error naming the field.
+- A conflict is an ordinary error value: `@Transactional @Retry(on = DbErrorKind.Conflict)` retries the whole transaction, re-reading the row, and `test.conflict(repo)` in tests (24.10) makes the next write of a row conflict, so the handling code is tested.
+
+**Timestamps and auditing.** `@CreatedAt` and `@UpdatedAt` on `Instant` fields, as in Spring Data's auditing, Hibernate's `@CreationTimestamp`, Django's `auto_now_add` and `auto_now`, Rails' and Ecto's timestamps and GORM's `CreatedAt`/`UpdatedAt`: `insert` sets both, every update sets `@UpdatedAt` and never writes `@CreatedAt`, and the row returned by `insert` and `save` carries the values written. `@CreatedBy` and `@UpdatedBy` (a `String`, or nullable) take the auditor of the database (`db.asAuditor(user) { ... }`, a context value set for a request, for instance from its authenticated user, 24.5, and seen by the tasks it starts). The time is the clock in context (a `TestClock` in tests), so a test can assert the exact stamps.
+
+**Lifecycle hooks.** An `internal` (or `pub`) method of the row type marked `@BeforeInsert`, `@BeforeUpdate` or `@BeforeWrite` (both) takes no parameter and returns the row to write, `T` or `Result<T>`: the repository writes what it returns, and an `Err` stops the write. They replace JPA's `@PrePersist`/`@PreUpdate`, Rails' `before_save`, GORM's `BeforeSave` and Django's `pre_save` signal, without their mutation: the hook gives a new value, so the caller's value never changes under it. Since values check their constraints when they are made (24.1), a row that breaks one never reaches the database, which is what Ecto's changesets and Rails' validations add to those ORMs. After a write, events are the hook (24.9): a repository whose type is marked `@Events` publishes `Inserted<T>`, `Updated<T>` and `Deleted<T>` after the transaction commits, as Spring Data's `@DomainEvents` and Django's `post_save` do, never inside it.
+
+### Soft deletes, tenants and filters
+
+**Soft delete.** `@SoftDelete` on a type, with one field marked `@DeletedAt` (an `Instant?`), makes `delete`, `deleteAll`, `remove` and derived `delete...By` queries set that field to the current time instead of removing the row, and every read the repository generates (`find`, `get`, `all`, `count`, `exists`, derived queries, relation loads and typed queries) skips the rows that have it, as Hibernate's `@SoftDelete`, GORM's `DeletedAt`, Rails' `discard` and Entity Framework's query filters do. A soft-deleted type's repository also gets `restore(id)`, which clears the mark, `purge(id)`, which removes the row for good, and `allDeleted()`. An `@Query` runs exactly the SQL written, so it sees deleted rows unless its SQL says otherwise.
+
+**Tenants.** A field marked `@TenantId` holds the tenant a row belongs to, as Hibernate's `@TenantId` and Entity Framework's tenant filters do. The tenant comes from the database's context, `db.forTenant(t) { ... }`: `insert` writes it into the row (whatever the value held), and every read, update and delete the repository generates is limited to it, so code cannot read or change another tenant's rows by mistake. A write or read of a tenant-scoped type with no tenant in context is `Err(Driver)` naming `forTenant`, never every tenant's rows. Like soft deletes, the filter applies to generated SQL; an `@Query` must name the tenant itself, and `dovy db queries` marks the `@Query` methods of a tenant-scoped type that do not.
+
+**Named filters.** `@Filter("active", "status <> 'closed'")` on a type declares a condition every generated read adds, as Entity Framework 10's named query filters and Hibernate's `@Filter`; `repo.without("active") { ... }` reads without it, and the condition is checked against the schema like an `@Query`.
+
+### Bulk writes, aggregates and keyset pages
+
+**Bulk writes.** A typed query writes every row it selects in one statement, as Entity Framework's `ExecuteUpdate`/`ExecuteDelete`, Django's `update()` and jOOQ's `update` do: `query().filter { it.stock == 0 }.delete()` and `query().filter { it.price > limit }.set { it.price }.to { it.price * 2 }.set { it.active }.to { false }.update()` give the number of rows changed. The column and the value are read by the compiler like `filter`'s: `set` names a field, and `to` gives an expression over the row or a value from outside, a parameter. The filters of the type apply (soft deletes, tenants), `@Version` is bumped and `@UpdatedAt` set, and `delete` on a soft-deleted type marks the rows.
+
+**Aggregates.** `count()` and `exists()` are joined by `sum`, `avg`, `min` and `max` over a column, as Django's `aggregate`, Prisma's `aggregate` and SQLAlchemy's `func` do: `orders.query().filter { it.customerId == id }.sum { it.total }` is `select sum(total) ...`, giving a `Result<f64?>` (null over no rows; `sumInt` and `minInt`/`maxInt` give an `Int?` for whole numbers). Grouping is `groupBy { it.category }.count()` giving `Result<Map<K, Int>>`, and `groupBy { ... }.sum { ... }` a `Map<K, f64>`.
+
+**Keyset pages.** `Page` reads by offset, which grows slower with each page and shifts when rows are added. A typed query ordered by a unique key reads by position instead, as Spring Data's `ScrollPosition`, Prisma's cursors and jOOQ's `seek` do: `query().orderBy { it.id }.after { lastId }.limit(50).list()` adds `where id > ?`, and a `Window<T>` (`scroll(size, after)`) gives the rows with the position of the next window.
+
+### Converters, encrypted columns, history and caching
+
+**Converters.** A field of a type the drivers do not know is stored through a converter, as JPA's `AttributeConverter`, Entity Framework's value converters, SQLAlchemy's `TypeDecorator`, Exposed's column types and Diesel's `ToSql`/`FromSql` do: a type that implements `sql.Convert<C>` (`toColumn(): C` and `static fromColumn(c: C): Result<Self, DbError>`, `C` a column type) is stored as `C`; `@Convert(Json)` stores any `@Derive(Json)` value as JSON text, and `@Convert(Separated(","))` a `List<String>` as one string. A converter is chosen at compile time from the field's type, so it costs one call per value.
+
+**Encrypted columns.** `@Encrypted` on a `String` or `Bytes` field stores it encrypted with AES-256-GCM under the key named in the configuration (24.3, `sql.encryption.key`, a secret), as Rails' `encrypts` does: reads decrypt, writes encrypt, and the column never holds the clear text. `@Encrypted(deterministic = true)` uses AES-SIV, so equal values give equal ciphertexts and derived queries on the field (`findByEmail`) still work; the default, random encryption, refuses such a query at compile time. Keys rotate: `sql.encryption.previous` lists the keys still read.
+
+**History.** `@History` on a type keeps every version of its rows, as Hibernate Envers' `@Audited`, Hibernate 7's `@Temporal` and SQL:2011 system-versioned tables in Entity Framework do: each write copies the row as it was into `<table>_history` with the period it held (`validFrom`, `validTo`) and the auditor, in the same transaction. The repository gets `history(id)`, every version of one row, and `asOf(time)`, a typed query over the rows as they were at that time. Over Dovy's database, which keeps row versions for its own transactions, `@History` reads them instead of copying, and `asOf` is a read at that commit.
+
+**Caching.** `@Cached(ttl = 5.minutes)` on a type keeps the rows `find` and `get` read in a cache shared by the program (24.7, over Dovy-Cache when configured), as Hibernate's second-level cache does; every write through the repository evicts the row after commit, and `@Cached(queries = true)` caches derived queries too, evicted by any write to the table.
+
+**Read replicas.** `sql.Routed(primary, replicas)` is a `Database` that sends `readOnly` transactions (24.6) and reads outside a transaction to a replica, and everything else to the primary, as Django's database routers, Rails' `connects_to` and Prisma's read replicas do. A read that follows a write in the same request reads the primary (`stickiness`, 1 second by default), so a client sees its own writes.
+
+**Composite and natural keys.** `@Id` on an `@Embedded` value makes the key composite, as JPA's `@EmbeddedId` and Diesel's composite keys do: `Crud<T, K>`'s `K` is that value. `@NaturalId` marks a unique business key besides the generated one, as Hibernate's `@NaturalId`: the repository gets `getByNaturalId` and `findByNaturalId`, cached with the row when the type is `@Cached`.
+
+**Compared with the ORMs it learns from.**
+
+| Feature | Where it comes from | In Dovy |
+|---|---|---|
+| Optimistic locking | JPA `@Version`, EF concurrency tokens, Rails `lock_version`, Ecto, GORM | `@Version`, `Conflict`, `remove(x)` |
+| Pessimistic locking | JPA `LockModeType`, `select for update` | `lock(id, mode)` on `SqlRepository` |
+| Auditing | Spring Data `@CreatedDate`..., Hibernate timestamps, Django `auto_now`, Rails timestamps | `@CreatedAt`, `@UpdatedAt`, `@CreatedBy`, `@UpdatedBy` |
+| Lifecycle callbacks | JPA `@PrePersist`, Rails callbacks, GORM hooks, Django signals | `@BeforeInsert`, `@BeforeUpdate`, `@BeforeWrite`, events after commit |
+| Validation before writing | Ecto changesets, Rails validations, Django `full_clean` | constraints checked when a value is made (24.1) |
+| Soft delete | Hibernate `@SoftDelete`, GORM `DeletedAt`, Rails `discard` | `@SoftDelete`, `restore`, `purge` |
+| Multi-tenancy | Hibernate `@TenantId`, EF query filters | `@TenantId`, `db.forTenant` |
+| Global filters | EF named query filters, Hibernate `@Filter`, Rails `default_scope` | `@Filter`, `without` |
+| Bulk update and delete | EF `ExecuteUpdate`, Django `update()`, jOOQ | `query()...set { }.to { }.update()`, `delete()` |
+| Aggregates and grouping | Django `aggregate`/`annotate`, Prisma `groupBy` | `sum`, `avg`, `min`, `max`, `groupBy` |
+| Keyset pagination | Spring Data `ScrollPosition`, Prisma cursors, jOOQ `seek` | `after`, `scroll`, `Window<T>` |
+| Typed query builder | jOOQ, Exposed DSL, SQLAlchemy Core, Diesel, LINQ | lambdas compiled to SQL (`query()`) |
+| Compile-time checked SQL | Diesel, sqlx, jOOQ codegen | `@Query` checked against `migrations/` |
+| Derived queries | Spring Data | method names, one parser for every store |
+| Loading plans, no N+1 | JPA entity graphs, Prisma `include`, Ecto `preload` | `@Load`, `load`, loading in the type |
+| Cascades, orphan removal | JPA `cascade`/`orphanRemoval`, Prisma nested writes | `owned = true` |
+| Embedded values | JPA `@Embeddable`, EF complex types | `@Embedded` |
+| Inheritance | JPA single table / joined | enums with `@Discriminator`, classes |
+| Converters | JPA `AttributeConverter`, EF value converters | `sql.Convert<C>`, `@Convert` |
+| Encrypted columns | Rails `encrypts` | `@Encrypted`, deterministic or not |
+| History | Hibernate Envers, EF temporal tables | `@History`, `history`, `asOf` |
+| Second-level cache | Hibernate L2 cache | `@Cached` on a type |
+| Read replicas | Django routers, Rails `connects_to`, Prisma replicas | `sql.Routed` |
+| Migrations from the model | Django `makemigrations`, EF migrations, Prisma migrate | `dovy db diff` |
+| Projections, DTOs | Spring Data projections, MapStruct | projections (above), `@Mapper` (24.11) |
+| Lazy loading | Hibernate proxies, EF lazy loading, Django | left out on purpose: a hidden query behind a field read |
+
+Status (2026-12-16): implemented for the relational kind, in both compilers: `@Version` (checked: one field, an `Int`, not the key, not embedded; `save` returns the row with its new version; `remove(x)` refuses a stale row with `Conflict`), `@CreatedAt`, `@UpdatedAt`, `@CreatedBy` and `@UpdatedBy` (from the clock in context and `db.asAuditor`), `@BeforeInsert`, `@BeforeUpdate` and `@BeforeWrite`, `@SoftDelete` with `@DeletedAt` (`delete`, `deleteAll`, `remove` and derived deletes mark the row; `find`, `get`, `all`, `count`, `exists`, derived queries and typed queries skip it; `restore`, `purge`, `allDeleted`), `@TenantId` with `db.forTenant`, and in typed queries `delete()`, `set { ... }.to { ... }` with `update()` (bumping `@Version`, setting `@UpdatedAt`, marking soft-deleted rows), `sum`, `avg`, `min`, `max` and `after` (`run/orm_features.dovy`, `errors/orm_features.dovy`). Not yet: relation loads skipping soft-deleted related rows, named filters, `groupBy`, `scroll`, converters, encrypted columns, history, caching, read replicas, composite and natural keys, events after commit, `@Retry(on = ...)` and `test.conflict`.
+
 ### Writing your own data layer
 
 Repositories, derived queries and object mapping live in the first-party `sql` package (17.1): released with the toolchain, versioned on its own, and compiled into a program only when it uses them (23.7). They use nothing a third-party package cannot:
@@ -862,6 +962,40 @@ events.publish(OrderPlaced(order.id, order.total))
 - `TestClient(wire<TodoApi>(with = [...]))` sends requests to controllers in process, with no network, and returns typed responses ([chapter 19](19-testing.md)).
 - `test.database()` provides an empty database with the migrations applied, rolled back after the test.
 - `test.clock` drives `@Every`, `@Cron`, `@Cached` expiry, `@Timeout` and `@Retry` delays, so none of them makes a test wait.
+
+## 24.11 Mapping between types
+
+Copying a row into the value an API returns, a form into a command, or one service's message into another's is code that nobody wants to write and everybody gets wrong when a field is added. Java has MapStruct for it; Dovy has `@Mapper`, written and checked at compile time like a repository, so a mapping costs what the hand-written copy costs and a field left unmapped is a compile error.
+
+```kotlin dovy
+@Mapper
+trait OrderMapper {
+    @Map("customerName = customer.name", "lineCount = countLines()")   // a path into the source; a method of the mapper
+    @Ignore("note")                                                     // the target's default
+    fun toDto(o: Order): OrderDto
+
+    fun toLine(l: OrderLine): LineDto                    // used for every `OrderLine` met above
+
+    fun countLines(o: Order): Int = o.lines.count
+
+    @InverseOf("toDto")
+    fun fromDto(d: OrderDto): OrderDraft
+
+    fun applied(patch: OrderPatch, @Target o: Order): Order    // a copy of `o` with the fields of `patch`
+}
+
+let mapper = OrderMapperImpl()
+let dto = mapper.toDto(order)
+```
+
+- **Each field of the target** (the result type, a value or class with a header) gets, in this order: the source path a rule of `@Map` names (`"customerName = customer.name"`); the result of the mapper's method a rule names (`"lineCount = countLines()"`), called with the method's sources; or the source's field of the same name. `@Map` takes up to eight rules, and `@Ignore` up to eight fields. With several source parameters, a path starts with the parameter's name (`"by = stamp.by"`), and a name found in two sources is an error that asks for a rule. A field none of these gives is a compile error naming it and the nearest source field, unless `@Ignore("field")` leaves it to its default (and `@Ignore` on a field without a default is an error).
+- **Types are converted by the mapper's own methods.** When the source and target fields have the same type, or the target is the nullable of the source, the value is copied. Otherwise the mapper's method from the one to the other is called (a method of one parameter, of the source's type, returning the target's), and lists (`List<OrderLine>` to `List<LineDto>`) and nullables (`Customer?` to `CustomerDto?`) are mapped element by element through it. Nested values are mapped this way, at any depth. Anything else is a compile error that says which method to add.
+- **Updating.** A parameter marked `@Target` is the value to update: the result is its `copy(...)` with every field that the other sources give, and the fields they do not have are kept, so a partial form updates a row without writing the others (MapStruct's `@MappingTarget`, for immutable values).
+- **Inverse.** `@InverseOf("toDto")` maps back with the renames of `toDto` turned around; a rule whose path goes into a nested value (`customerName = customer.name`) is not reversible, and is an error when the inverse's result has that field (`customer`), to fix with a rule of its own.
+- **Strictness.** By default a source field no target field uses is allowed; `@Mapper(strict = true)` makes it an error too, unless `@IgnoreSource("field")` says it is left out on purpose, so a field added to an entity cannot be forgotten in its DTO.
+- **No reflection at run time, no framework.** The generated class `OrderMapperImpl` is plain Dovy, shown in the editor's generated-code view, with one constructor call per mapped value. A mapper is a component (24.4): `wire` provides it, and its methods may be `@Transactional` or call repositories, since they are ordinary methods.
+
+Status (2026-12-16): implemented in both compilers: `@Mapper` traits with `@Map` rules (paths and methods), `@Ignore`, fields by name, several sources, conversion through the mapper's methods for values, lists and nullables, `@Target` updates, `@InverseOf` and `strict` with `@IgnoreSource`, with the errors above (`run/mappers.dovy`, `errors/mappers.dovy`). Not yet: sets, enums mapped by variant name, and mappers as components of `wire`.
 
 ---
 

@@ -1,0 +1,35 @@
+Ada| v0 by ada at true
+Err(an account opens with a balance of 0 or more)
+v1 by bob, created by ada, later true
+stored v1 25 true true
+Err(the row of `accounts` with the key 1 was changed since it was read)
+Err(the row of `accounts` with the key 1 was changed since it was read)
+v2
+true
+Ok(0)
+true
+false
+3 null false
+2
+[keep]
+[draft one, draft two, old]
+[keep]
+true
+[keep, draft one]
+true
+[old]
+2
+Err(no tenant in context: run this inside `db.forTenant(t) { ... }`)
+[blue blue one] null 1
+false
+0
+Err(no row of `tasks` has the key 1)
+[red red one, red red two]
+2
+2
+[1 pen 3 v0 true, 2 dear 9 v1 true, 3 dear 6 v1 true, 4 cap 2 v0 true]
+2
+11 14 5.5 2 9
+null
+[4]
+[2]

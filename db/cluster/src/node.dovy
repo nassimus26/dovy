@@ -399,7 +399,7 @@ pub shared class ClusterDatabase(
             while true {
                 let first = held ?? (backlog.take() ?? break)
                 held = null
-                if not first.snapshot and not node.isReady(first.group) {
+                if not first.snapshot and node.mustHold(first.group) {
                     node.hold(first)
                     node.settleHeld()
                     continue
@@ -408,7 +408,7 @@ pub shared class ClusterDatabase(
                 if not first.snapshot {
                     while batch.count < 128 {
                         let more = backlog.tryTake() ?? break
-                        if not more.snapshot and not node.isReady(more.group) {
+                        if not more.snapshot and node.mustHold(more.group) {
                             node.hold(more)
                             continue
                         }
@@ -587,6 +587,11 @@ pub shared class ClusterDatabase(
     // applied everything committed before the read. Otherwise the leader
     // it knows of, 0 when none, so the caller asks there.
     internal fun readLeader(range: Int): Int {
+        // A node that leads a range it holds no state of yet answers no
+        // read: it hands the lead on (see openMissing).
+        if not isReady(range) {
+            return 0
+        }
         let index = service.read(range, limit = Duration(1000000000)) ?? return service.status(range)?.leader ?? 0
         state.waitFor(range, index)
         return id
@@ -798,8 +803,8 @@ pub shared class ClusterDatabase(
     internal fun serveProposal(r: Request): Result<Bytes, String> {
         let req = binary.decode<ProposeRequest>(r.payload).ok() ?? return Err("not a proposal")
         let status = service.status(req.range) ?? return Ok(binary.encode(VoteReply(0, false, false, "no range ${req.range} here")))
-        if status.leader != id {
-            return Ok(binary.encode(VoteReply(status.leader, false, false)))
+        if status.leader != id or not isReady(req.range) {
+            return Ok(binary.encode(VoteReply(if status.leader != id { status.leader } else { 0 }, false, false)))
         }
         let prep = req.entry.prepare
         load.record(req.range, if prep != null and not prep.writes.isEmpty { prep.writes[0].key } else { null })
@@ -1039,8 +1044,32 @@ pub shared class ClusterDatabase(
     // instead let it lead the range and lose commits.
     internal fun openMissing() {
         for r in layout().rangesOf(id) {
-            if service.status(r.id) == null and not isReady(r.id) {
-                service.open(r.id, [])
+            if isReady(r.id) {
+                continue
+            }
+            let st = service.status(r.id)
+            if st == null {
+                // With the range's replicas as its voters, as the nodes that
+                // applied the split started it: a member that knows no
+                // voters would never stand for leader, and a range whose
+                // other replicas were lost could elect none.
+                service.open(r.id, r.replicas)
+                continue
+            }
+            // A member without the range's state fetches it from the leader,
+            // whether or not entries wait for it; one that leads without it
+            // hands the lead to another replica.
+            if st.leader == id {
+                for other in r.replicas {
+                    if other != id {
+                        service.transferLeader(r.id, other)
+                        break
+                    }
+                }
+            } else if not held.groups().contains(r.id) and not coveredHere(r) and copyFromLeader(r.id) == "" {
+                // (Entries held for it are the applier's to settle, in
+                // order, after the batch that brings them.)
+                held.markReady(r.id)
             }
         }
     }
@@ -1056,6 +1085,11 @@ pub shared class ClusterDatabase(
         }
         return false
     }
+
+    // Whether a committed entry of `group` waits in `held`: the group has
+    // no state yet, or older entries of it still wait there (it applies in
+    // log order).
+    internal fun mustHold(group: Int): Bool = not isReady(group) or held.groups().contains(group)
 
     internal fun hold(c: Committed) {
         held.add(c)
@@ -1211,7 +1245,7 @@ pub shared class ClusterDatabase(
         var out = List<String>()
         for r in layout().ranges {
             let st = service.status(r.id) ?? continue
-            out.add("r${r.id}:${st.role} t${st.term} L${st.leader} c${st.commit} m${st.membership}")
+            out.add("r${r.id}:${st.role}${if isReady(r.id) { "" } else { " (no state yet)" }} t${st.term} L${st.leader} c${st.commit} m${st.membership}")
         }
         return out.join(" ")
     }
@@ -1256,6 +1290,15 @@ pub shared class ClusterDatabase(
                 }
             }
         }
+        // Groups whose voters a fault left out of line with the layout (a
+        // removal recorded, then its change of voters lost): the layout's
+        // replicas are the voters.
+        for r in layout().ranges {
+            let def = layout().range(r.id) ?? continue
+            if def.replicas.all({ live.isEmpty or live.contains(it) }) {
+                _ = changeVoters(def.id, def.replicas)
+            }
+        }
         // Ranges a fault left with fewer replicas than their factor gain
         // replicas on the live nodes that hold the fewest ranges.
         // (Nodes started without the database label are all taken as live.)
@@ -1271,6 +1314,10 @@ pub shared class ClusterDatabase(
                 moves += 1
             }
         }
+        // Every node is told the coordinator's layout, so a view a lost
+        // message left behind (a node a range left, one that was down)
+        // catches up within a repair.
+        tell(layout())
         return Ok(moves)
     }
 
@@ -1523,11 +1570,36 @@ pub shared class ClusterDatabase(
         }
         let next = def.replicas.filter({ it != from })
         recordReplicas(range, next)?
-        changeVoters(range, next)?
+        match changeVoters(range, next) {
+            Ok(_) -> {}
+            Err(e) -> {
+                // The layout no longer lists `from` but its group still
+                // does: the repair loop brings the voters in line later.
+                tellChange(range, def.gen)
+                return Err(e)
+            }
+        }
         let old = nodeOf(from) ?? return Ok(true)
         _ = on.call(old, "dovydb.drop", binary.encode(SnapshotRequest(range)), limit)
-        _ = refreshLayout(leaders.get(range))
+        tellChange(range, def.gen)
         return Ok(true)
+    }
+
+    // After a change of range `range`'s replicas: learn it from the range's
+    // leader (waiting a little for the entry to apply there), then tell
+    // every node, the one that left included, since the range's leader
+    // tells the others only while it leads.
+    internal fun tellChange(range: Int, gen: Int) {
+        var tries = 0
+        while tries < 20 {
+            _ = refreshLayout(leaders.get(range))
+            if (layout().range(range)?.gen ?? gen + 1) > gen {
+                break
+            }
+            sleep(Duration(50000000))
+            tries += 1
+        }
+        tell(layout())
     }
 
     internal fun recordReplicas(range: Int, next: List<Int>, leaving: Int = 0, factor: Int = 0): Result<Unit, DbError> {
@@ -1543,6 +1615,15 @@ pub shared class ClusterDatabase(
                 return Ok(Unit)
             }
             tries += 1
+            // The first proposal may have been applied after all: then the
+            // layout already says so and there is nothing to propose again.
+            if reply.unknown {
+                _ = refreshLayout(leaders.get(range))
+                let now = layout().range(range)
+                if now != null and now.replicas == next and now.leaving == leaving {
+                    return Ok(Unit)
+                }
+            }
             if not reply.unknown or tries >= 5 {
                 return Err(DbError(DbErrorKind.Io, "range $range did not record its new replicas: ${reply.error}"))
             }
@@ -1620,9 +1701,15 @@ pub shared class ClusterDatabase(
     // The leader of a range: change its voters, waiting for the change.
     internal fun serveMembers(r: Request): Result<Bytes, String> {
         let req = binary.decode<MembersRequest>(r.payload).ok() ?? return Err("not a members request")
-        let leader = service.status(req.range)?.leader ?? 0
+        let st = service.status(req.range)
+        let leader = st?.leader ?? 0
         if leader != id {
             return Ok(binary.encode(VoteReply(leader, false, false)))
+        }
+        // Already the voters (asked again, or by the repair): nothing to do.
+        let now = st?.membership
+        if now != null and now.outgoing.isEmpty and now.voters.sorted() == req.voters.sorted() {
+            return Ok(binary.encode(VoteReply(id, true, true)))
         }
         let p = service.changeMembers(req.range, req.voters)
         return Ok(binary.encode(VoteReply(id, true, p.error == null, p.error ?? "")))
@@ -2267,7 +2354,13 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
         let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
         // `before` of a replicas entry is the replica a move takes out next.
         // Its `factor`, when not 0, is the range's new replication factor.
-        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before, if e.factor > 0 { e.factor } else { def.factor })))?
+        // An entry that changes nothing (a proposal made again because its
+        // outcome was not learned) leaves the range and its gen alone.
+        let factor = if e.factor > 0 { e.factor } else { def.factor }
+        if e.replicas == def.replicas and e.before == def.leaving and factor == def.factor {
+            return Ok(true)
+        }
+        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before, factor)))?
         return Ok(true)
     }
     if e.kind == 2 {
