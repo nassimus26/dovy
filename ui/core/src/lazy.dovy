@@ -18,9 +18,10 @@ pub fun LazyColumn<T, K: Hash>(
     gap: f32 = 0,
     estimate: f32 = 48,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
     content: (T) -> Unit,
 ) {
-    lazyContainer(items, key, label, true, 1, gap, estimate, modifier, content)
+    lazyContainer(items, key, label, true, 1, gap, estimate, modifier, site, content)
 }
 
 /// A horizontal list that builds only what is seen.
@@ -31,9 +32,10 @@ pub fun LazyRow<T, K: Hash>(
     gap: f32 = 0,
     estimate: f32 = 120,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
     content: (T) -> Unit,
 ) {
-    lazyContainer(items, key, label, false, 1, gap, estimate, modifier, content)
+    lazyContainer(items, key, label, false, 1, gap, estimate, modifier, site, content)
 }
 
 /// A grid of `columns` items a row, scrolling vertically, that builds only
@@ -47,9 +49,10 @@ pub fun LazyGrid<T, K: Hash>(
     gap: f32 = 0,
     estimate: f32 = 48,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
     content: (T) -> Unit,
 ) {
-    lazyContainer(items, key, label, true, max(1, columns), gap, estimate, modifier, content)
+    lazyContainer(items, key, label, true, max(1, columns), gap, estimate, modifier, site, content)
 }
 
 internal fun lazyContainer<T, K: Hash>(
@@ -61,10 +64,11 @@ internal fun lazyContainer<T, K: Hash>(
     gap: f32,
     estimate: f32,
     modifier: Modifier,
+    site: Int,
     content: (T) -> Unit,
 ) {
     let w = win()
-    let e = w.emit(K_LAZY, modifier)
+    let e = w.emit(K_LAZY, modifier, site)
     let keyAt: (Int) -> u64 = { i -> bitsOf(key(items[i]).hash()) }
     var p = w.lazies.find(w.arena.props[Int(e)])
     if p == null {
