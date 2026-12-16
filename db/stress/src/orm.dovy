@@ -29,6 +29,7 @@ import sql.{Crud, Migration, DbError, DbErrorKind}
 import postgres
 import dovydb.*
 import dovydb_server.{PgServer}
+import os
 
 pub value OrmConfig(
     pub clients: Int = 16,
@@ -196,19 +197,8 @@ pub fun orm(dir: String, c: OrmConfig): Report {
         }
     }
     let admin = connectTo(server.port).ok() ?? fail("connect")
-    let made = admin.apply([Migration("0001_bank.sql", "create table orm_accounts (id int primary key, balance int not null, version int not null); create table orm_transfers (id int primary key, src int not null, dst int not null, amount int not null); create table orm_fees (id int primary key, account int not null, amount int not null)")])
-    if made.ok() == null {
-        stats.failure("migration: ${made}")
-    }
+    setupBank(admin, c, stats)
     let setup = serviceOn(admin)
-    var opening = List<Account>()
-    for i in 0..<c.accounts {
-        opening.add(Account(i, c.opening))
-    }
-    match AccountRepoImpl(admin).insertAll(opening) {
-        Ok(_) -> {}
-        Err(e) -> stats.failure("accounts: ${e.message}")
-    }
     // A write inside a read-only transaction is refused, and changes
     // nothing.
     if setup.sneakyWrite().ok() != null {
@@ -243,7 +233,7 @@ pub fun orm(dir: String, c: OrmConfig): Report {
                     }
                     continue
                 }
-                serviceCall(service, c, rng, ledger, stats)
+                _ = serviceCall(service, c, rng, ledger, stats)
             }
             _ = conn
         }
@@ -270,7 +260,7 @@ pub fun orm(dir: String, c: OrmConfig): Report {
 
 // One service call by a client: a transfer, one that fails half way, or
 // one with a fee; retried as a whole on a conflict.
-internal fun serviceCall(service: BankService, c: OrmConfig, rng: Rng, ledger: OrmLedger, stats: Stats) {
+internal fun serviceCall(service: BankService, c: OrmConfig, rng: Rng, ledger: OrmLedger, stats: Stats): Bool {
     let from = rng.next(c.accounts)
     var to = rng.next(c.accounts - 1)
     if to >= from {
@@ -298,21 +288,25 @@ internal fun serviceCall(service: BankService, c: OrmConfig, rng: Rng, ledger: O
                     }
                     stats.latency(now() - began)
                     stats.count("transfers")
-                    return
+                    return true
                 }
                 Err(e) -> {
                     if transient(e) {
                         stats.count("conflicts retried")
                         continue
                     }
+                    if lost(e) {
+                        stats.count("outcome unknown: connection lost")
+                        return false
+                    }
                     if e.message.contains("not enough money") {
                         ledger.refuse(id)
                         stats.count("refused: not enough money")
-                        return
+                        return true
                     }
                     ledger.refuse(id)
                     stats.failure("transfer with a fee $id: ${e.message}")
-                    return
+                    return true
                 }
             }
         }
@@ -321,31 +315,43 @@ internal fun serviceCall(service: BankService, c: OrmConfig, rng: Rng, ledger: O
                 ledger.ack(id, from, to, amount)
                 stats.latency(now() - began)
                 stats.count("transfers")
-                return
+                return true
             }
             Err(e) -> {
                 if e.message.contains("half way on purpose") {
                     ledger.refuse(id)
                     stats.count("rolled back half way")
-                    return
+                    return true
                 }
                 if e.message.contains("not enough money") {
                     ledger.refuse(id)
                     stats.count("refused: not enough money")
-                    return
+                    return true
                 }
                 if transient(e) {
                     stats.count("conflicts retried")
                     continue
                 }
+                if lost(e) {
+                    stats.count("outcome unknown: connection lost")
+                    return false
+                }
                 ledger.refuse(id)
                 stats.failure("transfer $id: ${e.message}")
-                return
+                return true
             }
         }
     }
     ledger.refuse(id)
     stats.count("given up after 50 conflicts")
+    return true
+}
+
+// A connection that broke: the server went away, so the outcome of the
+// transaction is unknown.
+internal fun lost(e: any Error): Bool {
+    let m = e.message
+    return m.contains("closed") or m.contains("connection") or m.contains("reset") or m.contains("broken") or m.contains("end of") or m.contains("EOF")
 }
 
 // A client that opens a service transaction by hand, debits an account
@@ -471,5 +477,95 @@ internal fun checkLedger(admin: sql.Database, c: OrmConfig, ledger: OrmLedger, s
     _ = admin.execute("rollback")
     if not free {
         stats.failure("rows are still locked once every client is gone")
+    }
+}
+
+// The service layer through kill -9 of the server: clients call the bank
+// service until their connection breaks, the server process is killed at
+// a random moment and started again on its directory, and the ledger is
+// checked after each recovery. A transfer whose connection broke has an
+// unknown outcome; every acknowledged one must be there, and nothing
+// refused or rolled back may be.
+pub fun ormCrash(dir: String, c: OrmConfig, rounds: Int, small: Bool = true): Report {
+    let stats = Stats()
+    let settings = "$rounds kills, ${c.clients} service clients, ${c.accounts} accounts, @Version rows, seed ${c.seed}"
+    let start = now()
+    let exe = os.executablePath() ?? {
+        stats.failure("cannot find this program's path")
+        return reportOf("ORM through kill -9", settings, stats, start)
+    }
+    let rng = Rng.seeded(c.seed)
+    let ledger = OrmLedger()
+    for round in 0..<(rounds + 1) {
+        let served = match startServer(exe, dir, small) {
+            Ok(s) -> s
+            Err(e) -> {
+                stats.failure("round $round: $e")
+                break
+            }
+        }
+        let admin = match connectTo(served.port) {
+            Ok(x) -> x
+            Err(e) -> {
+                stats.failure("round $round: connect: ${e.detail}")
+                served.process.close()
+                break
+            }
+        }
+        if round == 0 {
+            setupBank(admin, c, stats)
+        } else {
+            checkLedger(admin, c, ledger, stats)
+            stats.count("recoveries")
+        }
+        if round == rounds {
+            served.process.close()
+            break
+        }
+        let run = 300000000 + rng.next(1700) * 1000000
+        let killAt = now() + run
+        let killer = TaskScope()
+        let process = served.process
+        killer.spawn {
+            sleep(Duration(max(0, killAt - now())))
+            _ = process.kill()
+            _ = process.wait()
+        }
+        let load = TaskScope()
+        let port = served.port
+        for w in 0..<c.clients {
+            let seed = c.seed * 6151 + round * 1009 + w
+            load.spawn {
+                let wrng = Rng.seeded(seed)
+                let conn = connectTo(port).ok()
+                if conn != null {
+                    let service = serviceOn(conn)
+                    var going = true
+                    while going and now() < killAt + 5000000000 {
+                        going = serviceCall(service, c, wrng, ledger, stats)
+                    }
+                }
+            }
+        }
+        load.join()
+        killer.join()
+        process.close()
+    }
+    let report = reportOf("ORM through kill -9", settings, stats, start)
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}
+
+internal fun setupBank(admin: sql.Database, c: OrmConfig, stats: Stats) {
+    let made = admin.apply([Migration("0001_bank.sql", "create table orm_accounts (id int primary key, balance int not null, version int not null); create table orm_transfers (id int primary key, src int not null, dst int not null, amount int not null); create table orm_fees (id int primary key, account int not null, amount int not null)")])
+    if made.ok() == null {
+        stats.failure("migration: ${made}")
+    }
+    var opening = List<Account>()
+    for i in 0..<c.accounts {
+        opening.add(Account(i, c.opening))
+    }
+    match AccountRepoImpl(admin).insertAll(opening) {
+        Ok(_) -> {}
+        Err(e) -> stats.failure("accounts: ${e.message}")
     }
 }
