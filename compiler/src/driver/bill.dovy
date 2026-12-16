@@ -22,7 +22,7 @@ import json.{JsonMember, JsonValue}
 import os
 
 // The version of the toolchain, as the bill names its tool.
-pub const TOOLCHAIN_VERSION: String = "0.1.1"
+pub const TOOLCHAIN_VERSION: String = "0.2.0"
 
 const TOOLCHAIN_LICENSE: String = "MIT OR Apache-2.0"
 

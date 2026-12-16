@@ -39,7 +39,7 @@ const REQUEST_FAILED: Int = -32803
 
 // The version `serverInfo` gives, and the directory of the library's
 // sources written out for the editor.
-internal const VERSION: String = "0.1.1"
+internal const VERSION: String = "0.2.0"
 
 // An answer to a request, or why it failed.
 internal value Reply(

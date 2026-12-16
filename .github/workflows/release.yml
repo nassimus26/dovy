@@ -16,7 +16,8 @@ name: Release
 # PACKAGES_TOKEN secret, a fine-grained token with Actions: write on those
 # two repositories; without it they still pick the release up on their own
 # schedule, within the hour. Releases must not be marked as pre-releases:
-# releases/latest, and so every channel, skips those.
+# releases/latest, and so every channel, skips those. The `docker` job
+# publishes the Linux binaries as the image ghcr.io/nassimus26/dovy.
 #
 # The IntelliJ plugin (dovy-intellij.zip) builds against an installed
 # Android Studio (editors/intellij/gradle.properties), which runners cannot
@@ -157,6 +158,43 @@ jobs:
           fi
           npx --yes ovsx@1.5.0 create-namespace nmoualek --pat "$OVSX_PAT" || true
           npx --yes ovsx@1.5.0 publish dovy.vsix --skip-duplicate --pat "$OVSX_PAT"
+
+  # The same Linux binaries as an image on the GitHub Container Registry,
+  # ghcr.io/nassimus26/dovy:X.Y.Z and :latest, for amd64 and arm64
+  # (tools/packaging/Dockerfile). GITHUB_TOKEN may push it: no secret.
+  docker:
+    name: Docker image
+    needs: dovy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Fetch the Linux archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir ctx && cp tools/packaging/Dockerfile ctx/
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir ctx \
+            --pattern dovy-linux-x64.tar.gz --pattern dovy-linux-arm64.tar.gz
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and push
+        run: |
+          version="${TAG#v}"
+          docker buildx build ctx --platform linux/amd64,linux/arm64 \
+            --build-arg "VERSION=$version" \
+            --tag "ghcr.io/nassimus26/dovy:$version" --tag ghcr.io/nassimus26/dovy:latest \
+            --push
+          docker run --rm "ghcr.io/nassimus26/dovy:$version" --version
 
   checksums:
     name: SHA256SUMS
