@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The interpreter against what Lua 5.1 prints for the same programs.
+
+fun runLua(src: String): String {
+    let i = Interp()
+    openLibs(i)
+    return match i.run(src.bytes()) {
+        Ok(r) -> r.map { text(toLuaString(it)) }.join(" ")
+        Err(e) -> "error: ${e.message}"
+    }
+}
+
+test "values, operators and control flow" {
+    assert runLua("return 1 + 2 * 3, 2 ^ 10, 7 % 3, -7 % 3, 10 / 4") == "7 1024 1 2 2.5"
+    assert runLua("return 'a' .. 1 .. 2.5, #'abc', 'x' == 'x', 1 < 2, not nil") == "a12.5 3 true true true"
+    assert runLua("local s = 0 for i = 1, 10 do s = s + i end return s") == "55"
+    assert runLua("local s = 0 for i = 10, 1, -2 do s = s + i end return s") == "30"
+    assert runLua("local t = {} for i = 1, 3 do t[#t + 1] = i * i end return t[1], t[2], t[3], #t") == "1 4 9 3"
+    assert runLua("local n = 0 while true do n = n + 1 if n > 4 then break end end return n") == "5"
+    assert runLua("local n = 0 repeat local m = n n = n + 1 until m >= 3 return n") == "4"
+    assert runLua("if false then return 1 elseif nil then return 2 else return 3 end") == "3"
+    assert runLua("return 1 and 2, nil and 1, false or 'x', nil or false") == "2 nil x false"
+    assert runLua("return 0.1 + 0.2, 1e100, 2^53, 1/0, -1/0") == "0.3 1e+100 9.007199254741e+15 inf -inf"
+}
+
+test "functions, closures and varargs" {
+    assert runLua("local function f(n) if n < 2 then return n end return f(n - 1) + f(n - 2) end return f(15)") == "610"
+    assert runLua("local fs = {} for i = 1, 3 do fs[i] = function() return i end end return fs[1](), fs[3]()") == "1 3"
+    assert runLua("local function c() local n = 0 return function() n = n + 1 return n end end local a = c() a() return a(), c()()") == "2 1"
+    assert runLua("local function f(...) return select('#', ...), ... end return f(1, nil, 3)") == "3 1 nil 3"
+    assert runLua("local function f(...) local t = {...} return #t end return f(1, 2, 3)") == "3"
+    assert runLua("local t = {n = 1} function t:inc(k) self.n = self.n + k return self.n end return t:inc(4)") == "5"
+    assert runLua("return pcall(function() error('boom') end)") == "false user_script:1: boom"
+    assert runLua("return pcall(function() error({code = 7}) end)").startsWith("false table:")
+    assert runLua("local ok, e = pcall(function() local x = nil; return x.y end) return e") == "user_script:1: attempt to index a nil value (local 'x')"
+    assert runLua("return unpack({1, 2, 3})") == "1 2 3"
+}
+
+test "tables, strings and the standard library" {
+    assert runLua("local t = {3, 1, 2} table.sort(t) return table.concat(t, ',')") == "1,2,3"
+    assert runLua("local t = {3, 1, 2} table.sort(t, function(a, b) return a > b end) return table.concat(t, ',')") == "3,2,1"
+    assert runLua("local t = {} table.insert(t, 'a') table.insert(t, 1, 'b') return table.remove(t), #t") == "a 1"
+    assert runLua("local n = 0 for k, v in pairs({a = 1, b = 2, 3}) do n = n + v end return n") == "6"
+    assert runLua("local s = '' for i, v in ipairs({'x', 'y'}) do s = s .. i .. v end return s") == "1x2y"
+    assert runLua("return string.format('%d %5.2f %s %x %q %g', 42, 3.14159, 'hi', 255, 'a\"b', 0.1)") == "42  3.14 hi ff \"a\\\"b\" 0.1"
+    assert runLua("return ('hello'):upper(), string.sub('hello', 2, -2), string.rep('ab', 3), ('x'):byte()") == "HELLO ell ababab 120"
+    assert runLua("return string.find('hello world', 'o w'), string.find('hello', 'l+')") == "5 3 4"
+    assert runLua("return string.match('key=value', '(%w+)=(%w+)')") == "key value"
+    assert runLua("return string.gsub('hello world', 'o', '0')") == "hell0 w0rld 2"
+    assert runLua("return string.gsub('abc', '%w', '%0%0')") == "aabbcc 3"
+    assert runLua("local t = {} for w in string.gmatch('one two three', '%a+') do t[#t + 1] = w end return #t, t[3]") == "3 three"
+    assert runLua("return tonumber('0x10'), tonumber('  12  '), tonumber('z', 36), tonumber('abc'), tostring(12.0)") == "16 12 35 nil 12"
+    assert runLua("return math.floor(3.7), math.max(1, 5, 3), math.min(2, -1), math.abs(-2)") == "3 5 -1 2"
+}
