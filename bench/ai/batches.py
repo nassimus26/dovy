@@ -15,6 +15,7 @@ target/ai-build), or pass --build to build here.
 """
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -83,6 +84,7 @@ def main():
         json.dump(results, f, indent=2)
     with open(args.out + ".md", "w") as f:
         f.write(markdown(results))
+    chart(results, os.path.join(HERE, "..", "..", "assets", "bench", "ai-batch-memory.svg"))
 
 
 def markdown(r):
@@ -110,6 +112,51 @@ def markdown(r):
             lines.append(f"| {m['name']} | {batch} | {f(d.get(batch), 'peak_mb')} | {f(p.get(batch), 'peak_mb')} | "
                          f"{f(d.get(batch), 'step_ms')} | {f(p.get(batch), 'step_ms')} |")
     return "\n".join(lines) + "\n"
+
+
+def chart(r, path):
+    """Peak memory against batch size, one panel per model: Dovy and
+    PyTorch as lines over a log-2 batch axis, the budgets as rules."""
+    sys.path.insert(0, os.path.join(HERE, ".."))
+    import chart as base
+    css = base.style().replace("</style>", ".line{fill:none;stroke-width:2}.l-dovy{stroke:#191919}.l-torch{stroke:%s}"
+                               ".dot-dovy{fill:#191919}.dot-torch{fill:%s}.budget{stroke:#b0b0b0;stroke-dasharray:3 3}.note{font-size:11px}"
+                               "@media (prefers-color-scheme: dark){.l-dovy{stroke:#efefef}.dot-dovy{fill:#efefef}.l-torch{stroke:%s}.dot-torch{fill:%s}}</style>"
+                               % (base.SLOTS["C"][0], base.SLOTS["C"][0], base.SLOTS["C"][1], base.SLOTS["C"][1]))
+    pw, ph, gap, left, top = 230, 200, 40, 56, 92
+    width = left + 3 * pw + 2 * gap + 90
+    height = top + ph + 60
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img">',
+           css, f'<rect class="surface" x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" rx="8"/>',
+           f'<text class="title" x="20" y="28">Peak memory by batch size, Dovy and PyTorch {base.esc(r["versions"]["pytorch"])}</text>',
+           f'<text class="sub" x="20" y="48">Maximum resident set of a training run; dashed: the 512 MB, 1 GB and 2 GB budgets. {base.esc(r["date"])}, {base.esc(r["machine"])}</text>']
+    names = {"mlp": "Perceptron (samples)", "cnn": "Image classifier (images)", "lm": "Language model (windows)"}
+    top_mb = 2048
+    for i, m in enumerate(r["models"]):
+        x0 = left + i * (pw + gap)
+        batches = sorted({s["batch"] for w in m["sweeps"].values() for s in w})
+        lo, hi = math.log2(batches[0]), math.log2(batches[-1])
+        X = lambda b: x0 + (math.log2(b) - lo) / max(hi - lo, 1) * pw
+        Y = lambda mb: top + ph - min(mb, top_mb) / top_mb * ph
+        out.append(f'<text class="group" x="{x0}" y="{top - 16}">{names.get(m["name"], m["name"])}</text>')
+        for mb in (0, 512, 1024, 1536, 2048):
+            out.append(f'<line class="{"budget" if mb in r["budgets_mb"] else "grid"}" x1="{x0}" x2="{x0 + pw}" y1="{Y(mb):.1f}" y2="{Y(mb):.1f}"/>')
+            if i == 0:
+                out.append(f'<text class="tick" x="{x0 - 6}" y="{Y(mb) + 4:.1f}" text-anchor="end">{mb if mb < 1024 else f"{mb // 1024} GB" if mb % 1024 == 0 else f"{mb / 1024:.1f} GB"}{" MB" if 0 < mb < 1024 else ""}</text>')
+        for b in batches:
+            out.append(f'<text class="tick" x="{X(b):.1f}" y="{top + ph + 16}" text-anchor="middle">{b}</text>')
+        for who, cls in (("PyTorch", "torch"), ("Dovy", "dovy")):
+            pts = [(X(s["batch"]), Y(s["peak_mb"])) for s in m["sweeps"][who]]
+            out.append(f'<polyline class="line l-{cls}" points="{" ".join(f"{x:.1f},{y:.1f}" for x, y in pts)}"/>')
+            for x, y in pts:
+                out.append(f'<circle class="dot-{cls}" cx="{x:.1f}" cy="{y:.1f}" r="4"/>')
+            if i == 2:
+                x, y = pts[-1]
+                out.append(f'<text class="label" x="{x + 8:.1f}" y="{y + 4:.1f}">{who}</text>')
+    out.append(f'<text class="note" x="{left}" y="{height - 14}">Batch size (log scale). Dovy starts at about 55 MB and PyTorch at about 780 MB; Dovy keeps more per item: past 2048 images, the image classifier needs more than PyTorch.</text>')
+    out.append("</svg>")
+    with open(path, "w") as f:
+        f.write("\n".join(out) + "\n")
 
 
 if __name__ == "__main__":

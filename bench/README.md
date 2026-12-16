@@ -108,6 +108,10 @@ The [AI suite](ai/README.md) trains a multilayer perceptron, a convolutional ima
 <p align="center"><img alt="PyTorch's training step time relative to Dovy's" src="../assets/bench/ai-step-time.svg" width="760"></p>
 <p align="center"><img alt="PyTorch's peak memory relative to Dovy's" src="../assets/bench/ai-memory.svg" width="760"></p>
 
+The largest batch that fits ([`ai/batches.py`](ai/batches.py), [report](results/2026-12-16-ai-batches-linux-x64.md)): each model trained at batches doubling from its usual size, PyTorch on every core. Dovy starts from about 55 MB where PyTorch starts from about 780 MB, so under a 512 MB budget Dovy trains batches of all 8192 samples, 1024 images or 256 language-model windows, and PyTorch none. **Dovy keeps more memory per item, so the curves cross:** past 2048 images the image classifier needs more under Dovy (1.47 GB against 1.08 GB at 4096), and under 1 GB the two fit the same image batch (2048). Freeing activations as soon as the backward pass is past them is the next memory work.
+
+<p align="center"><img alt="Peak memory by batch size, Dovy and PyTorch" src="../assets/bench/ai-batch-memory.svg" width="760"></p>
+
 The native [`learn`](../ai/docs/classical-machine-learning.md) package against scikit-learn 1.10.0, fitting the same models on the same data with the same parameters ([`ai/learn`](ai/README.md), [report](results/2026-12-16-learn-cpu-linux-x64.md)): the held-out scores agree. `learn`'s decision trees fit in less than half of scikit-learn's time (scikit-learn takes 1.9x to 2.4x of Dovy's), since each node splits rows kept in order of every feature instead of sorting them again; linear and logistic regression are within 0.8x to 1.6x; random forests of regression trees are level (1.0x to 1.1x), and scikit-learn stays ahead on random forests of classifiers (0.64x to 0.76x) and on k-means (0.6x).
 
 <p align="center"><img alt="scikit-learn's fit time relative to Dovy's learn" src="../assets/bench/learn-fit-time.svg" width="760"></p>
