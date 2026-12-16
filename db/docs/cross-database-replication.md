@@ -1,6 +1,6 @@
 # Replicating between databases
 
-> Status: specified on 2026-12-16, being built. This page describes the design; [Status](status.md) says which parts run.
+> Status: specified on 2026-12-16, being built: first `create replication` (the engine every other form runs on), then publications and subscriptions, then `@Replicated` and `@Published`. This page describes the design; [Status](status.md) says which parts run.
 
 A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy. Dovy-DB does this once, inside the database: a **replication** keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.
 
@@ -96,9 +96,38 @@ Changing a replication's query (`alter replication ... as select ...`) is handle
 
 The target table is the replication's: when the replication creates it (`create_target = true`, the default when it does not exist), its columns are those of the query's result and its primary key the replication's key. When it already exists, its columns must have the result's names and compatible types, and the key columns must be its primary key or a unique constraint, which the replication checks at creation and after each schema change.
 
-### Failures
+## When things fail
 
-A target that cannot be reached, refuses a login or fails a transaction is tried again with exponential backoff (from 100 ms up to `retry_max`, default 1 minute), and the state shows `retrying` with the last error. Nothing is skipped: the replication stays at the commit it could not apply. An error that retrying cannot fix (a key given twice by the query, a type the target refuses, a constraint of the target violated) stops it with state `failed`, the source commit token and the error; `alter replication r resume` tries again once the cause is fixed.
+Nothing is ever skipped silently. Every failure either waits and tries again on its own, or stops the replication at the exact source commit it could not apply, says why, and goes on from that commit once the cause is fixed. The table below is each case, what the replication does, and what an operator does.
+
+| What fails | What happens | What to do |
+|---|---|---|
+| **The program running the replication crashes** (or the source's server, or the target's) | Nothing is half applied: each batch and its token commit together on the target. At restart the replication reads the target's token and goes on from the next source commit; the source's slot kept them | Nothing |
+| **The target is down or unreachable** (a network partition, a restart, a full disk) | State `retrying`, with the error; tried again with exponential backoff, from 100 ms up to `retry_max` (1 minute). The source keeps the commits after the target's token in the slot, and `lag_ms` and `retained_bytes` grow | Nothing, if it comes back. Alert on `lag_ms` or `retained_bytes` |
+| **The target stays down past the retention limits** (`max_retention`, 7 days, or `max_retained_size`) | The source releases the slot so that it does not fill its disk; state `lost`. The target keeps its last consistent state, at its token, read-only for the replication | `refresh replication r` once the target is back: a new backfill, then streaming |
+| **The source is down** | The target keeps its rows, at its token. The replication waits for the source (it runs where the source is, and a subscriber tries again with backoff) | Nothing |
+| **A partition between subscriber and source** | The subscriber shows `retrying` and its lag; when the link comes back it asks for the batches after its token. A batch the source sent but the subscriber did not commit is sent again and written once, since the token moves with the rows | Nothing |
+| **A row the target refuses** (a constraint of the target, a value too long, a type it cannot hold) or **a row the query or transform cannot compute** (a division by zero, a failed conversion, a transform that fails) or **a key given twice** | With `on_row_error = 'stop'` (the default): the whole batch is undone and the replication stops at that commit with state `failed`, naming the key, the commit and the error. With `on_row_error = 'quarantine'`: the batch is applied without the rows that failed, and each one is written, in the same target transaction, to the table `dovy_replication_rejects` (replication, key, source token, the row as computed when it could be, the error, when); the other keys go on. A later change of a quarantined key tries it again, and a success removes its reject row | `stop`: fix the cause (the target's constraint, the query with `alter replication ... as`, the source's data), then `alter replication r resume`. `quarantine`: read `dovy_replication_rejects`, fix, then `alter replication r retry rejects` recomputes those keys at the current commit |
+| **The source's schema changes under a replication** (a column or table its query reads is dropped or renamed) | The replication stops at that commit with state `failed` and the error; the slot keeps everything after it | `alter replication r as select ...` with a query that runs: the target is resynced at that commit and it goes on |
+| **The owner changes a publication** | A new query with the same columns and types: subscribers see nothing. A change of columns or types is refused for that version: the owner must publish a new version, so no subscriber is broken by a change it did not ask for. Dropping a version that has subscribers needs `drop publication p version n force`, after which those subscriptions are `failed` with a message naming the version | Subscribers move to the new version (`alter subscription s publication p version 2`, or the version in `@Replicated`), which resyncs their copy |
+| **The target is restored from an old backup** | The target's `dovy_replication` row comes back with the token of the backup, older than the token the replication had reached. At start the replication sees that the target is behind its slot's last confirmed token. If the source still holds the commits after the target's token (the slot keeps a margin of `restore_margin`, 1 day by default, after each confirmed token), it simply applies them again from there: writing rows, not deltas, makes that safe. If it no longer does, it **reconciles**: it computes the whole result at the source's current commit, writes every row that differs from the target's and deletes every key the target holds that the result does not, in one transaction, then follows the source as before. A target restored to before the replication existed has no row in `dovy_replication` and is backfilled with `initial = 'merge'` | Nothing: it heals itself. `dovy_replications` shows `reconciling` while it runs |
+| **The source is restored from an old backup**, or to a point in time | Every Dovy-DB database has a **history id**, a random number made when it is created and made again by every restore and every point-in-time recovery, like PostgreSQL's timelines. The target stores the source's history id beside the token, and each batch carries it. A batch from another history, or a target token newer than the source's newest commit, means the source went back in time: the copy may hold rows the source has lost and miss rows it has again. The replication **reconciles** at the source's current commit as above (rows the source no longer has are deleted, rows that differ are written again), records the new history id, and follows the restored source from there. A subscriber over the wire sees the same through the history id the source sends when the subscription starts | Nothing. The rows that disappear are the ones the source lost: the copy never holds data its source does not have. With `on_source_restore = 'stop'`, it stops with state `failed` instead, for a team that wants to look first |
+| **The subscriber's own schema drifts** (someone alters or drops the target table by hand) | The next batch fails on the target; state `failed` | `refresh` refills it, `alter ... set (create_target = true)` makes it again |
+| **A slow target** | Batches grow up to `batch_commits` and `batch_rows`, so a slow target takes fewer, larger transactions and catches up; the source is never slowed, since the replication reads its log and never holds its locks | Alert on `lag_ms` |
+
+The states, and how each is left:
+
+| State | Means | Leaves it |
+|---|---|---|
+| `backfilling` | Writing the first copy, resumable by batch | By itself |
+| `streaming` | Following commits | |
+| `retrying` | An error that may pass; tried again with backoff | By itself, when the cause passes |
+| `reconciling` | A restore of either side was found; the copy is being made equal to the source's current result | By itself |
+| `paused` | `alter replication r pause` | `alter replication r resume` |
+| `failed` | An error that trying again cannot fix; stopped at one commit, slot kept | `alter ... resume`, `alter ... as select`, `refresh` |
+| `lost` | The source released the slot (retention limits) | `refresh` |
+
+Every change of state, and every row quarantined, is also an event on the source's log stream and in the program's metrics (`dovy_replication_state`, `dovy_replication_lag_ms`, `dovy_replication_rejects`), so an alert can follow it without polling the view.
 
 ## Watching lag
 
@@ -133,11 +162,25 @@ create replication [if not exists] name
 
 alter replication name as select ...
 alter replication name set (option = value, ...)
-alter replication name pause | resume
+alter replication name pause | resume | retry rejects
 refresh replication name
 drop replication name [keep slot]
 
 select * from dovy_replications
+
+create publication name version n (key column, ...) as select ...
+alter publication name version n as select ...
+drop publication name version n
+grant subscribe on publication name to role
+select * from dovy_publications
+
+create subscription [if not exists] name from 'url' publication name version n
+  into target_table [(key column, ...)] [as select ... from publication ...]
+  [with (option = value, ...)]
+alter subscription name as select ... | set (...) | pause | resume
+refresh subscription name
+drop subscription name
+select * from dovy_subscriptions
 ```
 
 `to` names the target: a URL as PostgreSQL's drivers take it (`postgresql://user@host:port/database?sslmode=require`) for a Dovy-DB server or a PostgreSQL server, or `local name` for a Dovy-DB database the same program opened. Passwords are never stored in the catalog: the URL names a user, and the password comes from `password_from` (`env:NAME` or `file:PATH`, read by the program running the replication).
@@ -154,9 +197,230 @@ select * from dovy_replications
 | `max_delay` | `0 ms` | How long to wait for more commits before writing a batch; a longer delay makes fewer, larger target transactions |
 | `max_retention`, `max_retained_size` | `7 days`, 10 % of the database | How far behind the slot may hold the source |
 | `retry_max` | `1 min` | The longest wait between two attempts |
+| `restore_margin` | `1 day` | How far behind its last confirmed token a slot keeps the source's commits, so a target restored from a backup that recent replays them instead of reconciling |
+| `on_source_restore` | `reconcile` | `reconcile` or `stop` when the source's history id changes |
+| `on_row_error` | `stop` | `stop` (the batch is undone and the replication stops at its commit) or `quarantine` (rows that fail go to `dovy_replication_rejects`, the others go on) |
 | `password_from` | none | Where the target's password comes from |
 
 What the query may hold: one or more tables of the source (row or column storage), each with a primary key; inner and left joins on equalities; any expression; a filter; `group by` with `count`, `sum`, `avg`, `min` and `max`; `distinct`. It may not use `order by`, `limit`, `offset`, locking clauses or table functions (a vector search's result is not a set of rows a change can be traced to). The key must be columns of the result, and the query must give each key once; a query that gives a key twice stops the replication at that commit.
+
+## Between services: publications and subscriptions
+
+A query over the source's tables needs someone who knows them. Between teams that is usually nobody: the billing service does not know the accounts service's schema, and must not depend on it, since the accounts team changes its tables when it likes. So between services, the data crosses through a **contract**: the owner publishes what it offers under a name and a version, and the consumer subscribes to that name, knowing nothing else of the other database.
+
+**The owner publishes.** A publication is a named, versioned, keyed result that the owning service promises to keep giving, whatever it does to its tables:
+
+```sql
+-- in the accounts database
+create publication customers version 1 (key id) as
+  select c.id, c.name, c.email, a.city, a.country, c.active
+  from customers c left join addresses a on a.id = c.address_id;
+
+grant subscribe on publication customers to billing_sync;
+```
+
+Its columns, their types and its key are the contract. The query behind it is the owner's business: when the accounts team splits `customers` into two tables, it changes the publication's query (`alter publication customers version 1 as select ...`), and as long as the columns and types stay the same, no subscriber notices; a changed query whose columns differ is refused for that version. A change of the contract is a new version (`create publication customers version 2 ...`), published beside the old one until no subscriber uses it (`dovy_publications` shows each version's subscribers). Only the publications a role was granted are visible to it: a subscriber never reads the owner's tables.
+
+**The consumer discovers and subscribes.** A subscriber needs only the source's address and the publication's name. The source lists what it offers to a role:
+
+```sql
+-- over a connection to the accounts database, as billing_sync
+select name, version, key, columns from dovy_publications;
+--  customers | 1 | {id} | id bigint, name text, email text, city text, country text, active boolean
+```
+
+and the consumer subscribes from its own database, taking the publication as it is or keeping only what it needs, with columns computed from it:
+
+```sql
+-- in the billing database
+create subscription billing_customers
+  from 'postgresql://billing_sync@accounts-db:5432/accounts'
+  publication customers version 1
+  into customers (key id)
+  as select id, name, lower(email) as email, city
+     from customers where active
+  with (password_from = 'env:ACCOUNTS_SYNC_PASSWORD');
+```
+
+The `select` names only the publication and its columns; several publications of the same source can be joined in it (`from customers c join contracts k on k.customer_id = c.id`). The consumer's database asks the source to run it: the source composes the subscription's query with the publications' queries into one query over its own tables, and runs it as a replication like those above, with its slot, its recomputation by key and its guarantees. The rows travel to the subscriber over the wire protocol in batches, each with its source commit token, and the subscriber writes each batch and the token in one transaction of its own database, so the token that says how far it got is kept by the side that owns the copy. After a crash of either side, the subscriber asks for the batches after its token. `dovy_subscriptions` on the consumer's side shows each subscription's state and lag, as `dovy_replications` does on the source's.
+
+`create replication` stays for what one team owns on both sides (a read model in another database of the same service, a copy into PostgreSQL for a reporting tool): it reads the source's tables directly. Publications and subscriptions are for everything that crosses between services.
+
+## On the wire
+
+Subscriptions travel over **PostgreSQL's logical replication protocol**, on the PostgreSQL wire protocol Dovy-DB already serves: a connection opened with `replication=database`, `START_REPLICATION SLOT name LOGICAL token (proto_version '4', publication_names 'customers_v1')`, and the `pgoutput` messages in CopyData (`Begin`, `Relation`, `Insert`, `Update`, `Delete`, `Commit`), with the subscriber's standby status updates telling the source which token it has flushed. One protocol, already spoken by many tools, so:
+
+- **A PostgreSQL database subscribes to a Dovy-DB publication with its own `CREATE SUBSCRIPTION ... PUBLICATION customers_v1`**, and keeps its copy with PostgreSQL's own apply workers and replication origins (which store the token in the same transaction as the rows, as Dovy-DB's subscriber does).
+- **Debezium, and every tool built on PostgreSQL's logical decoding**, reads a Dovy-DB publication as it reads PostgreSQL's, and so reaches Kafka, search indexes and data warehouses without code of ours.
+- **A Dovy-DB subscriber** uses the same protocol, with one option more, `dovy_query`, which carries its own `select` over the publication so the source sends only the rows and columns it keeps.
+
+How Dovy-DB's model maps onto it: a publication version is a PostgreSQL publication named `<name>_v<version>`, its key the replica identity; a commit token is the LSN (the token itself, as a 64-bit position, so it only grows); a batch is one `Begin` ... `Commit`, holding the rows the recomputation found, sent as `Insert` for a new key, `Update` for a changed row and `Delete` for a key that left; a slot is a PostgreSQL logical replication slot (`pg_create_logical_replication_slot`, `pg_replication_slots` list them). A Dovy-DB source sends results, so a subscriber never sees a source table's own rows, only the publication's.
+
+For one source and many consumers, or consumers that want to read again from the start, a replication's target can also be **a Dovy-Stream topic** (Kafka's protocol): `to 'dovy-stream://broker:9092' into topic customers_v1`. Each changed key is one record keyed by it (a deleted key a tombstone), written with Kafka's transactions together with the token, so each batch appears once; the topic is compacted, so it always holds the whole current result, and any Kafka consumer can rebuild a copy from it.
+
+## Declared in Dovy: `@Replicated`
+
+The consuming service can declare its subscription in its own code instead of in SQL: the row type it reads is the definition. Its fields are the columns kept, `@Id` is the key, and a field computed from the publication's columns says how with `@Computed`:
+
+```dovy
+@Table("customers")
+@Replicated(from = "accounts", publication = "customers", version = 1, where = "active", maxLag = 5s)
+value BillingCustomer(
+    @Id id: Int,
+    name: String,
+    @Computed("lower(email)") email: String,
+    city: String?,
+)
+
+@Repository
+trait BillingCustomers : sql.Crud<BillingCustomer, Int> {
+    fun findByCity(city: String): Result<List<BillingCustomer>>
+}
+```
+
+`from` names a database of the program's configuration ([24.3](../../spec/24-conveniences.md), `db.accounts.url`). The compiler needs the publication's contract, not the source's schema, and gets it the way a typed API client gets an API's description: `dovy db contracts pull accounts` asks the source for the publications the program's role may subscribe to and writes them to `contracts/accounts.toml` in the project (names, versions, keys, columns and types), which is committed like a lock file. An owning service can also ship its contracts as a package of its own, so consumers depend on a version of it. `dovy db contracts check` tells whether the running source still offers every version the program uses.
+
+What the compiler checks, so a mistake is an error in the editor and not a failed subscription in production:
+
+- **The publication exists** in the contract, at that version, and every column named in `@Computed`, `where`, `query` or a field is one of its columns.
+- **The fields against the result.** Each field must be a column of the result with a type that holds it (a nullable field for a nullable column), and `@Id` must be the publication's key or columns that keep it unique.
+- **Read-only rows.** The rows of a `@Replicated` type are written by its subscription only, so `insert`, `update`, `save` and `delete` of its repository, and SQL in `@Query` that writes its table, are compile errors. Reading, derived queries and relations work as for any table.
+
+At startup, the program creates its subscription, or changes it when the type changed (`create subscription if not exists`, then `alter subscription ... as select ...`, which resyncs the copy). Its health check (24.7) reports it down while its lag passes `maxLag`, and `replicationOf<BillingCustomer>()` gives its status. The owner's side declares a publication the same way, on the type that describes it: `@Published("customers", version = 1)` on a value whose fields are the publication's columns, with its query, checked against the owner's own schema.
+
+## Two examples, end to end
+
+### A simple table: products for the shop
+
+The catalogue service owns `products`. The shop service shows them and must never write them.
+
+In the **catalogue** service, the owner publishes the columns it offers, under a version:
+
+```sql
+-- catalogue database (owner)
+create table products (
+  id bigint primary key, sku text not null, name text not null,
+  price_cents bigint not null, stock int not null, supplier_cost_cents bigint
+);
+
+create publication products version 1 (key id) as
+  select id, sku, name, price_cents, stock from products;   -- the supplier's cost stays private
+
+grant subscribe on publication products to shop_sync;
+```
+
+or, in the catalogue's Dovy code:
+
+```dovy
+@Published("products", version = 1)
+value ProductV1(@Id id: Int, sku: String, name: String, priceCents: Int, stock: Int)
+```
+
+In the **shop** service, the consumer pulls the contract once (`dovy db contracts pull catalogue`, which writes `contracts/catalogue.toml`), then subscribes, keeping every column:
+
+```sql
+-- shop database (consumer)
+create subscription products_from_catalogue
+  from 'postgresql://shop_sync@catalogue-db:5432/catalogue'
+  publication products version 1
+  into products
+  with (password_from = 'env:CATALOGUE_SYNC_PASSWORD');
+```
+
+or declares it on the type it reads, which the compiler checks against `contracts/catalogue.toml`:
+
+```dovy
+@Table("products")
+@Replicated(from = "catalogue", publication = "products", version = 1, maxLag = 2s)
+value Product(@Id id: Int, sku: String, name: String, priceCents: Int, stock: Int)
+
+@Repository
+trait Products : sql.Crud<Product, Int> {
+    fun findBySku(sku: String): Result<Product?>
+}
+```
+
+What happens: the subscription backfills `products` in the shop database, then each commit of the catalogue that changes a product reaches it, in order, once. `update products set stock = 0 where id = 7` on the catalogue becomes one `Update` of row 7 in the shop; a change of `supplier_cost_cents` sends nothing, since no published column changed. `products.insert(...)` in the shop's code does not compile: those rows belong to the subscription.
+
+### A combination of tables: the shipping view of orders
+
+The orders service owns `orders`, `order_lines`, `customers` and `addresses`. The shipping service needs one row per order to ship: who, where, how many items, how heavy, and nothing else.
+
+In the **orders** service, the owner publishes what shipping may see, one row per order, already joined:
+
+```sql
+-- orders database (owner)
+create publication shippable_orders version 1 (key order_id) as
+  select o.id as order_id, o.status, o.placed_at,
+         c.id as customer_id, c.first_name, c.last_name, c.phone,
+         a.street, a.postcode, a.city, a.country,
+         count(l.id) as items, sum(l.quantity * l.weight_grams) as weight_grams
+  from orders o
+  join customers c on c.id = o.customer_id
+  left join addresses a on a.id = o.shipping_address_id
+  join order_lines l on l.order_id = o.id
+  group by o.id, o.status, o.placed_at, c.id, c.first_name, c.last_name, c.phone,
+           a.street, a.postcode, a.city, a.country;
+
+grant subscribe on publication shippable_orders to shipping_sync;
+```
+
+In the **shipping** service, the consumer keeps only what it ships, computes its own columns, and names them its way:
+
+```sql
+-- shipping database (consumer)
+create subscription to_ship
+  from 'postgresql://shipping_sync@orders-db:5432/orders'
+  publication shippable_orders version 1
+  into parcels (key order_id)
+  as select order_id,
+            first_name || ' ' || last_name as recipient,
+            phone,
+            street || ', ' || postcode || ' ' || city as address,
+            upper(country) as country,
+            items,
+            weight_grams / 1000.0 as weight_kg,
+            case when weight_grams > 30000 then 'freight' else 'parcel' end as service
+     from shippable_orders
+     where status = 'paid' and country is not null
+  with (password_from = 'env:ORDERS_SYNC_PASSWORD', on_row_error = 'quarantine');
+```
+
+or, in the shipping service's Dovy code:
+
+```dovy
+@Table("parcels")
+@Replicated(
+    from = "orders", publication = "shippable_orders", version = 1,
+    where = "status = 'paid' and country is not null",
+    onRowError = RowError.Quarantine, maxLag = 5s,
+)
+value Parcel(
+    @Id orderId: Int,
+    @Computed("first_name || ' ' || last_name") recipient: String,
+    phone: String?,
+    @Computed("street || ', ' || postcode || ' ' || city") address: String,
+    @Computed("upper(country)") country: String,
+    items: Int,
+    @Computed("weight_grams / 1000.0") weightKg: f64,
+    @Computed("case when weight_grams > 30000 then 'freight' else 'parcel' end") service: String,
+)
+```
+
+What happens, change by change:
+
+| On the orders side | In `parcels`, on the shipping side |
+|---|---|
+| An order is paid (`status` becomes `paid`) | Its row appears |
+| A line is added to a paid order | `items` and `weight_kg` change, and `service` with them past 30 kg |
+| A customer changes their phone | The row of each of their paid orders changes, in the same batch |
+| An address is corrected | Each paid order shipped there changes |
+| An order is shipped (`status` becomes `shipped`) or cancelled | Its row leaves `parcels` |
+| A customer's e-mail changes | Nothing: the e-mail is not published |
+| The orders team moves `phone` to a `contacts` table and changes the publication's query, with the same columns | Nothing: the contract did not change |
+| An order with a 300-character street meets a `varchar(200)` column in `parcels` | With `quarantine`, that order goes to `dovy_replication_rejects` with the error, and every other order goes on |
+
+The compiler checks, in the shipping service, that `shippable_orders` version 1 has `first_name`, `weight_grams` and every other column named, that `weight_grams / 1000.0` fits an `f64` and `items` an `Int`, that `phone` may be null (so the field is `String?`), and that `order_id` is the publication's key.
 
 ## In a program
 
@@ -197,7 +461,6 @@ fun main(): Result<Unit> {
 
 ## Later
 
-- Following a source over the network from the target's side (a replication created in the target database, reading another server's change feed and past snapshots over the wire protocol), so the consuming service owns the definition.
 - Replications over a cluster source: one token for the whole cluster comes with cluster-wide change feeds, as for live queries.
-- Targets other than tables: a Dovy-Stream topic (one record per changed key), a Dovy-Cache (keys kept equal to the result), a search index.
+- Targets other than tables and topics: a Dovy-Cache (keys kept equal to the result), a search index.
 - Sources other than Dovy-DB: PostgreSQL's logical replication and MySQL's binary log read through the drivers.
