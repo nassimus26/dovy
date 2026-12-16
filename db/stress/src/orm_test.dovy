@@ -19,3 +19,19 @@ test "the service layer keeps the bank: @Transactional transfers, rollbacks half
 
 // The kill -9 run (`dovydb_stress orm-crash`) restarts this program as its
 // server, so it runs from the built program, not from the test binary.
+
+@Timeout(300s)
+test "the ORM's @Version save, bulk update, soft delete, tenants and audit stamps hold under many clients" {
+    let r = ormFeatures(freshDir("t-orm-features"), OrmConfig(clients = 12, accounts = 10, duration = 3s))
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+    assert r.ok
+    assert r.counters["deposits saved"] ?? 0 > 20
+    assert r.counters["stale copies refused and retried"] ?? 0 > 0
+    assert r.counters["bulk updates"] ?? 0 > 0
+    assert r.counters["stale removes refused"] ?? 0 > 0
+    assert r.counters["notes soft-deleted"] ?? 0 > 0
+    assert r.counters["tasks written"] ?? 0 > 0
+}

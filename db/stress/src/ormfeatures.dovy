@@ -1,0 +1,536 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The ORM's newer features under load (docs/testing.md, chapter 24.6 of
+// the spec), over the PostgreSQL wire protocol to a Dovy-DB server:
+//
+// - `save` on a `@Version` row: many clients deposit into the same few
+//   wallets by reading a row and saving a changed copy. A stale copy is
+//   refused and the deposit tried again; the row `save` returns carries
+//   the next version.
+// - bulk `update` of a typed query (`set { }.to { }`): interest paid to
+//   every wallet below an id in one statement, which bumps the version of
+//   each row it touches and must touch every one of them.
+// - `remove` of a stale copy: refused, and the row stays.
+// - `@SoftDelete`: each client deletes, restores and purges its own notes
+//   and reads its own writes back; no generated read of anyone may return
+//   a deleted note.
+// - `@TenantId`: clients of three teams write and read tasks under
+//   `db.forTenant`; no read may return another team's task, and a read
+//   with no tenant is refused.
+// - `@CreatedAt`/`@UpdatedAt`/`@CreatedBy` stamps on every write.
+//
+// At the end: each wallet holds the opening plus its acknowledged
+// deposits and interest, its version counts them, each note is live,
+// deleted or gone as its client left it, each team has exactly its
+// acknowledged tasks, the locks are free and the integrity pass finds
+// nothing.
+
+import sql
+import sql.{Crud, Migration}
+import time.{Instant}
+import dovydb.*
+import dovydb_server.{PgServer}
+
+@Table("of_wallets")
+value Wallet(
+    @Id pub id: Int,
+    pub balance: Int,
+    @Version pub version: Int = 0,
+    @CreatedAt pub createdAt: Instant = Instant(0),
+    @UpdatedAt pub updatedAt: Instant = Instant(0),
+    @CreatedBy pub createdBy: String? = null,
+    @UpdatedBy pub updatedBy: String? = null,
+)
+
+@Repository
+trait WalletRepo : Crud<Wallet, Int> {}
+
+@Table("of_notes")
+@SoftDelete
+value Note(@Id pub id: Int, pub owner: Int, pub text: String, @DeletedAt pub deletedAt: Instant? = null)
+
+@Repository
+trait NoteRepo : Crud<Note, Int> {
+    fun findByOwner(owner: Int): Result<List<Note>>
+}
+
+@Table("of_tasks")
+value Task(@Id pub id: Int, @TenantId pub team: String, pub title: String, @Version pub version: Int = 0)
+
+@Repository
+trait TaskRepo : Crud<Task, Int> {
+    fun findByTitleStartingWith(prefix: String): Result<List<Task>>
+}
+
+const TEAMS: Int = 3
+
+internal fun teamOf(w: Int): String = "team-${w % TEAMS}"
+
+// What a note of one client is: live, soft-deleted, or purged.
+internal enum NoteState {
+    Live
+    Deleted
+    Purged
+}
+
+// What the clients were told, for the checks at the end.
+internal shared class FeatureLedger() {
+    var deposits: Map<Int, Int> = Map()
+    var depositCount: Map<Int, Int> = Map()
+    var bulks: List<Int> = []
+    var notes: Map<Int, NoteState> = Map()
+    var tasks: Map<String, Int> = Map()
+
+    internal fun deposit(wallet: Int, amount: Int) {
+        deposits[wallet] = (deposits[wallet] ?? 0) + amount
+        depositCount[wallet] = (depositCount[wallet] ?? 0) + 1
+    }
+
+    internal fun bulk(below: Int) {
+        bulks.add(below)
+    }
+
+    internal fun note(id: Int, s: NoteState) {
+        notes[id] = s
+    }
+
+    internal fun task(team: String) {
+        tasks[team] = (tasks[team] ?? 0) + 1
+    }
+
+    internal fun depositsOf(wallet: Int): (Int, Int) = (deposits[wallet] ?? 0, depositCount[wallet] ?? 0)
+    internal fun bulkList(): List<Int> = bulks
+    internal fun noteStates(): Map<Int, NoteState> = notes
+    internal fun tasksOf(team: String): Int = tasks[team] ?? 0
+}
+
+pub fun ormFeatures(dir: String, c: OrmConfig): Report {
+    let stats = Stats()
+    let settings = "${c.clients} clients, ${c.accounts} wallets, @Version save, bulk update, @SoftDelete, @TenantId, audit stamps, seed ${c.seed}"
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("open: ${e.message}")
+            return reportOf("ORM features", settings, stats, now())
+        }
+    }
+    let server = match PgServer.start(db) {
+        Ok(s) -> s
+        Err(e) -> {
+            stats.failure("server: ${e.detail}")
+            return reportOf("ORM features", settings, stats, now())
+        }
+    }
+    let admin = connectTo(server.port).ok() ?? fail("connect")
+    let made = admin.apply([Migration("0001_features.sql", "create table of_wallets (id int primary key, balance int not null, version int not null, createdAt bigint, updatedAt bigint, createdBy text, updatedBy text); create table of_notes (id int primary key, owner int not null, text text, deletedAt bigint); create table of_tasks (id int primary key, team text not null, title text, version int not null)")])
+    if made.ok() == null {
+        stats.failure("migration: $made")
+    }
+    var opening = List<Wallet>()
+    for i in 0..<c.accounts {
+        opening.add(Wallet(i, c.opening))
+    }
+    let inserted = admin.asAuditor("setup") { WalletRepoImpl(admin).insertAll(opening) }
+    match inserted {
+        Ok(_) -> {}
+        Err(e) -> stats.failure("wallets: ${e.message}")
+    }
+    let ledger = FeatureLedger()
+    let start = now()
+    let deadline = start + c.duration.nanos
+    let load = TaskScope()
+    for w in 0..<c.clients {
+        let seed = c.seed * 7919 + w
+        load.spawn {
+            let rng = Rng.seeded(seed)
+            let conn = connectTo(server.port).ok() ?? fail("connect")
+            var mine = Map<Int, NoteState>()
+            var serial = 0
+            while now() < deadline {
+                serial += 1
+                let roll = rng.next(10)
+                if roll < 4 {
+                    depositOne(conn, w, c, rng, ledger, stats)
+                } else if roll == 4 {
+                    bulkInterest(conn, c, rng, ledger, stats)
+                } else if roll == 5 {
+                    staleRemove(conn, w, serial, stats)
+                } else if roll < 8 {
+                    noteStep(conn, w, serial, rng, &mine, ledger, stats)
+                } else {
+                    taskStep(conn, w, serial, rng, ledger, stats)
+                }
+            }
+        }
+    }
+    let watch = watchdog(stats, 60s, load, { db.locks.describe() })
+    watch.join(load)
+    watch.close()
+    let report = reportOf("ORM features", settings, stats, start)
+    checkFeatures(admin, c, ledger, stats)
+    integrityOf(db, stats, "at the end")
+    server.close()
+    db.close()
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}
+
+// A deposit by `save` of a changed copy; a stale copy is tried again.
+internal fun depositOne(conn: sql.Database, w: Int, c: OrmConfig, rng: Rng, ledger: FeatureLedger, stats: Stats) {
+    let wallets = WalletRepoImpl(conn)
+    let id = rng.next(min(c.accounts, 6))
+    let amount = 1 + rng.next(20)
+    let began = now()
+    for _ in 0..<50 {
+        let read = match wallets.get(id) {
+            Ok(x) -> x
+            Err(e) -> {
+                if not transient(e) {
+                    stats.failure("deposit: reading wallet $id: ${e.message}")
+                    return
+                }
+                continue
+            }
+        }
+        let saved = conn.asAuditor("client-$w") { wallets.save(read.copy(balance = read.balance + amount)) }
+        match saved {
+            Ok(row) -> {
+                ledger.deposit(id, amount)
+                if row.version != read.version + 1 {
+                    stats.failure("save of wallet $id at version ${read.version} returned version ${row.version}")
+                }
+                if row.balance != read.balance + amount {
+                    stats.failure("save of wallet $id returned balance ${row.balance}, not ${read.balance + amount}")
+                }
+                if row.updatedBy != "client-$w" {
+                    stats.failure("save of wallet $id by client-$w returned updatedBy ${row.updatedBy}")
+                }
+                if row.createdBy != "setup" {
+                    stats.failure("save of wallet $id changed its createdBy to ${row.createdBy}")
+                }
+                stats.latency(now() - began)
+                stats.count("deposits saved")
+                return
+            }
+            Err(e) -> {
+                if transient(e) {
+                    stats.count("stale copies refused and retried")
+                    continue
+                }
+                stats.failure("deposit into wallet $id: ${e.message}")
+                return
+            }
+        }
+    }
+    stats.count("deposits given up after 50 conflicts")
+}
+
+// Interest of 1 to every wallet below an id, in one bulk statement.
+internal fun bulkInterest(conn: sql.Database, c: OrmConfig, rng: Rng, ledger: FeatureLedger, stats: Stats) {
+    let wallets = WalletRepoImpl(conn)
+    let below = 1 + rng.next(c.accounts)
+    for _ in 0..<50 {
+        let paid = wallets.query().filter { it.id < below }.set { it.balance }.to { it.balance + 1 }.update()
+        match paid {
+            Ok(n) -> {
+                if n != below {
+                    stats.failure("bulk interest below $below touched $n rows")
+                }
+                ledger.bulk(below)
+                stats.count("bulk updates")
+                return
+            }
+            Err(e) -> {
+                if transient(e) {
+                    stats.count("bulk updates retried")
+                    continue
+                }
+                stats.failure("bulk interest below $below: ${e.message}")
+                return
+            }
+        }
+    }
+    stats.count("bulk updates given up after 50 conflicts")
+}
+
+// A client's own wallet: saved once, then a remove of the copy from
+// before the save must be refused and leave the row; the fresh copy is
+// removed.
+internal fun staleRemove(conn: sql.Database, w: Int, serial: Int, stats: Stats) {
+    let wallets = WalletRepoImpl(conn)
+    let id = 1000000 + w * 100000 + serial
+    let first = match wallets.insert(Wallet(id, 5)) {
+        Ok(x) -> x
+        Err(e) -> {
+            if not transient(e) {
+                stats.failure("own wallet $id: ${e.message}")
+            }
+            return
+        }
+    }
+    let second = match wallets.save(first.copy(balance = 6)) {
+        Ok(x) -> x
+        Err(e) -> {
+            stats.failure("own wallet $id, save: ${e.message}")
+            return
+        }
+    }
+    match wallets.remove(first) {
+        Ok(true) -> stats.failure("a remove of wallet $id at version ${first.version} went through after it moved to ${second.version}")
+        Ok(false) -> stats.count("stale removes refused")
+        Err(e) -> {
+            if e.message.contains("changed since it was read") {
+                stats.count("stale removes refused")
+            } else {
+                stats.failure("stale remove of wallet $id: ${e.message}")
+            }
+        }
+    }
+    match wallets.find(id) {
+        Ok(found) -> {
+            if found == null {
+                stats.failure("a refused remove of wallet $id deleted it")
+            }
+        }
+        Err(e) -> stats.failure("own wallet $id, find: ${e.message}")
+    }
+    match wallets.remove(second) {
+        Ok(true) -> {}
+        Ok(false) -> stats.failure("a remove of wallet $id at its current version ${second.version} did nothing")
+        Err(e) -> stats.failure("remove of wallet $id: ${e.message}")
+    }
+    if (wallets.find(id).ok() ?? null) != null {
+        stats.failure("wallet $id is still there after its remove")
+    }
+}
+
+// One step on a client's own notes: insert, soft delete, restore or purge,
+// each read back at once; and a read of everyone's notes, which must hold
+// no deleted one.
+internal fun noteStep(conn: sql.Database, w: Int, serial: Int, rng: Rng, mine: inout Map<Int, NoteState>, ledger: FeatureLedger, stats: Stats) {
+    let notes = NoteRepoImpl(conn)
+    var live = List<Int>()
+    var deleted = List<Int>()
+    for (id, s) in mine {
+        match s {
+            NoteState.Live -> live.add(id)
+            NoteState.Deleted -> deleted.add(id)
+            NoteState.Purged -> {}
+        }
+    }
+    let roll = rng.next(6)
+    if roll == 0 or live.isEmpty {
+        let id = w * 100000 + serial
+        match notes.insert(Note(id, w, "note $serial of client $w")) {
+            Ok(_) -> {
+                mine[id] = NoteState.Live
+                ledger.note(id, NoteState.Live)
+                stats.count("notes written")
+            }
+            Err(e) -> stats.failure("note $id: ${e.message}")
+        }
+    } else if roll < 3 {
+        let id = live[rng.next(live.count)]
+        match notes.delete(id) {
+            Ok(true) -> {
+                mine[id] = NoteState.Deleted
+                ledger.note(id, NoteState.Deleted)
+                stats.count("notes soft-deleted")
+                match notes.find(id) {
+                    Ok(found) -> {
+                        if found != null {
+                            stats.failure("note $id is still found after its delete")
+                        }
+                    }
+                    Err(e) -> stats.failure("note $id, find: ${e.message}")
+                }
+            }
+            Ok(false) -> stats.failure("the delete of live note $id found no row")
+            Err(e) -> stats.failure("delete of note $id: ${e.message}")
+        }
+    } else if roll < 5 and not deleted.isEmpty {
+        let id = deleted[rng.next(deleted.count)]
+        match notes.restore(id) {
+            Ok(true) -> {
+                mine[id] = NoteState.Live
+                ledger.note(id, NoteState.Live)
+                stats.count("notes restored")
+                if (notes.find(id).ok() ?? null) == null {
+                    stats.failure("note $id is not found after its restore")
+                }
+            }
+            Ok(false) -> stats.failure("the restore of deleted note $id found no row")
+            Err(e) -> stats.failure("restore of note $id: ${e.message}")
+        }
+    } else if not deleted.isEmpty {
+        let id = deleted[rng.next(deleted.count)]
+        match notes.purge(id) {
+            Ok(true) -> {
+                mine[id] = NoteState.Purged
+                ledger.note(id, NoteState.Purged)
+                stats.count("notes purged")
+            }
+            Ok(false) -> stats.failure("the purge of deleted note $id found no row")
+            Err(e) -> stats.failure("purge of note $id: ${e.message}")
+        }
+    }
+    // Everyone's notes, as a generated read: no deleted one.
+    match notes.all() {
+        Ok(all) -> {
+            for n in all {
+                if n.deletedAt != null {
+                    stats.failure("all() returned note ${n.id}, which is deleted")
+                }
+            }
+            stats.count("note reads")
+        }
+        Err(e) -> stats.failure("all notes: ${e.message}")
+    }
+    match notes.findByOwner(w) {
+        Ok(own) -> {
+            for n in own {
+                if mine[n.id] != NoteState.Live {
+                    stats.failure("findByOwner returned note ${n.id}, which its client left ${mine[n.id]}")
+                }
+            }
+        }
+        Err(e) -> stats.failure("own notes: ${e.message}")
+    }
+}
+
+// A task written and read under the client's team; a read with no
+// tenant is refused.
+internal fun taskStep(conn: sql.Database, w: Int, serial: Int, rng: Rng, ledger: FeatureLedger, stats: Stats) {
+    let tasks = TaskRepoImpl(conn)
+    let team = teamOf(w)
+    let id = w * 100000 + serial
+    // The team field is filled from the tenant, whatever the row says.
+    let wrote = conn.forTenant(team) { tasks.insert(Task(id, "someone-else", "task $serial")) }
+    match wrote {
+        Ok(row) -> {
+            ledger.task(team)
+            stats.count("tasks written")
+            if row.team != team {
+                stats.failure("task $id written under $team came back with team ${row.team}")
+            }
+        }
+        Err(e) -> {
+            stats.failure("task $id: ${e.message}")
+            return
+        }
+    }
+    let seen = conn.forTenant(team) { tasks.findByTitleStartingWith("task") }
+    match seen {
+        Ok(list) -> {
+            for t in list {
+                if t.team != team {
+                    stats.failure("a read under $team returned task ${t.id} of ${t.team}")
+                }
+            }
+            stats.count("tenant reads")
+        }
+        Err(e) -> stats.failure("tasks of $team: ${e.message}")
+    }
+    if rng.next(8) == 0 {
+        if tasks.count().ok() != null {
+            stats.failure("a read of tasks with no tenant was let through")
+        }
+        // Another team's task is not there for this one.
+        let other = teamOf(w + 1)
+        let stolen = conn.forTenant(other) { tasks.find(id) }
+        if (stolen.ok() ?? null) != null {
+            stats.failure("team $other found task $id of $team")
+        }
+    }
+}
+
+internal fun checkFeatures(admin: sql.Database, c: OrmConfig, ledger: FeatureLedger, stats: Stats) {
+    let wallets = match WalletRepoImpl(admin).all() {
+        Ok(x) -> x
+        Err(e) -> {
+            stats.failure("reading the wallets: ${e.message}")
+            return
+        }
+    }
+    let bulks = ledger.bulkList()
+    for wallet in wallets {
+        if wallet.id >= c.accounts {
+            stats.failure("own wallet ${wallet.id} outlived its remove")
+            continue
+        }
+        let (deposited, saves) = ledger.depositsOf(wallet.id)
+        var interest = 0
+        for below in bulks {
+            if wallet.id < below {
+                interest += 1
+            }
+        }
+        if wallet.balance != c.opening + deposited + interest {
+            stats.failure("wallet ${wallet.id} holds ${wallet.balance}, its $saves deposits ($deposited) and $interest interest payments say ${c.opening + deposited + interest}")
+        }
+        if wallet.version != saves + interest {
+            stats.failure("wallet ${wallet.id} is at version ${wallet.version} after ${saves + interest} acknowledged writes")
+        }
+        if wallet.createdBy != "setup" {
+            stats.failure("wallet ${wallet.id} has createdBy ${wallet.createdBy}")
+        }
+        if wallet.updatedAt < wallet.createdAt {
+            stats.failure("wallet ${wallet.id} was updated before it was created")
+        }
+    }
+    if wallets.count != c.accounts {
+        stats.failure("${wallets.count} wallets, not ${c.accounts}")
+    }
+    // Notes: each as its client left it.
+    let notes = NoteRepoImpl(admin)
+    let live = notes.all().ok() ?? []
+    let gone = notes.allDeleted().ok() ?? []
+    var liveIds = Set<Int>()
+    for n in live {
+        liveIds.add(n.id)
+    }
+    var goneIds = Set<Int>()
+    for n in gone {
+        goneIds.add(n.id)
+    }
+    for (id, s) in ledger.noteStates() {
+        let ok = match s {
+            NoteState.Live -> liveIds.contains(id) and not goneIds.contains(id)
+            NoteState.Deleted -> goneIds.contains(id) and not liveIds.contains(id)
+            NoteState.Purged -> not liveIds.contains(id) and not goneIds.contains(id)
+        }
+        if not ok {
+            stats.failure("note $id was left $s by its client, but is live: ${liveIds.contains(id)}, deleted: ${goneIds.contains(id)}")
+        }
+    }
+    var kept = 0
+    for (_, s) in ledger.noteStates() {
+        if s != NoteState.Purged {
+            kept += 1
+        }
+    }
+    if live.count + gone.count != kept {
+        stats.failure("${live.count} live and ${gone.count} deleted notes, the clients left $kept")
+    }
+    // Tasks: each team has its own.
+    let tasks = TaskRepoImpl(admin)
+    var all = 0
+    for t in 0..<TEAMS {
+        let team = "team-$t"
+        let n = admin.forTenant(team) { tasks.count() }.ok() ?? -1
+        all += max(0, n)
+        if n != ledger.tasksOf(team) {
+            stats.failure("$team has $n tasks, its clients wrote ${ledger.tasksOf(team)}")
+        }
+    }
+    let raw = admin.query("select count(*) from of_tasks").ok()
+    stats.count("tasks in the table", all)
+    if raw == null {
+        stats.failure("counting the tasks in SQL failed")
+    }
+    let free = admin.execute("begin").ok() != null and admin.query("select id from of_wallets for update nowait").ok() != null
+    _ = admin.execute("rollback")
+    if not free {
+        stats.failure("rows are still locked once every client is gone")
+    }
+}
