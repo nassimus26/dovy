@@ -1789,6 +1789,10 @@ internal fun alterReplication(p: Parser): Result<Statement, SqlError> {
     if p.eatWord("pause") {
         return Ok(Statement.AlterReplication(name, "", [], 1))
     }
+    if p.eatWord("retry") {
+        p.expectWord("rejects")?
+        return Ok(Statement.AlterReplication(name, "", [], 3))
+    }
     p.expectWord("resume")?
     return Ok(Statement.AlterReplication(name, "", [], 2))
 }
