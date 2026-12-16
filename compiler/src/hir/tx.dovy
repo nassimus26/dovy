@@ -52,6 +52,18 @@ extend Collector {
         }
     }
 
+    // The text of the argument `name` of a use of `@Retry`, or `fallback`.
+    fun retryArg(u: AnnotationUse, name: String, fallback: String): String {
+        let p = program.annotationDefs[u.ann].position(name)
+        if p >= 0 and p < u.args.count {
+            let at = argExprs[u.args[p]]
+            if at != null {
+                return at.tree.textOf(at.node).trim()
+            }
+        }
+        return fallback
+    }
+
     // The method `name` of `id` run in a transaction, or why it cannot be.
     fun transaction(id: Int, name: String, f: Int): String {
         let def = program.adts[id]
@@ -94,6 +106,25 @@ extend Collector {
         if propagation.endsWith("RequiresNew") {
             return "`RequiresNew` needs a connection of its own, which this driver does not have yet; use `Nested`"
         }
+        // `@Retry` with it retries the whole transaction, a new one each
+        // time, rather than the body again inside the failed one: the
+        // method runs through `runRetrying`, and the annotation's own
+        // wrapping is dropped.
+        var runner = "run($propagation, $readOnly)"
+        var k = 0
+        while k < program.annotations.count {
+            let u2 = program.annotations[k]
+            let d = program.annotationDefs[u2.ann]
+            if u2.on == ON_FUNC and u2.id == f and u2.index == 0 and d.name == "Retry" {
+                let times = retryArg(u2, "times", "3")
+                let delay = retryArg(u2, "delay", "200ms")
+                let backoff = retryArg(u2, "backoff", "2.0")
+                runner = "runRetrying($propagation, $readOnly, $times, $delay, $backoff)"
+                program.annotations.removeAt(k)
+                break
+            }
+            k += 1
+        }
         let ret = program.types.show(func.ret, program.names())
         var params: List<String> = []
         var args: List<String> = []
@@ -113,7 +144,7 @@ extend Collector {
         memberVis[id] = vis
         let spot = funcSpots[f]
         let file = if spot != null then spot.file else 0
-        let made = self.addMember(id, file, name, "fun $name(${params.join(", ")}): $ret {\n    return $db.run($propagation, $readOnly) { $inner(${args.join(", ")}) }\n}\n", false)
+        let made = self.addMember(id, file, name, "fun $name(${params.join(", ")}): $ret {\n    return $db.$runner { $inner(${args.join(", ")}) }\n}\n", false)
         if made >= 0 and spot != null {
             // The method made is at the name of the one it runs.
             let n = spot.tree.child(spot.node, Kind.NAME)

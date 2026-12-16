@@ -1023,9 +1023,8 @@ that compares their dumps.
    by (group, index). DONE that evening: waiting keyed by (group, index)
    (b1b2106a, 216k -> 277k rec/s 100 B on 3 nodes) and `--no-sync` in a
    cluster = `RaftService.start(syncEntries = false)`: logs synced only on
-   a term change (362k rec/s 100 B, 41k 1 KiB; Kafka 495k / 100k). Not in
-   the published chart yet: rerun bench (add a dovy-3-nosync config to
-   bench-all like dovy-1-nosync) and republish. Quick 3-node check script: two runs of p100-all and
+   a term change (362k rec/s 100 B, 41k 1 KiB; Kafka 495k / 100k). Republished (raw has dovy-3-nosync too): sync 1 node 41-88%, 3 nodes
+   24-52%, consume 91% / 137%; nosync 1 node 60-110%, 3 nodes 31-65%. Quick 3-node check script: two runs of p100-all and
    p1k-all on 8-partition RF 3 topics with Kafka's perf tools against
    bench/stream/dovy.sh 3 (DOVY_STREAM picks the binary).
 
@@ -1076,9 +1075,17 @@ that compares their dumps.
    Cross-package pitfall: `extend Window { }` members are not visible
    from another package, so shell-facing API is class members of
    Window (`send`, `drawn`, `frameCount`, `elementAt`). Roadmap 5.5 =
-   22% (row 4 shells 10%, row 6 40%). Left, in order: typed handles
+   23% (row 4 shells 12%, row 6 40%). Also in: `Reach.Scroll`
+   (query.dovy `reaching`, lazy.dovy `reachByScroll`; test actions use
+   it by default), `window.clipboard` (trait `Clipboard`,
+   `MemoryClipboard`; Mod+X/C/V in text fields) and the X11 clipboard
+   (`ui/shell-linux/src/clipboard.dovy`, tested against `xclip`; apt
+   xclip). Typed handles need compiler work: a function and a type may
+   not share a name in a package today ("declared twice"), so each
+   `@View F` declaring a handle type `F` (spec 30.2) must be added to
+   name resolution in both compilers. Left, in order: typed handles
    (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time checks of
-   30.11 (M2 rest), sizes per block and `Reach.Scroll` (M4), Wayland,
+   30.11 (M2 rest), Wayland,
    IME/clipboard/menus and AT-SPI for the Linux shell, text shaping,
    then GPU rendering (needs hardware the cloud lacks).
 
@@ -1177,13 +1184,18 @@ that compares their dumps.
    all test files but test_credentials.py (`ls tests/test_*.py`; the
    `tests` dir pulls test_multidb's conftest, which needs pybreaker), certs
    made with openssl in dockers/{standalone,cluster}/tls (CA with
-   keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 958
-   pass on three nodes, 956 on one. Keyspace notifications (notify.dovy),
+   keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 976
+   pass on three nodes, 983 on one (958 and 956 before). Keyspace notifications (notify.dovy),
    MONITOR and CLIENT KILL filters/CLIENT LIST TYPE|ID done since; their
    redis-py tests pass. SCRIPT KILL too (ScriptWatch atomics read
    without the store lock; Interp.step sleeps 0 ms every 65536 steps so
-   other fibers run, since the runtime does not preempt). Left, in
-   order: `cache.invalidate(f)`, another client's suite,
+   other fibers run, since the runtime does not preempt), SLOWLOG,
+   COMMAND key specs (src/key_specs.dovy, generated from Redis 7.4's
+   src/commands/*.json), GETKEYSANDFLAGS, ROLE. Left, in order:
+   `cache.invalidate(f)` (needs a registry from a @Cached function to
+   its cache, in std/cache and both compilers), another client's suite
+   (ioredis cloned in /tmp/ior; auto mode blocked running it, asked
+   Nassim),
    a sync-once-a-second mode for `--dir`, faster writes (runtime
    wake-ups dominate; the Stream lane works on fiber switching).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built

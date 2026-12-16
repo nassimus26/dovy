@@ -432,6 +432,43 @@ extend Window {
         return found
     }
 
+    // `Reach.Scroll` (30.10): builds through the lazy containers under
+    // `root`, in tree order, a viewport at a time, until `found()` holds.
+    // A container left without a match goes back to where it was.
+    internal fun reachByScroll(root: u32, found: () -> Bool): Bool {
+        var all: List<u32> = []
+        self.eachLazy(root) { all.add(it) }
+        for lazy in all {
+            if arena.kind[Int(lazy)] != K_LAZY {
+                continue
+            }
+            let p = lazies.get(arena.props[Int(lazy)])
+            let anchor = p.anchor
+            let offset = p.offset
+            let lines = Int((p.viewport / max(p.estimate, f32(1))).floor())
+            let step = max(1, lines * p.columns)
+            var i = 0
+            while i < p.count {
+                reachLazy(lazy, i)
+                if found() {
+                    return true
+                }
+                i += step
+            }
+            if p.count > 0 {
+                reachLazy(lazy, p.count - 1)
+                if found() {
+                    return true
+                }
+            }
+            p.anchor = anchor
+            p.offset = offset
+            needsLayout = true
+            buildNow()
+        }
+        return false
+    }
+
     internal fun eachLazy(e: u32, f: (u32) -> Unit) {
         if arena.kind[Int(e)] == K_LAZY {
             f(e)

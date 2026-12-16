@@ -30,6 +30,7 @@ pub class AppWindow(internal var ui: Window) {
     internal var imageW: Int = 0
     internal var imageH: Int = 0
     internal var drawnFrame: Int = -1
+    internal var clip: XClipboard? = null
     /// False once the person closed the window.
     pub var open: Bool = true
     /// How many frames were put on the screen.
@@ -112,6 +113,13 @@ pub class AppWindow(internal var ui: Window) {
                 }
             }
             kind == EXPOSE           -> self.present(true)
+            kind == SELECTION_REQUEST -> clip?.request(ev)
+            kind == SELECTION_CLEAR  -> {
+                let cb = clip
+                if cb != null {
+                    cb.text = null
+                }
+            }
             kind == CLIENT_MESSAGE   -> {
                 if u64At(ev, 56) == deleteAtom {
                     open = false
@@ -127,7 +135,7 @@ pub class AppWindow(internal var ui: Window) {
         let state = u32At(ev, 80)
         let mods =
             KeyMods(primary = (state & 4) != 0, shift = (state & 1) != 0, alt = (state & 8) != 0)
-        let k = keyOf(sym)
+        let k = keyOf(sym) ?? (if mods.primary or mods.alt then letterKey(sym) else null)
         if k != null {
             ui.send(InputEvent.KeyDown(k, mods))
             return
@@ -214,6 +222,17 @@ pub class AppWindow(internal var ui: Window) {
 }
 
 // The key a keysym names, for the keys that are not text.
+// A letter held with a modifier is a shortcut (30.9): `Key.A` to `Key.Z`.
+internal fun letterKey(sym: u64): Key? {
+    let n = Int(sym)
+    let i = if n >= 0x61 and n <= 0x7a then n - 0x61 else if n >= 0x41 and n <= 0x5a then n - 0x41 else -1
+    if i < 0 {
+        return null
+    }
+    let name = "A B C D E F G H I J K L M N O P Q R S T U V W X Y Z".split(" ")
+    return if i < name.count then Key.parse(name[i]) else null
+}
+
 internal fun keyOf(sym: u64): Key? = match Int(sym) {
     0xff09 -> Key.Tab
     0xfe20 -> Key.Tab
@@ -279,6 +298,9 @@ pub fun openWindow(
         XMapWindow(d, app.xid)
         XSync(d, 0)
     }
+    let cb = XClipboard(app)
+    app.clip = cb
+    ui.clipboard = cb
     ui.settle()
     app.present(true)
     return Ok(app)

@@ -151,3 +151,26 @@ test "the view stays on its item when items are added above it" {
     let after = screen.find(byText("post 600")).first()?.bounds ?? fail("lost")
     assert(after.y == before.y)
 }
+
+test "Reach.Scroll builds through a container without labels (30.10)" {
+    let screen = render { Rows(3000) }
+    expect(screen.find(byText("row 2500"))).toFindNone()
+    let q = screen.find(byText("row 2500"), reach = Reach.Scroll)
+    let h = q.first() ?? fail("not reached")
+    assert(h.text == "row 2500")
+    assert(screen.memory().elements < 400)
+    expect(screen.find(byText("row 0"))).toFindNone()
+}
+
+test "a test action reaches an unbuilt item by scrolling" {
+    let screen = render { Checks(2000) }
+    screen.find(byLabel("row 1500")).click()
+    expect(screen.find(byText("checked 1500"))).toFindOne()
+}
+
+test "Reach.Scroll that finds nothing leaves the container where it was" {
+    let screen = render { Rows(500) }
+    let q = screen.find(byText("row 9999"), reach = Reach.Scroll)
+    assert(q.first() == null)
+    expect(screen.find(byText("row 0"))).toFindOne()
+}

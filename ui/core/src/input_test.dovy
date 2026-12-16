@@ -45,3 +45,27 @@ test "a resize lays the window out again" {
     screen.dispatch(InputEvent.Resize(900, 700))
     assert(screen.window.width == 900)
 }
+
+test "cut, copy and paste between text fields through the clipboard" {
+    let screen = render {
+        let a = state("Ada")
+        let b = state("")
+        let pin = state("1234")
+        Column {
+            TextField(a, label = "From")
+            TextField(b, label = "To")
+            SecureField(pin, label = "Pin")
+        }
+    }
+    screen.find(byLabel("From")).focus()
+    screen.pressKeys(Mod + Key.C)
+    screen.find(byLabel("To")).focus()
+    screen.pressKeys(Mod + Key.V)
+    screen.pressKeys(Mod + Key.V)
+    expect(screen.find(byLabel("To"))).toHaveText("AdaAda")
+    screen.pressKeys(Mod + Key.X)
+    expect(screen.find(byLabel("To"))).toHaveText("")
+    screen.find(byLabel("Pin")).focus()
+    screen.pressKeys(Mod + Key.C)
+    assert(screen.window.clipboard.read() == "AdaAda")
+}

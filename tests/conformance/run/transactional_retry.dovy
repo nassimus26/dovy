@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Retry` with `@Transactional` (chapter 24.6): a transient error (a
+// conflict) runs the whole transaction again, a new one each time, so a
+// failed attempt leaves nothing behind; other errors are not retried.
+
+import sql
+import sql.{Migration, DbError, DbErrorKind}
+import resilience.{Retry}
+
+class Shop(db: sql.Database) {
+    pub var attempts = 0
+
+    // Fails with a conflict twice, after writing: each attempt is a whole
+    // transaction of its own, so the failed ones leave nothing behind.
+    @Retry(times = 3, delay = 1ms)
+    @Transactional
+    pub fun buy(n: Int): Result<Int> {
+        attempts += 1
+        db.execute("update stock set left = left - ? where id = 1", [sql.toValue(n)])?
+        if attempts < 3 {
+            return Err(DbError(DbErrorKind.Conflict, "the row was changed by a concurrent update"))
+        }
+        return Ok(sql.number(db, "select left from stock where id = 1", [])?)
+    }
+
+    @Retry(times = 3, delay = 1ms)
+    @Transactional
+    pub fun refuse(): Result<Int> {
+        attempts += 1
+        return Err(DbError(DbErrorKind.Constraint, "not transient"))
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table stock (id integer primary key, left integer); insert into stock (id, left) values (1, 10)")])?
+    let shop = Shop(db)
+    print(shop.buy(2)?)
+    print(shop.attempts)
+    shop.attempts = 0
+    print(shop.refuse().ok() == null)
+    print(shop.attempts)
+    return Ok(())
+}

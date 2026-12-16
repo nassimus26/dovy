@@ -265,6 +265,23 @@ test "SCRIPT KILL stops a script that runs too long, unless it wrote" {
     s.close()
 }
 
+test "SLOWLOG keeps the commands slower than the threshold" {
+    let s = started()
+    let c = connect(s)
+    assert c.call(["SLOWLOG", "LEN"]) == "(integer) 0"
+    assert c.call(["CONFIG", "SET", "slowlog-log-slower-than", "0"]) == "OK"
+    assert c.call(["SLOWLOG", "RESET"]) == "OK"
+    assert c.call(["GET", "foo"]) == "(nil)"
+    assert c.call(["SLOWLOG", "LEN"]) == "(integer) 2"
+    let one = c.call(["SLOWLOG", "GET", "1"])
+    assert one.contains("[\"SLOWLOG\", \"LEN\"]")
+    assert not one.contains("GET\", \"foo")
+    assert c.call(["SLOWLOG", "GET"]).contains("[\"GET\", \"foo\"]")
+    assert c.call(["CONFIG", "SET", "slowlog-max-len", "1"]) == "OK"
+    assert c.call(["SLOWLOG", "LEN"]) == "(integer) 1"
+    s.close()
+}
+
 test "eviction under a memory budget" {
     let s = started(CacheOptions(maxMemory = 20000, policy = "allkeys-lru"))
     let c = connect(s)

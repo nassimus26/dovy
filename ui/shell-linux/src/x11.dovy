@@ -156,6 +156,56 @@ internal unsafe fun XTestFakeButtonEvent(
 @Foreign
 internal unsafe fun XTestFakeKeyEvent(d: Ptr<Unit>?, keycode: u32, press: c.Int, delay: u64): c.Int
 
+@Foreign
+internal unsafe fun XSetSelectionOwner(d: Ptr<Unit>?, selection: u64, owner: u64, time: u64): c.Int
+
+@Foreign
+internal unsafe fun XGetSelectionOwner(d: Ptr<Unit>?, selection: u64): u64
+
+@Foreign
+internal unsafe fun XConvertSelection(
+    d: Ptr<Unit>?,
+    selection: u64,
+    target: u64,
+    property: u64,
+    requestor: u64,
+    time: u64,
+): c.Int
+
+@Foreign
+internal unsafe fun XCheckTypedWindowEvent(d: Ptr<Unit>?, w: u64, kind: c.Int, event: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun XGetWindowProperty(
+    d: Ptr<Unit>?,
+    w: u64,
+    property: u64,
+    offset: i64,
+    length: i64,
+    delete: c.Int,
+    reqType: u64,
+    actualType: Ptr<u8>?,
+    actualFormat: Ptr<u8>?,
+    items: Ptr<u8>?,
+    bytesAfter: Ptr<u8>?,
+    data: Ptr<u8>?,
+): c.Int
+
+@Foreign
+internal unsafe fun XChangeProperty(
+    d: Ptr<Unit>?,
+    w: u64,
+    property: u64,
+    kind: u64,
+    format: c.Int,
+    mode: c.Int,
+    data: Ptr<u8>?,
+    count: c.Int,
+): c.Int
+
+@Foreign
+internal unsafe fun XSendEvent(d: Ptr<Unit>?, w: u64, propagate: c.Int, mask: i64, event: Ptr<u8>?): c.Int
+
 // Event types and masks of X.h.
 internal const KEY_PRESS: Int = 2
 internal const BUTTON_PRESS: Int = 4
@@ -164,6 +214,11 @@ internal const MOTION_NOTIFY: Int = 6
 internal const EXPOSE: Int = 12
 internal const CONFIGURE_NOTIFY: Int = 22
 internal const CLIENT_MESSAGE: Int = 33
+internal const SELECTION_CLEAR: Int = 29
+internal const SELECTION_REQUEST: Int = 30
+internal const SELECTION_NOTIFY: Int = 31
+internal const XA_ATOM: u64 = 4
+internal const XA_STRING: u64 = 31
 
 internal const EVENT_MASK: i64 = 1 | 4 | 8 | 64 | 32768 | 131072
 internal const Z_PIXMAP: c.Int = 2
@@ -176,3 +231,15 @@ internal fun u32At(p: Ptr<u8>, offset: Int): Int =
     unsafe { Int(p.offset(offset).cast<u32>().read()) }
 
 internal fun u64At(p: Ptr<u8>, offset: Int): u64 = unsafe { p.offset(offset).cast<u64>().read() }
+
+internal fun putU64(p: Ptr<u8>, offset: Int, v: u64) {
+    unsafe {
+        p.offset(offset).cast<u64>().write(v)
+    }
+}
+
+internal fun putInt(p: Ptr<u8>, offset: Int, v: Int) {
+    unsafe {
+        p.offset(offset).cast<i32>().write(i32(v))
+    }
+}

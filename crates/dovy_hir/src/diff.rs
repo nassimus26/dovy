@@ -1434,9 +1434,10 @@ impl Writer<'_> {
                 }
             }
             let tensors = sig.ret.tensor || sig.params.iter().any(|t| t.tensor);
-            if tensors && self.depth > 0 {
+            if tensors && self.depth > 0 && self.placeholder.is_none() {
                 return Err((e.text_range(), SCALAR_BRANCHES.into()));
             }
+            let held = self.initial(sig.ret.tensor);
             self.next += 1;
             let (t, pb) = (format!("__t{}", self.next), format!("__pb{}", self.next));
             let list = ops.iter().map(|o| o.text().to_string()).collect::<Vec<_>>().join(", ");
@@ -1459,7 +1460,7 @@ impl Writer<'_> {
             let kept = format!("__kept{}", self.next);
             if recompute && self.depth > 0 {
                 let ret = sig.ret.text();
-                self.hoisted.push(format!("var {t}: {ret} = 0.0"));
+                self.hoisted.push(format!("var {t}: {ret} = {held}"));
                 self.forward.push(format!("{t} = {path}({list})"));
             } else if recompute {
                 self.forward.push(format!("let {t} = {path}({list})"));
@@ -1473,7 +1474,7 @@ impl Writer<'_> {
                 let fresh = format!("__p{}", self.next);
                 // In a branch, the result goes to a variable of the function.
                 let (value, in_branch) = if self.depth > 0 {
-                    self.hoisted.push(format!("var {t}: {ret} = 0.0"));
+                    self.hoisted.push(format!("var {t}: {ret} = {held}"));
                     self.hoisted.push(format!("var {kept}: List<({ret}) -> {grads}> = []"));
                     (format!("__r{}", self.next), true)
                 } else {
@@ -1519,12 +1520,14 @@ impl Writer<'_> {
             } else if self.depth == 0 {
                 self.forward.push(format!("let ({t}, {pb}) = {path}__vjp({list})"));
             } else {
-                let n = sig.params.iter().filter(|t| !t.constant()).count();
+                // Never called: the pullback is replaced when its branch runs.
+                let zeros: Vec<String> =
+                    sig.params.iter().filter(|t| !t.constant()).map(|t| self.initial(t.tensor)).collect();
                 let ret = sig.ret.text();
                 let ty = grads_type(&sig.params);
-                let zero = if n == 1 { "0.0".to_string() } else { format!("({})", vec!["0.0"; n].join(", ")) };
+                let zero = if zeros.len() == 1 { zeros[0].clone() } else { format!("({})", zeros.join(", ")) };
                 let whole = format!("__r{}", self.next);
-                self.hoisted.push(format!("var {t}: {ret} = 0.0"));
+                self.hoisted.push(format!("var {t}: {ret} = {held}"));
                 self.hoisted.push(format!("var {pb}: ({ret}) -> {ty} = {{ __s: {ret} -> {zero} }}"));
                 self.forward.push(format!("let {whole} = {path}__vjp({list})"));
                 self.forward.push(format!("{t} = {whole}.0"));

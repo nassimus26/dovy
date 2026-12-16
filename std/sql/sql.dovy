@@ -63,6 +63,11 @@ pub enum DbErrorKind {
 pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
     pub get message: String = detail
 
+    // A conflict (a stale `@Version`, a serialization failure, 40001) or a
+    // deadlock (40P01) goes away when the transaction runs again, so
+    // `@Retry` retries it.
+    override get isTransient: Bool = kind == DbErrorKind.Conflict or detail.contains("[40001]") or detail.contains("[40P01]")
+
     pub fun show(): String = "$kind: $detail"
 }
 
@@ -601,6 +606,34 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Run `body` as `@Transactional` asks (24.6): joining the transaction
     // open, in a savepoint of it, or in one of its own, as `propagation`
     // says; with `readOnly`, a write inside it is an error.
+    // `run`, as `@Retry` with `@Transactional` makes it: outside a
+    // transaction, an error that `isTransient` (a conflict, a deadlock)
+    // runs the whole transaction again, a new one each time, up to `times`
+    // attempts, waiting `delay`, then `backoff` times longer each time.
+    // Inside one, it joins it and is not retried: the outermost retries.
+    pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, body: () -> Result<R>): Result<R> {
+        if depth > 0 {
+            return run(propagation, readOnly, body)
+        }
+        var attempt = 1
+        var wait = delay
+        while true {
+            let out = run(propagation, readOnly, body)
+            match out {
+                Ok(_) -> return out
+                Err(e) -> {
+                    if attempt >= times or not e.isTransient {
+                        return out
+                    }
+                }
+            }
+            sleep(wait)
+            wait = Duration(Int(f64(wait.nanos) * backoff))
+            attempt += 1
+        }
+        return run(propagation, readOnly, body)
+    }
+
     pub fun run<R>(propagation: Propagation, readOnly: Bool, body: () -> Result<R>): Result<R> {
         match propagation {
             Propagation.Mandatory -> {
@@ -1103,6 +1136,48 @@ pub value Rel<T>(items: List<T> = []) {
 
 pub fun loaded<T>(value: T): Rel<T> = Rel([value])
 
+// A typed query in groups (`Query.groupBy`): each aggregate gives a map
+// from the text of each group's key to its value.
+pub value Grouped<T>(query: Query<T>, key: Column<T>) {
+    // The number of rows in each group.
+    pub fun count(): Result<Map<String, Int>> {
+        var out: Map<String, Int> = Map()
+        for (k, v) in query.grouped("count(*)", key, [])? {
+            out[keyText(k)] = match v {
+                SqlValue.Integer(n) -> n
+                else -> 0
+            }
+        }
+        return Ok(out)
+    }
+
+    pub fun sum(c: Column<T>): Result<Map<String, f64>> = folded("sum", c)
+
+    pub fun avg(c: Column<T>): Result<Map<String, f64>> = folded("avg", c)
+
+    pub fun min(c: Column<T>): Result<Map<String, f64>> = folded("min", c)
+
+    pub fun max(c: Column<T>): Result<Map<String, f64>> = folded("max", c)
+
+    fun folded(f: String, c: Column<T>): Result<Map<String, f64>> {
+        var out: Map<String, f64> = Map()
+        for (k, v) in query.grouped("$f(${c.text})", key, c.params)? {
+            out[keyText(k)] = match v {
+                SqlValue.Integer(n) -> f64(n)
+                SqlValue.Real(x) -> x
+                else -> 0.0
+            }
+        }
+        return Ok(out)
+    }
+}
+
+// The text of a group's key: a text as it is, anything else as SQL shows it.
+fun keyText(v: SqlValue): String = match v {
+    SqlValue.Text(t) -> t
+    else -> v.show()
+}
+
 // A window of rows read by `Query.scroll`, and where the next one starts
 // (null after the last).
 pub value Window<T>(pub rows: List<T>, pub next: SqlValue?) {
@@ -1470,6 +1545,23 @@ pub value Query<T>(
             return self.copy(conditions = joined(conditions, ["${o.dropLast(5)} < ${key.text}"]), values = joined(values, key.params))
         }
         return self.copy(conditions = joined(conditions, ["$o > ${key.text}"]), values = joined(values, key.params))
+    }
+
+    // The rows in groups of equal values of `c`, each group by the text of
+    // its key: `groupBy { it.category }.count()`. (Keys typed as `K` wait
+    // for reflection in methods of generic types.)
+    pub fun groupBy(c: Column<T>): Grouped<T> = Grouped(self, c)
+
+    // `select key, f from ... group by key order by key`, as pairs.
+    internal fun grouped(f: String, key: Column<T>, fparams: List<SqlValue>): Result<List<(SqlValue, SqlValue)>, DbError> {
+        let s = self.copy(order = [], orderValues = [], most = -1, skip = 0).scoped()?
+        let text = s.written("select ${key.text}, $f from $table") + " group by ${key.text} order by ${key.text}"
+        let rows = db.query(text, joined(joined(key.params, fparams), joined(s.values, joined(key.params, key.params))))?
+        var out: List<(SqlValue, SqlValue)> = []
+        for r in rows.rows {
+            out.add((r[0], r[1]))
+        }
+        return Ok(out)
     }
 
     // A window of at most `size` rows after the position `after` (null:

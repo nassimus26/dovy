@@ -80,6 +80,24 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
             "`RequiresNew` needs a connection of its own, which this driver does not have yet; use `Nested`".into()
         );
     }
+    // `@Retry` with it retries the whole transaction, a new one each time,
+    // rather than the body again inside the failed one: the method runs
+    // through `runRetrying`, and the annotation's own wrapping is dropped.
+    let retry = cx
+        .hir
+        .annotations
+        .iter()
+        .position(|u| u.owner == Annotated::Func(f) && cx.hir.annotation_defs[u.ann.0 as usize].name == "Retry");
+    let mut retrying = None;
+    if let Some(k) = retry {
+        let u = cx.hir.annotations[k].clone();
+        let d = cx.hir.annotation_defs[u.ann.0 as usize].clone();
+        let get = |p: &str, or: &str| {
+            d.params.iter().position(|x| x.name == p).and_then(|i| arg_text(cx, u.args.get(i).copied())).unwrap_or_else(|| or.into())
+        };
+        retrying = Some(format!("{}, {}, {}", get("times", "3"), get("delay", "200ms"), get("backoff", "2.0")));
+        cx.hir.annotations.remove(k);
+    }
     let ret = cx.hir.show(func.ret);
     let params: Vec<String> = func.params.iter().map(|p| format!("{}: {}", p.name, cx.hir.show(p.ty))).collect();
     let args: Vec<&str> = func.params.iter().map(|p| p.name.as_str()).collect();
@@ -88,8 +106,12 @@ fn wrap(cx: &mut Cx, id: AdtId, name: &str, f: crate::FuncId) -> Result<(), Stri
     let Some(m) = cx.members[id.0 as usize].remove(name) else { return Err("not a member".into()) };
     cx.members[id.0 as usize].insert(inner.clone(), m);
     cx.member_vis[id.0 as usize].insert(inner.clone(), Vis::Private);
+    let runner = match &retrying {
+        Some(r) => format!("runRetrying({propagation}, {read_only}, {r})"),
+        None => format!("run({propagation}, {read_only})"),
+    };
     let text = format!(
-        "fun {name}({}): {ret} {{\n    return {db}.run({propagation}, {read_only}) {{ {inner}({}) }}\n}}\n",
+        "fun {name}({}): {ret} {{\n    return {db}.{runner} {{ {inner}({}) }}\n}}\n",
         params.join(", "),
         args.join(", ")
     );
