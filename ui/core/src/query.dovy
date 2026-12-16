@@ -289,7 +289,9 @@ pub fun find(f: Finder): Query {
 
 /// A lazy search, evaluated again each time it is used. Acting on it
 /// directly is strict: exactly one element must match.
-pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder) {
+pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder) : Expectable {
+    fun expectation(): QueryExpectation = QueryExpectation(self)
+
     pub fun show(): String = "Query($finder)"
 
     internal fun elements(): List<u32> {

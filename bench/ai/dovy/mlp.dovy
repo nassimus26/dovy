@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// AI suite (27.9): the multilayer perceptron, 784-256-128-10 with ReLU,
+// trained with Adam on batches of 128 in a fixed order, as torch/mlp.py.
+// Prints the time of the first step, the median step, the last loss and
+// the accuracy on the held-out set.
+
+import tensor.{Tensor, loadNpy}
+import ml.{Sequential, Linear, ReLU, Adam, crossEntropy}
+import os
+import time.{Instant}
+
+fun labels(y: Tensor<f32>): List<Int> = y.toList().map { Int(it) }
+
+fun median(xs: List<f64>): f64 {
+    let s = xs.sortedBy { it }
+    return s[s.count / 2]
+}
+
+fun main(): Result<Unit> {
+    let dir = os.env("AI_DATA") ?? "target/ai-data"
+    let steps = (os.env("AI_STEPS") ?? "192").toInt() ?? 192
+    let x: Tensor<f32> = loadNpy("${dir}/mlp-x.npy")?
+    let y: Tensor<f32> = loadNpy("${dir}/mlp-y.npy")?
+    let tx: Tensor<f32> = loadNpy("${dir}/mlp-tx.npy")?
+    let ty: Tensor<f32> = loadNpy("${dir}/mlp-ty.npy")?
+    let batch = 128
+    let rows = x.shape[0]
+    let model = Sequential([Linear(784, 256, seed = 1), ReLU(), Linear(256, 128, seed = 2), ReLU(), Linear(128, 10, seed = 3)])
+    let optimizer = Adam(model.parameters(), rate = f32(0.001))
+    var times: List<f64> = []
+    var loss = f32(0)
+    for step in 0..<steps {
+        let from = (step * batch) % rows
+        let started = Instant.now()
+        let xb = x.slice(0, from, from + batch)
+        let l = crossEntropy(model.forward(xb), labels(y.slice(0, from, from + batch)))
+        model.backward(l.grad)
+        optimizer.step()
+        times.add(started.elapsed().toSeconds() * 1000.0)
+        loss = l.value
+    }
+    let predicted = model.forward(tx).argmax(1).toList()
+    let truth = labels(ty)
+    var right = 0
+    for i in 0..<truth.count {
+        if predicted[i] == truth[i] {
+            right += 1
+        }
+    }
+    print("first_step_ms ${times[0]}")
+    print("step_ms ${median(times.drop(1))}")
+    print("items_per_step ${batch}")
+    print("loss ${loss}")
+    print("accuracy ${f64(right) / f64(truth.count)}")
+    return Ok(Unit)
+}

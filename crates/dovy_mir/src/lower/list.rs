@@ -651,8 +651,9 @@ impl FnLower<'_, '_> {
             }
             "appendCopies" => {
                 // `n` copies of an element that holds no reference: one
-                // reservation, then plain stores.
-                assert!(!self.l.managed(elem), "appendCopies is only for elements without references");
+                // reservation, then plain stores. Callers reach it only for
+                // such elements (`__addCopies` tests the type first), but
+                // every instance is lowered, the dead ones too.
                 let element = Operand::Copy(param(self, 0));
                 let n = Operand::Copy(param(self, 1));
                 let site = self.l.program.add_data(Vec::new());

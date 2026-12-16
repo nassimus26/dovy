@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Model selection: held-out splits and cross-validation, as
+// scikit-learn's `train_test_split`, `KFold` and `cross_val_score`.
+// Shuffles come from `Random`, so a seed gives the same split on every
+// machine (not the same split as scikit-learn's NumPy generator).
+
+import tensor.{Tensor, tensor}
+
+// The rows of `x` and `y` split into training and test parts, the test
+// part holding `testSize` of them (rounded up, as scikit-learn).
+pub fun trainTestSplit(x: Tensor<f64>, y: Tensor<f64>, testSize: f64 = 0.25, shuffle: Bool = true, seed: Int = 0): (Tensor<f64>, Tensor<f64>, Tensor<f64>, Tensor<f64>) {
+    let (_, n, _) = matrix(x, "trainTestSplit")
+    if testSize <= 0.0 or testSize >= 1.0 {
+        fail("trainTestSplit: testSize is a fraction between 0 and 1, not ${testSize}")
+    }
+    let tests = Int((testSize * f64(n)).ceil())
+    if tests == 0 or tests == n {
+        fail("trainTestSplit: ${n} samples cannot give a test part of ${testSize}")
+    }
+    var order: List<Int> = []
+    if shuffle {
+        order = Random(seed = seed).permutation(n)
+    } else {
+        for i in 0..<n {
+            order.add(i)
+        }
+    }
+    let testRows = order.slice(0, tests)
+    let trainRows = order.slice(tests, n)
+    return (rows(x, trainRows), rows(x, testRows), rowsOf(y, n, trainRows), rowsOf(y, n, testRows))
+}
+
+// `folds` train/test splits of `samples` rows in which each row is in
+// exactly one test part; the first `samples % folds` test parts are one
+// row longer, as scikit-learn.
+pub class KFold(pub folds: Int = 5, pub shuffle: Bool = false, pub seed: Int = 0) {
+    pub fun split(samples: Int): List<(List<Int>, List<Int>)> {
+        if folds < 2 or folds > samples {
+            fail("KFold: ${folds} folds of ${samples} samples")
+        }
+        var order: List<Int> = []
+        if shuffle {
+            order = Random(seed = seed).permutation(samples)
+        } else {
+            for i in 0..<samples {
+                order.add(i)
+            }
+        }
+        var out: List<(List<Int>, List<Int>)> = []
+        var start = 0
+        for f in 0..<folds {
+            let size = samples / folds + (if f < samples % folds { 1 } else { 0 })
+            var train: List<Int> = []
+            for i in 0..<start {
+                train.add(order[i])
+            }
+            for i in (start + size)..<samples {
+                train.add(order[i])
+            }
+            out.add((train, order.slice(start, start + size)))
+            start += size
+        }
+        return out
+    }
+}
+
+// The score of a fresh model per fold: `make` builds the model, fitted
+// on the training rows and scored on the test rows.
+pub fun crossValScore(make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, folds: KFold = KFold()): List<f64> {
+    let (_, n, _) = matrix(x, "crossValScore")
+    var out: List<f64> = []
+    for (train, test) in folds.split(n) {
+        let model = make()
+        model.fit(rows(x, train), rowsOf(y, n, train))
+        out.add(model.score(rows(x, test), rowsOf(y, n, test)))
+    }
+    return out
+}
+
+// The rows `picked` of the samples `x`.
+pub fun rows(x: Tensor<f64>, picked: List<Int>): Tensor<f64> {
+    let (v, n, d) = matrix(x, "rows")
+    var out: List<f64> = []
+    for r in picked {
+        if r < 0 or r >= n {
+            fail("rows: row ${r} of ${n}")
+        }
+        out.addAll(v.slice(r * d, r * d + d))
+    }
+    return tensor(out, [picked.count, d])
+}
+
+internal fun rowsOf(y: Tensor<f64>, n: Int, picked: List<Int>): Tensor<f64> {
+    let v = targets(y, n, "rows")
+    var out: List<f64> = []
+    for r in picked {
+        out.add(v[r])
+    }
+    return tensor(out, [picked.count])
+}

@@ -873,9 +873,16 @@ that compares their dumps.
    deadlocked tests that run the broker in the same process). Log
    compaction (`compact.dovy`, codecs in `codecs.dovy`: LZ4 frame and
    Snappy decoded locally) cleans each replica's copy on its own.
-   `stream/tests/sessions.py` checks fetch sessions with raw requests.
-   Left, in order: tiered storage, simulated fault runs, Kafka clients' own suites, benchmarks
-   against Kafka (in the cloud).
+`stream/tests/sessions.py` checks fetch sessions with raw requests.
+   Tiered storage (`tier.dovy`): `StreamOptions.tier` = `TierStore.directory`
+   or `TierStore.s3` (`--tier-dir`, `--tier-s3 s3://B/P`); the leader
+   uploads closed runs as `TOPIC/PART/BASE-LAST.seg` and proposes
+   `PartCommand.Tier`; segments are "R" keys; fetches below the first local
+   batch read the segment (cache `SegmentCache`); `tierNow()` for tests.
+   Partition Raft logs are compacted with snapshots (`snapshot.dovy`,
+   every `snapshotEvery` entries and right after each Tier), installed by
+   replicas behind them. Left, in order: simulated fault runs, Kafka
+   clients' own suites, benchmarks against Kafka (in the cloud).
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
@@ -891,13 +898,15 @@ that compares their dumps.
    overrides/rules (spec 30.10), component tests (`render`, `expect`),
    lazy containers (`LazyColumn`, `LazyRow`, `LazyGrid`: anchor by key,
    focused item kept built, changed state retained, reach by index, key,
-   cell or declared label).
+   cell or declared label), the display list and CPU reference
+   rasterizer with PNG golden images (`toMatchGolden`, `dovy test
+   --update-goldens`, images in `ui/core/goldens/`).
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
    identity is function name + ordinal until the compiler pass (M2) gives
    real call sites. Before pushing ui code, run the selfhost tests: they
    compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
-   block and `Reach.Scroll` (M4), display list and CPU rasterizer with PNG goldens (M5), the
+   block and `Reach.Scroll` (M4), the
    `@View` compiler pass in both compilers (M2), theme and full component
    set, Linux shell and application tests, then GPU rendering (needs
    hardware the cloud lacks).
@@ -933,6 +942,29 @@ that compares their dumps.
    Dovy-DB's log, the `cache` backend for `@Cached`, keyspace
    notifications and CLIENT TRACKING, redis-py's suite, benchmarks against
    Redis (in the cloud), simulated fault runs.
+
+11. **5.4 Dovy-AI** (cloud thread, 15-16 Dec; `std/tensor`, `std/ml`,
+   `std/learn`, `bench/ai`, `ai/docs`). Done this lane: the AI suite
+   (`bench/ai`: MLP, CNN and transformer LM written with `ml` beside their
+   PyTorch originals, `data.py` writing the same `.npy` data, `run.py`
+   timing both and drawing `assets/bench/ai-*.svg`); packed matrix
+   products in `tensor.dovy` (`gemmShared`/`gemmPacked`/`micro`: B packed
+   once into panels of 2N columns, A into slivers of 6 rows stored 8
+   apart, a 6x(2N) kernel in registers, KC 384, MC 48, row blocks on async
+   tasks; skinny products, n < 16 or m < 12, keep the older `gemm`);
+   `Target.cpuHas(name)` in both compilers (release builds only, from
+   clang's macros for `--cpu`); f32 `exp`, `tanh`, GELU and `softmax`
+   on vector polynomials; `std/learn` (scikit-learn's estimators, checked
+   against scikit-learn 1.10 by `tests/conformance/run/learn_models.dovy`;
+   `bench/ai/learn` compares fit times); the `sklearn` porting pair
+   (skipped where Python has no sklearn). The cloud's PyTorch comes from
+   PyPI (download.pytorch.org is blocked): `python3 -m venv /opt/torchenv
+   && /opt/torchenv/bin/pip install torch numpy scikit-learn`. Release
+   builds of the `ml_*` conformance programs take 5 to 10 minutes each
+   in the 4-core container. Left, in order: CNN speed (unfold, fold and
+   max-pooling are scalar loops; the weight gradient's skinny product),
+   the typed `python.sklearn` binding, MLIR and fusion, the `gpu`
+   package with CUDA and Metal, genta.
 
 ## Deploying dovy.cc
 
