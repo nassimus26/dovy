@@ -264,7 +264,7 @@ pub fun cmdSInterCard(c: Cx, a: List<Bytes>): Reply {
         if r.peekWord() == "LIMIT" {
             r.at += 1
             let given = r.next() ?? return syntaxError()
-            limit = parseInt(given) ?? return notInteger()
+            limit = parseInt(given) ?? -1
             if limit < 0 {
                 return err("LIMIT can't be negative")
             }
@@ -974,7 +974,7 @@ pub fun cmdZInterCard(c: Cx, a: List<Bytes>): Reply {
         if r.peekWord() == "LIMIT" {
             r.at += 1
             let given = r.next() ?? return syntaxError()
-            limit = parseInt(given) ?? return notInteger()
+            limit = parseInt(given) ?? -1
             if limit < 0 {
                 return err("LIMIT can't be negative")
             }
