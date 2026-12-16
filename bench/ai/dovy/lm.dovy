@@ -47,7 +47,7 @@ fun main(): Result<Unit> {
     let train: Tensor<f32> = loadNpy("${dir}/lm-train.npy")?
     let test: Tensor<f32> = loadNpy("${dir}/lm-test.npy")?
     let ids = train.toList()
-    let batch = 16
+    let batch = (os.env("AI_BATCH") ?? "16").toInt() ?? 16
     var layers: List<any Layer> = [Embedding(VOCAB, SIZE, seed = 1), PositionalEmbedding(LENGTH, SIZE, seed = 2)]
     layers.addAll(block(10))
     layers.addAll(block(20))

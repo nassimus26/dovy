@@ -12,7 +12,7 @@ from common import load, train, report
 steps = int(os.environ.get("AI_STEPS", "128"))
 x, y = load("cnn-x"), load("cnn-y").long()
 tx, ty = load("cnn-tx"), load("cnn-ty").long()
-batch = 64
+batch = int(os.environ.get("AI_BATCH", "64"))
 model = nn.Sequential(
     nn.Conv2d(1, 8, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
     nn.Conv2d(8, 16, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
@@ -24,6 +24,8 @@ loss_fn = nn.CrossEntropyLoss()
 
 def step(i):
     start = (i * batch) % x.shape[0]
+    if start + batch > x.shape[0]:  # a batch past the data starts again from row 0
+        start = 0
     optimizer.zero_grad()
     loss = loss_fn(model(x[start:start + batch]), y[start:start + batch])
     loss.backward()
