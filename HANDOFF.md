@@ -541,7 +541,8 @@ that compares their dumps.
    needs `lldb-dap` and skips without it. Both adapters now end an
    lldb-dap that does not leave within 5 s of its input closing
    (LLVM 18 hangs there now and then, which left debuggers behind).
-   Still only in `dovy`: `migrate`.
+   Still only in `dovy`: `migrate` (CLAIMED 16 Dec by the thread on
+   branch `claude/project-thread-sv90ll`).
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
