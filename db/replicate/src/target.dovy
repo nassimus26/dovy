@@ -53,7 +53,9 @@ pub value Batch(
     pub rejects: List<Reject> = [],
     // Keys whose reject rows go: written now, or every one with `clearRejects`.
     pub cleared: List<String> = [],
-    pub clearRejects: Bool = false
+    pub clearRejects: Bool = false,
+    // The keys (`keyText`) of rows written that the target did not hold.
+    pub fresh: List<String> = []
 )
 
 // A row that failed: its key (as `keyText`), the source token, the row as
@@ -89,6 +91,13 @@ pub trait ReplicationTarget {
 
     // The keys of `replication`'s quarantined rows.
     fun rejectedKeys(replication: String): Result<List<String>, ReplicateError>
+
+    // How far the source may let go, `token` being what was written: a
+    // target that confirms later (a subscriber) says less.
+    fun confirmed(token: Int): Int = token
+
+    // Called while nothing arrives, at `token`.
+    fun idle(token: Int) {}
 
     // Remove the state held for `replication`.
     fun forget(replication: String): Result<Unit, ReplicateError>

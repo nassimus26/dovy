@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Publications and subscriptions over PostgreSQL's logical replication
+// protocol: a subscriber that knows only the source's address and the
+// publication's name keeps its copy, through changes, restarts, a new
+// query behind the publication, and refuses what it was not granted.
+
+import dovydb.*
+import dovydb_sql.*
+import dovydb_server.{PgServer}
+
+test "a subscription keeps a select over another database's publication" {
+    let src = openDb("pub-src")
+    let dst = openDb("sub-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table people (id int primary key, first text, mail text, active boolean)")
+    ok(s, "insert into people values (1, 'Ada', 'ADA@X.ORG', true), (2, 'Bob', 'bob@x.org', false), (3, 'Cy', 'CY@x.org', true)")
+    ok(s, "create publication customers version 1 (key id) as select id, first as name, mail as email, active from people")
+    ok(s, "grant subscribe on publication customers to billing_sync")
+    let server = match PgServer.start(src, replication = { Publisher() }) {
+        Ok(v) -> v
+        Err(e) -> fail(e.detail)
+    }
+    let url = "postgresql://billing_sync@127.0.0.1:${server.port}/accounts?sslmode=disable"
+    ok(d, "create subscription billing_customers from '$url' publication customers version 1 into customers (key id) as select id, name, lower(email) as email from customers where active")
+    ok(d, "create subscription everything from '$url' publication customers version 1 into all_customers")
+    ok(d, "create subscription intruder from 'postgresql://someone@127.0.0.1:${server.port}/accounts?sslmode=disable' publication customers version 1 into stolen")
+    var running = startAll(dst, Map())
+    let wanted = "select id, first, lower(mail) from people where active order by id"
+    converges(s, wanted, d, "select * from customers order by id")
+    converges(s, "select id, first, mail, active from people order by id", d, "select * from all_customers order by id")
+    // Every kind of change, rows entering and leaving the filter.
+    ok(s, "insert into people values (4, 'Di', 'DI@x.org', true)")
+    ok(s, "update people set mail = 'Ada@New.org' where id = 1")
+    ok(s, "update people set active = true where id = 2")
+    ok(s, "update people set active = false where id = 3")
+    ok(s, "delete from people where id = 4")
+    converges(s, wanted, d, "select * from customers order by id")
+    converges(s, "select id, first, mail, active from people order by id", d, "select * from all_customers order by id")
+    // Stopped, it goes on from its token.
+    running.close()
+    ok(s, "insert into people values (5, 'Ed', 'ED@x.org', true)")
+    ok(s, "update people set first = 'Bobby' where id = 2")
+    running = startAll(dst, Map())
+    converges(s, wanted, d, "select * from customers order by id")
+    // The owner changes the query behind the contract: subscribers follow.
+    ok(s, "alter publication customers version 1 as select id, upper(first) as name, mail as email, active from people")
+    converges(s, "select id, upper(first), lower(mail) from people where active order by id", d, "select * from customers order by id")
+    // A role not granted the publication is refused.
+    waitState(d, "intruder", "failed")
+    assert (q(d, "select last_error from dovy_replications where name = 'intruder'")[0]).contains("may not subscribe")
+    running.close()
+    server.close()
+    src.close()
+    dst.close()
+}

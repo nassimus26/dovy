@@ -149,6 +149,18 @@ pub class Replication(
     internal var sourceHistory = ""
     // The keys quarantined in the target, by `keyText`.
     internal var rejected = Set<String>()
+    // Where the definition lives (a publication's is under
+    // `PUBLICATION_ENTRY`), the slot when not the replication's own, and
+    // whether a backfill is written in one transaction whatever the
+    // options say (a subscriber over the wire).
+    pub var entry: String = REPLICATION_ENTRY
+    pub var slotOverride: String = ""
+    pub var atomicBackfill: Bool = false
+
+    internal fun slot(): String = if slotOverride != "" { slotOverride } else { slotName(def.name) }
+
+    internal fun lookup(t: any Kv): Result<ReplicationDef?, DbError> =
+        if entry == PUBLICATION_ENTRY { publicationDef(t, def.name) } else { replicationDef(t, def.name) }
     // Tokens applied, with when: the slot stays `restore_margin` behind,
     // so that a target restored from a recent backup replays from it.
     internal var heldTokens = List<(Int, Int)>()
@@ -402,7 +414,7 @@ pub class Replication(
     // Start the first copy: the slot taken at the newest commit, whose
     // result is the backfill.
     internal fun startBackfill(): Result<TargetState, ReplicateError> {
-        let token = match source.setSlot(slotName(def.name)) {
+        let token = match source.setSlot(slot()) {
             Ok(v) -> v
             Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
         }
@@ -420,7 +432,7 @@ pub class Replication(
         t.rollback()
         let (columns, rows) = made?
         let wall = __wallNanos()
-        if def.option("backfill", "batched") == "atomic" {
+        if atomicBackfill or def.option("backfill", "batched") == "atomic" {
             return resync(token, wall, if st.position == 0 { null } else { st }, "stream")
         }
         let rowsByKey = byKey(columns, rows)?
@@ -484,7 +496,7 @@ pub class Replication(
     // Whether commit `e` changes the definition or the schema of a table
     // the query reads.
     internal fun isControl(e: ChangeEvent): Bool {
-        var watched = ["${CATALOG_KEYS}$REPLICATION_ENTRY${def.name}"]
+        var watched = ["${CATALOG_KEYS}$entry${def.name}"]
         for (table, _) in tablesOf(select) {
             watched.add("$CATALOG_KEYS$table")
             watched.add("${CATALOG_KEYS}constraints:$table")
@@ -765,9 +777,13 @@ pub class Replication(
         }
         var upserts = List<List<Datum>>()
         var deletes = List<List<Datum>>()
+        var fresh = List<String>()
         for (k, r) in after {
             if before[k] != r {
                 upserts.add(r)
+                if before[k] == null {
+                    fresh.add(keyText(keyOf(columnsAfter, r)))
+                }
             }
         }
         for (k, r) in before {
@@ -779,7 +795,7 @@ pub class Replication(
             return Ok(Applied(state, 0, false))
         }
         let columns = if columnsAfter.isEmpty { columnsBefore } else { columnsAfter }
-        write(Batch(def.name, def.table, columns, def.key, upserts, deletes, state, rejects = rejects))?
+        write(Batch(def.name, def.table, columns, def.key, upserts, deletes, state, rejects = rejects, fresh = fresh))?
         return Ok(Applied(state, upserts.count + deletes.count, true))
     }
 
@@ -817,8 +833,14 @@ pub class Replication(
             }
         }
         heldTokens = keep
-        if to >= 0 {
-            _ = source.setSlot(slotName(def.name), to)
+        // Never past what the target says it holds (a subscriber's
+        // confirmed position).
+        let confirmed = target.confirmed(token)
+        if to > confirmed {
+            to = confirmed
+        }
+        if to > 0 {
+            _ = source.setSlot(slot(), to)
         }
     }
 
@@ -828,7 +850,7 @@ pub class Replication(
     internal fun reconcile(st: TargetState): Result<TargetState, ReplicateError> {
         figures.set(ReplicationState.Reconciling)
         report()
-        let token = match source.setSlot(slotName(def.name)) {
+        let token = match source.setSlot(slot()) {
             Ok(v) -> v
             Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
         }
@@ -845,7 +867,7 @@ pub class Replication(
         let kept = t.get(keepSlotKey(def.name)).ok() ?? null
         t.rollback()
         if kept == null {
-            _ = source.dropSlot(slotName(def.name))
+            _ = source.dropSlot(slot())
         }
         forgetReplication(source, def.name)
     }
@@ -856,7 +878,7 @@ pub class Replication(
             return Ok(def)
         }
         let t = past(token)?
-        let d = replicationDef(t, def.name)
+        let d = lookup(t)
         t.rollback()
         return match d {
             Ok(v) -> Ok(v)
@@ -902,6 +924,7 @@ pub class Replication(
                         idle += 1
                         if idle % 250 == 0 {
                             report()
+                            target.idle(st.token)
                         }
                         if stop.isStopped {
                             break
@@ -993,7 +1016,7 @@ pub class Replication(
     internal fun turn(): Result<Bool, ReplicateError> {
         if fromCatalog {
             let t = source.begin(Isolation.ReadCommitted)
-            let found = replicationDef(t, def.name)
+            let found = lookup(t)
             t.rollback()
             let d = match found {
                 Ok(v) -> v ?? return Ok(false)
@@ -1021,7 +1044,7 @@ pub class Replication(
         var state = if st == null or st.rebuild != def.rebuild { startBackfill()? } else { st }
         if state.phase == "backfill" {
             // The backfill's token must still be held.
-            match source.setSlot(slotName(def.name), state.backfillToken) {
+            match source.setSlot(slot(), state.backfillToken) {
                 Ok(_) -> {}
                 Err(e) -> {
                     if e.sqlState == "55000" {
@@ -1050,7 +1073,7 @@ pub class Replication(
             }
             state = reconcile(state)?
         }
-        match source.setSlot(slotName(def.name), state.token) {
+        match source.setSlot(slot(), state.token) {
             Ok(_) -> {}
             Err(e) -> {
                 if e.sqlState != "55000" {
@@ -1132,7 +1155,7 @@ pub class Replication(
         while not stop.isStopped {
             sleepFor(200)
             let t = source.begin(Isolation.ReadCommitted)
-            let found = replicationDef(t, def.name).ok() ?? null
+            let found = lookup(t).ok() ?? null
             t.rollback()
             let d = found ?? return false
             if d.generation != generation or d.rebuild != rebuild {
@@ -1153,17 +1176,22 @@ pub fun targetOf(d: ReplicationDef, locals: Map<String, Database>): Result<any R
         let db = locals[d.target] ?? return Err(ReplicateError("no database named \"${d.target}\" was given to this program's replications", "42704"))
         return Ok(SqlTarget(LocalLink(d.target, db)))
     }
-    var password = ""
+    return Ok(SqlTarget(PgLink.url(d.target, passwordOf(d)?)?))
+}
+
+// The password `password_from` names: `env:NAME` or `file:PATH`.
+pub fun passwordOf(d: ReplicationDef): Result<String, ReplicateError> {
     let from = d.option("password_from", "")
     if from.startsWith("env:") {
-        password = os.env(from.__slice(4, from.byteCount)) ?? return Err(ReplicateError("the environment variable of $from is not set", "28P01"))
-    } else if from.startsWith("file:") {
-        password = match fs.readText(from.__slice(5, from.byteCount)) {
-            Ok(t) -> t.trim()
-            Err(e) -> return Err(ReplicateError("cannot read the password of $from: ${e.message}", "28P01"))
+        return Ok(os.env(from.__slice(4, from.byteCount)) ?? return Err(ReplicateError("the environment variable of $from is not set", "28P01")))
+    }
+    if from.startsWith("file:") {
+        return match fs.readText(from.__slice(5, from.byteCount)) {
+            Ok(t) -> Ok(t.trim())
+            Err(e) -> Err(ReplicateError("cannot read the password of $from: ${e.message}", "28P01"))
         }
     }
-    return Ok(SqlTarget(PgLink.url(d.target, password)?))
+    return Ok("")
 }
 
 // The replications defined in a database's catalog, each run on a fiber
@@ -1226,7 +1254,21 @@ internal fun watchReplications(source: Database, locals: Map<String, Database>, 
                 }
             }
         }
+        let subs = subscriptionDefs(t).ok() ?? []
         t.rollback()
+        // This database's subscriptions to other databases' publications.
+        for d in subs {
+            let key = "$SUBSCRIPTION_ENTRY${d.name}"
+            if running.has(key) {
+                continue
+            }
+            let flag = StopFlag()
+            running.add(key, flag)
+            scope.spawn {
+                runSubscription(d.name, source, flag)
+                running.remove(key)
+            }
+        }
         let names = defs.map { it.name }
         for d in defs {
             if running.has(d.name) {
