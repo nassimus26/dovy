@@ -628,3 +628,21 @@ fun sqlColumn(f: Field): String {
     }
     return c
 }
+
+// A table of the schema the migrations build, as `dovy db status` shows
+// it.
+pub value SchemaTable(pub name: String, pub columns: List<String>)
+
+// The tables `migrations` build, in the order they are made, or the
+// first error in them (`build` of crates/dovy_hir/src/schema.rs).
+pub fun schemaTables(migrations: List<Migration>): Result<List<SchemaTable>, String> {
+    let built = sqlBuildSchema(migrations)
+    if built.error != "" {
+        return Err(built.error)
+    }
+    var out: List<SchemaTable> = []
+    for t in built.tables {
+        out.add(SchemaTable(t.name, t.columns))
+    }
+    return Ok(out)
+}

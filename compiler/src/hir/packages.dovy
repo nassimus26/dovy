@@ -74,6 +74,9 @@ pub class Layout {
     // Whether the build is optimized (`--release`): `@When(profile =
     // "release")` (chapter 12.7).
     pub var release: Bool = false
+    // The bytes of `Simd<T, auto>` (27.5): 16 unless `--cpu` names a
+    // processor with wider vectors.
+    pub var vectorBytes: Int = 16
     // What the build is for (chapter 13.4): `Target.os()` and
     // `Target.arch()`, this machine's unless `--target` names another.
     pub var targetOs: String = HOST_OS

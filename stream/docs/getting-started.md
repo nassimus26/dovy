@@ -1,8 +1,54 @@
 # Getting started
 
-This page starts with what works today, producing and consuming from a Dovy program with the `kafka` package, and then shows how the Dovy-Stream broker will be run.
+This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the `kafka` package.
 
-## The kafka package (works today)
+## Run the broker
+
+Build the `dovy-stream` command from the repository, then start it on a data directory:
+
+```sh
+./build.sh stream
+dovy build stream/server --release -o dovy-stream
+./dovy-stream --data /var/lib/dovy-stream --listen 127.0.0.1:9092
+```
+
+| Option | Effect |
+|---|---|
+| `--data DIR` | Where the broker keeps its log: a Dovy-DB database (required) |
+| `--listen HOST:PORT` | Where it listens (`127.0.0.1:9092` by default) |
+| `--advertise HOST` | The host clients are told to connect to, when it differs from the one it listens on |
+| `--partitions N` | Partitions of a topic made on first use (1) |
+| `--no-auto-create` | Refuse topics no one created, as `auto.create.topics.enable=false` does |
+| `--no-sync` | Acknowledge a produce before the log is synced |
+
+Kafka's own tools work against it:
+
+```sh
+kafka-topics.sh --bootstrap-server localhost:9092 --create --topic orders --partitions 6
+kafka-console-producer.sh --bootstrap-server localhost:9092 --topic orders
+kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --group shop --from-beginning
+kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group shop
+```
+
+Alone, the broker refuses `--replication-factor` above 1; a cluster of nodes replicates each partition by Raft ([Clusters](clusters.md)).
+
+A Dovy program can also run the broker inside itself, on a database it opened:
+
+```kotlin dovy
+import dovydb.{Database}
+import dovystream.{StreamServer, StreamOptions}
+
+fun main(): Result<Unit> {
+    let db = Database.open("stream-data")?
+    let server = StreamServer.start(db, StreamOptions(port = 9092))?
+    print("serving on ${server.bootstrap}")
+    server.close()
+    db.close()
+    return Ok(())
+}
+```
+
+## The kafka package
 
 The package binds librdkafka, the C library Kafka clients of many languages wrap. Install it, then depend on the package:
 
@@ -78,21 +124,18 @@ test "a producer's records reach a consumer group, keyed and in order" {
 }
 ```
 
-## The broker (planned)
+## A cluster
 
-> **Planned.** The commands below describe the broker as it is specified; they do not run yet.
-
-```sh
-dovy-stream --listen 0.0.0.0:9092 --data /var/lib/dovy-stream
-dovy-stream --listen 0.0.0.0:9092 --data /var/lib/dovy-stream --join node1:7000,node2:7000,node3:7000
-```
-
-Kafka's own tools work against it:
+Three nodes, each with its own id and cluster port, joined through the first:
 
 ```sh
-kafka-topics.sh --bootstrap-server localhost:9092 --create --topic orders --partitions 6 --replication-factor 3
-kafka-console-producer.sh --bootstrap-server localhost:9092 --topic orders
+dovy-stream --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
+dovy-stream --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
+dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000
+kafka-topics.sh --bootstrap-server 10.0.0.1:9092 --create --topic orders --partitions 6 --replication-factor 3
 ```
+
+[Clusters](clusters.md) says what each node keeps and what happens when one is lost.
 
 ---
 

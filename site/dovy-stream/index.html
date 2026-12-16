@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dovy-Stream documentation · Dovy-Stream documentation</title>
-<meta name="description" content="Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker is planned; the Kafka client, the kafka package, works today. Each page says which is which.">
+<meta name="description" content="Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker runs today as one node or as a Raft-replicated cluster, tested with librdkafka, kafka-python and Kafka's Java client and tools; transactions and tiered storage are next. Each page says which is which.">
 <link rel="canonical" href="https://dovy.cc/dovy-stream/index.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/llms.txt">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Dovy-Stream documentation · Dovy-Stream documentation">
-<meta property="og:description" content="Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker is planned; the Kafka client, the kafka package, works today. Each page says which is which.">
+<meta property="og:description" content="Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker runs today as one node or as a Raft-replicated cluster, tested with librdkafka, kafka-python and Kafka's Java client and tools; transactions and tiered storage are next. Each page says which is which.">
 <meta property="og:url" content="https://dovy.cc/dovy-stream/index.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "CollectionPage",
   "headline": "Dovy-Stream documentation",
-  "description": "Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker is planned; the Kafka client, the kafka package, works today. Each page says which is which.",
+  "description": "Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker runs today as one node or as a Raft-replicated cluster, tested with librdkafka, kafka-python and Kafka's Java client and tools; transactions and tiered storage are next. Each page says which is which.",
   "url": "https://dovy.cc/dovy-stream/index.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -103,12 +103,12 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
 <h1>Dovy-Stream documentation</h1>
-<p class="hero-lead">Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker is planned; the Kafka client, the <code>kafka</code> package, works today. Each page says which is which.</p>
+<p class="hero-lead">Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: partitioned logs replicated by Raft, rebalanced when nodes come and go, and tiered to object storage. The broker runs today as one node or as a Raft-replicated cluster, tested with librdkafka, kafka-python and Kafka's Java client and tools; transactions and tiered storage are next. Each page says which is which.</p>
 </header>
 <h2 id="start-here">Start here</h2>
 <div class="cards">
 <a class="card" href="overview.html"><strong>Overview</strong><span>Dovy-Stream is an event-streaming broker written in Dovy.</span></a>
-<a class="card" href="getting-started.html"><strong>Getting started</strong><span>This page starts with what works today, producing and consuming from a Dovy program with the kafka package, and then shows how the Dovy-Stream broker will be run.</span></a>
+<a class="card" href="getting-started.html"><strong>Getting started</strong><span>This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.</span></a>
 </div>
 <h2 id="concepts">Concepts</h2>
 <div class="cards">
@@ -126,7 +126,7 @@
 <div class="cards">
 <a class="card" href="compatibility.html"><strong>Compatibility</strong><span>The Kafka protocol APIs the broker answers.</span></a>
 <a class="card" href="api-reference.html"><strong>API reference</strong><span>The kafka package, which works today.</span></a>
-<a class="card" href="status.html"><strong>Status</strong><span>Dovy-Stream, step 5.3 of the roadmap, is planned: 0% of its broker is built (checked on 2026-12-15).</span></a>
+<a class="card" href="status.html"><strong>Status</strong><span>Dovy-Stream, step 5.3 of the roadmap, is about 59% built (checked on 2026-12-16).</span></a>
 </div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

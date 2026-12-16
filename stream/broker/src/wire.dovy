@@ -1,0 +1,286 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Kafka's wire encoding: big-endian integers, strings and byte arrays with
+// a 16-bit or 32-bit length, arrays with a 32-bit count, and, in the
+// flexible versions of a request (KIP-482), "compact" strings, bytes and
+// arrays whose length is an unsigned varint plus one, with tagged fields
+// at the end of each structure.
+//
+// Reading never fails: a field past the end of the body reads as zero or
+// empty and sets `bad`, which the server answers as a malformed request.
+
+// The fields of a request body, read in order.
+internal class Reader(internal body: Bytes, internal var at: Int = 0) {
+    internal var bad = false
+
+    internal get left: Int = body.count - at
+
+    fun need(n: Int): Bool {
+        if n < 0 or at + n > body.count {
+            at = body.count
+            bad = true
+            return false
+        }
+        return true
+    }
+
+    internal fun int8(): Int {
+        if not need(1) {
+            return 0
+        }
+        let v = body.readI8(at)
+        at += 1
+        return v
+    }
+
+    internal fun bool(): Bool = int8() != 0
+
+    internal fun int16(): Int {
+        if not need(2) {
+            return 0
+        }
+        let v = body.readI16(at, true)
+        at += 2
+        return v
+    }
+
+    internal fun int32(): Int {
+        if not need(4) {
+            return 0
+        }
+        let v = body.readI32(at, true)
+        at += 4
+        return v
+    }
+
+    internal fun int64(): Int {
+        if not need(8) {
+            return 0
+        }
+        let v = body.readI64(at, true)
+        at += 8
+        return v
+    }
+
+    // An unsigned varint (protobuf's encoding: seven bits a byte, low
+    // bits first).
+    internal fun uvarint(): Int {
+        var v = 0
+        var shift = 0
+        while true {
+            if not need(1) {
+                return 0
+            }
+            let b = body.readU8(at)
+            at += 1
+            v = v | ((b & 0x7F) << shift)
+            if b < 0x80 {
+                return v
+            }
+            shift += 7
+            if shift > 63 {
+                bad = true
+                return 0
+            }
+        }
+        return v
+    }
+
+    // A signed varint, zigzag encoded.
+    internal fun varint(): Int {
+        let u = uvarint()
+        return ((u >> 1) & 0x7FFFFFFFFFFFFFFF) ^ (0 - (u & 1))
+    }
+
+    internal fun take(n: Int): Bytes {
+        if not need(n) {
+            return Bytes.empty()
+        }
+        let b = body.slice(at, at + n)
+        at += n
+        return b
+    }
+
+    fun text(n: Int): String = take(n).decodeUtf8() ?? ""
+
+    // A string with a 16-bit length; null (length -1) reads as "".
+    internal fun string(): String = nullableString() ?? ""
+
+    internal fun nullableString(): String? {
+        let n = int16()
+        if n < 0 {
+            return null
+        }
+        return text(n)
+    }
+
+    internal fun compactString(): String = compactNullableString() ?? ""
+
+    internal fun compactNullableString(): String? {
+        let n = uvarint() - 1
+        if n < 0 {
+            return null
+        }
+        return text(n)
+    }
+
+    internal fun bytes(): Bytes = nullableBytes() ?? Bytes.empty()
+
+    internal fun nullableBytes(): Bytes? {
+        let n = int32()
+        if n < 0 {
+            return null
+        }
+        return take(n)
+    }
+
+    internal fun compactBytes(): Bytes = compactNullableBytes() ?? Bytes.empty()
+
+    internal fun compactNullableBytes(): Bytes? {
+        let n = uvarint() - 1
+        if n < 0 {
+            return null
+        }
+        return take(n)
+    }
+
+    // The count of an array, -1 for a null array; a count the body cannot
+    // hold is malformed.
+    internal fun arrayCount(compact: Bool = false): Int {
+        let n = if compact { uvarint() - 1 } else { int32() }
+        if n > left {
+            bad = true
+            at = body.count
+            return 0
+        }
+        return n
+    }
+
+    // Skip a structure's tagged fields: none of them is needed yet.
+    internal fun taggedFields() {
+        let n = uvarint()
+        for i in 0..<n {
+            _ = uvarint()
+            let size = uvarint()
+            _ = take(size)
+            if bad {
+                return
+            }
+        }
+    }
+
+    // Read a string in the encoding of the version.
+    internal fun str(compact: Bool): String = if compact { compactString() } else { string() }
+
+    internal fun nstr(compact: Bool): String? = if compact { compactNullableString() } else { nullableString() }
+
+    internal fun byteArray(compact: Bool): Bytes = if compact { compactBytes() } else { bytes() }
+}
+
+// Writing a response body.
+internal class Writer() {
+    internal let out = ByteBuffer()
+
+    internal get count: Int = out.count
+
+    internal fun int8(v: Int): Writer {
+        out.add(u8(v & 0xFF))
+        return self
+    }
+
+    internal fun bool(v: Bool): Writer = int8(if v { 1 } else { 0 })
+
+    internal fun int16(v: Int): Writer {
+        out.addU16(v, true)
+        return self
+    }
+
+    internal fun int32(v: Int): Writer {
+        out.addU32(v, true)
+        return self
+    }
+
+    internal fun int64(v: Int): Writer {
+        out.addI64(v, true)
+        return self
+    }
+
+    internal fun uvarint(v: Int): Writer {
+        var rest = v
+        while rest >= 128 or rest < 0 {
+            out.add(u8((rest & 127) | 128))
+            // A logical shift: negative numbers take ten bytes.
+            rest = (rest >> 7) & 0x01FFFFFFFFFFFFFF
+        }
+        out.add(u8(rest))
+        return self
+    }
+
+    internal fun varint(v: Int): Writer = uvarint((v << 1) ^ (v >> 63))
+
+    internal fun string(s: String): Writer {
+        let b = s.bytes()
+        int16(b.count)
+        out.addBytes(b)
+        return self
+    }
+
+    internal fun nullableString(s: String?): Writer {
+        if s == null {
+            return int16(-1)
+        }
+        return string(s)
+    }
+
+    internal fun compactString(s: String): Writer {
+        let b = s.bytes()
+        uvarint(b.count + 1)
+        out.addBytes(b)
+        return self
+    }
+
+    internal fun compactNullableString(s: String?): Writer {
+        if s == null {
+            return uvarint(0)
+        }
+        return compactString(s)
+    }
+
+    internal fun bytes(b: Bytes): Writer {
+        int32(b.count)
+        out.addBytes(b)
+        return self
+    }
+
+    internal fun nullableBytes(b: Bytes?): Writer {
+        if b == null {
+            return int32(-1)
+        }
+        return bytes(b)
+    }
+
+    internal fun compactBytes(b: Bytes): Writer {
+        uvarint(b.count + 1)
+        out.addBytes(b)
+        return self
+    }
+
+    internal fun raw(b: Bytes): Writer {
+        out.addBytes(b)
+        return self
+    }
+
+    internal fun arrayCount(n: Int, compact: Bool = false): Writer = if compact { uvarint(n + 1) } else { int32(n) }
+
+    // An empty set of tagged fields.
+    internal fun noTags(): Writer = uvarint(0)
+
+    internal fun str(s: String, compact: Bool): Writer = if compact { compactString(s) } else { string(s) }
+
+    internal fun nstr(s: String?, compact: Bool): Writer = if compact { compactNullableString(s) } else { nullableString(s) }
+
+    internal fun byteArray(b: Bytes, compact: Bool): Writer = if compact { compactBytes(b) } else { bytes(b) }
+
+    internal fun toBytes(): Bytes = out.toBytes()
+}
