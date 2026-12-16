@@ -10,6 +10,7 @@ One node's engine takes `Options` when it opens (`Database.open(dir, options)`, 
 |---|---|---|
 | `memtableBytes` | 4 MiB | Writes kept in memory before they are flushed to a table file |
 | `maxTables` | 4 | The number of table files that starts a compaction |
+| `backgroundMerges` | off | Runs compactions in a fiber of their own, beside the writes, so a large merge no longer holds up the flush that started it; writes wait only when the tables reach three times `maxTables` |
 | `blockCacheBytes` | 32 MiB | Decoded table blocks kept in memory, shared by the database's tables |
 | `archive` | none | A directory that receives every finished log segment, for point-in-time recovery ([Backup and restore](backup-and-restore.md)) |
 | `encryption` | none | Encrypts the whole database at rest; tables, collections, columns and fields can also be encrypted on their own ([Security](security.md)) |

@@ -996,9 +996,20 @@ that compares their dumps.
    leader's CPU). Rerun: one node producers 33 to 79% of Kafka; three
    nodes 23 to 47%; consumers 74% (one node) and 108% (three); the third
    three-node run still slows during big inline merges. Now ~45% of a
-   leader's CPU is fiber parking and context switches (runtime). Left (5.3 at 95%): merge tables off the write
-   path (a background fiber reopening tables by path; Sst objects can't be
-   shared), the per-record cost on a cluster, finish the docs.
+   leader's CPU is fiber parking and context switches (runtime). Then (16 Dec afternoon): Dovy-DB
+   `Options(backgroundMerges = true)` merges tables in a fiber
+   (`Db.startMerge`/`pollMerge`/`finishMerge`, `mergeFiles` reopens tables
+   by path; the new table is installed at the next flush or call; writes
+   wait only at 3 x maxTables), on in `dovy-stream`. And
+   `settleLogs` (snapshot.dovy, every second): past `raftLogBudget`, the
+   partitions holding the most Raft log get a `PartCommand.Settle`, so idle
+   partitions stop keeping a node over budget (which made every busy
+   partition snapshot after each entry: third 3-node run 3x slower).
+   Rerun: one node producers 44 to 81%, consumers 80%; three nodes
+   producers 20 to 39%, consumers 97%; 3-node runs vary ~25% (merges share
+   the 4 cores and disk). Left (5.3 at 96%): fiber switch cost in the
+   runtime (park_locked + context switches ~25% of a leader's CPU), finish
+   the docs.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files

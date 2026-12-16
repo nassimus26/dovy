@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovydb_server.{CatalogSession}
+
+
+test "the catalog recognises the queries of PostgreSQL's subscriber and of Debezium by their shape" {
+    let conn = CatalogSession("app")
+    assert catalogKind("show wal_level", conn) == "wal_level"
+    assert catalogKind("select * from pg_replication_slots where slot_name = 'dbz' and database = 'app' and plugin = 'pgoutput'", conn) == "slots"
+    assert catalogKind("set transaction snapshot 'dovy-12'", conn) == "snapshot"
+    assert catalogKind("select \"id\", \"name\" from \"public\".\"items_v1\"", conn) == "snapshot_select"
+    // An owner's own table is never taken for a publication.
+    assert catalogKind("select \"id\", \"name\" from \"public\".\"items\"", conn) == ""
+    assert catalogKind("select id from items", conn) == ""
+    assert catalogKind("copy public.items_v1 (id, name) to stdout", conn) == "copy"
+}
+
+test "like patterns of pgjdbc's metadata queries" {
+    assert likeMatches(null, "items_v1")
+    assert likeMatches("%", "items_v1")
+    assert likeMatches("items\\_v1", "items\\_v1")
+    assert likeMatches("item_\\_v%", "items\\_v1")
+    assert not likeMatches("orders%", "items_v1")
+    assert versioned("select \"a\" from \"public\".\"customers_v12\"")
+    assert not versioned("select \"a\" from \"public\".\"customers\"")
+}

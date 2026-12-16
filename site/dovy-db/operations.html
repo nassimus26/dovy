@@ -118,6 +118,7 @@
 <tr><th>Option</th><th>Default</th><th>What it does</th></tr>
 <tr><td><code>memtableBytes</code></td><td>4 MiB</td><td>Writes kept in memory before they are flushed to a table file</td></tr>
 <tr><td><code>maxTables</code></td><td>4</td><td>The number of table files that starts a compaction</td></tr>
+<tr><td><code>backgroundMerges</code></td><td>off</td><td>Runs compactions in a fiber of their own, beside the writes, so a large merge no longer holds up the flush that started it; writes wait only when the tables reach three times <code>maxTables</code></td></tr>
 <tr><td><code>blockCacheBytes</code></td><td>32 MiB</td><td>Decoded table blocks kept in memory, shared by the database's tables</td></tr>
 <tr><td><code>archive</code></td><td>none</td><td>A directory that receives every finished log segment, for point-in-time recovery (<a href="backup-and-restore.html">Backup and restore</a>)</td></tr>
 <tr><td><code>encryption</code></td><td>none</td><td>Encrypts the whole database at rest; tables, collections, columns and fields can also be encrypted on their own (<a href="security.html">Security</a>)</td></tr>
