@@ -223,6 +223,34 @@ test "select for update makes a concurrent update wait, and it sees the committe
     db.close()
 }
 
+test "a select for update that waited returns the row as the other transaction committed it" {
+    let db = open("for-update-reread")
+    let schema = Schema()
+    let a = Session(db, schema)
+    ok(a, "create table accounts (id int primary key, balance int)")
+    ok(a, "insert into accounts values (1, 10), (2, 7)")
+    ok(a, "begin")
+    assert q(a, "select balance from accounts where id = 1 for update") == ["10"]
+    let other = async {
+        let b = Session(db, schema)
+        ok(b, "begin")
+        let seen = q(b, "select balance from accounts where id = 1 for update")
+        let gone = q(b, "select id from accounts where id = 2 and balance > 5 for update")
+        ok(b, "commit")
+        (seen, gone)
+    }
+    while db.locks.waitingCount == 0 {
+        sleep(1ms)
+    }
+    ok(a, "update accounts set balance = 3 where id = 1")
+    ok(a, "update accounts set balance = 0 where id = 2")
+    ok(a, "commit")
+    let (seen, gone) = await other
+    assert seen == ["3"]
+    assert gone == []
+    db.close()
+}
+
 test "for update skip locked and nowait" {
     let db = open("skip")
     let schema = Schema()
@@ -653,4 +681,19 @@ test "a filter naming every column of a primary key or unique constraint reads t
     ok(s, "rollback")
     assert q(s, "select v from a where id = 2000") == []
     db.close()
+}
+
+test "two sessions that open a table at the same time share one sequence of row ids" {
+    let db = open("adopt")
+    let s = Session(db)
+    ok(s, "create table pairs (id int)")
+    let shared = Schema()
+    let cat = Catalog([Tables()])
+    let t = db.begin()
+    let a = shared.adopt(cat.table(t, "pairs").ok() ?? fail("first open"))
+    let b = shared.adopt(cat.table(t, "pairs").ok() ?? fail("second open"))
+    let x = a.insert(t, [Datum.I(1)]).ok() ?? -1
+    let y = b.insert(t, [Datum.I(2)]).ok() ?? -1
+    assert x > 0 and y > 0 and x != y
+    t.rollback()
 }

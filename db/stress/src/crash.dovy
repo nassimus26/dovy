@@ -13,7 +13,6 @@
 // had been given; the simulated disks of the cluster tests and the
 // crash tests of db/core cover writes lost before an fsync.)
 
-import fs
 import os
 import os.{Process}
 import dovydb.{Isolation}
