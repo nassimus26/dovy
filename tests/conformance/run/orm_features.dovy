@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the object mapping takes from other ORMs (chapter 24.6): `@Version`
+// on `update`, `save` and `remove`; `@CreatedAt`, `@UpdatedAt`,
+// `@CreatedBy` and `@UpdatedBy`; hooks before writes; `@SoftDelete` with
+// `restore`, `purge` and `allDeleted`; `@TenantId`; and in typed queries
+// bulk `update` and `delete`, aggregates and keyset pages.
+
+import sql
+import sql.{Crud, Migration}
+import time.{Instant}
+
+@Table("accounts")
+value Account(
+    @Id id: Int,
+    owner: String,
+    balance: Int,
+    @Version version: Int = 0,
+    @CreatedAt createdAt: Instant = Instant(0),
+    @UpdatedAt updatedAt: Instant = Instant(0),
+    @CreatedBy createdBy: String? = null,
+    @UpdatedBy updatedBy: String? = null,
+) {
+    @BeforeWrite
+    internal fun trimmed(): Account = self.copy(owner = owner.trim())
+
+    @BeforeInsert
+    internal fun opened(): Result<Account> {
+        if balance < 0 {
+            return Err(sql.DbError(sql.DbErrorKind.Constraint, "an account opens with a balance of 0 or more"))
+        }
+        return Ok(self)
+    }
+}
+
+@Repository
+trait AccountRepo : Crud<Account, Int> {
+    fun findByBalanceGreaterThan(n: Int): Result<List<Account>>
+}
+
+@Table("notes")
+@SoftDelete
+value Note(@Id id: Int, text: String, @DeletedAt deletedAt: Instant? = null)
+
+@Repository
+trait NoteRepo : Crud<Note, Int> {
+    fun findByTextContaining(part: String): Result<List<Note>>
+
+    fun deleteByTextStartingWith(prefix: String): Result<Int>
+}
+
+@Table("tasks")
+value Task(@Id id: Int, @TenantId team: String, title: String, @Version version: Int = 0)
+
+@Repository
+trait TaskRepo : Crud<Task, Int> {
+    fun findByTitleStartingWith(prefix: String): Result<List<Task>>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table accounts (id integer primary key, owner text, balance integer, version integer, createdAt integer, updatedAt integer, createdBy text, updatedBy text); create table notes (id integer primary key, text text, deletedAt integer); create table tasks (id integer primary key, team text, title text, version integer)")])?
+    let accounts: any AccountRepo = AccountRepoImpl(db)
+    let clock = TestClock()
+    clock.run<Result<Unit>> {
+        // Versions, stamps and hooks.
+        let a = db.asAuditor("ada") { accounts.insert(Account(1, "  Ada ", 10)) }?
+        print("${a.owner}| v${a.version} by ${a.createdBy} at ${a.createdAt == a.updatedAt}")
+        print(accounts.insert(Account(2, "Bob", -5)))
+        clock.advance(Duration(1_000_000_000))
+        let b = db.asAuditor("bob") { accounts.save(a.copy(balance = 25)) }?
+        print("v${b.version} by ${b.updatedBy}, created by ${b.createdBy}, later ${b.updatedAt > b.createdAt}")
+        let stored = accounts.get(1)?
+        print("stored v${stored.version} ${stored.balance} ${stored.updatedAt == b.updatedAt} ${stored.createdAt == a.createdAt}")
+        print(accounts.update(a.copy(balance = 99)))
+        print(accounts.remove(a))
+        let c = accounts.save(b.copy(balance = 40))?
+        print("v${c.version}")
+        print(accounts.remove(c)?)
+        print(accounts.count())
+        Ok(())
+    }?
+
+    // Soft deletes.
+    let notes: any NoteRepo = NoteRepoImpl(db)
+    notes.insertAll([Note(1, "keep"), Note(2, "draft one"), Note(3, "draft two"), Note(4, "old")])?
+    print(notes.delete(4)?)
+    print(notes.delete(4)?)
+    print("${notes.count()?} ${notes.find(4)?} ${notes.exists(4)?}")
+    print(notes.deleteByTextStartingWith("draft")?)
+    print((notes.all()?).map { it.text })
+    print((notes.allDeleted()?).map { it.text })
+    print((notes.findByTextContaining("e")?).map { it.text })
+    print(notes.restore(2)?)
+    print((notes.all()?).map { it.text })
+    print(notes.purge(3)?)
+    print((notes.allDeleted()?).map { it.text })
+    print(notes.query().count()?)
+
+    // Tenants.
+    let tasks: any TaskRepo = TaskRepoImpl(db)
+    print(tasks.count())
+    db.forTenant("red") { addRed(tasks) }?
+    db.forTenant("blue") { addBlue(tasks) }?
+    db.forTenant("blue") { readAsBlue(tasks) }?
+    db.forTenant("red") { readAsRed(tasks) }?
+
+    // Bulk writes, aggregates and keyset pages.
+    db.apply([Migration("0002.sql", "create table items (id integer primary key, name text, price integer, stock integer, version integer, updatedAt integer)")])?
+    let items: any ItemRepo = ItemRepoImpl(db)
+    items.insertAll([Item(1, "pen", 3, 0), Item(2, "ink", 8, 5), Item(3, "pad", 5, 0), Item(4, "cap", 2, 9)])?
+    let low = 4
+    print(items.query().filter { it.price > low }.set { it.price }.to { it.price + 1 }.set { it.name }.to { "dear" }.update()?)
+    print((items.all()?).map { "${it.id} ${it.name} ${it.price} v${it.version} ${it.updatedAt.nanos > 0}" })
+    print(items.query().filter { it.stock == 0 }.delete()?)
+    print("${items.query().sum { it.price }?} ${items.query().sumInt { it.stock }?} ${items.query().avg { it.price }?} ${items.query().min { it.price }?} ${items.query().max { it.price }?}")
+    print(items.query().filter { it.price > 100 }.sum { it.price }?)
+    let last = 2
+    print((items.query().orderBy { it.id }.after { last }.list()?).map { it.id })
+    print((items.query().orderByDescending { it.id }.after { 4 }.list()?).map { it.id })
+    return Ok(())
+}
+
+fun addRed(tasks: any TaskRepo): Result<Unit> {
+    tasks.insert(Task(1, "", "red one"))?
+    tasks.insert(Task(2, "blue", "red two"))?
+    return Ok(())
+}
+
+fun addBlue(tasks: any TaskRepo): Result<Unit> {
+    tasks.insert(Task(3, "", "blue one"))?
+    return Ok(())
+}
+
+fun readAsBlue(tasks: any TaskRepo): Result<Unit> {
+    print("${(tasks.all()?).map { "${it.team} ${it.title}" }} ${tasks.find(1)?} ${tasks.count()?}")
+    print(tasks.delete(1)?)
+    print((tasks.findByTitleStartingWith("red")?).count)
+    print(tasks.update(Task(1, "blue", "stolen")))
+    return Ok(())
+}
+
+fun readAsRed(tasks: any TaskRepo): Result<Unit> {
+    print((tasks.findByTitleStartingWith("red")?).map { "${it.team} ${it.title}" })
+    print(tasks.query().count()?)
+    return Ok(())
+}
+
+@Table("items")
+value Item(@Id id: Int, name: String, price: Int, stock: Int, @Version version: Int = 0, @UpdatedAt updatedAt: Instant = Instant(0))
+
+@Repository
+trait ItemRepo : Crud<Item, Int> {
+}

@@ -1,0 +1,8 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+[package]
+name = "orm_checks"
+# What the object mapping takes from other ORMs (chapter 24.6) and mappers
+# (24.11), as a project, so that the compiler written in Dovy is checked
+# against this one on the classes both write for them.

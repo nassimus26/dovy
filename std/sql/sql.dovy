@@ -15,6 +15,7 @@
 
 import fs
 import data
+import time.{Instant}
 pub import data.{Repository, Crud, Paging, Page, Slice, PageOf, SortOrder, Sort, patch}
 
 // A value in a row or a parameter. `Many` is a parameter only, for `in`.
@@ -137,6 +138,30 @@ pub class Database(driver: any Driver) {
     var depth = 0
     // Inside a read-only transaction.
     var reading = false
+    // The time written into `@CreatedAt`, `@UpdatedAt` and `@DeletedAt`:
+    // the clock in context, a `TestClock`'s in tests.
+    pub fun now(): Instant = Instant.now()
+
+    // Run `body` with `user` as the auditor: who `@CreatedBy` and
+    // `@UpdatedBy` record for the writes it makes, in its fiber and the
+    // tasks it starts.
+    pub fun asAuditor<R>(user: String, body: () -> R): R = auditorKey.with(user, body)
+
+    // The user written into `@CreatedBy` and `@UpdatedBy`, or null.
+    pub fun currentAuditor(): String? = auditorKey.get()
+
+    // Run `body` with `t` as the tenant: the rows of `@TenantId` types it
+    // reads and writes are that tenant's only.
+    pub fun forTenant<T, R>(t: T, body: () -> R): R = tenantKey.with(toValue(t), body)
+
+    // The tenant in context, or an error naming `forTenant`.
+    pub fun currentTenant(): Result<SqlValue, DbError> {
+        let t = tenantKey.get()
+        if t == null {
+            return Err(DbError(DbErrorKind.Driver, "no tenant in context: run this inside `db.forTenant(t) { ... }`"))
+        }
+        return Ok(t)
+    }
 
     pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
         if reading {
@@ -304,6 +329,10 @@ pub class Database(driver: any Driver) {
         return apply(migrations)
     }
 }
+
+// The auditor and the tenant in context (24.6).
+lazy let auditorKey: ContextKey<String> = ContextKey<String>()
+lazy let tenantKey: ContextKey<SqlValue> = ContextKey<SqlValue>()
 
 // A database held in memory, empty.
 pub fun memory(): Database = Database(MemoryDriver())
@@ -736,6 +765,17 @@ pub value Query<T>(
     internal paths: List<String> = [],
     internal most: Int = -1,
     internal skip: Int = 0,
+    // The columns of `@Version`, `@UpdatedAt`, `@DeletedAt` (with
+    // `@SoftDelete`) and `@TenantId` of `T`, or "" (24.6).
+    internal version: String = "",
+    internal stamped: String = "",
+    internal softDelete: String = "",
+    internal tenant: String = "",
+    // Whether the filters of the type are in `conditions` already.
+    internal scopedIn: Bool = false,
+    // What `update` writes, from `set`: `column = ...`, and the values.
+    internal sets: List<String> = [],
+    internal setValues: List<SqlValue> = [],
 ) {
     // Only the rows for which `w` holds; several filters all hold.
     pub fun filter(w: Where<T>): Query<T> = self.copy(conditions = joined(conditions, ["(${w.text})"]), values = joined(values, w.params))
@@ -762,9 +802,13 @@ pub value Query<T>(
             b.append(" where ")
             b.append(conditions.join(" and "))
         }
-        if order.count > 0 and not head.startsWith("select count") {
+        let rows = head.startsWith("select") and not head.startsWith("select count") and not head.startsWith("select sum") and not head.startsWith("select avg") and not head.startsWith("select min") and not head.startsWith("select max")
+        if order.count > 0 and rows {
             b.append(" order by ")
             b.append(order.join(", "))
+        }
+        if not head.startsWith("select") {
+            return b.build()
         }
         if most >= 0 {
             b.append(" limit $most")
@@ -777,13 +821,120 @@ pub value Query<T>(
 
     internal fun parameters(): List<SqlValue> = joined(values, orderValues)
 
+    // The query with the filters of its type: soft-deleted rows left out,
+    // and only the rows of the tenant in context.
+    internal fun scoped(): Result<Query<T>, DbError> {
+        if scopedIn {
+            return Ok(self)
+        }
+        var conds: List<String> = []
+        var vals: List<SqlValue> = []
+        if softDelete != "" {
+            conds.add("$softDelete is null")
+        }
+        if tenant != "" {
+            conds.add("$tenant = ?")
+            vals.add(db.currentTenant()?)
+        }
+        return Ok(self.copy(conditions = joined(conds, conditions), values = joined(vals, values), scopedIn = true))
+    }
+
     // The rows, with the relations asked for by `load`.
     pub fun list(): Result<List<T>> {
-        var rows: List<T> = reader(db.query(text(), parameters())?)?
+        let q = scoped()?
+        var rows: List<T> = reader(db.query(q.text(), q.parameters())?)?
         for p in paths {
             rows = loader(rows, p)?
         }
         return Ok(rows)
+    }
+
+    // The rows after `key` in the order of `orderBy`, which reads one
+    // unique column: a keyset page, which costs the same however far it
+    // is (`after { lastId }`). After `orderByDescending`, the rows before.
+    pub fun after(key: Column<T>): Query<T> {
+        if order.count != 1 {
+            return self.copy(conditions = joined(conditions, ["1 = 0"]))
+        }
+        let o = order[0]
+        if o.endsWith(" desc") {
+            return self.copy(conditions = joined(conditions, ["${o.dropLast(5)} < ${key.text}"]), values = joined(values, key.params))
+        }
+        return self.copy(conditions = joined(conditions, ["$o > ${key.text}"]), values = joined(values, key.params))
+    }
+
+    // `update` writes into the column of `c` what `to` gives it:
+    // `set { it.price }.to { newPrice }`, `set { it.stock }.to { it.stock - 1 }`.
+    pub fun set(c: Column<T>): Assigning<T> = Assigning(self, c)
+
+    internal fun assigned(c: Column<T>, v: Column<T>): Query<T> {
+        let column = unqualified(c.text)
+        return self.copy(sets = joined(sets, ["$column = ${unqualified(v.text)}"]), setValues = joined(setValues, joined(c.params, v.params)))
+    }
+
+    internal fun unqualified(text: String): String = text.replace("$table.", "")
+
+    // Write what `set` gave into every row of the query, in one
+    // statement: the version of `@Version` is bumped and `@UpdatedAt` set.
+    // The number of rows changed.
+    pub fun update(): Result<Int> {
+        if sets.count == 0 {
+            return Err(DbError(DbErrorKind.Syntax, "`update` of `$table` without `set`"))
+        }
+        let q = scoped()?
+        var parts = sets
+        var vals = setValues
+        if version != "" {
+            parts.add("$version = $version + 1")
+        }
+        if stamped != "" {
+            parts.add("$stamped = ?")
+            vals.add(toValue(db.now()))
+        }
+        return Ok(changed(db, q.written("update $table set ${parts.join(", ")}"), joined(vals, q.values))?)
+    }
+
+    // Delete every row of the query, in one statement; with
+    // `@SoftDelete`, mark them deleted. The number of rows.
+    pub fun delete(): Result<Int> {
+        let q = scoped()?
+        if softDelete != "" {
+            var parts = ["$softDelete = ?"]
+            if version != "" {
+                parts.add("$version = $version + 1")
+            }
+            return Ok(changed(db, q.written("update $table set ${parts.join(", ")}"), joined([toValue(db.now())], q.values))?)
+        }
+        return Ok(changed(db, q.written("delete from $table"), q.values)?)
+    }
+
+    // The sum of `c` over the rows, null when there are none.
+    pub fun sum(c: Column<T>): Result<f64?> = aggregate("sum", c)
+
+    pub fun avg(c: Column<T>): Result<f64?> = aggregate("avg", c)
+
+    pub fun min(c: Column<T>): Result<f64?> = aggregate("min", c)
+
+    pub fun max(c: Column<T>): Result<f64?> = aggregate("max", c)
+
+    // The sum of a whole-number column, null when there are no rows.
+    pub fun sumInt(c: Column<T>): Result<Int?> {
+        let v = aggregateValue("sum", c)?
+        return Ok(fromValue<Int?>(v, "sum")?)
+    }
+
+    internal fun aggregate(f: String, c: Column<T>): Result<f64?> {
+        let v = aggregateValue(f, c)?
+        return Ok(fromValue<f64?>(v, f)?)
+    }
+
+    internal fun aggregateValue(f: String, c: Column<T>): Result<SqlValue> {
+        let q = scoped()?
+        let rows = db.query(q.copy(most = -1, skip = 0).written("select $f(${c.text}) from $table"), joined(c.params, q.values))?
+        if rows.count == 0 {
+            return Ok(SqlValue.Null)
+        }
+        return Ok(rows.rows[0][0])
     }
 
     // The first row, or null.
@@ -796,9 +947,19 @@ pub value Query<T>(
     }
 
     // How many rows the filters let through.
-    pub fun count(): Result<Int> = Ok(number(db, self.copy(most = -1, skip = 0).written("select count(*) from $table"), values)?)
+    pub fun count(): Result<Int> {
+        let q = scoped()?
+        return Ok(number(db, q.copy(most = -1, skip = 0).written("select count(*) from $table"), q.values)?)
+    }
 
     pub fun exists(): Result<Bool> = Ok(count()? > 0)
+}
+
+// A column of a query's `set`, waiting for its value.
+pub value Assigning<T>(internal query: Query<T>, internal column: Column<T>) {
+    // The value written: `{ newPrice }`, or an expression over the row,
+    // `{ it.stock - 1 }`.
+    pub fun to(v: Column<T>): Query<T> = query.assigned(column, v)
 }
 
 fun joined<E>(a: List<E>, b: List<E>): List<E> {

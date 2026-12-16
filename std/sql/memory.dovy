@@ -6,7 +6,8 @@
 // migrations write. It reads `create table` (with `primary key`,
 // `not null`, `default` and `if not exists`), `drop table`,
 // `alter table ... add column`, `insert`, `select` with `where`,
-// `order by`, `limit` and `offset`, `count(*)`, `update`, `delete`,
+// `order by`, `limit` and `offset`, `count(*)`, `sum`, `avg`, `min`,
+// `max`, `update`, `delete`,
 // `begin`, `commit` and `rollback`. Expressions have comparisons, `and`,
 // `or`, `not`, `is [not] null`, `between`, `[not] in`, `[not] like` with
 // `escape`, `lower`, `upper`, arithmetic and `||`, and parameters written
@@ -601,7 +602,7 @@ class SqlParser(tokens: List<Token>) {
                     }
                 }
                 expect(")")?
-                if t.text != "lower" and t.text != "upper" and t.text != "coalesce" and t.text != "length" {
+                if t.text != "lower" and t.text != "upper" and t.text != "coalesce" and t.text != "length" and not isAggregate(t.text) {
                     return Err(syntax("no function `${t.text}`"))
                 }
                 return Ok(Expr.Op(t.text, args))
@@ -614,6 +615,68 @@ class SqlParser(tokens: List<Token>) {
         }
         return Err(here("expected a value"))
     }
+}
+
+fun isAggregate(name: String): Bool = name == "sum" or name == "avg" or name == "min" or name == "max"
+
+// An item of a `select` that aggregates `rows`: `count(*)`, or `sum`,
+// `avg`, `min` and `max` of an expression, nulls left out; null over no
+// values but for `count`. Any other item is read from the first row.
+fun aggregateOf(e: Expr, t: Table, rows: List<List<SqlValue>>, params: List<SqlValue>, tables: List<Table>): Result<SqlValue, DbError> {
+    match e {
+        Expr.Op(op, args) -> {
+            if op == "count" {
+                return Ok(SqlValue.Integer(rows.count))
+            }
+            if isAggregate(op) {
+                var whole = true
+                var total = 0
+                var real = 0.0
+                var n = 0
+                var best: SqlValue = SqlValue.Null
+                for row in rows {
+                    let v = eval(args[0], Scope(t, row, params, null, tables))?
+                    if isNull(v) {
+                        continue
+                    }
+                    n += 1
+                    match v {
+                        SqlValue.Integer(k) -> {
+                            total += k
+                            real += f64(k)
+                        }
+                        else -> {
+                            whole = false
+                            real += numeric(v) ?? 0.0
+                        }
+                    }
+                    if isNull(best) {
+                        best = v
+                    } else {
+                        let c = compareValues(v, best) ?? 0
+                        if (op == "min" and c < 0) or (op == "max" and c > 0) {
+                            best = v
+                        }
+                    }
+                }
+                if n == 0 {
+                    return Ok(SqlValue.Null)
+                }
+                if op == "sum" {
+                    return Ok(if whole { SqlValue.Integer(total) } else { SqlValue.Real(real) })
+                }
+                if op == "avg" {
+                    return Ok(SqlValue.Real(real / f64(n)))
+                }
+                return Ok(best)
+            }
+        }
+        else -> {}
+    }
+    if rows.count == 0 {
+        return Ok(SqlValue.Null)
+    }
+    return eval(e, Scope(t, rows[0], params, null, tables))
 }
 
 fun parseStatement(text: String): Result<Stmt, DbError> {
@@ -1269,7 +1332,7 @@ pub class MemoryDriver() : Driver {
         for item in items {
             match item.expr {
                 Expr.Op(op, _) -> {
-                    if op == "count" {
+                    if op == "count" or isAggregate(op) {
                         counting = true
                     }
                 }
@@ -1277,7 +1340,11 @@ pub class MemoryDriver() : Driver {
             }
         }
         if counting {
-            return Ok(Rows(items.map { it.name }, [[SqlValue.Integer(picked.count)]]))
+            var cells: List<SqlValue> = []
+            for item in items {
+                cells.add(aggregateOf(item.expr, t, picked, params, tables)?)
+            }
+            return Ok(Rows(items.map { it.name }, [cells]))
         }
         if order.count > 0 {
             var keyed: List<(List<SqlValue>, List<SqlValue>)> = []

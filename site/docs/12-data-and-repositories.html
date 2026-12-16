@@ -526,6 +526,130 @@ false
 Err(`Customer` has no relation `friends`)
 1
 Err(the row of `orders` with the key 1 was changed since it was read)</div></div>
+<h2 id="versions-timestamps-soft-deletes-and-tenants">Versions, timestamps, soft deletes and tenants</h2>
+<p>The features other ORMs grew one by one are annotations on the row type, and each one only changes the SQL the repository writes, which <code>dovy db queries</code> shows:</p>
+<ul>
+<li><code>@Version</code> (an <code>Int</code>) makes <code>update</code> and <code>save</code> refuse a row that changed since it was read (<code>Err(Conflict)</code>), and <code>save</code> returns the row with its new version. <code>remove(x)</code> deletes the row as it was read, with the same check.</li>
+<li><code>@CreatedAt</code> and <code>@UpdatedAt</code> (<code>Instant</code>) are written by <code>insert</code> and by every update; <code>@CreatedBy</code> and <code>@UpdatedBy</code> take the user given to <code>db.asAuditor(user) { ... }</code>.</li>
+<li>A method marked <code>@BeforeInsert</code>, <code>@BeforeUpdate</code> or <code>@BeforeWrite</code> returns the row to write, so normalizing or refusing a row is ordinary code (<code>internal</code>, so the generated class can call it).</li>
+<li><code>@SoftDelete</code> with a <code>@DeletedAt</code> field makes <code>delete</code> mark the row, every generated read skip it, and adds <code>restore</code>, <code>purge</code> and <code>allDeleted</code>.</li>
+<li><code>@TenantId</code> keeps every generated query to the tenant of <code>db.forTenant(t) { ... }</code>; with no tenant in context, the repository refuses to run.</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
+import sql.{Crud, Migration}
+import time.{Instant}
+
+@Table("accounts")
+@SoftDelete
+value Account(
+    @Id id: Int,
+    owner: String,
+    balance: Int,
+    @Version version: Int = 0,
+    @CreatedAt createdAt: Instant = Instant(0),
+    @UpdatedAt updatedAt: Instant = Instant(0),
+    @UpdatedBy updatedBy: String? = null,
+    @DeletedAt deletedAt: Instant? = null,
+) {
+    @BeforeWrite
+    internal fun trimmed(): Account = self.copy(owner = owner.trim())
+}
+
+@Repository
+trait AccountRepo : Crud&lt;Account, Int&gt; {
+    fun findByOwnerStartingWith(prefix: String): Result&lt;List&lt;Account&gt;&gt;
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table accounts (id integer primary key, owner text, balance integer, version integer, createdAt integer, updatedAt integer, updatedBy text, deletedAt integer)")])?
+    let accounts: any AccountRepo = AccountRepoImpl(db)
+    let a = accounts.insert(Account(1, " Ada ", 10))?
+    let b = db.asAuditor("bob") { accounts.save(a.copy(balance = 25)) }?
+    print("'${b.owner}' v${b.version} by ${b.updatedBy}")
+    print(accounts.update(a.copy(balance = 99)))
+    print(accounts.remove(a))
+    print(accounts.delete(1)?)
+    print("${accounts.count()?} ${(accounts.allDeleted()?).map { it.owner }}")
+    print(accounts.restore(1)?)
+    print((accounts.findByOwnerStartingWith("A")?).map { "${it.owner} ${it.balance}" })
+    return Ok(())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+'Ada' v1 by bob
+Err(the row of `accounts` with the key 1 was changed since it was read)
+Err(the row of `accounts` with the key 1 was changed since it was read)
+true
+0 [Ada]
+true
+[Ada 25]</div></div>
+<h2 id="bulk-writes-aggregates-and-keyset-pages">Bulk writes, aggregates and keyset pages</h2>
+<p>A typed query can change or delete every row it selects in one statement, with <code>set { field }.to { value }</code> read into SQL like <code>filter</code>, bumping <code>@Version</code> and setting <code>@UpdatedAt</code>; <code>sum</code>, <code>sumInt</code>, <code>avg</code>, <code>min</code> and <code>max</code> aggregate a column; and <code>after { key }</code> reads the rows after a key in the query's order, a page that costs the same however deep it is:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
+import sql.{Crud, Migration}
+
+@Table("items")
+value Item(@Id id: Int, name: String, price: Int, stock: Int, @Version version: Int = 0)
+
+@Repository
+trait ItemRepo : Crud&lt;Item, Int&gt; {
+}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table items (id integer primary key, name text, price integer, stock integer, version integer)")])?
+    let items: any ItemRepo = ItemRepoImpl(db)
+    items.insertAll([Item(1, "pen", 3, 0), Item(2, "ink", 8, 5), Item(3, "pad", 5, 0), Item(4, "cap", 2, 9)])?
+    let limit = 4
+    print(items.query().filter { it.price &gt; limit }.set { it.price }.to { it.price + 1 }.update()?)
+    print(items.query().filter { it.stock == 0 }.delete()?)
+    print("${items.query().sumInt { it.stock }?} ${items.query().avg { it.price }?} ${items.query().max { it.price }?}")
+    let last = 2
+    print((items.query().orderBy { it.id }.after { last }.limit(10).list()?).map { "${it.name} v${it.version}" })
+    return Ok(())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+2
+2
+14 5.5 9
+[cap v0]</div></div>
+<h2 id="mapping-to-dtos">Mapping to DTOs</h2>
+<p>A <code>@Mapper</code> trait does what MapStruct does in Java, at compile time: each method without a body copies its source into its result, field by field, with <code>@Map</code> rules for renamed fields (<code>"customerName = customer.name"</code>) and computed ones (<code>"lineCount = countLines()"</code>), the mapper's own methods for nested values and lists, and <code>@Ignore</code> for fields left to their defaults. A field nothing gives is a compile error naming it, so a field added to the result cannot be forgotten. A <code>@Target</code> parameter is the value to update: the result is its copy with the other parameters' fields.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Mapper
+trait OrderMapper {
+    @Map("customerName = customer.name", "lineCount = countLines()")
+    @Ignore("note")
+    fun toDto(o: Order): OrderDto
+
+    @Map("label = describe()")
+    fun toLine(l: Line): LineDto
+
+    fun applied(p: Patch, @Target o: Order): Order
+
+    fun countLines(o: Order): Int = o.lines.count
+
+    fun describe(l: Line): String = "${l.qty} x ${l.item}"
+}
+
+value Customer(name: String, email: String)
+
+value Line(item: String, qty: Int)
+
+value Order(id: Int, customer: Customer, lines: List&lt;Line&gt;, note: String)
+
+value LineDto(item: String, qty: Int, label: String = "")
+
+value OrderDto(id: Int, customerName: String, lines: List&lt;LineDto&gt;, lineCount: Int, note: String = "none")
+
+value Patch(note: String)
+
+fun main() {
+    let m = OrderMapperImpl()
+    let o = Order(7, Customer("Ada", "ada@example.org"), [Line("pen", 2), Line("ink", 1)], "rush")
+    let d = m.toDto(o)
+    print("${d.id} ${d.customerName} ${d.lineCount} ${d.note} ${d.lines.map { it.label }}")
+    print(m.applied(Patch("call first"), o).note)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+7 Ada 2 none [2 x pen, 1 x ink]
+call first</div></div>
 <h2 id="transactions">Transactions</h2>
 <p><code>@Transactional</code> on a method commits when it returns <code>Ok</code> and rolls back on <code>Err</code>. A transactional method called inside another joins it; <code>Propagation.Nested</code> makes a savepoint, <code>readOnly = true</code> refuses writes, and <code>Propagation.Mandatory</code> requires a transaction around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
@@ -734,6 +858,9 @@ user/43 = Bob</code></pre></div>
 <li><a href="#typed-queries">Typed queries</a></li>
 <li><a href="#paging-and-streaming">Paging and streaming</a></li>
 <li><a href="#relations-and-optimistic-locking">Relations and optimistic locking</a></li>
+<li><a href="#versions-timestamps-soft-deletes-and-tenants">Versions, timestamps, soft deletes and tenants</a></li>
+<li><a href="#bulk-writes-aggregates-and-keyset-pages">Bulk writes, aggregates and keyset pages</a></li>
+<li><a href="#mapping-to-dtos">Mapping to DTOs</a></li>
 <li><a href="#transactions">Transactions</a></li>
 <li><a href="#migrations">Migrations</a></li>
 <li><a href="#dovy-db">Dovy-DB</a></li>
