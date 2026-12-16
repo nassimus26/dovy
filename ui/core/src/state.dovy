@@ -85,6 +85,15 @@ pub class State<T>(initial: T, tracker: Tracker, same: (T, T) -> Bool) : Slot {
     // Reads the value without subscribing.
     pub fun peek(): T = stored
 
+    // A value given while components run, such as a provided ambient: its
+    // readers run again in the same rebuild.
+    internal fun provideValue(v: T) {
+        if not same(stored, v) {
+            stored = v
+            subs.notify()
+        }
+    }
+
     internal fun changed() {
         if tracker.frozen {
             tracker.writesRefused += 1

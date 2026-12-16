@@ -54,7 +54,7 @@ Status of `main` on 2026-12-10, read from the compiler's code, its conformance t
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
-**Overall: about 60%** (74.7 of 124.4 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 39% (48.9 of 124.4).
+**Overall: about 60%** (74.8 of 124.4 units of work), each phase counted by the weighted average of its steps, and each step by the share of it that is done. Counting only finished steps, about 39% (48.9 of 124.4).
 
 ### Phase 0. Foundation: 100%
 
@@ -128,7 +128,7 @@ Five products written in Dovy, each a project of its own and a step of this phas
 | 🔄 | 5.2 Distributed cache: Dovy-Cache | 75% | 7 |
 | 🔄 | 5.3 Message broker: Dovy-Stream | 80% | 9 |
 | 🔄 | 5.4 Deep learning: Dovy-AI | 43% | 16.5 |
-| 🔄 | 5.5 User interfaces: Dovy-UI | 15% | 12 |
+| 🔄 | 5.5 User interfaces: Dovy-UI | 16% | 12 |
 
 #### 5.1 Database: Dovy-DB: 98%
 
@@ -198,18 +198,18 @@ The libraries data work is done with, bound with types so the compiler checks ea
 | 🔄 | Hugging Face and ONNX (`python.huggingface`, `python.onnx`): tokenizers with typed encodings, training and files, Hub downloads, pipelines with typed results; ONNX Runtime sessions on any model; Dovy's `ml` layers exported to ONNX and imported back with the same outputs. About 75% of this step is done; left: pipelines tested against a model with PyTorch, ONNX Runtime through its C API, and export of more `ml` layers (convolutions, normalization, attention) | 75% | 15% |
 | ✅ | OpenCV, typed (`python.opencv`): images (files, colour, resizing, filters, edges, thresholds, contours, drawing, face cascades) sharing their pixels as arrays, video read from files and cameras and written. This step is done | 100% | 10% |
 
-#### 5.5 User interfaces: Dovy-UI: 15%
+#### 5.5 User interfaces: Dovy-UI: 16%
 
 Dovy-UI is the `ui` package of [chapter 30](30-user-interfaces.md). Its desktop stage can start at any time; its web build needs the WebAssembly targets of Phase 7. It is built in two stages: first the desktop (macOS, Windows, Linux) and the web, which share the renderer and need no new targets; then mobile (iOS and Android), a large piece of work of its own (application targets, shells, touch, the keyboard, store packaging), brought forward from the stable release. The rows below are in that order.
 
 | | Item | Done | Weight |
 |---|---|---|---|
-| 🔄 | Components, reactive state and effects, lazy lists; the layout engine with constraints, `Row`, `Column`, `Stack`, `Grid`, `Flow`, `Scroll` and `Split`; focus and the keyboard (30.9) and direct access through handles, queries and overrides (30.10); the rules of 30.11 that the compiler keeps. Done: the flat element tree (56-byte records in columns, sparse side tables), scopes rerun with skipping of unchanged arguments, keyed identity, `State`, `Derived` and effects; layout with `Row`, `Column`, `Stack`, `Flow`, `Grid`, `Scroll` and `Split` and same-frame `onLayout`; focus by source order with `FocusGroup`, one-stop composites, arrow keys by row, column and grid cell, focus restore and autofocus that never steals; commands and shortcuts, modal dialogs that trap focus; `find`, handles, overrides and rules on any element; lazy lists and grids that build only what is seen (a million rows as cheap as a hundred), keep their place by key, keep changed state through recycling and are reached by index, key, cell or label (`ui/core`, 57 tests). The compiler pass for `@View` and its compile-time checks are next | 45% | 16% |
+| 🔄 | Components, reactive state and effects, lazy lists; the layout engine with constraints, `Row`, `Column`, `Stack`, `Grid`, `Flow`, `Scroll` and `Split`; focus and the keyboard (30.9) and direct access through handles, queries and overrides (30.10); the rules of 30.11 that the compiler keeps. Done: the flat element tree (56-byte records in columns, sparse side tables), scopes rerun with skipping of unchanged arguments, identity by call site (`@CallSite`) and key, `State`, `Derived`, effects and ambient values (`provide`, `ambient`); layout with `Row`, `Column`, `Stack`, `Flow`, `Grid`, `Scroll` and `Split` and same-frame `onLayout`; focus by source order with `FocusGroup`, one-stop composites, arrow keys by row, column and grid cell, focus restore and autofocus that never steals; commands and shortcuts, modal dialogs that trap focus; `find`, handles, overrides and rules on any element; lazy lists and grids that build only what is seen (a million rows as cheap as a hundred), keep their place by key, keep changed state through recycling and are reached by index, key, cell or label (`ui/core`, 63 tests). Next: call sites for a program's own components in the `@View` pass, and its compile-time checks | 48% | 16% |
 | 🔄 | Responsive layout: size classes, `Adaptive` by the space a component is given, `dp` and `sp`, device facts as state, adaptive standard components, right-to-left. Done: size classes (compact under 600 dp, medium, expanded from 840 dp), `Adaptive` by the space its parent gives it with its state kept across a change of class, `dp` and `sp`, right-to-left mirroring of rows, grids and arrow keys (`ui/core`) | 40% | 10% |
 | 🔄 | The renderer: display lists, the GPU rasterizer on Metal, Direct3D 12, Vulkan and WebGPU (WebGL 2 fallback), the CPU rasterizer, text shaping and glyph atlases, layers and frame pacing. Done: the display list (fills, strokes, text, clips) built from the laid-out tree, and the CPU reference rasterizer in integer arithmetic, the same pixels on every machine, with text in a bundled pixel font until shaping lands (`ui/core`) | 10% | 20% |
 | ⬜ | Desktop shells: macOS, Windows and Linux windows, input methods, menus, clipboard, drag and drop, dialogs; accessibility through NSAccessibility, UI Automation and AT-SPI; embedding both ways | 0% | 14% |
 | ⬜ | The web: `wasm32-web` rendering into a canvas, the semantic DOM layer for accessibility, find and text input, prerendering, and the 1.5 MB budget | 0% | 12% |
-| 🔄 | Themes, the standard design system and its components, animation; live reload, `@Preview`, `ui.test` with golden images and accessibility checks, application tests that launch the real application on every platform and drive it like a person (30.12), the inspector; the frame-rate, start-up, size and memory targets met (30.3, 30.13). Done: component tests without a window (`render`, `find`, `expect`, keys, Tab order, reruns and memory reports), run to idle; golden images on the CPU reference rasterizer (`toMatchGolden` for a screen or one element, masks, `dovy test --update-goldens`, a difference image on failure) (`ui/core`) | 10% | 14% |
+| 🔄 | Themes, the standard design system and its components, animation; live reload, `@Preview`, `ui.test` with golden images and accessibility checks, application tests that launch the real application on every platform and drive it like a person (30.12), the inspector; the frame-rate, start-up, size and memory targets met (30.3, 30.13). Done: themes as typed tokens (light, dark, high contrast) read through an ambient, error boundaries; component tests without a window (`render`, `find`, `expect`, keys, Tab order, reruns and memory reports), run to idle; golden images on the CPU reference rasterizer (`toMatchGolden` for a screen or one element, masks, `dovy test --update-goldens`, a difference image on failure) (`ui/core`) | 15% | 14% |
 | ⬜ | Second stage, mobile: the iOS and Android application targets and shells, the Gradle plugin for Android Studio (18.5), touch, safe areas and the keyboard | 0% | 14% |
 
 ### Phase 6. Migration demo: 0%

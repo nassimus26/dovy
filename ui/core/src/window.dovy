@@ -53,6 +53,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // Lazy items being built, and the keyed slots made inside them, which
     // outlive their item's recycling (30.10).
     internal var lazyDepth: Int = 0
+    // The ambient values in force where components run, by type name.
+    internal var ambients: Map<String, any Slot> = [:]
+    // The theme, an ambient every component can read (30.5).
+    internal let themeState: State<Theme> = State<Theme>(Theme.light, tracker, { a, b -> a == b })
     internal var retainable: Set<u64> = []
     // Sparse side tables, present only for the elements that need them.
     internal var mods: Map<u32, Mods> = [:]
@@ -439,6 +443,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal fun runView(id: u32, body: () -> Unit) {
         let sc = scopeAt(id)
         sc.body = body
+        sc.ambients = ambients
         runScope(id)
     }
 
@@ -447,6 +452,8 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         let saved = composing
         let savedOrdinals = ordinals
         let savedKeys = keyStack
+        let savedAmbients = ambients
+        ambients = sc.ambients
         composing = id
         ordinals = [:]
         keyStack = []
@@ -514,6 +521,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         composing = saved
         ordinals = savedOrdinals
         keyStack = savedKeys
+        ambients = savedAmbients
     }
 
     // Runs a dirty scope again on its own, at the place of its elements.
@@ -611,6 +619,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         let sc = scopeAt(rootScope)
         sc.body = content
         sc.parentEl = root
+        sc.ambients[ambientName<Theme>()] = themeState
         markDirty(rootScope)
     }
 

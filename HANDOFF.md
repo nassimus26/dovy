@@ -916,7 +916,11 @@ that compares their dumps.
    focused item kept built, changed state retained, reach by index, key,
    cell or declared label), the display list and CPU reference
    rasterizer with PNG golden images (`toMatchGolden`, `dovy test
-   --update-goldens`, images in `ui/core/goldens/`).
+   --update-goldens`, images in `ui/core/goldens/`), themes, `provide`/
+   `ambient`, `ErrorBoundary`. M2 step 2 (call sites for the program's
+   own `@View` functions) needs the wrap to add a hidden `@CallSite`
+   parameter in both compilers, with signatures and ids kept identical:
+   deferred, the next compiler task of this lane.
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
    built-in components get their identity from `@CallSite` parameters
