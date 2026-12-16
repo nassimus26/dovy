@@ -2649,7 +2649,7 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         // through (as in the runtime, which checks the directory is there).
         18 if cfg!(windows) => done(std::fs::metadata(a).map(|_| ())),
         18 => done(std::fs::File::open(a).and_then(|f| f.sync_all())),
-        11..=19 | 22 => {
+        11..=19 | 22 | 55 => {
             use std::io::{Read, Seek, SeekFrom};
             let mut nums = a.split(' ').map(|n| n.parse::<i64>().unwrap_or(-1));
             let (fd, x) = (nums.next().unwrap_or(-1), nums.next().unwrap_or(-1));
@@ -2662,6 +2662,26 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
                 let Some(f) = t.0.get_mut(&fd) else {
                     return (9 * 10000 + 9, Vec::new());
                 };
+                // The advisory lock (`File.tryLock`, `File.unlock`), which
+                // never waits: "1", or "0" when another open file holds it.
+                if op == 55 {
+                    use std::fs::TryLockError;
+                    // A lock held the other way is given up first, on
+                    // every system.
+                    if matches!(b.first(), Some(b'x' | b's')) && cfg!(windows) {
+                        let _ = f.unlock();
+                    }
+                    let got = match b.first() {
+                        Some(b'x') => f.try_lock(),
+                        Some(b's') => f.try_lock_shared(),
+                        _ => f.unlock().map_err(TryLockError::Error),
+                    };
+                    return match got {
+                        Ok(()) => (0, b"1".to_vec()),
+                        Err(TryLockError::WouldBlock) => (0, b"0".to_vec()),
+                        Err(TryLockError::Error(e)) => fail(e),
+                    };
+                }
                 // A read that would end inside a UTF-8 sequence completes it.
                 let read_more = |f: &mut std::fs::File, mut buf: Vec<u8>| -> std::io::Result<Vec<u8>> {
                     if binary {

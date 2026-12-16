@@ -2163,6 +2163,20 @@ fn dovyc_builds_libraries_and_members_as_dovy_does() {
     assert_eq!((code, said.as_str()), (Some(0), "Checked package `util`\n"));
     let (code, said) = same("ws/packages/extra", &["build"]);
     assert_eq!((code, said.as_str()), (Some(0), "Checked package `extra`\n"));
+    // Members are built several at once, and one at a time when asked:
+    // the output is the same.
+    let (code, together) = same("ws", &["build", "--group", "all", "--jobs", "4"]);
+    assert_eq!(code, Some(0), "{together}");
+    let (code, in_turn) = same("ws", &["build", "--group", "all", "-j", "1"]);
+    assert_eq!(code, Some(0), "{in_turn}");
+    assert_eq!(together, in_turn);
+    assert_eq!(
+        together,
+        "Checked package `extra`\nChecked package `util`\nBuilt ROOT/ws/apps/book/target/dev/book\nBuilt ROOT/ws/apps/hello/target/dev/hello\n"
+    );
+    let (_, together) = same("ws", &["check", "--group", "all", "--jobs", "3"]);
+    let (_, in_turn) = same("ws", &["check", "--group", "all", "--jobs", "1"]);
+    assert_eq!(together, in_turn);
     // `check` covers the same members, naming each before its problems;
     // one member is checked as if alone.
     let (code, said) = same("ws", &["check"]);
@@ -2198,8 +2212,52 @@ fn dovyc_builds_libraries_and_members_as_dovy_does() {
     assert_eq!(code, Some(1), "{said}");
     assert!(said.starts_with("Checking ROOT/ws/packages/extra\nerror: expected `Int`, found `String`"), "{said}");
     assert!(said.ends_with("Checking ROOT/ws/packages/util\n"), "{said}");
+    // A failing member does not stop the others, however many at once.
+    for jobs in ["1", "4"] {
+        let (code, said) = same("ws", &["build", "--group", "all", "--jobs", jobs]);
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.starts_with("error: expected `Int`, found `String`"), "{said}");
+        assert!(said.ends_with("Built ROOT/ws/apps/hello/target/dev/hello\n"), "{said}");
+    }
     for who in ["rust", "dovy"] {
         write(&base.join(who), "ws/packages/extra/src/lib.dovy", "pub fun three(): Int = 3\n");
+    }
+    // What every project shares is changed by one compiler at a time: a
+    // project with a dependency waits for the lock of the shared folder,
+    // and says so when the wait is long.
+    for who in ["rust", "dovy"] {
+        let home = base.join(who).join("home");
+        std::fs::create_dir_all(&home).expect("home");
+        let held = std::fs::File::options().create(true).append(true).open(home.join(".lock")).expect("lock");
+        held.lock().expect("locked");
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        let dir = base.join(who).join("ws/apps/hello");
+        let child = cmd
+            .arg("check")
+            .current_dir(&dir)
+            .env("PWD", &dir)
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", &home)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("starts");
+        std::thread::sleep(std::time::Duration::from_millis(1800));
+        held.unlock().expect("unlocked");
+        let out = child.wait_with_output().expect("ends");
+        let said = String::from_utf8_lossy(&out.stderr).replace(&home.display().to_string(), "HOME");
+        assert_eq!(
+            (out.status.code(), said.as_str()),
+            (Some(0), "Waiting for another dovy that is using HOME\n"),
+            "{who}"
+        );
     }
     // What is refused.
     for args in [

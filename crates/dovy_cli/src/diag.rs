@@ -97,13 +97,24 @@ pub fn render(d: &Diagnostic<'_>) -> String {
     render_as(d, false)
 }
 
+/// Whether reports are coloured: when standard error is a terminal, or
+/// `CLICOLOR_FORCE` asks for colours anyway (as `dovy` asks of the members
+/// of a workspace it builds at once, whose output it relays), and never
+/// when `NO_COLOR` is set.
+pub fn coloured() -> bool {
+    if std::env::var_os("NO_COLOR").is_some() {
+        return false;
+    }
+    std::io::stderr().is_terminal() || std::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 /// A warning: shown like an error, in yellow, and the build goes on.
 pub fn render_warning(d: &Diagnostic<'_>) -> String {
     render_as(d, true)
 }
 
 fn render_as(d: &Diagnostic<'_>, warning: bool) -> String {
-    let style = Style { on: std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none() };
+    let style = Style { on: coloured() };
     let text = d.source.text;
     let start: usize = d.range.start().into();
     let end: usize = d.range.end().into();
