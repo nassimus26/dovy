@@ -33,17 +33,17 @@ Dovy-Stream, step 5.3 of the [roadmap](../../spec/roadmap.md), is about 95% buil
 
 ## Benchmark against Kafka
 
-The first benchmark, on 2026-12-16, ran Apache Kafka 4.4.0 (the latest release, KRaft mode, OpenJDK 21.0.13, a 1 GiB heap per node, default settings) and `dovy-stream` built by dovy 0.1.1 one after the other on one 4-core x86-64 cloud machine, measured by Kafka's own `kafka-producer-perf-test` and `kafka-consumer-perf-test`, on topics of 8 partitions (median of three runs; three replicas on three nodes). Dovy loses every case today:
+The benchmark of 2026-12-16 ran Apache Kafka 4.4.0 (the latest release, KRaft mode, OpenJDK 21.0.13, a 1 GiB heap per node, default settings) and `dovy-stream` built by dovy 0.1.1 one after the other on one 4-core x86-64 cloud machine, measured by Kafka's own `kafka-producer-perf-test` and `kafka-consumer-perf-test`, on topics of 8 partitions (median of three runs; three replicas on three nodes). Dovy loses every case today:
 
 | Case | One node: Dovy / Kafka | Three nodes: Dovy / Kafka |
 |---|---|---|
-| Produce 100 B records, `acks=all` | 150k / 844k records/s (18%) | 63k / 524k (12%) |
-| Produce 1 KiB records, `acks=all` | 11k / 197k (6%) | 4.6k / 101k (5%) |
-| Produce 100 B records, `acks=1` | 72k / 917k (8%) | 29k / 547k (5%) |
-| Consume 100 B records | 848k / 1.54M (55%) | 1.20M / 1.24M (97%) |
-| 99th percentile latency at 5,000 records/s | 586 ms / 10 ms | 2,063 ms / 20 ms |
+| Produce 100 B records, `acks=all` | 514k / 649k records/s (79%) | 120k / 495k (24%) |
+| Produce 1 KiB records, `acks=all` | 51k / 155k (33%) | 12k / 100k (12%) |
+| Produce 100 B records, `acks=1` | 378k / 679k (56%) | 90k / 523k (17%) |
+| Consume 100 B records | 968k / 1.31M (74%) | 1.08M / 1.19M (91%) |
+| 99th percentile latency at 5,000 records/s | 235 ms / 8 ms | 733 ms / 17 ms |
 
-Dovy also slows as its store grows: its second and third runs are up to three times slower than the first, where Kafka's get faster as the JVM warms up. Dovy syncs every produce to disk before answering and Kafka by default does not, but running Dovy with `--no-sync` gives the same figures, so the disk is not what holds it back; finding what does is the next step. The chart is on the [ecosystem page](https://dovy.cc/ecosystem.html#stream); the raw output, the scripts and the summary are in `bench/stream` and `bench/results/2026-12-16-stream-vs-kafka-linux-x64.json`.
+Dovy syncs every produce to disk before answering and Kafka by default does not; running Dovy with `--no-sync` changes little, so the disk is not what holds it back. On three nodes each record is committed through Raft on its three replicas before the producer hears back. A first run the same morning had Dovy's producers at 5 to 18% of Kafka and slowing as its store grew (up to three times slower by the third run): CRC-32C was computed in software (now the CPU's own instruction, for every Dovy program) and the database merged its tables inside the write path every few megabytes (the broker now opens it with a 64 MiB memtable and ten tables before a merge). Merging off the write path, and the cost per record on a cluster, are what is left. The chart is on the [ecosystem page](https://dovy.cc/ecosystem.html#stream); the raw output, the scripts and the summary are in `bench/stream` and `bench/results/2026-12-16-stream-vs-kafka-linux-x64.json`.
 
 ## Done when
 
