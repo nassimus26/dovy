@@ -195,7 +195,7 @@ pub fun Table.live(db: Database, select: List<Int>? = null, ranges: List<Range> 
 }
 
 // The rows commit `e` wrote in this table.
-internal fun Table.rowChanges(db: Database, e: ChangeEvent): Result<List<RowChange>, DbError> {
+pub fun Table.rowChanges(db: Database, e: ChangeEvent): Result<List<RowChange>, DbError> {
     let base = prefix("")
     let mine = e.writes.filter { it.key.startsWith(base) }
     var out = List<RowChange>()

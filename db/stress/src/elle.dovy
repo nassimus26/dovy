@@ -31,7 +31,10 @@ pub value Mop(pub append: Bool, pub key: Int, pub element: Int = 0, pub seen: Li
 
 // A transaction as the client saw it: its steps, whether it committed,
 // and when it began and was acknowledged (monotonic nanoseconds).
-pub value Txn(pub id: Int, pub mops: List<Mop>, pub committed: Bool, pub began: Int, pub acked: Int)
+// `unknown` marks a transaction whose commit gave no answer (a node died
+// under it): it counts as committed when any of its appends is seen, and
+// as aborted otherwise.
+pub value Txn(pub id: Int, pub mops: List<Mop>, pub committed: Bool, pub began: Int, pub acked: Int, pub unknown: Bool = false)
 
 // The anomalies found, by name, with a few examples each.
 pub class Anomalies() {
@@ -66,8 +69,9 @@ internal value Edge(internal to: Int, internal kind: Int)
 // Check `history` (every transaction the clients ran, committed or not)
 // at `level`, with `finals` the lists a last read gave once every client
 // had finished.
-pub fun check(history: List<Txn>, finals: Map<Int, List<Int>>, level: Isolation): Anomalies {
+pub fun check(given: List<Txn>, finals: Map<Int, List<Int>>, level: Isolation): Anomalies {
     let found = Anomalies()
+    let history = settleUnknown(given, finals)
     // Who appended each element, and whether that committed.
     var appender = Map<Int, Int>()
     var appenderCommitted = Map<Int, Bool>()
@@ -286,6 +290,40 @@ pub fun check(history: List<Txn>, finals: Map<Int, List<Int>>, level: Isolation)
 // Find the strongly connected components (Tarjan's algorithm, written
 // with a stack so long histories do not recurse deeply), and in each the
 // worst kind of cycle the level forbids.
+// Decides each transaction of unknown outcome: committed when an append
+// of it is in a final list or in a committed read, aborted otherwise. A
+// committed one has no known acknowledgement time, so no later read is
+// required to see it.
+internal fun settleUnknown(history: List<Txn>, finals: Map<Int, List<Int>>): List<Txn> {
+    var seen = Set<Int>()
+    for (_, l) in finals {
+        for e in l {
+            seen.add(e)
+        }
+    }
+    for t in history {
+        if t.committed {
+            for m in t.mops {
+                if not m.append {
+                    for e in m.seen {
+                        seen.add(e)
+                    }
+                }
+            }
+        }
+    }
+    var out = List<Txn>()
+    for t in history {
+        if not t.unknown {
+            out.add(t)
+            continue
+        }
+        let landed = t.mops.any({ m -> m.append and seen.contains(m.element) })
+        out.add(Txn(t.id, t.mops, landed, t.began, if landed { 9223372036854775807 } else { 0 }))
+    }
+    return out
+}
+
 internal fun cycles(edges: Map<Int, List<Edge>>, level: Isolation, found: Anomalies) {
     var index = Map<Int, Int>()
     var low = Map<Int, Int>()
@@ -433,7 +471,7 @@ pub value AppendConfig(
     pub seed: Int = 1,
 )
 
-shared class Recorder() {
+internal shared class Recorder() {
     var txns: List<Txn> = []
     var nextId = 0
 
@@ -586,7 +624,10 @@ pub fun appendWorkload(dir: String, c: AppendConfig, options: Options = Options(
             }
         }
     }
-    scope.join()
+    let held = db
+    let watch = watchdog(stats, 30s, scope, { held.locks.describe() })
+    watch.join(scope)
+    watch.close()
     let report = reportOf("list-append", settings, stats, start)
     var finals = Map<Int, List<Int>>()
     let t = db.begin(Isolation.RepeatableRead)

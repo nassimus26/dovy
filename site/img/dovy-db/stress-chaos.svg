@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 382" width="760" height="382" role="img" aria-label="Faults survived with nothing acknowledged lost">
+<style>.t{font:600 16px system-ui,sans-serif;fill:#191919}.s{font:13px system-ui,sans-serif;fill:#666}.l{font:13px system-ui,sans-serif;fill:#191919}.v{font:12px system-ui,sans-serif;fill:#191919}.g{stroke:#e0e0e0;stroke-width:1}.b{fill:#257de0}.n{font:11px system-ui,sans-serif;fill:#666}@media (prefers-color-scheme: dark){.t,.l,.v{fill:#efefef}.s,.n{fill:#9c9c9c}.g{stroke:#3a3a3a}.b{fill:#338ced}}</style>
+<title>Faults survived with nothing acknowledged lost</title>
+<text class="t" x="0" y="20">Faults survived with nothing acknowledged lost</text>
+<text class="s" x="0" y="42">Counts over 28 passing chaos runs of 3 to 6 nodes and the kill -9 loop; every run checked every acknowledged write</text>
+<line class="g" x1="250.0" y1="58" x2="250.0" y2="358"/>
+<text class="n" x="250.0" y="374" text-anchor="middle">0</text>
+<line class="g" x1="350.0" y1="58" x2="350.0" y2="358"/>
+<text class="n" x="350.0" y="374" text-anchor="middle">42</text>
+<line class="g" x1="450.0" y1="58" x2="450.0" y2="358"/>
+<text class="n" x="450.0" y="374" text-anchor="middle">85</text>
+<line class="g" x1="550.0" y1="58" x2="550.0" y2="358"/>
+<text class="n" x="550.0" y="374" text-anchor="middle">128</text>
+<line class="g" x1="650.0" y1="58" x2="650.0" y2="358"/>
+<text class="n" x="650.0" y="374" text-anchor="middle">170</text>
+<text class="l" x="240" y="82.0" text-anchor="end">Node crashed and restarted</text>
+<path class="b" d="M250,64 h396.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-396.0 z"/>
+<text class="v" x="656.0" y="82.0">170</text>
+<text class="l" x="240" y="118.0" text-anchor="end">Node cut off by a partition</text>
+<path class="b" d="M250,100 h351.3 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-351.3 z"/>
+<text class="v" x="611.3" y="118.0">151</text>
+<text class="l" x="240" y="154.0" text-anchor="end">Node joined</text>
+<path class="b" d="M250,136 h148.9 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-148.9 z"/>
+<text class="v" x="408.9" y="154.0">65</text>
+<text class="l" x="240" y="190.0" text-anchor="end">Node lost for good</text>
+<path class="b" d="M250,172 h97.2 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-97.2 z"/>
+<text class="v" x="357.2" y="190.0">43</text>
+<text class="l" x="240" y="226.0" text-anchor="end">Crash during a range split</text>
+<path class="b" d="M250,208 h113.6 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-113.6 z"/>
+<text class="v" x="373.6" y="226.0">50</text>
+<text class="l" x="240" y="262.0" text-anchor="end">Crash during a replica move</text>
+<path class="b" d="M250,244 h54.8 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-54.8 z"/>
+<text class="v" x="314.8" y="262.0">25</text>
+<text class="l" x="240" y="298.0" text-anchor="end">Power cut of every node</text>
+<path class="b" d="M250,280 h50.1 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-50.1 z"/>
+<text class="v" x="310.1" y="298.0">23</text>
+<text class="l" x="240" y="334.0" text-anchor="end">kill -9 of the SQL server</text>
+<path class="b" d="M250,316 h54.8 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-54.8 z"/>
+<text class="v" x="314.8" y="334.0">25</text>
+</svg>

@@ -12,3 +12,28 @@ test "a cluster under churn (joins, crashes, losses, partitions) keeps every ack
     assert r.ok
     assert r.counters["transfers"] ?? 0 > 20
 }
+
+@Serial
+@Timeout(600s)
+test "under churn and then a power cut of every node, the list-append history stays serializable and nothing acknowledged is lost" {
+    let r = clusterChaos(ChaosConfig(nodes = 3, maxNodes = 5, writers = 4, rounds = 6, seed = 7, appenders = 6, powerCut = true))
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+    assert r.ok
+    assert r.counters["power cuts"] ?? 0 == 1
+    assert r.counters["appends committed"] ?? 0 > 20
+}
+
+@Serial
+@Timeout(900s)
+test "crashes in the middle of range splits and replica moves lose nothing and leave every range on live replicas" {
+    let r = clusterChaos(ChaosConfig(nodes = 3, maxNodes = 5, writers = 6, rounds = 10, seed = 11, appenders = 4, midOperationCrashes = true))
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+    assert r.ok
+    assert (r.counters["splits under a crash"] ?? 0) + (r.counters["moves under a crash"] ?? 0) > 0
+}

@@ -546,7 +546,7 @@ pub class Checker(pub cx: Collected) {
             let key = bodyKey(cx, f)
             // Bodies that leave records outside themselves, or call what
             // the checker writes afresh each time, are checked each time.
-            var settled = key != null and body != null and ck.unported == "" and expansions[f] == null and program.funcs.count == funcsBefore and program.problems.count == problemsBefore and made.count == madeBefore and distributedStages.count == stagesBefore and remoteTasks == tasksBefore and self.generatedAt(f) < 0
+            var settled = key != null and body != null and ck.unported == "" and expansions[f] == null and program.funcs.count == funcsBefore and program.problems.count == problemsBefore and made.count == madeBefore and distributedStages.count == stagesBefore and remoteTasks == tasksBefore
             for g in reads {
                 if g != f and checked[g] != DONE and not self.genericOnly(g) {
                     settled = false
@@ -1488,7 +1488,16 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             return
         }
         // A reflective function is checked in each of its expansions only.
+        // The names its body reads still use their imports, expanded or
+        // not (a library may never call it itself).
         if ck.reflective[func] != null {
+            var i = fb + 1
+            while i < tree.afters[fb] {
+                if tree.kinds[i] == Kind.NAME_REF {
+                    ck.cx.markImportNamed(file, tree.textOf(i))
+                }
+                i += 1
+            }
             return
         }
         let blk = tree.child(fb, Kind.BLOCK)

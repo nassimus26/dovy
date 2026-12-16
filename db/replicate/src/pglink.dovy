@@ -1,0 +1,228 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A replication target reached over PostgreSQL's protocol: a Dovy-DB
+// server or PostgreSQL itself, through the `postgres` driver.
+
+import dovydb.{Datum, Column, ColumnType}
+import sql
+import sql.{SqlValue, DbError, DbErrorKind}
+import postgres
+
+// ---------------------------------------------------------------- a server over PostgreSQL's protocol
+
+internal fun toValue(d: Datum): SqlValue = match d {
+    Datum.Null -> SqlValue.Null
+    Datum.B(v) -> SqlValue.Boolean(v)
+    Datum.I(v) -> SqlValue.Integer(v)
+    Datum.F(v) -> SqlValue.Real(v)
+    Datum.S(v) -> SqlValue.Text(v)
+}
+
+internal fun fromValue(v: SqlValue): Datum = match v {
+    SqlValue.Null -> Datum.Null
+    SqlValue.Boolean(b) -> Datum.B(b)
+    SqlValue.Integer(n) -> Datum.I(n)
+    SqlValue.Real(x) -> Datum.F(x)
+    SqlValue.Text(s) -> Datum.S(s)
+    SqlValue.Many(_) -> Datum.Null
+}
+
+// The targets write `$n` parameters; the driver takes `?` in order: each
+// `$n` outside quotes becomes `?`, its value put in that order.
+internal fun placeheld(text: String, params: List<Datum>): (String, List<SqlValue>) {
+    let out = StringBuilder()
+    var values = List<SqlValue>()
+    var quote: Char? = null
+    var digits = ""
+    var dollar = false
+    for c in text.chars() {
+        if dollar {
+            if c >= '0' and c <= '9' {
+                digits += "$c"
+                continue
+            }
+            let n = digits.toInt() ?? 0
+            if n >= 1 and n <= params.count {
+                out.append("?")
+                values.add(toValue(params[n - 1]))
+            } else {
+                out.append("\$$digits")
+            }
+            dollar = false
+            digits = ""
+        }
+        let q = quote
+        if q != null {
+            out.appendChar(c)
+            if c == q {
+                quote = null
+            }
+        } else if c == '\'' or c == '"' {
+            quote = c
+            out.appendChar(c)
+        } else if c == '$' {
+            dollar = true
+        } else {
+            out.appendChar(c)
+        }
+    }
+    if dollar {
+        let n = digits.toInt() ?? 0
+        if n >= 1 and n <= params.count {
+            out.append("?")
+            values.add(toValue(params[n - 1]))
+        } else {
+            out.append("\$$digits")
+        }
+    }
+    return (out.build(), values)
+}
+
+internal fun driverError(e: DbError): ReplicateError {
+    // Constraint, schema and data errors do not go away by trying again.
+    return match e.kind {
+        DbErrorKind.Driver -> ReplicateError(e.detail, "08006")
+        DbErrorKind.Conflict -> ReplicateError(e.detail, "40001")
+        DbErrorKind.Schema -> ReplicateError(e.detail, "42P01", retry = false)
+        else -> ReplicateError(e.detail, "", retry = false)
+    }
+}
+
+// A Dovy-DB or PostgreSQL server, through the `postgres` driver: one
+// connection, opened again when it breaks.
+pub class PgLink(internal config: postgres.Config, internal shown: String) : SqlLink {
+    internal var connection: postgres.Connection? = null
+
+    pub static fun url(text: String, password: String = ""): Result<PgLink, ReplicateError> {
+        var config = match postgres.Config.url(text) {
+            Ok(c) -> c
+            Err(e) -> return Err(ReplicateError(e.detail, "22023", retry = false))
+        }
+        if password != "" {
+            config = config.copy(password = password)
+        }
+        // The URL as shown: without a password written in it.
+        return Ok(PgLink(config, "postgresql://${config.user}@${config.host}:${config.port}/${config.database}"))
+    }
+
+    pub fun linkName(): String = shown
+
+    internal fun open(): Result<postgres.Connection, ReplicateError> {
+        let c = connection
+        if c != null {
+            return Ok(c)
+        }
+        let made = match postgres.Connection.open(config) {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError("cannot reach $shown: ${e.detail}", "08006"))
+        }
+        connection = made
+        return Ok(made)
+    }
+
+    internal fun broken() {
+        let c = connection
+        if c != null {
+            c.close()
+        }
+        connection = null
+    }
+
+    pub fun query(text: String, params: List<Datum>): Result<List<List<Datum>>, ReplicateError> {
+        let c = open()?
+        let (t, values) = placeheld(text, params)
+        return match c.run(t, values) {
+            Ok(o) -> Ok(o.rows.rows.map { r -> r.map(fromValue) })
+            Err(e) -> {
+                let err = driverError(e)
+                if err.retry {
+                    broken()
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fun atomically(statements: List<(String, List<Datum>)>): Result<Unit, ReplicateError> {
+        let c = open()?
+        // One pipeline outside a transaction block is one implicit
+        // transaction: the first error undoes the statements before it.
+        let all: List<sql.Statement> = statements.map { s ->
+            let (t, values) = placeheld(s.0, s.1)
+            sql.Statement(t, values)
+        }
+        return match c.pipeline(all) {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> {
+                let err = driverError(e)
+                if err.retry {
+                    broken()
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fun undone(statements: List<(String, List<Datum>)>): Result<Unit, ReplicateError> {
+        let c = open()?
+        var all: List<sql.Statement> = [sql.Statement("begin", [])]
+        for (text, params) in statements {
+            let (t, values) = placeheld(text, params)
+            all.add(sql.Statement(t, values))
+        }
+        all.add(sql.Statement("rollback", []))
+        return match c.pipeline(all) {
+            Ok(_) -> Ok(Unit)
+            Err(e) -> {
+                // The block failed before its rollback ran.
+                _ = c.run("rollback", [])
+                let err = driverError(e)
+                if err.retry {
+                    broken()
+                }
+                Err(err)
+            }
+        }
+    }
+
+    pub fun columnsOf(table: String): Result<List<Column>?, ReplicateError> {
+        let c = open()?
+        // A server without `information_schema` (Dovy-DB): the names.
+        let probe = c.run("select * from ${quoted(table)} limit 0", [])
+        let names = match probe {
+            Ok(o) -> o.rows.columns
+            Err(e) -> {
+                if e.kind == DbErrorKind.Driver {
+                    broken()
+                    return Err(driverError(e))
+                }
+                return Ok(null)
+            }
+        }
+        let described = c.run("select column_name, data_type from information_schema.columns where table_name = \$1 order by ordinal_position", [SqlValue.Text(table)])
+        if described.ok() == null {
+            return Ok(names.map { Column(it, ColumnType.Text) })
+        }
+        let rows = query("select column_name, data_type from information_schema.columns where table_name = \$1 order by ordinal_position", [Datum.S(table)])?
+        if rows.isEmpty {
+            return Ok(null)
+        }
+        return Ok(rows.map { r ->
+            let t = asText(r[1])
+            let type = match {
+                t == "bigint" or t == "integer" or t == "smallint" or t == "numeric" -> ColumnType.Integer
+                t == "double precision" or t == "real" -> ColumnType.Float
+                t == "boolean" -> ColumnType.Boolean
+                else -> ColumnType.Text
+            }
+            Column(asText(r[0]), type)
+        })
+    }
+
+    pub fun canAddColumns(): Bool = true
+
+    pub fun closeLink() {
+        broken()
+    }
+}

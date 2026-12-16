@@ -3146,11 +3146,10 @@ fn dovyc_explains_effects_and_watches_as_dovy_does() {
         std::fs::write(base.join(format!("by-{who}")).join("src/main.dovy"), LEDGER).unwrap();
         std::fs::read_to_string(&log).unwrap()
     };
-    // Without the counts and the time: the bodies each session reuses
-    // are compared by `the_dovy_compiler_checks_incrementally_as_from_scratch`.
+    // Without the time: both check and reuse the same bodies.
     let verdicts_only = |text: &str| -> String {
         text.lines()
-            .map(|l| if l.starts_with("[ledger] ") { l.split(';').next().unwrap_or(l) } else { l })
+            .map(|l| if l.starts_with("[ledger] ") { l.split(", in ").next().unwrap_or(l) } else { l })
             .collect::<Vec<_>>()
             .join("\n")
     };

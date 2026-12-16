@@ -1,0 +1,32 @@
+open class Shape(pub let name: String) {
+    pub var sides = 0
+
+    init {
+        sides = name.byteCount
+    }
+
+    pub open fun area(): Float = 0.0
+}
+
+class Square(pub let side: Float) : Shape("square") {
+    pub lazy let diagonal: Float = side * 1.41
+
+    var scale = 1.0
+
+    pub get doubled: Float = side * 2.0
+
+    pub set doubled(v) {
+        scale = v / 2.0
+    }
+
+    pub override fun area(): Float = side * side
+}
+
+fun describe(s: Shape): String = "${s.name} ${s.area()}"
+
+fun main() {
+    let q = Square(2.0)
+    q.doubled = 8.0
+    print(describe(q))
+    print(q.diagonal + 1.0)
+}

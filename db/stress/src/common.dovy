@@ -70,6 +70,9 @@ pub shared class Stats() {
         }
     }
 
+    // The operations finished so far, which a watchdog follows.
+    pub fun done(): Int = samples
+
     // A broken guarantee: the workload fails with it.
     pub fun failure(what: String) {
         if failures.count < 50 {
@@ -168,4 +171,77 @@ pub fun numbered(prefix: String, i: Int): Bytes {
         digits = "0$digits"
     }
     return "$prefix$digits".bytes()
+}
+
+// Fails a workload whose operations all stop for `limit` while it runs: a
+// fiber frozen, a deadlock nobody detected, or every transaction aborting
+// again and again. It says what `describe` sees (locks held and awaited,
+// work in flight). `join` waits for the workers like `TaskScope.join`,
+// but gives up once the watchdog fired, so the run ends and reports
+// instead of hanging (the frozen fibers are left where they are).
+pub class Watchdog(internal scope: TaskScope, internal state: WatchState, internal side: TaskScope) : Closeable {
+    pub fun join(workers: TaskScope) {
+        // The join runs in a fiber of its own that says when it is done:
+        // this one waits on that, a little at a time, and stops once the
+        // watchdog fired. (A `timeout` around `TaskScope.join` itself
+        // never wakes when a worker waits on a channel: a runtime bug.)
+        let done = Channel<Int>(capacity = 1)
+        side.spawn {
+            workers.join()
+            _ = done.trySend(1)
+        }
+        while true {
+            if timeout(250ms, { done.receive() }) != null {
+                return
+            }
+            if state.hasFired() {
+                return
+            }
+        }
+    }
+
+    // Stops the watch. Once it fired, the fiber still waiting for the
+    // frozen workers is left behind, not waited for.
+    pub fun close() {
+        scope.close()
+        if not state.hasFired() {
+            side.close()
+        }
+    }
+}
+
+pub shared class WatchState() {
+    var fired = false
+
+    internal fun fire() {
+        fired = true
+    }
+
+    pub fun hasFired(): Bool = fired
+}
+
+pub fun watchdog(stats: Stats, limit: Duration, workers: TaskScope, describe: shared () -> String): Watchdog {
+    let scope = TaskScope()
+    let state = WatchState()
+    scope.spawn {
+        var last = stats.done()
+        var since = now()
+        while true {
+            sleep(250ms)
+            let d = stats.done()
+            if d != last {
+                last = d
+                since = now()
+                continue
+            }
+            if now() - since >= limit.nanos {
+                let seen = describe()
+                stats.failure("no operation finished for $limit: $seen")
+                printError("watchdog: no operation finished for $limit. $seen")
+                state.fire()
+                break
+            }
+        }
+    }
+    return Watchdog(scope, state, TaskScope())
 }
