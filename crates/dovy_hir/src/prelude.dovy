@@ -5560,6 +5560,24 @@ pub annotation Repository on Type
 /// The table a row type is stored in.
 pub annotation Table(name: String) on Type
 
+/// A row type whose table is a copy of a publication of another database,
+/// kept by a subscription (24.6): `from` names that database in the
+/// configuration, `publication` and `version` the publication, `filter`
+/// the rows kept (SQL over its columns) and `maxLag` how far behind the
+/// copy may be before the health check reports it down. Its fields are
+/// checked against the `@Published` type of that publication, and its
+/// repositories may only read.
+pub annotation Replicated(from: String, publication: String, version: Int = 1, filter: String = "", maxLag: Duration = 0s) on Type
+
+/// A type whose fields are the columns of a publication of this database
+/// (24.6), the rows of `query`, or of the type's `@Table` when there is
+/// no query.
+pub annotation Published(name: String, version: Int = 1, query: String = "") on Type
+
+/// A field of a `@Replicated` row type computed from the publication's
+/// columns, in SQL: `@Computed("lower(email)")`.
+pub annotation Computed(sql: String) on Field
+
 /// The collection a document type is stored in (the `docs` package).
 pub annotation Document(name: String) on Type
 

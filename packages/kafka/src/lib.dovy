@@ -136,6 +136,9 @@ unsafe fun rd_kafka_topic_partition_list_add(list: Ptr<Unit>?, topic: c.Str, par
 unsafe fun rd_kafka_topic_partition_list_destroy(list: Ptr<Unit>?)
 
 @Foreign
+unsafe fun rd_kafka_assign(rk: Ptr<Unit>?, partitions: Ptr<Unit>?): c.Int
+
+@Foreign
 unsafe fun rd_kafka_commit(rk: Ptr<Unit>?, offsets: Ptr<Unit>?, background: c.Int): c.Int
 
 @Foreign
@@ -185,6 +188,9 @@ unsafe fun rd_kafka_NewTopic_new(topic: c.Str, partitions: c.Int, replication: c
 
 @Foreign
 unsafe fun rd_kafka_NewTopic_destroy(topic: Ptr<Unit>?)
+
+@Foreign
+unsafe fun rd_kafka_NewTopic_set_config(topic: Ptr<Unit>?, name: c.Str, value: c.Str): c.Int
 
 @Foreign
 unsafe fun rd_kafka_CreateTopics(rk: Ptr<Unit>?, topics: Ptr<u8>?, count: c.Size, options: Ptr<Unit>?, queue: Ptr<Unit>?)
@@ -345,8 +351,9 @@ fun nextEvent(queue: Ptr<Unit>?, timeout: Duration): Ptr<Unit>? {
 pub value Delivered(pub topic: String, pub partition: Int, pub offset: Int)
 
 // A record to send: `key` picks the partition unless `partition` is
-// given.
-pub value Outgoing(pub topic: String, pub value: Bytes, pub key: String? = null, pub partition: Int? = null)
+// given. A `tombstone` has no value at all (not an empty one): in a
+// compacted topic it deletes its key.
+pub value Outgoing(pub topic: String, pub value: Bytes, pub key: String? = null, pub partition: Int? = null, pub tombstone: Bool = false)
 
 // A copy of `bytes` in C memory, which the caller frees; null for none.
 fun cBytes(bytes: Bytes): Ptr<u8>? {
@@ -420,7 +427,7 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
         next = next + 1
         let t = topic(r.topic)
         unsafe {
-            let payload = cBytes(r.value)
+            let payload = if r.tombstone { null } else { cBytes(r.value) }
             let key = r.key
             let keyBytes = if key != null { cBytes(key.bytes()) } else { null }
             let keyLen = if key != null { key.byteCount } else { 0 }
@@ -429,7 +436,7 @@ pub class Producer(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?, pub 
                 i32(r.partition ?? PARTITION_ANY),
                 i32(MSG_F_COPY),
                 payload,
-                u64(r.value.count),
+                u64(if r.tombstone { 0 } else { r.value.count }),
                 keyBytes,
                 u64(keyLen),
                 u64(id),
@@ -614,6 +621,9 @@ pub value Record(
     // Milliseconds since 1970, when the record was made or stored; null
     // when the cluster did not say.
     pub timestamp: Int?,
+    // True when the record has no value at all: a tombstone, which deletes
+    // its key in a compacted topic.
+    pub tombstone: Bool = false,
 ) {
     // The value as UTF-8 text, or null when it is not text.
     pub get text: String? = value.decodeUtf8()
@@ -653,7 +663,26 @@ pub class Consumer(internal handle: Ptr<Unit>?) : Closeable {
         return Ok(())
     }
 
-    // The next record, waiting up to `timeout`: null when none came.
+    // Read the partitions given, each `(topic, partition, offset)`, without
+    // joining the group (offset -2 is the first record kept, -1 the end).
+    pub fun assign(partitions: List<(String, Int, Int)>): Result<Unit, KafkaError> {
+        unsafe {
+            let list = rd_kafka_topic_partition_list_new(i32(partitions.count))
+            for (t, p, offset) in partitions {
+                let entry = rd_kafka_topic_partition_list_add(list, t.toC(), i32(p)) ?? continue
+                entry.offset(16).cast<i64>().write(i64(offset))
+            }
+            let rc = Int(rd_kafka_assign(handle, list))
+            rd_kafka_topic_partition_list_destroy(list)
+            if rc != 0 {
+                return Err(codeError(rc))
+            }
+        }
+        return Ok(())
+    }
+
+    // The next record, waiting up to `timeout`: null when none came, or,
+    // with the setting `enable.partition.eof`, at the end of a partition.
     pub fun poll(timeout: Duration = 1s): Result<Record?, KafkaError> {
         if not alive {
             return Err(configError("the consumer is closed"))
@@ -665,12 +694,10 @@ pub class Consumer(internal handle: Ptr<Unit>?) : Closeable {
             if m != null {
                 let read = record(m)
                 unsafe { rd_kafka_message_destroy(m) }
+                // With `enable.partition.eof`, the end of a partition
+                // ends the wait too, as null.
                 match read {
-                    Ok(r) -> {
-                        if r != null {
-                            return Ok(r)
-                        }
-                    }
+                    Ok(r) -> return Ok(r)
                     Err(e) -> return Err(e)
                 }
             } else {
@@ -716,6 +743,7 @@ pub class Consumer(internal handle: Ptr<Unit>?) : Closeable {
                 key,
                 bytesAt(payload, len),
                 if ts < 0 { null } else { ts },
+                payload == null,
             ))
         }
     }
@@ -800,8 +828,9 @@ pub class Admin(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?) : Close
     }
 
     // Create `name` with `partitions` partitions, each kept on
-    // `replication` brokers.
-    pub fun createTopic(name: String, partitions: Int = 1, replication: Int = 1, timeout: Duration = 30s): Result<Unit, KafkaError> {
+    // `replication` brokers, with the topic settings `configs` (such as
+    // `cleanup.policy`).
+    pub fun createTopic(name: String, partitions: Int = 1, replication: Int = 1, timeout: Duration = 30s, configs: Map<String, String> = Map()): Result<Unit, KafkaError> {
         unsafe {
             let errstr = malloc(u64(ERRSTR)) ?? return Err(configError("out of memory"))
             let t = rd_kafka_NewTopic_new(name.toC(), i32(partitions), i32(replication), errstr, u64(ERRSTR))
@@ -811,6 +840,13 @@ pub class Admin(internal handle: Ptr<Unit>?, internal queue: Ptr<Unit>?) : Close
                 return Err(e)
             }
             free(errstr)
+            for (k, v) in configs {
+                let rc = Int(rd_kafka_NewTopic_set_config(t, k.toC(), v.toC()))
+                if rc != 0 {
+                    rd_kafka_NewTopic_destroy(t)
+                    return Err(codeError(rc))
+                }
+            }
             let array = malloc(8) ?? return Err(configError("out of memory"))
             array.cast<Ptr<Unit>?>().write(t)
             rd_kafka_CreateTopics(handle, array, 1, null, queue)

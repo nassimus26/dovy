@@ -50,7 +50,7 @@ pub value ReplicationDef(
 }
 
 // The options `create replication ... with (...)` takes.
-pub const REPLICATION_OPTIONS: List<String> = ["create_target", "initial", "backfill", "on_schema_change", "batch_commits", "batch_rows", "max_delay", "max_retention", "max_retained_size", "retry_max", "password_from", "on_row_error", "restore_margin", "on_source_restore"]
+pub const REPLICATION_OPTIONS: List<String> = ["create_target", "initial", "backfill", "on_schema_change", "batch_commits", "batch_rows", "max_delay", "max_retention", "max_retained_size", "retry_max", "password_from", "on_row_error", "restore_margin", "on_source_restore", "partitions"]
 
 internal fun putText(out: ByteBuffer, s: String) {
     let b = s.bytes()
