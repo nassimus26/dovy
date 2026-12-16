@@ -28,6 +28,9 @@ struct Field {
     /// What the repository writes into it (24.6): `CreatedAt`, `UpdatedAt`,
     /// `CreatedBy`, `UpdatedBy`, `DeletedAt`, `TenantId`, or "".
     role: &'static str,
+    /// How an `@Encrypted` field is sealed: "deterministic", "random", or
+    /// "" when it is not encrypted.
+    sealed: &'static str,
 }
 
 /// The annotations that give a field its role.
@@ -79,6 +82,10 @@ struct RowType {
     /// `@SoftDelete` on the type.
     soft: bool,
     hooks: Vec<Hook>,
+    /// `@History` on the type.
+    history: bool,
+    /// The arguments of `@CachedRows` on the type, as written.
+    cached: Option<String>,
 }
 
 impl RowType {
@@ -217,7 +224,12 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                     id.as_ref().is_some_and(|a| a.text().to_string().replace(' ', "").contains("generated=true"));
                 let version = annotation_named(&f, "Version").is_some();
                 let role = ROLES.into_iter().find(|r| annotation_named(&f, r).is_some()).unwrap_or("");
-                fields.push(Field { name: column, ty, id: id.is_some(), generated, version, path: at, role });
+                let sealed = match annotation_named(&f, "Encrypted") {
+                    Some(a) if a.text().to_string().replace(' ', "").contains("deterministic=true") => "deterministic",
+                    Some(_) => "random",
+                    None => "",
+                };
+                fields.push(Field { name: column, ty, id: id.is_some(), generated, version, path: at, role, sealed });
             }
             let soft = annotation_named(&decl, "SoftDelete").is_some();
             let mut hooks = Vec::new();
@@ -234,7 +246,12 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                 let result = ret.trim().trim_start_matches(':').trim().starts_with("Result");
                 hooks.push(Hook { kind, name: fname, result });
             }
-            return Some(RowType { table, fields, rels, order, soft, hooks });
+            let history = annotation_named(&decl, "History").is_some();
+            let cached = annotation_named(&decl, "CachedRows").map(|a| {
+                let list = a.children().find(|n| n.kind() == ARG_LIST).map(|l| l.text().to_string()).unwrap_or_default();
+                list.trim().trim_start_matches('(').trim_end_matches(')').trim().to_string()
+            });
+            return Some(RowType { table, fields, rels, order, soft, hooks, history, cached });
         }
     }
     None
@@ -514,6 +531,7 @@ fn derive(
         let col = if ignore { format!("lower({})", field.name) } else { field.name.clone() };
         let ph = if ignore { "lower(?)" } else { "?" };
         let base = field.ty.trim_end_matches('?').trim();
+        let first_bound = bound.len();
         let check = |p: &Param, want: &str| -> Result<(), String> {
             if p.ty.trim_end_matches('?').trim() != want {
                 return Err(format!(
@@ -593,6 +611,24 @@ fn derive(
             }
             _ => unreachable!(),
         };
+        if !field.sealed.is_empty() && !matches!(*op, "IsNull" | "IsNotNull" | "NotNull") {
+            if field.sealed == "random" {
+                return Err(format!(
+                    "`{name}`: `{}` is `@Encrypted` with a random nonce, so no query can compare it: make it `@Encrypted(deterministic = true)`",
+                    field.name
+                ));
+            }
+            if ignore || !matches!(*op, "" | "Is" | "Equals" | "Not" | "In" | "NotIn") {
+                return Err(format!(
+                    "`{name}`: `{}` is `@Encrypted`, so a query compares it for equality only (`Is`, `Not`, `In`), not with `{}`",
+                    field.name,
+                    if ignore { "IgnoreCase" } else { op }
+                ));
+            }
+            for b in &mut bound[first_bound..] {
+                *b = format!("sql.sealed({b}, true)");
+            }
+        }
         wheres.push_str(&cond);
     }
     if next != params.len() {
@@ -671,12 +707,17 @@ fn named_params(sql: &str) -> (String, Vec<String>, usize) {
 
 /// The methods a repository trait gets from `Crud<T, K>`, as the text of
 /// a trait.
-fn crud_signatures(row: &str, key: &str, soft: bool) -> String {
-    let soft = if soft {
+fn crud_signatures(row: &str, key: &str, soft: bool, history: bool) -> String {
+    let mut soft = if soft {
         format!("    fun restore(id: {key}): Result<Bool>\n    fun purge(id: {key}): Result<Bool>\n    fun allDeleted(): Result<List<{row}>>\n")
     } else {
         String::new()
     };
+    if history {
+        soft.push_str(&format!(
+            "    fun history(id: {key}): Result<List<sql.Version<{row}>>>\n    fun asOf(time: sql.Instant): sql.Query<{row}>\n"
+        ));
+    }
     format!(
         "trait Inherited {{\n    fun find(id: {key}): Result<{row}?>\n    fun get(id: {key}): Result<{row}>\n    fun all(): Result<List<{row}>>\n    fun insert(x: {row}): Result<{row}>\n    fun update(x: {row}): Result<Unit>\n    fun save(x: {row}): Result<{row}>\n    fun delete(id: {key}): Result<Bool>\n    fun remove(x: {row}): Result<Bool>\n{soft}    fun count(): Result<Int>\n    fun exists(id: {key}): Result<Bool>\n    fun insertAll(xs: List<{row}>): Result<List<{row}>>\n    fun deleteAll(ids: List<{key}>): Result<Int>\n    fun load(x: {row}, path: String): Result<{row}>\n    fun query(): sql.Query<{row}>\n}}\n"
     )
@@ -744,7 +785,8 @@ pub(crate) fn repository_classes(parse: &Parse, files: &[Parse], errors: &mut Ve
         match parent_of(&decl) {
             Some((true, row, key)) if row_type(files, &row).is_some() => {
                 let soft = row_type(files, &row).is_some_and(|t| t.soft);
-                let mut sigs = crud_signatures(&row, &key, soft);
+                let history = row_type(files, &row).is_some_and(|t| t.history);
+                let mut sigs = crud_signatures(&row, &key, soft, history);
                 if is_paging(&decl) {
                     sigs = sigs.replacen("}\n", &format!("    fun page(page: sql.Page): Result<sql.PageOf<{row}>>\n    fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<{row}>>\n    fun allSorted(sort: sql.Sort): Result<List<{row}>>\n}}\n"), 1);
                 }
@@ -1089,8 +1131,24 @@ fn repository(
         methods.push(format!("{sig} {{\n        {made}\n    }}\n"));
     }
     methods.extend(loaders.functions);
+    // `@History` and `@CachedRows` are kept by the database, which learns
+    // of them when the repository is made.
+    let mut kept = String::new();
+    if let Some(k) = id.filter(|_| crud) {
+        let idc = &rt.fields[k].name;
+        if rt.history {
+            kept.push_str(&format!("    let __history = db.keepHistory(\"{table}\", \"{idc}\")\n"));
+        }
+        if let Some(args) = &rt.cached {
+            let more = if args.is_empty() { String::new() } else { format!(", {args}") };
+            kept.push_str(&format!("    let __cached = db.cacheRows(\"{table}\", \"{idc}\"{more})\n"));
+        }
+        if !kept.is_empty() {
+            kept.push('\n');
+        }
+    }
     Ok(format!(
-        "\n// Generated for `@Repository` on `{name}` (chapter 24.6).\npub class {name}Impl(pub db: sql.Database) : {name} {{\n{}}}\n",
+        "\n// Generated for `@Repository` on `{name}` (chapter 24.6).\npub class {name}Impl(pub db: sql.Database) : {name} {{\n{kept}{}}}\n",
         methods.join("\n")
     ))
 }
@@ -1218,6 +1276,9 @@ fn query_args(rt: &RowType) -> String {
     }
     if let Some(t) = rt.role("TenantId") {
         out.push_str(&format!(", tenant = \"{}\"", t.name));
+    }
+    if rt.history {
+        out.push_str(&format!(", history = \"{}_history\"", rt.table.as_deref().unwrap_or_default()));
     }
     out
 }
@@ -1424,6 +1485,19 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
         ),
         None => String::new(),
     };
+    let history_fns = if rt.history {
+        format!(
+            r#"
+    pub fun history(id: {key}): Result<List<sql.Version<{row}>>> {{
+        return Ok(sql.versions<{row}>(db, "select {all}, validFrom, validTo, changedBy from {table}_history where {id} = ? order by validFrom", [sql.toValue(id)])?)
+    }}
+
+    pub fun asOf(time: sql.Instant): sql.Query<{row}> = query().asOf(time)
+"#
+        )
+    } else {
+        String::new()
+    };
     let (i, u) = write_bodies(row, table, rt, k);
     let row_fns = if owned {
         format!(
@@ -1488,7 +1562,7 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
     pub fun deleteAll(ids: List<{key}>): Result<Int> {{
         {delete_all}
     }}
-{soft_fns}{row_fns}"#,
+{soft_fns}{history_fns}{row_fns}"#,
         scope.whr(true),
         scope.whr(true),
         update_call = update,
