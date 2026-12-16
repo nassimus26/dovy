@@ -220,6 +220,43 @@ test "flushes and compaction keep every live value across reopens" {
     assert files <= 3
 }
 
+test "background merges keep every live value, and reads stay right while they run" {
+    let dir = fresh("bgmerge")
+    let options = Options(memtableBytes = 512, maxTables = 3, backgroundMerges = true)
+    var db = Db.open(dir, options).must()
+    for round in 0..<12 {
+        for i in 0..<40 {
+            write(db, "key$i", "r$round-$i")
+        }
+        for i in 0..<3 {
+            let t = db.begin()
+            t.delete(b("key${round * 3 + i}"))
+            _ = t.commit().must()
+        }
+        // Reads while a merge may be running see the newest values.
+        assert read(db, "key39") == "r$round-39"
+    }
+    _ = db.finishMerge().must()
+    assert db.tableCount <= 9
+    db.close()
+    db = Db.open(dir, options).must()
+    for i in 0..<40 {
+        let want = if i >= 33 and i < 36 { "-" } else { "r11-$i" }
+        assert read(db, "key$i") == want
+    }
+    db.compact().must()
+    assert db.tableCount == 1
+    db.close()
+    // Only the files the manifest names are left.
+    var files = 0
+    for name in fs.list(dir).ok() ?? List<String>() {
+        if name.endsWith(".sst") {
+            files += 1
+        }
+    }
+    assert files == 1
+}
+
 test "compaction keeps the versions an open snapshot reads" {
     let db = Db.open(fresh("gc"), Options(memtableBytes = 1 << 30, maxTables = 100)).must()
     write(db, "x", "1")

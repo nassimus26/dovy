@@ -46,6 +46,8 @@ dovy build -p dovydb_sql    # one package, and the packages it depends on
 
 A package outside the group that a member depends on is built as that member's dependency, never as a target of its own: `dovy build -p dovydb_sql` builds `db/core` because the SQL package needs it, and nothing else.
 
+`dovy test --group db` builds the tests of the group's packages at once, then runs them one package after the other, in order: two packages' tests never run together, so they may use the same port or file.
+
 **Tests.** `cargo test --workspace` tests `core` and, through `crates/dovy_cli/tests/build.rs`, every module, which is what continuous integration runs. To test `core` without a module, name the modules you want in `DOVY_MODULES`:
 
 ```bash

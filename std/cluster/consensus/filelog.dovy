@@ -286,34 +286,9 @@ internal fun fixedAt(data: Bytes, at: Int, n: Int): Int {
     return v
 }
 
-internal lazy let CRC_TABLE: List<Int> = crcTable()
-
-internal fun crcTable(): List<Int> {
-    var table = List<Int>()
-    var n = 0
-    while n < 256 {
-        var c = n
-        var k = 0
-        while k < 8 {
-            c = if (c & 1) != 0 { 0x82F63B78 ^ (c >> 1) } else { c >> 1 }
-            k += 1
-        }
-        table.add(c)
-        n += 1
-    }
-    return table
-}
-
-internal fun crc32c(data: Bytes): Int {
-    let table = CRC_TABLE
-    var c = 0xFFFFFFFF
-    var i = 0
-    while i < data.count {
-        c = table[(c ^ Int(data[i])) & 0xFF] ^ (c >> 8)
-        i += 1
-    }
-    return c ^ 0xFFFFFFFF
-}
+// CRC-32C (Castagnoli) of a record, by the runtime (the CPU's own
+// instruction where there is one).
+internal fun crc32c(data: Bytes): Int = data.crc32c()
 
 internal class LogReader(internal data: Bytes) {
     internal var at = 0
