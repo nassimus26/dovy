@@ -53,6 +53,10 @@ pub struct Foreign {
     pub requires: Vec<String>,
     /// For a Python package: the wheel of each target, where they differ.
     pub artifacts: Vec<Artifact>,
+    /// In the lock file of a workspace (chapter 12.6): the member the
+    /// artifact was pinned for, by its path from the workspace's root.
+    /// Members pin their foreign artifacts each for itself.
+    pub member: String,
 }
 
 /// The file a foreign dependency resolves to for one target: a wheel whose
@@ -104,7 +108,7 @@ pub fn write_all(packages: &[Locked], foreign: &[Foreign]) -> String {
         field("checksum", &p.checksum);
     }
     let mut sorted = foreign.to_vec();
-    sorted.sort_by(|a, b| (&a.kind, &a.name, &a.source).cmp(&(&b.kind, &b.name, &b.source)));
+    sorted.sort_by(|a, b| (&a.kind, &a.name, &a.source, &a.member).cmp(&(&b.kind, &b.name, &b.source, &b.member)));
     for f in &sorted {
         out.push_str("\n[[foreign]]\n");
         let mut field = |k: &str, v: &Option<String>| {
@@ -115,6 +119,7 @@ pub fn write_all(packages: &[Locked], foreign: &[Foreign]) -> String {
         field("kind", &Some(f.kind.clone()));
         field("name", &Some(f.name.clone()));
         field("source", &Some(f.source.clone()));
+        field("member", &(!f.member.is_empty()).then(|| f.member.clone()));
         field("version", &f.version);
         field("tag", &f.tag);
         field("branch", &f.branch);
@@ -182,6 +187,7 @@ pub fn parse_foreign(text: &str) -> Result<Vec<Foreign>, String> {
                         .collect()
                 })
                 .unwrap_or_default(),
+            member: s("member").unwrap_or_default(),
         });
     }
     Ok(out)

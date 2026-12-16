@@ -80,6 +80,8 @@ testkit = "github.com/acme/testkit@1.2"                         # for tests only
 
 The first build writes `dovy.lock`: the exact commit and checksum of every dependency. Commit it. Every later build, on any machine, uses exactly those versions, until you ask for newer ones.
 
+In a [workspace](../spec/12-modules-and-packages.md#126-workspaces), several projects under one `dovy.toml`, there is one `dovy.lock`, at the workspace's root. A library that several of its programs use is locked at one version for all of them, so they never drift apart.
+
 | Command | What it does |
 |---|---|
 | `dovy add <repo>@<version>` | Adds a dependency (`--path`, `--branch`, `--tag`, `--rev`, `--dev`, `--features`) |

@@ -24,6 +24,7 @@ mod fix;
 mod fmt;
 mod jupyter;
 mod link;
+mod lockfile;
 mod lsp;
 mod members;
 mod migrate;
@@ -1402,6 +1403,7 @@ fn check(
             format!("`dovy check {option}` follows one program; choose a member of the workspace with `-p`").into()
         );
     }
+    project::settle_workspace(&members, &deps_options());
     let jobs = members::jobs(jobs, members.len());
     let mut ok = true;
     if jobs > 1 {
@@ -1437,6 +1439,7 @@ fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
     if args.output.is_some() && members.len() > 1 {
         return Err("`-o` names one output; build one member with `-p`".to_string().into());
     }
+    project::settle_workspace(&members, &deps_options());
     let jobs = members::jobs(args.jobs, members.len());
     if jobs > 1 {
         // Each member says what it built.

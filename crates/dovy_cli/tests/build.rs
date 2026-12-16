@@ -1464,5 +1464,13 @@ fn committed_lock_files_name_local_packages_by_relative_paths() {
             assert!(!absolute, "{name} holds a path of the machine that wrote it: {line}");
         }
     }
-    assert!(seen > 10, "only {seen} lock files found");
+    assert!(seen > 0, "no lock file found");
+    // The repository is a workspace: one lock file at its root, which
+    // names every local package its members depend on, and none beside
+    // a member.
+    let whole = std::fs::read_to_string(root.join("dovy.lock")).unwrap();
+    assert!(whole.matches("\"path+").count() > 10, "{whole}");
+    for member in ["db/server", "cache/server", "stream/broker"] {
+        assert!(!root.join(member).join("dovy.lock").exists(), "{member} keeps a lock file of its own");
+    }
 }

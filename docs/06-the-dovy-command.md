@@ -191,7 +191,7 @@ dev = "run --watch"
 | `[features]` | Optional parts of the package and what each enables |
 | `[patch]` | Replaces a package everywhere in the graph, for example with a local checkout |
 | `[profile.release]` | Release build settings |
-| `[workspace]` | Several projects built together, with one lock file; `[workspace.groups]` names sets of members |
+| `[workspace]` | Several projects built together, with one `dovy.lock` at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; `[workspace.groups]` names sets of members |
 | `[c-dependencies]` | C and C++ libraries from vcpkg, Conan, Git or the system |
 | `[python-dependencies]`, `[python]` | PyPI packages, and the pinned Python they run on |
 | `[java-dependencies]` | Maven packages |

@@ -272,7 +272,7 @@ dev = "run --watch"</code></pre></div>
 <tr><td><code>[features]</code></td><td>Optional parts of the package and what each enables</td></tr>
 <tr><td><code>[patch]</code></td><td>Replaces a package everywhere in the graph, for example with a local checkout</td></tr>
 <tr><td><code>[profile.release]</code></td><td>Release build settings</td></tr>
-<tr><td><code>[workspace]</code></td><td>Several projects built together, with one lock file; <code>[workspace.groups]</code> names sets of members</td></tr>
+<tr><td><code>[workspace]</code></td><td>Several projects built together, with one <code>dovy.lock</code> at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; <code>[workspace.groups]</code> names sets of members</td></tr>
 <tr><td><code>[c-dependencies]</code></td><td>C and C++ libraries from vcpkg, Conan, Git or the system</td></tr>
 <tr><td><code>[python-dependencies]</code>, <code>[python]</code></td><td>PyPI packages, and the pinned Python they run on</td></tr>
 <tr><td><code>[java-dependencies]</code></td><td>Maven packages</td></tr>
