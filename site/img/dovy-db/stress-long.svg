@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 238" width="880" height="238" role="img" aria-label="Long runs on one node: every check passed">
+<style>.t{font:600 16px system-ui,sans-serif;fill:#191919}.s{font:13px system-ui,sans-serif;fill:#666}.l{font:13px system-ui,sans-serif;fill:#191919}.v{font:12px system-ui,sans-serif;fill:#191919}.g{stroke:#e0e0e0;stroke-width:1}.b{fill:#257de0}.n{font:11px system-ui,sans-serif;fill:#666}@media (prefers-color-scheme: dark){.t,.l,.v{fill:#efefef}.s,.n{fill:#9c9c9c}.g{stroke:#3a3a3a}.b{fill:#338ced}}</style>
+<title>Long runs on one node: every check passed</title>
+<text class="t" x="0" y="20">Long runs on one node: every check passed</text>
+<text class="s" x="0" y="42">Minutes under load, release build, 4-core cloud container, 2026-12-16</text>
+<line class="g" x1="300.0" y1="58" x2="300.0" y2="214"/>
+<text class="n" x="300.0" y="230" text-anchor="middle">0</text>
+<line class="g" x1="382.5" y1="58" x2="382.5" y2="214"/>
+<text class="n" x="382.5" y="230" text-anchor="middle">2.5</text>
+<line class="g" x1="465.0" y1="58" x2="465.0" y2="214"/>
+<text class="n" x="465.0" y="230" text-anchor="middle">5</text>
+<line class="g" x1="547.5" y1="58" x2="547.5" y2="214"/>
+<text class="n" x="547.5" y="230" text-anchor="middle">7.5</text>
+<line class="g" x1="630.0" y1="58" x2="630.0" y2="214"/>
+<text class="n" x="630.0" y="230" text-anchor="middle">10</text>
+<text class="l" x="290" y="82.0" text-anchor="end">Bank, serializable, 256 clients</text>
+<path class="b" d="M300,64 h326.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-326.0 z"/>
+<text class="v" x="636.0" y="82.0">10 min  301,748 transfers</text>
+<text class="l" x="290" y="118.0" text-anchor="end">Lock storms, 256 clients</text>
+<path class="b" d="M300,100 h161.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-161.0 z"/>
+<text class="v" x="471.0" y="118.0">5 min  3.8 million lock operations</text>
+<text class="l" x="290" y="154.0" text-anchor="end">SQL bank over the wire, 128 connections</text>
+<path class="b" d="M300,136 h161.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-161.0 z"/>
+<text class="v" x="471.0" y="154.0">5 min  77,700 transactions</text>
+<text class="l" x="290" y="190.0" text-anchor="end">List appends, isolation checked, 128 clients</text>
+<path class="b" d="M300,172 h95.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-95.0 z"/>
+<text class="v" x="405.0" y="190.0">3 min  700,224 transactions</text>
+</svg>
