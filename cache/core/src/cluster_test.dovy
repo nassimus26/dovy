@@ -111,13 +111,41 @@ test "a cluster sends clients to each slot's leader, and keeps the data of a los
     for i in 0..<30 {
         assert c.call(["GET", "key$i"]) == "\"v$i\""
     }
+    // Every node keeps every group here: DBSIZE and SCAN see them all.
+    assert soon({ direct.call(["DBSIZE"]) == "(integer) 33" })
+    var seen = 0
+    var cursor = "0"
+    var rounds = 0
+    while rounds < 100 {
+        _ = direct.tcp.write(request(["SCAN", cursor, "COUNT", "5"]))
+        match direct.next() {
+            Array(parts) -> {
+                cursor = match parts[0] {
+                    Bulk(b) -> text(b)
+                    else -> "0"
+                }
+                match parts[1] {
+                    Array(items) -> {
+                        seen += items.count
+                    }
+                    else -> {}
+                }
+            }
+            else -> fail("SCAN answered no array")
+        }
+        rounds += 1
+        if cursor == "0" {
+            break
+        }
+    }
+    assert seen == 33
     // The replicas applied the same writes.
     let slot = keySlot("list".bytes())
     let group = (r.servers[0].link ?? fail("link")).slots.groupOf(slot)
     let leader = (r.servers[0].link ?? fail("link")).leaderOf(group)
     assert leader > 0
     let ss = r.servers
-    assert soon({ ss.all({ s -> s.store.keysInSlot(0, slot, 0).count == 1 }) })
+    assert soon({ ss.all({ s -> s.store.slotKeyCount(slot) == 1 }) })
     // The group's leader is lost: another replica leads, with the data.
     stopNode(r, leader - 1)
     let rest = Ring(r.nodes.filter { it !== r.nodes[leader - 1] }, r.servers.filter { it !== r.servers[leader - 1] })
@@ -185,7 +213,7 @@ test "slots move between groups while a client keeps writing to them" {
     let ss = r.servers
     assert soon({ ss.all({ s ->
         let l = s.link ?? return false
-        let n = s.store.keysInSlot(0, hot, 0).count
+        let n = s.store.slotKeyCount(hot)
         if l.slots.replicasOf(to).contains(l.id) { n == 2 } else { n == 0 }
     }) })
     // A whole group's slots leave, then REBALANCE splits the slots evenly.
