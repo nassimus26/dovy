@@ -334,6 +334,11 @@ pub fun hotKey(dir: String, c: EdgeConfig): Report {
     let t = db.begin(Isolation.RepeatableRead)
     let final = (t.get(key).ok() ?? null)?.decodeUtf8()?.toInt() ?? -1
     t.rollback()
+    // Every client gets its turn: a waiter passed over for 30 s by the
+    // others is starved.
+    if stats.maxMicros > 30000000 {
+        stats.failure("an increment waited ${stats.maxMicros / 1000000} s for its turn while others went ahead")
+    }
     if final != acks.count() {
         stats.failure("the row holds $final after ${acks.count()} acknowledged increments")
     }

@@ -19,6 +19,9 @@ A database is trusted for what it never does. This page lists the five things Do
 - **Isolation on a cluster**: the same checker over appends running on every node of a cluster while it is churned (below). A transaction whose commit got no answer, because its node died, counts as committed if any of its appends shows up anywhere and as aborted otherwise; if only some of its appends show up, that is a broken atomicity and fails the run. Every live node must also read the same final lists.
 - **SQL over the wire** (`sql`): the bank workload as SQL statements over the PostgreSQL wire protocol, at read committed and serializable, with 16 and 128 connections, plus PostgreSQL's own `pgbench` (TPC-B like) against the server, whose balance sums must match the history table's at the end.
 
+- **A hot row** (`hotkey`): every client increments one row; at the end it holds exactly the number of acknowledged increments, at each level.
+- **A long reader** (`longread`): one repeatable read transaction stays open for the whole run and reads every account again and again, while a 16 KiB memtable keeps flushes and compactions running. Every read gives the same balances.
+
 Pass: no anomaly, no broken invariant, no unexpected error. Serialization failures, deadlocks and lock timeouts are counted, as a client retries them; they are not failures.
 
 ### Never lose data
@@ -27,6 +30,9 @@ Pass: no anomaly, no broken invariant, no unexpected error. Serialization failur
 - **Cluster chaos** (`chaos`): a cluster of 3 to 6 nodes with a replication factor of 3 takes transfers from up to 32 writers while rounds of faults hit it: nodes join, crash and restart on their directories, are lost for good, or are cut off by a partition. At the end every acknowledged transfer, and only those, is in the history on every live node, and the accounts add up.
 - **Whole-cluster power cut** (`chaos --power-cut`): after the rounds, every node stops at once, then all come back on their directories and ports. Nothing acknowledged may be missing.
 - **Crashes in the middle of a range operation** (`chaos --mid-op-crashes`): a range split while the range's leader crashes, a replica move while the node it leaves or the node it goes to crashes. Nothing acknowledged may be missing, and every range must end with at least three replicas, all on live nodes.
+- **Kills during flushes and compactions** (`crash --small`): the same kill -9 loop on a server with a 16 KiB memtable, so most kills land in a flush or a compaction.
+- **Hot backups under load** (`backup`): full and incremental backups taken while transfers run, each restored at once. The restored accounts add up, and a row committed just before the backup began is in it.
+- **Schema changes under load** (`ddl`): indexes created and dropped, constraints added and dropped, tables created and dropped, and both tables converted between row and column storage, while the bank runs over the wire. Every acknowledged transfer is still there.
 - **Lost nodes**: when a node is lost for good, its ranges must be copied back to three replicas on the others within the grace period plus a minute.
 
 The unit tests add a crash at every byte offset of the write-ahead log and damaged files on one node, and the simulations of `db/replica` and `db/cluster` add lost, delayed and duplicated messages and slow disks, replayable from a seed.
@@ -40,6 +46,8 @@ Pass: the integrity pass reports nothing and every node agrees.
 
 ### Never freeze
 
+- **Clients that vanish** (`drops`): half the clients close their connection in the middle of a transaction, after any step, holding row locks or not. The others go on without waiting for ever, nothing a vanished client wrote commits, and at the end every row can be locked with `nowait`.
+
 - **Progress watchdog**: every workload runs under a watchdog that fails the run when no operation has finished for 30 s (150 s for chaos runs, whose rounds stop nodes on purpose). It prints what each worker is waiting on: the lock table on one node, the transaction in flight and the state of every Raft group on a cluster.
 - **Time limits in chaos**: a transaction, a split or a move on a node that is still running must end within 90 s (60 s for a split or a move), whatever fails around it. Only a client whose own node was stopped under it may give up, as a client whose server died.
 
@@ -47,6 +55,38 @@ Pass: the integrity pass reports nothing and every node agrees.
 
 - **Lock storms** (`locks`): 64 and 256 clients take row locks of the four strengths, table locks of the eight modes and advisory locks, up to five a transaction, in random order on few rows, so cycles form all the time. Every grant is checked against PostgreSQL's conflict tables while it is held; every cycle must be found and one of its transactions refused with `40P01`.
 - Deadlocks found by the bank, append and SQL workloads are counted in their reports; the watchdog fails any run whose workers stop.
+
+## Scenario map
+
+Every scenario, and which of the five properties it checks (✓). A scenario checks a property when its run fails if that property breaks. Each scenario is a `dovydb_stress` command, given in the last column; the unit tests of each package cover the same ground on a smaller scale.
+
+| Scenario | ACID | Data kept | Not corrupt | No freeze | No deadlock | Command |
+|---|---|---|---|---|---|---|
+| Bank transfers at the three isolation levels, 16 to 256 clients, auditors summing every account | ✓ | ✓ | ✓ | ✓ | ✓ | `bank` |
+| Isolation checker over list appends (G0 to G2, lost updates, stale reads) | ✓ | ✓ |  | ✓ | ✓ | `append` |
+| Lock storms: four row lock strengths, eight table lock modes, advisory locks, in random order |  |  |  | ✓ | ✓ | `locks` |
+| A hot row incremented by every client, at each level | ✓ | ✓ |  | ✓ | ✓ | `hotkey` |
+| One repeatable read open for the whole run, through flushes and compactions | ✓ |  | ✓ | ✓ |  | `longread` |
+| SQL over the wire, 16 to 1,000 connections, and pgbench | ✓ | ✓ | ✓ | ✓ | ✓ | `sql` |
+| Clients that vanish mid-transaction, holding row locks | ✓ | ✓ | ✓ | ✓ | ✓ | `drops` |
+| Indexes, constraints, tables and storage changed under load | ✓ | ✓ | ✓ | ✓ | ✓ | `ddl` |
+| Hot backups under load, full and incremental, each restored and checked | ✓ | ✓ | ✓ | ✓ |  | `backup` |
+| kill -9 of the server, 100 times, also during flushes and compactions |  | ✓ | ✓ |  |  | `crash`, `crash --small` |
+| kill -9 of either end of a replication between databases |  | ✓ | ✓ |  |  | `replicate` |
+| Cluster: node joins, crashes and restarts, losses, partitions |  | ✓ | ✓ | ✓ |  | `chaos` |
+| Cluster: isolation checker on every node while it churns | ✓ | ✓ |  | ✓ |  | `chaos --appenders N` |
+| Cluster: crashes during range splits and replica moves |  | ✓ | ✓ | ✓ |  | `chaos --mid-op-crashes` |
+| Cluster: power cut of every node at once |  | ✓ | ✓ |  |  | `chaos --power-cut` |
+| Crash at every byte of the log, torn and damaged files, flipped bits |  | ✓ | ✓ |  |  | `db/core` tests |
+| Lost, delayed, duplicated and reordered messages, torn disk writes, replayed from a seed | ✓ | ✓ | ✓ |  |  | `db/replica`, `db/cluster` simulations |
+
+Not covered yet, and planned:
+
+- A full disk and failing writes (`ENOSPC`, `EIO`) under load: the engine must refuse commits and lose nothing it acknowledged.
+- Clock skew between nodes of a cluster, and a slow disk on one node.
+- SQL over the wire on a cluster while it churns, and deadlocks between transactions on different nodes.
+- Rolling upgrades, with nodes of two versions in one cluster.
+- Soak runs of a day or more, watching memory and file counts as well as the checks above.
 
 ## Results
 
@@ -74,6 +114,9 @@ Each was fixed with a regression test in the package where it lived:
 - Two sessions opening a table at the same time kept separate row-id counters and overwrote each other's inserts: one table object per schema.
 - A lock wait that closed two cycles at once was never refused.
 - A node that restarted after missing a range split ran the split's new half from an empty log on its old rows: it could lead that range, serve stale reads and write over rows the others had changed, losing acknowledged commits. A restarted node now runs only the ranges whose bounds it stores, and starts the new half when it applies the split itself.
+- Rows inserted while `alter table ... set storage` rewrote their table were lost: the rewrite read the rows at its snapshot and the writer wrote into the table it replaced. Statements now take PostgreSQL's table locks (AccessShare to read, RowShare to lock rows, RowExclusive to write, Share to create an index, AccessExclusive to rewrite or drop), and a repeatable read or serializable writer whose snapshot is older than a schema change of its table fails with 40001.
+- Lock waits were not first come first: a newcomer could take a lock while earlier waiters still waited, so under a hot row one client waited 60 s while the others went ahead. Waiters now queue in order as in PostgreSQL (a holder strengthening its lock goes first), the deadlock detector follows the queue, and the hot-row run fails if any client waits 30 s. The longest wait fell to 0.3 s and the rate went up by 60%.
+- The fix above left a gap: a node that had missed a split and then caught up from a copy of the parent range never started the new range, so once another of its replicas was lost the range had no majority and stopped. A node now runs every range it is listed in: one whose state it lacks as a passive member, which votes but never stands for leader, and whose entries wait until it holds the range, by applying the split or by a copy from the range's leader.
 - After every node of a cluster lost power at once, none could come back, as each waited for a seed that was also down: `ClusterConfig(startAlone = true)` starts a node anyway and keeps asking its seeds.
 
 ## Running the tests

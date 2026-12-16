@@ -286,6 +286,8 @@ pub shared class ClusterDatabase(
     internal limit: Duration,
 ) : Closeable, Store {
     let applier = TaskScope()
+    // Entries of ranges this node runs without their state yet (below).
+    internal let held = HeldEntries()
     let ids = TxnIds()
     let load = RangeLoad()
     internal let archiving = ArchiveDir()
@@ -367,6 +369,7 @@ pub shared class ClusterDatabase(
         for r in mine {
             must(node.keepBounds(r))
         }
+
         // The Raft service never waits for the applier: committed entries
         // are moved at once from its channel to a backlog without bound.
         // (While the applier copied a range from its leader after a
@@ -388,10 +391,19 @@ pub shared class ClusterDatabase(
             while true {
                 let first = held ?? (backlog.take() ?? break)
                 held = null
+                if not first.snapshot and not node.isReady(first.group) {
+                    node.hold(first)
+                    node.settleHeld()
+                    continue
+                }
                 var batch = [first]
                 if not first.snapshot {
                     while batch.count < 128 {
                         let more = backlog.tryTake() ?? break
+                        if not more.snapshot and not node.isReady(more.group) {
+                            node.hold(more)
+                            continue
+                        }
                         if more.snapshot {
                             held = more
                             break
@@ -412,6 +424,7 @@ pub shared class ClusterDatabase(
                             state.reached(e.group, e.index, votes[i], e.data)
                             i += 1
                         }
+                        node.settleHeld()
                         continue
                     }
                 }
@@ -436,8 +449,15 @@ pub shared class ClusterDatabase(
                         state.reached(c.group, c.index, vote, c.data)
                     }
                 }
+                node.settleHeld()
             }
         }
+        // The ranges it is listed in without their state run as passive
+        // members (see openMissing). Only once the applier reads the feed:
+        // the service waits on a full feed, and a status asked of it then
+        // would never come back.
+        node.openMissing()
+        node.applier.every(Duration(1000000000)) { node.openMissing() }
         on.handle("dovydb.layout") { r -> node.serveLayout(r) }
         on.handle("dovydb.snapshot") { r -> node.serveSnapshot(r) }
         on.handle("dovydb.receive") { r -> node.serveReceive(r) }
@@ -1003,6 +1023,76 @@ pub shared class ClusterDatabase(
         return Ok(Unit)
     }
 
+    // A range this node is listed in but holds no state of (it missed the
+    // split that made it, or its copy did not finish) runs as a passive
+    // member: opened with no voters, it votes but never stands, so the
+    // others keep a majority, and its entries wait (`hold`) until the
+    // range's state is here. Running it on old rows with an empty log
+    // instead let it lead the range and lose commits.
+    internal fun openMissing() {
+        for r in layout().rangesOf(id) {
+            if service.status(r.id) == null and not isReady(r.id) {
+                service.open(r.id, [])
+            }
+        }
+    }
+
+    // Whether this node holds range `range`'s state.
+    internal fun isReady(range: Int): Bool {
+        if held.ready(range) {
+            return true
+        }
+        if holdsBounds(local, range) {
+            held.markReady(range)
+            return true
+        }
+        return false
+    }
+
+    internal fun hold(c: Committed) {
+        held.add(c)
+    }
+
+    // Apply the entries held for ranges whose state has arrived: by the
+    // split that makes the range, applied here, or by a copy from the
+    // range's leader, taken once no range this node holds still covers
+    // its keys (its parent has split here too).
+    internal fun settleHeld() {
+        for group in held.groups() {
+            if not isReady(group) {
+                let def = layout().range(group) ?? continue
+                if coveredHere(def) or copyFromLeader(group) != "" {
+                    continue
+                }
+                held.markReady(group)
+            }
+            for c in held.take(group) {
+                if c.index > state.appliedOf(c.group) {
+                    let vote = applyRangeEntry(local, c.group, c.index, c.data)
+                    if vote ?? false {
+                        afterSplit(c.group, c.data)
+                    }
+                    state.reached(c.group, c.index, vote, c.data)
+                }
+            }
+        }
+    }
+
+    // Whether a range this node holds covers keys of `def`.
+    internal fun coveredHere(def: RangeDef): Bool {
+        let t = local.begin(Isolation.ReadCommitted)
+        let prefix = "Q/g/".bytes()
+        let all = t.scan(prefix, upTo(prefix)).ok() ?? []
+        t.rollback()
+        for (_, v) in all {
+            let other = binary.decode<RangeDef>(v).ok() ?? continue
+            if other.id != def.id and other.overlaps(def) {
+                return true
+            }
+        }
+        return false
+    }
+
     // After entry `data` of `range` applied: when it was a split, take the
     // two ranges its log recorded, start the new one, and tell the others.
     internal fun afterSplit(range: Int, data: Bytes) {
@@ -1029,6 +1119,7 @@ pub shared class ClusterDatabase(
         let now = topology.merge(Layout([l, r]))
         keepLayout(now)
         state.setApplied(r.id, 0)
+        held.markReady(r.id)
         service.open(r.id, r.replicas)
         if leads(range) {
             tell(now)
@@ -1575,6 +1666,7 @@ pub shared class ClusterDatabase(
     internal fun serveDrop(r: Request): Result<Bytes, String> {
         let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a drop request")
         service.drop(req.range)
+        held.forget(req.range)
         let t = local.begin(Isolation.ReadCommitted)
         let raw = t.get(boundsKey(req.range)).ok() ?? null
         let def = binary.decode<RangeDef>(raw ?? return Ok(Bytes.empty())).ok()
@@ -2275,4 +2367,36 @@ internal fun fixed8At(data: Bytes, at: Int): Int {
         i += 1
     }
     return v
+}
+
+// Entries of ranges whose state this node does not hold yet, by range, and
+// the ranges known to be held.
+internal shared class HeldEntries() {
+    var byGroup: Map<Int, List<Committed>> = Map()
+    var readySet: Set<Int> = Set()
+
+    internal fun add(c: Committed) {
+        var l = byGroup[c.group] ?? []
+        l.add(c)
+        byGroup[c.group] = l
+    }
+
+    internal fun groups(): List<Int> = byGroup.keys
+
+    internal fun take(group: Int): List<Committed> {
+        let l = byGroup[group] ?? []
+        byGroup.remove(group)
+        return l
+    }
+
+    internal fun ready(group: Int): Bool = readySet.contains(group)
+
+    internal fun markReady(group: Int) {
+        readySet.add(group)
+    }
+
+    internal fun forget(group: Int) {
+        readySet.remove(group)
+        byGroup.remove(group)
+    }
 }
