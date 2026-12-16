@@ -671,7 +671,9 @@ pub shared class Store(databases: Int = 16) {
         for d in dbs {
             d.reseed(seed)
         }
-        if not multi {
+        // One command, or pipelined ones that share an entry (each
+        // answered on its own) or a transaction.
+        if not multi and commands.count == 1 {
             return runOne(db, commands[0], proto, now)
         }
         var out: List<Reply> = []
