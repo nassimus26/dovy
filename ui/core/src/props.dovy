@@ -22,26 +22,30 @@ internal const K_BOX: u16 = 14
 internal const K_GROUP: u16 = 15
 internal const K_ADAPTIVE: u16 = 16
 internal const K_DIALOG: u16 = 17
+internal const K_LAZY: u16 = 18
+internal const K_LAZY_ITEM: u16 = 19
 
 internal fun kindName(k: u16): String = match k {
-    K_ROOT     -> "Window"
-    K_ROW      -> "Row"
-    K_COLUMN   -> "Column"
-    K_STACK    -> "Stack"
-    K_GRID     -> "Grid"
-    K_FLOW     -> "Flow"
-    K_SCROLL   -> "Scroll"
-    K_SPLIT    -> "Split"
-    K_TEXT     -> "Text"
-    K_BUTTON   -> "Button"
-    K_FIELD    -> "TextField"
-    K_CHECK    -> "Checkbox"
-    K_SPACER   -> "Spacer"
-    K_BOX      -> "Box"
-    K_GROUP    -> "FocusGroup"
-    K_ADAPTIVE -> "Adaptive"
-    K_DIALOG   -> "Dialog"
-    else       -> "?"
+    K_ROOT      -> "Window"
+    K_ROW       -> "Row"
+    K_COLUMN    -> "Column"
+    K_STACK     -> "Stack"
+    K_GRID      -> "Grid"
+    K_FLOW      -> "Flow"
+    K_SCROLL    -> "Scroll"
+    K_SPLIT     -> "Split"
+    K_TEXT      -> "Text"
+    K_BUTTON    -> "Button"
+    K_FIELD     -> "TextField"
+    K_CHECK     -> "Checkbox"
+    K_SPACER    -> "Spacer"
+    K_BOX       -> "Box"
+    K_GROUP     -> "FocusGroup"
+    K_ADAPTIVE  -> "Adaptive"
+    K_DIALOG    -> "Dialog"
+    K_LAZY      -> "Lazy"
+    K_LAZY_ITEM -> "LazyItem"
+    else        -> "?"
 }
 
 /// The role a button plays in its form, dialog or window (30.9): `Default`
@@ -148,5 +152,32 @@ pub enum Directional {
 internal class GroupProps(internal var tab: Tab, internal var directional: Directional) {}
 
 internal class AdaptiveProps(internal var size: State<AdaptiveSize>) {}
+
+/// The items a lazy container builds: from `first` up to `end`, and the
+/// focused item when it is outside them (`pinned`, or -1).
+pub value LazyRange(first: Int, end: Int, pinned: Int) {}
+
+internal class LazyProps(
+    internal var vertical: Bool,
+    internal var columns: Int,
+    internal var count: Int,
+    internal var keyAt: (Int) -> u64,
+    internal var estimate: f32,
+    internal var gap: f32,
+    internal var range: State<LazyRange>,
+) {
+    internal var labelAt: ((Int) -> String)? = null
+    // The scroll position as an anchor: the first line on screen and how
+    // far into it the view starts (30.13), so changes above it do not
+    // move what is shown.
+    internal var anchor: Int = 0
+    internal var anchorKey: u64 = 0
+    internal var offset: f32 = 0
+    // Measured sizes of the lines visited, by line.
+    internal var sizes: Map<Int, f32> = [:]
+    internal var viewport: f32 = 0
+    // The item focus was last in, for entering the list again.
+    internal var focusIndex: Int = -1
+}
 
 internal class DialogProps(internal var title: String, internal var onDismiss: () -> Unit) {}
