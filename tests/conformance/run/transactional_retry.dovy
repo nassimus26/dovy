@@ -42,5 +42,11 @@ fun main(): Result<Unit> {
     shop.attempts = 0
     print(shop.refuse().ok() == null)
     print(shop.attempts)
+    // A test makes writes conflict: the retry runs the transaction again.
+    shop.attempts = 5
+    db.conflictNextWrites(2)
+    print(shop.buy(1)?)
+    db.conflictNextWrites(3)
+    print(shop.buy(1).ok() == null)
     return Ok(())
 }

@@ -168,6 +168,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Whether a write here named its writer to a database that keeps
     // versions: the next ones say who, or that no one is named.
     var namedWriter = false
+    // Writes still to fail with a conflict (`conflictNextWrites`), for tests.
+    var conflicting = 0
     // Tables whose reads are cached (`@CachedRows`), and what is cached.
     var cacheRules: Map<String, CacheRule> = Map()
     var cached: Map<String, Map<String, CachedRead>> = Map()
@@ -205,6 +207,13 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     pub fun keepHistory(table: String, key: String): Bool {
         histories[table] = key
         return true
+    }
+
+    // Make the next `n` writes through this database fail with a conflict,
+    // as a concurrent update would make them (24.10's `test.conflict`), so
+    // the code that handles one, a `@Retry` included, is tested.
+    pub fun conflictNextWrites(n: Int = 1) {
+        conflicting = n
     }
 
     // Add `condition` to every read of `table` under `name` (`@Filter`): a
@@ -306,6 +315,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         let target = writeTarget(text)
         if target == null {
             return current().execute(text, params)
+        }
+        if conflicting > 0 {
+            conflicting -= 1
+            return Err(DbError(DbErrorKind.Conflict, "the row was changed by a concurrent update (made to conflict by a test) [40001]"))
         }
         wroteAt = now()
         evict(target.table)
