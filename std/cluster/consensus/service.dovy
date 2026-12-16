@@ -169,6 +169,10 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // The index of the last command handed to the program, per group:
         // a read waits for that, since other entries change nothing there.
         var lastCommand = Map<Int, Int>()
+        // The cluster's members, read again every 100 ms rather than for
+        // every round of messages.
+        var nodes = on.nodes()
+        var nodesAt = __monotonicNanos()
         while true {
             // Every command already waiting is taken before the groups are
             // made ready, so concurrent proposals share one append, one
@@ -299,6 +303,10 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 break
             }
             let ready = host.ready()
+            if __monotonicNanos() - nodesAt > 100000000 {
+                nodes = on.nodes()
+                nodesAt = __monotonicNanos()
+            }
             var changed = List<GroupLeader>()
             for g in ready.groups {
                 let raft = host.group(g.group) ?? continue
@@ -310,7 +318,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             // That is safe because a reply is only taken in a later round,
             // after this sync, so an entry never counts the leader's copy
             // before it is kept. Everything else waits for the sync.
-            sendBatches(on, ready.batches, peers, cut, true)
+            sendBatches(on, nodes, ready.batches, peers, cut, true)
             // What a group must keep before it answers anyone. Each group
             // has its own log file: their syncs run side by side, so a round
             // over many busy groups takes one sync's time, not their sum
@@ -375,7 +383,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     }
                 }
             }
-            sendBatches(on, ready.batches, peers, cut, false)
+            sendBatches(on, nodes, ready.batches, peers, cut, false)
         }
         // Stopped: no command is taken any more, and everyone waiting gets
         // an answer, so no caller waits for a service that is gone.
@@ -402,8 +410,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
 
     // Sends the leaders' appends (`early`) or every other message of
     // `batches` to their nodes.
-    internal fun sendBatches(on: Cluster, batches: List<Batch>, peers: List<RaftPeer>, cut: List<Int>, early: Bool) {
-        let nodes = on.nodes()
+    internal fun sendBatches(on: Cluster, nodes: List<Node>, batches: List<Batch>, peers: List<RaftPeer>, cut: List<Int>, early: Bool) {
         for b in batches {
             if cut.contains(b.to) {
                 continue

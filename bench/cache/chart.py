@@ -14,6 +14,7 @@ PANELS = [
     ("One node", "dovy-P1", "redis-P1"),
     ("One node, 16 commands pipelined", "dovy-P16", "redis-P16"),
     ("Three nodes, one command at a time", "cl-dovy-P1", "cl-redis-P1"),
+    ("Three nodes, 16 commands pipelined", "cl-dovy-P16", "cl-redis-P16"),
 ]
 ORDER = ["SET", "GET", "INCR", "LPUSH", "RPOP", "SADD", "HSET", "ZADD", "LRANGE_100", "MSET"]
 
@@ -22,12 +23,12 @@ def k(n):
     return f"{n / 1000:.0f}k" if n < 1_000_000 else f"{n / 1_000_000:.2f}M"
 
 
-def panel(x0, title, dovy, redis):
+def panel(x0, y0, title, dovy, redis):
     out = []
-    label_w, bar_w, row_h = 92, 190, 22
+    label_w, bar_w, row_h = 92, 300, 22
     tests = [t for t in ORDER if t in dovy and t in redis]
-    out.append(f'<text x="{x0}" y="16" class="cc-title">{title}</text>')
-    top = 30
+    out.append(f'<text x="{x0}" y="{y0 + 16}" class="cc-title">{title}</text>')
+    top = y0 + 30
     scale = bar_w / 1.0  # 100% of Redis spans bar_w
     for i, t in enumerate(tests):
         y = top + i * row_h
@@ -49,9 +50,12 @@ def panel(x0, title, dovy, redis):
 
 def main():
     data = json.load(open(sys.argv[1]))
-    parts, height = [], 0
+    parts, height, y = [], 0, 0
+    # Two panels a row: one node above, three nodes below.
     for i, (title, d, r) in enumerate(PANELS):
-        p, h = panel(i * 340, title, data[d], data[r])
+        if i > 0 and i % 2 == 0:
+            y = height + 24
+        p, h = panel((i % 2) * 510, y, title, data[d], data[r])
         parts += p
         height = max(height, h)
     svg = (f'<svg class="cache-chart" viewBox="0 0 1020 {height}" role="img" '

@@ -1,0 +1,185 @@
+# 31. Scripts in a running program
+
+[Back to the index](../SPEC.md)
+
+A Dovy program can load Dovy source while it runs and run it without being rebuilt or restarted. That is how its users add what its developers did not foresee: business rules, report formulas, workflow automations in a CRM, pricing and approval rules, game logic, data clean-up jobs, extensions written by an administrator. Lua does this for games, Groovy for Jenkins, VBA for Office; in Dovy the scripts are written in Dovy itself. This chapter is **Locked**. It is built in Phase 7 of the [roadmap](roadmap.md).
+
+## 31.1 Principles
+
+- **The same language.** A script is Dovy source, with the grammar, types, standard library and tools of every other Dovy file. There is no second syntax to learn, document or tool, and a function can move between a script and the application unchanged.
+- **Checked before it runs.** A script is parsed and type-checked against the host's API when it is loaded. A mistake is reported with its file, line and the same message `dovy check` gives, and nothing of the script runs. A script never fails halfway because a name was misspelt.
+- **Nothing by default.** A script reaches only what the host gives it: the functions and types of the host's API, the standard library packages the host allows, and the files, hosts and clock it is granted. Everything else is refused when the script is loaded, not when the line is reached.
+- **Bounded.** Every call into a script has limits on time, memory, tasks and call depth. Reaching one stops the script, not the program.
+- **The host never fails because of a script.** Every call returns a `Result` whose error is a `ScriptFailure`, which keeps the script's stack trace. A script's bug, failure or limit never unwinds through the host's frames.
+- **Interpreted, never compiled to machine code at run time.** Scripts run in an interpreter of the compiler's MIR, so a shipped binary still generates no machine code ([23.1](23-targets-and-execution.md#231-execution-model-no-virtual-machine)), and scripting works where writable and executable memory is forbidden (iOS, hardened kernels, some app stores). A script that has to be fast is built ahead of time into a WebAssembly component, with the same API and the same grants ([31.8](#318-faster-scripts-built-ahead-of-time)).
+- **Paid for only when used.** A program that does not import `script` links none of it.
+
+## 31.2 Scripts, plugins and WebAssembly components
+
+Dovy has three ways to add code to a program that is already built. They share one interface style, so a host can accept all three.
+
+| | Plugins ([23.9](23-targets-and-execution.md#plugins)) | WebAssembly components ([23.5](23-targets-and-execution.md#hosting-webassembly-from-dovy)) | Scripts (this chapter) |
+|---|---|---|---|
+| Shipped as | A native library, built by `dovy build` | A `.wasm` component, built ahead of time | Dovy source files |
+| Written in | Dovy | Dovy or any language that targets components | Dovy |
+| Change takes effect | When the plugin is rebuilt and loaded again | When the component is rebuilt and loaded again | When the file is saved |
+| Sandboxed | No: the host's process and permissions | Yes | Yes |
+| Speed | Native | Near native | Interpreted (targets in [31.9](#319-performance-and-size-targets)) |
+| Fits | Trusted extensions, features shipped separately | Untrusted code that must be fast | Rules, formulas, automations, user customization |
+
+## 31.3 The host API
+
+The host declares what scripts may call as a trait marked `@ScriptApi`, with a name and a version. Its members use the boundary types of plugins (primitives, `String`, `Bytes`, `List`, `Map`, `Set`, `T?`, `Result`, tuples, values and enums made of these, `Duration`, `Instant`) and other `@ScriptApi` traits, which the script holds as handles. A value type the API names (`Deal` below) is visible to scripts with its public fields and members, and nothing else of the host is.
+
+```kotlin dovy
+// In the host application
+import script
+
+pub value Deal(id: String, name: String, owner: String, amount: Int, stage: Stage)   // amount in euros
+
+@ScriptApi(name = "crm", version = 2)
+pub trait Crm {
+    fun deal(id: String): Deal?
+    fun deals(stage: Stage): List<Deal>
+    fun tag(id: String, label: String)
+    fun notify(user: String, text: String): Result<Unit, NotifyError>   // may park: Dovy functions have no colour
+}
+
+class CrmForScripts(repo: DealRepository, mail: Mailer) : Crm { ... }
+```
+
+A script imports the API by its name and calls it as a package. The host's implementation runs behind each call, on the script's fiber, so a host function that parks (a database query, a network call) parks the script too.
+
+```kotlin dovy
+// rules/big-deals.dovy, written by a user of the CRM
+import crm
+
+pub fun onDealChanged(deal: Deal) {
+    if deal.amount > 50_000 and deal.stage == Stage.Negotiation {
+        crm.tag(deal.id, "big")
+        crm.notify(deal.owner, "Deal ${deal.name} needs a review").ok()
+    }
+}
+```
+
+- **Versions.** The rules of plugin interfaces hold: adding a member with a default keeps the version, any other change takes a new one, and a host may keep serving older versions through `@Adapts` adapters. A script names the version it was written for in its first lines (`// script: crm 2`) or in its folder's `script.toml`; a script without one is checked against the host's current version.
+- **What a script defines.** A script is either a list of statements run from top to bottom (the scripts of [18.7](18-tooling.md#187-repl-and-scripts)), or declarations the host calls by name, or both. Its top-level statements run once, when it is loaded.
+
+## 31.4 Loading and calling
+
+```kotlin dovy
+import script
+
+let host = ScriptHost(
+    api = CrmForScripts(repo, mail),
+    allow = Allow(packages = ["json", "regex", "math", "time", "text"]),
+    limits = Limits(time = 200.ms, memory = 16.mb, tasks = 8, depth = 500),
+)
+
+let rules = host.load(Path("rules/big-deals.dovy"))?        // parsed and checked here; Err(ScriptError) lists every problem
+let onChange = rules.function<(Deal) -> Unit>("onDealChanged")?   // the signature is checked against the script's
+onChange(deal)?                                                  // Result<Unit, ScriptFailure>
+
+// One script implementing an interface of the host
+let exporter = host.load<Exporter>(Path("exporters/markdown.dovy"))?   // a Plugged<Exporter>, as for a plugin
+
+// Formulas: one expression, with named inputs
+let price = host.eval<Money>("base * (1 + margin) - discount", vars = ["base": base, "margin": 0.2, "discount": d])?
+```
+
+- **Errors and failures.** Loading returns `Err(ScriptError)` with every diagnostic of the check, as `dovy check` would print them. A call returns `Err(ScriptFailure)` when the script fails (a `fail`, a bug such as an index out of range, a failure of the host function it called) or reaches a limit, with the kind (`Failure`, `Limit(LimitKind)`, `Cancelled`) and the script's stack trace by file and line. A script's own `Result` errors are values like any other.
+- **Plugin interfaces.** `host.load<I>` accepts any `@PluginInterface` trait, so a host that takes plugins takes scripts implementing the same interface. Members are called through `Plugged<I>` as in [23.9](23-targets-and-execution.md#plugins).
+- **Sources other than files.** `host.compile(name, source)` loads a script from a string (a database row, an editor in the application's own UI); the name appears in diagnostics and traces.
+- **Fibers.** A call runs on the caller's fiber. A script may start tasks with `async` and use channels; they live in a `TaskScope` that belongs to the call, so none outlives it, and the `tasks` limit bounds how many run at once.
+- **Calls from many fibers.** A loaded script may be called from many fibers at once. Each call has its own locals. As in [18.7](18-tooling.md#187-repl-and-scripts), a script's functions cannot see its top-level `let` and `var`, only `const` and `lazy let`, which are immutable, so a script keeps no hidden state between calls. State that must last goes through the host's API.
+
+## 31.5 The sandbox
+
+A script is checked against a set of capabilities when it is loaded. What it lacks is a load error naming the line, so a script never discovers a refusal in production.
+
+| Capability | Default | Granted with |
+|---|---|---|
+| The host's API | Yes | `api =` |
+| Pure standard library packages (`math`, `text`, `regex`, `json`, `time`, collections, `Seq`) | Only the ones listed | `Allow(packages = [...])` |
+| Clock and random numbers | Yes, through `time` and `random` | `Allow(clock = false)` makes runs deterministic, with a fixed seed |
+| Files | No | `Allow(files = [read(Path("data/")), write(Path("out/"))])`, paths checked after links are resolved |
+| Network | No | `Allow(connect = ["api.example.com:443"])`; listening is never granted |
+| Processes, environment, `os` | No | Never |
+| `import c`, `import py`, `import java`, `import rust`, `unsafe`, `@Kernel` | No | Never: these are compiled code and the sandbox cannot bound them |
+| Other Dovy packages | No | Bundled by the host (`Allow(packages = [...])` naming a dependency of the host that is pure Dovy and uses only granted capabilities) |
+
+Limits, each per call:
+
+| Limit | What happens when it is reached |
+|---|---|
+| `time` | Counted by the interpreter in steps and checked against the deadline at every loop edge and call, so a loop without calls is stopped too; the call returns `Limit(Time)` |
+| `memory` | Every allocation of the call is charged to a memory budget ([17.10](17-standard-library.md)); one that would pass it returns `Limit(Memory)` |
+| `tasks` | Starting one more task returns `Limit(Tasks)` |
+| `depth` | The interpreter keeps its own call stack, so a runaway recursion returns `Limit(Depth)` instead of overflowing the fiber's stack, which would end the program ([9.6](09-errors.md#96-bugs-fail-require-assert)) |
+| `output` | The bytes a script may print or log; past it, `Limit(Output)` |
+
+When a limit is reached, the call's tasks are cancelled and their cleanups run, its memory is released, and the host gets the failure. The script stays loaded and the next call starts afresh.
+
+**Isolation.** By default a script runs in the host's process (`Isolation.InProcess`). The interpreter never gives a script an address, so it cannot read memory it was not given. For scripts from people the host does not trust at all (customers of a hosted service, code downloaded from the internet), `Isolation.Process` runs the interpreter in a child process confined by the operating system (seccomp on Linux, the sandbox profile on macOS, an AppContainer on Windows) and passes calls through a pipe, at the cost of a copy of each argument and result.
+
+## 31.6 Hot reload
+
+```kotlin dovy
+let rules = host.watch(Path("rules/"))?              // every .dovy file in the folder, loaded and checked
+rules.onReload { change -> log.info("rules: ${change.loaded} loaded, ${change.rejected.count} rejected") }
+
+for script in rules.all() {
+    if script.function<(Deal) -> Unit>("onDealChanged") is Ok(onChange) {
+        onChange(deal).ok()
+    }
+}
+```
+
+- **Saved, checked, swapped.** A file that changes is loaded and checked again. If the check passes, the new version replaces the old one for every call that starts after the swap; calls already running finish on the old version, which is freed when the last of them ends. If the check fails, the old version stays in use and the diagnostics are reported (`change.rejected`), so a typo in a rule never takes the rule away.
+- **No state to migrate.** Scripts hold no state of their own between calls (31.4), so a reload never has to carry values from one version to the next, the case where hot reload is hardest elsewhere.
+- **Versions are known.** Each loaded script has a version number and the hash of its source, shown in its failures' traces and in `host.stats()`, so a log line says which version of a rule ran.
+- **Cache.** A host may keep checked scripts between runs (`ScriptHost(cache = Path(".script-cache"))`), keyed by the source's hash, the API's version and the interpreter's version, so a restart does not check every script again.
+- This is for scripts. Hot reload of the application's own compiled code in development is `dovy run --watch` ([20.5](20-debugging.md#205-repl-and-hot-reload)).
+
+## 31.7 Tools for script writers
+
+Scripts are written outside the application, so the host publishes what they need:
+
+- **The API file.** `dovy build` writes, for each `@ScriptApi` trait of the program, a declarations file (`crm-v2.dovyi`: the trait, the types it names, their `///` documentation, the packages allowed). A folder of scripts points at it in its `script.toml`:
+
+  ```toml
+  [script]
+  api = "crm-v2.dovyi"
+  allow = ["json", "regex", "math", "time", "text"]
+  ```
+
+- **The editor.** `dovy lsp` reads `script.toml`, so the VS Code extension and the IntelliJ plugin give completion, hover, go to definition into the API file, and the sandbox's refusals as you type.
+- **Command line.** `dovy check` checks a folder of scripts against its API file. `dovy run script.dovy --api crm-v2.dovyi` runs one with the host's API answered by a stub the script folder supplies (`stubs.dovy`, implementing the trait), and `dovy test` runs a script folder's tests the same way ([chapter 19](19-testing.md)).
+- **In the application.** `host.check(source)` returns the diagnostics without loading, for an editor inside the application, and `host.complete(source, offset)` the completions, so a web CRM can offer its users the same help as an IDE.
+
+## 31.8 Faster scripts built ahead of time
+
+A script that turns out to be hot can be built, unchanged, into a WebAssembly component with `dovy build --script rules/big-deals.dovy --api crm-v2.dovyi`. The host loads the `.wasm` file with `host.load` as it loads source, with the same API, grants and limits; the component runs at near native speed, and the source stays the reference. Hosts that accept only built scripts set `ScriptHost(sources = false)`.
+
+## 31.9 Performance and size targets
+
+Gated like the targets of [chapter 27](27-performance.md), on the benchmark suite's interpreter programs:
+
+| Measure | Target |
+|---|---|
+| Load and check of a 200-line script | Under 20 ms; under 1 ms from the cache |
+| A host's call into a script that returns at once | Under 1 µs |
+| A script's call into the host's API | Under 200 ns more than a direct call |
+| Throughput of interpreted scripts | At least the latest Lua release's interpreter and CPython's, on the same programs |
+| Size added to a binary that imports `script` | Under 4 MB (the compiler's front end and the interpreter) |
+
+## 31.10 How it is built
+
+- **The front end is the compiler's.** The lexer, parser, checker and MIR lowering of the compiler written in Dovy ([21.1](21-implementation.md), Phase 4) are linked into the host as a library, so scripts get exactly the language and the messages of `dovy check`. The host's API is given to the checker as a package made from the `@ScriptApi` trait.
+- **The interpreter.** The checked MIR is turned into a compact register code and run by an interpreter written in Dovy, built for speed: it shares the runtime's values, strings, lists and reference counts with the host, so arguments cross without a copy. It is not the reference interpreter of [21.8](21-implementation.md), which checks every memory access to find compiler bugs; the reference interpreter runs the scripting conformance tests too, and the two must agree.
+- **Targets.** Scripting works on every native tier-1 target and on `wasm32-wasi` and `wasm32-web`. It is not available in the `embedded` and `freestanding` profiles ([23.8](23-targets-and-execution.md#238-embedded-and-freestanding-programs)).
+- **Tests.** The conformance suite runs every program of `tests/run` as a script too, interpreted, and checks the same output; the sandbox's refusals and each limit have tests of their own.
+
+---
+
+This document is licensed under [CC BY-NC-SA 4.0](../LICENSE-DOCS), like the documentation.

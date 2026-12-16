@@ -51,7 +51,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-16: about 52% (64.3 of 124.4 units). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
+  2026-12-16: about 62% (77.0 of 125.1 units; Phase 7 grew to 14.4 units with scripts in a running program, chapter 31). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
@@ -1104,10 +1104,17 @@ that compares their dumps.
    `cluster_test.dovy` writes `@cache.Cached` (not `import cache.{Cached}`):
    in the library view dovyc reports an annotation import used only in a
    test file as unused and the Rust compiler does not (selfhost warnings).
-   Left, in order: compacting group logs into snapshots, follower reads,
-   `cache.invalidate(f)`, keyspace
+   Snapshots (16 Dec): every `snapshotEvery` entries (100,000,
+   `--snapshot-every`) a data group's keys at the last entry's time go into
+   `GroupSnapshot` via `service.compact`; the cache starts Raft with
+   `RaftConfig.replaySnapshot = true`, so a restarted replica gets its
+   snapshot first (others keep state on disk and leave it off). Pipelined
+   writes to one group share one entry (`clusterGroup` in server.dovy;
+   `applyEntry` answers an Array for several non-MULTI commands).
+   Left, in order: follower reads, `cache.invalidate(f)`, keyspace
    notifications and CLIENT TRACKING, redis-py's own suite, simulated
-   fault runs from a seed, then faster pipelined and replicated writes.
+   fault runs from a seed, a sync-once-a-second mode for `--dir`, and
+   faster writes (runtime wake-ups dominate).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
