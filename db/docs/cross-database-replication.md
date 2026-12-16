@@ -283,6 +283,140 @@ What the compiler checks, so a mistake is an error in the editor and not a faile
 
 At startup, the program creates its subscription, or changes it when the type changed (`create subscription if not exists`, then `alter subscription ... as select ...`, which resyncs the copy). Its health check (24.7) reports it down while its lag passes `maxLag`, and `replicationOf<BillingCustomer>()` gives its status. The owner's side declares a publication the same way, on the type that describes it: `@Published("customers", version = 1)` on a value whose fields are the publication's columns, with its query, checked against the owner's own schema.
 
+## Two examples, end to end
+
+### A simple table: products for the shop
+
+The catalogue service owns `products`. The shop service shows them and must never write them.
+
+In the **catalogue** service, the owner publishes the columns it offers, under a version:
+
+```sql
+-- catalogue database (owner)
+create table products (
+  id bigint primary key, sku text not null, name text not null,
+  price_cents bigint not null, stock int not null, supplier_cost_cents bigint
+);
+
+create publication products version 1 (key id) as
+  select id, sku, name, price_cents, stock from products;   -- the supplier's cost stays private
+
+grant subscribe on publication products to shop_sync;
+```
+
+or, in the catalogue's Dovy code:
+
+```dovy
+@Published("products", version = 1)
+value ProductV1(@Id id: Int, sku: String, name: String, priceCents: Int, stock: Int)
+```
+
+In the **shop** service, the consumer pulls the contract once (`dovy db contracts pull catalogue`, which writes `contracts/catalogue.toml`), then subscribes, keeping every column:
+
+```sql
+-- shop database (consumer)
+create subscription products_from_catalogue
+  from 'postgresql://shop_sync@catalogue-db:5432/catalogue'
+  publication products version 1
+  into products
+  with (password_from = 'env:CATALOGUE_SYNC_PASSWORD');
+```
+
+or declares it on the type it reads, which the compiler checks against `contracts/catalogue.toml`:
+
+```dovy
+@Table("products")
+@Replicated(from = "catalogue", publication = "products", version = 1, maxLag = 2s)
+value Product(@Id id: Int, sku: String, name: String, priceCents: Int, stock: Int)
+
+@Repository
+trait Products : sql.Crud<Product, Int> {
+    fun findBySku(sku: String): Result<Product?>
+}
+```
+
+What happens: the subscription backfills `products` in the shop database, then each commit of the catalogue that changes a product reaches it, in order, once. `update products set stock = 0 where id = 7` on the catalogue becomes one `Update` of row 7 in the shop; a change of `supplier_cost_cents` sends nothing, since no published column changed. `products.insert(...)` in the shop's code does not compile: those rows belong to the subscription.
+
+### A combination of tables: the shipping view of orders
+
+The orders service owns `orders`, `order_lines`, `customers` and `addresses`. The shipping service needs one row per order to ship: who, where, how many items, how heavy, and nothing else.
+
+In the **orders** service, the owner publishes what shipping may see, one row per order, already joined:
+
+```sql
+-- orders database (owner)
+create publication shippable_orders version 1 (key order_id) as
+  select o.id as order_id, o.status, o.placed_at,
+         c.id as customer_id, c.first_name, c.last_name, c.phone,
+         a.street, a.postcode, a.city, a.country,
+         count(l.id) as items, sum(l.quantity * l.weight_grams) as weight_grams
+  from orders o
+  join customers c on c.id = o.customer_id
+  left join addresses a on a.id = o.shipping_address_id
+  join order_lines l on l.order_id = o.id
+  group by o.id, o.status, o.placed_at, c.id, c.first_name, c.last_name, c.phone,
+           a.street, a.postcode, a.city, a.country;
+
+grant subscribe on publication shippable_orders to shipping_sync;
+```
+
+In the **shipping** service, the consumer keeps only what it ships, computes its own columns, and names them its way:
+
+```sql
+-- shipping database (consumer)
+create subscription to_ship
+  from 'postgresql://shipping_sync@orders-db:5432/orders'
+  publication shippable_orders version 1
+  into parcels (key order_id)
+  as select order_id,
+            first_name || ' ' || last_name as recipient,
+            phone,
+            street || ', ' || postcode || ' ' || city as address,
+            upper(country) as country,
+            items,
+            weight_grams / 1000.0 as weight_kg,
+            case when weight_grams > 30000 then 'freight' else 'parcel' end as service
+     from shippable_orders
+     where status = 'paid' and country is not null
+  with (password_from = 'env:ORDERS_SYNC_PASSWORD', on_row_error = 'quarantine');
+```
+
+or, in the shipping service's Dovy code:
+
+```dovy
+@Table("parcels")
+@Replicated(
+    from = "orders", publication = "shippable_orders", version = 1,
+    where = "status = 'paid' and country is not null",
+    onRowError = RowError.Quarantine, maxLag = 5s,
+)
+value Parcel(
+    @Id orderId: Int,
+    @Computed("first_name || ' ' || last_name") recipient: String,
+    phone: String?,
+    @Computed("street || ', ' || postcode || ' ' || city") address: String,
+    @Computed("upper(country)") country: String,
+    items: Int,
+    @Computed("weight_grams / 1000.0") weightKg: f64,
+    @Computed("case when weight_grams > 30000 then 'freight' else 'parcel' end") service: String,
+)
+```
+
+What happens, change by change:
+
+| On the orders side | In `parcels`, on the shipping side |
+|---|---|
+| An order is paid (`status` becomes `paid`) | Its row appears |
+| A line is added to a paid order | `items` and `weight_kg` change, and `service` with them past 30 kg |
+| A customer changes their phone | The row of each of their paid orders changes, in the same batch |
+| An address is corrected | Each paid order shipped there changes |
+| An order is shipped (`status` becomes `shipped`) or cancelled | Its row leaves `parcels` |
+| A customer's e-mail changes | Nothing: the e-mail is not published |
+| The orders team moves `phone` to a `contacts` table and changes the publication's query, with the same columns | Nothing: the contract did not change |
+| An order with a 300-character street meets a `varchar(200)` column in `parcels` | With `quarantine`, that order goes to `dovy_replication_rejects` with the error, and every other order goes on |
+
+The compiler checks, in the shipping service, that `shippable_orders` version 1 has `first_name`, `weight_grams` and every other column named, that `weight_grams / 1000.0` fits an `f64` and `items` an `Int`, that `phone` may be null (so the field is `String?`), and that `order_id` is the publication's key.
+
 ## In a program
 
 A program that embeds Dovy-DB runs the replications of its databases with `Replications`, which reads their definitions from the catalog, runs each on a fiber of its own and keeps going until it is closed:
