@@ -936,12 +936,28 @@ that compares their dumps.
    --no-latency --clients 1`. Strings, incr, zset and stream pass fully;
    list 246/248, set 113/115, hash 73/75; `unit/sort` needs `EVAL`;
    keyspace and stream-cgroups have a few gaps (entries-read shown as nil,
-   COPY of a stream's node count, consumer active-time). Left, in order:
-   the cluster (hash slots, a Raft group per slot range on
-   `cluster.consensus`, MOVED/ASK, online resharding), persistence on
-   Dovy-DB's log, the `cache` backend for `@Cached`, keyspace
-   notifications and CLIENT TRACKING, redis-py's suite, benchmarks against
-   Redis (in the cloud), simulated fault runs.
+   COPY of a stream's node count, consumer active-time). The cluster
+   (`cache/core/src/cluster.dovy`, tests in `cluster_test.dovy`): a
+   metadata Raft group (1) on every node holds the layout as
+   `MetaCommand`s; data groups (100 on) own slot ranges, each kept on
+   `replicas` nodes, and each group's keys sit in a `Db` of their own on a
+   node (`Spaces`), so a group's log only touches its own keys. Writes go
+   through `CacheLink.write` to the group's leader; replicas apply with
+   the same time and seed. A slot moves by EXPORTSLOTS (the old group
+   freezes it), IMPORTSLOTS, meta `Move`, DROPSLOTS, `Settled`, each step
+   idempotent and driven by the metadata leader. The metadata leader's
+   `reconcile` makes live labelled nodes (`cacheLabels(id)`) voters, moves
+   lost nodes' replicas, gives a new node a group (`AddGroup`) and spreads
+   slots; every node hands groups it leads beyond its share to a replica
+   (`RaftService.transferLeader`, added to std). `dovy-cache --node-id N
+   --cluster HOST:PORT --seeds ... [--join]` runs a node; redis-cli -c and
+   redis-py's `RedisCluster` kept every key through a join and a kill -9
+   (replicas must be 3: a group of 2 stops when one is lost). Left, in
+   order: persistence (compacting group logs into snapshots, a restart
+   test), the `cache` backend for `@Cached`, follower reads, keyspace
+   notifications and CLIENT TRACKING, redis-py's own suite, benchmarks
+   against the latest Redis (in the cloud), simulated fault runs from a
+   seed.
 
 11. **5.4 Dovy-AI** (cloud thread, 15-16 Dec; `std/tensor`, `std/ml`,
    `std/learn`, `bench/ai`, `ai/docs`). Done this lane: the AI suite
