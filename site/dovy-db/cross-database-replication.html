@@ -212,6 +212,36 @@ select * from dovy_replications</code></pre></div>
 <tr><td><code>password_from</code></td><td>none</td><td>Where the target's password comes from</td></tr>
 </table></div>
 <p>What the query may hold: one or more tables of the source (row or column storage), each with a primary key; inner and left joins on equalities; any expression; a filter; <code>group by</code> with <code>count</code>, <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code>; <code>distinct</code>. It may not use <code>order by</code>, <code>limit</code>, <code>offset</code>, locking clauses or table functions (a vector search's result is not a set of rows a change can be traced to). The key must be columns of the result, and the query must give each key once; a query that gives a key twice stops the replication at that commit.</p>
+<h2 id="declared-in-dovy-replicated">Declared in Dovy: <code>@Replicated</code></h2>
+<p>The service that needs the copy can declare it in its own code instead of in SQL: the row type it reads is the definition. Its fields are the columns copied, <code>@Id</code> is the key, and a field that is not a column of the source as it is says where it comes from with <code>@Computed</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Table("customers")
+@Replicated(
+    from = "accounts",
+    table = "customers c",
+    joins = ["left join addresses a on a.id = c.address_id"],
+    where = "c.active",
+    maxLag = 5s,
+)
+value BillingCustomer(
+    @Id id: Int,
+    name: String,
+    @Computed("lower(c.email)") email: String,
+    @Computed("a.city") city: String?,
+    @Computed("c.credit_limit * 100") creditCents: Int,
+)
+
+@Repository
+trait BillingCustomers : sql.Crud&lt;BillingCustomer, Int&gt; {
+    fun findByCity(city: String): Result&lt;List&lt;BillingCustomer&gt;&gt;
+}</code></pre></div>
+<p><code>from</code> names a database of the program's configuration (<a href="https://github.com/nassimus26/dovy/blob/main/spec/24-conveniences.md">24.3</a>, <code>db.accounts.url</code>), the source. The annotation stands for the query <code>select c.id as id, c.name as name, lower(c.email) as email, a.city as city, c.credit_limit * 100 as credit_cents from customers c left join addresses a on a.id = c.address_id where c.active</code>, into the table of <code>@Table</code>, keyed by the <code>@Id</code> fields. <code>query = "select ..."</code> may be given instead of <code>table</code>, <code>joins</code> and <code>where</code> for anything else the SQL takes, such as groups; the fields must then be the result's columns. The other options of <code>create replication</code> are parameters of the annotation too (<code>batchRows</code>, <code>onSchemaChange</code>, ...).</p>
+<p>What the compiler checks, so a mistake is an error in the editor and not a failed replication in production:</p>
+<ul>
+<li><strong>The query against the source's schema.</strong> The source's schema is read from its migrations (<code>db.accounts.schema = "../accounts/migrations"</code>) or from a schema file <code>dovy db schema accounts</code> writes from the running source. Every table and column the query names must exist, each table must have a primary key, and the query may not hold what a replication refuses (<code>order by</code>, <code>limit</code>, table functions).</li>
+<li><strong>The fields against the result.</strong> Each field must be a column of the result with a type that holds it (a nullable field for a column a left join can make null), and <code>@Id</code> must name the key: a key the query cannot give twice, such as the primary key of the first table, or the group columns.</li>
+<li><strong>Read-only rows.</strong> The rows of a <code>@Replicated</code> type are written by its replication only, so <code>insert</code>, <code>update</code>, <code>save</code> and <code>delete</code> of its repository, and SQL in <code>@Query</code> that writes its table, are compile errors. Reading, derived queries and relations work as for any table.</li>
+</ul>
+<p>At startup, the program creates the replication on the source, or changes its query when the type changed (<code>create replication if not exists</code>, then <code>alter replication ... as select ...</code>, which resyncs the target), naming itself as the target through <code>db.&lt;name&gt;.url</code> of its own configuration. The replication runs where the source's data is, with every guarantee on this page, and the program's health check (24.7) reports it down while its lag passes <code>maxLag</code>. <code>replicationOf&lt;BillingCustomer&gt;()</code> gives its status as <code>dovy_replications</code> shows it.</p>
 <h2 id="in-a-program">In a program</h2>
 <p>A program that embeds Dovy-DB runs the replications of its databases with <code>Replications</code>, which reads their definitions from the catalog, runs each on a fiber of its own and keeps going until it is closed:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.*
@@ -263,6 +293,7 @@ fun main(): Result&lt;Unit&gt; {
 <li><a href="#how-it-stays-correct">How it stays correct</a></li>
 <li><a href="#watching-lag">Watching lag</a></li>
 <li><a href="#sql">SQL</a></li>
+<li><a href="#declared-in-dovy-replicated">Declared in Dovy: <code>@Replicated</code></a></li>
 <li><a href="#in-a-program">In a program</a></li>
 <li><a href="#what-it-is-not">What it is not</a></li>
 <li><a href="#later">Later</a></li>
