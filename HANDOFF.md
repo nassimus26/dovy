@@ -589,8 +589,13 @@ that compares their dumps.
    `shutdown_asked` of sys.rs for Unix and Windows; a second request
    ends the program at once). Test `programs_end_in_order_when_asked`.
    Left there: the Windows side is compiled and not run (Wine has no
-   console to close), `SIGHUP` and a Windows service's stop are not
-   events yet, and replacing functions in the running program (18.7).
+   console to close), a Windows service's stop is not an event yet,
+   and replacing functions in the running program (18.7).
+   `SIGHUP`, `SIGUSR1` and `SIGUSR2` are events since 16 Dec
+   (`os.signals(Signal.Hangup).next()`, std/os/signals.dovy;
+   `signal_count` of sys.rs, operation 54 with `signal KIND [SEEN]`;
+   the count a `SignalEvents` told of is in a small shared class so
+   that no fiber waits with a lock held).
    A fiber in `awaitShutdown` is woken by the request since 16 Dec
    (`sleep_until_asked` and `wake_asked` of fiber.rs: a sleep the
    request ends early; `ask_watcher` of sys.rs reads the pipe the

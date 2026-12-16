@@ -1741,11 +1741,16 @@ impl<'p> Machine<'p> {
                 if (60..80).contains(&op) {
                     return unsupported("cryptography");
                 }
-                // `os.shutdownAsked`: nothing asks an interpreted program
-                // to end; the interpreter itself ends when asked.
+                // `os.shutdownAsked` and `os.signals`: nothing asks an
+                // interpreted program to end and no signal reaches it;
+                // the interpreter itself ends when asked.
                 if op == 54 {
-                    if self.str_bytes(arg(2)?)? == b"wait" {
+                    let how = self.str_bytes(arg(2)?)?;
+                    if how == b"wait" {
                         return unsupported("waiting to be asked to end (`os.awaitShutdown`)");
+                    }
+                    if how.starts_with(b"signal ") && how.split(|b| *b == b' ').count() > 2 {
+                        return unsupported("waiting for a signal (`SignalEvents.next`)");
                     }
                     self.fs_status = 0;
                     self.new_str(arg(0)?, b"0")?;

@@ -73,7 +73,8 @@ const CPU_COUNT: i64 = 30;
 const CURRENT_DIR: i64 = 31;
 /// What the system asked of the program: "0" nothing, "1" to stop
 /// (Ctrl-C), "2" to end (`SIGTERM`, the console closing). The first call
-/// makes the program listen (`os.shutdownAsked`). Among the network's
+/// makes the program listen (`os.shutdownAsked`). With `signal KIND` in
+/// `a`, the arrivals of another signal (`os.signals`). Among the network's
 /// numbers, and answered before them.
 const SHUTDOWN_ASKED: i64 = 54;
 /// A symbolic link at `a` to the path in `b` after its first byte, which is
@@ -317,10 +318,23 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     } else if op == SHUTDOWN_ASKED {
         // `wait`: the fiber parks until the program is asked, it is
         // cancelled, or an hour has passed; the caller asks again.
-        if a == b"wait" && sys::shutdown_asked() == 0 {
-            fiber::sleep_until_asked(3_600_000_000_000, || sys::shutdown_asked() != 0);
+        if a.starts_with(b"signal ") {
+            // `signal KIND`: how many times that signal arrived, which
+            // makes the program listen for it (`os.signals`). `signal
+            // KIND SEEN` first parks the fiber until that is no longer
+            // `SEEN`, in the same way.
+            // SAFETY: `a` is the NUL-terminated text `job.a` starts.
+            let [kind, seen] = numbers::<2>(unsafe { job.a.add(7) });
+            if seen >= 0 && sys::signal_count(kind) == seen {
+                fiber::sleep_until_asked(3_600_000_000_000, || sys::signal_count(kind) != seen);
+            }
+            job.push_int(sys::signal_count(kind));
+        } else {
+            if a == b"wait" && sys::shutdown_asked() == 0 {
+                fiber::sleep_until_asked(3_600_000_000_000, || sys::shutdown_asked() != 0);
+            }
+            job.push_int(sys::shutdown_asked());
         }
-        job.push_int(sys::shutdown_asked());
     } else if op == HUGE_PAGES {
         let advised = huge_pages(a);
         job.push(if advised { b"1" } else { b"0" });

@@ -3013,12 +3013,13 @@ pub extern "C" fn sleep(nanos: usize) -> *mut u8 {
     cancelled()
 }
 
-/// `os.awaitShutdown`: park the current fiber until the program is asked
-/// to end, which [`wake_asked`] tells and `asked` says, until the fiber
+/// `os.awaitShutdown` and `SignalEvents.next`: park the current fiber
+/// until the signal it waits for has come, which [`wake_asked`] tells
+/// and `asked` says, until the fiber
 /// is cancelled, or until `nanos` nanoseconds have passed. It is a sleep
 /// that the request ends early, so a timeout and a cancellation reach it
 /// as they reach `sleep`.
-pub fn sleep_until_asked(nanos: u64, asked: fn() -> bool) {
+pub fn sleep_until_asked(nanos: u64, asked: impl Fn() -> bool) {
     let me = current();
     lock();
     // SAFETY: `LOCK` is held; `me` is running, so it is in no queue.
@@ -3057,8 +3058,8 @@ pub fn sleep_until_asked(nanos: u64, asked: fn() -> bool) {
     unlock();
 }
 
-/// The program was asked to end: wake the fibers that wait for it
-/// ([`sleep_until_asked`]). From any thread, after what `asked` reads
+/// A signal the program listens for has come: wake the fibers that wait
+/// for one ([`sleep_until_asked`]); each looks at what it waits for. From any thread, after what `asked` reads
 /// was set.
 pub fn wake_asked() {
     lock();

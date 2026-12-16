@@ -1,0 +1,97 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Signals as events (chapter 17.12): a program that keeps running is
+// told to read its configuration again, to reopen its log files or to
+// print its state by a signal, without being stopped.
+
+/// A signal a program may take as an event of its own. The requests to
+/// end are `Shutdown`'s (`awaitShutdown`); the others either cannot be
+/// taken or report a failure of the program itself.
+pub enum Signal {
+    /// `SIGHUP`: the terminal went away; by convention, for a service,
+    /// "read the configuration again".
+    Hangup
+    /// `SIGUSR1`, left to each program: often "reopen the log files".
+    User1
+    /// `SIGUSR2`, left to each program.
+    User2
+}
+
+/// The arrivals of one signal, from the moment the program asked for
+/// them. Made by `signals`, and usable from every fiber: where several
+/// fibers ask one of them, each arrival is told to one fiber.
+pub value SignalEvents(internal kind: Int, internal count: SignalCount) {
+    /// Parks the fiber until the signal has arrived since the last
+    /// arrival this object told of (or since it was made), and returns;
+    /// other fibers run meanwhile. An arrival while the program was busy
+    /// with the last one is not lost: the next call returns at once.
+    /// Several arrivals in between are told as one, as the system itself
+    /// tells them. It waits in real time, whatever clock a test has set,
+    /// and is a cancellation point.
+    pub fun next() {
+        while true {
+            let before = count.told()
+            let now = heard("signal $kind $before")
+            if now == before {
+                // Where a cancellation ends the wait.
+                __sleepFor(0ms)
+            } else if count.tell(before, now) {
+                return
+            }
+        }
+    }
+
+    /// Whether the signal has arrived since the last arrival this object
+    /// told of, without waiting: for a loop that works between checks.
+    pub fun arrived(): Bool {
+        let before = count.told()
+        return count.tell(before, heard("signal $kind"))
+    }
+}
+
+// How many arrivals a `SignalEvents` has told of: what its copies share.
+// No fiber waits with its lock held.
+internal shared class SignalCount(var seen: Int) {
+    // The count at the last arrival told.
+    internal fun told(): Int = seen
+
+    // The arrivals up to `now` are told, unless there is none or another
+    // fiber told them since `before` was read.
+    internal fun tell(before: Int, now: Int): Bool {
+        if seen != before or now == before {
+            return false
+        }
+        seen = now
+        return true
+    }
+}
+
+/// Makes the program listen for `signal` and gives its arrivals from
+/// now on:
+///
+/// ```dovy no-run
+/// let reloads = os.signals(Signal.Hangup)
+/// while true {
+///     reloads.next()
+///     settings = readSettings()?
+/// }
+/// ```
+///
+/// From the first call for a signal, that signal no longer ends the
+/// program, for as long as it runs. Each object counts for itself:
+/// several may follow one signal, and each is told of every arrival.
+/// Windows has none of these signals: there no arrival ever comes.
+pub fun signals(signal: Signal): SignalEvents {
+    let kind = match signal {
+        Signal.Hangup -> 1
+        Signal.User1  -> 2
+        Signal.User2  -> 3
+    }
+    return SignalEvents(kind, SignalCount(heard("signal $kind")))
+}
+
+// How many times a signal arrived; with a third number the fiber first
+// parks until that is no longer the count (the runtime's operation 54;
+// the reference interpreter, which no signal reaches, refuses to wait).
+fun heard(how: String): Int = __fs(54, how, "").toInt(10) ?? 0

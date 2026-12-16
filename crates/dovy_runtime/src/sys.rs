@@ -752,10 +752,11 @@ mod imp {
     const SIGINT: c_int = 2;
     const SIGTERM: c_int = 15;
 
-    /// The pipe a request to end is told through: the handler writes a
-    /// byte to it, and a thread that waits for that byte wakes the fibers
-    /// in `os.awaitShutdown`. A handler may do little else: it runs in
-    /// the middle of any code, the scheduler's included.
+    /// The pipe a signal the program listens for is told through: the
+    /// handler writes a byte to it, and a thread that waits for those
+    /// bytes wakes the fibers in `os.awaitShutdown` and in
+    /// `SignalEvents.next`. A handler may do little else: it runs in the
+    /// middle of any code, the scheduler's included.
     static WAKE_READ: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(-1);
     static WAKE_WRITE: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(-1);
 
@@ -768,34 +769,116 @@ mod imp {
             fault::again(sig);
             return;
         }
+        tell_watcher();
+    }
+
+    /// From a handler: wake the thread that wakes the fibers.
+    fn tell_watcher() {
+        use core::sync::atomic::Ordering;
         let fd = WAKE_WRITE.load(Ordering::SeqCst);
         if fd >= 0 {
-            // SAFETY: `write` is safe in a handler; the code interrupted
-            // finds its `errno` as it left it.
+            let byte = 1u8;
+            // SAFETY: `write` is safe in a handler, and does not wait (a
+            // full pipe already holds a byte that wakes the thread); the
+            // code interrupted finds its `errno` as it left it.
             unsafe {
                 let saved = *errno_location();
-                write(fd, (&raw const kind).cast(), 1);
+                write(fd, (&raw const byte).cast(), 1);
                 *errno_location() = saved;
             }
         }
     }
 
-    /// The thread that waits for the request to end and wakes the fibers
-    /// waiting for it.
+    /// The thread that waits for the signals the program listens for and
+    /// wakes the fibers waiting for them, which each look at what they
+    /// wait for.
     fn ask_watcher(_: *mut u8) {
         use core::sync::atomic::Ordering;
         let fd = WAKE_READ.load(Ordering::SeqCst);
-        let mut byte = 0u8;
+        let mut bytes = [0u8; 64];
         loop {
-            // SAFETY: one writable byte.
-            let n = unsafe { read(fd, (&raw mut byte).cast(), 1) };
+            // SAFETY: `bytes` is writable.
+            let n = unsafe { read(fd, bytes.as_mut_ptr().cast(), bytes.len()) };
             // SAFETY: errno is thread-local and always readable.
             if n < 0 && unsafe { *errno_location() } == EINTR {
                 continue;
             }
-            break;
+            if n <= 0 {
+                return;
+            }
+            crate::fiber::wake_asked();
         }
-        crate::fiber::wake_asked();
+    }
+
+    /// Make the pipe and its thread, once. Without them a fiber that
+    /// waits looks again when its sleep ends.
+    fn watch_signals() {
+        use core::sync::atomic::Ordering;
+        static MADE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if MADE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        unsafe extern "C" {
+            fn pipe(fds: *mut c_int) -> c_int;
+            fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NONBLOCK: c_int = 0o4000;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        const O_NONBLOCK: c_int = 4;
+        let mut fds: [c_int; 2] = [-1, -1];
+        // SAFETY: `fds` holds two descriptors.
+        if unsafe { pipe(fds.as_mut_ptr()) } == 0 {
+            // SAFETY: descriptors just made. F_SETFD with FD_CLOEXEC: the
+            // programs this one starts do not get the pipe. F_SETFL: a
+            // handler never waits to write.
+            unsafe {
+                fcntl(fds[0], 2, 1 as c_int);
+                fcntl(fds[1], 2, 1 as c_int);
+                fcntl(fds[1], 4, O_NONBLOCK);
+            }
+            WAKE_READ.store(fds[0], Ordering::SeqCst);
+            if thread_spawn(ask_watcher, core::ptr::null_mut()) {
+                WAKE_WRITE.store(fds[1], Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// The signals a program may take as events of its own
+    /// (`os.signals`), by kind: 1 the hang-up, 2 and 3 the two left to
+    /// programs.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const EVENT_SIGNALS: [c_int; 4] = [0, 1, 10, 12];
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const EVENT_SIGNALS: [c_int; 4] = [0, 1, 30, 31];
+    /// How many times each arrived since the program listens for it.
+    static HEARD: [core::sync::atomic::AtomicUsize; 4] = [const { core::sync::atomic::AtomicUsize::new(0) }; 4];
+    static HEARING: [core::sync::atomic::AtomicBool; 4] = [const { core::sync::atomic::AtomicBool::new(false) }; 4];
+
+    unsafe extern "C" fn on_event(sig: c_int) {
+        use core::sync::atomic::Ordering;
+        for kind in 1..EVENT_SIGNALS.len() {
+            if EVENT_SIGNALS[kind] == sig {
+                HEARD[kind].fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        tell_watcher();
+    }
+
+    /// How many times the signal of `kind` arrived since the program
+    /// listens for it, which it does from the first call: the signal no
+    /// longer ends the program. 0 for a kind there is not.
+    pub fn signal_count(kind: i64) -> i64 {
+        use core::sync::atomic::Ordering;
+        if !(1..EVENT_SIGNALS.len() as i64).contains(&kind) {
+            return 0;
+        }
+        let kind = kind as usize;
+        if !HEARING[kind].swap(true, Ordering::SeqCst) {
+            watch_signals();
+            fault::handle(EVENT_SIGNALS[kind], on_event);
+        }
+        HEARD[kind].load(Ordering::SeqCst) as i64
     }
 
     /// What the system asked of the program (0 nothing, 1 to stop, 2 to
@@ -804,27 +887,7 @@ mod imp {
     pub fn shutdown_asked() -> i64 {
         use core::sync::atomic::Ordering;
         if !LISTENING.swap(true, Ordering::SeqCst) {
-            unsafe extern "C" {
-                fn pipe(fds: *mut c_int) -> c_int;
-                fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
-            }
-            // F_SETFD with FD_CLOEXEC: the programs this one starts do
-            // not get the pipe.
-            let mut fds: [c_int; 2] = [-1, -1];
-            // SAFETY: `fds` holds two descriptors.
-            if unsafe { pipe(fds.as_mut_ptr()) } == 0 {
-                // SAFETY: descriptors just made.
-                unsafe {
-                    fcntl(fds[0], 2, 1 as c_int);
-                    fcntl(fds[1], 2, 1 as c_int);
-                }
-                WAKE_READ.store(fds[0], Ordering::SeqCst);
-                if thread_spawn(ask_watcher, core::ptr::null_mut()) {
-                    WAKE_WRITE.store(fds[1], Ordering::SeqCst);
-                }
-            }
-            // Without the pipe or the thread, a fiber that waits looks
-            // again when its sleep ends.
+            watch_signals();
             fault::handle(SIGINT, on_ask);
             fault::handle(SIGTERM, on_ask);
         }
@@ -1246,6 +1309,12 @@ mod imp {
         fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
         #[link_name = "Sleep"]
         fn sleep_ms(ms: u32);
+    }
+
+    /// Windows has no signal a program takes as an event of its own
+    /// (`os.signals`): none ever arrives.
+    pub fn signal_count(_kind: i64) -> i64 {
+        0
     }
 
     unsafe extern "system" fn on_ask(kind: u32) -> i32 {
