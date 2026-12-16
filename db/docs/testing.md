@@ -107,6 +107,10 @@ Measured in a 4-core cloud container, release build, on 2026-12-16. Every run be
 
 ![Faults survived with nothing acknowledged lost: 170 crashes and restarts, 151 partitions, 65 joins, 43 nodes lost, 50 crashes during a split, 25 during a move, 23 power cuts of every node, 25 kill -9](../../site/img/dovy-db/stress-chaos.svg)
 
+The hardest run is 40 rounds of chaos with 32 writers, 16 isolation-checked appenders, crashes in the middle of splits and replica moves, and a power cut of every node. Before the fixes listed below, 6 of these 10 seeds lost data or stranded a range; now all 10 pass, each checking 18,000 to 41,000 transactions.
+
+![40-round cluster chaos: all 10 seeds pass, checking 18k to 41k transactions each; seeds 61, 64, 69, 72, 74 and 75 failed before the fixes](../../site/img/dovy-db/stress-sweep.svg)
+
 The 28 chaos runs above checked 110,278 acknowledged transfers on every live node, and the isolation checker read a history of 149,836 cluster transactions (77,820 committed appends) with no anomaly; crashes during a split or a move are also counted among the crashes.
 
 ![Long runs on one node: 10 minutes of bank transfers at serializable with 256 clients, 5 minutes of lock storms and of SQL over the wire, 3 minutes of isolation-checked appends](../../site/img/dovy-db/stress-long.svg)
