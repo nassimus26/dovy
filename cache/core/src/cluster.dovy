@@ -262,6 +262,32 @@ pub shared class SlotMap() {
     }
 }
 
+// The database each group's keys live in on this node: a group's state
+// stays apart from the other groups', so a replica that joins replays one
+// group's log without touching another's keys.
+pub shared class Spaces(store: Store) {
+    var dbs: Map<Int, Int> = Map()
+
+    pub fun dbOf(group: Int): Int {
+        let known = dbs[group]
+        if known != null {
+            return known
+        }
+        let d = store.addDb()
+        dbs[group] = d
+        return d
+    }
+
+    // The databases of every group this node keeps, by group.
+    pub fun all(): List<Int> {
+        var out: List<Int> = []
+        for g in dbs.keys.sorted() {
+            out.add(dbs[g] ?? 0)
+        }
+        return out
+    }
+}
+
 // What an applied entry answered, until the fiber that proposed it takes it.
 internal value Outcome(internal group: Int, internal index: Int)
 
@@ -350,6 +376,7 @@ pub shared class CacheLink(
     internal peers: List<RaftPeer>,
     internal outcomes: Outcomes,
     pub slots: SlotMap,
+    pub spaces: Spaces,
     internal applied: Applied,
     internal board: LeaderBoard = LeaderBoard(),
 ) {
@@ -584,7 +611,7 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
         Ok(s) -> s
         Err(e) -> return Err("the node's Raft logs: ${e.message}")
     }
-    let link = CacheLink(on, id, service, peers, Outcomes(), SlotMap(), Applied())
+    let link = CacheLink(on, id, service, peers, Outcomes(), SlotMap(), Spaces(store), Applied())
     on.handle("cache.submit") { r -> link.serveSubmit(r) }
     on.handle("cache.leaders") { r -> link.serveLeaders(r) }
     scope.spawn {
@@ -647,15 +674,16 @@ internal fun applyData(store: Store, link: CacheLink, c: Committed): Bytes {
         return encoded(OK, 3)
     }
     let slots = link.slots
+    let db = link.spaces.dbOf(c.group)
     let e = binary.decode<CacheEntry>(c.data).ok() ?? return encoded(err("unreadable entry"), 3)
     let first = e.commands[0]
     match text(first[0]) {
         "FLUSHSLOTS" -> {
             var owned: List<Bool> = []
             for slot in 0..<SLOTS {
-                owned.add(slots.groupOf(slot) == c.group and not slots.isFrozen(c.group, slot))
+                owned.add(not slots.isFrozen(c.group, slot))
             }
-            _ = store.flushSlots(e.db, owned)
+            _ = store.flushSlots(db, owned)
             return encoded(OK, 3)
         }
         // The slots leave this group: it writes them no more, and the
@@ -663,21 +691,17 @@ internal fun applyData(store: Store, link: CacheLink, c: Committed): Bytes {
         "EXPORTSLOTS" -> {
             let list = slotArgs(first, 1)
             slots.freeze(c.group, list)
-            return binary.encode(SlotDump(store.exportSlots(Set.of(list), e.now)))
+            return binary.encode(SlotDump(store.exportSlots(db, Set.of(list), e.now)))
         }
         "IMPORTSLOTS" -> {
             let list = slotArgs(first, 2)
             slots.thaw(c.group, list)
             let dump = binary.decode<SlotDump>(first[1]).ok() ?? return encoded(err("unreadable slot dump"), 3)
-            _ = store.importKeys(dump.keys, e.now)
+            _ = store.importKeys(db, dump.keys, e.now)
             return encoded(OK, 3)
         }
-        // A node that also keeps the new group keeps the keys.
         "DROPSLOTS" -> {
-            let to = parseInt(first[1]) ?? 0
-            if not slots.replicasOf(to).contains(link.id) {
-                _ = store.dropSlots(Set.of(slotArgs(first, 2)), e.now)
-            }
+            _ = store.dropSlots(db, Set.of(slotArgs(first, 2)), e.now)
             return encoded(OK, 3)
         }
         else -> {}
@@ -689,6 +713,6 @@ internal fun applyData(store: Store, link: CacheLink, c: Committed): Bytes {
             return encoded(Reply.Error("TRYAGAIN the slot is moving to another group"), 3)
         }
     }
-    let r = store.applyEntry(e.db, e.now, e.proto, c.group * 1000003 + c.index, e.commands, e.multi)
+    let r = store.applyEntry(db, e.now, e.proto, c.group * 1000003 + c.index, e.commands, e.multi)
     return encoded(r, 3)
 }
