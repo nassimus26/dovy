@@ -161,6 +161,9 @@ fun main(args: List<String>): Result<Unit> {
     if what == "orm" or what == "edges" or what == "all" {
         ok = emit(orm(freshDir("orm"), OrmConfig(clients = edge.clients, accounts = max(10, edge.accounts / 2), duration = edge.duration, seed = edge.seed)), json) and ok
     }
+    if what == "orm-features" or what == "edges" or what == "all" {
+        ok = emit(ormFeatures(freshDir("orm-features"), OrmConfig(clients = edge.clients, accounts = max(10, edge.accounts / 4), duration = edge.duration, seed = edge.seed)), json) and ok
+    }
     if what == "orm-crash" or what == "all" {
         ok = emit(ormCrash(freshDir("orm-crash"), OrmConfig(clients = a.int("clients", 16), accounts = a.int("accounts", 20), seed = seed), a.int("rounds", 10)), json) and ok
     }

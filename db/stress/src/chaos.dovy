@@ -411,6 +411,7 @@ pub fun clusterChaos(c: ChaosConfig): Report {
                     if not member.isStopped() {
                         stats.failure("writer $w: a transaction on running node ${member.id} did not end in 90 s")
                     }
+                    notes.note(id, "abandoned on stopped node ${member.id} at ${(now() - start) / 1000000} ms")
                     stats.count("abandoned with a stopped node")
                     inflight.set(w, "")
                     turn += 1
@@ -425,6 +426,7 @@ pub fun clusterChaos(c: ChaosConfig): Report {
                         stats.count("transfers")
                     }
                     Err(e) -> {
+                        notes.note(id, "txn $txnName ${if e.sqlState == "08007" { "of unknown outcome" } else { "refused" }} by node ${member.id} at ${(now() - start) / 1000000} ms after ${(now() - began) / 1000000} ms: ${e.message} [${e.sqlState}]")
                         stats.count(if e.sqlState == "08007" { "unknown outcome" } else { "refused" })
                         turn += 1
                         sleep(20ms)
@@ -574,7 +576,7 @@ pub fun clusterChaos(c: ChaosConfig): Report {
                 for m in rest {
                     let why = m.db.lastRepairError()
                     views.add("node ${m.id} groups: ${m.db.describeGroups()}")
-                    views.add("node ${m.id} sees " + m.db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" ") + (if why != "" { " (its last repair failed: $why)" } else { "" }))
+                    views.add("node ${m.id} sees " + m.db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" ") + (if why != "" { " (its last repair failed: $why)" } else { "" }) + " [repair: ${m.db.lastRepairTrace()}]")
                 }
                 stats.failure("round $round: the ranges of lost node ${victim.id} were not copied back to ${c.factor} replicas (${views.join("; ")})")
             }
@@ -865,10 +867,13 @@ internal fun verify(db: ClusterDatabase, accounts: Int, opening: Int, sent: Map<
             if gap == 0 {
                 continue
             }
-            for id in acked {
-                let (a, b, amount) = sent[id] ?? (0, 0, 0)
+            // Every transfer sent with that amount, whatever its client
+            // was told: a refused or unknown one may have half landed.
+            for (id, sentOne) in sent {
+                let (a, b, amount) = sentOne
                 if amount == gap and (a == i or b == i) {
-                    suspects.add("transfer $id ($a to $b, $amount): ${notes.of(id)}")
+                    let told = if acked.contains(id) { "acknowledged" } else { "not acknowledged" }
+                    suspects.add("transfer $id ($a to $b, $amount, $told): ${notes.of(id)}")
                 }
             }
         }

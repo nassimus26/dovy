@@ -228,19 +228,37 @@ internal fun text(d: Datum): String = match d {
     Datum.B(v) -> if v { "true" } else { "false" }
 }
 
-// `like` with `%` and `_`.
-internal fun like(s: String, pattern: String): Bool {
+// `like` with `%` and `_`. A byte after `escape` (by default `\`, as in
+// PostgreSQL; -1 for none, from `escape ''`) stands for itself.
+internal fun like(s: String, pattern: String, escape: Int = 92): Bool {
     let a = s.bytes()
-    let p = pattern.bytes()
+    let raw = pattern.bytes()
+    // The pattern as bytes with a kind each: 0 a byte itself, 1 any one
+    // byte (`_`), 2 any run of bytes (`%`).
+    var p = List<u8>()
+    var kinds = List<Int>()
+    var k = 0
+    while k < raw.count {
+        let b = Int(raw[k])
+        if b == escape and k + 1 < raw.count {
+            p.add(raw[k + 1])
+            kinds.add(0)
+            k += 2
+            continue
+        }
+        p.add(raw[k])
+        kinds.add(if b == 95 { 1 } else if b == 37 { 2 } else { 0 })
+        k += 1
+    }
     var i = 0
     var j = 0
     var star = -1
     var mark = 0
     while i < a.count {
-        if j < p.count and (Int(p[j]) == 95 or p[j] == a[i]) {
+        if j < p.count and (kinds[j] == 1 or (kinds[j] == 0 and p[j] == a[i])) {
             i += 1
             j += 1
-        } else if j < p.count and Int(p[j]) == 37 {
+        } else if j < p.count and kinds[j] == 2 {
             star = j
             mark = i
             j += 1
@@ -252,7 +270,7 @@ internal fun like(s: String, pattern: String): Bool {
             return false
         }
     }
-    while j < p.count and Int(p[j]) == 37 {
+    while j < p.count and kinds[j] == 2 {
         j += 1
     }
     return j == p.count
@@ -391,7 +409,18 @@ internal fun eval(e: Expr, row: List<Datum>, scope: Scope, params: List<Datum>, 
                 if v[0].isNull or v[1].isNull {
                     return Ok(Datum.Null)
                 }
-                return Ok(Datum.B(like(text(v[0]), text(v[1]))))
+                var escape = 92
+                if v.count > 2 {
+                    if v[2].isNull {
+                        return Ok(Datum.Null)
+                    }
+                    let e = text(v[2]).bytes()
+                    if e.count > 1 {
+                        return Err(SqlError("invalid escape string: it must be empty or one character", "22025"))
+                    }
+                    escape = if e.count == 0 { -1 } else { Int(e[0]) }
+                }
+                return Ok(Datum.B(like(text(v[0]), text(v[1]), escape)))
             }
             if op == "=" or op == "<>" or op == "<" or op == "<=" or op == ">" or op == ">=" {
                 let c = compareValues(v[0], v[1]) ?? return Ok(Datum.Null)

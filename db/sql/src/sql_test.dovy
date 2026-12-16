@@ -814,3 +814,19 @@ test "concurrent updates of one row of a column table each see the last committe
     assert q(a, "select balance from acc where id = 1") == ["-99"]
     db.close()
 }
+
+test "like honours escape characters: a backslash by default, and the one ESCAPE names" {
+    let db = open("like-escape")
+    let s = Session(db)
+    _ = s.execute("create table words (w text)")
+    for w in ["100%", "1000", "a_b", "axb", "p!q"] {
+        _ = s.execute("insert into words values ('$w')")
+    }
+    assert q(s, "select w from words where w like '100\\%'") == ["100%"]
+    assert q(s, "select w from words where w like '100%' order by w") == ["100%", "1000"]
+    assert q(s, "select w from words where w like 'a\\_b'") == ["a_b"]
+    assert q(s, "select w from words where w like 'a!_b' escape '!'") == ["a_b"]
+    assert q(s, "select w from words where w like 'p!!q' escape '!'") == ["p!q"]
+    assert q(s, "select w from words where w like 'a_b' escape '' order by w") == ["a_b", "axb"]
+    assert q(s, "select w from words where w not like '%\\%' escape '\\' order by w") == ["1000", "a_b", "axb", "p!q"]
+}

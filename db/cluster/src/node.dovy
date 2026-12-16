@@ -232,6 +232,17 @@ shared class PeerList(first: List<RaftPeer>) {
 
     internal fun lastRepairError(): String = repairError
 
+    // What the last repair saw and did, for diagnostics.
+    var repairTrace = ""
+
+    internal fun noteTrace(t: String) {
+        repairTrace = t
+    }
+
+    internal fun lastRepairTrace(): String = repairTrace
+
+    internal fun leavingIds(): List<Int> = idsOf(leaving)
+
     internal fun due(now: Int, gap: Int): Bool {
         if now - repairedAt < gap {
             return false
@@ -1254,6 +1265,10 @@ pub shared class ClusterDatabase(
     // did not, or it ran none.
     pub fun lastRepairError(): String = known.lastRepairError()
 
+    // What this node's last repair saw (live, leaving and placeable nodes,
+    // the nodes it drained) and how many moves it made.
+    pub fun lastRepairTrace(): String = known.lastRepairTrace()
+
     // The database ids of the members this node sees alive.
     internal fun liveIds(): Set<Int> {
         var live = Set<Int>()
@@ -1277,6 +1292,7 @@ pub shared class ClusterDatabase(
             }
         }
         var moves = 0
+        known.noteTrace("live=${idsOf(live)} leaving=${known.leavingIds()} placeable=${known.placeable()} gone=${idsOf(gone)} (draining)")
         for n in gone {
             moves += drain(n)?
         }
@@ -1318,6 +1334,7 @@ pub shared class ClusterDatabase(
         // message left behind (a node a range left, one that was down)
         // catches up within a repair.
         tell(layout())
+        known.noteTrace("live=${idsOf(live)} leaving=${known.leavingIds()} placeable=${known.placeable()} gone=${idsOf(gone)} moves=$moves at ${__monotonicNanos() / 1000000} ms")
         return Ok(moves)
     }
 
@@ -2576,4 +2593,13 @@ internal shared class HeldEntries() {
         readySet.remove(group)
         byGroup.remove(group)
     }
+}
+
+// The ids of a set, in order, for diagnostics.
+internal fun idsOf(s: Set<Int>): List<Int> {
+    var out = List<Int>()
+    for x in s {
+        out.add(x)
+    }
+    return out.sorted()
 }
