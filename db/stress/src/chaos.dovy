@@ -609,7 +609,9 @@ pub fun clusterChaos(c: ChaosConfig): Report {
         var lastProblem = ""
         let end = now() + 20000000000
         while now() < end and not ok {
-            lastProblem = verify(m.db, c.accounts, opening, sent, acked, notes)
+            // A read that never ends is a freeze: it is reported with how
+            // the node's groups stand.
+            lastProblem = timeout<String>(30s) { verify(m.db, c.accounts, opening, sent, acked, notes) } ?? "reading the accounts did not end in 30 s; ${m.db.describeGroups()}"
             ok = lastProblem == ""
             if not ok {
                 sleep(200ms)
@@ -620,7 +622,17 @@ pub fun clusterChaos(c: ChaosConfig): Report {
         }
     }
     if c.appenders > 0 {
-        checkAppends(members.all(), rec, stats)
+        let checked = timeout<Bool>(120s) {
+            checkAppends(members.all(), rec, stats)
+            true
+        }
+        if checked == null {
+            var groups = List<String>()
+            for m in members.all() {
+                groups.add("node ${m.id}: ${m.db.describeGroups()}")
+            }
+            stats.failure("reading the lists did not end in 120 s: ${groups.join("; ")}")
+        }
     }
     stats.count("live nodes at the end", members.count())
     stats.count("transfers sent", sent.count)

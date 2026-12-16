@@ -1698,7 +1698,10 @@ pub shared class ClusterDatabase(
     // A node a range moved away from: stop its group and drop its copy.
     internal fun serveDrop(r: Request): Result<Bytes, String> {
         let req = binary.decode<SnapshotRequest>(r.payload).ok() ?? return Err("not a drop request")
-        service.drop(req.range)
+        // Its Raft log goes too: were the range to come back here, the
+        // old log would make this node ask the range's old members for
+        // votes before the leader reached it.
+        service.drop(req.range, erase = true)
         held.forget(req.range)
         let t = local.begin(Isolation.ReadCommitted)
         let raw = t.get(boundsKey(req.range)).ok() ?? null
