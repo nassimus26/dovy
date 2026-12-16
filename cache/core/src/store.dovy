@@ -347,6 +347,20 @@ pub shared class Store(databases: Int = 16) {
         return runOne(db, a, proto, now)
     }
 
+    // Runs pipelined commands under one hold of the lock, as Redis runs
+    // what one read brought; a bug in one answers that one with an error.
+    pub fun runBatch(db: Int, batch: List<List<Bytes>>, proto: Int): List<Reply> {
+        var out: List<Reply> = []
+        for a in batch {
+            let now = nowMillis()
+            out.add(match catchFailure({ runOne(db, a, proto, now) }) {
+                Ok(r) -> r
+                Err(f) -> err("internal error in '${text(a[0])}': ${f.message}")
+            })
+        }
+        return out
+    }
+
     // Runs a blocking command; when it finds nothing to take (or a key of
     // another type), `signal` is told of the next write, under the same
     // lock, so the command's own run never wakes it and no write is missed.
