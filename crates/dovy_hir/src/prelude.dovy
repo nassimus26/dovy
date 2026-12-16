@@ -5618,6 +5618,57 @@ pub annotation Renamed(from: String) on Field
 /// read and adds one, so two writers do not overwrite each other.
 pub annotation Version on Field
 
+/// Fields a repository writes itself (24.6): the time a row was inserted
+/// and last written, and who did it (`db.asAuditor`).
+pub annotation CreatedAt on Field
+
+pub annotation UpdatedAt on Field
+
+pub annotation CreatedBy on Field
+
+pub annotation UpdatedBy on Field
+
+/// A row type whose `delete` marks the row in its `@DeletedAt` field, and
+/// whose reads skip the rows marked so.
+pub annotation SoftDelete on Type
+
+pub annotation DeletedAt on Field
+
+/// The tenant a row belongs to: every query of its repository keeps to
+/// the tenant in context (`db.forTenant`).
+pub annotation TenantId on Field
+
+/// A method of a row type that gives the row to write before an insert,
+/// an update, or both.
+pub annotation BeforeInsert on Function
+
+pub annotation BeforeUpdate on Function
+
+pub annotation BeforeWrite on Function
+
+/// A trait whose methods without a body map one type to another (24.11):
+/// the compiler writes `<Trait>Impl()`, and a field nothing maps is an
+/// error. `strict` makes a source field nothing reads an error too.
+pub annotation Mapper(strict: Bool = false) on Type
+
+/// Rules of a mapping method, each `"field = path"` (a path into the
+/// source, `customer.name`) or `"field = method()"` (a method of the
+/// mapper, called with the sources).
+pub annotation Map(first: String, second: String = "", third: String = "", fourth: String = "", fifth: String = "", sixth: String = "", seventh: String = "", eighth: String = "") on Function
+
+/// Fields of the result a mapping method leaves to their defaults.
+pub annotation Ignore(first: String, second: String = "", third: String = "", fourth: String = "", fifth: String = "", sixth: String = "", seventh: String = "", eighth: String = "") on Function
+
+/// Fields of the source a strict mapper's method does not read.
+pub annotation IgnoreSource(first: String, second: String = "", third: String = "", fourth: String = "", fifth: String = "", sixth: String = "", seventh: String = "", eighth: String = "") on Function
+
+/// A mapping method that maps back what the named one maps.
+pub annotation InverseOf(name: String) on Function
+
+/// The parameter of a mapping method whose copy it returns, with the
+/// fields of the other parameters.
+pub annotation Target on Parameter
+
 /// The relations a repository method loads with its rows, as paths:
 /// `@Load("orders.lines", "profile")`.
 pub annotation Load(first: String, second: String = "", third: String = "", fourth: String = "") on Function

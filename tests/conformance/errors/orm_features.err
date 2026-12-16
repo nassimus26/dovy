@@ -1,0 +1,26 @@
+error: the repository `TwoVersionsRepo`: `TwoVersions` has two `@Version` fields, `v1` and `v2`: a row has one version
+  --> orm_features.dovy:17:7
+   |
+17 | trait TwoVersionsRepo : Crud<TwoVersions, Int> {
+   |       ^^^^^^^^^^^^^^^
+error: the repository `TextVersionRepo`: the `@Version` field `v` of `TextVersion` has the type `String`: a version is an `Int`
+  --> orm_features.dovy:24:7
+   |
+24 | trait TextVersionRepo : Crud<TextVersion, Int> {
+   |       ^^^^^^^^^^^^^^^
+error: the repository `NoMarkRepo`: `NoMark` is `@SoftDelete`, so a field says when a row was deleted: add `@DeletedAt deletedAt: Instant? = null`
+  --> orm_features.dovy:32:7
+   |
+32 | trait NoMarkRepo : Crud<NoMark, Int> {
+   |       ^^^^^^^^^^
+error: the repository `UnmarkedRepo`: the `@DeletedAt` field `deletedAt` of `Unmarked` is for a type marked `@SoftDelete`
+  --> orm_features.dovy:39:7
+   |
+39 | trait UnmarkedRepo : Crud<Unmarked, Int> {
+   |       ^^^^^^^^^^^^
+error: the repository `BadStampRepo`: the `@CreatedAt` field `createdAt` of `BadStamp` has the type `Int`: it is an `Instant`
+  --> orm_features.dovy:46:7
+   |
+46 | trait BadStampRepo : Crud<BadStamp, Int> {
+   |       ^^^^^^^^^^^^
+error: could not compile `orm_features`: 5 errors

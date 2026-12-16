@@ -40,6 +40,7 @@ pub mod manifest;
 mod names;
 mod packages;
 mod reflect;
+mod mapper;
 mod repo;
 mod replicated;
 pub mod schema;

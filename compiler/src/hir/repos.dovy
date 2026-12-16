@@ -16,7 +16,15 @@ import syntax.{Tree, Kind}
 // A field of a row type, as written; `path` is how it is read from a
 // row: `address.city` for the column `addressCity` of an `@Embedded`
 // value.
-internal value Field(name: String, ty: String, id: Bool, generated: Bool, version: Bool, path: String)
+internal value Field(name: String, ty: String, id: Bool, generated: Bool, version: Bool, path: String, role: String)
+
+// The annotations that give a field its role: what the repository writes
+// into it (24.6).
+internal const ROLES: List<String> = ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "DeletedAt", "TenantId"]
+
+// A lifecycle hook of a row type: a method marked `@BeforeInsert`,
+// `@BeforeUpdate` or `@BeforeWrite`, and whether it returns a `Result`.
+internal value Hook(kind: String, name: String, result: Bool)
 
 // A relation of a row type: `@HasMany`, `@HasOne`, `@BelongsTo` or
 // `@ManyToMany`.
@@ -39,7 +47,7 @@ internal fun relTarget(r: Relation): String {
 
 // A row type: its table, its columns (every field but the relations), its
 // relations, and every field's name in order, for the constructor.
-internal value RowType(table: String?, fields: List<Field>, rels: List<Relation>, order: List<String>)
+internal value RowType(table: String?, fields: List<Field>, rels: List<Relation>, order: List<String>, soft: Bool, hooks: List<Hook>)
 
 internal fun rowKey(rt: RowType): Int {
     var i = 0
@@ -203,7 +211,7 @@ fun argGiven(tree: Tree, a: Int, name: String): String? {
 }
 
 // Every string given to an annotation, in order.
-fun argStrings(tree: Tree, a: Int): List<String> {
+internal fun argStrings(tree: Tree, a: Int): List<String> {
     var out: List<String> = []
     var at = a + 1
     while at < tree.afters[a] {
@@ -291,9 +299,41 @@ fun rowTypeIn(files: List<Tree>, name: String, prefix: String, path: String, dep
                 let idAt = annotationNamed(tree, f, "Id")
                 let generated = idAt >= 0 and noSpaces(tree.textOf(idAt)).contains("generated=true")
                 let version = annotationNamed(tree, f, "Version") >= 0
-                fields.add(Field(column, ty, idAt >= 0, generated, version, at))
+                var role = ""
+                for r in ROLES {
+                    if annotationNamed(tree, f, r) >= 0 {
+                        role = r
+                        break
+                    }
+                }
+                fields.add(Field(column, ty, idAt >= 0, generated, version, at, role))
             }
-            return RowType(table, fields, rels, order)
+            let soft = annotationNamed(tree, decl, "SoftDelete") >= 0
+            var hooks: List<Hook> = []
+            let body = tree.child(decl, Kind.BODY)
+            for member in (if body >= 0 then tree.nodes(body) else []) {
+                if tree.kinds[member] != Kind.FUN_DECL {
+                    continue
+                }
+                var kind = ""
+                for k in ["BeforeInsert", "BeforeUpdate", "BeforeWrite"] {
+                    if annotationNamed(tree, member, k) >= 0 {
+                        kind = k
+                        break
+                    }
+                }
+                if kind == "" {
+                    continue
+                }
+                let fname = nameOf(tree, member) ?? continue
+                let retAt = tree.child(member, Kind.RET_TYPE)
+                var ret = if retAt >= 0 then tree.textOf(retAt).trim() else ""
+                while ret.startsWith(":") {
+                    ret = ret.drop(1)
+                }
+                hooks.add(Hook(kind, fname, ret.trim().startsWith("Result")))
+            }
+            return RowType(table, fields, rels, order, soft, hooks)
         }
     }
     return null
@@ -601,7 +641,7 @@ fun baseType(ty: String): String {
     return t.trim()
 }
 
-fun deriveQuery(name: String, row: String, table: String, fields: List<Field>, params: List<MethodParam>, columns: String): DeriveResult {
+fun deriveQuery(name: String, row: String, table: String, fields: List<Field>, params: List<MethodParam>, columns: String, scope: Scope, soft: String): DeriveResult {
     var words: List<String> = []
     for f in fields {
         words.add(f.name)
@@ -722,7 +762,20 @@ fun deriveQuery(name: String, row: String, table: String, fields: List<Field>, p
         i += 1
     }
     let w = wheres.build()
-    let filter = if w == "" then "" else " where $w"
+    // The conditions of the type's scope (24.6) go after the name's.
+    let deleting = q.verb == "delete"
+    let extra = if not deleting or soft != "" then scope.read else scope.write
+    var conds: List<String> = []
+    if w != "" {
+        conds.add(if extra.count > 0 and w.contains(" or ") then "($w)" else w)
+    }
+    for c in extra {
+        conds.add(c)
+    }
+    if scope.tenant {
+        bound.add("db.currentTenant()?")
+    }
+    let filter = if conds.count == 0 then "" else " where ${conds.join(" and ")}"
     let orderSql = if orders.count == 0 then "" else " order by ${orders.join(", ")}"
     let limitSql = if q.limit >= 0 then " limit ${q.limit}" else ""
     var text = ""
@@ -731,7 +784,16 @@ fun deriveQuery(name: String, row: String, table: String, fields: List<Field>, p
     } else if q.verb == "exists" {
         text = "select $columns from $table$filter limit 1"
     } else if q.verb == "delete" {
-        text = "delete from $table$filter"
+        if soft != "" {
+            var withNow: List<String> = ["sql.toValue(db.now())"]
+            for b in bound {
+                withNow.add(b)
+            }
+            bound = withNow
+            text = "update $table set $soft = ?$filter"
+        } else {
+            text = "delete from $table$filter"
+        }
     } else {
         let d = if q.distinct then "distinct " else ""
         text = "select $d$columns from $table$filter$orderSql$limitSql"
@@ -783,8 +845,8 @@ fun namedParams(text: String): NamedParams {
 
 // The methods a repository trait gets from `Crud<T, K>`, as the text of a
 // trait.
-fun crudSignatures(row: String, key: String): String =
-    "trait Inherited {\n    fun find(id: $key): Result<$row?>\n    fun get(id: $key): Result<$row>\n    fun all(): Result<List<$row>>\n    fun insert(x: $row): Result<$row>\n    fun update(x: $row): Result<Unit>\n    fun save(x: $row): Result<$row>\n    fun delete(id: $key): Result<Bool>\n    fun count(): Result<Int>\n    fun exists(id: $key): Result<Bool>\n    fun insertAll(xs: List<$row>): Result<List<$row>>\n    fun deleteAll(ids: List<$key>): Result<Int>\n    fun load(x: $row, path: String): Result<$row>\n    fun query(): sql.Query<$row>\n}\n"
+fun crudSignatures(row: String, key: String, soft: Bool): String =
+    "trait Inherited {\n    fun find(id: $key): Result<$row?>\n    fun get(id: $key): Result<$row>\n    fun all(): Result<List<$row>>\n    fun insert(x: $row): Result<$row>\n    fun update(x: $row): Result<Unit>\n    fun save(x: $row): Result<$row>\n    fun delete(id: $key): Result<Bool>\n    fun remove(x: $row): Result<Bool>\n${if soft then "    fun restore(id: $key): Result<Bool>\n    fun purge(id: $key): Result<Bool>\n    fun allDeleted(): Result<List<$row>>\n" else ""}    fun count(): Result<Int>\n    fun exists(id: $key): Result<Bool>\n    fun insertAll(xs: List<$row>): Result<List<$row>>\n    fun deleteAll(ids: List<$key>): Result<Int>\n    fun load(x: $row, path: String): Result<$row>\n    fun query(): sql.Query<$row>\n}\n"
 
 // The members `DocumentRepository<row, key>` gives the trait.
 fun documentSignatures(row: String, key: String): String =
@@ -887,7 +949,8 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>, schema: Schema): G
         let p = parentNamed(tree, decl, ["Crud", "Paging", "Repository"])
         if p != null {
             if p.last != "Repository" and rowType(files, p.row) != null {
-                var sigs = crudSignatures(p.row, p.key)
+                let soft = (rowType(files, p.row)?.soft) ?? false
+                var sigs = crudSignatures(p.row, p.key, soft)
                 if isPaging(tree, decl) {
                     let row = p.row
                     sigs = replaceFirst(sigs, "}\n", "    fun page(page: sql.Page): Result<sql.PageOf<$row>>\n    fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<$row>>\n    fun allSorted(sort: sql.Sort): Result<List<$row>>\n}\n")
@@ -1019,7 +1082,11 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
         if id < 0 {
             return repoError("`Crud` needs the key of `$row`: mark one field `@Id`")
         }
-        methods.add(crudMethods(row, key, table, rt.fields, id, ownedOf(rt).count > 0))
+        let rolesError = checkRoles(row, rt)
+        if rolesError != "" {
+            return repoError(rolesError)
+        }
+        methods.add(crudMethods(row, key, table, rt, id, ownedOf(rt).count > 0))
         let ownedError = ownedFunctions(loaders, row, rt, files)
         if ownedError != "" {
             return repoError(ownedError)
@@ -1027,9 +1094,12 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
         for f in loaders.owned {
             methods.add(f)
         }
+        let scope = scopeOf(rt)
+        let whr = scope.whr(true)
+        let plist = scope.list()
         if isPaging(tree, decl) {
             let idc = rt.fields[id].name
-            methods.add("    pub fun page(page: sql.Page): Result<sql.PageOf<$row>> {\n        return Ok(sql.pageOf<$row>(db, \"select $cols from $table order by $idc\", \"select count(*) from $table\", [], page)?)\n    }\n\n    pub fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<$row>> {\n        let text = sql.sorted<$row>(\"select $cols from $table order by $idc\", sort)?\n        return Ok(sql.pageOf<$row>(db, text, \"select count(*) from $table\", [], page)?)\n    }\n\n    pub fun allSorted(sort: sql.Sort): Result<List<$row>> {\n        let text = sql.sorted<$row>(\"select $cols from $table order by $idc\", sort)?\n        return Ok(sql.list<$row>(db, text, [])?)\n    }\n")
+            methods.add("    pub fun page(page: sql.Page): Result<sql.PageOf<$row>> {\n        return Ok(sql.pageOf<$row>(db, \"select $cols from $table$whr order by $idc\", \"select count(*) from $table$whr\", [$plist], page)?)\n    }\n\n    pub fun pageSorted(page: sql.Page, sort: sql.Sort): Result<sql.PageOf<$row>> {\n        let text = sql.sorted<$row>(\"select $cols from $table$whr order by $idc\", sort)?\n        return Ok(sql.pageOf<$row>(db, text, \"select count(*) from $table$whr\", [$plist], page)?)\n    }\n\n    pub fun allSorted(sort: sql.Sort): Result<List<$row>> {\n        let text = sql.sorted<$row>(\"select $cols from $table$whr order by $idc\", sort)?\n        return Ok(sql.list<$row>(db, text, [$plist])?)\n    }\n")
         }
         // `load(x, path)`: each relation, and each of theirs.
         var arms = StringBuilder()
@@ -1054,7 +1124,7 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             allArms.append("        if path == \"$path\" {\n            return Ok($f(xs)?)\n        }\n")
         }
         methods.add("    pub fun load(x: $row, path: String): Result<$row> {\n${arms.build()}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`$row` has no relation `\$path`\"))\n    }\n")
-        methods.add("    fun __loadAll(xs: List<$row>, path: String): Result<List<$row>> {\n${allArms.build()}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`$row` has no relation `\$path`\"))\n    }\n\n    pub fun query(): sql.Query<$row> = sql.Query(db, \"$table\", \"$cols\", { rows -> sql.decodeAll<$row>(rows) }, { xs, path -> __loadAll(xs, path) })\n")
+        methods.add("    fun __loadAll(xs: List<$row>, path: String): Result<List<$row>> {\n${allArms.build()}        return Err(sql.DbError(sql.DbErrorKind.Mapping, \"`$row` has no relation `\$path`\"))\n    }\n\n    pub fun query(): sql.Query<$row> = sql.Query(db, \"$table\", \"$cols\", { rows -> sql.decodeAll<$row>(rows) }, { xs, path -> __loadAll(xs, path) }${queryArgs(rt)})\n")
     }
     let body = tree.child(decl, Kind.BODY)
     let members = if body >= 0 then tree.nodes(body) else []
@@ -1185,7 +1255,8 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
             if qps.count > 0 and (qps[qps.count - 1].ty.trim() == "Page" or qps[qps.count - 1].ty.trim() == "sql.Page") {
                 page = qps.removeLast()
             }
-            let result = deriveQuery(fname, row, table, rt.fields, qps, proj)
+            let softAt = softField(rt)
+            let result = deriveQuery(fname, row, table, rt.fields, qps, proj, scopeOf(rt), if softAt != null then softAt.name else "")
             let d = result.derived
             if d == null {
                 loaders.fail(result.error)
@@ -1269,98 +1340,389 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
     return RepoText("\n// Generated for `@Repository` on `$name` (chapter 24.6).\npub class ${name}Impl(pub db: sql.Database) : $name {\n${methods.join("\n")}}\n", "")
 }
 
-// The bodies of inserting and updating one row `x` of `row` in `table`.
-fun writeBodies(row: String, table: String, fields: List<Field>, k: Int): List<String> {
+// Check what `@Version`, the roles of fields (`@CreatedAt`...), `@SoftDelete`
+// and the hooks of a row type ask of it (24.6): an error, or "".
+fun checkRoles(row: String, rt: RowType): String {
+    var versions: List<Field> = []
+    for f in rt.fields {
+        if f.version {
+            versions.add(f)
+        }
+    }
+    if versions.count > 1 {
+        return "`$row` has two `@Version` fields, `${versions[0].path}` and `${versions[1].path}`: a row has one version"
+    }
+    if versions.count == 1 {
+        let v = versions[0]
+        if v.path.contains(".") {
+            return "the `@Version` field `${v.path}` of `$row` is inside an `@Embedded` value: put it on the row"
+        }
+        if v.id {
+            return "the `@Version` field `${v.path}` of `$row` is its key: a version is a field of its own"
+        }
+        if v.ty.trim() != "Int" {
+            return "the `@Version` field `${v.path}` of `$row` has the type `${v.ty.trim()}`: a version is an `Int`"
+        }
+    }
+    for role in ROLES {
+        var with: List<Field> = []
+        for f in rt.fields {
+            if f.role == role {
+                with.add(f)
+            }
+        }
+        if with.count > 1 {
+            return "`$row` has two `@$role` fields, `${with[0].path}` and `${with[1].path}`"
+        }
+        if with.count == 0 {
+            continue
+        }
+        let f = with[0]
+        if f.path.contains(".") {
+            return "the `@$role` field `${f.path}` of `$row` is inside an `@Embedded` value: put it on the row"
+        }
+        let ty = f.ty.trim()
+        var want = ""
+        if (role == "CreatedAt" or role == "UpdatedAt") and stripNullable(ty) != "Instant" {
+            want = "an `Instant`"
+        } else if (role == "CreatedBy" or role == "UpdatedBy") and stripNullable(ty) != "String" {
+            want = "a `String` or `String?`"
+        } else if role == "DeletedAt" and ty != "Instant?" {
+            want = "an `Instant?`, null until the row is deleted"
+        }
+        if want != "" {
+            return "the `@$role` field `${f.path}` of `$row` has the type `$ty`: it is $want"
+        }
+        if f.id {
+            return "the `@$role` field `${f.path}` of `$row` is its key"
+        }
+    }
+    let deleted = roleField(rt, "DeletedAt")
+    if rt.soft and deleted == null {
+        return "`$row` is `@SoftDelete`, so a field says when a row was deleted: add `@DeletedAt deletedAt: Instant? = null`"
+    }
+    if not rt.soft and deleted != null {
+        return "the `@DeletedAt` field `${deleted.path}` of `$row` is for a type marked `@SoftDelete`"
+    }
+    return ""
+}
+
+// `ty` without the `?` at its end, trimmed.
+fun stripNullable(ty: String): String {
+    var t = ty
+    while t.endsWith("?") {
+        t = t.__slice(0, t.byteCount - 1)
+    }
+    return t.trim()
+}
+
+// The field of `rt` with this role, if any.
+internal fun roleField(rt: RowType, role: String): Field? {
+    for f in rt.fields {
+        if f.role == role {
+            return f
+        }
+    }
+    return null
+}
+
+// The `@DeletedAt` field of a `@SoftDelete` type, if any.
+fun softField(rt: RowType): Field? = if rt.soft then roleField(rt, "DeletedAt") else null
+
+// The row as the hooks of `kind` give it, from `x`.
+fun hooked(rt: RowType, kind: String): String {
+    var out = "x"
+    for h in rt.hooks {
+        if h.kind == kind or h.kind == "BeforeWrite" {
+            out = "$out.${h.name}()${if h.result then "?" else ""}"
+        }
+    }
+    return out
+}
+
+// The conditions a repository adds to the SQL it writes for a row type
+// (24.6): reads skip soft-deleted rows and keep to the tenant in context;
+// writes keep to the tenant.
+internal value Scope(read: List<String>, write: List<String>, tenant: Bool) {
+    // ` and c1 and c2`, after a condition.
+    internal fun andText(reading: Bool): String {
+        let b = StringBuilder()
+        for c in (if reading then read else write) {
+            b.append(" and $c")
+        }
+        return b.build()
+    }
+
+    // ` where c1 and c2`, or nothing.
+    internal fun whr(reading: Bool): String {
+        let c = if reading then read else write
+        return if c.count == 0 then "" else " where ${c.join(" and ")}"
+    }
+
+    // `, db.currentTenant()?`, after a parameter.
+    internal fun params(): String = if tenant then ", db.currentTenant()?" else ""
+
+    // The parameters alone.
+    internal fun list(): String = if tenant then "db.currentTenant()?" else ""
+}
+
+fun scopeOf(rt: RowType): Scope {
+    var read: List<String> = []
+    var write: List<String> = []
+    let d = softField(rt)
+    if d != null {
+        read.add("${d.name} is null")
+    }
+    let t = roleField(rt, "TenantId")
+    if t != null {
+        read.add("${t.name} = ?")
+        write.add("${t.name} = ?")
+    }
+    return Scope(read, write, t != null)
+}
+
+// The named arguments `query()` gives `sql.Query` for the columns of a row
+// type's roles, after a comma, or nothing.
+fun queryArgs(rt: RowType): String {
+    let b = StringBuilder()
+    for f in rt.fields {
+        if f.version {
+            b.append(", version = \"${f.name}\"")
+            break
+        }
+    }
+    let u = roleField(rt, "UpdatedAt")
+    if u != null {
+        b.append(", stamped = \"${u.name}\"")
+    }
+    let d = softField(rt)
+    if d != null {
+        b.append(", softDelete = \"${d.name}\"")
+    }
+    let t = roleField(rt, "TenantId")
+    if t != null {
+        b.append(", tenant = \"${t.name}\"")
+    }
+    return b.build()
+}
+
+fun hasRole(rt: RowType, role: String): Bool = roleField(rt, role) != null
+
+// What is read once, before a write's statement.
+fun stampLines(rt: RowType, at: List<String>, by: List<String>, scope: Scope): List<String> {
+    var h: List<String> = []
+    var anyAt = false
+    for r in at {
+        anyAt = anyAt or hasRole(rt, r)
+    }
+    if anyAt {
+        h.add("let now = db.now()")
+    }
+    var anyBy = false
+    for r in by {
+        anyBy = anyBy or hasRole(rt, r)
+    }
+    if anyBy {
+        h.add("let who = db.currentAuditor()")
+    }
+    if scope.tenant {
+        h.add("let tenant = db.currentTenant()?")
+    }
+    return h
+}
+
+// The value written into column `i` on insert.
+fun insertedValue(fields: List<Field>, i: Int): String {
+    let role = fields[i].role
+    if role == "CreatedAt" or role == "UpdatedAt" {
+        return "sql.toValue(now)"
+    }
+    if role == "CreatedBy" or role == "UpdatedBy" {
+        return "sql.toValue(who)"
+    }
+    if role == "TenantId" {
+        return "tenant"
+    }
+    return "v[$i]"
+}
+
+// The row as written: `w` with what the repository wrote into it.
+fun writtenRow(fields: List<Field>, roles: List<String>, version: Bool): String {
+    var changes: List<String> = []
+    for f in fields {
+        if version and f.version {
+            changes.add("${f.path} = w.${f.path} + 1")
+        }
+        if roles.contains(f.role) {
+            var v = ""
+            if f.role == "CreatedAt" or f.role == "UpdatedAt" {
+                v = "now"
+            } else if f.role == "CreatedBy" or f.role == "UpdatedBy" {
+                v = "who"
+            } else {
+                v = "sql.fromValue<${f.ty.trim()}>(tenant, \"${f.name}\")?"
+            }
+            changes.add("${f.path} = $v")
+        }
+    }
+    return if changes.count == 0 then "w" else "w.copy(${changes.join(", ")})"
+}
+
+// The bodies of inserting and updating one row `x` of `row` in `table`:
+// the update gives the row as written.
+fun writeBodies(row: String, table: String, rt: RowType, k: Int): List<String> {
+    let fields = rt.fields
     let id = fields[k].name
     var cols: List<String> = []
     for f in fields {
         cols.add(f.name)
     }
     let all = cols.join(", ")
-    var others: List<Int> = []
+    let scope = scopeOf(rt)
+    var head: List<String> = ["let w = ${hooked(rt, "BeforeInsert")}"]
+    for l in stampLines(rt, ["CreatedAt", "UpdatedAt"], ["CreatedBy", "UpdatedBy"], scope) {
+        head.add(l)
+    }
+    head.add("let v = sql.values(w)")
+    let insertHead = head.join("\n        ")
+    var insert = ""
+    if fields[k].generated {
+        var oc: List<String> = []
+        var om: List<String> = []
+        var ov: List<String> = []
+        var i = 0
+        while i < fields.count {
+            if i != k {
+                oc.add(cols[i])
+                om.add("?")
+                ov.add(insertedValue(fields, i))
+            }
+            i += 1
+        }
+        insert = "$insertHead\n        let key = sql.inserted(db, \"insert into $table (${oc.join(", ")}) values (${om.join(", ")})\", [${ov.join(", ")}], \"$id\")?\n        return Ok(sql.exactlyOne<$row>(db, \"select $all from $table where $id = ?\", [sql.SqlValue.Integer(key)])?)"
+    } else {
+        var am: List<String> = []
+        var av: List<String> = []
+        var i = 0
+        while i < fields.count {
+            am.add("?")
+            av.add(insertedValue(fields, i))
+            i += 1
+        }
+        insert = "$insertHead\n        sql.changed(db, \"insert into $table ($all) values (${am.join(", ")})\", [${av.join(", ")}])?\n        return Ok(${writtenRow(fields, ["CreatedAt", "UpdatedAt", "CreatedBy", "UpdatedBy", "TenantId"], false)})"
+    }
+    // The update writes every column but the key and what only an insert
+    // writes; the version goes up by one.
+    var uhead: List<String> = ["let w = ${hooked(rt, "BeforeUpdate")}"]
+    for l in stampLines(rt, ["UpdatedAt"], ["UpdatedBy"], scope) {
+        uhead.add(l)
+    }
+    uhead.add("let v = sql.values(w)")
+    var sets: List<String> = []
+    var vals: List<String> = []
     var version = -1
     var i = 0
     while i < fields.count {
-        if i != k {
-            others.add(i)
-        }
-        if version < 0 and fields[i].version {
+        let f = fields[i]
+        if version < 0 and f.version {
             version = i
         }
+        if i != k and f.role != "CreatedAt" and f.role != "CreatedBy" and f.role != "TenantId" {
+            sets.add("${cols[i]} = ?")
+            if f.version {
+                vals.add("sql.SqlValue.Integer(w.${f.path} + 1)")
+            } else if f.role == "UpdatedAt" {
+                vals.add("sql.toValue(now)")
+            } else if f.role == "UpdatedBy" {
+                vals.add("sql.toValue(who)")
+            } else {
+                vals.add("v[$i]")
+            }
+        }
         i += 1
     }
-    var otherCols: List<String> = []
-    var otherVals: List<String> = []
-    var sets: List<String> = []
-    for o in others {
-        otherCols.add(cols[o])
-        otherVals.add("v[$o]")
-        sets.add("${cols[o]} = ?")
-    }
-    var allVals: List<String> = []
-    var marksAll: List<String> = []
-    i = 0
-    while i < fields.count {
-        allVals.add("v[$i]")
-        marksAll.add("?")
-        i += 1
-    }
-    var marksOthers: List<String> = []
-    for o in others {
-        marksOthers.add("?")
-    }
-    let byId = "select $all from $table where $id = ?"
-    var update = ""
+    vals.add("v[$k]")
+    var cond = "$id = ?"
     if version >= 0 {
-        var vals: List<String> = []
-        for o in others {
-            vals.add(if o == version then "sql.SqlValue.Integer(x.${fields[version].path} + 1)" else "v[$o]")
-        }
-        let ver = fields[version].name
-        update = "let v = sql.values(x)\n        let n = sql.changed(db, \"update $table set ${sets.join(", ")} where $id = ? and $ver = ?\", [${vals.join(", ")}, v[$k], v[$version]])?\n        if n == 0 {\n            if sql.exists(db, \"select $id from $table where $id = ?\", [v[$k]])? {\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `$table` with the key \${v[$k].show()} was changed since it was read\"))\n            }\n            return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `$table` has the key \${v[$k].show()}\"))\n        }\n        return Ok(())"
-    } else {
-        var lead = StringBuilder()
-        for v in otherVals {
-            lead.append("$v, ")
-        }
-        update = "let v = sql.values(x)\n        let n = sql.changed(db, \"update $table set ${sets.join(", ")} where $id = ?\", [${lead.build()}v[$k]])?\n        if n == 0 {\n            return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `$table` has the key \${v[$k].show()}\"))\n        }\n        return Ok(())"
+        cond = "$cond and ${fields[version].name} = ?"
+        vals.add("v[$version]")
     }
-    var insert = ""
-    if fields[k].generated {
-        insert = "let v = sql.values(x)\n        let key = sql.inserted(db, \"insert into $table (${otherCols.join(", ")}) values (${marksOthers.join(", ")})\", [${otherVals.join(", ")}], \"$id\")?\n        return Ok(sql.exactlyOne<$row>(db, \"$byId\", [sql.SqlValue.Integer(key)])?)"
-    } else {
-        insert = "let v = sql.values(x)\n        sql.changed(db, \"insert into $table ($all) values (${marksAll.join(", ")})\", [${allVals.join(", ")}])?\n        return Ok(x)"
+    if scope.tenant {
+        vals.add("tenant")
     }
+    cond = cond + scope.andText(false)
+    let missing = "return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `$table` has the key \${v[$k].show()}\"))"
+    var onNone = missing
+    if version >= 0 {
+        let t = if scope.tenant then ", tenant" else ""
+        onNone = "if sql.exists(db, \"select $id from $table where $id = ?${scope.andText(false)}\", [v[$k]$t])? {\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `$table` with the key \${v[$k].show()} was changed since it was read\"))\n            }\n            $missing"
+    }
+    let update = "${uhead.join("\n        ")}\n        let n = sql.changed(db, \"update $table set ${sets.join(", ")} where $cond\", [${vals.join(", ")}])?\n        if n == 0 {\n            $onNone\n        }\n        return Ok(${writtenRow(fields, ["UpdatedAt", "UpdatedBy"], version >= 0)})"
     return [insert, update]
 }
 
-fun crudMethods(row: String, key: String, table: String, fields: List<Field>, k: Int, owned: Bool): String {
+fun crudMethods(row: String, key: String, table: String, rt: RowType, k: Int, owned: Bool): String {
+    let fields = rt.fields
     let id = fields[k].name
+    let idp = fields[k].path
     var cols: List<String> = []
     for f in fields {
         cols.add(f.name)
     }
     let all = cols.join(", ")
-    let byId = "select $all from $table where $id = ?"
-    let bodies = writeBodies(row, table, fields, k)
+    let scope = scopeOf(rt)
+    let rand = scope.andText(true)
+    let wand = scope.andText(false)
+    let ps = scope.params()
+    let list = scope.list()
+    let byId = "select $all from $table where $id = ?$rand"
+    let bodies = writeBodies(row, table, rt, k)
     let ty = upperFirst(row)
+    let soft = softField(rt)
     var insert = bodies[0]
-    var update = bodies[1]
-    var savedUpdate = "update(x)?\n            return Ok(x)"
-    var dropOne = ""
-    var dropAll = ""
-    var rowFns = ""
+    var update = "__update$ty(x)?\n        return Ok(())"
+    var savedUpdate = "return Ok(__update$ty(x)?)"
     // With owned relations, the rows of the aggregate are written after
-    // the row itself, and deleted before it.
+    // the row itself, and deleted before it (not when the row is only
+    // marked deleted: its owned rows stay with it).
     if owned {
         insert = "let saved = __insert$ty(x)?\n        return Ok(__owned$ty(x, saved)?)"
-        update = "__update$ty(x)?\n        __owned$ty(x, x)?\n        return Ok(())"
-        savedUpdate = "__update$ty(x)?\n            return Ok(__owned$ty(x, x)?)"
-        dropOne = "__dropOwned$ty([sql.toValue(id)])?\n        "
-        dropAll = "var keys: List<sql.SqlValue> = []\n        for i in ids {\n            keys.add(sql.toValue(i))\n        }\n        if keys.count > 0 {\n            __dropOwned$ty(keys)?\n        }\n        "
-        rowFns = "\n    fun __insert$ty(x: $row): Result<$row> {\n        ${bodies[0]}\n    }\n\n    fun __update$ty(x: $row): Result<Unit> {\n        ${bodies[1]}\n    }\n"
+        update = "let saved = __update$ty(x)?\n        __owned$ty(x, saved)?\n        return Ok(())"
+        savedUpdate = "let saved = __update$ty(x)?\n            return Ok(__owned$ty(x, saved)?)"
     }
-    return "    pub fun find(id: $key): Result<$row?> {\n        return Ok(sql.one<$row>(db, \"$byId\", [sql.toValue(id)])?)\n    }\n\n    pub fun get(id: $key): Result<$row> {\n        return Ok(sql.exactlyOne<$row>(db, \"$byId\", [sql.toValue(id)])?)\n    }\n\n    pub fun all(): Result<List<$row>> {\n        return Ok(sql.list<$row>(db, \"select $all from $table order by $id\", [])?)\n    }\n\n    pub fun insert(x: $row): Result<$row> {\n        $insert\n    }\n\n    pub fun update(x: $row): Result<Unit> {\n        $update\n    }\n\n    pub fun save(x: $row): Result<$row> {\n        let v = sql.values(x)\n        if sql.exists(db, \"select $id from $table where $id = ?\", [v[$k]])? {\n            $savedUpdate\n        }\n        return insert(x)\n    }\n\n    pub fun delete(id: $key): Result<Bool> {\n        ${dropOne}return Ok(sql.changed(db, \"delete from $table where $id = ?\", [sql.toValue(id)])? > 0)\n    }\n\n    pub fun count(): Result<Int> {\n        return Ok(sql.number(db, \"select count(*) from $table\", [])?)\n    }\n\n    pub fun exists(id: $key): Result<Bool> {\n        return Ok(sql.exists(db, \"select $id from $table where $id = ?\", [sql.toValue(id)])?)\n    }\n\n    pub fun insertAll(xs: List<$row>): Result<List<$row>> {\n        var out: List<$row> = []\n        for x in xs {\n            out.add(insert(x)?)\n        }\n        return Ok(out)\n    }\n\n    pub fun deleteAll(ids: List<$key>): Result<Int> {\n        ${dropAll}return Ok(sql.changed(db, \"delete from $table where $id in (?)\", [sql.toValue(ids)])?)\n    }\n$rowFns"
+    let dropOne = if owned then "__dropOwned$ty([sql.toValue(id)])?\n        " else ""
+    let dropAll = if owned then "var keys: List<sql.SqlValue> = []\n        for i in ids {\n            keys.add(sql.toValue(i))\n        }\n        if keys.count > 0 {\n            __dropOwned$ty(keys)?\n        }\n        " else ""
+    var deleteOne = ""
+    var deleteAll = ""
+    if soft != null {
+        let d = soft.name
+        deleteOne = "return Ok(sql.changed(db, \"update $table set $d = ? where $id = ? and $d is null$wand\", [sql.toValue(db.now()), sql.toValue(id)$ps])? > 0)"
+        deleteAll = "return Ok(sql.changed(db, \"update $table set $d = ? where $id in (?) and $d is null$wand\", [sql.toValue(db.now()), sql.toValue(ids)$ps])?)"
+    } else {
+        deleteOne = "${dropOne}return Ok(sql.changed(db, \"delete from $table where $id = ?$wand\", [sql.toValue(id)$ps])? > 0)"
+        deleteAll = "${dropAll}return Ok(sql.changed(db, \"delete from $table where $id in (?)$wand\", [sql.toValue(ids)$ps])?)"
+    }
+    // `remove(x)`: the row as read, refused when its version changed.
+    var checked = ""
+    var i = 0
+    while i < fields.count {
+        if fields[i].version {
+            checked = "let v = sql.values(x)\n        if not sql.exists(db, \"select $id from $table where $id = ? and ${fields[i].name} = ?$wand\", [v[$k], v[$i]$ps])? {\n            if sql.exists(db, \"select $id from $table where $id = ?$wand\", [v[$k]$ps])? {\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `$table` with the key \${v[$k].show()} was changed since it was read\"))\n            }\n            return Ok(false)\n        }\n        "
+            break
+        }
+        i += 1
+    }
+    var softFns = ""
+    if soft != null {
+        let d = soft.name
+        softFns = "\n    pub fun restore(id: $key): Result<Bool> {\n        return Ok(sql.changed(db, \"update $table set $d = null where $id = ?$wand\", [sql.toValue(id)$ps])? > 0)\n    }\n\n    pub fun purge(id: $key): Result<Bool> {\n        ${dropOne}return Ok(sql.changed(db, \"delete from $table where $id = ?$wand\", [sql.toValue(id)$ps])? > 0)\n    }\n\n    pub fun allDeleted(): Result<List<$row>> {\n        return Ok(sql.list<$row>(db, \"select $all from $table where $d is not null$wand order by $id\", [$list])?)\n    }\n"
+    }
+    var rowFns = "\n    fun __update$ty(x: $row): Result<$row> {\n        ${bodies[1]}\n    }\n"
+    if owned {
+        rowFns = "\n    fun __insert$ty(x: $row): Result<$row> {\n        ${bodies[0]}\n    }\n\n    fun __update$ty(x: $row): Result<$row> {\n        ${bodies[1]}\n    }\n"
+    }
+    let whr = scope.whr(true)
+    return "    pub fun find(id: $key): Result<$row?> {\n        return Ok(sql.one<$row>(db, \"$byId\", [sql.toValue(id)$ps])?)\n    }\n\n    pub fun get(id: $key): Result<$row> {\n        return Ok(sql.exactlyOne<$row>(db, \"$byId\", [sql.toValue(id)$ps])?)\n    }\n\n    pub fun all(): Result<List<$row>> {\n        return Ok(sql.list<$row>(db, \"select $all from $table$whr order by $id\", [$list])?)\n    }\n\n    pub fun insert(x: $row): Result<$row> {\n        $insert\n    }\n\n    pub fun update(x: $row): Result<Unit> {\n        $update\n    }\n\n    pub fun save(x: $row): Result<$row> {\n        let v = sql.values(x)\n        if sql.exists(db, \"select $id from $table where $id = ?$wand\", [v[$k]$ps])? {\n            $savedUpdate\n        }\n        return insert(x)\n    }\n\n    pub fun delete(id: $key): Result<Bool> {\n        $deleteOne\n    }\n\n    pub fun remove(x: $row): Result<Bool> {\n        ${checked}return delete(x.$idp)\n    }\n\n    pub fun count(): Result<Int> {\n        return Ok(sql.number(db, \"select count(*) from $table$whr\", [$list])?)\n    }\n\n    pub fun exists(id: $key): Result<Bool> {\n        return Ok(sql.exists(db, \"select $id from $table where $id = ?$rand\", [sql.toValue(id)$ps])?)\n    }\n\n    pub fun insertAll(xs: List<$row>): Result<List<$row>> {\n        var out: List<$row> = []\n        for x in xs {\n            out.add(insert(x)?)\n        }\n        return Ok(out)\n    }\n\n    pub fun deleteAll(ids: List<$key>): Result<Int> {\n        $deleteAll\n    }\n$softFns$rowFns"
 }
 
 // The owned relations of a row type.
@@ -1415,9 +1777,9 @@ fun ownedFunctions(w: RepoWriter, row: String, rt: RowType, files: List<Tree>): 
         drop.append("$dropDeeper    sql.changed(db, \"delete from $ctable where $by in (?)\", [sql.SqlValue.Many(keys)])?\n")
         if not w.seen.contains("save $target") {
             w.seen.add("save $target")
-            let b = writeBodies(target, ctable, ct.fields, ck)
+            let b = writeBodies(target, ctable, ct, ck)
             let afterSave = if deeper then "return Ok(__owned$cty(x, saved)?)" else "return Ok(saved)"
-            w.owned.add("    fun __insert$cty(x: $target): Result<$target> {\n        ${b[0]}\n    }\n\n    fun __update$cty(x: $target): Result<Unit> {\n        ${b[1]}\n    }\n\n    fun __saveOwned$cty(x: $target): Result<$target> {\n        var saved = x\n        if sql.exists(db, \"select $cid from $ctable where $cid = ?\", [sql.toValue(x.$cpath)])? {\n            __update$cty(x)?\n        } else {\n            saved = __insert$cty(x)?\n        }\n        $afterSave\n    }\n")
+            w.owned.add("    fun __insert$cty(x: $target): Result<$target> {\n        ${b[0]}\n    }\n\n    fun __update$cty(x: $target): Result<$target> {\n        ${b[1]}\n    }\n\n    fun __saveOwned$cty(x: $target): Result<$target> {\n        var saved = x\n        if sql.exists(db, \"select $cid from $ctable where $cid = ?\", [sql.toValue(x.$cpath)])? {\n            saved = __update$cty(x)?\n        } else {\n            saved = __insert$cty(x)?\n        }\n        $afterSave\n    }\n")
         }
         let deeperError = ownedFunctions(w, target, ct, files)
         if deeperError != "" {
