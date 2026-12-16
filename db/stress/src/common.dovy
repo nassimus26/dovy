@@ -245,3 +245,16 @@ pub fun watchdog(stats: Stats, limit: Duration, workers: TaskScope, describe: sh
     }
     return Watchdog(scope, state, TaskScope())
 }
+
+// This process's resident memory in megabytes and its open files, for
+// soak runs (Linux; 0 elsewhere).
+pub fun processUse(): (Int, Int) {
+    var rss = 0
+    for line in (fs.readText("/proc/self/status").ok() ?? "").split("\n") {
+        if line.startsWith("VmRSS:") {
+            rss = (line.drop(6).trim().split(" ")[0].toInt() ?? 0) / 1024
+        }
+    }
+    let files = (fs.list("/proc/self/fd").ok() ?? []).count
+    return (rss, files)
+}

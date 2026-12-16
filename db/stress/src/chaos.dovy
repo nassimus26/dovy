@@ -52,7 +52,14 @@ pub value ChaosConfig(
     // each connected to one node's server and moving to another when its
     // node stops under it.
     pub ormClients: Int = 0,
+    // Each node's wall clock is set off the true time by up to this, ahead
+    // or behind (0: every clock agrees).
+    pub clockSkew: Duration = Duration(0),
 )
+
+// How far node `id`'s clock is off: one of -skew, -skew/2, 0, skew/2,
+// skew, by the node and the seed.
+internal fun skewOf(c: ChaosConfig, id: Int): Duration = Duration(((id * 7 + c.seed) % 5 - 2) * c.clockSkew.nanos / 2)
 
 shared class Member(internal id: Int, internal dir: String, internal port: Int, internal node: Cluster, internal db: ClusterDatabase) {
     var stopped = false
@@ -250,6 +257,7 @@ internal fun startMember(id: Int, dir: String, port: Int, seeds: List<String>, p
             return Err("database $id: ${e.message}")
         }
     }
+    db.setClockSkew(skewOf(c, id))
     watches.add(id, db.rebalanceOnMembership(grace = c.grace, every = Duration(100000000)))
     return Ok(Member(id, dir, node.node.port, node, db))
 }
@@ -299,7 +307,7 @@ internal fun within(limit: Duration, ready: () -> Bool): Bool {
 
 pub fun clusterChaos(c: ChaosConfig): Report {
     let stats = Stats()
-    let settings = "${c.nodes} to ${c.maxNodes} nodes, factor ${c.factor}, ${c.writers} writers, ${c.accounts} accounts, ${c.rounds} rounds, seed ${c.seed}"
+    let settings = "${c.nodes} to ${c.maxNodes} nodes, factor ${c.factor}, ${c.writers} writers, ${c.accounts} accounts, ${c.rounds} rounds${if c.clockSkew.nanos > 0 { ", clocks off by up to ${c.clockSkew.nanos / 1000000} ms" } else { "" }}, seed ${c.seed}"
     let start = now()
     let members = Members()
     let watches = Watches()
@@ -329,6 +337,7 @@ pub fun clusterChaos(c: ChaosConfig): Report {
         let dir = freshDir("chaos-node-$i")
         match ClusterDatabase.start(dir, nodes[i - 1], i, peers, layout, config = RaftConfig(seed = i), resolveAfter = Duration(1000000000)) {
             Ok(db) -> {
+                db.setClockSkew(skewOf(c, i))
                 watches.add(i, db.rebalanceOnMembership(grace = c.grace, every = Duration(100000000)))
                 members.add(Member(i, dir, nodes[i - 1].node.port, nodes[i - 1], db))
             }
@@ -491,7 +500,12 @@ pub fun clusterChaos(c: ChaosConfig): Report {
     var nextId = c.nodes + 1
     var lost = Set<Int>()
     sleep(c.round)
+    let (rssAtStart, filesAtStart) = processUse()
     for round in 0..<c.rounds {
+        if round > 0 and round % 20 == 0 {
+            let (rss, files) = processUse()
+            printError("round $round: ${rss} MB resident, $files open files (${rssAtStart} MB and $filesAtStart at the start)")
+        }
         let live = members.all()
         let roll = rng.next(if c.midOperationCrashes { 6 } else { 4 })
         if roll == 0 and nextId <= c.maxNodes {
@@ -658,6 +672,11 @@ pub fun clusterChaos(c: ChaosConfig): Report {
         }
         stats.failure("the ranges did not settle on ${c.factor} live replicas each (live ${liveIds}; ${views.join("; ")})")
     }
+    let (rssAtEnd, filesAtEnd) = processUse()
+    stats.count("resident MB at the start", rssAtStart)
+    stats.count("resident MB at the end", rssAtEnd)
+    stats.count("open files at the start", filesAtStart)
+    stats.count("open files at the end", filesAtEnd)
     let report = reportOf("cluster chaos", settings, stats, start)
     // Every live node sees the same, settled state.
     let sent = transfers.sentAll()

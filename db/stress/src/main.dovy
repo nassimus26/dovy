@@ -150,7 +150,7 @@ fun main(args: List<String>): Result<Unit> {
         ok = emit(pgSubscriber(freshDir("pgsub"), c), json) and ok
     }
     if what == "chaos" or what == "all" {
-        let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed, appenders = a.int("appenders", 0), powerCut = a.has("power-cut"), midOperationCrashes = a.has("mid-op-crashes"), ormClients = a.int("orm-clients", 0))
+        let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed, appenders = a.int("appenders", 0), powerCut = a.has("power-cut"), midOperationCrashes = a.has("mid-op-crashes"), ormClients = a.int("orm-clients", 0), clockSkew = Duration(a.int("clock-skew-ms", 0) * 1000000))
         ok = emit(clusterChaos(c), json) and ok
     }
     if what == "locks" or what == "all" {
@@ -164,8 +164,21 @@ fun main(args: List<String>): Result<Unit> {
     if what == "orm-features" or what == "edges" or what == "all" {
         ok = emit(ormFeatures(freshDir("orm-features"), OrmConfig(clients = edge.clients, accounts = max(10, edge.accounts / 4), duration = edge.duration, seed = edge.seed)), json) and ok
     }
+    if what == "orm-history" or what == "edges" or what == "all" {
+        ok = emit(ormHistory(freshDir("orm-history"), OrmConfig(clients = edge.clients, accounts = 6, duration = edge.duration, seed = edge.seed)), json) and ok
+    }
+    if what == "make-fixture" {
+        let dir = a.text("dir", "fixture")
+        match makeFixture(dir) {
+            Ok(_) -> print("wrote a fixture database in $dir")
+            Err(e) -> {
+                printError("make-fixture: $e")
+                ok = false
+            }
+        }
+    }
     if what == "disk" or what == "all" {
-        ok = emit(diskFaults(DiskConfig(rounds = a.int("rounds", 12), clients = a.int("clients", 6), accounts = a.int("accounts", 16), writeError = f64(a.int("write-errors-per-mille", 10)) / 1000.0, readError = f64(a.int("read-errors-per-mille", 2)) / 1000.0, fullEvery = a.int("full-every", 3), seed = seed)), json) and ok
+        ok = emit(diskFaults(DiskConfig(rounds = a.int("rounds", 12), clients = a.int("clients", 6), accounts = a.int("accounts", 16), writeError = f64(a.int("write-errors-per-mille", 10)) / 1000.0, readError = f64(a.int("read-errors-per-mille", 2)) / 1000.0, fullEvery = a.int("full-every", 3), latency = Duration(a.int("latency-us", 0) * 1000), seed = seed)), json) and ok
     }
     if what == "orm-crash" or what == "all" {
         ok = emit(ormCrash(freshDir("orm-crash"), OrmConfig(clients = a.int("clients", 16), accounts = a.int("accounts", 20), seed = seed), a.int("rounds", 10)), json) and ok

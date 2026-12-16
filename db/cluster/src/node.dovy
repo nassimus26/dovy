@@ -310,6 +310,21 @@ pub shared class ClusterDatabase(
     let ids = TxnIds()
     let load = RangeLoad()
     internal let archiving = ArchiveDir()
+    // How far this node's wall clock is from the true time: what it
+    // stamps on intents and compares their age with (`setClockSkew`,
+    // for tests of clocks that disagree).
+    internal let clock = SkewedClock()
+
+    // This node's wall-clock time, in nanoseconds.
+    internal fun wall(): Int = __wallNanos() + clock.skew()
+
+    // Set this node's wall clock `by` ahead of the true time (behind when
+    // negative): the cluster must stay correct when its nodes' clocks
+    // disagree; only how soon a lost coordinator's intents are settled
+    // depends on them.
+    pub fun setClockSkew(by: Duration) {
+        clock.set(by.nanos)
+    }
 
     // Start node `id` of the cluster `peers` (every node of it, by Raft
     // id) with `layout`, keeping its copy in `dir`.
@@ -718,7 +733,7 @@ pub shared class ClusterDatabase(
         let prefix = tablePrefix(table)
         let end = after(prefix)
         var asks = List<TableScanRequest>()
-        for r in layout().ranges {
+        for r in rangesCovering(prefix, end)? {
             if overlaps(r, prefix, end) {
                 asks.add(TableScanRequest(r.id, if compareKeys(prefix, r.start) > 0 { prefix } else { r.start }, upper(end, r.end), table.name, table.columns, table.storage, select, ranges, aggregate, part, parts, partColumn))
             }
@@ -885,7 +900,7 @@ pub shared class ClusterDatabase(
         if state != "C" and state != "A" {
             return false
         }
-        let d = DecideEntry(i.txn, state == "C", range == i.anchor, [], [key], __wallNanos())
+        let d = DecideEntry(i.txn, state == "C", range == i.anchor, [], [key], wall())
         _ = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, RangeEntry(2, decide = d)))).ok() ?? return false
         return true
     }
@@ -917,7 +932,7 @@ pub shared class ClusterDatabase(
     // the outcome is the anchor's; a transaction still pending there is
     // aborted on the anchor first, so the outcome is decided once.
     internal fun resolve(age: Duration, keep: Duration = Duration(3600000000000)) {
-        let now = __wallNanos()
+        let now = wall()
         let t = local.begin(Isolation.ReadCommitted)
         var stale = Map<String, StaleTxn>()
         for (k, v) in t.scan("Q/i/".bytes(), upTo("Q/i/".bytes())).ok() ?? [] {
@@ -982,7 +997,7 @@ pub shared class ClusterDatabase(
         t.rollback()
         for (_, st) in stale {
             let outcome = outcomeOf(st.txn, st.anchor) ?? continue
-            let d = DecideEntry(st.txn, outcome, st.range == st.anchor, st.reads, st.writes, __wallNanos())
+            let d = DecideEntry(st.txn, outcome, st.range == st.anchor, st.reads, st.writes, wall())
             _ = callLeader(st.range, "dovydb.propose", binary.encode(ProposeRequest(st.range, RangeEntry(2, decide = d))))
         }
     }
@@ -991,7 +1006,7 @@ pub shared class ClusterDatabase(
     // decided more than `keep` ago, through its log so every replica
     // forgets the same ones.
     internal fun pruneRecords(keep: Duration) {
-        let before = __wallNanos() - keep.nanos
+        let before = wall() - keep.nanos
         for r in layout().rangesOf(id) {
             if leads(r.id) {
                 _ = callLeader(r.id, "dovydb.propose", binary.encode(ProposeRequest(r.id, RangeEntry(6, before = before))))
@@ -1009,7 +1024,7 @@ pub shared class ClusterDatabase(
         if state == "A" {
             return false
         }
-        let abort = DecideEntry(txn, false, true, [], [], __wallNanos())
+        let abort = DecideEntry(txn, false, true, [], [], wall())
         _ = callLeader(anchor, "dovydb.propose", binary.encode(ProposeRequest(anchor, RangeEntry(2, decide = abort)))).ok() ?? return null
         let after = statusOf(txn, anchor) ?? return null
         return after == "C"
@@ -1602,19 +1617,31 @@ pub shared class ClusterDatabase(
         let target = nodeOf(to) ?? return Err(DbError(DbErrorKind.Schema, "no node $to"))
         // A lost request or answer is asked again: a node that already
         // runs the range's group answers ok at once.
+        // The target learns this node's layout first: a range split
+        // moments ago may be news to it, and it copies from the range's
+        // leader as its own layout names it.
+        _ = on.call(target, "dovydb.layout", binary.encode(layout()), Duration(2000000000))
         var copied = false
         var tries = 0
-        while not copied and tries < 20 {
-            step("range $range: copying to node $to, try ${tries + 1}")
+        var why = ""
+        // Bounded in time too: a repair stuck on one copy holds up every
+        // other range it has to repair; it tries again on its next turn.
+        let began = __monotonicNanos()
+        while not copied and tries < 20 and __monotonicNanos() - began < 30000000000 {
+            step("range $range: copying to node $to, try ${tries + 1}${if why != "" { " (last: $why)" } else { "" }}")
             let got = on.call(target, "dovydb.receive", binary.encode(SnapshotRequest(range)), limit)
-            copied = (got.ok()?.decodeUtf8() ?? "") == "ok"
+            why = match got {
+                Ok(b) -> b.decodeUtf8() ?? "?"
+                Err(e) -> e.message
+            }
+            copied = why == "ok"
             if not copied {
                 tries += 1
                 sleep(Duration(nanos = 50000000 * tries))
             }
         }
         if not copied {
-            return Err(DbError(DbErrorKind.Io, "node $to could not copy range $range", "08006"))
+            return Err(DbError(DbErrorKind.Io, "node $to could not copy range $range: $why", "08006"))
         }
         var next = List<Int>()
         next.addAll(def.replicas)
@@ -1856,9 +1883,25 @@ pub shared class ClusterDatabase(
                 }
             }
         }
+        // Keys of the other ranges this node holds stay: a local bounds of
+        // this range from before a split it missed is wider than the range
+        // now, and its rows past the split belong to the new range, which
+        // this node may hold too.
+        var others = List<RangeDef>()
+        let g = "Q/g/".bytes()
+        for (_, v) in t.scan(g, upTo(g)).ok() ?? [] {
+            let o = binary.decode<RangeDef>(v).ok() ?? continue
+            if o.id != range {
+                others.add(o)
+            }
+        }
         for def in defs {
             for span in rangeSpans(def) {
                 for (k, _) in t.scan(span.0, span.1).ok() ?? [] {
+                    let user = userKeyOf(k)
+                    if user != null and others.any({ it.holds(user) }) {
+                        continue
+                    }
                     _ = t.delete(k)
                 }
             }
@@ -1954,6 +1997,47 @@ pub shared class ClusterDatabase(
     }
 
     // --- called by transactions ---
+
+    // The ranges that hold the keys from `start` to `end` (null: no end),
+    // in key order, with no key left out. A view merged from what
+    // different nodes said can lack a range for a moment (the new range
+    // of a split heard of before the old one's new bounds); a scan over
+    // it would silently miss that range's rows, so the view is refreshed
+    // until the ranges meet, else the scan is refused as a conflict.
+    internal fun rangesCovering(start: Bytes, end: Bytes?): Result<List<RangeDef>, DbError> {
+        var tries = 0
+        while true {
+            let l = layout()
+            let picked = l.ranges.filter({ overlaps(it, start, end) }).sortedWith({ a, b -> compareKeys(a.start, b.start) })
+            var whole = not picked.isEmpty and compareKeys(picked[0].start, start) <= 0
+            var i = 0
+            while whole and i < picked.count {
+                let e = picked[i].end
+                if i + 1 < picked.count {
+                    whole = e != null and compareKeys(e, picked[i + 1].start) == 0
+                } else {
+                    whole = e == null or (end != null and compareKeys(end, e) <= 0)
+                }
+                i += 1
+            }
+            if whole {
+                return Ok(picked)
+            }
+            tries += 1
+            if tries > 10 {
+                return Err(DbError(DbErrorKind.Conflict, "this node's view of the ranges has a gap between $start and $end; it is being refreshed", "40001"))
+            }
+            for r in l.ranges {
+                let known = leaders.get(r.id)
+                let target = if known != 0 { known } else { r.replicas.first ?? 0 }
+                if target != 0 and target != id and refreshLayout(target) {
+                    break
+                }
+            }
+            sleep(Duration(20000000 * tries))
+        }
+        return Ok([])
+    }
 
     internal fun nodeOf(id: Int): Node? = known.all().find({ it.id == id })?.node
 
@@ -2272,8 +2356,12 @@ internal fun rangeSpans(def: RangeDef): List<(Bytes, Bytes)> {
     for prefix in ["Q/s/${def.id}/", "Q/t/${def.id}/"] {
         out.add((prefix.bytes(), upTo(prefix.bytes())))
     }
+    // These two keys alone: a scan up to `upTo(k)` would also take the
+    // keys of every range whose id starts with the same digits ("Q/g/1"
+    // up to "Q/g/1\xff" holds "Q/g/1009350453"), so a copy of range 1
+    // dropped or overwrote other ranges' bounds.
     for k in [boundsKey(def.id), baseKey(def.id)] {
-        out.add((k, upTo(k)))
+        out.add((k, k.add(Bytes.of([0]))))
     }
     return out
 }
@@ -2669,4 +2757,35 @@ internal fun idsOf(s: Set<Int>): List<Int> {
         out.add(x)
     }
     return out.sorted()
+}
+
+// The key of the rows a local key is about: a row (`U/<key>`), a write
+// intent (`Q/i/<hex key>`) or a read intent (`Q/r/<hex key>/<txn>`); null
+// for the keys of a range itself (its bounds, records, span intents).
+internal fun userKeyOf(k: Bytes): Bytes? {
+    let text = k.decodeUtf8()
+    if k.count >= 2 and Int(k[0]) == 85 and Int(k[1]) == 47 {
+        return k.slice(2, k.count)
+    }
+    let t = text ?? return null
+    if t.startsWith("Q/i/") {
+        return Bytes.fromHex(t.drop(4))
+    }
+    if t.startsWith("Q/r/") {
+        let rest = t.drop(4)
+        let hex = rest.split("/")[0]
+        return Bytes.fromHex(hex)
+    }
+    return null
+}
+
+// A node's wall-clock offset from the true time, in nanoseconds.
+internal shared class SkewedClock() {
+    var by = 0
+
+    internal fun set(n: Int) {
+        by = n
+    }
+
+    internal fun skew(): Int = by
 }

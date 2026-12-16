@@ -68,7 +68,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         var out = List<KeyValue>()
         // Every range is asked at once, each at its leader.
         var asks = List<ScanRequest>()
-        for r in node.layout().ranges {
+        for r in node.rangesCovering(start, end)? {
             if overlaps(r, start, end) {
                 asks.add(ScanRequest(r.id, if compareKeys(start, r.start) > 0 { start } else { r.start }, upper(end, r.end)))
             }
@@ -389,7 +389,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         }
         if ranges.count == 1 and whilePrepared == null {
             let id = ranges[0]
-            let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [], wall = __wallNanos(), spans = spans[id] ?? [])
+            let p = PrepareEntry(txn, false, rangeReads[id] ?? [], rangeWrites[id] ?? [], wall = node.wall(), spans = spans[id] ?? [])
             let v = vote(id, RangeEntry(3, prepare = p))?
             return if v { Ok(Unit) } else { Err(conflict()) }
         }
@@ -401,7 +401,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
                 break
             }
         }
-        let wall = __wallNanos()
+        let wall = node.wall()
         var prepared = List<Int>()
         var yes = true
         var failure: DbError? = null
