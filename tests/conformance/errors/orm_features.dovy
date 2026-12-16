@@ -3,8 +3,9 @@
 
 // What the object mapping refuses at compile time (chapter 24.6): two
 // `@Version` fields, a version that is not an `Int`, `@SoftDelete` without
-// `@DeletedAt`, `@DeletedAt` without `@SoftDelete`, and stamps of the
-// wrong type.
+// `@DeletedAt`, `@DeletedAt` without `@SoftDelete`, stamps of the wrong
+// type, and derived queries comparing `@Encrypted` fields in ways the
+// ciphertext cannot.
 
 import sql
 import sql.{Crud}
@@ -44,6 +45,20 @@ value BadStamp(@Id id: Int, @CreatedAt createdAt: Int)
 
 @Repository
 trait BadStampRepo : Crud<BadStamp, Int> {
+}
+
+@Table("f")
+value Secret(@Id id: Int, @Encrypted note: String, @Encrypted(deterministic = true) email: String)
+
+@Repository
+trait SecretRepo : Crud<Secret, Int> {
+    fun findByNote(note: String): Result<List<Secret>>
+
+    fun findByEmailContaining(part: String): Result<List<Secret>>
+
+    fun findByEmailIgnoreCase(email: String): Result<Secret?>
+
+    fun findByEmailIsNull(): Result<List<Secret>>
 }
 
 fun main() {

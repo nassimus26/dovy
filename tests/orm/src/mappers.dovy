@@ -28,6 +28,14 @@ value Stamp(by: String)
 
 value Audited(id: Int, note: String, by: String)
 
+enum Status { Open, Shipped }
+
+enum StatusDto { Open, Shipped, Lost }
+
+value Ticket(tags: Set<String>, status: Status, lines: List<Line>, seen: List<Status>)
+
+value TicketDto(tags: List<String>, status: StatusDto, lines: Set<LineDto>, seen: Set<StatusDto>, label: String)
+
 @Mapper
 trait OrderMapper {
     @Map("customerName = customer.name", "lineCount = countLines()")
@@ -44,6 +52,9 @@ trait OrderMapper {
 
     @Map("by = s.by")
     fun audited(o: Order, s: Stamp): Audited
+
+    @Map("label = status")
+    fun ticket(t: Ticket): TicketDto
 
     fun countLines(o: Order): Int = o.lines.count
 
@@ -66,4 +77,6 @@ fun mappersMain() {
     print("${p.id} ${p.note} ${p.customer.name}")
     let a = m.audited(o, Stamp("bob"))
     print("${a.id} ${a.note} ${a.by}")
+    let t = m.ticket(Ticket(Set.of(["b", "a"]), Status.Shipped, [Line("pen", 2), Line("pen", 2)], [Status.Open, Status.Open]))
+    print("${t.tags.count} ${t.status} ${t.lines.count} ${t.seen.count} ${t.label}")
 }
