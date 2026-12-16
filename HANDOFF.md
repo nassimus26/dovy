@@ -1009,6 +1009,20 @@ that compares their dumps.
    the 4 cores and disk). Left (5.3 at 96%): fiber switch cost in the
    runtime (park_locked + context switches ~25% of a leader's CPU), finish
    the docs.
+   Findings of 16 Dec evening (not yet acted on): a 3-node leader uses only
+   ~0.6 core during a produce run, so the cluster waits, it is not CPU
+   bound; park_locked's self time is idle spinning (`spin`, SPIN_NANOS 50
+   us). DOVY_THREADS=2 per node gave ~+10%. Skipping the Raft log's fsync
+   (FileLog.sync/dataSync made no-ops, experiment only) took 3 nodes from
+   216k to 389k rec/s (100 B) and 25k to 48k (1 KiB) on the first run:
+   Kafka never fsyncs with acks=all, so next try an opt-in
+   `--no-sync` for clusters (durability by replication, Kafka's model,
+   documented as such) and group commit across Raft groups. Also
+   RaftService.serve (std/cluster/consensus/service.dovy) walks the whole
+   `waiting` list for every committed entry (quadratic under load): key it
+   by (group, index). Quick 3-node check script: two runs of p100-all and
+   p1k-all on 8-partition RF 3 topics with Kafka's perf tools against
+   bench/stream/dovy.sh 3 (DOVY_STREAM picks the binary).
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
