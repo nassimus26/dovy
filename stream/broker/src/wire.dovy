@@ -176,6 +176,19 @@ internal class Reader(internal body: Bytes, internal var at: Int = 0) {
     internal fun nstr(compact: Bool): String? = if compact { compactNullableString() } else { nullableString() }
 
     internal fun byteArray(compact: Bool): Bytes = if compact { compactBytes() } else { bytes() }
+
+    // The encodings of a version, flexible or not, for generated code.
+    internal fun flexString(flex: Bool): String = if flex { compactString() } else { string() }
+
+    internal fun flexNullableString(flex: Bool): String? = if flex { compactNullableString() } else { nullableString() }
+
+    internal fun flexBytes(flex: Bool): Bytes = if flex { compactBytes() } else { bytes() }
+
+    internal fun flexNullableBytes(flex: Bool): Bytes? = if flex { compactNullableBytes() } else { nullableBytes() }
+
+    internal fun uint16(): Int = int16() & 0xFFFF
+
+    internal fun uuid(): Bytes = take(16)
 }
 
 // Writing a response body.
@@ -281,6 +294,30 @@ internal class Writer() {
     internal fun nstr(s: String?, compact: Bool): Writer = if compact { compactNullableString(s) } else { nullableString(s) }
 
     internal fun byteArray(b: Bytes, compact: Bool): Writer = if compact { compactBytes(b) } else { bytes(b) }
+
+    // The encodings of a version, flexible or not, for generated code.
+    internal fun flexCount(n: Int, flex: Bool): Writer = if flex { uvarint(n + 1) } else { int32(n) }
+
+    internal fun flexString(s: String, flex: Bool): Writer = if flex { compactString(s) } else { string(s) }
+
+    internal fun flexNullableString(s: String?, flex: Bool): Writer = if flex { compactNullableString(s) } else { nullableString(s) }
+
+    internal fun flexBytes(b: Bytes, flex: Bool): Writer = if flex { compactBytes(b) } else { bytes(b) }
+
+    internal fun flexNullableBytes(b: Bytes?, flex: Bool): Writer {
+        if not flex {
+            return nullableBytes(b)
+        }
+        if b == null {
+            return uvarint(0)
+        }
+        return compactBytes(b)
+    }
+
+    internal fun uuid(b: Bytes): Writer {
+        out.addBytes(if b.count == 16 { b } else { Bytes.zeros(16) })
+        return self
+    }
 
     internal fun toBytes(): Bytes = out.toBytes()
 }
