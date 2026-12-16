@@ -15,7 +15,7 @@
 
 import cluster
 import cluster.{Cluster, Node, Request}
-import fs.{IoError}
+import fs.{IoError, DataSync}
 
 // A node of the groups, by the id Raft knows it by; a learner receives
 // every entry but never votes or leads (a read replica).
@@ -54,6 +54,7 @@ internal enum ServiceCommand {
 // serves, they would queue behind its appends and syncs).
 pub shared class LeaderBook() {
     var known: Map<Int, GroupLeader> = Map()
+    var caught: Map<Int, (Int, Int)> = Map()
 
     internal fun note(list: List<GroupLeader>) {
         for l in list {
@@ -66,9 +67,24 @@ pub shared class LeaderBook() {
 
     internal fun forget(group: Int) {
         _ = known.remove(group)
+        _ = caught.remove(group)
     }
 
     pub fun of(group: Int): GroupLeader? = known[group]
+
+    // The entry that opened this node's term on `group` is committed: by
+    // then every command of earlier terms, up to `upTo`, is delivered.
+    internal fun caughtUp(group: Int, term: Int, upTo: Int) {
+        caught[group] = (term, upTo)
+    }
+
+    // While this node leads `group`: the last command an earlier term
+    // committed, once known; -1 before.
+    pub fun ready(group: Int): Int {
+        let l = known[group] ?? return -1
+        let c = caught[group] ?? return -1
+        return if c.0 == l.term { c.1 } else { -1 }
+    }
 }
 
 pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int, internal logs: String? = null, internal entry: String = "raft") : Closeable {
@@ -290,14 +306,33 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             // after this sync, so an entry never counts the leader's copy
             // before it is kept. Everything else waits for the sync.
             sendBatches(on, ready.batches, peers, cut, true)
-            // What a group must keep before it answers anyone.
+            // What a group must keep before it answers anyone. Each group
+            // has its own log file: their syncs run side by side, so a round
+            // over many busy groups takes one sync's time, not their sum
+            // (otherwise heartbeats wait behind them and leaders are lost).
+            var handles = List<DataSync>()
             for g in ready.groups {
                 if g.ready.mustSync {
-                    let raft = host.group(g.group)
-                    if raft != null {
+                    let raft = host.group(g.group) ?? continue
+                    let h = raft.store.dataSync()
+                    if h == null {
                         raft.store.sync()
+                    } else {
+                        handles.add(h)
                     }
                 }
+            }
+            if handles.count == 1 {
+                sure(handles[0].run())
+            } else if handles.count > 1 {
+                let syncs = TaskScope()
+                for h in handles {
+                    syncs.spawn {
+                        sure(h.run())
+                    }
+                }
+                syncs.join()
+                syncs.close()
             }
             for g in ready.groups {
                 let snap = g.ready.snapshot
@@ -309,6 +344,11 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     if e.kind == EntryKind.Command {
                         committed.send(Committed(g.group, e.index, e.data))
                         lastCommand[g.group] = e.index
+                    } else if e.kind == EntryKind.Noop {
+                        let raft = host.group(g.group)
+                        if raft != null and raft.leaderSince == e.index {
+                            book.caughtUp(g.group, raft.currentTerm, lastCommand[g.group] ?? 0)
+                        }
                     }
                     // A proposal is answered once it is committed and applied.
                     var still = List<(Int, Int, Channel<Proposed>)>()
@@ -468,6 +508,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
 
     // The term of `group` on this node, as `leader` sees it; -1 for none.
     pub fun term(group: Int): Int = book.of(group)?.term ?? -1
+
+    // While this node leads `group`: the last command committed before its
+    // term, once the entry opening the term is committed (-1 before). A
+    // state machine that has applied it may answer reads; before, it may
+    // lag what an earlier leader answered.
+    pub fun readyAt(group: Int): Int = book.ready(group)
 
     pub fun close() {
         if post(inbox, ServiceCommand.Stop) {

@@ -284,7 +284,10 @@ internal fun runTxn(b: Broker, cmd: TxnCommand): TxnAnswer {
     if link != null {
         let answer = match link.meta(MetaCommand.Txn(cmd)) {
             Ok(a) -> a
-            Err(_) -> return TxnAnswer(ERR_COORDINATOR_NOT_AVAILABLE)
+            Err(e) -> {
+                printError("transaction command not decided: $e")
+                return TxnAnswer(ERR_COORDINATOR_NOT_AVAILABLE)
+            }
         }
         return binary.decode<TxnAnswer>(answer).ok() ?? TxnAnswer(codeOf(answer))
     }

@@ -97,6 +97,7 @@ internal shared class Group(internal name: String) {
     var deadline = 0
     var counter = 0
     var version = 0
+    internal get storedVersion: Int = version
     // The shape last stored: generation, state and members.
     var storedAs = ""
 
@@ -478,20 +479,36 @@ internal shared class Groups() {
 
     internal fun loadedIn(): Int = term
 
-    // Start coordinating in `t`: what an earlier term left here is stale,
-    // the stored records are what holds.
+    // Start coordinating in `t`. A group stored by another coordinator
+    // since this node last held it is taken from its record; a group this
+    // node holds at least as new as its record stays as it is, mid-rebalance
+    // included, so a leader that lost its term and won the next one keeps
+    // its members (only stable groups are stored).
     internal fun reset(t: Int, stored: List<StoredGroup>, now: Int) {
         if t == term {
             return
         }
-        for (_, g) in all {
-            g.abandon()
-        }
         var fresh: Map<String, Group> = Map()
         for s in stored {
-            let g = Group(s.name)
-            g.restore(s, now)
-            fresh[s.name] = g
+            let held = all[s.name]
+            if held != null and held.storedVersion >= s.version {
+                fresh[s.name] = held
+            } else {
+                held?.abandon()
+                let g = Group(s.name)
+                g.restore(s, now)
+                fresh[s.name] = g
+            }
+        }
+        for (name, g) in all {
+            if fresh[name] == null {
+                if g.storedVersion == 0 and not g.isEmpty {
+                    // Never stored yet: made here, so no record is newer.
+                    fresh[name] = g
+                } else {
+                    g.abandon()
+                }
+            }
         }
         all = fresh
         term = t
