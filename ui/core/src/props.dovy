@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Element kinds and the property records of each kind. An element pays
+// only for the fields of its own kind: `props` in the arena indexes the
+// pool of its kind.
+
+internal const K_ROOT: u16 = 1
+internal const K_ROW: u16 = 2
+internal const K_COLUMN: u16 = 3
+internal const K_STACK: u16 = 4
+internal const K_GRID: u16 = 5
+internal const K_FLOW: u16 = 6
+internal const K_SCROLL: u16 = 7
+internal const K_SPLIT: u16 = 8
+internal const K_TEXT: u16 = 9
+internal const K_BUTTON: u16 = 10
+internal const K_FIELD: u16 = 11
+internal const K_CHECK: u16 = 12
+internal const K_SPACER: u16 = 13
+internal const K_BOX: u16 = 14
+internal const K_GROUP: u16 = 15
+internal const K_ADAPTIVE: u16 = 16
+internal const K_DIALOG: u16 = 17
+
+internal fun kindName(k: u16): String = match k {
+    K_ROOT     -> "Window"
+    K_ROW      -> "Row"
+    K_COLUMN   -> "Column"
+    K_STACK    -> "Stack"
+    K_GRID     -> "Grid"
+    K_FLOW     -> "Flow"
+    K_SCROLL   -> "Scroll"
+    K_SPLIT    -> "Split"
+    K_TEXT     -> "Text"
+    K_BUTTON   -> "Button"
+    K_FIELD    -> "TextField"
+    K_CHECK    -> "Checkbox"
+    K_SPACER   -> "Spacer"
+    K_BOX      -> "Box"
+    K_GROUP    -> "FocusGroup"
+    K_ADAPTIVE -> "Adaptive"
+    K_DIALOG   -> "Dialog"
+    else       -> "?"
+}
+
+/// The role a button plays in its form, dialog or window (30.9): `Default`
+/// takes Enter and `Cancel` takes Escape there.
+pub enum ButtonRole {
+    Normal
+    Default
+    Cancel
+}
+
+/// A text style of the type scale.
+pub value TextStyle(size: f32, heading: Bool = false) {}
+
+/// The type scale's styles.
+pub enum Type {
+    Body
+    Title
+    Headline
+    Caption
+}
+
+internal fun Type.style(): TextStyle = match self {
+    Type.Body     -> TextStyle(14)
+    Type.Title    -> TextStyle(20, heading = true)
+    Type.Headline -> TextStyle(28, heading = true)
+    Type.Caption  -> TextStyle(12)
+}
+
+internal class TextProps(
+    internal var text: String,
+    internal var size: f32,
+    internal var heading: Bool,
+) {}
+
+internal class ButtonProps(
+    internal var label: String,
+    internal var enabled: Bool,
+    internal var role: ButtonRole,
+    internal var onClick: () -> Unit,
+) {}
+
+internal class FieldProps(
+    internal var value: State<String>,
+    internal var label: String,
+    internal var secure: Bool,
+    internal var enabled: Bool,
+) {}
+
+internal class CheckProps(
+    internal var value: State<Bool>,
+    internal var label: String,
+    internal var enabled: Bool,
+) {}
+
+// Row, Column, Flow and Stack.
+internal class LineProps(
+    internal var gap: f32,
+    internal var align: Align,
+    internal var lineGap: f32,
+) {}
+
+/// The size of one track of a `Grid`.
+pub enum Track {
+    Fixed(dp: f32)
+    Fr(share: f32)
+    Auto
+}
+
+internal class GridProps(
+    internal var columns: List<Track>,
+    internal var gap: f32,
+    internal var rowGap: f32,
+) {
+    // Laid out: the column and row of each child, for focus and `cell`.
+    internal var cellRow: Map<u32, Int> = [:]
+    internal var cellColumn: Map<u32, Int> = [:]
+    internal var rowCount: Int = 0
+}
+
+internal class ScrollProps(internal var vertical: Bool, internal var offset: f32) {
+    internal var content: f32 = 0
+    internal var viewport: f32 = 0
+}
+
+internal class SplitProps(internal var ratio: f32, internal var vertical: Bool) {}
+
+/// How Tab treats a focus group (30.9).
+pub enum Tab {
+    /// Tab visits every member, then leaves.
+    Each
+    /// One Tab stop; arrows move inside; the last focused member is
+    /// remembered.
+    Single
+}
+
+/// How arrow keys move inside a focus group.
+pub enum Directional {
+    /// By the structure that holds the focused component.
+    Structural
+    /// By position on screen, with fixed tie-breaks.
+    Spatial
+}
+
+internal class GroupProps(internal var tab: Tab, internal var directional: Directional) {}
+
+internal class AdaptiveProps(internal var size: State<AdaptiveSize>) {}
+
+internal class DialogProps(internal var title: String, internal var onDismiss: () -> Unit) {}

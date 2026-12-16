@@ -1,0 +1,270 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scopes (30.2): one record per run of a `@View` function, holding its
+// slots (state, effects, stored arguments), its identity and where its
+// elements are. A scope is the unit that runs again when state it read
+// changes.
+
+internal class Scope(id: u32, window: Window) : Observer {
+    internal var parent: u32 = 0
+    internal var identity: u64 = 0
+    internal var depth: Int = 0
+    internal var name: String = ""
+    internal var body: (() -> Unit)? = null
+    internal var args: (any Slot)? = null
+    internal var slots: List<any Slot> = []
+    internal var slotNext: Int = 0
+    // Slots inside `key` blocks, by key, and those seen in this run.
+    internal var keyed: Map<u64, any Slot> = [:]
+    internal var keyedSeen: Set<u64> = []
+    internal var keyedDisposers: Map<u64, List<() -> Unit>> = [:]
+    // Child scopes by identity, from the last run.
+    internal var children: Map<u64, u32> = [:]
+    // Where its elements are: the element it emits into, the first one,
+    // and how many siblings its run left there.
+    internal var parentEl: u32 = 0
+    internal var firstEl: u32 = 0
+    internal var topCount: Int = 0
+    internal var dirty: Bool = false
+    internal var visited: Int = 0
+    internal var alive: Bool = true
+    internal var disposers: List<() -> Unit> = []
+    internal var appeared: Bool = false
+
+    internal fun invalidate() {
+        if alive {
+            window.markDirty(id)
+        }
+    }
+
+    internal fun observerKey(): Int = Int(id) * 2 + 1
+}
+
+// A value kept in a slot: a stored argument tuple, an `onChange` subject.
+internal class Held<T>(internal var v: T) : Slot {}
+
+// FNV-1a style mixing of identity parts.
+internal fun mix(h: u64, x: u64): u64 = (h ^ x).wrappingMul(1099511628211)
+
+// The 64 bits of a hash, as an unsigned number.
+internal fun bitsOf(h: Int): u64 {
+    if h >= 0 {
+        return u64(h)
+    }
+    return u64(h + 9223372036854775807 + 1) | (u64(1) << 63)
+}
+
+internal fun hashText(s: String): u64 {
+    var h: u64 = 14695981039346656037
+    for b in s.bytes() {
+        h = mix(h, u64(b))
+    }
+    return h
+}
+
+// Whether the arguments of this run equal those of the last one; stores
+// them for the next. Arguments without `==` never compare equal.
+internal fun sameArgs<A>(sc: Scope, args: A): Bool {
+    comptime if A.implements<Eq>() {
+        let old = sc.args
+        if old != null {
+            let b = old as? Held<A>
+            if b != null {
+                if b.v == args {
+                    return true
+                }
+                b.v = args
+                return false
+            }
+        }
+        sc.args = Held(args)
+        return false
+    } else {
+        return false
+    }
+}
+
+/// Marks a function as a component (30.2). Each call is a place in the
+/// tree with an identity; its state lives there across runs, and a call
+/// whose arguments equal those of its last run is skipped.
+///
+/// This is the bootstrap form, by wrapping: identity is the function's
+/// name and its count among the same calls of the enclosing component.
+/// The compiler pass of milestone M2 replaces it with call sites.
+pub annotation View on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        let w =
+            currentWindow.get() ?? fail("`${target.name}` is a component, called outside a window")
+        let sc = w.enterView(target.qualifiedName)
+        let same = sameArgs(w.scopeAt(sc), call.args)
+        if same and w.canSkip(sc) {
+            w.skipView(sc)
+            return
+        }
+        w.runView(sc, { call.proceed() })
+    }
+}
+
+lazy let currentWindow = ContextKey<Window>()
+
+/// Gives everything built inside an identity of its own, from `k`, so
+/// that the elements of a loop keep their state, focus and handles when
+/// the order changes (30.2).
+pub fun key<K: Hash>(k: K, content: () -> Unit) {
+    let w = currentWindow.get() ?? fail("`key` is called outside a window")
+    w.pushKey(bitsOf(k.hash()))
+    content()
+    w.popKey()
+}
+
+/// A value kept at this place in the tree across runs (30.2). Inside a
+/// `key` block it belongs to that key, so it follows its element when the
+/// order changes.
+pub fun state<T>(initial: T): State<T> {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`state` is called outside a component")
+    let at = w.claimSlot()
+    let old = w.slotAt(at)
+    if old != null {
+        let r = old as? State<T>
+        return r ?? fail(
+            "the state at this place in `${w.scopeAt(w.composing).name}` changed its type",
+        )
+    }
+    let st = State<T>(initial, w.tracker, sameFor<T>())
+    w.putSlot(at, st)
+    return st
+}
+
+/// A value computed from other state, recomputed only when they change.
+pub fun derived<T>(compute: () -> T): Derived<T> {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`derived` is called outside a component")
+    let at = w.claimSlot()
+    let old = w.slotAt(at)
+    if old != null {
+        let r = old as? Derived<T>
+        return r ?? fail(
+            "the derived value at this place in `${w.scopeAt(w.composing).name}` changed its type",
+        )
+    }
+    let d = Derived<T>(compute, w.tracker, sameFor<T>(), w.nextObserverKey())
+    w.putSlot(at, d)
+    return d
+}
+
+// A one-shot marker in a slot.
+internal class Flag(internal var on: Bool) : Slot {}
+
+/// Runs `action` once, after the frame in which the component first
+/// appears.
+pub fun onAppear(action: () -> Unit) {
+    let w = currentWindow.get() ?? fail("`onAppear` is called outside a component")
+    let at = w.claimSlot()
+    if w.slotAt(at) != null {
+        return
+    }
+    w.putSlot(at, Flag(true))
+    w.afterRebuild(action)
+}
+
+/// Runs `action` when the component, or the keyed block it is in, leaves
+/// the tree.
+pub fun onDispose(action: () -> Unit) {
+    let w = currentWindow.get() ?? fail("`onDispose` is called outside a component")
+    let at = w.claimSlot()
+    if w.slotAt(at) != null {
+        return
+    }
+    w.putSlot(at, Flag(true))
+    w.addDisposer(at, action)
+}
+
+/// Runs `action` after a run in which `of` differs from the last run's.
+pub fun onChange<T>(of: T, action: (T) -> Unit) {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`onChange` is called outside a component")
+    let at = w.claimSlot()
+    let old = w.slotAt(at)
+    if old != null {
+        let b = (old as? Held<T>) ?? fail("`onChange` at this place changed its type")
+        let same = sameFor<T>()
+        if not same(b.v, of) {
+            b.v = of
+            w.afterRebuild { action(of) }
+        }
+        return
+    }
+    w.putSlot(at, Held(of))
+}
+
+/// Work tied to the component's life (30.2): it runs on the UI fiber
+/// between frames, and is dropped if the component leaves the tree first.
+pub fun task(work: () -> Unit) {
+    let w = currentWindow.get() ?? fail("`task` is called outside a component")
+    let at = w.claimSlot()
+    if w.slotAt(at) != null {
+        return
+    }
+    let alive = Flag(true)
+    w.putSlot(at, alive)
+    w.addDisposer(at) { alive.on = false }
+    w.post {
+        if alive.on {
+            work()
+        }
+    }
+}
+
+// Where a slot is: its place among the scope's positional slots, or its
+// key when it sits inside a `key` block.
+internal value SlotAddr(scope: u32, index: Int, key: u64) {}
+
+extend Window {
+    internal fun claimSlot(): SlotAddr {
+        let sc = scopeAt(composing)
+        if keyStack.isEmpty {
+            let i = sc.slotNext
+            sc.slotNext += 1
+            return SlotAddr(composing, i, 0)
+        }
+        let k = nextIdentity("\u{1}slot")
+        sc.keyedSeen.add(k)
+        return SlotAddr(composing, -1, k)
+    }
+
+    internal fun slotAt(a: SlotAddr): (any Slot)? {
+        let sc = scopeAt(a.scope)
+        if a.index >= 0 {
+            return if a.index < sc.slots.count then sc.slots[a.index] else null
+        }
+        return sc.keyed[a.key]
+    }
+
+    internal fun putSlot(a: SlotAddr, s: any Slot) {
+        let sc = scopeAt(a.scope)
+        if a.index >= 0 {
+            sc.slots.add(s)
+        } else {
+            sc.keyed[a.key] = s
+        }
+    }
+
+    internal fun addDisposer(a: SlotAddr, d: () -> Unit) {
+        let sc = scopeAt(a.scope)
+        if a.index >= 0 {
+            sc.disposers.add(d)
+        } else {
+            var ds = sc.keyedDisposers[a.key] ?? []
+            ds.add(d)
+            sc.keyedDisposers[a.key] = ds
+        }
+    }
+}
