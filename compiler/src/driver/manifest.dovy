@@ -499,6 +499,66 @@ fun taskNamed(name: String): Bool {
 
 // Parse a manifest; `dir` is its directory, which `path` entries are
 // joined to (`manifest::parse`).
+// A dependency line of a script: where it is and what follows `dep:`.
+internal value ScriptDep(line: Int, entry: String)
+
+// The dependencies a script declares (chapter 18.7): the lines `//! dep:
+// KEY = VALUE` among the comments at its top. The top of a script is its
+// `#!` line, blank lines and comments, up to the first line of code; a
+// `//! dep:` line further down is an error, since it would silently
+// declare nothing (`script_dependencies` of dovy_pkg).
+internal fun scriptDependencies(text: String): Result<List<ScriptDep>, String> {
+    var out: List<ScriptDep> = []
+    var top = true
+    var at = 0
+    for raw in text.split("\n") {
+        at += 1
+        let line = raw.trim()
+        var entry: String? = null
+        if line.startsWith("//!") {
+            let rest = line.__slice(3, line.byteCount).trim()
+            if rest.startsWith("dep:") {
+                entry = rest.__slice(4, rest.byteCount).trim()
+            }
+        }
+        let declared = entry
+        if declared != null {
+            if not top {
+                return Err("line $at: a script declares its dependencies in the comments at its top, before its first line of code")
+            }
+            out.add(ScriptDep(at, declared))
+        } else if not (line == "" or line.startsWith("//") or (at == 1 and line.startsWith("#!"))) {
+            top = false
+        }
+    }
+    return Ok(out)
+}
+
+// The manifest of a script named `name` with the dependency lines
+// `scriptDependencies` found, whose paths start at `dir`. Each line is
+// one entry of a manifest's `[dependencies]`.
+internal fun scriptManifest(name: String, lines: List<ScriptDep>, dir: String): Result<Manifest, String> {
+    var text = "[package]\nname = \"$name\"\n\n[dependencies]\n"
+    var keys: List<String> = []
+    for l in lines {
+        let entry = tableOf(toml.parse(l.entry).ok())
+        if entry == null or entry.count != 1 {
+            return Err("line ${l.line}: `//! dep:` takes one dependency as dovy.toml writes it, such as `//! dep: http = \"2.1\"`, not `${l.entry}`")
+        }
+        let key = entry[0].key
+        if keys.contains(key) {
+            return Err("line ${l.line}: the dependency `$key` is declared twice")
+        }
+        match parseDep(key, entry[0].value, dir) {
+            Err(e) -> return Err("line ${l.line}: $e")
+            else   -> {}
+        }
+        keys.add(key)
+        text = text + l.entry + "\n"
+    }
+    return parseManifest(text, dir)
+}
+
 internal fun parseManifest(text: String, dir: String): Result<Manifest, String> {
     let tree = match toml.parse(text) {
         Ok(t) -> t

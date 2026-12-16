@@ -9,7 +9,7 @@
 
 import driver.{findRoot, notFound}
 import fs
-import syntax.format
+import syntax.{format, formatSnippet}
 
 // `dir/name`, with the system's separator, as Rust's `Path::join` makes it.
 fun under(dir: String, name: String): String {
@@ -88,7 +88,14 @@ fun formatFiles(paths: List<String>, check: Bool): Result<Int, String> {
             Ok(t) -> t
             Err(e) -> return Err("cannot read $f: ${why(f, e.message)}")
         }
-        match format(text) {
+        // A file outside every project may be a script, with statements
+        // at its top (18.7): it is formatted as one when it is not a file
+        // of declarations.
+        var formatted = format(text)
+        if formatted.ok() == null and findRoot(f).ok() == null {
+            formatted = formatSnippet(text)
+        }
+        match formatted {
             Ok(out) -> {
                 if out != text {
                     unformatted.add(f)

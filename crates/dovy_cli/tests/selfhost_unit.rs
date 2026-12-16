@@ -3704,6 +3704,159 @@ fn dovyc_runs_tasks_and_watches_runs_as_dovy_does() {
     }
 }
 
+/// Scripts (chapter 18.7) in `dovyc` as in `dovy`: the dependencies a
+/// script declares in the comments at its top are resolved and locked in
+/// `FILE.dovy.lock` beside it, the mistakes those lines can hold are
+/// reported with their line, the build of a script is kept between runs
+/// and made again when the script or a dependency changes, and `fmt`
+/// formats a file with statements at its top.
+#[test]
+fn dovyc_runs_scripts_with_dependencies_as_dovy_does() {
+    if !cfg!(unix) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let command = |who: &str| -> Command {
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        cmd.current_dir(base.join(format!("by-{who}")))
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", base.join(format!("home-{who}")))
+            .env_remove("DOVY_FINGERPRINT");
+        cmd
+    };
+    let greeting = |how: &str| format!("pub fun greeting(who: String): String = \"{how}, $who\"\n");
+    let script = "#!/usr/bin/env dovy run\n// Greets whoever is named.\n//! dep: greet = { path = \"../libs/greet\" }\n\n\
+                  import greet.words.{greeting}\n\nlet who = args.first ?? \"you\"\nprint(greeting(who))\n";
+    for who in ["rust", "dovyc"] {
+        let work = base.join(format!("by-{who}"));
+        write(&work, "libs/greet/dovy.toml", "[package]\nname = \"greet\"\nversion = \"1.2.0\"\n");
+        write(&work, "libs/greet/src/words/words.dovy", &greeting("hello"));
+        write(&work, "tools/hi.dovy", script);
+        write(&work, "empty.dovy", "//! dep: greet =\nprint(1)\n");
+        write(&work, "late.dovy", "print(1)\n//! dep: greet = \"1\"\n");
+        write(
+            &work,
+            "twice.dovy",
+            "//! dep: greet = { path = \"libs/greet\" }\n//! dep: greet = { path = \"libs/greet\" }\nprint(1)\n",
+        );
+        write(&work, "named.dovy", "//! dep: Greet = \"1\"\nprint(1)\n");
+        write(&work, "nowhere.dovy", "//! dep: greet = { path = \"nowhere\" }\nprint(1)\n");
+        write(
+            &work,
+            "main.dovy",
+            "//! dep: greet = { path = \"libs/greet\" }\nimport greet.words.{greeting}\n\nfun main() {\n    print(greeting(\"main\"))\n}\n",
+        );
+        write(&work, "loose.dovy", "let x = 1\nprint( x+1 )\nfun   twice(n: Int): Int = n*2\n");
+    }
+    // Status, output and errors, without the side's directory.
+    let run = |who: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let out = command(who).args(args).output().unwrap();
+        let plain = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(&format!("by-{who}"), "by");
+        (out.status.code(), plain(&out.stdout), plain(&out.stderr))
+    };
+    let same = |args: &[&str]| -> (Option<i32>, String, String) {
+        let (a, b) = (run("rust", args), run("dovyc", args));
+        assert_eq!(a, b, "dovy, then dovyc: {args:?}");
+        b
+    };
+    // The one build each side keeps, and when it was written.
+    let kept = |who: &str| -> Vec<(String, std::time::SystemTime)> {
+        let all = base.join(format!("home-{who}")).join("cache").join("scripts");
+        let mut found = Vec::new();
+        for dir in std::fs::read_dir(&all).into_iter().flatten().flatten() {
+            for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+                let name = file.file_name().to_string_lossy().into_owned();
+                if name != "fingerprint" {
+                    found.push((name, file.metadata().unwrap().modified().unwrap()));
+                }
+            }
+        }
+        found
+    };
+
+    assert_eq!(same(&["run", "tools/hi.dovy", "--", "Dana"]), (Some(0), "hello, Dana\n".to_string(), String::new()));
+    for who in ["rust", "dovyc"] {
+        let lock = std::fs::read_to_string(base.join(format!("by-{who}/tools/hi.dovy.lock"))).unwrap();
+        assert!(lock.contains("name     = \"greet\"\nsource   = \"path+../libs/greet\"\n"), "{who}: {lock}");
+        assert!(!base.join(format!("by-{who}/tools/dovy.lock")).exists(), "{who}");
+    }
+    let lock = |who: &str| std::fs::read_to_string(base.join(format!("by-{who}/tools/hi.dovy.lock"))).unwrap();
+    assert_eq!(lock("rust"), lock("dovyc"));
+    // The second run starts the build the first one kept.
+    let first: Vec<_> = ["rust", "dovyc"].iter().map(|who| kept(who)).collect();
+    for (who, kept) in ["rust", "dovyc"].iter().zip(&first) {
+        assert_eq!(kept.len(), 1, "{who}: one build is kept: {kept:?}");
+        assert!(kept[0].0.starts_with("hi"), "{who}: {kept:?}");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    assert_eq!(same(&["run", "tools/hi.dovy"]), (Some(0), "hello, you\n".to_string(), String::new()));
+    assert_eq!(first, ["rust", "dovyc"].iter().map(|who| kept(who)).collect::<Vec<_>>(), "built again");
+    // A change to a dependency, then to the script, builds again, and
+    // the new build replaces the one kept.
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "libs/greet/src/words/words.dovy", &greeting("good day"));
+    }
+    assert_eq!(same(&["run", "tools/hi.dovy"]), (Some(0), "good day, you\n".to_string(), String::new()));
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "tools/hi.dovy", &script.replace("\"you\"", "\"all\""));
+    }
+    assert_eq!(same(&["run", "tools/hi.dovy"]), (Some(0), "good day, all\n".to_string(), String::new()));
+    for (who, before) in ["rust", "dovyc"].iter().zip(&first) {
+        let now = kept(who);
+        assert_eq!(now.len(), 1, "{who}: {now:?}");
+        assert_ne!(&now, before, "{who}: the change was built");
+    }
+    // `check` and `build` read the same lines; a file with `main` may
+    // declare dependencies too.
+    assert_eq!(same(&["check", "tools/hi.dovy"]).0, Some(0));
+    assert_eq!(same(&["run", "main.dovy"]), (Some(0), "good day, main\n".to_string(), String::new()));
+
+    // The mistakes, each with its line.
+    for (file, message) in [
+        (
+            "empty.dovy",
+            "empty.dovy: line 1: `//! dep:` takes one dependency as dovy.toml writes it, such as `//! dep: http = \"2.1\"`, not `greet =`",
+        ),
+        (
+            "late.dovy",
+            "late.dovy: line 2: a script declares its dependencies in the comments at its top, before its first line of code",
+        ),
+        ("twice.dovy", "twice.dovy: line 2: the dependency `greet` is declared twice"),
+        ("named.dovy", "named.dovy: line 1: dependency `Greet`: the key is the name the code imports"),
+    ] {
+        let (status, out, err) = same(&["run", file]);
+        assert_eq!((status, out.as_str()), (Some(1), ""), "{file}: {err}");
+        assert!(err.starts_with(&format!("error: {message}")), "{file}: {err}");
+    }
+    let (status, _, err) = same(&["run", "nowhere.dovy"]);
+    assert_eq!(status, Some(1), "{err}");
+    assert!(err.starts_with("error: nowhere.dovy: `nowhere` needs the path dependency "), "{err}");
+
+    // `fmt` on a script.
+    assert_eq!(same(&["fmt", "--check", "loose.dovy"]).0, Some(1));
+    assert_eq!(same(&["fmt", "loose.dovy"]), (Some(0), String::new(), "Formatted 1 file\n".to_string()));
+    for who in ["rust", "dovyc"] {
+        let text = std::fs::read_to_string(base.join(format!("by-{who}/loose.dovy"))).unwrap();
+        assert_eq!(text, "let x = 1\nprint(x + 1)\nfun twice(n: Int): Int = n * 2\n", "{who}");
+    }
+    assert_eq!(same(&["fmt", "--check", "tools/hi.dovy"]).0, Some(0));
+}
+
 /// The scripts `dovyc` carries (`embed` reads only inside its project)
 /// are copies of the ones `dovy` carries: a change goes to both.
 #[test]

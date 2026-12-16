@@ -240,6 +240,13 @@ internal fun cLibraries(
     root: String,
     deps: List<CDep>,
     how: Fetching = Fetching(),
+): Result<CLibs, String> = cLibrariesLocked(joinPath(root, "dovy.lock"), deps, how)
+
+// `cLibraries`, with the lock file named: a script's is beside it.
+internal fun cLibrariesLocked(
+    lockPath: String,
+    deps: List<CDep>,
+    how: Fetching,
 ): Result<CLibs, String> {
     let libs = systemLibs(deps, how.triple)?
     var all = true
@@ -251,7 +258,6 @@ internal fun cLibraries(
     if all {
         return Ok(libs)
     }
-    let lockPath = joinPath(root, "dovy.lock")
     let old = fs.readText(lockPath).ok() ?? ""
     let built = buildCLibs(deps, parseForeign(old)?, how)?
     libs.cflags = prepended(built.cflags, libs.cflags)
@@ -261,7 +267,7 @@ internal fun cLibraries(
     let new = writeLock(parseLock(old)?, "${writeForeign(built.lock)}${otherForeign(old)}")
     if new != old {
         match fs.writeText(lockPath, new) {
-            Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
+            Err(e) -> return Err("cannot write $lockPath: ${e.message}")
             else   -> {}
         }
     }
