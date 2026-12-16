@@ -15,6 +15,7 @@
 
 import cluster
 import cluster.{Cluster, Node, Request}
+import fs
 import fs.{IoError, DataSync}
 
 // A node of the groups, by the id Raft knows it by; a learner receives
@@ -43,7 +44,7 @@ internal enum ServiceCommand {
     Peers(peers: List<RaftPeer>)
     Cut(ids: List<Int>)
     Open(group: Int, voters: List<Int>)
-    Drop(group: Int)
+    Drop(group: Int, erase: Bool)
     Compact(group: Int, index: Int, data: Bytes)
     Transfer(group: Int, to: Int)
     Stop
@@ -191,9 +192,13 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         }
                     }
                     ServiceCommand.Cut(ids) -> { cut = ids }
-                    ServiceCommand.Drop(group) -> {
+                    ServiceCommand.Drop(group, erase) -> {
                         host.close(group)
                         book.forget(group)
+                        let dir = logs
+                        if erase and dir != null {
+                            eraseLog("$dir/group-$group")
+                        }
                     }
                     ServiceCommand.Compact(group, index, data) -> {
                         let raft = host.group(group)
@@ -481,9 +486,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
     }
 
     // Stop running group `group` on this node, once it is no longer a
-    // member; its log stays where it is.
-    pub fun drop(group: Int) {
-        _ = post(inbox, ServiceCommand.Drop(group))
+    // member; its log stays where it is, unless `erase`: a node that later
+    // joins the group again then starts from an empty log, which knows no
+    // members, instead of from its old one, whose old members it would
+    // ask for votes.
+    pub fun drop(group: Int, erase: Bool = false) {
+        _ = post(inbox, ServiceCommand.Drop(group, erase))
     }
 
     // Drop group `group`'s log up to `index`, which the program has
@@ -537,4 +545,16 @@ internal fun current(nodes: List<Node>, node: Node): Node {
         }
     }
     return node
+}
+
+// Delete a group's log directory and the files in it.
+internal fun eraseLog(dir: String) {
+    if not fs.exists(dir) {
+        return
+    }
+    let names: List<String> = fs.list(dir).ok() ?? []
+    for name in names {
+        _ = fs.remove("$dir/$name")
+    }
+    _ = fs.removeDir(dir)
 }

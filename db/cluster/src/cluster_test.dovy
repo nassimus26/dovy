@@ -414,6 +414,15 @@ test "a range moves to another node with its rows, and the node it left drops th
     assert r.dbs[0].move(2, leader.id, other).must()
     assert soon { cv(r.dbs[0], "hat") == "moved" }
     assert soon { r.dbs.any({ it.leads(2) and it.id != leader.id }) }
+    // The node it left erased its Raft log of range 1: were the range to
+    // come back, an old log would have it ask old members for votes.
+    let dir0 = (fs.list(".dovy-build").ok() ?? []).filter({ it.startsWith("cluster-test-move1-0-") }).last ?? fail("no directory of node 1")
+    assert fs.exists(".dovy-build/$dir0/raft/group-2")
+    assert soon { not fs.exists(".dovy-build/$dir0/raft/group-1") }
+    // And the range comes back to it, from an empty log, with its rows.
+    assert r.dbs[1].move(1, 3, 1).must()
+    assert soon { r.dbs.all({ (it.layout().range(1)?.replicas ?? []) == [2, 1] }) }
+    assert soon { cv(r.dbs[0], "apple") == "moved" and cv(r.dbs[0], "banana") == "v-banana" }
     stop(r)
 }
 
