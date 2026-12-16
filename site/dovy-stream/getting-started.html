@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Getting started · Dovy-Stream documentation</title>
-<meta name="description" content="This page starts with what works today, producing and consuming from a Dovy program with the kafka package, and then shows how the Dovy-Stream broker will be run.">
+<meta name="description" content="This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.">
 <link rel="canonical" href="https://dovy.cc/dovy-stream/getting-started.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/getting-started.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Getting started · Dovy-Stream documentation">
-<meta property="og:description" content="This page starts with what works today, producing and consuming from a Dovy program with the kafka package, and then shows how the Dovy-Stream broker will be run.">
+<meta property="og:description" content="This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.">
 <meta property="og:url" content="https://dovy.cc/dovy-stream/getting-started.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Getting started",
-  "description": "This page starts with what works today, producing and consuming from a Dovy program with the kafka package, and then shows how the Dovy-Stream broker will be run.",
+  "description": "This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.",
   "url": "https://dovy.cc/dovy-stream/getting-started.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -103,9 +103,41 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
 <h1>Getting started</h1>
-<p class="hero-lead">This page starts with what works today, producing and consuming from a Dovy program with the <code>kafka</code> package, and then shows how the Dovy-Stream broker will be run.</p>
+<p class="hero-lead">This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the <code>kafka</code> package.</p>
 </header>
-<h2 id="the-kafka-package-works-today">The kafka package (works today)</h2>
+<h2 id="run-the-broker">Run the broker</h2>
+<p>Build the <code>dovy-stream</code> command from the repository, then start it on a data directory:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">./build.sh stream
+dovy build stream/server --release -o dovy-stream
+./dovy-stream --data /var/lib/dovy-stream --listen 127.0.0.1:9092</code></pre></div>
+<div class="table"><table>
+<tr><th>Option</th><th>Effect</th></tr>
+<tr><td><code>--data DIR</code></td><td>Where the broker keeps its log: a Dovy-DB database (required)</td></tr>
+<tr><td><code>--listen HOST:PORT</code></td><td>Where it listens (<code>127.0.0.1:9092</code> by default)</td></tr>
+<tr><td><code>--advertise HOST</code></td><td>The host clients are told to connect to, when it differs from the one it listens on</td></tr>
+<tr><td><code>--partitions N</code></td><td>Partitions of a topic made on first use (1)</td></tr>
+<tr><td><code>--no-auto-create</code></td><td>Refuse topics no one created, as <code>auto.create.topics.enable=false</code> does</td></tr>
+<tr><td><code>--no-sync</code></td><td>Acknowledge a produce before the log is synced</td></tr>
+</table></div>
+<p>Kafka's own tools work against it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">kafka-topics.sh --bootstrap-server localhost:9092 --create --topic orders --partitions 6
+kafka-console-producer.sh --bootstrap-server localhost:9092 --topic orders
+kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic orders --group shop --from-beginning
+kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group shop</code></pre></div>
+<p>Alone, the broker refuses <code>--replication-factor</code> above 1; a cluster of nodes replicates each partition by Raft (<a href="clusters.html">Clusters</a>).</p>
+<p>A Dovy program can also run the broker inside itself, on a database it opened:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovydb.{Database}
+import dovystream.{StreamServer, StreamOptions}
+
+fun main(): Result&lt;Unit&gt; {
+    let db = Database.open("stream-data")?
+    let server = StreamServer.start(db, StreamOptions(port = 9092))?
+    print("serving on ${server.bootstrap}")
+    server.close()
+    db.close()
+    return Ok(())
+}</code></pre></div>
+<h2 id="the-kafka-package">The kafka package</h2>
 <p>The package binds librdkafka, the C library Kafka clients of many languages wrap. Install it, then depend on the package:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install librdkafka        # macOS
 sudo apt install librdkafka-dev   # Debian and Ubuntu</code></pre></div>
@@ -157,13 +189,13 @@ fun main(): Result&lt;Unit, KafkaError&gt; {
     p.close()
     cluster.close()
 }</code></pre></div>
-<h2 id="the-broker-planned">The broker (planned)</h2>
-<div class="note"><strong>Planned.</strong> The commands below describe the broker as it is specified; they do not run yet.</div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-stream --listen 0.0.0.0:9092 --data /var/lib/dovy-stream
-dovy-stream --listen 0.0.0.0:9092 --data /var/lib/dovy-stream --join node1:7000,node2:7000,node3:7000</code></pre></div>
-<p>Kafka's own tools work against it:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">kafka-topics.sh --bootstrap-server localhost:9092 --create --topic orders --partitions 6 --replication-factor 3
-kafka-console-producer.sh --bootstrap-server localhost:9092 --topic orders</code></pre></div>
+<h2 id="a-cluster">A cluster</h2>
+<p>Three nodes, each with its own id and cluster port, joined through the first:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-stream --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
+dovy-stream --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
+dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000
+kafka-topics.sh --bootstrap-server 10.0.0.1:9092 --create --topic orders --partitions 6 --replication-factor 3</code></pre></div>
+<p><a href="clusters.html">Clusters</a> says what each node keeps and what happens when one is lost.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -172,8 +204,9 @@ kafka-console-producer.sh --bootstrap-server localhost:9092 --topic orders</code
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
-<li><a href="#the-kafka-package-works-today">The kafka package (works today)</a></li>
-<li><a href="#the-broker-planned">The broker (planned)</a></li>
+<li><a href="#run-the-broker">Run the broker</a></li>
+<li><a href="#the-kafka-package">The kafka package</a></li>
+<li><a href="#a-cluster">A cluster</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

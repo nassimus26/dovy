@@ -1,0 +1,621 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Partitions as logs on Dovy-DB. Every batch is one key of the database,
+// written through its write-ahead log, so a batch the broker acknowledged
+// survives a crash, and the database's flushes, compactions, encryption
+// and backups apply to the broker's data as they do to tables.
+//
+// The keys, all in one database:
+//
+//   "t" topic                                   the topic: partitions, configs
+//   "b" topic 0 partition(4) offset(8)           a batch, at its base offset
+//   "i" topic 0 partition(4) offset(8)           the batch's index entry
+//   "p" topic 0 partition(4)                     start and end offsets
+//   "s" topic 0 partition(4) producer(8)         an idempotent producer's state
+//   "o" group 0 topic 0 partition(4)             a group's committed offset
+//   "m" name                                     the broker's counters
+//
+// Offsets are big-endian, so a scan returns a partition's batches in
+// order. The index entries are small and loaded when the broker starts;
+// the batches are read only by fetches.
+
+import dovydb.{Database, DbError, Isolation, Change}
+
+internal fun be4(out: ByteBuffer, v: Int) {
+    out.addU32(v, true)
+}
+
+internal fun be8(out: ByteBuffer, v: Int) {
+    out.addI64(v, true)
+}
+
+internal fun partitionPrefix(kind: String, topic: String, partition: Int): ByteBuffer {
+    let b = ByteBuffer()
+    b.addText(kind)
+    b.addText(topic)
+    b.add(u8(0))
+    be4(b, partition)
+    return b
+}
+
+internal fun batchKey(topic: String, partition: Int, offset: Int): Bytes {
+    let b = partitionPrefix("b", topic, partition)
+    be8(b, offset)
+    return b.toBytes()
+}
+
+internal fun indexKey(topic: String, partition: Int, offset: Int): Bytes {
+    let b = partitionPrefix("i", topic, partition)
+    be8(b, offset)
+    return b.toBytes()
+}
+
+internal fun boundsKey(topic: String, partition: Int): Bytes = partitionPrefix("p", topic, partition).toBytes()
+
+internal fun producerKey(topic: String, partition: Int, producer: Int): Bytes {
+    let b = partitionPrefix("s", topic, partition)
+    be8(b, producer)
+    return b.toBytes()
+}
+
+internal fun topicKey(topic: String): Bytes = "t$topic".bytes()
+
+// The keys from `prefix` up to the next prefix: `prefix` then 0xFF.
+internal fun prefixEnd(prefix: Bytes): Bytes {
+    let b = ByteBuffer()
+    b.addBytes(prefix)
+    b.add(u8(255))
+    return b.toBytes()
+}
+
+// The keys of a topic of one kind ("b", "i", "p", "s").
+internal fun topicRange(kind: String, topic: String): (Bytes, Bytes) {
+    let low = ByteBuffer()
+    low.addText(kind)
+    low.addText(topic)
+    low.add(u8(0))
+    let high = ByteBuffer()
+    high.addText(kind)
+    high.addText(topic)
+    high.add(u8(1))
+    return (low.toBytes(), high.toBytes())
+}
+
+// Read the keys from `low` to `high` in one snapshot.
+internal fun scanKeys(db: Database, low: Bytes, high: Bytes): Result<List<(Bytes, Bytes)>, DbError> {
+    let t = db.begin(Isolation.ReadCommitted)
+    let r = t.scan(low, high)
+    t.rollback()
+    return r
+}
+
+internal fun readKey(db: Database, key: Bytes): Result<Bytes?, DbError> {
+    let t = db.begin(Isolation.ReadCommitted)
+    let r = t.get(key)
+    t.rollback()
+    return r
+}
+
+// A batch as the index keeps it.
+internal value Entry(internal base: Int, internal last: Int, internal maxTimestamp: Int, internal size: Int)
+
+internal fun encodeEntry(e: Entry): Bytes {
+    let w = Writer()
+    w.int64(e.last)
+    w.int64(e.maxTimestamp)
+    w.int32(e.size)
+    return w.toBytes()
+}
+
+internal fun decodeEntry(base: Int, b: Bytes): Entry? {
+    if b.count != 20 {
+        return null
+    }
+    return Entry(base, b.readI64(0, true), b.readI64(8, true), b.readI32(16, true))
+}
+
+// The last batches an idempotent producer wrote to a partition, newest
+// last: a retried batch is found among them and not stored twice
+// (Kafka keeps five, as many as a producer may have in flight).
+internal value Written(internal firstSequence: Int, internal lastSequence: Int, internal baseOffset: Int, internal lastOffset: Int)
+
+// `txnFirst`: the first offset of the producer's open transaction in the
+// partition, -1 when none is open.
+internal value ProducerState(internal epoch: Int, internal recent: List<Written>, internal txnFirst: Int = -1) {
+    internal get lastSequence: Int = if recent.isEmpty { -1 } else { recent[recent.count - 1].lastSequence }
+}
+
+internal const RECENT_BATCHES: Int = 5
+
+internal fun encodeProducer(s: ProducerState): Bytes {
+    let w = Writer()
+    w.int16(s.epoch)
+    w.int8(s.recent.count)
+    for r in s.recent {
+        w.int32(r.firstSequence)
+        w.int32(r.lastSequence)
+        w.int64(r.baseOffset)
+        w.int64(r.lastOffset)
+    }
+    w.int64(s.txnFirst)
+    return w.toBytes()
+}
+
+internal fun decodeProducer(b: Bytes): ProducerState? {
+    let r = Reader(b)
+    let epoch = r.int16()
+    let n = r.int8()
+    var recent = List<Written>()
+    for i in 0..<n {
+        recent.add(Written(r.int32(), r.int32(), r.int64(), r.int64()))
+    }
+    let txnFirst = if r.left >= 8 { r.int64() } else { -1 }
+    if r.bad {
+        return null
+    }
+    return ProducerState(epoch, recent, txnFirst)
+}
+
+// A transaction a marker aborted: its producer, its first offset in the
+// partition, and the marker's offset.
+internal value AbortedTxn(internal producerId: Int, internal first: Int, internal last: Int)
+
+internal fun abortedKey(topic: String, partition: Int, last: Int): Bytes {
+    let b = partitionPrefix("A", topic, partition)
+    be8(b, last)
+    return b.toBytes()
+}
+
+internal fun encodeAborted(a: AbortedTxn): Bytes {
+    let w = Writer()
+    w.int64(a.producerId)
+    w.int64(a.first)
+    return w.toBytes()
+}
+
+// What an append did with one batch.
+internal value Appended(internal error: Int, internal baseOffset: Int = -1, internal logStart: Int = 0)
+
+// The next sequence number after `s`: sequences wrap at 2^31.
+internal fun nextSequence(s: Int): Int = if s == 2147483647 { 0 } else { s + 1 }
+
+// One partition of a topic: its index in memory, its batches in the
+// database.
+internal shared class Partition(internal db: Database, internal topic: String, internal index: Int, internal group: Int = 0, first: List<Int> = []) {
+    // The nodes keeping the partition, in a cluster; they change when
+    // replicas move.
+    var replicas = first
+    // The offset of the next batch: the log end offset, which is the high
+    // watermark while a partition has one replica.
+    var next = 0
+    // The first offset still kept.
+    var start = 0
+    var entries = List<Entry>()
+    var bytes = 0
+    var producers: Map<Int, ProducerState> = Map()
+    var aborted = List<AbortedTxn>()
+    var waiters = List<Channel<Int>>()
+    // The log cleaner has cleaned below this offset since the start.
+    var cleanedTo = 0
+
+    internal get logEnd: Int = next
+    internal get logStart: Int = start
+    internal get size: Int = bytes
+    internal get batchCount: Int = entries.count
+
+    // Restore what `load` read.
+    internal fun restore(es: List<Entry>, bounds: (Int, Int)?, ps: Map<Int, ProducerState>, ab: List<AbortedTxn> = []) {
+        aborted = ab
+        entries = es
+        bytes = 0
+        for e in es {
+            bytes += e.size
+        }
+        let (s, n) = bounds ?? (0, 0)
+        start = if es.isEmpty { s } else { es[0].base }
+        next = if es.isEmpty { n } else { es[es.count - 1].last + 1 }
+        if n > next {
+            next = n
+        }
+        if s > start {
+            start = s
+        }
+        producers = ps
+    }
+
+    // Store `batches`, in order, as one write of the database. The lock is
+    // held while the write is made, so the batches of a partition are
+    // stored, and given their offsets, one request after another.
+    @ParksLocked
+    internal fun append(batches: List<(BatchHeader, Bytes)>, now: Int, sync: Bool, extra: List<Change> = []): List<Appended> {
+        var out = List<Appended>()
+        var writes = List<Change>()
+        var offset = next
+        var added = List<Entry>()
+        var states = producers
+        var changed: Map<Int, ProducerState> = Map()
+        var failed = false
+        var ended = List<AbortedTxn>()
+        for (h, batch) in batches {
+            if failed {
+                out.add(Appended(ERR_INVALID_RECORD))
+                continue
+            }
+            if h.control {
+                // A transaction marker, from the coordinator: it ends the
+                // producer's open transaction here.
+                let commits = markerCommits(batch)
+                if commits == null or h.producerId < 0 {
+                    out.add(Appended(ERR_INVALID_RECORD))
+                    failed = true
+                    continue
+                }
+                let s = states[h.producerId]
+                let first = s?.txnFirst ?? -1
+                let stored = placed(batch, offset, 0)
+                let e = Entry(offset, offset + h.lastOffsetDelta, if h.maxTimestamp < 0 { now } else { h.maxTimestamp }, h.size)
+                writes.add(Change(batchKey(topic, index, offset), stored))
+                writes.add(Change(indexKey(topic, index, offset), encodeEntry(e)))
+                if commits == false and first >= 0 {
+                    let a = AbortedTxn(h.producerId, first, offset)
+                    ended.add(a)
+                    writes.add(Change(abortedKey(topic, index, offset), encodeAborted(a)))
+                }
+                let epoch = if s == null or h.producerEpoch > s.epoch { h.producerEpoch } else { s.epoch }
+                let recent = if s != null and s.epoch == epoch { s.recent } else { List<Written>() }
+                let ns = ProducerState(epoch, recent, -1)
+                states[h.producerId] = ns
+                changed[h.producerId] = ns
+                out.add(Appended(ERR_NONE, offset, start))
+                added.add(e)
+                offset = e.last + 1
+                continue
+            }
+            if h.producerId >= 0 and h.baseSequence >= 0 {
+                let s = states[h.producerId]
+                if s != null {
+                    if h.producerEpoch < s.epoch {
+                        out.add(Appended(ERR_INVALID_PRODUCER_EPOCH))
+                        failed = true
+                        continue
+                    }
+                    if h.producerEpoch == s.epoch {
+                        var dup: Written? = null
+                        for w in s.recent {
+                            if w.firstSequence == h.baseSequence and w.lastSequence == h.lastSequence {
+                                dup = w
+                            }
+                        }
+                        let found = dup
+                        if found != null {
+                            out.add(Appended(ERR_NONE, found.baseOffset, start))
+                            continue
+                        }
+                        if h.baseSequence != nextSequence(s.lastSequence) {
+                            out.add(Appended(ERR_OUT_OF_ORDER_SEQUENCE_NUMBER))
+                            failed = true
+                            continue
+                        }
+                    } else if h.baseSequence != 0 {
+                        out.add(Appended(ERR_OUT_OF_ORDER_SEQUENCE_NUMBER))
+                        failed = true
+                        continue
+                    }
+                }
+            }
+            let stored = placed(batch, offset, 0)
+            let e = Entry(offset, offset + h.lastOffsetDelta, if h.maxTimestamp < 0 { now } else { h.maxTimestamp }, h.size)
+            writes.add(Change(batchKey(topic, index, offset), stored))
+            writes.add(Change(indexKey(topic, index, offset), encodeEntry(e)))
+            if h.producerId >= 0 and h.baseSequence >= 0 {
+                let s = states[h.producerId]
+                var recent = if s != null and s.epoch == h.producerEpoch { s.recent } else { List<Written>() }
+                recent.add(Written(h.baseSequence, h.lastSequence, offset, e.last))
+                if recent.count > RECENT_BATCHES {
+                    recent = recent.drop(recent.count - RECENT_BATCHES)
+                }
+                // A transactional batch opens the producer's transaction
+                // here, when none is open.
+                let open = s?.txnFirst ?? -1
+                let txnFirst = if not h.transactional { -1 } else if open >= 0 { open } else { offset }
+                let ns = ProducerState(h.producerEpoch, recent, txnFirst)
+                states[h.producerId] = ns
+                changed[h.producerId] = ns
+            }
+            out.add(Appended(ERR_NONE, offset, start))
+            added.add(e)
+            offset = e.last + 1
+        }
+        if writes.isEmpty {
+            if not extra.isEmpty {
+                _ = db.applyWrites(extra, sync)
+            }
+            return out
+        }
+        for e in extra {
+            writes.add(e)
+        }
+        for (id, s) in changed {
+            writes.add(Change(producerKey(topic, index, id), encodeProducer(s)))
+        }
+        match db.applyWrites(writes, sync) {
+            Ok(_) -> {}
+            Err(_) -> return batches.map { Appended(ERR_KAFKA_STORAGE_ERROR) }
+        }
+        for e in added {
+            entries.add(e)
+            bytes += e.size
+        }
+        next = offset
+        producers = states
+        for a in ended {
+            aborted.add(a)
+        }
+        wake()
+        return out
+    }
+
+    // The last stable offset: below it, every transaction has ended.
+    internal fun lastStable(): Int {
+        var lso = next
+        for (_, s) in producers {
+            if s.txnFirst >= 0 and s.txnFirst < lso {
+                lso = s.txnFirst
+            }
+        }
+        return lso
+    }
+
+    // The aborted transactions a read from `from` to `upTo` (excluded)
+    // overlaps, oldest first.
+    internal fun abortedIn(from: Int, upTo: Int): List<AbortedTxn> = aborted.filter { it.last >= from and it.first < upTo }
+
+    fun wake() {
+        for w in waiters {
+            _ = w.trySend(next)
+        }
+        waiters = []
+    }
+
+    // Wake `w` at the next append.
+    internal fun watch(w: Channel<Int>) {
+        waiters.add(w)
+    }
+
+    internal fun unwatch(w: Channel<Int>) {
+        waiters = waiters.filter { it !== w }
+    }
+
+    // The batches to read for `offset`: the keys from the batch holding it
+    // up to `maxBytes` (at least one batch), or the error.
+    // What a fetch from `offset` reads, up to `maxBytes` (one batch at
+    // least); with `committed`, only below the last stable offset.
+    internal fun plan(offset: Int, maxBytes: Int, committed: Bool = false): ReadPlan {
+        let lso = lastStable()
+        if offset < start or offset > next {
+            return ReadPlan(ERR_OFFSET_OUT_OF_RANGE, next, start, lso)
+        }
+        let limit = if committed { lso } else { next }
+        if offset >= limit or entries.isEmpty {
+            return ReadPlan(ERR_NONE, next, start, lso)
+        }
+        // The last batch whose base is at or before `offset`.
+        var lo = 0
+        var hi = entries.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if entries[mid].base <= offset {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        var first = lo
+        if entries[first].last < offset {
+            first += 1
+            if first >= entries.count or entries[first].base >= limit {
+                return ReadPlan(ERR_NONE, next, start, lso)
+            }
+        }
+        var total = entries[first].size
+        var end = first + 1
+        while end < entries.count and entries[end].base < limit and total + entries[end].size <= maxBytes {
+            total += entries[end].size
+            end += 1
+        }
+        let high = if end < entries.count { batchKey(topic, index, entries[end].base) } else { prefixEnd(partitionPrefix("b", topic, index).toBytes()) }
+        let upTo = if end < entries.count { entries[end].base } else { next }
+        let ab = if committed { abortedIn(offset, upTo) } else { [] }
+        return ReadPlan(ERR_NONE, next, start, lso, batchKey(topic, index, entries[first].base), high, ab)
+    }
+
+    // The offset of the first batch whose timestamp is at or after
+    // `timestamp`, or the log end when none is.
+    internal fun offsetForTime(timestamp: Int): (Int, Int) {
+        for e in entries {
+            if e.maxTimestamp >= timestamp {
+                return (if e.base < start { start } else { e.base }, e.maxTimestamp)
+            }
+        }
+        return (next, -1)
+    }
+
+    // The newest timestamp and the offset of the batch holding it.
+    internal fun maxTimestamp(): (Int, Int) {
+        var best = -1
+        var at = -1
+        for e in entries {
+            if e.maxTimestamp > best {
+                best = e.maxTimestamp
+                at = e.last
+            }
+        }
+        return (at, best)
+    }
+
+    // The start offset retention asks for: past the oldest batches that
+    // are older than `retentionMs` (by their newest timestamp), or that
+    // keep the partition above `retentionBytes` (-1: no limit).
+    internal fun retentionTarget(retentionMs: Int, retentionBytes: Int, now: Int): Int {
+        var drop = 0
+        var left = bytes
+        while drop < entries.count {
+            let e = entries[drop]
+            let old = retentionMs >= 0 and now - e.maxTimestamp > retentionMs
+            let big = retentionBytes >= 0 and left > retentionBytes
+            if not old and not big {
+                break
+            }
+            left -= e.size
+            drop += 1
+        }
+        if drop == 0 {
+            return start
+        }
+        return if drop < entries.count { entries[drop].base } else { next }
+    }
+
+    // Move the start to `newStart`, dropping every batch that ends before
+    // it; the keys to delete and the new bounds, to write.
+    internal fun trimTo(newStart: Int): List<Change> {
+        if newStart <= start or newStart > next {
+            return []
+        }
+        var drop = 0
+        var left = bytes
+        var writes = List<Change>()
+        while drop < entries.count and entries[drop].last < newStart {
+            let e = entries[drop]
+            writes.add(Change(batchKey(topic, index, e.base), null))
+            writes.add(Change(indexKey(topic, index, e.base), null))
+            left -= e.size
+            drop += 1
+        }
+        let w = Writer()
+        w.int64(newStart)
+        w.int64(next)
+        writes.add(Change(boundsKey(topic, index), w.toBytes()))
+        for a in aborted {
+            if a.last < newStart {
+                writes.add(Change(abortedKey(topic, index, a.last), null))
+            }
+        }
+        aborted = aborted.filter { it.last >= newStart }
+        entries = entries.drop(drop)
+        bytes = left
+        start = newStart
+        return writes
+    }
+
+    // Retention, or a start moved to `before`, at once: the writes.
+    internal fun trim(retentionMs: Int, retentionBytes: Int, before: Int, now: Int): List<Change> {
+        var target = retentionTarget(retentionMs, retentionBytes, now)
+        if before > target {
+            target = before
+        }
+        return trimTo(target)
+    }
+
+    // A fresh start after the topic is deleted: fetches waiting wake up.
+    internal fun closeAll() {
+        wake()
+    }
+
+    internal fun replicaList(): List<Int> = replicas
+
+    // What the log cleaner works from.
+    internal fun cleanView(): CleanView = CleanView(entries, lastStable(), aborted, cleanedTo)
+
+    // Put the cleaner's batches in place of those with the same base (a
+    // null batch deletes it), skipping any retention dropped meanwhile.
+    @ParksLocked
+    internal fun replaceBatches(changes: List<(Entry, Bytes?)>, upTo: Int) {
+        var byBase: Map<Int, (Entry, Bytes?)> = Map()
+        for c in changes {
+            byBase[c.0.base] = c
+        }
+        var writes = List<Change>()
+        var kept = List<Entry>()
+        var size = 0
+        for e in entries {
+            let c = byBase[e.base]
+            if c == null {
+                kept.add(e)
+                size += e.size
+                continue
+            }
+            let (ne, nb) = c
+            if nb == null {
+                writes.add(Change(batchKey(topic, index, e.base), null))
+                writes.add(Change(indexKey(topic, index, e.base), null))
+            } else {
+                writes.add(Change(batchKey(topic, index, e.base), nb))
+                writes.add(Change(indexKey(topic, index, e.base), encodeEntry(ne)))
+                kept.add(ne)
+                size += ne.size
+            }
+        }
+        if not writes.isEmpty {
+            match db.applyWrites(writes, false) {
+                Ok(_) -> {}
+                Err(_) -> return
+            }
+        }
+        entries = kept
+        bytes = size
+        if upTo > cleanedTo {
+            cleanedTo = upTo
+        }
+    }
+
+    internal fun setReplicas(rs: List<Int>) {
+        replicas = rs
+    }
+
+    // Forget everything this node kept of the partition (it is no longer,
+    // or not yet, one of its replicas); the caller deletes `keysOf`.
+    internal fun forgetAll() {
+        restore([], null, Map())
+        wake()
+    }
+}
+
+// Every key a partition keeps in `db`.
+internal fun keysOf(db: Database, topic: String, partition: Int): List<Change> {
+    var writes = List<Change>()
+    for kind in ["b", "i", "p", "s", "A"] {
+        let low = partitionPrefix(kind, topic, partition).toBytes()
+        let kvs = scanKeys(db, low, prefixEnd(low)).ok() ?? continue
+        for (k, _) in kvs {
+            writes.add(Change(k, null))
+        }
+    }
+    return writes
+}
+
+// What the log cleaner reads of a partition.
+internal value CleanView(internal entries: List<Entry>, internal lastStable: Int, internal aborted: List<AbortedTxn>, internal cleanedTo: Int)
+
+// What a fetch reads from a partition.
+internal value ReadPlan(
+    internal error: Int,
+    internal highWatermark: Int,
+    internal logStart: Int,
+    internal lastStable: Int = -1,
+    internal low: Bytes? = null,
+    internal high: Bytes? = null,
+    internal aborted: List<AbortedTxn> = [],
+)
+
+// Read what `plan` says, as the bytes of whole batches.
+internal fun readPlan(db: Database, plan: ReadPlan): Bytes {
+    let low = plan.low ?? return Bytes.empty()
+    let high = plan.high ?? return Bytes.empty()
+    let kvs = scanKeys(db, low, high).ok() ?? return Bytes.empty()
+    let out = ByteBuffer()
+    for (_, v) in kvs {
+        out.addBytes(v)
+    }
+    return out.toBytes()
+}

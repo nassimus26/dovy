@@ -622,12 +622,9 @@ fn the_dovy_compiler_reports_errors_and_warnings_as_the_rust_one_does() {
                             .env("NO_COLOR", "1")
                             .output()
                             .expect("runs dovyc");
-                        // `dovy build` names what it built; `dovyc build` does not.
-                        let shown: String = String::from_utf8_lossy(&want.stderr)
-                            .lines()
-                            .filter(|l| !l.starts_with("Built "))
-                            .map(|l| format!("{l}\n"))
-                            .collect();
+                        // Both name what they built, each its own output.
+                        let shown = String::from_utf8_lossy(&want.stderr)
+                            .replace(&format!("{name}.rust"), &format!("{name}.dovy"));
                         let mine = String::from_utf8_lossy(&got.stderr).into_owned();
                         let same = shown == mine && want.status.code() == got.status.code();
                         let excused = known.iter().any(|(k, _)| *k == name);

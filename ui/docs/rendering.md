@@ -30,6 +30,23 @@ Gated like the compiler's other performance targets:
 | Runtime and toolkit on the web, compressed, before the application's code | Under 1.5 MB |
 
 
+## Memory
+
+Dovy-UI keeps one flat tree per window, about 64 bytes per element on screen, with layout and accessibility stored in it rather than in extra trees, and frees what leaves the screen at once, with no garbage collector. Being able to reach any element costs nothing until code asks: a handle is a 16-byte value, not an object kept per element. Lazy lists keep one screen of margin, images are decoded at the size they are shown, and caches shrink when the system runs low. An empty application stays under 20 MB, and application tests can check memory and leaks:
+
+```kotlin dovy preview
+test "closing the editor frees it" {
+    let app = launch()
+    app.checkLeaks {
+        app("Open editor").click()
+        app("Close").click()
+    }
+    expect(app.memory).toStayBelow(80.mb)
+}
+```
+
+See [30.13 of the specification](../../spec/30-user-interfaces.md#3013-memory).
+
 ---
 
 This document is licensed under [CC BY-NC-SA 4.0](../../LICENSE-DOCS), like the rest of Dovy-UI's documentation.

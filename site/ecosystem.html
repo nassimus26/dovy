@@ -182,17 +182,17 @@
           <p class="pitch">An event-streaming broker that Kafka producers and consumers connect to unchanged. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><span class="status-tag plan">Planned</span> right after the compiler written in Dovy (about 96%)</dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:59%"></i></span>About 59%</div></dd></div>
           <div><dt>Competes with</dt><dd>Apache Kafka, Redpanda</dd></div>
           <div><dt>Speaks</dt><dd>The Kafka wire protocol</dd></div>
         </dl>
       </div>
       <ul class="caps">
-        <li class="plan"><strong>Kafka-compatible</strong><span>Produce, fetch, metadata and admin, consumer groups with rebalancing and committed offsets.</span></li>
-        <li class="plan"><strong>Consensus built in</strong><span>Partitions replicated by Raft on Dovy's cluster runtime: one binary, nothing else to run.</span></li>
-        <li class="plan"><strong>Exactly once</strong><span>Idempotent and transactional producers, and transactional reads.</span></li>
+        <li class="wip"><strong>Kafka-compatible</strong><span>Produce, fetch, metadata and admin, consumer groups with rebalancing and committed offsets: working on one node and on a cluster, with librdkafka, kafka-python and Kafka's own Java client and tools.</span></li>
+        <li class="done"><strong>Consensus built in</strong><span>Partitions replicated by Raft on Dovy's cluster runtime, metadata replicated on every node, a lost leader replaced at once: one binary, nothing else to run.</span></li>
+        <li class="wip"><strong>Exactly once</strong><span>Idempotent producers work today; transactional producers and transactional reads next.</span></li>
         <li class="plan"><strong>Automatic reassignment</strong><span>Partitions and replicas move when a node joins or is lost.</span></li>
-        <li class="plan"><strong>Tiered storage</strong><span>Old segments moved to object storage, with retention by time and size and log compaction.</span></li>
+        <li class="wip"><strong>Tiered storage</strong><span>Retention by time and size works today; log compaction and old segments moved to object storage next.</span></li>
         <li class="plan"><strong>Tested like the database</strong><span>Replayable simulations of crashes, partitions and disk faults; Kafka clients' suites run against it.</span></li>
       </ul>
       <div class="bench-callout">
