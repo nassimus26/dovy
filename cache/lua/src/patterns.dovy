@@ -1,0 +1,347 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lua's patterns (string.find, match, gmatch, gsub), as lstrlib.c
+// matches them: classes (%a %d %s ...), sets, the quantifiers * + - ?,
+// anchors, captures (with position captures), %b and %f, and back
+// references.
+
+const CAP_UNFINISHED: Int = -1
+const CAP_POSITION: Int = -2
+const MAX_CAPTURES: Int = 32
+
+pub class MatchState(pub let src: Bytes, pub let pat: Bytes) {
+    pub var level = 0
+    pub var starts: List<Int> = []
+    pub var lens: List<Int> = []
+    internal var depth = 0
+
+    pub fun reset() {
+        level = 0
+        starts = []
+        lens = []
+        depth = 0
+    }
+
+    internal fun classEnd(p: Int): Result<Int, LuaError> {
+        var i = p
+        let c = pat[i]
+        i += 1
+        if c == 37 {
+            if i >= pat.count {
+                return Err(luaError("malformed pattern (ends with '%')"))
+            }
+            return Ok(i + 1)
+        }
+        if c == 91 {
+            if i < pat.count and pat[i] == 94 {
+                i += 1
+            }
+            // The first ']' may be part of the set.
+            while true {
+                if i >= pat.count {
+                    return Err(luaError("malformed pattern (missing ']')"))
+                }
+                let x = pat[i]
+                i += 1
+                if x == 37 and i < pat.count {
+                    i += 1
+                }
+                if i < pat.count and pat[i] == 93 {
+                    return Ok(i + 1)
+                }
+                if i >= pat.count {
+                    return Err(luaError("malformed pattern (missing ']')"))
+                }
+            }
+        }
+        return Ok(i)
+    }
+
+    internal fun singleMatch(s: Int, p: Int, ep: Int): Bool {
+        if s >= src.count {
+            return false
+        }
+        let c = Int(src[s])
+        let pc = pat[p]
+        return match Int(pc) {
+            46 -> true
+            37 -> classMatches(c, Int(pat[p + 1]))
+            91 -> setMatches(c, p, ep - 1)
+            else -> Int(pc) == c
+        }
+    }
+
+    internal fun setMatches(c: Int, p0: Int, ec: Int): Bool {
+        var p = p0 + 1
+        var neg = false
+        if pat[p] == 94 {
+            neg = true
+            p += 1
+        }
+        while p < ec {
+            if pat[p] == 37 {
+                p += 1
+                if classMatches(c, Int(pat[p])) {
+                    return not neg
+                }
+                p += 1
+            } else if p + 2 < ec and pat[p + 1] == 45 {
+                if Int(pat[p]) <= c and c <= Int(pat[p + 2]) {
+                    return not neg
+                }
+                p += 3
+            } else {
+                if Int(pat[p]) == c {
+                    return not neg
+                }
+                p += 1
+            }
+        }
+        return neg
+    }
+
+    internal fun maxExpand(s: Int, p: Int, ep: Int): Result<Int, LuaError> {
+        var i = 0
+        while singleMatch(s + i, p, ep) {
+            i += 1
+        }
+        while i >= 0 {
+            let r = doMatch(s + i, ep + 1)?
+            if r >= 0 {
+                return Ok(r)
+            }
+            i -= 1
+        }
+        return Ok(-1)
+    }
+
+    internal fun minExpand(s0: Int, p: Int, ep: Int): Result<Int, LuaError> {
+        var s = s0
+        while true {
+            let r = doMatch(s, ep + 1)?
+            if r >= 0 {
+                return Ok(r)
+            }
+            if singleMatch(s, p, ep) {
+                s += 1
+            } else {
+                return Ok(-1)
+            }
+        }
+        return Ok(-1)
+    }
+
+    internal fun startCapture(s: Int, p: Int, what: Int): Result<Int, LuaError> {
+        if level >= MAX_CAPTURES {
+            return Err(luaError("too many captures"))
+        }
+        starts.add(s)
+        lens.add(what)
+        level += 1
+        let r = doMatch(s, p)?
+        if r < 0 {
+            level -= 1
+            _ = starts.removeAt(starts.count - 1)
+            _ = lens.removeAt(lens.count - 1)
+        }
+        return Ok(r)
+    }
+
+    internal fun endCapture(s: Int, p: Int): Result<Int, LuaError> {
+        var l = level - 1
+        while l >= 0 and lens[l] != CAP_UNFINISHED {
+            l -= 1
+        }
+        if l < 0 {
+            return Err(luaError("invalid pattern capture"))
+        }
+        lens[l] = s - starts[l]
+        let r = doMatch(s, p)?
+        if r < 0 {
+            lens[l] = CAP_UNFINISHED
+        }
+        return Ok(r)
+    }
+
+    internal fun matchBalance(s: Int, p: Int): Result<Int, LuaError> {
+        if p + 1 >= pat.count {
+            return Err(luaError("missing arguments to '%b'"))
+        }
+        if s >= src.count or src[s] != pat[p] {
+            return Ok(-1)
+        }
+        let b = pat[p]
+        let e = pat[p + 1]
+        var cont = 1
+        var i = s + 1
+        while i < src.count {
+            if src[i] == e {
+                cont -= 1
+                if cont == 0 {
+                    return Ok(i + 1)
+                }
+            } else if src[i] == b {
+                cont += 1
+            }
+            i += 1
+        }
+        return Ok(-1)
+    }
+
+    internal fun matchCapture(s: Int, l: Int): Result<Int, LuaError> {
+        let idx = l - 49
+        if idx < 0 or idx >= level or lens[idx] == CAP_UNFINISHED {
+            return Err(luaError("invalid capture index"))
+        }
+        let len = lens[idx]
+        if src.count - s >= len {
+            for i in 0..<len {
+                if src[starts[idx] + i] != src[s + i] {
+                    return Ok(-1)
+                }
+            }
+            return Ok(s + len)
+        }
+        return Ok(-1)
+    }
+
+    // Where a match of the pattern from `p` against the text from `s`
+    // ends, or -1.
+    pub fun doMatch(s0: Int, p0: Int): Result<Int, LuaError> {
+        depth += 1
+        if depth > 200 {
+            return Err(luaError("pattern too complex"))
+        }
+        var s = s0
+        var p = p0
+        var result = -2
+        while result == -2 {
+            if p >= pat.count {
+                result = s
+                break
+            }
+            let pc = Int(pat[p])
+            if pc == 40 {
+                result = if p + 1 < pat.count and pat[p + 1] == 41 { startCapture(s, p + 2, CAP_POSITION)? } else { startCapture(s, p + 1, CAP_UNFINISHED)? }
+                break
+            }
+            if pc == 41 {
+                result = endCapture(s, p + 1)?
+                break
+            }
+            if pc == 36 and p + 1 == pat.count {
+                result = if s == src.count { s } else { -1 }
+                break
+            }
+            if pc == 37 and p + 1 < pat.count {
+                let nx = Int(pat[p + 1])
+                if nx == 98 {
+                    s = matchBalance(s, p + 2)?
+                    if s >= 0 {
+                        p += 4
+                        continue
+                    }
+                    result = -1
+                    break
+                }
+                if nx == 102 {
+                    p += 2
+                    if p >= pat.count or pat[p] != 91 {
+                        return Err(luaError("missing '[' after '%f' in pattern"))
+                    }
+                    let ep = classEnd(p)?
+                    let prev = if s == 0 { 0 } else { Int(src[s - 1]) }
+                    let cur = if s < src.count { Int(src[s]) } else { 0 }
+                    if not setMatches(prev, p, ep - 1) and setMatches(cur, p, ep - 1) {
+                        p = ep
+                        continue
+                    }
+                    result = -1
+                    break
+                }
+                if nx >= 48 and nx <= 57 {
+                    s = matchCapture(s, nx)?
+                    if s >= 0 {
+                        p += 2
+                        continue
+                    }
+                    result = -1
+                    break
+                }
+            }
+            let ep = classEnd(p)?
+            let m = singleMatch(s, p, ep)
+            let q = if ep < pat.count { Int(pat[ep]) } else { -1 }
+            if q == 63 {
+                if m {
+                    let r = doMatch(s + 1, ep + 1)?
+                    if r >= 0 {
+                        result = r
+                        break
+                    }
+                }
+                p = ep + 1
+                continue
+            }
+            if q == 42 {
+                result = maxExpand(s, p, ep)?
+                break
+            }
+            if q == 43 {
+                result = if m { maxExpand(s + 1, p, ep)? } else { -1 }
+                break
+            }
+            if q == 45 {
+                result = minExpand(s, p, ep)?
+                break
+            }
+            if not m {
+                result = -1
+                break
+            }
+            s += 1
+            p = ep
+        }
+        depth -= 1
+        return Ok(result)
+    }
+
+    // Capture `i` (or the whole match when there are none).
+    pub fun capture(i: Int, s: Int, e: Int): LuaValue {
+        if i >= level {
+            return LuaValue.Str(src.slice(s, e))
+        }
+        if lens[i] == CAP_POSITION {
+            return luaNum(starts[i] + 1)
+        }
+        return LuaValue.Str(src.slice(starts[i], starts[i] + lens[i]))
+    }
+
+    pub fun captures(s: Int, e: Int, whole: Bool): List<LuaValue> {
+        var out: List<LuaValue> = []
+        let n = if level == 0 and whole { 1 } else { level }
+        for i in 0..<n {
+            out.add(capture(i, s, e))
+        }
+        return out
+    }
+}
+
+fun classMatches(c: Int, cl: Int): Bool {
+    let lower = if cl >= 65 and cl <= 90 { cl + 32 } else { cl }
+    let r = match lower {
+        97 -> (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+        99 -> c < 32 or c == 127
+        100 -> c >= 48 and c <= 57
+        108 -> c >= 97 and c <= 122
+        112 -> (c >= 33 and c <= 47) or (c >= 58 and c <= 64) or (c >= 91 and c <= 96) or (c >= 123 and c <= 126)
+        115 -> c == 32 or (c >= 9 and c <= 13)
+        117 -> c >= 65 and c <= 90
+        119 -> (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+        120 -> (c >= 48 and c <= 57) or (c >= 97 and c <= 102) or (c >= 65 and c <= 70)
+        122 -> c == 0
+        else -> return cl == c
+    }
+    return if cl >= 65 and cl <= 90 { not r } else { r }
+}

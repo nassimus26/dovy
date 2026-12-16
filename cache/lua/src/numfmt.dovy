@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Numbers written as C's printf writes them (%g, %f, %e), for
+// `tostring` and `string.format`: from the shortest decimal digits that
+// read back as the number, rounded half up to the precision asked.
+
+// The decimal digits of |x| (x finite, not 0) and the exponent of the
+// first: x = d0.d1d2... * 10^e.
+fun decimalDigits(x: f64): (List<Int>, Int) {
+    let shown = "${if x < 0.0 { -x } else { x }}"
+    var mantissa = shown
+    var e = 0
+    let parts = shown.split("e")
+    if parts.count == 2 {
+        mantissa = parts[0]
+        e = parts[1].replace("+", "").toInt() ?? 0
+    }
+    let halves = mantissa.split(".")
+    let whole = halves[0]
+    let frac = if halves.count > 1 { halves[1] } else { "" }
+    var digits: List<Int> = []
+    for b in (whole + frac).bytes() {
+        digits.add(Int(b) - 48)
+    }
+    // The point sits after `whole`.
+    var exp = e + whole.byteCount - 1
+    while digits.count > 1 and digits[0] == 0 {
+        _ = digits.removeAt(0)
+        exp -= 1
+    }
+    while digits.count > 1 and digits[digits.count - 1] == 0 {
+        _ = digits.removeAt(digits.count - 1)
+    }
+    return (digits, exp)
+}
+
+// `digits` cut to `n` (at least 0), rounded; the exponent moves when the
+// rounding carries past the first digit.
+fun roundTo(digits: List<Int>, exp: Int, n: Int): (List<Int>, Int) {
+    if n >= digits.count {
+        var out = digits
+        while out.count < n {
+            out.add(0)
+        }
+        return (out, exp)
+    }
+    if n < 0 {
+        return ([], exp)
+    }
+    var out = digits.take(n)
+    if digits[n] >= 5 {
+        var i = n - 1
+        while i >= 0 {
+            if out[i] == 9 {
+                out[i] = 0
+                i -= 1
+            } else {
+                out[i] += 1
+                break
+            }
+        }
+        if i < 0 {
+            out.insert(0, 1)
+            _ = out.removeAt(out.count - 1)
+            return (if n == 0 { [1] } else { out }, exp + 1)
+        }
+    }
+    return (out, exp)
+}
+
+fun special(x: f64): String? {
+    if x != x {
+        return if __f64Bits(x) < 0 { "-nan" } else { "nan" }
+    }
+    if x == 1.0 / 0.0 {
+        return "inf"
+    }
+    if x == -1.0 / 0.0 {
+        return "-inf"
+    }
+    return null
+}
+
+fun digitText(d: List<Int>): String {
+    var out = ByteBuffer()
+    for x in d {
+        _ = out.add(u8(48 + x))
+    }
+    return out.toBytes().decodeUtf8() ?? ""
+}
+
+// `%.<prec>f`
+pub fun formatF(x: f64, prec: Int): String {
+    let s = special(x)
+    if s != null {
+        return s
+    }
+    let neg = x < 0.0 or (x == 0.0 and __f64Bits(x) < 0)
+    var body = ""
+    if x == 0.0 {
+        body = if prec > 0 { "0." + "0".repeat(prec) } else { "0" }
+    } else {
+        let (d0, e0) = decimalDigits(x)
+        // Digits up to `prec` places after the point.
+        let keep = e0 + 1 + prec
+        var (d, e) = roundTo(d0, e0, keep)
+        if keep < 0 or d.isEmpty {
+            d = []
+            e = e0
+        }
+        // Lay out: integer part then fraction.
+        var all = d
+        var exp = e
+        if all.isEmpty {
+            all = [0]
+            exp = 0
+            if keep == 0 and d0[0] >= 5 {
+                all = [1]
+                exp = -prec
+            }
+        }
+        var intPart = ""
+        var fracPart = ""
+        if exp >= 0 {
+            var digits = all
+            while digits.count < exp + 1 + prec {
+                digits.add(0)
+            }
+            intPart = digitText(digits.take(exp + 1))
+            fracPart = digitText(digits.drop(exp + 1).take(prec))
+        } else {
+            intPart = "0"
+            var frac: List<Int> = []
+            for _ in 0..<(-exp - 1) {
+                frac.add(0)
+            }
+            frac.addAll(all)
+            while frac.count < prec {
+                frac.add(0)
+            }
+            fracPart = digitText(frac.take(prec))
+        }
+        body = if prec > 0 { "$intPart.$fracPart" } else { intPart }
+    }
+    return if neg { "-$body" } else { body }
+}
+
+fun expText(e: Int): String {
+    let a = if e < 0 { -e } else { e }
+    let digits = if a < 10 { "0$a" } else { "$a" }
+    return if e < 0 { "e-$digits" } else { "e+$digits" }
+}
+
+// `%.<prec>e`
+pub fun formatE(x: f64, prec: Int): String {
+    let s = special(x)
+    if s != null {
+        return s
+    }
+    let neg = x < 0.0
+    if x == 0.0 {
+        return (if neg { "-" } else { "" }) + "0" + (if prec > 0 { "." + "0".repeat(prec) } else { "" }) + "e+00"
+    }
+    let (d0, e0) = decimalDigits(x)
+    let (d, e) = roundTo(d0, e0, prec + 1)
+    let head = digitText(d.take(1))
+    let tail = digitText(d.drop(1))
+    return (if neg { "-" } else { "" }) + head + (if prec > 0 { ".$tail" } else { "" }) + expText(e)
+}
+
+// `%.<prec>g`; `alt` keeps trailing zeros (`%#g`).
+pub fun formatG(x: f64, prec0: Int, alt: Bool): String {
+    let s = special(x)
+    if s != null {
+        return s
+    }
+    let prec = if prec0 == 0 { 1 } else { prec0 }
+    let neg = x < 0.0
+    if x == 0.0 {
+        return if neg { "-0" } else { "0" }
+    }
+    let (d0, e0) = decimalDigits(x)
+    let (d, e) = roundTo(d0, e0, prec)
+    var out = ""
+    if e < prec and e >= -4 {
+        var digits = d
+        var intPart = ""
+        var frac: List<Int> = []
+        if e >= 0 {
+            intPart = digitText(digits.take(e + 1))
+            frac = digits.drop(e + 1)
+        } else {
+            intPart = "0"
+            for _ in 0..<(-e - 1) {
+                frac.add(0)
+            }
+            frac.addAll(digits)
+        }
+        if not alt {
+            while frac.count > 0 and frac[frac.count - 1] == 0 {
+                _ = frac.removeAt(frac.count - 1)
+            }
+        }
+        out = if frac.isEmpty { intPart } else { "$intPart.${digitText(frac)}" }
+    } else {
+        var tail = d.drop(1)
+        if not alt {
+            while tail.count > 0 and tail[tail.count - 1] == 0 {
+                _ = tail.removeAt(tail.count - 1)
+            }
+        }
+        out = digitText(d.take(1)) + (if tail.isEmpty { "" } else { ".${digitText(tail)}" }) + expText(e)
+    }
+    return if neg { "-$out" } else { out }
+}

@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovydb.*
+
+@Timeout(300s)
+test "a disk that fails writes and reads, fills up and loses unsynced writes at each power loss keeps every acknowledged transfer" {
+    let r = diskFaults(DiskConfig(rounds = 6, clients = 4, accounts = 12, roundTime = 500ms, writeError = 0.03, readError = 0.01, fullEvery = 2, seed = 11))
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+    assert r.ok
+    assert r.counters["recoveries"] ?? 0 == 6
+    assert r.counters["refused: disk full"] ?? 0 > 0
+    assert r.counters["refused: i/o error"] ?? 0 > 0
+    assert r.counters["commits again once space came back"] ?? 0 == 3
+}

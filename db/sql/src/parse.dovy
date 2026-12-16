@@ -1256,7 +1256,8 @@ internal fun comparison(p: Parser): Result<Expr, SqlError> {
         return Ok(if negated { Expr.Op("not", [e]) } else { e })
     }
     if p.eatWord("like") {
-        let e = Expr.Op("like", [left, additive(p)?])
+        let pattern = additive(p)?
+        let e = if p.eatWord("escape") { Expr.Op("like", [left, pattern, additive(p)?]) } else { Expr.Op("like", [left, pattern]) }
         return Ok(if negated { Expr.Op("not", [e]) } else { e })
     }
     if negated {

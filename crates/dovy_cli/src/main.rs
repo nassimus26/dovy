@@ -15,7 +15,6 @@ mod config;
 mod coverage;
 mod dap;
 mod db;
-mod pgclient;
 mod deps;
 mod diag;
 mod doc;
@@ -32,6 +31,7 @@ mod migrate;
 mod mirmutant;
 mod mirtext;
 mod openapi;
+mod pgclient;
 mod project;
 mod proto;
 mod publish;
@@ -927,12 +927,13 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     for s in &unit.scopes {
         let deps: Vec<String> = s.deps.iter().map(|(k, v)| format!("{k}={v}")).collect();
         layout.push_str(&format!(
-            "scope {}\t{}\t{}\t{}\t{}\n",
+            "scope {}\t{}\t{}\t{}\t{}\t{}\n",
             s.prefix,
             s.name,
             u8::from(s.migrated),
             u8::from(s.python_module),
-            deps.join(",")
+            deps.join(","),
+            s.features.join(",")
         ));
     }
     for (i, f) in unit.files.iter().enumerate() {

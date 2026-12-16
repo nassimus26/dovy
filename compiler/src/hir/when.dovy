@@ -29,10 +29,10 @@ const WHEN_OS: String = Target.os()
 const WHEN_ARCH: String = Target.arch()
 
 // What a build is for, as `@When` reads it.
-internal class WhenBuild(internal os: String, internal arch: String, internal profile: String, internal test: Bool, internal features: List<String>)
+internal class WhenBuild(internal os: String, internal arch: String, internal profile: String, internal test: Bool, internal layout: Layout)
 
 // The build `layout` describes.
-internal fun buildOf(layout: Layout): WhenBuild = WhenBuild(WHEN_OS, WHEN_ARCH, if layout.release then "release" else "dev", layout.tests, layout.features)
+internal fun buildOf(layout: Layout): WhenBuild = WhenBuild(WHEN_OS, WHEN_ARCH, if layout.release then "release" else "dev", layout.tests, layout)
 
 // The files without what `@When` leaves out, and the errors found reading
 // the conditions, with the syntax errors of the code left out.
@@ -164,7 +164,7 @@ internal class WhenReader(tree: Tree, file: Int, build: WhenBuild, out: WhenExcl
         }
         let text = self.textOf(value) ?? return null
         if key == "feature" {
-            return build.features.contains(text)
+            return build.layout.featuresIn(file).contains(text)
         }
         if not self.known(key, text, value) {
             return null
@@ -277,7 +277,7 @@ internal class WhenReader(tree: Tree, file: Int, build: WhenBuild, out: WhenExcl
                 return null
             }
             let name = self.textOf(inner) ?? return null
-            return WhenValue(false, build.features.contains(name), "", "")
+            return WhenValue(false, build.layout.featuresIn(file).contains(name), "", "")
         }
         if k == Kind.PREFIX_EXPR and tree.token(node, Kind.NOT_KW) >= 0 {
             let inner = tree.firstNode(node)

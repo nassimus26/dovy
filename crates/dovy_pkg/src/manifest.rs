@@ -160,6 +160,11 @@ pub struct Dep {
     /// The key: the name the code imports.
     pub key: String,
     pub source: Source,
+    /// The features of the dependency this project asks for (12.7).
+    pub features: Vec<String>,
+    /// Whether it asks for the dependency's `default` features too:
+    /// `default-features = false` leaves them out.
+    pub default_features: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,6 +269,13 @@ fn str_field<'t>(t: &'t toml::Table, key: &str, ctx: &str) -> Result<Option<&'t 
     }
 }
 
+/// Whether `name` can name a feature: letters, digits, `_` and `-`,
+/// starting with a letter.
+pub fn is_feature_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 /// One entry of `[dependencies]`, relative to `base`.
 pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, String> {
     let ctx = format!("dependency `{key}`");
@@ -272,6 +284,29 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
             "{ctx}: the key is the name the code imports, so it is a lowercase identifier (`http`, `my_utils`)"
         ));
     }
+    let (features, default_features) = match value {
+        toml::Value::Table(t) => {
+            let features = match t.get("features") {
+                None => Vec::new(),
+                Some(toml::Value::Array(a)) => a
+                    .iter()
+                    .map(|v| match v.as_str() {
+                        Some(f) if is_feature_name(f) => Ok(f.to_string()),
+                        Some(f) => Err(format!("{ctx}: `{f}` is not the name of a feature")),
+                        None => Err(format!("{ctx}: `features` lists names as strings")),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                Some(_) => return Err(format!("{ctx}: `features` must be a list like `[\"tls\"]`")),
+            };
+            let default_features = match t.get("default-features") {
+                None => true,
+                Some(toml::Value::Boolean(b)) => *b,
+                Some(_) => return Err(format!("{ctx}: `default-features` is `true` or `false`")),
+            };
+            (features, default_features)
+        }
+        _ => (Vec::new(), true),
+    };
     let source = match value {
         toml::Value::String(s) => {
             let (repo, req) = match s.rsplit_once('@') {
@@ -286,6 +321,8 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
                 return Ok(Dep {
                     key: key.to_string(),
                     source: Source::Registry(Registry { package: key.to_string(), registry: None, index: None, req }),
+                    features: Vec::new(),
+                    default_features: true,
                 });
             }
             let (url, id) = normalize_url(repo).map_err(|e| format!("{ctx}: {e}"))?;
@@ -296,9 +333,21 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
             Source::Git(Git { url, id, dir: String::new(), select })
         }
         toml::Value::Table(t) => {
-            const KNOWN: [&str; 13] = [
-                "git", "path", "version", "tag", "branch", "rev", "dir", "features", "optional", "link", "load",
-                "registry", "package",
+            const KNOWN: [&str; 14] = [
+                "git",
+                "path",
+                "version",
+                "tag",
+                "branch",
+                "rev",
+                "dir",
+                "features",
+                "default-features",
+                "optional",
+                "link",
+                "load",
+                "registry",
+                "package",
             ];
             if let Some(k) = t.keys().find(|k| !KNOWN.contains(&k.as_str())) {
                 return Err(format!("{ctx}: unknown field `{k}`"));
@@ -327,6 +376,8 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
                         index: None,
                         req,
                     }),
+                    features,
+                    default_features,
                 });
             }
             if registry.is_some() || package.is_some() {
@@ -376,7 +427,7 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
         }
         _ => return Err(format!("{ctx}: write a string such as \"github.com/owner/repo@1.0\", or a table")),
     };
-    Ok(Dep { key: key.to_string(), source })
+    Ok(Dep { key: key.to_string(), source, features, default_features })
 }
 
 /// Parse a manifest; `dir` is its directory, which `path` entries are
@@ -528,6 +579,30 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
     let dev_dependencies = declare(deps("dev-dependencies")?);
     if let Some(d) = dev_dependencies.iter().find(|d| dependencies.iter().any(|x| x.key == d.key)) {
         return Err(format!("`{}` is in both [dependencies] and [dev-dependencies]", d.key));
+    }
+    // What a feature enables exists (12.7): a feature of this package,
+    // or `key/feature` of one of its dependencies.
+    for (name, list) in &features {
+        for f in list {
+            match f.split_once('/') {
+                Some((key, theirs)) => {
+                    if !is_feature_name(theirs) {
+                        return Err(format!("[features] {name}: `{theirs}` in `{f}` is not the name of a feature"));
+                    }
+                    if !dependencies.iter().chain(&dev_dependencies).any(|d| d.key == key) {
+                        return Err(format!(
+                            "[features] {name}: `{f}` names a feature of `{key}`, which is not a dependency of this package"
+                        ));
+                    }
+                }
+                None if features.iter().any(|(k, _)| k == f) => {}
+                None => {
+                    return Err(format!(
+                        "[features] {name}: `{f}` is not a feature of this package; declare it with `{f} = []`"
+                    ));
+                }
+            }
+        }
     }
     let mut patches = Vec::new();
     if let Some(t) = table.get("patch") {
@@ -940,6 +1015,34 @@ mod tests {
     fn dep(key: &str, toml_value: &str) -> Result<Dep, String> {
         let t: toml::Table = format!("x = {toml_value}").parse().unwrap();
         parse_dep(key, &t["x"], Path::new("/p"))
+    }
+
+    #[test]
+    fn features_of_dependencies_parse() {
+        let d = dep("pg", "{ path = \"../pg\", features = [\"tls\", \"pool-2\"], default-features = false }").unwrap();
+        assert_eq!(d.features, ["tls", "pool-2"]);
+        assert!(!d.default_features);
+        assert!(dep("pg", "{ path = \"../pg\" }").unwrap().default_features);
+        assert!(dep("pg", "{ path = \"../pg\", features = \"tls\" }").unwrap_err().contains("must be a list"));
+        assert!(
+            dep("pg", "{ path = \"../pg\", features = [\"2x\"] }").unwrap_err().contains("not the name of a feature")
+        );
+        assert!(
+            dep("pg", "{ path = \"../pg\", default-features = \"no\" }").unwrap_err().contains("`true` or `false`")
+        );
+        let with = |features: &str| {
+            parse(
+                &format!(
+                    "[package]\nname = \"a\"\n[features]\n{features}\n[dev-dependencies]\npg = {{ path = \"../pg\" }}\n"
+                ),
+                Path::new("/p"),
+            )
+            .map(|m| m.features)
+        };
+        assert_eq!(with("fast = [\"pg/tls\", \"quick\"]\nquick = []").unwrap().len(), 2);
+        assert!(with("fast = [\"db/tls\"]").unwrap_err().contains("`db`, which is not a dependency of this package"));
+        assert!(with("fast = [\"quick\"]").unwrap_err().contains("`quick` is not a feature of this package"));
+        assert!(with("fast = [\"pg/\"]").unwrap_err().contains("is not the name of a feature"));
     }
 
     #[test]

@@ -82,13 +82,13 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Getting started](https://dovy.cc/dovy-cache/getting-started.md): This page starts with a cache inside a Dovy program, and then runs the Dovy-Cache server and reaches it with a Redis client.
 - [Data types](https://dovy.cc/dovy-cache/data-types.md): Dovy-Cache keeps the data types of Redis, with the same commands and the same semantics, so a client written for Redis gets the answers it expects.
 - [Expiry and eviction](https://dovy.cc/dovy-cache/expiry-and-eviction.md): A cache forgets on purpose: entries expire after a time to live, and when memory runs short the least useful entries are evicted.
-- [Transactions and scripts](https://dovy.cc/dovy-cache/transactions-and-scripts.md): Dovy-Cache runs several commands as one step in two ways: Redis's transactions, MULTI and EXEC with optimistic WATCH, and scripts, which are Dovy functions instead of Lua.
+- [Transactions and scripts](https://dovy.cc/dovy-cache/transactions-and-scripts.md): Dovy-Cache runs several commands as one step in three ways: Redis's transactions, MULTI and EXEC with optimistic WATCH; Lua scripts, as Redis runs them; and scripts written as Dovy functions.
 - [Clusters](https://dovy.cc/dovy-cache/clusters.md): A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost.
 - [Persistence](https://dovy.cc/dovy-cache/persistence.md): A cache can lose its data on a restart, and most do.
 - [Caching in services](https://dovy.cc/dovy-cache/caching-in-services.md): Most caching in an application is a function whose results are worth keeping.
 - [Commands](https://dovy.cc/dovy-cache/commands.md): The Redis commands Dovy-Cache answers, by group.
 - [API reference](https://dovy.cc/dovy-cache/api-reference.md): The cache package of the standard library, which works today.
-- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is about 90% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 857 tests against a three-node cluster, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by its…
+- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is about 95% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 958 tests against a three-node cluster (Lua scripts, ACLs, client-side caching and TLS included), and the cluster spreads slots over Raft gro…
 
 ## Dovy-Stream documentation
 

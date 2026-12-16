@@ -30,6 +30,9 @@ pub class Scope(pub prefix: String, pub name: String) {
     pub var deps: List<(String, String)> = []
     pub var migrated: Bool = false
     pub var pythonModule: Bool = false
+    // The features enabled in the package (12.7); the first scope's are
+    // the build's.
+    pub var features: List<String> = []
     // What the bill of materials lists of a package (chapter 18.12): its
     // name as its manifest writes it, its version and license, and its
     // entry of the lock file. `listed` is false for the scopes that are no
@@ -289,6 +292,8 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
             unit.outDir = joinPath(unit.outDir, targetNameOf(how.triple))
         }
         unit.target = how.triple
+        // A single file has exactly the features the command line names.
+        unit.features = askedFeatures().names
         let file = SourceFile(absolute(path), text, "")
         file.script = true
         unit.files.add(file)
@@ -312,7 +317,9 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.embedSbom = top.embedSbom
     unit.sizeBudget = top.sizeBudget
     loadMigrations(unit)?
-    unit.features = enabledFeatures(top.features, [], false)?
+    let asked = askedFeatures()
+    let features = featuresOfGraph(graph, asked.names, asked.noDefault)?
+    unit.features = features[0]
     let src = joinPath(root, "src")
     let libType = top.libType
     if libType != null {
@@ -345,6 +352,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
             unit.fileScope.add(i)
         }
         let scope = Scope(p.name, packageName(p.manifest.name))
+        scope.features = features[i]
         for d in p.deps {
             scope.deps.add((d.0, graph.packages[d.1].name))
         }
@@ -413,6 +421,12 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
             return Err("$shown: the dependency `${p.manifest.name}` needs Python packages, which a project provides ([python-dependencies] in dovy.toml); make the script a project with `dovy new`")
         }
     }
+    // The file itself has the features the command line names; its
+    // dependencies those it asks of them.
+    let scriptFeatures = match featuresOfGraph(graph, [], false) {
+        Ok(f)  -> f
+        Err(e) -> return Err("$shown: $e")
+    }
     unit.graph = graph
     unit.fileScope.add(0)
     var i = 0
@@ -425,6 +439,7 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
             }
         }
         let scope = Scope(p.name, packageName(p.manifest.name))
+        scope.features = scriptFeatures[i]
         for d in p.deps {
             scope.deps.add((d.0, graph.packages[d.1].name))
         }
@@ -488,53 +503,4 @@ fun loadMigrations(unit: BuildUnit): Result<Unit, String> {
         unit.migrationTexts.add(text)
     }
     return Ok(Unit)
-}
-
-// The features a build enables: `default` unless `noDefault`, then those
-// asked for, each with the features it lists in `[features]`,
-// transitively, sorted (`enabled` of facts.rs). A `dep/feature` entry
-// names a dependency's feature and adds nothing here.
-pub fun enabledFeatures(table: List<(String, List<String>)>, asked: List<String>, noDefault: Bool): Result<List<String>, String> {
-    var todo = asked
-    if not noDefault {
-        for entry in table {
-            if entry.0 == "default" {
-                for d in entry.1 {
-                    todo.add(d)
-                }
-                break
-            }
-        }
-    }
-    var out: List<String> = []
-    while todo.count > 0 {
-        let f = todo.removeLast() ?? break
-        if f.contains("/") or out.contains(f) {
-            continue
-        }
-        var found = false
-        for entry in table {
-            if entry.0 == f {
-                found = true
-                for x in entry.1 {
-                    todo.add(x)
-                }
-                break
-            }
-        }
-        if not found {
-            var known: List<String> = []
-            for entry in table {
-                if entry.0 != "default" {
-                    known.add(entry.0)
-                }
-            }
-            if known.count == 0 {
-                return Err("the feature `$f` is not declared: add it to [features] in dovy.toml")
-            }
-            return Err("the feature `$f` is not declared in [features]; the features are ${known.join(", ")}")
-        }
-        out.add(f)
-    }
-    return Ok(out.sorted())
 }
