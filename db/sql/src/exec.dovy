@@ -829,7 +829,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 var types = List<ColumnType>()
                 let from = s.from
                 if from != null {
-                    let builtIn = from == "dovy_replications" and lift(catalog.find(t, from))? == null
+                    let builtIn = (from == "dovy_replications" or from == "dovy_publications") and lift(catalog.find(t, from))? == null
                     let cols = if s.fromArgs != null or builtIn { (function(from)?).functionColumns() } else { relationColumns(t, from)? }
                     for c in cols {
                         names.add((s.alias, c.name))
@@ -1152,6 +1152,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
         if name == "dovy_replications" {
             return Ok(ReplicationsView(db.oneDatabase()?.directory ?? ""))
         }
+        if name == "dovy_publications" {
+            return Ok(PublicationsView())
+        }
         return Err(SqlError("function $name does not exist", "42883"))
     }
 
@@ -1309,6 +1312,8 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             Statement.AlterReplication(name, query, options, pause) -> return self.alterReplicationIn(t, name, query, options, pause)
             Statement.RefreshReplication(name) -> return self.refreshReplicationIn(t, name)
             Statement.DropReplication(name, keep) -> return self.dropReplicationIn(t, name, keep)
+            Statement.Publication(op, name, version, key, query, role) -> return self.publicationIn(t, op, name, version, key, query, role)
+            Statement.Subscription(op, name, url, publication, version, table, key, query, options) -> return self.subscriptionIn(t, op, name, url, publication, version, table, key, query, options)
             Statement.DropView(name, materialized) -> return dropView(t, name, materialized)
             Statement.Refresh(name) -> return refresh(t, name)
             Statement.AlterConstraints(name, add, drop) -> return alterConstraints(t, name, add, drop)
@@ -1810,7 +1815,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
     }
 
     internal fun query(t: any StoreTxn, s: Select, params: List<Datum>): Result<ResultSet, SqlError> {
-        if s.from == "dovy_replications" and s.fromArgs == null and lift(catalog.find(t, "dovy_replications"))? == null {
+        if (s.from == "dovy_replications" or s.from == "dovy_publications") and s.fromArgs == null and lift(catalog.find(t, s.from ?? ""))? == null {
             return query(t, s.copy(fromArgs = []), params)
         }
         let plan = aggregatePlan(t, s, params)?

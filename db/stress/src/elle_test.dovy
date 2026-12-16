@@ -78,3 +78,15 @@ test "list-append histories at every level show only the anomalies the level all
         assert report.counters["committed"] ?? 0 > 100
     }
 }
+
+test "a transaction of unknown outcome counts as committed when its append is seen, and as aborted otherwise" {
+    let unsure = Txn(2, [a(0, 2), a(1, 3)], false, 0, -1, true)
+    let h = [t(1, [a(0, 1)]), unsure, t(3, [r(0, [1, 2])])]
+    // Seen, and both of its appends landed: no anomaly.
+    assert kinds(check(h, [0: [1, 2], 1: [3]], Isolation.Serializable)) == []
+    // Not seen anywhere: aborted, no anomaly either.
+    let h2 = [t(1, [a(0, 1)]), unsure, t(3, [r(0, [1])])]
+    assert kinds(check(h2, [0: [1], 1: []], Isolation.Serializable)) == []
+    // Half of it landed: an acknowledged-looking append is lost.
+    assert kinds(check(h, [0: [1, 2], 1: []], Isolation.Serializable)) == ["lost append"]
+}

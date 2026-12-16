@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 382" width="760" height="382" role="img" aria-label="Over the PostgreSQL wire protocol">
+<style>.t{font:600 16px system-ui,sans-serif;fill:#191919}.s{font:13px system-ui,sans-serif;fill:#666}.l{font:13px system-ui,sans-serif;fill:#191919}.v{font:12px system-ui,sans-serif;fill:#191919}.g{stroke:#e0e0e0;stroke-width:1}.b{fill:#257de0}.n{font:11px system-ui,sans-serif;fill:#666}@media (prefers-color-scheme: dark){.t,.l,.v{fill:#efefef}.s,.n{fill:#9c9c9c}.g{stroke:#3a3a3a}.b{fill:#338ced}}</style>
+<title>Over the PostgreSQL wire protocol</title>
+<text class="t" x="0" y="20">Over the PostgreSQL wire protocol</text>
+<text class="s" x="0" y="42">Transactions a second over 60 s; pgbench is PostgreSQL 16&#x27;s own client (TPC-B like, scale 10), 0 failed transactions</text>
+<line class="g" x1="250.0" y1="58" x2="250.0" y2="358"/>
+<text class="n" x="250.0" y="374" text-anchor="middle">0</text>
+<line class="g" x1="350.0" y1="58" x2="350.0" y2="358"/>
+<text class="n" x="350.0" y="374" text-anchor="middle">154</text>
+<line class="g" x1="450.0" y1="58" x2="450.0" y2="358"/>
+<text class="n" x="450.0" y="374" text-anchor="middle">309</text>
+<line class="g" x1="550.0" y1="58" x2="550.0" y2="358"/>
+<text class="n" x="550.0" y="374" text-anchor="middle">464</text>
+<line class="g" x1="650.0" y1="58" x2="650.0" y2="358"/>
+<text class="n" x="650.0" y="374" text-anchor="middle">618</text>
+<text class="l" x="240" y="82.0" text-anchor="end">pgbench, 1 client</text>
+<path class="b" d="M250,64 h56.2 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-56.2 z"/>
+<text class="v" x="316.2" y="82.0">93 tx/s</text>
+<text class="l" x="240" y="118.0" text-anchor="end">pgbench, 16 clients</text>
+<path class="b" d="M250,100 h396.0 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-396.0 z"/>
+<text class="v" x="656.0" y="118.0">618 tx/s</text>
+<text class="l" x="240" y="154.0" text-anchor="end">pgbench, 64 clients</text>
+<path class="b" d="M250,136 h359.8 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-359.8 z"/>
+<text class="v" x="619.8" y="154.0">562 tx/s</text>
+<text class="l" x="240" y="190.0" text-anchor="end">pgbench, 128 clients</text>
+<path class="b" d="M250,172 h254.3 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-254.3 z"/>
+<text class="v" x="514.3" y="190.0">399 tx/s</text>
+<text class="l" x="240" y="226.0" text-anchor="end">SQL bank, serializable, 16</text>
+<path class="b" d="M250,208 h295.7 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-295.7 z"/>
+<text class="v" x="555.7" y="226.0">463 tx/s</text>
+<text class="l" x="240" y="262.0" text-anchor="end">SQL bank, serializable, 128</text>
+<path class="b" d="M250,244 h287.3 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-287.3 z"/>
+<text class="v" x="547.3" y="262.0">450 tx/s</text>
+<text class="l" x="240" y="298.0" text-anchor="end">SQL bank, read committed, 16</text>
+<path class="b" d="M250,280 h304.7 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-304.7 z"/>
+<text class="v" x="564.7" y="298.0">477 tx/s</text>
+<text class="l" x="240" y="334.0" text-anchor="end">SQL bank, read committed, 128</text>
+<path class="b" d="M250,316 h225.8 a4,4 0 0 1 4,4 v18 a4,4 0 0 1 -4,4 h-225.8 z"/>
+<text class="v" x="485.8" y="334.0">355 tx/s</text>
+</svg>

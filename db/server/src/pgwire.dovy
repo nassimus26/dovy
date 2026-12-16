@@ -49,7 +49,7 @@ internal fun verifierFor(u: PgUser, iterations: Int): Verifier {
 internal value Access(internal users: List<Verifier>, internal tls: TlsServerConfig?, internal requireTls: Bool)
 
 // A running server.
-pub shared class PgServer(internal listener: TcpListener, internal store: shared () -> any Store, internal host: String, internal access: Access) : Closeable {
+pub shared class PgServer(internal listener: TcpListener, internal store: shared () -> any Store, internal host: String, internal access: Access, internal replication: (shared () -> any ReplicationService)? = null) : Closeable {
     let scope = TaskScope()
     let open = Connections()
     let notifier = Notifier()
@@ -67,6 +67,9 @@ pub shared class PgServer(internal listener: TcpListener, internal store: shared
         users: List<PgUser> = [],
         tls: TlsServerConfig? = null,
         requireTls: Bool = false,
+        // What serves logical replication (`START_REPLICATION`), if any:
+        // made for each connection that asks.
+        replication: (shared () -> any ReplicationService)? = null,
     ): Result<PgServer, SqlError> {
         if requireTls and tls == null {
             return Err(SqlError("requireTls needs a TLS configuration", "22023"))
@@ -76,7 +79,7 @@ pub shared class PgServer(internal listener: TcpListener, internal store: shared
             Err(e) -> return Err(SqlError("could not listen on $host:$port: ${e.message}", "08000"))
         }
         let store: shared () -> any Store = { db }
-        let server = PgServer(listener, store, host, Access(users.map { verifierFor(it, 4096) }, tls, requireTls))
+        let server = PgServer(listener, store, host, Access(users.map { verifierFor(it, 4096) }, tls, requireTls), replication)
         server.scope.spawn { server.acceptAll() }
         return Ok(server)
     }
@@ -94,8 +97,9 @@ pub shared class PgServer(internal listener: TcpListener, internal store: shared
                     let database = store
                     let rules = access
                     let notices = notifier
+                    let service = replication
                     scope.spawn {
-                        serveClient(tcp, database(), schema, rules, notices)
+                        serveClient(tcp, database(), schema, rules, notices, service)
                         connections.remove(tcp)
                         tcp.close()
                     }
@@ -996,12 +1000,13 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
 }
 
 // Serve one client until it leaves.
-internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access, notifier: Notifier = Notifier()) {
+internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: Access, notifier: Notifier = Notifier(), service: (shared () -> any ReplicationService)? = null) {
     _ = tcp.setNoDelay(true)
     let wire = Wire(tcp)
     // Start-up: TLS when asked for and offered, no GSS encryption, then
     // the start-up message and its parameters.
     var user = ""
+    var replicating = false
     while true {
         let body = wire.startup() ?? return
         let code = body.readI32(0, true)
@@ -1044,6 +1049,9 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
                 let value = r.cstring()
                 if name == "user" {
                     user = value
+                }
+                if name == "replication" and value != "false" and value != "off" and value != "0" {
+                    replicating = true
                 }
             }
             break
@@ -1095,7 +1103,21 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
             break
         }
         if kind == 81 {
-            client.simple(Reader(body).cstring())
+            let text = Reader(body).cstring()
+            if replicating and isReplicationCommand(text) {
+                var made: (any ReplicationService)? = null
+                let factory = service
+                if factory != null {
+                    let f: shared () -> any ReplicationService = factory
+                    made = f()
+                }
+                if not replicationCommand(wire, tcp, db, user, made, text) {
+                    break
+                }
+                client.ready()
+            } else {
+                client.simple(text)
+            }
             skipping = false
         } else if kind == 83 {
             // Sync.

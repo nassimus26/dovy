@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rows that fail (db/docs/cross-database-replication.md, "When things
+// fail"): with `on_row_error = 'stop'` the replication stops at the
+// commit; with `quarantine` a row the query cannot compute or the target
+// refuses goes to `dovy_replication_rejects`, the others go on, a later
+// change of the key tries it again, and `retry rejects` writes them again
+// once the target is fixed.
+
+import dovydb.*
+import dovydb_sql.*
+
+test "rows that fail are quarantined, tried again when they change, and retried on demand" {
+    let src = openDb("rejects-src")
+    let dst = openDb("rejects-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table items (id int primary key, name text, qty int)")
+    ok(s, "insert into items values (1, 'a', 1), (2, 'b', 2)")
+    ok(d, "create table capped (id bigint, name text, qty bigint, constraint small check (qty < 100), primary key (id))")
+    ok(s, "create replication per to local sink into per (key id) as select id, name, 100 / qty as share from items with (on_row_error = 'quarantine')")
+    ok(s, "create replication capped to local sink into capped as select id, name, qty from items with (on_row_error = 'quarantine')")
+    ok(s, "create replication strict to local sink into strict (key id) as select id, name, 100 / qty as share from items")
+    let running = startAll(src, ["sink": dst])
+    converges(s, "select id, name, 100 / qty from items order by id", d, "select * from per order by id")
+    converges(s, "select id, name, qty from items order by id", d, "select * from capped order by id")
+    // A row the query cannot compute (division by zero) and one the
+    // target refuses (its check); the rows around them go on.
+    ok(s, "insert into items values (3, 'c', 0), (4, 'd', 500), (5, 'e', 5)")
+    converges(s, "select id, name, 100 / qty from items where qty <> 0 order by id", d, "select * from per order by id")
+    converges(s, "select id, name, qty from items where qty < 100 order by id", d, "select * from capped order by id")
+    assert q(d, "select replication, key from dovy_replication_rejects order by replication") == ["capped|I4", "per|I3"]
+    assert (q(d, "select error from dovy_replication_rejects where replication = 'per'")[0]).contains("division by zero")
+    assert q(s, "select name, rejects from dovy_replications where name <> 'strict' order by name") == ["capped|1", "per|1"]
+    // Stop, the default: the batch is undone and the replication fails.
+    waitState(s, "strict", "failed")
+    assert q(d, "select id from strict order by id") == ["1", "2"]
+    // A change of a quarantined key tries it again.
+    ok(s, "update items set qty = 4 where id = 3")
+    converges(s, "select id, name, 100 / qty from items order by id", d, "select * from per order by id")
+    assert q(d, "select key from dovy_replication_rejects where replication = 'per'") == []
+    // The data fixed, a stopped replication resumes.
+    ok(s, "alter replication strict resume")
+    converges(s, "select id, name, 100 / qty from items order by id", d, "select * from strict order by id")
+    // The target fixed, its rejects are written again.
+    ok(d, "alter table capped drop constraint small")
+    ok(s, "alter replication capped retry rejects")
+    converges(s, "select id, name, qty from items order by id", d, "select * from capped order by id")
+    assert q(d, "select key from dovy_replication_rejects") == []
+    running.close()
+    src.close()
+    dst.close()
+}

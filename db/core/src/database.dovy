@@ -170,6 +170,16 @@ pub shared class Database(internal calls: Channel<Call>, pub locks: Locks, inter
     }
 
     // Every slot with the token it holds, and the newest commit token.
+    // The id of this database's history: a restore starts a new one.
+    pub fun history(): Result<String, DbError> {
+        let a = ask(Call(Op.Slots, 0, reply = Channel<Answer>(capacity = 1)))
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.value?.decodeUtf8() ?? "")
+    }
+
     pub fun slots(): Result<(Map<String, Int>, Int), DbError> {
         let a = ask(Call(Op.Slots, 0, reply = Channel<Answer>(capacity = 1)))
         let e = a.error
@@ -490,7 +500,7 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
             for (name, t) in db.slots {
                 rows.add((name.bytes(), beKey(t)))
             }
-            call.reply.send(Answer(rows = rows, number = db.lastCommit))
+            call.reply.send(Answer(value = db.historyId.bytes(), rows = rows, number = db.lastCommit))
             continue
         }
         if call.op == Op.Begin {

@@ -1,0 +1,383 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Subscriptions (db/docs/cross-database-replication.md, "Between
+// services"): this database keeps a table equal to another database's
+// publication, or to a select over it, knowing nothing of that database
+// but its address and the publication's name. It opens a logical
+// replication connection, asks for the changes after the token its table
+// holds (`START_REPLICATION ... (publication_names 'customers_v1',
+// dovy_query '...')`), and writes each `Begin` ... `Commit` with its token
+// in one transaction of its own, then tells the source how far it got.
+// Stopped, killed or cut off, it asks again from its token: each commit
+// is written once.
+
+import dovydb.*
+import dovydb_sql.*
+import dovydb_server.{lsnText}
+import postgres
+
+internal fun quotedText(s: String): String = "'${s.replace("'", "''")}'"
+
+internal fun valueOf(text: String?, oid: Int): Datum {
+    let t = text ?? return Datum.Null
+    return match oid {
+        20 | 21 | 23 | 26 -> {
+            let n = t.toInt()
+            if n != null { Datum.I(n) } else { Datum.S(t) }
+        }
+        700 | 701 | 1700 -> {
+            let x = t.toFloat()
+            if x != null { Datum.F(x) } else { Datum.S(t) }
+        }
+        16 -> Datum.B(t == "t" or t == "true")
+        else -> Datum.S(t)
+    }
+}
+
+internal fun typeOfOid(oid: Int): ColumnType = match oid {
+    20 | 21 | 23 | 26 -> ColumnType.Integer
+    700 | 701 | 1700 -> ColumnType.Float
+    16 -> ColumnType.Boolean
+    else -> ColumnType.Text
+}
+
+// Reading a `pgoutput` message.
+internal class Fields(internal b: Bytes, internal var at: Int = 0) {
+    internal fun byte(): Int {
+        let v = b.readU8(at)
+        at += 1
+        return v
+    }
+
+    internal fun int16(): Int {
+        let v = b.readU16(at, true)
+        at += 2
+        return v
+    }
+
+    internal fun int32(): Int {
+        let v = b.readU32(at, true)
+        at += 4
+        return v
+    }
+
+    internal fun int64(): Int {
+        let v = b.readI64(at, true)
+        at += 8
+        return v
+    }
+
+    internal fun cstring(): String {
+        var end = at
+        while end < b.count and b.readU8(end) != 0 {
+            end += 1
+        }
+        let s = b.slice(at, end).decodeUtf8() ?? ""
+        at = end + 1
+        return s
+    }
+
+    internal fun tuple(oids: List<Int>): List<Datum> {
+        let n = int16()
+        var out = List<Datum>()
+        for i in 0..<n {
+            let kind = byte()
+            let oid = if i < oids.count { oids[i] } else { 25 }
+            if kind == 116 {
+                let length = int32()
+                out.add(valueOf(b.slice(at, at + length).decodeUtf8(), oid))
+                at += length
+            } else {
+                // null, or a TOASTed value left unchanged (never sent here).
+                out.add(Datum.Null)
+            }
+        }
+        return out
+    }
+}
+
+// The figures a subscription reports in `dovy_replications`.
+internal class SubscriptionFigures(internal name: String, internal source: String, internal table: String) {
+    internal var state = "starting"
+    internal var applied = 0
+    internal var newest = 0
+    internal var lagMs = 0
+    internal var rows = 0
+    internal var batches = 0
+    internal var lastError = ""
+    internal var lastErrorAt = 0
+
+    internal fun report(db: Database) {
+        let behind = if newest > applied { newest - applied } else { 0 }
+        reportReplication(db, ReplicationStatus(name, source, table, state, applied, newest, behind, lagMs, rows, batches, 0, lastError, lastErrorAt))
+    }
+}
+
+// Run the subscription `name` of `db` until asked to stop or dropped.
+pub fun runSubscription(name: String, db: Database, stop: StopFlag) {
+    var wait = 100
+    var figures: SubscriptionFigures? = null
+    while not stop.isStopped {
+        let t = db.begin(Isolation.ReadCommitted)
+        let found = subscriptionDef(t, name).ok() ?? null
+        t.rollback()
+        let d = found ?? {
+            forgetReplication(db, name)
+            return
+        }
+        let f = figures ?? SubscriptionFigures(d.name, d.target, d.table)
+        figures = f
+        if d.paused {
+            f.state = "paused"
+            f.report(db)
+            sleepWhile(stop, 200)
+            continue
+        }
+        match follow(d, db, stop, f) {
+            Ok(_) -> {
+                wait = 100
+            }
+            Err(e) -> {
+                f.state = if e.retry { "retrying" } else { "failed" }
+                f.lastError = "${e.detail} (${e.code})"
+                f.lastErrorAt = __wallNanos() / 1000000
+                f.report(db)
+                sleepWhile(stop, wait)
+                wait = min(wait * 2, 10000)
+            }
+        }
+    }
+}
+
+internal fun sleepWhile(stop: StopFlag, ms: Int) {
+    var left = ms
+    while left > 0 and not stop.isStopped {
+        sleep(Duration(nanos = min(left, 50) * 1000000))
+        left -= 50
+    }
+}
+
+// One connection: follow the publication from the table's token until
+// stopped, the definition changes or the link fails.
+internal fun follow(d: ReplicationDef, db: Database, stop: StopFlag, f: SubscriptionFigures): Result<Unit, ReplicateError> {
+    let target = SqlTarget(LocalLink(d.name, db))
+    let st = target.stateOf(d.name)?
+    var start = 0
+    if st != null and st.rebuild == d.rebuild and st.generation == d.generation {
+        start = st.token
+    }
+    var config = match postgres.Config.url(d.target) {
+        Ok(c) -> c
+        Err(e) -> return Err(ReplicateError(e.detail, "22023", retry = false))
+    }
+    let password = passwordOf(d)?
+    if password != "" {
+        config = config.copy(password = password)
+    }
+    config = config.copy(replication = "database")
+    let c = match postgres.Connection.open(config) {
+        Ok(v) -> v
+        Err(e) -> return Err(ReplicateError("cannot reach the source: ${e.detail}", "08006"))
+    }
+    let history = db.history().ok() ?? "x"
+    let slot = d.option("slot", "${d.name}_${history.__slice(0, min(12, history.byteCount))}")
+    var command = "START_REPLICATION SLOT \"$slot\" LOGICAL ${lsnText(start)} (proto_version '1', publication_names ${quotedText(d.option("publication", ""))}"
+    if d.query != "" {
+        command = "$command, dovy_query ${quotedText(d.query)}"
+    }
+    command = "$command)"
+    match c.startReplication(command) {
+        Ok(_) -> {}
+        Err(e) -> {
+            c.close()
+            return Err(remoteError(e.detail))
+        }
+    }
+    f.state = "streaming"
+    f.applied = start
+    f.report(db)
+    let r = stream(d, db, c, target, stop, f, start)
+    c.close()
+    return r
+}
+
+// An error the source sent: one that trying again cannot fix (no such
+// publication, not granted, a query it refuses) stops the subscription
+// until its definition changes.
+internal fun remoteError(detail: String): ReplicateError {
+    for code in ["42704", "42501", "0A000", "22023", "42P10", "42601", "42703"] {
+        if detail.contains("[$code]") {
+            return ReplicateError(detail, code, retry = false)
+        }
+    }
+    return ReplicateError(detail, "08006")
+}
+
+internal fun status(c: postgres.Connection, lsn: Int): Result<Unit, ReplicateError> {
+    let b = ByteBuffer()
+    b.add(u8(114))
+    b.addI64(lsn, true)
+    b.addI64(lsn, true)
+    b.addI64(lsn, true)
+    b.addI64(__wallNanos() / 1000 - 946684800000000, true)
+    b.add(u8(0))
+    return match c.sendCopyData(b.toBytes()) {
+        Ok(_) -> Ok(Unit)
+        Err(e) -> Err(ReplicateError(e.detail, "08006"))
+    }
+}
+
+internal fun stream(d: ReplicationDef, db: Database, c: postgres.Connection, target: SqlTarget, stop: StopFlag, f: SubscriptionFigures, start: Int): Result<Unit, ReplicateError> {
+    var columns = List<Column>()
+    var oids = List<Int>()
+    var relationKey = List<String>()
+    var upserts = Map<String, List<Datum>>()
+    var deletes = Map<String, List<Datum>>()
+    var clear = false
+    var commitWall = 0
+    var ready = false
+    var known = ""
+    while not stop.isStopped {
+        // A change of the definition (paused, resumed, refreshed, dropped)
+        // starts again.
+        let t = db.begin(Isolation.ReadCommitted)
+        let now = subscriptionDef(t, d.name).ok() ?? null
+        t.rollback()
+        if now == null or now.paused != d.paused or now.rebuild != d.rebuild or now.generation != d.generation {
+            return Ok(Unit)
+        }
+        let body = match c.copyData() {
+            Ok(v) -> v ?? return Err(ReplicateError("the source ended the stream", "08006"))
+            Err(e) -> return Err(remoteError(e.detail))
+        }
+        let r = Fields(body)
+        let kind = r.byte()
+        if kind == 107 {
+            // Keepalive.
+            let end = r.int64()
+            _ = r.int64()
+            if end > f.newest {
+                f.newest = end
+            }
+            if r.byte() == 1 {
+                status(c, f.applied)?
+            }
+            f.report(db)
+            continue
+        }
+        if kind != 119 {
+            continue
+        }
+        _ = r.int64()
+        let end = r.int64()
+        _ = r.int64()
+        if end > f.newest {
+            f.newest = end
+        }
+        let m = r.byte()
+        let key = if not d.key.isEmpty { d.key } else { relationKey }
+        let names = columns.map { it.name }
+        let place = key.map { k -> names.indexOf(k) ?? 0 }
+        match m {
+            66 -> {
+                // Begin.
+                _ = r.int64()
+                commitWall = r.int64()
+                upserts = Map()
+                deletes = Map()
+                clear = false
+            }
+            82 -> {
+                // Relation.
+                _ = r.int32()
+                _ = r.cstring()
+                _ = r.cstring()
+                _ = r.byte()
+                let n = r.int16()
+                columns = []
+                oids = []
+                relationKey = []
+                for _ in 0..<n {
+                    let flags = r.byte()
+                    let name = r.cstring()
+                    let oid = r.int32()
+                    _ = r.int32()
+                    columns.add(Column(name, typeOfOid(oid)))
+                    oids.add(oid)
+                    if flags == 1 {
+                        relationKey.add(name)
+                    }
+                }
+            }
+            84 -> {
+                // Truncate.
+                clear = true
+                upserts = Map()
+                deletes = Map()
+            }
+            73 | 85 -> {
+                // Insert, Update.
+                _ = r.int32()
+                var marker = r.byte()
+                if marker == 75 or marker == 79 {
+                    _ = r.tuple(oids)
+                    marker = r.byte()
+                }
+                let row = r.tuple(oids)
+                let k = keyText(place.map { row[it] })
+                upserts[k] = row
+                _ = deletes.remove(k)
+            }
+            68 -> {
+                // Delete.
+                _ = r.int32()
+                _ = r.byte()
+                let row = r.tuple(oids)
+                let kv = place.map { row[it] }
+                let k = keyText(kv)
+                _ = upserts.remove(k)
+                deletes[k] = kv
+            }
+            67 -> {
+                // Commit: the rows and the token in one transaction.
+                _ = r.byte()
+                let lsn = r.int64()
+                if not ready or clear {
+                    let shape = columns.map { "${it.name}:${sqlType(it.type)}" }.join(",")
+                    let have = target.tableColumns(d.table)?
+                    if have == null {
+                        target.createTable(d.table, columns, key)?
+                    } else if shape != known and not (columns.all { c -> have.any { it.name == c.name } }) {
+                        if not clear {
+                            return Err(ReplicateError("the publication's columns changed: refresh subscription ${d.name}", "42P17", retry = false))
+                        }
+                        target.dropTable(d.table)?
+                        target.createTable(d.table, columns, key)?
+                    }
+                    known = shape
+                    ready = true
+                }
+                var ups = List<List<Datum>>()
+                for (_, row) in upserts {
+                    ups.add(row)
+                }
+                var dels = List<List<Datum>>()
+                for (_, k) in deletes {
+                    dels.add(k)
+                }
+                let state = TargetState(lsn, (commitWall + 946684800000000) * 1000, "stream", lsn, 0, d.generation, d.rebuild, known)
+                target.apply(Batch(d.name, d.table, columns, key, ups, dels, state, clear = clear))?
+                status(c, lsn)?
+                f.applied = lsn
+                f.rows += ups.count + dels.count
+                f.batches += 1
+                f.lagMs = max(0, (__wallNanos() - state.wall) / 1000000)
+                f.state = "streaming"
+                f.report(db)
+            }
+            else -> {}
+        }
+    }
+    return Ok(Unit)
+}
