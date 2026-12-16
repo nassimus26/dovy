@@ -504,7 +504,14 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             return publication(p, "create")
         }
         if p.eatWord("subscription") {
-            return createSubscription(p)
+            return createSubscription(p, "create")
+        }
+        // `create or replace subscription`: changed only when it differs.
+        if p.isWord("or") and wordAt(p.toks, p.at + 1) == "replace" and wordAt(p.toks, p.at + 2) == "subscription" {
+            p.expectWord("or")?
+            p.expectWord("replace")?
+            p.expectWord("subscription")?
+            return createSubscription(p, "replace")
         }
         if p.eatWord("unique") {
             p.expectWord("index")?
@@ -828,6 +835,9 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         }
         if p.eatWord("subscription") {
             let name = p.name()?
+            if p.eatWord("as") {
+                return Ok(Statement.Subscription("alter", name, "", "", 0, "", [], replicationQuery(p)?, []))
+            }
             let op = if p.eatWord("pause") { "pause" } else {
                 p.expectWord("resume")?
                 "resume"
@@ -1852,7 +1862,7 @@ internal fun publication(p: Parser, op: String): Result<Statement, SqlError> {
     return Ok(Statement.Publication(op, name, version, key, query, ""))
 }
 
-internal fun createSubscription(p: Parser): Result<Statement, SqlError> {
+internal fun createSubscription(p: Parser, op: String): Result<Statement, SqlError> {
     let name = p.name()?
     p.expectWord("from")?
     let url = match p.next() {
@@ -1860,11 +1870,27 @@ internal fun createSubscription(p: Parser): Result<Statement, SqlError> {
         other -> return Err(SqlError("syntax error: expected the source's URL at ${describe(other)}"))
     }
     p.expectWord("publication")?
-    let publication = p.name()?
+    var publication = p.name()?
     p.expectWord("version")?
-    let version = match p.next() {
+    var version = match p.next() {
         Tok.Num(v) -> v.toInt() ?? 0
         other -> return Err(SqlError("syntax error: expected the publication's version at ${describe(other)}"))
+    }
+    // Several publications of the same source, joined by the query: kept
+    // as `name_vN,...` with version 0.
+    if p.isSym(",") {
+        var all = ["${publication}_v$version"]
+        while p.eatSym(",") {
+            let more = p.name()?
+            p.expectWord("version")?
+            let v = match p.next() {
+                Tok.Num(n) -> n.toInt() ?? 0
+                other -> return Err(SqlError("syntax error: expected the publication's version at ${describe(other)}"))
+            }
+            all.add("${more}_v$v")
+        }
+        publication = all.join(",")
+        version = 0
     }
     p.expectWord("into")?
     let table = p.name()?
@@ -1882,7 +1908,7 @@ internal fun createSubscription(p: Parser): Result<Statement, SqlError> {
         p.expectSym("(")?
         options = replicationOptions(p)?
     }
-    return Ok(Statement.Subscription("create", name, url, publication, version, table, key, query, options))
+    return Ok(Statement.Subscription(op, name, url, publication, version, table, key, query, options))
 }
 
 internal fun alterReplication(p: Parser): Result<Statement, SqlError> {
@@ -1923,4 +1949,35 @@ internal fun caseExpr(p: Parser): Result<Expr, SqlError> {
     args.add(if p.eatWord("else") { expr(p)? } else { Expr.Lit(Datum.Null) })
     p.expectWord("end")?
     return Ok(Expr.Op("case", args))
+}
+
+// `sql` with the tables of `names` (by lowercase name) read under other
+// names: after `from` or `join`, and where a column is qualified with them
+// (`customers.id`).
+pub fun renameTables(sql: String, names: Map<String, String>): Result<String, SqlError> {
+    let (toks, starts) = lexAt(sql)?
+    let b = sql.bytes()
+    var out = StringBuilder()
+    var at = 0
+    for (i, t) in toks.indexed() {
+        let w = match t {
+            Tok.Word(v) -> v
+            else -> continue
+        }
+        let renamed = names[w] ?? continue
+        let before = if i > 0 { wordAt(toks, i - 1) } else { "" }
+        let qualifies = i + 1 < toks.count and (match toks[i + 1] {
+            Tok.Sym(s) -> s == "."
+            else -> false
+        })
+        if before != "from" and before != "join" and not qualifies {
+            continue
+        }
+        let start = starts[i]
+        out.append(b.slice(at, start).decodeUtf8() ?? "")
+        out.append(renamed)
+        at = start + w.byteCount
+    }
+    out.append(b.slice(at, b.count).decodeUtf8() ?? "")
+    return Ok(out.build())
 }

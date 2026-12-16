@@ -15,6 +15,7 @@ mod config;
 mod coverage;
 mod dap;
 mod db;
+mod pgclient;
 mod deps;
 mod diag;
 mod doc;

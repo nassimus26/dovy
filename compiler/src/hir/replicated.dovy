@@ -284,14 +284,23 @@ fun subscriptionFunction(tree: Tree, decl: Int, a: Int, files: List<Tree>): Repo
             return repoError("the key of `$ty` (${key.join(", ")}) is not the key of the publication `$publication` (${offered.filter { it.id }.map { it.name }.join(", ")}): each row of the copy is one row of the publication")
         }
     }
-    let head = "create subscription if not exists ${table}_from_$from from '"
+    let head = "create or replace subscription ${table}_from_$from from '"
     var tail = "' publication $publication version $version into $table (key ${key.join(", ")}) as select ${items.join(", ")} from $publication"
     if filter != "" {
         tail = "$tail where $filter"
     }
     let f = lowerFirst(ty)
     let q = "\""
-    return RepoText("\n/// The SQL that creates the subscription keeping the table of `$ty`\n/// (`@Replicated`), from the database at `url`, with `options`.\npub fun ${f}Subscription(url: String, options: String = $q$q): String = $q${literal(head)}$q + url.replace($q'$q, $q''$q) + $q${literal(tail)}$q + (if options == $q$q then $q$q else $q with ($q + options + $q)$q)\n", "")
+    var lag = "0s"
+    let lagAt = namedArg(tree, a, "maxLag")
+    if lagAt >= 0 {
+        let text = tree.textOf(lagAt)
+        let at = text.indexOf("=")
+        if at != null {
+            lag = text.__slice(at.byte + 1, text.byteCount).trim()
+        }
+    }
+    return RepoText("\n/// The subscription of `$ty` (`@Replicated`): its name, its table and its `maxLag`.\npub fun ${f}Replication(): ReplicatedTable = ReplicatedTable($q${table}_from_$from$q, $q$table$q, $lag)\n\n/// The SQL that creates the subscription keeping the table of `$ty`\n/// (`@Replicated`), from the database at `url`, with `options`.\npub fun ${f}Subscription(url: String, options: String = $q$q): String = $q${literal(head)}$q + url.replace($q'$q, $q''$q) + $q${literal(tail)}$q + (if options == $q$q then $q$q else $q with ($q + options + $q)$q)\n", "")
 }
 
 fun publicationFunction(tree: Tree, decl: Int, a: Int, schema: Schema): RepoText {
@@ -307,7 +316,9 @@ fun publicationFunction(tree: Tree, decl: Int, a: Int, schema: Schema): RepoText
     var select = query
     if query == "" {
         let tableAt = annotationNamed(tree, decl, "Table")
-        let table = (if tableAt >= 0 then annotationString(tree, tableAt) else null) ?? return repoError("`$ty` has no `query` and no `@Table(\"name\")`: say which rows the publication `$name` offers")
+        // Neither: a contract of another database's publication, which
+        // this program reads but does not create.
+        let table = (if tableAt >= 0 then annotationString(tree, tableAt) else null) ?? return RepoText("", "")
         if schema.given and schema.error == "" {
             let t = schema.table(table) ?? return repoError("`$ty` publishes the table `$table`, which no migration creates")
             for c in cols {

@@ -302,3 +302,39 @@ test "a target over PostgreSQL's protocol" {
     src.close()
     dst.close()
 }
+
+test "a replication that holds the source back past its retention limits is lost until refreshed" {
+    let src = openDb("lost-src")
+    let dst = openDb("lost-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table notes (id int primary key, body text)")
+    ok(s, "insert into notes values (1, 'a')")
+    ok(s, "create replication keep to local keep into notes with (max_retained_size = '1b')")
+    let running = startAll(src, ["keep": dst])
+    converges(s, "select * from notes order by id", d, "select * from notes order by id")
+    ok(s, "alter replication keep pause")
+    waitState(s, "keep", "paused")
+    // Commits the paused slot holds, moved out of the live log.
+    for i in 2..40 {
+        ok(s, "insert into notes values ($i, 'body $i')")
+    }
+    _ = src.flush()
+    var tries = 0
+    while (src.slots().ok() ?? fail("no slots")).0["replication.keep"] != null {
+        tries += 1
+        if tries > 1000 {
+            fail("the slot was not released: ${q(s, "select name, state, retained_bytes from dovy_replications")}")
+        }
+        sleep(10ms)
+    }
+    ok(s, "alter replication keep resume")
+    waitState(s, "keep", "lost")
+    assert q(d, "select count(*) from notes") == ["1"]
+    // Refreshed: copied again from a new backfill.
+    ok(s, "refresh replication keep")
+    converges(s, "select * from notes order by id", d, "select * from notes order by id")
+    running.close()
+    src.close()
+    dst.close()
+}

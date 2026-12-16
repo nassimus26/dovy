@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replications declared on types: the owner's `@Published` type writes its
+// publication, the consumer's `@Replicated` type its subscription, which
+// keeps the copy and reports its health; a changed type replaces the
+// subscription and the copy is made again.
+
+import dovydb.*
+import dovydb_sql.*
+import dovydb_server.{PgServer}
+
+@Published("members", version = 1)
+@Table("members")
+value MemberV1(@Id id: Int, name: String, email: String, active: Bool)
+
+@Table("member_copy")
+@Replicated(from = "accounts", publication = "members", version = 1, filter = "active", maxLag = 30s)
+value MemberCopy(@Id id: Int, name: String, @Computed("lower(email)") email: String)
+
+test "a @Replicated type's subscription keeps its copy of a @Published type, healthy" {
+    let src = openDb("typed-src")
+    let dst = openDb("typed-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table members (id int primary key, name text, email text, active boolean)")
+    ok(s, "insert into members values (1, 'Ada', 'ADA@X.ORG', true), (2, 'Bob', 'bob@x.org', false)")
+    ok(s, memberV1Publication())
+    ok(s, "grant subscribe on publication members to sync")
+    let server = match PgServer.start(src, replication = { Publisher() }) {
+        Ok(v) -> v
+        Err(e) -> fail(e.detail)
+    }
+    let url = "postgresql://sync@127.0.0.1:${server.port}/accounts?sslmode=disable"
+    // Run at every start: the second time changes nothing.
+    ok(d, memberCopySubscription(url))
+    ok(d, memberCopySubscription(url))
+    let running = startAll(dst, Map())
+    let wanted = "select id, name, lower(email) from members where active order by id"
+    converges(s, wanted, d, "select * from member_copy order by id")
+    ok(s, "insert into members values (3, 'Cy', 'Cy@X.org', true)")
+    converges(s, wanted, d, "select * from member_copy order by id")
+    waitState(d, memberCopyReplication().subscription, "streaming")
+    match replicationHealth(dst, memberCopyReplication()) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    assert memberCopyReplication().maxLag == 30s
+    // A new version of the type: the subscription is replaced and the copy made again.
+    ok(d, memberCopySubscription(url).replace("lower(email)", "upper(email)"))
+    converges(s, "select id, name, upper(email) from members where active order by id", d, "select * from member_copy order by id")
+    running.close()
+    match replicationHealth(dst, ReplicatedTable("nothing", "t", 1s)) {
+        Ok(_) -> fail("a subscription that does not run is not healthy")
+        Err(_) -> {}
+    }
+    server.close()
+    src.close()
+    dst.close()
+}
