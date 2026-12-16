@@ -396,22 +396,26 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                     }
                     // Plain commands that arrived together run under one
                     // hold of the store's lock.
-                    if batchable(args) {
+                    let firstSpec = batchable(args)
+                    if firstSpec != null {
                         var batch = [args]
+                        var specs = [firstSpec]
                         while batch.count < 512 {
                             match parseRequest(buf, at) {
                                 Command(more, after) -> {
-                                    if more.count == 0 or not batchable(more) {
+                                    if more.count == 0 {
                                         break
                                     }
+                                    let spec = batchable(more) ?? break
                                     batch.add(more)
+                                    specs.add(spec)
                                     at = after
                                 }
                                 else -> break
                             }
                         }
                         if batch.count > 1 {
-                            for r in store.runBatch(db, batch, proto) {
+                            for r in store.runBatch(db, batch, proto, specs) {
                                 reply(r)
                             }
                             continue
@@ -457,15 +461,16 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     // A command the store runs as it is, with nothing of the connection's
     // own to check: no transaction, subscription, cluster or blocking.
-    fun batchable(a: List<Bytes>): Bool {
+    // The spec of a command that may run in a batch, or null.
+    fun batchable(a: List<Bytes>): CommandSpec? {
         if link != null or inMulti or subscriptions > 0 or not authenticated {
-            return false
+            return null
         }
-        let spec = lookupCommand(a[0]) ?? return false
-        if isConnectionCommand(spec.name) {
-            return false
+        let spec = lookupCommand(a[0]) ?? return null
+        if isConnectionCommand(spec.name) or not arityOk(spec, a.count) or spec.blocking {
+            return null
         }
-        return arityOk(spec, a.count) and not spec.blocking
+        return spec
     }
 
     fun reply(r: Reply) {

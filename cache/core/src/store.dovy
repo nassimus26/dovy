@@ -351,14 +351,14 @@ pub shared class Store(databases: Int = 16) {
     // what one read brought; a bug in one answers that one with an error.
     // The batch shares one reading of the clock, as Redis's commands share
     // the time cached for one turn of its event loop.
-    pub fun runBatch(db: Int, batch: List<List<Bytes>>, proto: Int): List<Reply> {
+    pub fun runBatch(db: Int, batch: List<List<Bytes>>, proto: Int, specs: List<CommandSpec> = []): List<Reply> {
         var out: List<Reply> = []
         let now = nowMillis()
         var i = 0
         while i < batch.count {
             let ran = catchFailure({
                 while i < batch.count {
-                    out.add(runOne(db, batch[i], proto, now))
+                    out.add(runOne(db, batch[i], proto, now, known = if i < specs.count { specs[i] } else { null }))
                     i += 1
                 }
             })
@@ -441,8 +441,8 @@ pub shared class Store(databases: Int = 16) {
 
     // Runs one command and keeps its statistics; `rerun` is a blocked
     // command run again, which Redis counts as one call.
-    fun runOne(db: Int, a: List<Bytes>, proto: Int, now: Int, rerun: Bool = false): Reply {
-        let spec = lookupCommand(a[0])
+    fun runOne(db: Int, a: List<Bytes>, proto: Int, now: Int, rerun: Bool = false, known: CommandSpec? = null): Reply {
+        let spec = known ?? lookupCommand(a[0])
         if spec == null {
             let r = unknownCommand(a)
             countError(r)
@@ -482,8 +482,10 @@ pub shared class Store(databases: Int = 16) {
         let reply = runKeyed(cx, a, name) ?? runServer(db, a, name, proto, now)
         if spec.isWrite {
             let keys = keysOf(spec, a)
+            let d = dbs[db]
             for k in keys {
-                dbs[db].refresh(k)
+                let o = d.refreshed(k) ?? continue
+                promote(o, limits)
             }
             // SORT writes only with STORE, to its last key.
             let changed = if name == "sort" { keys.drop(1) } else { keys }
@@ -492,11 +494,6 @@ pub shared class Store(databases: Int = 16) {
             let idle = spec.blocking and keepsWaiting(reply)
             if not isError(reply) and not idle and changed.count > 0 {
                 touchedKeys(db, changed)
-            }
-            let d = dbs[db]
-            for k in keys {
-                let o = d.peek(k, now) ?? continue
-                promote(o, limits)
             }
         }
         countHits(name, reply)
