@@ -163,7 +163,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Tooling](https://dovy.cc/spec/18-tooling.md): The dovy command, diagnostics, formatter, lints, editor support, documentation
 - [Testing](https://dovy.cc/spec/19-testing.md): test, assert, mocks, property tests, benchmarks, coverage
 - [Debugging and observability](https://dovy.cc/spec/20-debugging.md): Debugger, fibers, stack traces, runtime inspection, profiling and the flight recorder
-- [Built-in conveniences](https://dovy.cc/spec/24-conveniences.md): Validation, serialization, configuration, dependency injection, HTTP controllers and clients, checked SQL, caching, scheduling, resilience, events
+- [Built-in conveniences](https://dovy.cc/spec/24-conveniences.md): Validation, serialization, configuration, dependency injection, HTTP controllers and clients, checked SQL, caching, scheduling, resilience, events, mapping between types
 - [Collections and streams](https://dovy.cc/spec/28-collections-and-streams.md): Collection types and their costs, copy-on-write, persistent and thread-safe collections, fused pipelines, lazy, concurrent, push-based, parallel and I/O streams
 - [Implementation architecture](https://dovy.cc/spec/21-implementation.md): Compiler pipeline, crates, representation, runtime, the three backends (Cranelift, LLVM, MLIR) and their shared interface
 - [Grammar](https://dovy.cc/spec/22-grammar.md): EBNF summary and disambiguation rules
