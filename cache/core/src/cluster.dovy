@@ -921,6 +921,37 @@ pub shared class CacheLink(
         }
     }
 
+    // A node that leads more than its share of the groups hands one to a
+    // replica that leads fewer, so writes spread over the nodes.
+    internal fun spreadLeaders() {
+        let live = members.live()
+        let gs = slots.groups()
+        if live.isEmpty or gs.isEmpty {
+            return
+        }
+        var led: Map<Int, Int> = Map()
+        var mine: List<Int> = []
+        for g in gs {
+            let l = leaderOf(g)
+            led[l] = (led[l] ?? 0) + 1
+            if l == id {
+                mine.add(g)
+            }
+        }
+        let fair = (gs.count + live.count - 1) / live.count
+        if mine.count <= fair {
+            return
+        }
+        for g in mine {
+            for r in slots.replicasOf(g) {
+                if r != id and live.contains(r) and (led[r] ?? 0) + 1 <= fair {
+                    service.transferLeader(g, r)
+                    return
+                }
+            }
+        }
+    }
+
     // Where clients reach the leader of `group`, if known.
     pub fun leaderAddress(group: Int): (Int, String, Int)? {
         let l = leaderOf(group)
@@ -1048,6 +1079,7 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
     // places replicas and groups on them, and away from nodes lost.
     let graceMs = grace.nanos / 1000000
     scope.spawn {
+        var turn = 0
         while true {
             var live: List<Int> = []
             for n in on.nodes(CACHE_LABEL) {
@@ -1060,6 +1092,10 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
             _ = link.members.look(live, monotonicMs())
             if link.leads(META_GROUP) and link.slots.movingCount() == 0 {
                 link.reconcile(graceMs)
+            }
+            turn += 1
+            if turn % 4 == 0 {
+                link.spreadLeaders()
             }
             sleep(500ms)
         }
