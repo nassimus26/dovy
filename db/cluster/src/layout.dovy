@@ -12,7 +12,11 @@
 // the key space), held by the nodes `replicas`. `id` is its Raft group;
 // `gen` counts the splits that made it, so of two overlapping definitions
 // the higher is the newer.
-pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas: List<Int>, pub gen: Int = 0) {
+// `leaving`: a replica a move is taking out (0: none). A move adds the new
+// replica and marks the old one leaving in the same entry, so a move cut
+// short by a crash is finished by the repair loop, not left with one
+// replica too many.
+pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas: List<Int>, pub gen: Int = 0, pub leaving: Int = 0) {
     pub fun holds(key: Bytes): Bool {
         if compareKeys(key, start) < 0 {
             return false

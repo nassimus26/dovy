@@ -417,6 +417,37 @@ test "a range moves to another node with its rows, and the node it left drops th
     stop(r)
 }
 
+test "a move cut short after adding its new replica is finished by the repair, and a split keeps the mark" {
+    let r = ring("move2")
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        t.put(ck("apple"), ck("v-apple"))
+        Ok(Unit)
+    }.must()
+    // Range 1 is on nodes 1 and 2: the move to 3 adds 3, then the node
+    // running it crashes before it takes 1 out.
+    assert r.dbs[1].addReplica(1, 3, 1).must()
+    assert soon { r.dbs.all({ (it.layout().range(1)?.leaving ?? 0) == 1 }) }
+    let half = r.dbs[1].split(1, ck("c")).must() ?? fail("range 1 did not split")
+    assert soon { r.dbs.all({ it.layout().ranges.filter({ d -> d.leaving == 1 }).count == 2 }) }
+    // The repair finishes both halves: three replicas less node 1.
+    _ = r.dbs[1].repair().must()
+    assert soon { r.dbs.all({ it.layout().ranges.filter({ d -> d.id == 1 or d.id == half }).all({ d -> d.replicas == [2, 3] and d.leaving == 0 }) }) }
+    assert soon { cv(r.dbs[2], "apple") == "v-apple" }
+    stop(r)
+}
+
+test "a node drained from a range every other node already holds just leaves it" {
+    let r = ring("drain-extra")
+    // Range 1 on nodes 1 and 2 gains node 3: a move cut short before it
+    // took a replica out.
+    assert r.dbs[0].addReplica(1, 3).must()
+    assert soon { r.dbs.all({ (it.layout().range(1)?.replicas ?? []).count == 3 }) }
+    _ = r.dbs[0].drain(3).must()
+    assert soon { r.dbs.all({ it.layout().rangesOf(3).isEmpty and (it.layout().range(1)?.replicas ?? []) == [1, 2] }) }
+    stop(r)
+}
+
 test "a node that joins takes its share of the ranges, and a node drained holds none" {
     let r = ring("grow4")
     let db0 = r.dbs[0]
@@ -1139,4 +1170,61 @@ test "a node that restarts after missing a split does not run the new range on i
         dbs[i].close()
         nodes[i].close()
     }
+}
+
+test "a node that missed a split and caught up from a copy of the parent still votes in the new range, which keeps a majority when another node is lost" {
+    let a = cluster.join(ClusterConfig(name = "passive-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "passive-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "passive-c", seeds = [seed])).ok() ?? fail("c")
+    var nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    var dirs = List<String>()
+    // Logs keep one entry, compacted every 100 ms: a node that falls
+    // behind catches up from a copy of the range.
+    for i in 0..2 {
+        let dir = ".dovy-build/cluster-test-passive-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dirs.add(dir)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1), keepEntries = 1, compactEvery = Duration(100000000)).must())
+    }
+    for r in layout.ranges {
+        assert soon { dbs.any({ it.leads(r.id) }) }
+    }
+    let port = c.node.port
+    dbs[2].close()
+    nodes[2].close()
+    let newId = dbs[0].split(2, ck("k")).must() ?? fail("the split was refused")
+    assert patiently { dbs[0].leads(newId) or dbs[1].leads(newId) }
+    for n in 1..20 {
+        _ = dbs[0].transact<Unit> { t ->
+            t.put(ck("hat"), ck("$n"))
+            t.put(ck("lime"), ck("$n"))
+            Ok(Unit)
+        }.must()
+    }
+    sleep(Duration(500000000))
+    let back = cluster.join(ClusterConfig(name = "passive-c2", port = port, seeds = [seed])).ok() ?? fail("rejoin")
+    assert patiently { back.nodes().count == 3 }
+    let now = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, back.node)]
+    dbs[2] = ClusterDatabase.start(dirs[2], back, 3, now, dbs[0].layout(), config = RaftConfig(seed = 7), keepEntries = 1, compactEvery = Duration(100000000)).must()
+    assert patiently { (dbs[2].localValue(ck("hat"))?.decodeUtf8() ?? "") == "20" }
+    // Node 2 is lost: the new range has nodes 1 and 3 left, a majority
+    // only if node 3 runs it.
+    dbs[1].close()
+    nodes[1].close()
+    assert patiently { dbs[0].leads(newId) or dbs[2].leads(newId) }
+    _ = dbs[0].transact<Unit> { t ->
+        t.put(ck("lime"), ck("21"))
+        Ok(Unit)
+    }.must()
+    assert patiently { (dbs[2].localValue(ck("lime"))?.decodeUtf8() ?? "") == "21" }
+    assert cv(dbs[2], "lime") == "21"
+    dbs[0].close()
+    nodes[0].close()
+    dbs[2].close()
+    nodes[2].close()
 }

@@ -1144,7 +1144,12 @@ that compares their dumps.
    in the 4-core container. `Conv2d` unfolds into `[c*k*k, positions]`
    rows (`unfoldRows`/`foldRows`, runs copied in lanes) and multiplies
    `weight @ columns`; trees keep each node's rows in order of every
-   feature (`presorts`) or sort with `sortPairs`. Left, in order: fewer
+   feature (`presorts`) or sort with `sortPairs`. Matrix products read
+   strided operands in place (`gemmStrided`, `Strides`; full row-major A
+   slivers go straight to `microRows`), and attention uses
+   `scaledSoftmax`/`softmaxBackward`. The shared VM's speed swings up to
+   2x during a session: compare an old and a new build side by side
+   (alternating runs), never against numbers from earlier. Left, in order: fewer
    allocations per step (every op allocates its result), the typed
    `python.sklearn` binding, MLIR and fusion, the `gpu` package with
    CUDA and Metal, genta.

@@ -1592,8 +1592,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 let sets = c.sets ?? continue
                 // `do update`: the row that holds the key, changed with
                 // `excluded` naming the row that was proposed.
-                _ = lift(t.txnLockRow("t:${tbl.name}", beKey(existing), RowLock.NoKeyUpdate, LockWait.Block, null))?
-                let current = lift(tbl.get(t, existing))? ?? continue
+                let (holder, current) = lockLatest(t, tbl, existing, RowLock.NoKeyUpdate)? ?? continue
                 var names = List<(String, String)>()
                 for col in tbl.columns {
                     names.add((name, col.name))
@@ -1613,7 +1612,7 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                     let at = scope.find(name, col)?
                     next[at] = coerce(tbl.columns[at], eval(bind(t, e, params)?, both, scope, params)?)?
                 }
-                _ = writeRow(t, name, tbl, indexes, checked, existing, current, next)?
+                _ = writeRow(t, name, tbl, indexes, checked, holder, current, next)?
                 written.add(next)
                 count += 1
                 continue
@@ -1744,10 +1743,9 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             if filter != null and not truth(eval(filter, r.values, scope, params)?) {
                 continue
             }
-            _ = lift(t.txnLockRow("t:${tbl.name}", beKey(r.id), RowLock.NoKeyUpdate, LockWait.Block, null))?
             // Under the lock, the row as last committed: another
             // transaction may have changed it while this one waited.
-            let current = if tbl.storage == Storage.Rows { lift(tbl.get(t, r.id))? ?? continue } else { r.values }
+            let (id, current) = lockLatest(t, tbl, r.id, RowLock.NoKeyUpdate)? ?? continue
             if filter != null and not truth(eval(filter, current, scope, params)?) {
                 continue
             }
@@ -1755,11 +1753,31 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             for (col, e) in targets {
                 values[col] = coerce(tbl.columns[col], eval(bind(t, e, params)?, current, scope, params)?)?
             }
-            _ = writeRow(t, name, tbl, indexes, checked, r.id, current, values)? ?? continue
+            _ = writeRow(t, name, tbl, indexes, checked, id, current, values)? ?? continue
             written.add(values)
             count += 1
         }
         return returned(tbl, name, returning, written, params, "UPDATE $count")
+    }
+
+    // Lock row `id` of `tbl` and read it as last committed. In a column
+    // table an update gives a row a new id, so a row updated while this
+    // transaction waited is followed to its new id, which is locked in
+    // turn, as PostgreSQL follows a row's update chain. Null: the row was
+    // deleted, or `wait` passed over a locked row.
+    internal fun lockLatest(t: any StoreTxn, tbl: Table, id: Int, mode: RowLock, wait: LockWait = LockWait.Block): Result<(Int, List<Datum>)?, SqlError> {
+        var at = id
+        while true {
+            if not lift(t.txnLockRow("t:${tbl.name}", beKey(at), mode, wait, null))? {
+                return Ok(null)
+            }
+            let (now, values) = lift(tbl.latest(t, at))? ?? return Ok(null)
+            if now == at {
+                return Ok((at, values))
+            }
+            at = now
+        }
+        return Ok(null)
     }
 
     internal fun delete(t: any StoreTxn, name: String, filter: Expr?, params: List<Datum>, returning: List<SelectItem> = []): Result<ResultSet, SqlError> {
@@ -1775,20 +1793,16 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
             if filter != null and not truth(eval(filter, r.values, scope, params)?) {
                 continue
             }
-            _ = lift(t.txnLockRow("t:${tbl.name}", beKey(r.id), RowLock.Update, LockWait.Block, null))?
-            var current = r.values
-            if tbl.storage == Storage.Rows {
-                current = lift(tbl.get(t, r.id))? ?? continue
-                if filter != null and not truth(eval(filter, current, scope, params)?) {
-                    continue
-                }
+            let (id, current) = lockLatest(t, tbl, r.id, RowLock.Update)? ?? continue
+            if filter != null and not truth(eval(filter, current, scope, params)?) {
+                continue
             }
             if not refs.isEmpty {
                 referencedChange(t, name, tbl, refs, current, null)?
             }
-            if lift(tbl.delete(t, r.id))? {
+            if lift(tbl.delete(t, id))? {
                 for ix in indexes {
-                    lift(t.kvDelete(indexKey(ix, current[ix.column], r.id)))?
+                    lift(t.kvDelete(indexKey(ix, current[ix.column], id)))?
                 }
                 if checked != null {
                     dropKeys(t, name, checked, current)?
@@ -2285,14 +2299,21 @@ pub class Session(pub db: any Store, given: Schema? = null, pub var isolation: I
                 if not lift(t.txnLockRow("t:${tbl.name}", beKey(outIds[i]), lock, s.wait, null))? {
                     continue
                 }
+                // A row of a column table that an update moved to a new id
+                // while this one waited: lock it under that id too.
+                var lockedId = outIds[i]
+                if s.joins.isEmpty and tbl.storage != Storage.Rows {
+                    let (at, _) = lockLatest(t, tbl, outIds[i], lock, s.wait)? ?? continue
+                    lockedId = at
+                }
                 // The row as it is once locked, as PostgreSQL reads it
                 // again after a wait: what was read before the wait may
                 // have been changed by the transaction that held the lock.
                 // (A balance read before the wait let a transfer overdraw
                 // an account.) A row deleted meanwhile, or that no longer
                 // passes the filter, is left out.
-                if s.joins.isEmpty and tbl.storage == Storage.Rows {
-                    let fresh = lift(tbl.get(t, outIds[i]))? ?? continue
+                if s.joins.isEmpty {
+                    let fresh = lift(tbl.fetch(t, lockedId))? ?? continue
                     if filter != null and not truth(eval(filter, fresh, scope, params)?) {
                         continue
                     }
