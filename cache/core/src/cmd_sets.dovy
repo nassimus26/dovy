@@ -17,7 +17,7 @@ fun setAt(c: Cx, k: Bytes, create: Bool): Result<SetObj?, Reply> {
     return Ok(s)
 }
 
-fun zsetAt(c: Cx, k: Bytes, create: Bool): Result<ZSetObj?, Reply> {
+internal fun zsetAt(c: Cx, k: Bytes, create: Bool): Result<ZSetObj?, Reply> {
     let o = c.db.get(k, c.now)
     if o == null {
         if not create {

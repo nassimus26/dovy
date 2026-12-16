@@ -1111,10 +1111,28 @@ that compares their dumps.
    snapshot first (others keep state on disk and leave it off). Pipelined
    writes to one group share one entry (`clusterGroup` in server.dovy;
    `applyEntry` answers an Array for several non-MULTI commands).
-   Left, in order: follower reads, `cache.invalidate(f)`, keyspace
-   notifications and CLIENT TRACKING, redis-py's own suite, simulated
-   fault runs from a seed, a sync-once-a-second mode for `--dir`, and
-   faster writes (runtime wake-ups dominate).
+   Since (16 Dec, later): READONLY reads from replicas; seeded fault
+   simulations (`sim_test.dovy`: `cluster.simulate` with torn-write disks,
+   nodes run in-process with `CacheOptions.listen = false` and
+   `CacheServer.execute`; a cut, a crash and a new node 4, then node 1
+   restarted on its own disk); they found and fixed FileLog.open not
+   syncing the parent of a new group dir, and a metadata leader never
+   replacing a node it had never seen (`MemberLog.expect`). GEO*,
+   BITFIELD(_RO), hash field TTLs (HEXPIRE family; `HashObj.ttl` + `at(now)`
+   set by `Db.find`, lazy per field, `Db.expireFieldsSample` in the expiry
+   cycle, DUMP kind 6). CLUSTER SLOTS/SHARDS list a replica only if it
+   leads no group: redis-py keeps one role per node and took every leader
+   but one for a replica (FLUSHALL hit one node). DBSIZE/KEYS/SCAN see led
+   groups only (all kept ones after READONLY). redis-py 8.2.1 (clone the
+   tag, venv, `pytest -m 'not onlynoncluster and not redismod and not
+   fixed_client and not multidb_integration' --redis-url=redis://localhost:16379/0
+   --redis-cluster-nodes 3`, ignoring test_scenario, test_asyncio,
+   test_credentials.py, test_multidb, test_observability): 857 pass, the
+   rest Lua 60, tracking 21, ACL 19, TLS 10, MONITOR 5, other 42.
+   Left, in order: `cache.invalidate(f)`, Lua (or a Lua-to-Dovy path),
+   CLIENT TRACKING and keyspace notifications, ACL, TLS, another client's
+   suite, a sync-once-a-second mode for `--dir`, faster writes (runtime
+   wake-ups dominate; the Stream lane works on fiber switching).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws

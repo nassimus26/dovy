@@ -100,6 +100,9 @@ pub shared class Db(pub id: Int) {
     // The keys with an expiry, with their places, for the expiry cycle.
     var volatileNames: List<Bytes> = []
     var volatilePlaces: Map<Bytes, Int> = Map()
+    // The hashes with fields that expire, for the expiry cycle.
+    var fieldKeys: List<Bytes> = []
+    var fieldPlaces: Map<Bytes, Int> = Map()
     var used = 0
     var expired = 0
     var seed: u64 = 88172645463325252
@@ -120,6 +123,17 @@ pub shared class Db(pub id: Int) {
             removeAt(p)
             expired += 1
             return -1
+        }
+        // A hash whose last field expired when a command touched it.
+        match values[p] {
+            Hash(h) -> {
+                if h.count == 0 {
+                    removeAt(p)
+                    return -1
+                }
+                h.at(now)
+            }
+            else -> {}
         }
         return p
     }
@@ -183,6 +197,14 @@ pub shared class Db(pub id: Int) {
 
     // Sets a key's value, keeping its expiry unless `keepTtl` is false.
     pub fun put(k: Bytes, v: Obj, now: Int, keepTtl: Bool = false) {
+        match v {
+            Hash(h) -> {
+                if h.volatileCount > 0 {
+                    noteFieldTtl(k)
+                }
+            }
+            else -> {}
+        }
         let p = find(k, now)
         if p >= 0 {
             values[p] = v
@@ -342,7 +364,59 @@ pub shared class Db(pub id: Int) {
         raw = []
         volatileNames = []
         volatilePlaces = Map()
+        fieldKeys = []
+        fieldPlaces = Map()
         used = 0
+    }
+
+    // Notes that the hash at `k` has fields that expire.
+    pub fun noteFieldTtl(k: Bytes) {
+        if fieldPlaces[k] == null {
+            fieldPlaces[k] = fieldKeys.count
+            fieldKeys.add(k)
+        }
+    }
+
+    fun forgetFieldKey(k: Bytes) {
+        let at = fieldPlaces.remove(k) ?? return
+        let last = fieldKeys.count - 1
+        if at != last {
+            let moved = fieldKeys[last]
+            fieldKeys[at] = moved
+            fieldPlaces[moved] = at
+        }
+        _ = fieldKeys.removeLast()
+    }
+
+    // One step of the cycle for the fields of hashes: up to `sample`
+    // hashes lose their fields whose time has passed; a hash left empty
+    // goes. How many hashes it looked at, and how many fields went.
+    pub fun expireFieldsSample(sample: Int, now: Int): (Int, Int) {
+        var looked = 0
+        var gone = 0
+        while looked < sample and fieldKeys.count > 0 {
+            let k = fieldKeys[random() % fieldKeys.count]
+            looked += 1
+            let p = places[k] ?? {
+                forgetFieldKey(k)
+                continue
+            }
+            let h = asHash(values[p]) ?? {
+                forgetFieldKey(k)
+                continue
+            }
+            gone += h.expireAll(now)
+            if h.count == 0 {
+                removeAt(p)
+                forgetFieldKey(k)
+            } else {
+                resize(p)
+                if h.volatileCount == 0 {
+                    forgetFieldKey(k)
+                }
+            }
+        }
+        return (looked, gone)
     }
 
     // A pseudo-random number (xorshift64), for samples and `SPOP`.

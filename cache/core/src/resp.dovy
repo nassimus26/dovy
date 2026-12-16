@@ -152,7 +152,9 @@ fun crlf(out: ByteBuffer) {
 
 // A double as Redis writes it: the shortest text that reads back as the
 // same number, `inf` and `-inf` for the infinities.
-pub fun formatDouble(x: f64): String {
+// `plain` lays the digits out without an exponent, as INCRBYFLOAT and
+// HINCRBYFLOAT write their results (Redis's human format).
+pub fun formatDouble(x: f64, plain: Bool = false): String {
     if x != x {
         return "nan"
     }
@@ -195,10 +197,10 @@ pub fun formatDouble(x: f64): String {
     let exp = if point < 0 { -point } else { point }
     let sign = if neg { "-" } else { "" }
     let ds = digits.decodeUtf8() ?? ""
-    if k >= 0 and exp < nd + 7 {
+    if k >= 0 and (plain or exp < nd + 7) {
         return sign + ds + "0".repeat(k)
     }
-    if k < 0 and (k > -7 or exp < 4) {
+    if k < 0 and (plain or k > -7 or exp < 4) {
         let offset = nd + k
         if offset <= 0 {
             return sign + "0." + "0".repeat(-offset) + ds

@@ -30,7 +30,21 @@ pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: F
     // replicas of a group with those voters (and learners).
     pub static fun open(dir: String, voters: List<Int> = [], learners: List<Int> = []): Result<FileLog, IoError> {
         if not fs.exists(dir) {
+            // The new directories are named in their parents durably, or a
+            // crash could lose the whole log, votes included.
+            var missing: List<String> = []
+            var at = dir
+            while at != "" and not fs.exists(at) {
+                missing.add(at)
+                at = parentDir(at)
+            }
             fs.createDir(dir, parents = true)?
+            var i = missing.count - 1
+            while i >= 0 {
+                let up = parentDir(missing[i])
+                fs.syncDir(if up == "" then "." else up)?
+                i -= 1
+            }
         }
         var mem = MemoryLog()
         var fresh = true
@@ -325,4 +339,14 @@ internal class LogReader(internal data: Bytes) {
         at += n
         return b
     }
+}
+
+// The directory holding `path`: "" for a bare name, "/" under the root.
+internal fun parentDir(path: String): String {
+    let parts = path.split("/")
+    if parts.count <= 1 {
+        return ""
+    }
+    let up = parts.take(parts.count - 1).join("/")
+    return if up == "" then "/" else up
 }

@@ -578,7 +578,7 @@ pub fun cmdIncrByFloat(c: Cx, a: List<Bytes>): Reply {
     if v != v or v == 1.0 / 0.0 or v == -1.0 / 0.0 {
         return err("increment would produce NaN or Infinity")
     }
-    let shown = formatDouble(v).bytes()
+    let shown = formatDouble(v, plain = true).bytes()
     c.db.put(a[1], Obj.Str(shown), c.now, keepTtl = true)
     return Reply.Bulk(shown)
 }
@@ -898,4 +898,183 @@ pub fun cmdBitOp(c: Cx, a: List<Bytes>): Reply {
     }
     c.db.put(dest, Obj.Str(Bytes.of(out)), c.now)
     return Reply.Integer(longest)
+}
+
+// ---- BITFIELD ----
+
+// One BITFIELD operation: 0 GET, 1 SET, 2 INCRBY, with the overflow mode
+// in force (0 WRAP, 1 SAT, 2 FAIL).
+value BitOp(kind: Int, signed: Bool, width: Int, offset: Int, value: Int, overflow: Int)
+
+fun bitfieldType(b: Bytes): (Bool, Int)? {
+    let t = text(b)
+    if t.byteCount < 2 {
+        return null
+    }
+    let first = t.byteAt(0)
+    let signed = first == u8(105) or first == u8(73)
+    if not signed and first != u8(117) and first != u8(85) {
+        return null
+    }
+    let w = t.drop(1).toInt() ?? return null
+    if w < 1 or (signed and w > 64) or (not signed and w > 63) {
+        return null
+    }
+    return (signed, w)
+}
+
+fun readBits(v: Bytes, offset: Int, width: Int): Int {
+    var raw = 0
+    for i in 0..<width {
+        let at = offset + i
+        let byte = at / 8
+        let bit = if byte < v.count { (Int(v[byte]) >> (7 - at % 8)) & 1 } else { 0 }
+        raw = (raw << 1) | bit
+    }
+    return raw
+}
+
+fun writeBits(bytes: inout List<u8>, offset: Int, width: Int, raw: Int) {
+    for i in 0..<width {
+        let at = offset + i
+        let byte = at / 8
+        let shift = 7 - at % 8
+        let bit = (raw >> (width - 1 - i)) & 1
+        let mask = 1 << shift
+        bytes[byte] = u8(if bit == 1 { Int(bytes[byte]) | mask } else { Int(bytes[byte]) & (255 - mask) })
+    }
+}
+
+// The low `width` bits of `raw`, as the field's type reads them.
+fun fieldValue(raw: Int, signed: Bool, width: Int): Int {
+    if width == 64 {
+        return raw
+    }
+    let low = raw & ~((-1) << width)
+    if signed and (low >> (width - 1)) & 1 == 1 {
+        return low | ((-1) << width)
+    }
+    return low
+}
+
+fun fieldMin(signed: Bool, width: Int): Int = if signed { (-1) << (width - 1) } else { 0 }
+
+fun fieldMax(signed: Bool, width: Int): Int = if signed { ~((-1) << (width - 1)) } else { ~((-1) << width) }
+
+// `value` into the field's range by the overflow mode; null when FAIL
+// refuses it. `above` says which way an i64 sum overflowed, when it did.
+fun fitField(op: BitOp, value: Int, wrapped: Int, above: Int): Int? {
+    let lo = fieldMin(op.signed, op.width)
+    let hi = fieldMax(op.signed, op.width)
+    let over = above > 0 or (above == 0 and value > hi)
+    let under = above < 0 or (above == 0 and value < lo)
+    if not over and not under {
+        return value
+    }
+    return match op.overflow {
+        0 -> fieldValue(wrapped, op.signed, op.width)
+        1 -> if over { hi } else { lo }
+        else -> null
+    }
+}
+
+pub fun cmdBitField(c: Cx, a: List<Bytes>, readOnly: Bool): Reply {
+    var ops: List<BitOp> = []
+    var overflow = 0
+    var writes = false
+    var i = 2
+    while i < a.count {
+        let w = word(a[i])
+        match w {
+            "GET" | "SET" | "INCRBY" -> {
+                let needs = if w == "GET" { 2 } else { 3 }
+                if i + needs >= a.count {
+                    return syntaxError()
+                }
+                if readOnly and w != "GET" {
+                    return err("BITFIELD_RO only supports the GET subcommand")
+                }
+                let (signed, width) = bitfieldType(a[i + 1]) ?? return err("Invalid bitfield type. Use something like i16 u8. Note that u64 is not supported but i64 is.")
+                let o = text(a[i + 2])
+                var offset = 0
+                if o.startsWith("#") {
+                    let n = o.drop(1).toInt() ?? return err("bit offset is not an integer or out of range")
+                    offset = n.checkedMul(width) ?? return err("bit offset is not an integer or out of range")
+                } else {
+                    offset = o.toInt() ?? return err("bit offset is not an integer or out of range")
+                }
+                if offset < 0 or offset + width > MAX_STRING * 8 {
+                    return err("bit offset is not an integer or out of range")
+                }
+                var value = 0
+                if w != "GET" {
+                    value = parseInt(a[i + 3]) ?? return notInteger()
+                    writes = true
+                }
+                ops.add(BitOp(if w == "GET" { 0 } else if w == "SET" { 1 } else { 2 }, signed, width, offset, value, overflow))
+                i += needs + 1
+            }
+            "OVERFLOW" -> {
+                if readOnly or i + 1 >= a.count {
+                    return syntaxError()
+                }
+                overflow = match word(a[i + 1]) {
+                    "WRAP" -> 0
+                    "SAT" -> 1
+                    "FAIL" -> 2
+                    else -> return err("Invalid OVERFLOW type specified")
+                }
+                i += 2
+            }
+            else -> return syntaxError()
+        }
+    }
+    let old = match stringAt(c, a[1]) {
+        Ok(v) -> v
+        Err(e) -> return e
+    }
+    var bytes = (old ?? Bytes.empty()).toList()
+    var changed = false
+    var out: List<Reply> = []
+    for op in ops {
+        if op.kind != 0 {
+            let need = (op.offset + op.width + 7) / 8
+            while bytes.count < need {
+                bytes.add(0)
+            }
+        }
+        let current = fieldValue(readBits(Bytes.of(bytes), op.offset, op.width), op.signed, op.width)
+        match op.kind {
+            0 -> out.add(Reply.Integer(current))
+            1 -> {
+                // An unsigned field reads the value as a u64, as Redis
+                // does: a negative one is above every u63.
+                let fit = fitField(op, op.value, op.value, if not op.signed and op.value < 0 { 1 } else { 0 })
+                if fit == null {
+                    out.add(Reply.Nil)
+                } else {
+                    writeBits(&bytes, op.offset, op.width, fit)
+                    changed = true
+                    out.add(Reply.Integer(current))
+                }
+            }
+            else -> {
+                let sum = current.checkedAdd(op.value)
+                let above = if sum != null { 0 } else if op.value > 0 { 1 } else { -1 }
+                let fit = fitField(op, sum ?? 0, current.wrappingAdd(op.value), above)
+                if fit == null {
+                    out.add(Reply.Nil)
+                } else {
+                    writeBits(&bytes, op.offset, op.width, fit)
+                    changed = true
+                    out.add(Reply.Integer(fit))
+                }
+            }
+        }
+    }
+    if changed and writes {
+        c.db.put(a[1], Obj.Str(Bytes.of(bytes)), c.now, keepTtl = true)
+        c.db.markRaw(a[1])
+    }
+    return Reply.Array(out)
 }
