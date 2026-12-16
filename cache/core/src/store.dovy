@@ -704,6 +704,10 @@ pub shared class Store(databases: Int = 16) {
         let reply = runKeyed(cx, a, name) ?? runServer(db, a, name, proto, now, engine)
         if watching {
             if spec.isWrite {
+                // Containers left empty go first, so their `del` is told.
+                for k in named {
+                    _ = dbs[db].refreshed(k)
+                }
                 notifyWrite(db, name, a, named, before, reply, now)
             } else if not isError(reply) {
                 for i in 0..<named.count {

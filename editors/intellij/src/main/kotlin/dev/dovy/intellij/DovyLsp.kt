@@ -49,8 +49,8 @@ class DovyLspServerDescriptor(project: Project) : ProjectWideLspClientDescriptor
 }
 
 /**
- * A configuration file of a Dovy project: `config/*.toml`, `.yaml`, `.yml`,
- * `.json` or `.properties` next to a `dovy.toml`. The language server checks
+ * A configuration file of a Dovy project: a `.toml`, `.yaml`, `.yml`,
+ * `.json` or `.properties` file in `config` next to a `dovy.toml`. The language server checks
  * it against the program's `@Derive(Config)` types and completes its keys
  * and values.
  */
