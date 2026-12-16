@@ -491,7 +491,9 @@ pub shared class Store(databases: Int = 16) {
             let changed = if name == "sort" { keys.drop(1) } else { keys }
             // A blocking command that found nothing changed nothing:
             // waking the other blocked clients would only wake this one.
-            let idle = spec.blocking and keepsWaiting(reply)
+            // XREADGROUP from the pending entries only changes delivery
+            // counts, which Redis does not count as a change either.
+            let idle = (spec.blocking and keepsWaiting(reply)) or (name == "xreadgroup" and not a.any({ it.count == 1 and it[0] == u8(62) }))
             if not isError(reply) and not idle and changed.count > 0 {
                 touchedKeys(db, changed)
             }
@@ -575,6 +577,12 @@ pub shared class Store(databases: Int = 16) {
             for _ in 0..<16 {
                 let (looked, gone) = d.expireSample(20, now)
                 if looked == 0 or gone * 4 <= looked {
+                    break
+                }
+            }
+            for _ in 0..<16 {
+                let (looked, gone) = d.expireFieldsSample(20, now)
+                if looked == 0 or gone == 0 {
                     break
                 }
             }

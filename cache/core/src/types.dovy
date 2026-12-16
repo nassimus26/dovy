@@ -31,17 +31,69 @@ pub shared class HashObj() {
 
     var fields: Map<Bytes, Bytes> = Map()
     var used = 0
+    // When fields expire (ms), and the time the command at hand runs at:
+    // a field past its time is gone when a command touches it, as in
+    // Redis, and HLEN still counts the ones no command touched yet.
+    var ttl: Map<Bytes, Int> = Map()
+    var clock = 0
 
     pub get count: Int = fields.count
 
     pub get memory: Int = used
 
-    pub fun get(field: Bytes): Bytes? = fields[field]
+    pub get volatileCount: Int = ttl.count
 
-    pub fun contains(field: Bytes): Bool = fields.containsKey(field)
+    // The command's time, for the fields' expiry.
+    pub fun at(now: Int) {
+        clock = now
+    }
 
-    // Sets a field; true when the field is new.
+    // Removes `field` when its time has passed; true when it did.
+    fun gone(field: Bytes): Bool {
+        if ttl.count == 0 {
+            return false
+        }
+        let t = ttl[field] ?? return false
+        if t > clock {
+            return false
+        }
+        _ = remove(field)
+        return true
+    }
+
+    fun live(field: Bytes): Bool {
+        if ttl.count == 0 {
+            return true
+        }
+        let t = ttl[field] ?? return true
+        return t > clock
+    }
+
+    pub fun get(field: Bytes): Bytes? {
+        if gone(field) {
+            return null
+        }
+        return fields[field]
+    }
+
+    pub fun contains(field: Bytes): Bool = not gone(field) and fields.containsKey(field)
+
+    // Sets a field, dropping its expiry; true when the field is new.
     pub fun set(field: Bytes, value: Bytes): Bool {
+        _ = gone(field)
+        if ttl.count > 0 {
+            _ = ttl.remove(field)
+        }
+        return put(field, value)
+    }
+
+    // Sets a field and keeps its expiry (HINCRBY, HINCRBYFLOAT).
+    pub fun update(field: Bytes, value: Bytes): Bool {
+        _ = gone(field)
+        return put(field, value)
+    }
+
+    fun put(field: Bytes, value: Bytes): Bool {
         longest = max(longest, max(field.count, value.count))
         let old = fields[field]
         fields[field] = value
@@ -56,16 +108,59 @@ pub shared class HashObj() {
     // Removes a field; true when it was there.
     pub fun remove(field: Bytes): Bool {
         let old = fields.remove(field) ?? return false
+        if ttl.count > 0 {
+            if ttl.remove(field) != null {
+                used -= 8
+            }
+        }
         used -= field.count + old.count + ELEMENT_OVERHEAD
         return true
     }
 
-    pub fun entries(): List<(Bytes, Bytes)> = fields.entries
+    // When `field` expires (ms), or null.
+    pub fun ttlOf(field: Bytes): Int? = ttl[field]
 
-    pub fun keys(): List<Bytes> = fields.keys
+    pub fun setTtl(field: Bytes, at: Int) {
+        if ttl[field] == null {
+            used += 8
+        }
+        ttl[field] = at
+    }
 
-    pub fun values(): List<Bytes> = fields.values
+    // Drops `field`'s expiry; true when it had one.
+    pub fun persist(field: Bytes): Bool {
+        if ttl.remove(field) == null {
+            return false
+        }
+        used -= 8
+        return true
+    }
 
+    // Removes every field whose time has passed at `now`; how many.
+    pub fun expireAll(now: Int): Int {
+        if ttl.count == 0 {
+            return 0
+        }
+        var due: List<Bytes> = []
+        for (f, t) in ttl {
+            if t <= now {
+                due.add(f)
+            }
+        }
+        for f in due {
+            _ = remove(f)
+        }
+        return due.count
+    }
+
+    pub fun entries(): List<(Bytes, Bytes)> = if ttl.count == 0 { fields.entries } else { fields.entries.filter { live(it.0) } }
+
+    pub fun keys(): List<Bytes> = if ttl.count == 0 { fields.keys } else { fields.keys.filter { live(it) } }
+
+    pub fun values(): List<Bytes> = if ttl.count == 0 { fields.values } else { fields.entries.filter({ live(it.0) }).map { it.1 } }
+
+    // The live fields with their expiry (-1 for none).
+    pub fun entriesWithTtl(): List<(Bytes, Bytes, Int)> = entries().map { (it.0, it.1, ttl[it.0] ?? -1) }
 }
 
 // A list: a ring of elements, O(1) at both ends and by position.
@@ -405,8 +500,11 @@ pub shared class ZSetObj() {
 // Copies of the objects, for `COPY`.
 pub fun copyHash(h: HashObj): HashObj {
     let out = HashObj()
-    for (f, v) in h.entries() {
+    for (f, v, t) in h.entriesWithTtl() {
         _ = out.set(f, v)
+        if t >= 0 {
+            out.setTtl(f, t)
+        }
     }
     return out
 }

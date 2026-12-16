@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Status · Dovy-Cache documentation</title>
-<meta name="description" content="Dovy-Cache, step 5.2 of the roadmap, is about 81% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs @Cached.">
+<meta name="description" content="Dovy-Cache, step 5.2 of the roadmap, is about 90% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 857 tests against a three-node cluster, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by its…">
 <link rel="canonical" href="https://dovy.cc/dovy-cache/status.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-cache/status.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Status · Dovy-Cache documentation">
-<meta property="og:description" content="Dovy-Cache, step 5.2 of the roadmap, is about 81% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs @Cached.">
+<meta property="og:description" content="Dovy-Cache, step 5.2 of the roadmap, is about 90% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 857 tests against a three-node cluster, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by its…">
 <meta property="og:url" content="https://dovy.cc/dovy-cache/status.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Status",
-  "description": "Dovy-Cache, step 5.2 of the roadmap, is about 81% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs @Cached.",
+  "description": "Dovy-Cache, step 5.2 of the roadmap, is about 90% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 857 tests against a three-node cluster, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by its…",
   "url": "https://dovy.cc/dovy-cache/status.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -104,14 +104,14 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
 <h1>Status</h1>
-<p class="hero-lead">Dovy-Cache, step 5.2 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, is about 81% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs <code>@Cached</code>.</p>
+<p class="hero-lead">Dovy-Cache, step 5.2 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, is about 90% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 857 tests against a three-node cluster, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs <code>@Cached</code>.</p>
 </header>
 <h2 id="works-today">Works today</h2>
 <div class="table"><table>
 <tr><th>Feature</th><th>Where</th><th>Tested by</th></tr>
 <tr><td>The <code>dovy-cache</code> server: RESP2 and RESP3 (<code>HELLO</code>), pipelining, <code>AUTH</code>, <code>SELECT</code> over 16 databases, <code>CLIENT</code></td><td><code>cache/server</code>, <code>cache/core</code> (<code>server.dovy</code>)</td><td><code>cache/core/src/server_test.dovy</code>, Redis's suite</td></tr>
-<tr><td>209 commands with Redis's arity, flags and key positions (<code>COMMAND</code>)</td><td><code>commands.dovy</code></td><td>Redis's suite</td></tr>
-<tr><td>Strings (bits, ranges, <code>LCS</code>, counters), hashes, lists, sets, sorted sets, streams with consumer groups, HyperLogLog, <code>SORT</code></td><td><code>cmd_*.dovy</code>, <code>extras.dovy</code>, <code>cmd_sort.dovy</code></td><td>Redis's suite</td></tr>
+<tr><td>230 commands with Redis's arity, flags and key positions (<code>COMMAND</code>)</td><td><code>commands.dovy</code></td><td>Redis's suite</td></tr>
+<tr><td>Strings (bits, <code>BITFIELD</code>, ranges, <code>LCS</code>, counters), hashes with fields that expire (<code>HEXPIRE</code>, <code>HTTL</code>, <code>HPERSIST</code>...), lists, sets, sorted sets, geo points (<code>GEOADD</code>, <code>GEOSEARCH</code>, <code>GEORADIUS</code>...), streams with consumer groups, HyperLogLog, <code>SORT</code></td><td><code>cmd_*.dovy</code>, <code>extras.dovy</code>, <code>cmd_sort.dovy</code></td><td>Redis's suite</td></tr>
 <tr><td>Expiry (on access, and sampled every 100 ms), eviction under <code>maxmemory</code> by every Redis policy</td><td><code>db.dovy</code>, <code>store.dovy</code></td><td><code>server_test.dovy</code></td></tr>
 <tr><td>Pub/sub with patterns and shard channels</td><td><code>server.dovy</code></td><td><code>server_test.dovy</code></td></tr>
 <tr><td><code>MULTI</code>/<code>EXEC</code>/<code>WATCH</code>; blocking commands served in the order clients blocked; <code>CLIENT UNBLOCK</code></td><td><code>store.dovy</code>, <code>server.dovy</code></td><td>Redis's suite</td></tr>
@@ -121,17 +121,20 @@
 <tr><td>Slots moved online (<code>CLUSTER MOVESLOTS</code>, <code>REBALANCE</code>) while clients write</td><td><code>cluster.dovy</code></td><td><code>cluster_test.dovy</code></td></tr>
 <tr><td>Nodes that join take a group and replicas; a lost node's replicas move to the live ones</td><td><code>cluster.dovy</code></td><td><code>cluster_test.dovy</code>, redis-py against four <code>dovy-cache</code> processes</td></tr>
 <tr><td>Restart from the Raft logs kept on disk (<code>--dir</code>)</td><td><code>cluster.dovy</code></td><td><code>cluster_test.dovy</code>, three processes killed and restarted</td></tr>
+<tr><td>Reads from replicas after <code>READONLY</code></td><td><code>server.dovy</code></td><td><code>cluster_test.dovy</code></td></tr>
+<tr><td>Seeded fault simulations: a cut, a crash and a new node, a restart from a torn disk; every acknowledged write kept, replayable from its seed</td><td><code>cluster.dovy</code></td><td><code>sim_test.dovy</code> (8 seeds; 230 ran clean)</td></tr>
 <tr><td><code>CacheClient</code> and <code>@Cached(store = ...)</code> on a cluster</td><td><code>client.dovy</code>, <code>std/cache</code></td><td><code>cluster_test.dovy</code>, <code>tests/conformance/run/cache_store.dovy</code></td></tr>
 <tr><td><code>Cache&lt;K, V&gt;</code> and <code>@Cached</code> inside one process</td><td><code>std/cache</code></td><td><code>tests/conformance/run/cache.dovy</code></td></tr>
 </table></div>
-<p>Redis 7.4.0's suite, run against one node (<code>./runtest --host 127.0.0.1 --port 7379 --single unit/type/X</code>, without the tests that need <code>DEBUG</code>, replicas or a local server process): strings, counters, sorted sets and streams pass every test; lists 246 of 248; sets 113 of 115; hashes 73 of 75.</p>
-<p>Not supported: Lua (<code>EVAL</code> answers that scripts are Dovy functions), keyspace notifications and <code>CLIENT TRACKING</code>.</p>
+<p>Redis 7.4.0's suite, run against one node (<code>./runtest --host 127.0.0.1 --port 7379 --single unit/type/X</code>, without the tests that need <code>DEBUG</code>, replicas or a local server process): strings, counters, sorted sets, streams, geo (64) and <code>BITFIELD</code> (18) pass every test; lists 246 of 248; sets 113 of 115; hashes 73 of 75.</p>
+<p>redis-py 8.2.1's own suite (its cluster run, <code>--redis-cluster-nodes 3</code>), against three <code>dovy-cache</code> nodes on 2026-12-16: 857 tests pass, 157 fail. The failures are features Dovy-Cache does not have: Lua scripts (60, <code>redis-py</code>'s <code>Lock</code> included), client-side caching through <code>CLIENT TRACKING</code> (21), <code>ACL</code> (19), TLS (10), <code>MONITOR</code> (5), keyspace notifications (3), and 39 others (<code>DEBUG</code>, <code>CLUSTER ADDSLOTS</code> and <code>LINKS</code>, <code>SLOWLOG</code> contents, replicas that lead no group).</p>
+<p>Not supported: Lua (<code>EVAL</code> answers that scripts are Dovy functions), keyspace notifications, <code>CLIENT TRACKING</code>, <code>ACL</code>, TLS and <code>MONITOR</code>.</p>
 <h2 id="left-in-order">Left, in order</h2>
 <div class="table"><table>
 <tr><th>Item</th><th>Weight</th><th>Done</th></tr>
-<tr><td>The server: RESP2 and RESP3; strings, hashes, lists, sets, sorted sets and streams; expiry and eviction (LRU and LFU) under a memory budget; pub/sub; <code>MULTI</code>/<code>EXEC</code>; scripts as Dovy functions</td><td>40%</td><td>95%</td></tr>
-<tr><td>The cluster: hash slots resharded online, a Raft group per slot range with failover, rebalancing when a node joins or is lost with <code>MOVED</code> redirects, optional persistence on Dovy-DB's log, a <code>cache</code> store for <code>@Cached</code>. Done since: group logs compacted into snapshots, which restarts and joining nodes start from. Left: reads from followers, <code>cache.invalidate(f)</code></td><td>40%</td><td>92%</td></tr>
-<tr><td>Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis published with the cases Dovy loses; this documentation completed. Done: Redis's suite on one node, the benchmark (below). Left: the fault simulations, redis-py's own suite</td><td>20%</td><td>50%</td></tr>
+<tr><td>The server: RESP2 and RESP3; strings, hashes, lists, sets, sorted sets and streams; expiry and eviction (LRU and LFU) under a memory budget; pub/sub; <code>MULTI</code>/<code>EXEC</code>; scripts as Dovy functions</td><td>40%</td><td>97%</td></tr>
+<tr><td>The cluster: hash slots resharded online, a Raft group per slot range with failover, rebalancing when a node joins or is lost with <code>MOVED</code> redirects, optional persistence on Dovy-DB's log, a <code>cache</code> store for <code>@Cached</code>. Done since: group logs compacted into snapshots, which restarts and joining nodes start from; reads from replicas after <code>READONLY</code>. Left: <code>cache.invalidate(f)</code> across nodes</td><td>40%</td><td>94%</td></tr>
+<tr><td>Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis published with the cases Dovy loses; this documentation completed. Done: Redis's suite on one node, the benchmark (below), seeded fault simulations, redis-py's own suite (857 pass). Left: the features its failures name (Lua, <code>CLIENT TRACKING</code>, <code>ACL</code>, TLS), another client's suite</td><td>20%</td><td>70%</td></tr>
 </table></div>
 <h2 id="against-redis">Against Redis</h2>
 <p>Measured on 2026-12-16: Redis 8.12.2 (the latest release) and <code>dovy-cache</code> built by dovy 0.1.1 side by side on one 4-core x86-64 cloud machine, with Redis's own <code>redis-benchmark</code>, 50 clients and 200,000 requests, median of three runs. Dovy loses every case today:</p>
