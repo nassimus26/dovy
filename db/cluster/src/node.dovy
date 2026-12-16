@@ -399,7 +399,7 @@ pub shared class ClusterDatabase(
             while true {
                 let first = held ?? (backlog.take() ?? break)
                 held = null
-                if not first.snapshot and not node.isReady(first.group) {
+                if not first.snapshot and node.mustHold(first.group) {
                     node.hold(first)
                     node.settleHeld()
                     continue
@@ -408,7 +408,7 @@ pub shared class ClusterDatabase(
                 if not first.snapshot {
                     while batch.count < 128 {
                         let more = backlog.tryTake() ?? break
-                        if not more.snapshot and not node.isReady(more.group) {
+                        if not more.snapshot and node.mustHold(more.group) {
                             node.hold(more)
                             continue
                         }
@@ -587,6 +587,11 @@ pub shared class ClusterDatabase(
     // applied everything committed before the read. Otherwise the leader
     // it knows of, 0 when none, so the caller asks there.
     internal fun readLeader(range: Int): Int {
+        // A node that leads a range it holds no state of yet answers no
+        // read: it hands the lead on (see openMissing).
+        if not isReady(range) {
+            return 0
+        }
         let index = service.read(range, limit = Duration(1000000000)) ?? return service.status(range)?.leader ?? 0
         state.waitFor(range, index)
         return id
@@ -798,8 +803,8 @@ pub shared class ClusterDatabase(
     internal fun serveProposal(r: Request): Result<Bytes, String> {
         let req = binary.decode<ProposeRequest>(r.payload).ok() ?? return Err("not a proposal")
         let status = service.status(req.range) ?? return Ok(binary.encode(VoteReply(0, false, false, "no range ${req.range} here")))
-        if status.leader != id {
-            return Ok(binary.encode(VoteReply(status.leader, false, false)))
+        if status.leader != id or not isReady(req.range) {
+            return Ok(binary.encode(VoteReply(if status.leader != id { status.leader } else { 0 }, false, false)))
         }
         let prep = req.entry.prepare
         load.record(req.range, if prep != null and not prep.writes.isEmpty { prep.writes[0].key } else { null })
@@ -1039,8 +1044,32 @@ pub shared class ClusterDatabase(
     // instead let it lead the range and lose commits.
     internal fun openMissing() {
         for r in layout().rangesOf(id) {
-            if service.status(r.id) == null and not isReady(r.id) {
-                service.open(r.id, [])
+            if isReady(r.id) {
+                continue
+            }
+            let st = service.status(r.id)
+            if st == null {
+                // With the range's replicas as its voters, as the nodes that
+                // applied the split started it: a member that knows no
+                // voters would never stand for leader, and a range whose
+                // other replicas were lost could elect none.
+                service.open(r.id, r.replicas)
+                continue
+            }
+            // A member without the range's state fetches it from the leader,
+            // whether or not entries wait for it; one that leads without it
+            // hands the lead to another replica.
+            if st.leader == id {
+                for other in r.replicas {
+                    if other != id {
+                        service.transferLeader(r.id, other)
+                        break
+                    }
+                }
+            } else if not held.groups().contains(r.id) and not coveredHere(r) and copyFromLeader(r.id) == "" {
+                // (Entries held for it are the applier's to settle, in
+                // order, after the batch that brings them.)
+                held.markReady(r.id)
             }
         }
     }
@@ -1056,6 +1085,11 @@ pub shared class ClusterDatabase(
         }
         return false
     }
+
+    // Whether a committed entry of `group` waits in `held`: the group has
+    // no state yet, or older entries of it still wait there (it applies in
+    // log order).
+    internal fun mustHold(group: Int): Bool = not isReady(group) or held.groups().contains(group)
 
     internal fun hold(c: Committed) {
         held.add(c)
