@@ -992,10 +992,13 @@ that compares their dumps.
    PyPI (download.pytorch.org is blocked): `python3 -m venv /opt/torchenv
    && /opt/torchenv/bin/pip install torch numpy scikit-learn`. Release
    builds of the `ml_*` conformance programs take 5 to 10 minutes each
-   in the 4-core container. Left, in order: CNN speed (unfold, fold and
-   max-pooling are scalar loops; the weight gradient's skinny product),
-   the typed `python.sklearn` binding, MLIR and fusion, the `gpu`
-   package with CUDA and Metal, genta.
+   in the 4-core container. `Conv2d` unfolds into `[c*k*k, positions]`
+   rows (`unfoldRows`/`foldRows`, runs copied in lanes) and multiplies
+   `weight @ columns`; trees keep each node's rows in order of every
+   feature (`presorts`) or sort with `sortPairs`. Left, in order: fewer
+   allocations per step (every op allocates its result), the typed
+   `python.sklearn` binding, MLIR and fusion, the `gpu` package with
+   CUDA and Metal, genta.
 
 ## Deploying dovy.cc
 
