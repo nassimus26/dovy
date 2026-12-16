@@ -1148,7 +1148,17 @@ pub shared class Store(databases: Int = 16) {
                 else -> Reply.Array([])
             }
         }
-        "lolwut" -> Reply.Verbatim("txt", "Dovy-Cache ver. $DOVY_CACHE_VERSION\n")
+        "lolwut" -> Reply.Verbatim("txt", "Dovy-Cache ver. $DOVY_CACHE_VERSION, answering as Redis ver. 7.4.0\n")
+        // Replication is a cluster's Raft groups, never REPLICAOF: a node
+        // is always a master to the protocol.
+        "role" -> Reply.Array([bulkText("master"), Reply.Integer(0), Reply.Array([])])
+        "replicaof" | "slaveof" -> {
+            if word(a[1]) == "NO" and word(a[2]) == "ONE" {
+                OK
+            } else {
+                err("REPLICAOF is not supported: Dovy-Cache replicates through its cluster's Raft groups")
+            }
+        }
         "wait" -> Reply.Integer(0)
         "function" -> functionCommand(a, engine)
         "fcall" | "fcall_ro" -> fcall(db, a, name == "fcall_ro", proto, now, engine)
