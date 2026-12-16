@@ -68,6 +68,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Backup and restore](https://dovy.cc/dovy-db/backup-and-restore.md): Backups are taken while the database runs, without stopping writers.
 - [Security: encryption at rest](https://dovy.cc/dovy-db/security.md): Blind indexes.
 - [Replication and distribution](https://dovy.cc/dovy-db/replication.md): How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (Transaction.prepare), proposes its writes to the group, and once a majority holds them every replica applies them in log order (Database.applyWrites).
+- [Replicating between databases](https://dovy.cc/dovy-db/cross-database-replication.md): A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service.
 - [Clusters](https://dovy.cc/dovy-db/clusters.md): A Dovy-DB cluster keeps one database on several nodes.
 - [Operations](https://dovy.cc/dovy-db/operations.md): What there is to set, watch and plan for when Dovy-DB runs for real, on one node or a cluster.
 - [SQL reference](https://dovy.cc/dovy-db/sql-reference.md): Dovy-DB speaks a subset of PostgreSQL's SQL, through Session(db).execute(sql, params) when embedded and through the PostgreSQL wire protocol when run as a server.
@@ -86,7 +87,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Caching in services](https://dovy.cc/dovy-cache/caching-in-services.md): Most caching in an application is a function whose results are worth keeping.
 - [Commands](https://dovy.cc/dovy-cache/commands.md): The Redis commands Dovy-Cache answers, by group.
 - [API reference](https://dovy.cc/dovy-cache/api-reference.md): The cache package of the standard library, which works today.
-- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is about 67% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, fails over, and grows and heals by itself.
+- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is about 75% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs @Cached.
 
 ## Dovy-Stream documentation
 

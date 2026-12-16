@@ -47,6 +47,19 @@ pub shared class Schema() {
     internal fun keep(t: Table) {
         open[t.name] = t
     }
+
+    // The table already open under `t`'s name, else `t`, which is kept:
+    // two sessions that open a table at once share one, and so one
+    // sequence of row ids. (Each kept its own, both took row id 1, and
+    // the later commit overwrote the earlier's row.)
+    internal fun adopt(t: Table): Table {
+        let have = open[t.name]
+        if have != null {
+            return have
+        }
+        open[t.name] = t
+        return t
+    }
 }
 
 // An index; `blind` holds the key of a blind index, which an encrypted
@@ -1168,8 +1181,7 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub var isol
             return Ok(cached)
         }
         let opened = lift(catalog.table(t, name))?
-        schema.keep(opened)
-        return Ok(schema.cached(opened.name) ?? opened)
+        return Ok(schema.adopt(opened))
     }
 
     internal fun indexesOf(t: any StoreTxn, table: String): Result<List<IndexDef>, SqlError> {
@@ -2165,7 +2177,26 @@ pub class Session(pub db: any Store, pub schema: Schema = Schema(), pub var isol
                 if kept.count >= limit {
                     break
                 }
-                if lift(t.txnLockRow("t:${tbl.name}", beKey(outIds[i]), lock, s.wait, null))? {
+                if not lift(t.txnLockRow("t:${tbl.name}", beKey(outIds[i]), lock, s.wait, null))? {
+                    continue
+                }
+                // The row as it is once locked, as PostgreSQL reads it
+                // again after a wait: what was read before the wait may
+                // have been changed by the transaction that held the lock.
+                // (A balance read before the wait let a transfer overdraw
+                // an account.) A row deleted meanwhile, or that no longer
+                // passes the filter, is left out.
+                if s.joins.isEmpty and tbl.storage == Storage.Rows {
+                    let fresh = lift(tbl.get(t, outIds[i]))? ?? continue
+                    if filter != null and not truth(eval(filter, fresh, scope, params)?) {
+                        continue
+                    }
+                    var out = List<Datum>()
+                    for item in items {
+                        out.add(eval(item.expr ?? Expr.Lit(Datum.Null), fresh, scope, params)?)
+                    }
+                    kept.add(out)
+                } else {
                     kept.add(output[i])
                 }
             }

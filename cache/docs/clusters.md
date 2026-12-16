@@ -19,7 +19,7 @@ A node added later says so with `--join`:
 dovy-cache --port 7304 --node-id 4 --cluster 127.0.0.1:7404 --seeds 127.0.0.1:7401 --join
 ```
 
-Other options: `--replicas R`, on how many nodes each group is kept (3); `--groups G`, how many groups the slots start in (one per node); `--lost-after SECS`, how long a node may be missing before its replicas move (10).
+Other options: `--dir DIR`, where the node keeps its Raft logs so it restarts with its data ([Persistence](persistence.md)); `--replicas R`, on how many nodes each group is kept (3); `--groups G`, how many groups the slots start in (one per node); `--lost-after SECS`, how long a node may be missing before its replicas move (10).
 
 In a program, `CacheServer.startCluster(on, id, peers, CacheOptions(...))` starts a node on a `cluster.join(...)` of the standard library; the nodes carry the labels `cacheLabels(id)`.
 
@@ -72,7 +72,7 @@ The metadata group's leader watches the nodes that carry the cache's label and k
 ## Not yet
 
 - Reads from followers: `READONLY` is accepted, but reads still go to the leader.
-- Persistence: the Raft logs can be kept on disk (`CacheOptions(logs = dir)`), but a group's log is not compacted into snapshots yet, so a node that joins replays each group's log from the start.
+- Snapshots: the Raft logs are kept on disk with `--dir` ([Persistence](persistence.md)), but a group's log is not compacted into snapshots yet, so a node that joins or restarts replays each group's log from the start.
 - Deterministic simulations of the cluster replayable from a seed, and Redis clients' own cluster test suites.
 
 ---

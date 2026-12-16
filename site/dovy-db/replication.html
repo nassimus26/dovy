@@ -85,6 +85,7 @@
 <li><a href="backup-and-restore.html">Backup and restore</a></li>
 <li><a href="security.html">Security: encryption at rest</a></li>
 <li><a href="replication.html" aria-current="page">Replication and distribution</a></li>
+<li><a href="cross-database-replication.html">Replicating between databases</a></li>
 <li><a href="clusters.html">Clusters</a></li>
 <li><a href="operations.html">Operations</a></li>
 </ul>
@@ -145,7 +146,7 @@
 <p><code>changes(since = token)</code> streams every committed change, with its commit token, in commit order, for caches, search indexes and event pipelines. It reads the same log the replicas do.</p>
 <p>Done on one node and on each replica: <code>Database.changes(since = token, capacity = 1024)</code> gives a <code>ChangeFeed</code> whose <code>next()</code> returns each commit (<code>ChangeEvent</code>: commit token, wall-clock time, writes with values as written, decrypted) once, in commit order: first what the log still holds after the token, then each new commit. A reader that falls a channel's worth behind is dropped by the engine and starts again from the log after its last token, so a slow consumer never slows commits and never misses or repeats one. A token older than the log (segments are dropped after a flush unless an archive keeps them) fails with SQLSTATE 55000: start again from a backup. Tokens are per replica for now; one token for the whole group comes with ranges.</p>
 <h2 id="later-if-needed">Later, if needed</h2>
-<p>Delayed replicas (a copy kept an hour behind to undo mistakes; point-in-time restore from backups covers this today), logical replication of chosen tables into another database (the change feed is its building block), and cascading replicas. They fall out of the same log and are left for when someone needs them.</p>
+<p>Delayed replicas (a copy kept an hour behind to undo mistakes; point-in-time restore from backups covers this today) and cascading replicas. Copying chosen tables, columns or a query's result into another database, such as the database of another service, is a feature of its own: <a href="cross-database-replication.html">Replicating between databases</a>. They fall out of the same log and are left for when someone needs them.</p>
 <h2 id="what-is-guaranteed-and-tested">What is guaranteed and tested</h2>
 <ul>
 <li>An acknowledged commit survives the loss of any minority of each range's voters.</li>
@@ -168,7 +169,7 @@
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="security.html"><small>Previous</small>Security: encryption at rest</a><a class="next" href="clusters.html"><small>Next</small>Clusters</a></nav>
+<nav class="pager"><a class="prev" href="security.html"><small>Previous</small>Security: encryption at rest</a><a class="next" href="cross-database-replication.html"><small>Next</small>Replicating between databases</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

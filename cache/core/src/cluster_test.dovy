@@ -6,6 +6,8 @@
 // MOVED, and a leader lost while its data stays readable.
 
 import net.{TcpStream}
+import fs
+import cache
 import cluster
 import cluster.{Cluster, ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
@@ -24,7 +26,7 @@ internal fun soon(ready: () -> Bool, tries: Int = 400): Bool {
 
 internal value Ring(nodes: List<Cluster>, servers: List<CacheServer>)
 
-internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Duration = 10s) : Ring {
+internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Duration = 10s, logs: String? = null) : Ring {
     let first = cluster.join(ClusterConfig(name = "$name-1", labels = cacheLabels(1))).ok() ?? fail("node 1")
     let seed = "127.0.0.1:${first.node.port}"
     var nodes = [first]
@@ -39,7 +41,7 @@ internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Du
     }
     var servers = List<CacheServer>()
     for i in 0..<count {
-        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas, lostAfter = lostAfter), RaftConfig(seed = i + 1)) {
+        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas, logs = if logs != null { "$logs/node-${i + 1}" } else { null }, lostAfter = lostAfter), RaftConfig(seed = i + 1)) {
             Ok(s) -> s
             Err(e) -> fail(e.detail)
         }
@@ -311,4 +313,113 @@ test "the replicas of a node lost for good move to the live nodes" {
     let ss = rest.servers
     assert soon({ ss.all({ it.store.slotKeyCount(keySlot("key7".bytes())) == 1 }) })
     closeRing(rest)
+}
+
+test "a cluster restarted from its Raft logs keeps its keys" {
+    let dir = "/tmp/dovy-cache-restart-${__monotonicNanos()}"
+    let r = ring("cache-restart", logs = dir)
+    let c = Follower(r)
+    for i in 0..<50 {
+        assert c.call(["SET", "key$i", "v$i"]) == "OK"
+    }
+    assert c.call(["RPUSH", "{q}list", "a", "b"]) == "(integer) 2"
+    assert c.call(["SET", "gone", "soon", "PX", "1"]) == "OK"
+    // A slot moved before the restart stays moved.
+    let l1 = r.servers[0].link ?? fail("link")
+    let hot = keySlot("q".bytes())
+    let to = if l1.slots.groupOf(hot) == 101 { 102 } else { 101 }
+    let direct = Client(TcpStream.connect("127.0.0.1", r.servers[0].port).ok() ?? fail("connect"))
+    assert direct.call(["CLUSTER", "MOVESLOTS", "$to", "$hot"]) == "OK"
+    let r0 = r
+    assert soon({ settledEverywhere(r0) and l1.slots.groupOf(hot) == to })
+    assert c.call(["RPUSH", "{q}list", "c"]) == "(integer) 3"
+    closeRing(r)
+    // Every node stops; the cluster starts again from the logs alone.
+    let r2 = ring("cache-restart-again", logs = dir)
+    let c2 = Follower(r2)
+    for i in 0..<50 {
+        assert c2.call(["GET", "key$i"]) == "\"v$i\""
+    }
+    assert c2.call(["LRANGE", "{q}list", "0", "-1"]) == "[\"a\", \"b\", \"c\"]"
+    assert c2.call(["GET", "gone"]) == "(nil)"
+    let l2 = r2.servers[0].link ?? fail("link")
+    assert l2.slots.groupOf(hot) == to
+    assert c2.call(["SET", "after", "restart"]) == "OK"
+    closeRing(r2)
+    removeTree(dir)
+}
+
+internal fun removeTree(path: String) {
+    for name in fs.list(path).ok() ?? [] {
+        let p = "$path/$name"
+        if fs.isDirectory(p) {
+            removeTree(p)
+        } else {
+            _ = fs.remove(p)
+        }
+    }
+    _ = fs.removeDir(path)
+}
+
+internal shared class Tally() {
+    var n = 0
+
+    internal fun bump() {
+        n += 1
+    }
+
+    internal fun count(): Int = n
+}
+
+lazy let computed: Tally = Tally()
+
+@cache.Cached(store = "ring", ttl = 1min)
+internal fun slowSquare(x: Int): Int {
+    computed.bump()
+    return x * x
+}
+
+internal value NoRate(text: String) : Error {
+    get message = "no rate for $text"
+}
+
+@cache.Cached(store = "ring")
+internal fun rate(from: String, to: String): Result<f64, NoRate> {
+    computed.bump()
+    if from == to {
+        return Err(NoRate(from))
+    }
+    return Ok(1.25)
+}
+
+test "@Cached keeps its results in the cluster, shared by every process that uses it" {
+    let r = ring("cache-cached")
+    let client = CacheClient.connect("127.0.0.1", r.servers[0].port, prefix = "app:")
+    cache.useStore("ring", cacheStore(client))
+    assert slowSquare(12) == 144
+    assert slowSquare(12) == 144
+    assert computed.count() == 1
+    assert rate("EUR", "USD").ok() == 1.25
+    assert rate("EUR", "USD").ok() == 1.25
+    assert rate("EUR", "EUR").ok() == null
+    assert rate("EUR", "EUR").ok() == null
+    assert computed.count() == 4
+    // The results live in the cluster: another process sees them, and
+    // they carry the time to live.
+    let c = Follower(r)
+    let d = Client(TcpStream.connect("127.0.0.1", r.servers[1].port).ok() ?? fail("connect"))
+    assert soon({ d.call(["DBSIZE"]) == "(integer) 2" })
+    // A second client, as another process would have, gets the kept value.
+    disconnect(client)
+    let other = CacheClient.connect("127.0.0.1", r.servers[2].port, prefix = "app:")
+    cache.useStore("ring", cacheStore(other))
+    assert slowSquare(12) == 144
+    assert computed.count() == 4
+    assert other.connections() <= 3
+    cache.dropStore("ring")
+    assert slowSquare(12) == 144
+    assert computed.count() == 5
+    disconnect(other)
+    _ = c
+    closeRing(r)
 }

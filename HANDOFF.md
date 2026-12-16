@@ -928,11 +928,16 @@ that compares their dumps.
    focused item kept built, changed state retained, reach by index, key,
    cell or declared label), the display list and CPU reference
    rasterizer with PNG golden images (`toMatchGolden`, `dovy test
-   --update-goldens`, images in `ui/core/goldens/`).
+   --update-goldens`, images in `ui/core/goldens/`), themes, `provide`/
+   `ambient`, `ErrorBoundary`. M2 step 2 (call sites for the program's
+   own `@View` functions) needs the wrap to add a hidden `@CallSite`
+   parameter in both compilers, with signatures and ids kept identical:
+   deferred, the next compiler task of this lane.
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
-   identity is function name + ordinal until the compiler pass (M2) gives
-   real call sites. Before pushing ui code, run the selfhost tests: they
+   built-in components get their identity from `@CallSite` parameters
+   (both compilers, 13.2); a program's own `@View` functions still use
+   name + ordinal until the wrap passes a site too (M2 step 2). Before pushing ui code, run the selfhost tests: they
    compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
    block and `Reach.Scroll` (M4), the
    `@View` compiler pass in both compilers (M2), theme and full component
@@ -980,9 +985,20 @@ that compares their dumps.
    (`RaftService.transferLeader`, added to std). `dovy-cache --node-id N
    --cluster HOST:PORT --seeds ... [--join]` runs a node; redis-cli -c and
    redis-py's `RedisCluster` kept every key through a join and a kill -9
-   (replicas must be 3: a group of 2 stops when one is lost). Left, in
-   order: persistence (compacting group logs into snapshots, a restart
-   test), the `cache` backend for `@Cached`, follower reads, keyspace
+   (replicas must be 3: a group of 2 stops when one is lost).
+   Persistence: `--dir` / `CacheOptions.logs` keeps the groups' FileLogs;
+   a restarting node opens the groups it has `group-N` dirs of (`Local`),
+   applies metadata side effects only after it replayed to the META
+   leader's commit (`settleLocal`); whole-cluster restart tested.
+   `client.dovy`: `CacheClient` (shared class, follows MOVED, keeps
+   connections; I/O outside its lock) and `cacheStore(client)`, the
+   `cache.CacheStore` (a value of three shared functions, in std/cache)
+   behind `@Cached(store = "name")` registered with `cache.useStore`.
+   `cluster_test.dovy` writes `@cache.Cached` (not `import cache.{Cached}`):
+   in the library view dovyc reports an annotation import used only in a
+   test file as unused and the Rust compiler does not (selfhost warnings).
+   Left, in order: compacting group logs into snapshots, follower reads,
+   `cache.invalidate(f)`, keyspace
    notifications and CLIENT TRACKING, redis-py's own suite, benchmarks
    against the latest Redis (in the cloud), simulated fault runs from a
    seed.
