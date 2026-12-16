@@ -117,6 +117,122 @@ fn logs(home: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// The C libraries of an optional dependency (chapter 12.7) are built
+/// and linked only when a feature brings the dependency in; once pinned,
+/// they stay in the lock file whatever the features of a build.
+#[test]
+fn both_compilers_leave_out_the_c_libraries_of_an_optional_dependency() {
+    if !have("git") || !have("make") {
+        eprintln!("skipped: git and make are needed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    write_tree(
+        &base,
+        &[
+            ("mul/mul.h", "long mul(long a, long b);\n"),
+            ("mul/mul.c", "#include \"mul.h\"\nlong mul(long a, long b) { return a * b; }\n"),
+            (
+                "mul/Makefile",
+                "all: libmul.a\nlibmul.a: mul.o\n\tar rcs libmul.a mul.o\nmul.o: mul.c\n\t$(CC) $(CFLAGS) -c mul.c -o mul.o\ninstall: all\n\tmkdir -p $(PREFIX)/lib $(PREFIX)/include\n\tcp libmul.a $(PREFIX)/lib/\n\tcp mul.h $(PREFIX)/include/\n",
+            ),
+        ],
+    );
+    for args in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "first"], &["tag", "v1.0.0"]] {
+        let o = Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .current_dir(base.join("mul"))
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", stderr(&o));
+    }
+    for side in ["rust", "dovy"] {
+        write_tree(
+            &base.join(side),
+            &[
+                (
+                    "app/dovy.toml",
+                    "[package]\nname = \"app\"\n\n[dependencies]\nopt = { path = \"../opt\", optional = true }\n",
+                ),
+                (
+                    "app/src/main.dovy",
+                    "@When(feature = \"opt\")\nimport opt.product\n\n@When(feature = \"opt\")\nfun shown(): String = product()\n\n\
+                     @When(not feature(\"opt\"))\nfun shown(): String = \"without\"\n\nfun main() {\n    print(shown())\n}\n",
+                ),
+                (
+                    "opt/dovy.toml",
+                    &format!(
+                        "[package]\nname = \"opt\"\n\n[c-dependencies]\nmul = {{ git = \"file://{}/mul\", header = \"mul.h\" }}\n",
+                        base.display()
+                    ),
+                ),
+                (
+                    "opt/src/lib.dovy",
+                    "import c \"mul.h\"\n\npub fun product(): String {\n    unsafe {\n        return \"${mul.mul(6, 7)}\"\n    }\n}\n",
+                ),
+            ],
+        );
+    }
+    // Each compiler builds its project with `features`; what it said,
+    // what the program prints and the lock file it leaves.
+    let build = |side: &str, features: &[&str]| -> (String, String, String) {
+        let exe = base.join(format!("app-{side}"));
+        let mut cmd = if side == "rust" {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_dovy"));
+            c.args(["build", "-o"]).arg(&exe);
+            c
+        } else {
+            let mut c = Command::new(&dovyc);
+            c.args(["build", ".", "-o"])
+                .arg(&exe)
+                .arg("--std")
+                .arg(root().join("std"))
+                .arg("--prelude")
+                .arg(root().join("crates/dovy_hir/src"))
+                .arg("--runtime")
+                .arg(&runtime);
+            c
+        };
+        let o = cmd
+            .args(features)
+            .current_dir(base.join(side).join("app"))
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", base.join(format!("home-{side}")))
+            .output()
+            .expect("the compiler runs");
+        assert!(o.status.success(), "{side} {features:?}: {}", stderr(&o));
+        let said: String = stderr(&o).lines().filter(|l| !l.starts_with("Built ")).map(|l| format!("{l}\n")).collect();
+        let ran = Command::new(&exe).output().unwrap();
+        let lock = std::fs::read_to_string(base.join(side).join("app/dovy.lock")).unwrap_or_default();
+        (said, String::from_utf8_lossy(&ran.stdout).into_owned(), lock)
+    };
+    let both = |features: &[&str]| -> (String, String, String) {
+        let (rust, dovy) = (build("rust", features), build("dovy", features));
+        assert_eq!(rust, dovy, "{features:?}: dovy, then dovyc");
+        dovy
+    };
+    // Left out: the library is neither fetched nor built, and not pinned.
+    let (said, printed, lock) = both(&[]);
+    assert!(
+        !said.contains("C library") && printed == "without\n" && !lock.contains("\"mul\""),
+        "{said}{printed}{lock}"
+    );
+    assert!(!base.join("home-dovy/cache/c").exists());
+    // Brought in by its feature: built, linked and pinned.
+    let (said, printed, pinned) = both(&["--features", "opt"]);
+    assert!(said.contains("   Building C library mul (make"), "{said}");
+    assert_eq!(printed, "42\n");
+    assert!(pinned.contains("kind     = \"c\"\nname     = \"mul\""), "{pinned}");
+    // Left out again: the pin stays, and nothing is built.
+    let (said, printed, lock) = both(&[]);
+    assert!(!said.contains("C library") && printed == "without\n", "{said}{printed}");
+    assert_eq!(lock, pinned);
+}
+
 #[test]
 fn the_dovy_compiler_builds_c_libraries_from_source_as_the_rust_one_does() {
     if !have("git") || !have("cmake") || !have("make") || !have("tar") {

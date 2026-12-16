@@ -621,10 +621,11 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         Some(t) => root.join("target").join(t).join("dev"),
         None => root.join("target").join("dev"),
     };
-    // The libraries of other languages are those of the whole graph:
-    // the lock file pins them, and it is the same for every choice of
-    // features.
-    let c_libs = c_libraries(&root, &whole, triple, deps)?;
+    // The C libraries of the packages of the build; those of an optional
+    // dependency left out keep their pins. Python's are resolved for the
+    // whole graph together, and the lock file is the same for every
+    // choice of features.
+    let c_libs = c_libraries_locked(&Pins::Project(&root), &graph, &left_out(&whole, &graph), triple, deps)?;
     let migrations = migrations(&root)?;
     let python = crate::python::environment(&root, &whole, triple, deps)?;
     let python_home = crate::python::pinned(&root, &whole, deps, crate::targets::name_of(triple))?;
@@ -753,7 +754,7 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             off: off[i].clone(),
         });
     }
-    unit.c_libs = c_libraries_locked(&Pins::File(&lock_path), &whole, triple, &opts)?;
+    unit.c_libs = c_libraries_locked(&Pins::File(&lock_path), &graph, &left_out(&whole, &graph), triple, &opts)?;
     unit.packages = graph
         .packages
         .iter()
@@ -813,7 +814,19 @@ pub fn c_libraries(
     triple: &str,
     deps: &DepOptions,
 ) -> Result<crate::cimport::CLibs, String> {
-    c_libraries_locked(&Pins::Project(root), graph, triple, deps)
+    c_libraries_locked(&Pins::Project(root), graph, &[], triple, deps)
+}
+
+/// The keys of the C libraries that the packages of `whole` which are not
+/// in `used` declare: those of the optional dependencies a build leaves
+/// out (12.7).
+fn left_out(whole: &dovy_pkg::resolve::Graph, used: &dovy_pkg::resolve::Graph) -> Vec<String> {
+    whole
+        .packages
+        .iter()
+        .filter(|p| !used.packages.iter().any(|u| u.root == p.root))
+        .flat_map(|p| p.manifest.c_dependencies.iter().map(|d| d.key.clone()))
+        .collect()
 }
 
 /// Where the foreign artifacts of a build are pinned.
@@ -844,6 +857,7 @@ impl Pins<'_> {
 fn c_libraries_locked(
     pins: &Pins<'_>,
     graph: &dovy_pkg::resolve::Graph,
+    left_out: &[String],
     triple: &str,
     deps: &DepOptions,
 ) -> Result<crate::cimport::CLibs, String> {
@@ -862,9 +876,14 @@ fn c_libraries_locked(
     )?;
     c_libs.cflags.splice(0..0, built.libs.cflags);
     c_libs.link.splice(0..0, built.libs.link);
-    // Entries of other kinds (Python packages) stay as they are.
+    // Entries of other kinds (Python packages) stay as they are, and so
+    // do the pins of the libraries this build leaves out.
     let mut foreign = built.lock;
-    foreign.extend(dovy_pkg::lock::parse_foreign(&old)?.into_iter().filter(|f| f.kind != "c"));
+    let kept: Vec<_> = dovy_pkg::lock::parse_foreign(&old)?
+        .into_iter()
+        .filter(|f| f.kind != "c" || (left_out.contains(&f.name) && !foreign.iter().any(|b| b.name == f.name)))
+        .collect();
+    foreign.extend(kept);
     let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);
     if new != old {
         pins.write(&new)?;

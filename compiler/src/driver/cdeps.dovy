@@ -249,6 +249,9 @@ internal fun cLibrariesLocked(
     lockPath: String,
     deps: List<CDep>,
     how: Fetching,
+    // The keys of the libraries this build leaves out, with the optional
+    // dependencies that declare them (12.7): their pins are kept.
+    leftOut: List<String> = [],
 ): Result<CLibs, String> {
     let libs = systemLibs(deps, how.triple)?
     var all = true
@@ -264,9 +267,19 @@ internal fun cLibrariesLocked(
     let built = buildCLibs(deps, parseForeign(old)?, how)?
     libs.cflags = prepended(built.cflags, libs.cflags)
     libs.link = prepended(built.link, libs.link)
+    var pinned = built.lock
+    if leftOut.count > 0 {
+        for f in parseForeign(old)? {
+            if f.kind == "c" and leftOut.contains(f.name) and not pinned.any(
+                { b -> b.name == f.name },
+            ) {
+                pinned.add(f)
+            }
+        }
+    }
     // Entries of other kinds (Python packages, interpreters) stay as they
     // are, after the C ones, as they sort.
-    let new = writeLock(parseLock(old)?, "${writeForeign(built.lock)}${otherForeign(old)}")
+    let new = writeLock(parseLock(old)?, "${writeForeign(pinned)}${otherForeign(old)}")
     if new != old {
         if root != "" {
             writeLockOf(root, new)?
