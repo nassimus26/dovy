@@ -879,6 +879,29 @@ that compares their dumps.
    storage, simulated fault runs, Kafka clients' own suites, benchmarks
    against Kafka (in the cloud).
 
+9. **5.4 Dovy-AI** (cloud thread, 15-16 Dec; `std/tensor`, `std/ml`,
+   `std/learn`, `bench/ai`, `ai/docs`). Done this lane: the AI suite
+   (`bench/ai`: MLP, CNN and transformer LM written with `ml` beside their
+   PyTorch originals, `data.py` writing the same `.npy` data, `run.py`
+   timing both and drawing `assets/bench/ai-*.svg`); packed matrix
+   products in `tensor.dovy` (`gemmShared`/`gemmPacked`/`micro`: B packed
+   once into panels of 2N columns, A into slivers of 6 rows stored 8
+   apart, a 6x(2N) kernel in registers, KC 384, MC 48, row blocks on async
+   tasks; skinny products, n < 16 or m < 12, keep the older `gemm`);
+   `Target.cpuHas(name)` in both compilers (release builds only, from
+   clang's macros for `--cpu`); f32 `exp`, `tanh`, GELU and `softmax`
+   on vector polynomials; `std/learn` (scikit-learn's estimators, checked
+   against scikit-learn 1.10 by `tests/conformance/run/learn_models.dovy`;
+   `bench/ai/learn` compares fit times); the `sklearn` porting pair
+   (skipped where Python has no sklearn). The cloud's PyTorch comes from
+   PyPI (download.pytorch.org is blocked): `python3 -m venv /opt/torchenv
+   && /opt/torchenv/bin/pip install torch numpy scikit-learn`. Release
+   builds of the `ml_*` conformance programs take 5 to 10 minutes each
+   in the 4-core container. Left, in order: CNN speed (unfold, fold and
+   max-pooling are scalar loops; the weight gradient's skinny product),
+   the typed `python.sklearn` binding, MLIR and fusion, the `gpu`
+   package with CUDA and Metal, genta.
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
