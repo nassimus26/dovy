@@ -558,7 +558,7 @@ fun main(): Result<Unit> {
 
 ## Converters, encrypted columns, history and caching
 
-A field of a type the driver does not know is stored through a converter: a type that implements `sql.ColumnType` says which column value it is (`toColumn`) and how to read it back (`fromColumn`); `@AsJson` stores a value as JSON text and `@Separated(";")` a list of strings as one text. `@Encrypted` stores a `String` sealed with AES-256-GCM under the key given to `sql.encryptWith`: at random by default, or `deterministic = true` so equal values are stored equal and a derived query can still find one by equality, its parameter sealed for it. Comparing a random one, or a deterministic one with `Containing` or `IgnoreCase`, is a compile error.
+A field of a type the driver does not know is stored through a converter: a type that implements `sql.ColumnType` says which column value it is (`toColumn`) and how to read it back (`fromColumn`); `@AsJson` stores a value as JSON text and `@Separated(";")` a list of strings as one text. `@Encrypted` stores a `String` sealed with AES-256-GCM under the key given to `sql.encryptWith`: at random by default, or `deterministic = true` so equal values are stored equal and a derived query can still find one by equality, its parameter sealed for it. Comparing a random one, or a deterministic one with `Containing` or `IgnoreCase`, is a compile error. Typed queries follow the same rule: `filter { it.email == address }` compares the sealed value, and `it.email.startsWith(...)` does not compile.
 
 ```kotlin dovy
 import sql
@@ -658,7 +658,9 @@ fun repriced(db: sql.Database, prices: any PriceRepo, clock: TestClock): Result<
 [100]
 ```
 
-`@CachedRows(ttl = 10min)` keeps the rows read by key in the database's cache (`queries = true` caches every read of the table); a write through the database drops them, and a read inside a transaction never fills the cache. `sql.routed(primary, replicas)` sends writes to the primary and reads to a replica, except just after a write (`stickiness`, one second by default), and runs `readOnly` transactions on a replica:
+On Dovy-DB there is no `<table>_history` to create: the database keeps the row versions itself (`alter table prices set history = on`, which the repository runs on first use), and `history` and `asOf` read them with `for system_time`. The engine knows when each version was written but not by whom, so `changedBy` is null there ([Dovy-DB's history](../db/docs/history.md)).
+
+`@CachedRows(ttl = 10min)` keeps the rows read by key in the database's cache (`queries = true` caches every read of the table); a write through the database drops them, and a read inside a transaction never fills the cache. With `store = "rates"` the rows go to the `cache.CacheStore` registered under that name with `cache.useStore`, such as a Dovy-Cache cluster, shared by every process of the service. `sql.routed(primary, replicas)` sends writes to the primary and reads to a replica, except just after a write (`stickiness`, one second by default), and runs `readOnly` transactions on a replica:
 
 ```kotlin dovy
 import sql

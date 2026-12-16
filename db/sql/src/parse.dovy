@@ -241,6 +241,9 @@ pub enum Statement {
     DropTable(name: String)
     DropIndex(name: String)
     AlterStorage(name: String, storage: Storage)
+    // `alter table t set history = on | off`: keep every version of the
+    // table's rows, read with `for system_time` (db/docs/history.md).
+    AlterHistory(name: String, keep: Bool)
     AlterReplicas(name: String, factor: Expr)
     // `alter table t add constraint ..., drop constraint c, alter column
     // c set not null ...`: the constraints added, and the names dropped
@@ -850,6 +853,16 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             return alterConstraints(p, name)
         }
         p.expectWord("set")?
+        if p.eatWord("history") {
+            _ = p.eatSym("=")
+            let keep = if p.eatWord("on") or p.eatWord("true") { true } else {
+                if not (p.eatWord("off") or p.eatWord("false")) {
+                    return Err(SqlError("history is on or off, not ${describe(p.peek())}", "42601"))
+                }
+                false
+            }
+            return Ok(Statement.AlterHistory(name, keep))
+        }
         if p.eatWord("replicas") {
             _ = p.eatSym("=")
             return Ok(Statement.AlterReplicas(name, expr(p)?))
@@ -1098,6 +1111,11 @@ internal fun select(p: Parser): Result<Select, SqlError> {
         let table = p.name()?
         from = table
         fromArgs = functionArgs(p)?
+        let versions = systemTime(p, table)?
+        if versions != null {
+            from = versions.0
+            fromArgs = versions.1
+        }
         alias = tableAlias(p, table)
         while true {
             var left = false
@@ -1184,6 +1202,27 @@ const RESERVED: List<String> = [
     "from", "where", "group", "having", "order", "limit", "offset", "for", "join", "left", "inner",
     "on", "and", "or", "not", "as", "asc", "desc", "union", "outer", "set", "values", "with"
 ]
+
+// `for system_time as of <time>` or `for system_time all` after a table
+// name: the table function that reads its kept versions, with its
+// arguments; null when neither follows.
+internal fun systemTime(p: Parser, table: String): Result<(String, List<Expr>)?, SqlError> {
+    let next = match p.peekAt(1) {
+        Tok.Word(w) -> w
+        else -> ""
+    }
+    if not p.isWord("for") or next != "system_time" {
+        return Ok(null)
+    }
+    _ = p.next()
+    _ = p.next()
+    if p.eatWord("all") {
+        return Ok(("dovy_history", [Expr.Lit(Datum.S(table))]))
+    }
+    p.expectWord("as")?
+    p.expectWord("of")?
+    return Ok(("dovy_as_of", [Expr.Lit(Datum.S(table)), expr(p)?]))
+}
 
 internal fun tableAlias(p: Parser, table: String): String {
     if p.eatWord("as") {

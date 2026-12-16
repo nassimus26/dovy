@@ -97,6 +97,11 @@ pub trait Driver {
     // PostgreSQL does, rather than in `Exec.lastId`.
     fun returnsKeys(): Bool
 
+    // Whether the database keeps row versions itself, as Dovy-DB does
+    // (`alter table t set history = on`, read with `for system_time`):
+    // `@History` then uses them, and writes no `<table>_history`.
+    fun keepsVersions(): Bool = false
+
     // Run `statements` in order and give what each did. A driver whose
     // protocol allows it sends them together and reads the answers after
     // (PostgreSQL's pipelining); this one runs them one by one, stopping
@@ -151,6 +156,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     var wroteAt: Instant? = null
     // Tables whose rows keep every version (`@History`), with their key.
     var histories: Map<String, String> = Map()
+    // Of those, the tables the database was asked to keep the versions of.
+    var versioned: List<String> = []
     // Tables whose reads are cached (`@CachedRows`), and what is cached.
     var cacheRules: Map<String, CacheRule> = Map()
     var cached: Map<String, Map<String, CachedRead>> = Map()
@@ -252,6 +259,10 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         if key == null {
             return current().execute(text, params)
         }
+        if driver.keepsVersions() {
+            keepVersions(target.table)?
+            return current().execute(text, params)
+        }
         if depth > 0 {
             return keptWrite(target, key, text, params)
         }
@@ -311,6 +322,35 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         return Ok(done)
     }
 
+    // Ask a database that keeps row versions (Dovy-DB) to keep those of
+    // `table`, once.
+    fun keepVersions(table: String): Result<Unit, DbError> {
+        if versioned.contains(table) {
+            return Ok(())
+        }
+        current().execute("alter table $table set history = on", [])?
+        versioned.add(table)
+        return Ok(())
+    }
+
+    // A read of `<table>_history` as a read of the versions the database
+    // keeps: `<table> for system_time all`, whose columns are `valid_from`
+    // and `valid_to`, and which knows no `changedBy`.
+    fun onKeptVersions(text: String): Result<String, DbError> {
+        if histories.count == 0 or not driver.keepsVersions() {
+            return Ok(text)
+        }
+        var out = text
+        for (table, _) in histories {
+            if out.contains("${table}_history") {
+                keepVersions(table)?
+                out = out.replace("${table}_history", "$table for system_time all")
+                out = out.replace(", changedBy", "").replace("validFrom", "valid_from").replace("validTo", "valid_to")
+            }
+        }
+        return Ok(out)
+    }
+
     // Close the open versions of the rows `keys` of `table`, and unless
     // they were deleted, write their versions as they are now.
     fun archive(table: String, key: String, keys: List<SqlValue>, deleted: Bool): Result<Unit, DbError> {
@@ -336,7 +376,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         return Ok(())
     }
 
-    pub fun query(text: String, params: List<SqlValue> = []): Result<Rows, DbError> {
+    pub fun query(given: String, params: List<SqlValue> = []): Result<Rows, DbError> {
+        let text = onKeptVersions(given)?
         let table = if depth == 0 { cachedTable(text) } else { null }
         if table == null {
             return reader().query(text, params)
@@ -985,14 +1026,16 @@ pub value Version<T>(pub row: T, pub validFrom: Instant, pub validTo: Instant?, 
 pub fun versions<T>(db: Database, text: String, params: List<SqlValue>): Result<List<Version<T>>, DbError> {
     let rows = db.query(text, params)?
     var out: List<Version<T>> = []
-    let from = rows.column("validFrom") ?? return Err(DbError(DbErrorKind.Mapping, "no column `validFrom`"))
-    let to = rows.column("validTo") ?? return Err(DbError(DbErrorKind.Mapping, "no column `validTo`"))
-    let by = rows.column("changedBy") ?? return Err(DbError(DbErrorKind.Mapping, "no column `changedBy`"))
+    // Versions Dovy-DB keeps itself come as `valid_from` and `valid_to`,
+    // with no `changedBy`.
+    let from = rows.column("validFrom") ?? rows.column("valid_from") ?? return Err(DbError(DbErrorKind.Mapping, "no column `validFrom`"))
+    let to = rows.column("validTo") ?? rows.column("valid_to") ?? return Err(DbError(DbErrorKind.Mapping, "no column `validTo`"))
+    let by = rows.column("changedBy")
     var i = 0
     while i < rows.count {
         let x: T = decodeRow(rows, i)?
         let r = rows.rows[i]
-        out.add(Version(x, fromValue<Instant>(r[from], "validFrom")?, fromValue<Instant?>(r[to], "validTo")?, fromValue<String?>(r[by], "changedBy")?))
+        out.add(Version(x, fromValue<Instant>(r[from], "validFrom")?, fromValue<Instant?>(r[to], "validTo")?, if by != null { fromValue<String?>(r[by], "changedBy")? } else { null }))
         i += 1
     }
     return Ok(out)

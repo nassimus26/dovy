@@ -802,6 +802,9 @@ pub class PgDriver(pub connection: Connection) : Driver {
 
     pub fun returnsKeys(): Bool = true
 
+    // Dovy-DB names itself in `server_version`, and keeps row versions.
+    override fun keepsVersions(): Bool = (connection.parameters["server_version"] ?? "").contains("Dovy-DB")
+
     // Every statement in one round trip.
     override fun pipeline(statements: List<sql.Statement>): Result<List<sql.Done>, DbError> =
         Ok((connection.pipeline(statements)?).map { sql.Done(it.changed, it.rows) })
@@ -945,6 +948,26 @@ pub shared class Pool(pub config: Config, pub size: Int = 10) : Closeable {
 // for the whole of a transaction.
 class PooledDriver(pool: Pool) : Driver {
     var held: Int? = null
+    // Whether the server keeps row versions (Dovy-DB), once asked.
+    var versions: Bool? = null
+
+    override fun keepsVersions(): Bool {
+        let known = versions
+        if known != null {
+            return known
+        }
+        let rows = send("show server_version", []).ok()?.rows
+        var text = ""
+        if rows != null and rows.count > 0 {
+            match rows.rows[0][0] {
+                SqlValue.Text(t) -> { text = t }
+                else -> {}
+            }
+        }
+        let answer = text.contains("Dovy-DB")
+        versions = answer
+        return answer
+    }
 
     fun send(text: String, params: List<SqlValue>): Result<Outcome, DbError> {
         let word = text.trim().lower()
