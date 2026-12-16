@@ -486,7 +486,7 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             for i in 0..<partitions {
                 groups.add(first + i)
             }
-            let placement = Placement(groups, replicas)
+            let placement = Placement(groups, replicas, replicas.first?.count ?? 0)
             let t = match storeTopic(b.db, name, partitions, configs, placement, [applied, Change("mnext-group".bytes(), intBytes(first + partitions))]) {
                 Ok(t) -> t
                 Err(_) -> return code(ERR_KAFKA_STORAGE_ERROR)
@@ -583,7 +583,7 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
 }
 
 // Where a topic's partitions are now.
-internal fun placementOf(t: Topic): Placement = Placement(t.partitions.map { it.group }, t.partitions.map { it.replicaList() })
+internal fun placementOf(t: Topic): Placement = Placement(t.partitions.map { it.group }, t.partitions.map { it.replicaList() }, t.factor)
 
 // Delete the Raft log a node kept of `group`.
 internal fun removeGroupLog(raftDir: String, group: Int) {
@@ -710,7 +710,22 @@ internal fun changeHere(link: Replication, req: MembersRequest): String {
         return "ok"
     }
     let p = link.service.changeMembers(req.group, voters)
-    return p.error ?? "ok"
+    if p.error != null {
+        return p.error ?? "failed"
+    }
+    // The answer comes once the joint configuration commits; the change is
+    // done when the final one has too. Until then a node taken out must
+    // keep its copy: the joint configuration still counts it.
+    var n = 0
+    while n < 400 {
+        let s = link.service.status(req.group) ?? return "ok"
+        if s.membership.outgoing.isEmpty and s.commit >= s.lastIndex {
+            return "ok"
+        }
+        sleep(25ms)
+        n += 1
+    }
+    return "the new voters of group ${req.group} did not commit"
 }
 
 // Add the voter `add` to `group` and take out `remove`, through its
@@ -793,6 +808,12 @@ internal fun removeReplica(link: Replication, topic: String, p: Partition, from:
         return Ok(false)
     }
     let next = before.filter { it != from }
+    // A live replica does not go while another is on a lost node: the
+    // group would be left with fewer live voters than a majority needs.
+    let live = link.nodeIds()
+    if live.contains(from) and before.any({ not live.contains(it) }) {
+        return Err("partition ${p.index} of $topic has a replica on a lost node")
+    }
     if link.leaderOf(p.group) == 0 {
         return Err("partition ${p.index} of $topic has no leader")
     }
@@ -812,7 +833,53 @@ internal fun relocate(link: Replication, topic: String, p: Partition, from: Int,
         return Ok(false)
     }
     addReplica(link, topic, p, to)?
-    return removeReplica(link, topic, p, from)
+    // The partition has one replica too many until the old one goes: try
+    // again a few times, and `trimSurplus` finishes the move later if
+    // these fail too.
+    var tries = 0
+    while true {
+        match removeReplica(link, topic, p, from) {
+            Ok(done) -> return Ok(done)
+            Err(e) -> {
+                tries += 1
+                if tries >= 5 {
+                    return Err(e)
+                }
+                sleep(200ms * tries)
+            }
+        }
+    }
+}
+
+// Take out the replicas a partition has beyond its topic's replication
+// factor, left by a move that did not finish: a lost node's first, then
+// the busiest node's. The number taken out.
+internal fun trimSurplus(b: Broker, link: Replication): Int {
+    var trimmed = 0
+    let live = link.nodeIds()
+    for t in b.topics.list() {
+        for p in t.partitions {
+            let rs = p.replicaList()
+            if rs.count <= t.replication {
+                continue
+            }
+            let held = replicaCounts(b, live)
+            var out = 0
+            for r in rs {
+                if not live.contains(r) {
+                    out = r
+                    break
+                }
+                if out == 0 or (held[r] ?? 0) > (held[out] ?? 0) {
+                    out = r
+                }
+            }
+            if out != 0 and (removeReplica(link, t.name, p, out).ok() ?? false) {
+                trimmed += 1
+            }
+        }
+    }
+    return trimmed
 }
 
 // How many replicas each of `nodes` keeps.
@@ -855,6 +922,12 @@ internal fun drainNode(b: Broker, link: Replication, node: Int): Result<Int, Str
                 }
             }
             if best == 0 {
+                // Every live node keeps it already: the lost replica goes
+                // if the others are enough (a move that did not finish),
+                // else it stays until a node joins.
+                if rs.count - 1 >= t.replication and (removeReplica(link, t.name, p, node).ok() ?? false) {
+                    moves += 1
+                }
                 continue
             }
             // A partition that cannot move now does not hold up the others.
@@ -869,7 +942,7 @@ internal fun drainNode(b: Broker, link: Replication, node: Int): Result<Int, Str
 // Drain the nodes lost, then move replicas from the busiest node to the
 // idlest until they differ by one at most. The number of moves.
 internal fun rebalanceReplicas(b: Broker, link: Replication): Result<Int, String> {
-    var moves = 0
+    var moves = trimSurplus(b, link)
     for lost in link.leavingNodes() {
         moves += drainNode(b, link, lost)?
     }
@@ -981,16 +1054,64 @@ internal shared class MemberWatch() {
     }
 }
 
+// The groups this node leads whose voters differ from the replicas the
+// metadata gives them. A move changes one, then the other, so a group seen
+// apart, with the same replicas, at two checks in a row is one whose move
+// stopped halfway (its node lost, a call timed out): the leader adds or
+// takes out one voter toward the metadata's replicas. What it saw apart
+// this time, for the next check.
+internal fun syncVoters(b: Broker, link: Replication, before: Map<Int, List<Int>>): Map<Int, List<Int>> {
+    var now: Map<Int, List<Int>> = Map()
+    for t in b.topics.list() {
+        for p in t.partitions {
+            let status = link.service.status(p.group) ?? continue
+            if status.leader != link.id or not status.membership.outgoing.isEmpty {
+                continue
+            }
+            let replicas = p.replicaList()
+            let voters = status.membership.voters
+            let add = replicas.filter({ not voters.contains(it) and link.knows(it) })
+            let remove = voters.filter({ not replicas.contains(it) })
+            if add.isEmpty and remove.isEmpty {
+                continue
+            }
+            now[p.group] = replicas
+            if before[p.group] != replicas {
+                continue
+            }
+            if not add.isEmpty {
+                _ = changeHere(link, MembersRequest(p.group, add[0], 0))
+            } else if voters.count > 1 {
+                _ = changeHere(link, MembersRequest(p.group, 0, remove[0]))
+            }
+        }
+    }
+    return now
+}
+
 // Watch the members with `STREAM_LABEL` and react to their changes, until
 // the scope this runs in closes.
 internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
     let on = link.on
     let view = MemberWatch()
     view.start(on.nodes(STREAM_LABEL))
+    var round = 0
+    var apart: Map<Int, List<Int>> = Map()
     while true {
         sleep(500ms)
+        let coordinating = cluster.coordinates(on, STREAM_LABEL)
         for change in view.changes(on.nodes(STREAM_LABEL), __monotonicNanos(), grace.nanos) {
-            onMemberChange(b, link, change, cluster.coordinates(on, STREAM_LABEL))
+            onMemberChange(b, link, change, coordinating)
+        }
+        // Every 5 s the coordinating node finishes what a change left
+        // undone (a move that failed halfway, a lost node not drained), and
+        // each leader brings its groups' voters in line with the metadata.
+        round += 1
+        if round % 10 == 0 {
+            if coordinating {
+                _ = rebalanceReplicas(b, link)
+            }
+            apart = syncVoters(b, link, apart)
         }
     }
 }

@@ -9,10 +9,10 @@
 // A command: `arity` counts the name, negative for "at least"; the keys
 // are the arguments from `first` to `last` (negative from the end) by
 // `step`, or found by `keysOf` when the flags say `movablekeys`.
-pub value CommandSpec(pub name: String, pub arity: Int, pub flags: String, pub first: Int, pub last: Int, pub step: Int) {
-    pub fun has(flag: String): Bool = flags.split(",").contains(flag)
+pub value CommandSpec(pub name: String, pub arity: Int, pub flags: String, pub first: Int, pub last: Int, pub step: Int, pub flagList: List<String> = [], pub writes: Bool = false) {
+    pub fun has(flag: String): Bool = if flagList.isEmpty { flags.split(",").contains(flag) } else { flagList.contains(flag) }
 
-    pub get isWrite: Bool = has("write")
+    pub get isWrite: Bool = if flagList.isEmpty { has("write") } else { writes }
 }
 
 pub fun commandTable(): List<CommandSpec> = [
@@ -232,7 +232,8 @@ lazy let commandIndex: Map<String, CommandSpec> = indexCommands()
 fun indexCommands(): Map<String, CommandSpec> {
     var m: Map<String, CommandSpec> = Map()
     for c in commandTable() {
-        m[c.name] = c
+        let list = c.flags.split(",")
+        m[c.name] = c.copy(flagList = list, writes = list.contains("write"))
     }
     return m
 }

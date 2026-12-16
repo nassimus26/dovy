@@ -74,6 +74,9 @@ pub class Layout {
     // Whether the build is optimized (`--release`): `@When(profile =
     // "release")` (chapter 12.7).
     pub var release: Bool = false
+    // `dovy check --effects NAME` (chapter 18.2): the functions whose
+    // effects the lock proofs report, or "".
+    pub var effectsOf: String = ""
     // The bytes of `Simd<T, auto>` (27.5): 16 unless `--cpu` names a
     // processor with wider vectors.
     pub var vectorBytes: Int = 16
