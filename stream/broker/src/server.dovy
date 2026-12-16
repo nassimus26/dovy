@@ -20,6 +20,7 @@ import net.{TcpListener, TcpStream}
 import cluster.{Cluster}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import encoding.binary
+import sync.{Atomic, add, sub}
 
 // How the broker runs.
 pub value StreamOptions(
@@ -60,11 +61,16 @@ pub value StreamOptions(
     // How many bytes of segments read from the tier store stay in memory.
     pub tierCacheBytes: Int = 67108864,
     // In a cluster: a partition's Raft log is replaced by a snapshot after
-    // this many entries (or 32 MiB of them). The snapshot carries the
+    // this many entries (or `snapshotBytes` of them). The snapshot carries the
     // partition's local batches while they are at most `snapshotMaxBytes`;
     // above, it lists them and replicas pull the ones they lack.
     pub snapshotEvery: Int = 1000,
+    pub snapshotBytes: Int = 8388608,
     pub snapshotMaxBytes: Int = 1048576,
+    // The bytes of Raft log entries all partitions of the node hold in
+    // memory before their snapshots; past it, each partition that gets an
+    // entry snapshots at once.
+    pub raftLogBudget: Int = 268435456,
     // Listen for clients on `host:port`. Without, the broker serves only
     // requests handed to it in the process (simulated clusters use that).
     pub listen: Bool = true,
@@ -102,6 +108,8 @@ internal shared class Broker(
     internal sessions: FetchSessions = FetchSessions(),
     internal segments: SegmentCache = SegmentCache(),
     internal dynamic: DynamicConfigs = DynamicConfigs(),
+    // The bytes of Raft log entries the node's partitions hold.
+    internal raftLogBytes: Atomic<Int> = Atomic(0),
 ) {
     internal fun link(): Replication? = links.get()
 
@@ -1169,6 +1177,7 @@ internal fun deleteTopic(b: Broker, name: String): Int {
         return error
     }
     let t = b.topics.remove(name) ?? return ERR_UNKNOWN_TOPIC_OR_PARTITION
+    releaseLogBytes(b, t)
     for p in t.partitions {
         p.closeAll()
     }
@@ -1847,3 +1856,10 @@ internal fun txnOffsetCommit(b: Broker, h: Header, r: Reader): Bytes {
 
 // `createTopic`, under a name `StreamServer.createTopic` does not hide.
 internal fun makeTopic(b: Broker, name: String, partitions: Int, configs: Map<String, String>): Int = createTopic(b, name, partitions, configs)
+
+// A removed topic's partitions no longer hold Raft log entries.
+internal fun releaseLogBytes(b: Broker, t: Topic) {
+    for p in t.partitions {
+        _ = b.raftLogBytes.sub(p.heldLogBytes)
+    }
+}

@@ -654,6 +654,15 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
         return rng % bound
     }
 
+    // Stand at the next tick when the group never had a term: a group just
+    // made gets its leader without waiting a whole election timeout, and a
+    // group reopened after a restart does not disturb the leader it has.
+    pub fun hurry() {
+        if role != Role.Leader and leader == 0 and term == 0 {
+            electionElapsed = timeout
+        }
+    }
+
     internal fun resetTimeout() {
         electionElapsed = 0
         timeout = config.electionTicks + random(config.electionTicks)
