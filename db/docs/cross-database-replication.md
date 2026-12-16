@@ -241,6 +241,18 @@ The `select` names only the publication and its columns; several publications of
 
 `create replication` stays for what one team owns on both sides (a read model in another database of the same service, a copy into PostgreSQL for a reporting tool): it reads the source's tables directly. Publications and subscriptions are for everything that crosses between services.
 
+## On the wire
+
+Subscriptions travel over **PostgreSQL's logical replication protocol**, on the PostgreSQL wire protocol Dovy-DB already serves: a connection opened with `replication=database`, `START_REPLICATION SLOT name LOGICAL token (proto_version '4', publication_names 'customers_v1')`, and the `pgoutput` messages in CopyData (`Begin`, `Relation`, `Insert`, `Update`, `Delete`, `Commit`), with the subscriber's standby status updates telling the source which token it has flushed. One protocol, already spoken by many tools, so:
+
+- **A PostgreSQL database subscribes to a Dovy-DB publication with its own `CREATE SUBSCRIPTION ... PUBLICATION customers_v1`**, and keeps its copy with PostgreSQL's own apply workers and replication origins (which store the token in the same transaction as the rows, as Dovy-DB's subscriber does).
+- **Debezium, and every tool built on PostgreSQL's logical decoding**, reads a Dovy-DB publication as it reads PostgreSQL's, and so reaches Kafka, search indexes and data warehouses without code of ours.
+- **A Dovy-DB subscriber** uses the same protocol, with one option more, `dovy_query`, which carries its own `select` over the publication so the source sends only the rows and columns it keeps.
+
+How Dovy-DB's model maps onto it: a publication version is a PostgreSQL publication named `<name>_v<version>`, its key the replica identity; a commit token is the LSN (the token itself, as a 64-bit position, so it only grows); a batch is one `Begin` ... `Commit`, holding the rows the recomputation found, sent as `Insert` for a new key, `Update` for a changed row and `Delete` for a key that left; a slot is a PostgreSQL logical replication slot (`pg_create_logical_replication_slot`, `pg_replication_slots` list them). A Dovy-DB source sends results, so a subscriber never sees a source table's own rows, only the publication's.
+
+For one source and many consumers, or consumers that want to read again from the start, a replication's target can also be **a Dovy-Stream topic** (Kafka's protocol): `to 'dovy-stream://broker:9092' into topic customers_v1`. Each changed key is one record keyed by it (a deleted key a tombstone), written with Kafka's transactions together with the token, so each batch appears once; the topic is compacted, so it always holds the whole current result, and any Kafka consumer can rebuild a copy from it.
+
 ## Declared in Dovy: `@Replicated`
 
 The consuming service can declare its subscription in its own code instead of in SQL: the row type it reads is the definition. Its fields are the columns kept, `@Id` is the key, and a field computed from the publication's columns says how with `@Computed`:
@@ -311,5 +323,5 @@ fun main(): Result<Unit> {
 ## Later
 
 - Replications over a cluster source: one token for the whole cluster comes with cluster-wide change feeds, as for live queries.
-- Targets other than tables: a Dovy-Stream topic (one record per changed key), a Dovy-Cache (keys kept equal to the result), a search index.
+- Targets other than tables and topics: a Dovy-Cache (keys kept equal to the result), a search index.
 - Sources other than Dovy-DB: PostgreSQL's logical replication and MySQL's binary log read through the drivers.
