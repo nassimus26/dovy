@@ -165,8 +165,8 @@ extend Session {
     internal fun subscriptionIn(t: any StoreTxn, op: String, name: String, url: String, publication: String, version: Int, table: String, key: List<String>, query: String, options: List<(String, String)>): Result<ResultSet, SqlError> {
         let entry = "$SUBSCRIPTION_ENTRY$name"
         let have = lift(subscriptionDef(t, name))?
-        if op == "create" {
-            if have != null {
+        if op == "create" or op == "replace" {
+            if have != null and op == "create" {
                 return Err(replicationError("subscription \"$name\" already exists", "42710"))
             }
             var opts = Map<String, String>()
@@ -183,7 +183,18 @@ extend Session {
                     return Err(replicationError("a subscription's query reads its publication \"$publication\" alone, row by row (no join or group yet)", "0A000"))
                 }
             }
-            storeDef(t, entry, ReplicationDef(name, url, false, table, key, query, opts))?
+            var made = ReplicationDef(name, url, false, table, key, query, opts)
+            let old = have
+            if old != null {
+                // The same definition: nothing to do. Another: its copy is
+                // made again (another table, or a new query or source).
+                let same = old.target == url and old.table == table and old.key == key and old.query == query and old.options == opts
+                if same {
+                    return Ok(ResultSet([], [], [], "CREATE SUBSCRIPTION"))
+                }
+                made = made.copy(paused = old.paused, generation = old.generation + 1, rebuild = if old.table != table { old.rebuild + 1 } else { old.rebuild })
+            }
+            storeDef(t, entry, made)?
             return Ok(ResultSet([], [], [], "CREATE SUBSCRIPTION"))
         }
         let d = have ?? return Err(replicationError("subscription \"$name\" does not exist", "42704"))
@@ -191,6 +202,16 @@ extend Session {
             "drop" -> {
                 lift(catalog.drop(t, entry))?
                 Ok(ResultSet([], [], [], "DROP SUBSCRIPTION"))
+            }
+            "alter" -> {
+                let q = parseSelect(query)?
+                let pv = d.option("publication", "")
+                let cut = pv.lastIndexOf("_v")?.byte ?? pv.byteCount
+                if q.from != pv.__slice(0, cut) or not q.joins.isEmpty or not q.groupBy.isEmpty {
+                    return Err(replicationError("a subscription's query reads its publication alone, row by row (no join or group yet)", "0A000"))
+                }
+                storeDef(t, entry, d.copy(query = query, generation = d.generation + 1))?
+                Ok(ResultSet([], [], [], "ALTER SUBSCRIPTION"))
             }
             "pause" -> {
                 storeDef(t, entry, d.copy(paused = true))?

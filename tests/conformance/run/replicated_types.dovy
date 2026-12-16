@@ -38,4 +38,7 @@ fun main() {
     print(shippableV2Publication())
     print(billingCustomerSubscription("postgresql://billing@accounts-db:5432/accounts", "password_from = 'env:ACCOUNTS'"))
     print(parcelSubscription("postgresql://o'neil@orders-db/orders"))
+    let r = billingCustomerReplication()
+    print("${r.subscription} keeps ${r.table}, at most ${r.maxLag.millis} ms behind")
+    print(parcelReplication().maxLag.millis)
 }
