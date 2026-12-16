@@ -278,7 +278,7 @@ fn subscription(decl: &SyntaxNode, a: &SyntaxNode, files: &[Parse]) -> Result<St
             ));
         }
     }
-    let head = format!("create subscription if not exists {table}_from_{from} from '");
+    let head = format!("create or replace subscription {table}_from_{from} from '");
     let mut tail = format!(
         "' publication {publication} version {version} into {table} (key {}) as select {} from {publication}",
         key.join(", "),
@@ -288,8 +288,11 @@ fn subscription(decl: &SyntaxNode, a: &SyntaxNode, files: &[Parse]) -> Result<St
         tail.push_str(&format!(" where {filter}"));
     }
     let f = lower_first(&ty);
+    let lag = named_arg(a, "maxLag")
+        .and_then(|arg| arg.text().to_string().split_once('=').map(|(_, v)| v.trim().to_string()))
+        .unwrap_or_else(|| "0s".to_string());
     Ok(format!(
-        "\n/// The SQL that creates the subscription keeping the table of `{ty}`\n/// (`@Replicated`), from the database at `url`, with `options`.\npub fun {f}Subscription(url: String, options: String = \"\"): String = \"{}\" + url.replace(\"'\", \"''\") + \"{}\" + (if options == \"\" then \"\" else \" with (\" + options + \")\")\n",
+        "\n/// The subscription of `{ty}` (`@Replicated`): its name, its table and its `maxLag`.\npub fun {f}Replication(): ReplicatedTable = ReplicatedTable(\"{table}_from_{from}\", \"{table}\", {lag})\n\n/// The SQL that creates the subscription keeping the table of `{ty}`\n/// (`@Replicated`), from the database at `url`, with `options`.\npub fun {f}Subscription(url: String, options: String = \"\"): String = \"{}\" + url.replace(\"'\", \"''\") + \"{}\" + (if options == \"\" then \"\" else \" with (\" + options + \")\")\n",
         literal(&head),
         literal(&tail)
     ))
@@ -308,9 +311,11 @@ fn publication(decl: &SyntaxNode, a: &SyntaxNode) -> Result<String, String> {
     }
     let cols: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
     let select = if query.is_empty() {
-        let table = annotation_named(decl, "Table").and_then(|t| annotation_string(&t)).ok_or_else(|| {
-            format!("`{ty}` has no `query` and no `@Table(\"name\")`: say which rows the publication `{name}` offers")
-        })?;
+        // Neither: a contract of another database's publication, which
+        // this program reads but does not create.
+        let Some(table) = annotation_named(decl, "Table").and_then(|t| annotation_string(&t)) else {
+            return Ok(String::new());
+        };
         if let Some(Ok(s)) = crate::schema::current() {
             let Some(t) = s.table(&table) else {
                 return Err(format!("`{ty}` publishes the table `{table}`, which no migration creates"));

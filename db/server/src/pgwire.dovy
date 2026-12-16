@@ -1097,6 +1097,19 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
     }
     var skipping = false
     var failed = false
+    let conn = ReplicationConnection()
+    var made: (any ReplicationService)? = null
+    // The service of this connection, made on first use.
+    fun replicationService(): (any ReplicationService)? {
+        if made == null {
+            let factory = service
+            if factory != null {
+                let f: shared () -> any ReplicationService = factory
+                made = f()
+            }
+        }
+        return made
+    }
     while true {
         let (kind, body) = wire.message() ?? break
         if kind == 88 {
@@ -1105,15 +1118,11 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
         if kind == 81 {
             let text = Reader(body).cstring()
             if replicating and isReplicationCommand(text) {
-                var made: (any ReplicationService)? = null
-                let factory = service
-                if factory != null {
-                    let f: shared () -> any ReplicationService = factory
-                    made = f()
-                }
-                if not replicationCommand(wire, tcp, db, user, made, text) {
+                if not replicationCommand(wire, tcp, db, user, replicationService(), text, conn) {
                     break
                 }
+                client.ready()
+            } else if replicating and catalogCommand(wire, db, user, replicationService(), text, conn) {
                 client.ready()
             } else {
                 client.simple(text)
