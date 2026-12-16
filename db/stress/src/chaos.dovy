@@ -24,7 +24,6 @@
 import cluster
 import cluster.{Cluster, ClusterConfig, Rebalancer}
 import cluster.consensus.{RaftPeer, RaftConfig}
-import fs
 import dovydb.{DbError, DbErrorKind}
 import dovydb_cluster.*
 
