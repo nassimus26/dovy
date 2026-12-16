@@ -238,13 +238,15 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 
 .used-by { padding: 32px 0 40px; background: var(--surface); border-block: 1px solid var(--line); }
 .used-by h2 { margin: 0 0 20px; text-align: center; color: var(--ink-2); font-size: .85rem; text-transform: uppercase; letter-spacing: .16em; }
-.brand-links { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; max-width: 1040px; }
+.brand-links { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; max-width: 1200px; }
 .brand-links a { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 48px; color: var(--ink); font-size: 1.3rem; font-weight: 750; border-radius: 8px; }
 .brand-links img { object-fit: contain; }
+.brand-links img.tile { background: #eef6fa; border-radius: 10px; padding: 3px; box-sizing: border-box; }
 .brand-links a:hover, .brand-links a:focus-visible { color: var(--cyan-deep); text-decoration: none; }
 .brand-links a:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 @media (max-width: 840px) {
   .brand-links { grid-template-columns: repeat(2, 1fr); max-width: 540px; }
+  .brand-links a:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
 @media (max-width: 460px) {
   .brand-links a { flex-direction: column; font-size: 1rem; gap: 4px; }
