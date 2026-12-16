@@ -251,6 +251,9 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and args[0] == "dap" {
         return dapCommand(args)
     }
+    if args.count >= 1 and args[0] == "task" {
+        return taskCommand(args)
+    }
     if args.count >= 1 and args[0] == "migrate" {
         return migrateCommand(args)
     }

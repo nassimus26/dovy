@@ -65,6 +65,9 @@ internal class Manifest(pub name: String) {
     // `[target.NAME] runner` (19.12): the program that runs the tests
     // built for another target, with its arguments, by target.
     pub var runners: List<(String, List<String>)> = []
+    // `[tasks]` (18.1): `dovy` commands by name, each the words after
+    // `dovy`.
+    pub var tasks: List<(String, List<String>)> = []
     pub var embedSbom: Bool = false
     pub var hasCDependencies: Bool = false
     pub var cDependencies: List<CDep> = []
@@ -429,6 +432,71 @@ fun onlyKeys(t: List<JsonMember>, keys: List<String>, name: String, takes: Strin
     return Ok(Unit)
 }
 
+// The tasks of a manifest's text (chapter 18.1), in the order of their
+// names: the manifest of a project or of a workspace (`manifest::tasks`).
+pub fun manifestTasks(text: String): Result<List<(String, List<String>)>, String> {
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("dovy.toml is not valid TOML: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Err("dovy.toml is not valid TOML")
+    return tasksOf(table)
+}
+
+fun tasksOf(table: List<JsonMember>): Result<List<(String, List<String>)>, String> {
+    var tasks: List<(String, List<String>)> = []
+    let declared = memberOf(table, "tasks") ?? return Ok(tasks)
+    let all = tableOf(declared) ?? return Err("[tasks] must be a table of tasks, like `dev = \"run --watch\"`")
+    for each in sortedMembers(all) {
+        let name = each.key
+        if not taskNamed(name) {
+            return Err("[tasks] `$name` is not a task's name: letters, digits, `-`, `_`, `.` and `:` make one")
+        }
+        var words: List<String> = []
+        var good = true
+        match each.value {
+            JsonValue.Str(text) -> {
+                words = blankSeparated(text)
+            }
+            JsonValue.Array(items) -> {
+                for w in items {
+                    let word = stringOf(w)
+                    if word == null {
+                        good = false
+                    } else {
+                        words.add(word)
+                    }
+                }
+            }
+            else -> {
+                good = false
+            }
+        }
+        if not good or words.isEmpty {
+            return Err("[tasks] $name is a `dovy` command: a string such as \"run --watch\", or a list of its words when one holds a blank")
+        }
+        tasks.add((name, words))
+    }
+    return Ok(tasks)
+}
+
+// Whether `name` is made of ASCII letters, digits, `-`, `_`, `.` and `:`.
+fun taskNamed(name: String): Bool {
+    if name == "" {
+        return false
+    }
+    var i = 0
+    while i < name.byteCount {
+        let b = name.__byte(i)
+        let ok = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 95 or b == 46 or b == 58
+        if not ok {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
 // Parse a manifest; `dir` is its directory, which `path` entries are
 // joined to (`manifest::parse`).
 internal fun parseManifest(text: String, dir: String): Result<Manifest, String> {
@@ -626,6 +694,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             m.runners.add((name, words))
         }
     }
+    m.tasks = tasksOf(table)?
     let build = memberOf(table, "build")
     if build != null {
         let t = tableOf(build) ?? return Err("[build] must be a table")

@@ -38,9 +38,11 @@ mod sign;
 mod size;
 mod stdlib;
 mod targets;
+mod task;
 mod test;
 mod timings;
 mod toolchain;
+mod watchrun;
 
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
@@ -82,6 +84,19 @@ enum Command {
     Run {
         #[command(flatten)]
         build: BuildArgs,
+        /// Build and start the program again whenever a file of it
+        /// changes (chapter 18.7).
+        #[arg(long)]
+        watch: bool,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Run a task declared under `[tasks]` in `dovy.toml`, a `dovy`
+    /// command by name; without a name, list the tasks.
+    Task {
+        /// The task's name.
+        name: Option<String>,
+        /// Words added after the task's own.
         #[arg(last = true)]
         args: Vec<String>,
     },
@@ -463,11 +478,13 @@ fn command(cli: Cli) -> ExitCode {
             }
             ExitCode::SUCCESS
         }),
-        Command::Run { build: args, args: program_args } => {
+        Command::Run { build: args, watch: true, args: program_args } => watchrun::run(&args, &program_args),
+        Command::Run { build: args, args: program_args, .. } => {
             let code = build(&args, true).and_then(|outputs| run(&outputs[0], &program_args));
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
+        Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
         Command::Check { path, watch: true, .. } => watch(path.as_deref()),
         Command::Check { path, watch: false, json: true, .. } => fix::check_json(path.as_deref()),
         Command::Check { path, watch: false, effects, json: false } => {

@@ -2971,7 +2971,7 @@ pub fun sleep(duration: Duration) {
 }
 
 // Parks the current fiber for `duration` of real time.
-fun __sleepFor(duration: Duration): Unit = intrinsic()
+pub fun __sleepFor(duration: Duration): Unit = intrinsic()
 
 /// The next line of the standard input, without its line ending, or null
 /// at its end. Only the calling fiber waits for the input.

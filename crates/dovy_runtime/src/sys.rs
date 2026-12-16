@@ -545,6 +545,7 @@ mod imp {
             pub const SIGBUS: c_int = 7;
             pub const SA_SIGINFO: c_int = 4;
             pub const SA_ONSTACK: c_int = 0x0800_0000;
+            pub const SA_RESTART: c_int = 0x1000_0000;
             /// Where `siginfo_t` holds the address of the fault.
             pub const SI_ADDR: usize = 16;
             #[repr(C)]
@@ -587,6 +588,7 @@ mod imp {
             pub const SIGBUS: c_int = 10;
             pub const SA_SIGINFO: c_int = 0x40;
             pub const SA_ONSTACK: c_int = 1;
+            pub const SA_RESTART: c_int = 2;
             pub const SI_ADDR: usize = 24;
             #[repr(C)]
             pub struct SigAction {
@@ -660,6 +662,28 @@ mod imp {
             }
         }
 
+        /// Run `handler` when `sig` arrives, on the thread's handler
+        /// stack where it has one (a fiber's own stack may be nearly
+        /// full), restarting the system call the signal interrupted.
+        pub fn handle(sig: c_int, handler: unsafe extern "C" fn(c_int)) {
+            let mut action = os::DEFAULT;
+            action.handler = handler as *const () as usize;
+            action.flags = os::SA_ONSTACK | os::SA_RESTART;
+            // SAFETY: `action` is a complete `struct sigaction`.
+            unsafe { sigaction(sig, &action, core::ptr::null_mut()) };
+        }
+
+        /// Give `sig` its default action back and send it to the program
+        /// again: it arrives when the handler that called returns.
+        pub fn again(sig: c_int) {
+            // SAFETY: `DEFAULT` is the default action; both calls are
+            // safe in a signal handler.
+            unsafe {
+                sigaction(sig, &os::DEFAULT, core::ptr::null_mut());
+                raise(sig);
+            }
+        }
+
         /// Give this thread the stack its fault handler runs on.
         pub fn thread() {
             if REPORT.load(Ordering::Relaxed) == 0 {
@@ -695,8 +719,59 @@ mod imp {
         all(any(target_os = "macos", target_os = "ios"), any(target_arch = "x86_64", target_arch = "aarch64")),
     )))]
     mod fault {
+        use core::ffi::c_int;
+
+        unsafe extern "C" {
+            fn signal(sig: c_int, handler: usize) -> usize;
+            fn raise(sig: c_int) -> c_int;
+        }
+
         pub fn thread() {}
         pub fn init(_report: fn(usize, usize) -> !) {}
+
+        /// Run `handler` when `sig` arrives.
+        pub fn handle(sig: c_int, handler: unsafe extern "C" fn(c_int)) {
+            // SAFETY: `handler` is a signal handler.
+            unsafe { signal(sig, handler as *const () as usize) };
+        }
+
+        /// Give `sig` its default action back and send it again.
+        pub fn again(sig: c_int) {
+            // SAFETY: 0 is `SIG_DFL`; both calls are safe in a handler.
+            unsafe {
+                signal(sig, 0);
+                raise(sig);
+            }
+        }
+    }
+
+    /// What the system asked of the program since it began to listen: 0
+    /// nothing, 1 to stop (Ctrl-C, `SIGINT`), 2 to end (`SIGTERM`).
+    static ASKED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    static LISTENING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    const SIGINT: c_int = 2;
+    const SIGTERM: c_int = 15;
+
+    unsafe extern "C" fn on_ask(sig: c_int) {
+        use core::sync::atomic::Ordering;
+        let kind = if sig == SIGINT { 1 } else { 2 };
+        // Asked a second time, the program ends as it would have without
+        // listening: whoever asks twice is not waiting any longer.
+        if ASKED.compare_exchange(0, kind, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            fault::again(sig);
+        }
+    }
+
+    /// What the system asked of the program (0 nothing, 1 to stop, 2 to
+    /// end). From the first call the program no longer ends by itself on
+    /// the first `SIGINT` or `SIGTERM`: it is told here.
+    pub fn shutdown_asked() -> i64 {
+        use core::sync::atomic::Ordering;
+        if !LISTENING.swap(true, Ordering::SeqCst) {
+            fault::handle(SIGINT, on_ask);
+            fault::handle(SIGTERM, on_ask);
+        }
+        ASKED.load(Ordering::SeqCst) as i64
     }
 
     /// Report stack overflows as failures, from this thread on (the
@@ -1102,6 +1177,53 @@ mod imp {
     }
 
     const INFINITE: u32 = 0xFFFF_FFFF;
+
+    /// What the system asked of the program since it began to listen: 0
+    /// nothing, 1 to stop (Ctrl-C, Ctrl-Break), 2 to end (the console
+    /// closing, logoff, shutdown).
+    static ASKED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    static LISTENING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+        #[link_name = "Sleep"]
+        fn sleep_ms(ms: u32);
+    }
+
+    unsafe extern "system" fn on_ask(kind: u32) -> i32 {
+        use core::sync::atomic::Ordering;
+        // CTRL_C_EVENT 0 and CTRL_BREAK_EVENT 1; CTRL_CLOSE_EVENT 2,
+        // CTRL_LOGOFF_EVENT 5 and CTRL_SHUTDOWN_EVENT 6.
+        let ask = if kind <= 1 { 1 } else { 2 };
+        if ASKED.compare_exchange(0, ask, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            // Asked a second time: the next handler, the system's, ends
+            // the program.
+            return 0;
+        }
+        if kind >= 2 {
+            // The system ends the program when this handler returns, or
+            // when its patience ends: the program has until then to end
+            // in order.
+            loop {
+                // SAFETY: always safe to call.
+                unsafe { sleep_ms(1000) };
+            }
+        }
+        1
+    }
+
+    /// What the system asked of the program (0 nothing, 1 to stop, 2 to
+    /// end). From the first call the program no longer ends by itself the
+    /// first time it is asked: it is told here.
+    pub fn shutdown_asked() -> i64 {
+        use core::sync::atomic::Ordering;
+        if !LISTENING.swap(true, Ordering::SeqCst) {
+            // SAFETY: `on_ask` is a console control handler.
+            unsafe { SetConsoleCtrlHandler(Some(on_ask), 1) };
+        }
+        ASKED.load(Ordering::SeqCst) as i64
+    }
 
     pub fn cpu_count() -> usize {
         // SYSTEM_INFO: 48 bytes on 64-bit targets, the processor count at 32.

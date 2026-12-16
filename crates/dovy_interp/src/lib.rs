@@ -1741,6 +1741,16 @@ impl<'p> Machine<'p> {
                 if (60..80).contains(&op) {
                     return unsupported("cryptography");
                 }
+                // `os.shutdownAsked`: nothing asks an interpreted program
+                // to end; the interpreter itself ends when asked.
+                if op == 54 {
+                    if self.str_bytes(arg(2)?)? == b"wait" {
+                        return unsupported("waiting to be asked to end (`os.awaitShutdown`)");
+                    }
+                    self.fs_status = 0;
+                    self.new_str(arg(0)?, b"0")?;
+                    return Ok(None);
+                }
                 if (40..1000).contains(&op) {
                     return unsupported("sockets");
                 }

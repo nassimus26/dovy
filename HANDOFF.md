@@ -571,13 +571,28 @@ that compares their dumps.
    bodies of the prelude were checked again after every edit. Not
    keyed yet: a property that reads a field for a trait, and the
    `main` of a script. tests/incremental has `classes_*` versions.
-   Specified in 18.1 and 18.7 and in neither compiler yet: `dovy run
-   --watch` (rebuild and restart on change), `dovy task NAME`
-   (`[tasks]` of dovy.toml), and the standard library has no way to
-   hear that the system asks the program to end (SIGTERM, Ctrl-C), so
-   a server cannot shut down in order. All three CLAIMED 16 Dec by the
-   thread on branch `claude/project-thread-sv90ll`, for both
-   compilers.
+   Done 16 Dec, in both compilers (they were specified and in neither):
+   `dovy run --watch` (crates/dovy_cli/src/watchrun.rs;
+   `watchedRun` in compiler/src/run.dovy: the change is built first,
+   a build that fails leaves the last one running, the old program
+   gets `SIGTERM` and five seconds, the program runs from a renamed
+   copy `NAME.runN` so no build writes a running file) and `dovy task
+   [NAME] [-- WORDS]` (task.rs, `manifest::tasks` of dovy_pkg;
+   compiler/src/taskcmd.dovy, driver/tasks.dovy: `[tasks]` of every
+   dovy.toml from the working directory up, run in the declaring
+   manifest's directory, `DOVY_TASK_CHAIN` refuses a task that runs
+   itself). Test `dovyc_runs_tasks_and_watches_runs_as_dovy_does`.
+   With them the standard library hears the request to end (17.12,
+   "Ending in order"): `os.awaitShutdown()`, `os.shutdownAsked()`,
+   `http.Server.serveUntilShutdown(app)` (std/os/shutdown.dovy; the
+   runtime's operation 54, answered before the network's numbers;
+   `shutdown_asked` of sys.rs for Unix and Windows; a second request
+   ends the program at once). Test `programs_end_in_order_when_asked`.
+   Left there: the Windows side is compiled and not run (Wine has no
+   console to close), `SIGHUP` and a Windows service's stop are not
+   events yet, `awaitShutdown` looks every 20 ms instead of being
+   woken, `dovy test --watch`, and replacing functions in the running
+   program (18.7).
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
