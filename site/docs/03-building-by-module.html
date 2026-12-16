@@ -147,6 +147,7 @@ dovy check --group ai       # the errors of a module, with nothing built
 dovy build --group all -j 2 # two packages at a time (the default is one for each processor)
 dovy build -p dovydb_sql    # one package, and the packages it depends on</code></pre></div>
 <p>A package outside the group that a member depends on is built as that member's dependency, never as a target of its own: <code>dovy build -p dovydb_sql</code> builds <code>db/core</code> because the SQL package needs it, and nothing else.</p>
+<p><code>dovy test --group db</code> builds the tests of the group's packages at once, then runs them one package after the other, in order: two packages' tests never run together, so they may use the same port or file.</p>
 <p><strong>Tests.</strong> <code>cargo test --workspace</code> tests <code>core</code> and, through <code>crates/dovy_cli/tests/build.rs</code>, every module, which is what continuous integration runs. To test <code>core</code> without a module, name the modules you want in <code>DOVY_MODULES</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">DOVY_MODULES=core cargo test --workspace      # the language only
 DOVY_MODULES=core,db cargo test --workspace   # the language and the database</code></pre></div>

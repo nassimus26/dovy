@@ -94,7 +94,7 @@ fun walkFiles(base: String, rel: String, out: inout List<PkgFile>): Result<Unit,
 }
 
 // Remove `path` and everything under it.
-internal fun removeTree(path: String) {
+pub fun removeTree(path: String) {
     if fs.isDirectory(path) {
         for name in fs.list(path).ok() ?? [] {
             removeTree(joinPath(path, name))

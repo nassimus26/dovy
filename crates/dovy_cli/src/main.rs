@@ -1407,7 +1407,7 @@ fn check(
     let jobs = members::jobs(jobs, members.len());
     let mut ok = true;
     if jobs > 1 {
-        ok = members::each(&members, jobs, |m| Some(format!("Checking {}", m.display())))?;
+        ok = members::each(&members, jobs, None, |m| Some(format!("Checking {}", m.display())))?;
     } else {
         for m in members {
             eprintln!("Checking {}", m.display());
@@ -1443,7 +1443,7 @@ fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
     let jobs = members::jobs(args.jobs, members.len());
     if jobs > 1 {
         // Each member says what it built.
-        return if members::each(&members, jobs, |_| None)? { Ok(Vec::new()) } else { Err(Failure::Reported) };
+        return if members::each(&members, jobs, None, |_| None)? { Ok(Vec::new()) } else { Err(Failure::Reported) };
     }
     // Each member says what it built when it is done, so the output is
     // the same however many are built at once.
