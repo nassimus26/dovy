@@ -1023,9 +1023,8 @@ that compares their dumps.
    by (group, index). DONE that evening: waiting keyed by (group, index)
    (b1b2106a, 216k -> 277k rec/s 100 B on 3 nodes) and `--no-sync` in a
    cluster = `RaftService.start(syncEntries = false)`: logs synced only on
-   a term change (362k rec/s 100 B, 41k 1 KiB; Kafka 495k / 100k). Not in
-   the published chart yet: rerun bench (add a dovy-3-nosync config to
-   bench-all like dovy-1-nosync) and republish. Quick 3-node check script: two runs of p100-all and
+   a term change (362k rec/s 100 B, 41k 1 KiB; Kafka 495k / 100k). Republished (raw has dovy-3-nosync too): sync 1 node 41-88%, 3 nodes
+   24-52%, consume 91% / 137%; nosync 1 node 60-110%, 3 nodes 31-65%. Quick 3-node check script: two runs of p100-all and
    p1k-all on 8-partition RF 3 topics with Kafka's perf tools against
    bench/stream/dovy.sh 3 (DOVY_STREAM picks the binary).
 
