@@ -390,7 +390,7 @@ internal class Packages {
                 // `import web.{Get}` imports the annotation `@Get` too.
                 let r = importItem(file, i.pkg, "@${i.name}")
                 if r != null {
-                    markUsed(k - 1)
+                    markUsed(k)
                     return r
                 }
             } else if suffix != "" and i.bind == base {

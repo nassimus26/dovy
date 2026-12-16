@@ -53,6 +53,20 @@ impl Blocks {
         unsafe { self.ptr.add(i).read() }
     }
 
+    /// Keep only the entries `keep` is true of, in order.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(*mut u8) -> bool) {
+        let mut out = 0;
+        for i in 0..self.len {
+            let b = self.get(i);
+            if keep(b) {
+                // SAFETY: `out <= i < len`.
+                unsafe { self.ptr.add(out).write(b) };
+                out += 1;
+            }
+        }
+        self.len = out;
+    }
+
     /// Reverse the order of the entries from `from` on.
     pub(crate) fn reverse_from(&mut self, from: usize) {
         if from < self.len {

@@ -51,7 +51,7 @@ internal fun relTarget(r: Relation): String {
 // relations, and every field's name in order, for the constructor.
 // `history` is `@History` on the type, and `cached` the arguments of its
 // `@CachedRows` as written, or null.
-internal value RowType(table: String?, fields: List<Field>, rels: List<Relation>, order: List<String>, soft: Bool, hooks: List<Hook>, history: Bool, cached: String?)
+internal value RowType(table: String?, fields: List<Field>, rels: List<Relation>, order: List<String>, soft: Bool, hooks: List<Hook>, history: Bool, cached: String?, filterArgs: String? = null, filterCondition: String = "")
 
 internal fun rowKey(rt: RowType): Int {
     var i = 0
@@ -353,7 +353,27 @@ fun rowTypeIn(files: List<Tree>, name: String, prefix: String, path: String, dep
                 }
                 cached = args.trim()
             }
-            return RowType(table, fields, rels, order, soft, hooks, history, cached)
+            // `@Filter(name, condition)`: its arguments as written, and the
+            // condition as the string literal holds it.
+            let filterAt = annotationNamed(tree, decl, "Filter")
+            var filterArgs: String? = null
+            var filterCondition = ""
+            if filterAt >= 0 {
+                let listAt = tree.child(filterAt, Kind.ARG_LIST)
+                var args = if listAt >= 0 then tree.textOf(listAt).trim() else ""
+                while args.startsWith("(") {
+                    args = args.drop(1)
+                }
+                while args.endsWith(")") {
+                    args = args.__slice(0, args.byteCount - 1)
+                }
+                let strings = stringLiterals(args.trim())
+                if strings.count > 1 {
+                    filterArgs = args.trim()
+                    filterCondition = strings[1]
+                }
+            }
+            return RowType(table, fields, rels, order, soft, hooks, history, cached, filterArgs, filterCondition)
         }
     }
     return null
@@ -1381,6 +1401,10 @@ fun repository(loaders: RepoWriter, tree: Tree, decl: Int, name: String, files: 
         if rt.history {
             kept.append("    let __history = db.keepHistory(\"$table\", \"$idc\")\n")
         }
+        let fargs = rt.filterArgs
+        if fargs != null {
+            kept.append("    let __filter = db.keepFilter(\"$table\", $fargs)\n")
+        }
         let args = rt.cached
         if args != null {
             let more = if args == "" then "" else ", $args"
@@ -1530,6 +1554,11 @@ fun scopeOf(rt: RowType): Scope {
     if t != null {
         read.add("${t.name} = ?")
         write.add("${t.name} = ?")
+    }
+    // A named filter goes in every read as written, in parentheses:
+    // `db.without(name)` finds it there to turn it off.
+    if rt.filterArgs != null {
+        read.add("(${rt.filterCondition.replace("\\", "\\\\").replace("\"", "\\\"").replace("\$", "\\\$")})")
     }
     return Scope(read, write, t != null)
 }
@@ -3066,4 +3095,34 @@ fun sqlLiterals(text: String): List<String> {
         at = end + 1
     }
     return sql
+}
+
+// The texts of the string literals in `text`, in order, unescaped.
+internal fun stringLiterals(text: String): List<String> {
+    let b = text.bytes()
+    var out: List<String> = []
+    var i = 0
+    while i < b.count {
+        if b[i] != u8(34) {
+            i += 1
+            continue
+        }
+        i += 1
+        let piece = StringBuilder()
+        var from = i
+        while i < b.count and b[i] != u8(34) {
+            if b[i] == u8(92) and i + 1 < b.count {
+                piece.append(text.__slice(from, i))
+                piece.append(text.__slice(i + 1, i + 2))
+                i += 2
+                from = i
+            } else {
+                i += 1
+            }
+        }
+        piece.append(text.__slice(from, if i < b.count then i else b.count))
+        out.add(piece.build())
+        i += 1
+    }
+    return out
 }
