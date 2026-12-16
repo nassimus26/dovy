@@ -110,26 +110,27 @@
 <div class="table"><table>
 <tr><th>API</th><th>Versions</th><th>Notes</th></tr>
 <tr><td><code>Produce</code></td><td>3 to 8</td><td>Record batches of message format 2, any compression, kept as the producer wrote them; idempotent producers' retries are recognised and not stored twice; <code>acks=0</code> gets no answer, as in Kafka</td></tr>
-<tr><td><code>Fetch</code></td><td>4 to 11</td><td>Waits up to <code>max_wait_ms</code> for <code>min_bytes</code>, woken by the next produce; always returns at least one whole batch; no fetch sessions (the broker answers session 0, so clients send full fetches)</td></tr>
-<tr><td><code>ListOffsets</code></td><td>1 to 5</td><td>Earliest, latest, the newest timestamp, and the first offset at or after a time</td></tr>
+<tr><td><code>Fetch</code></td><td>4 to 11</td><td>Waits up to <code>max_wait_ms</code> for <code>min_bytes</code>, woken by the next produce; always returns at least one whole batch; <code>read_committed</code> stops at the last stable offset and lists the aborted transactions; no fetch sessions (the broker answers session 0, so clients send full fetches)</td></tr>
+<tr><td><code>ListOffsets</code></td><td>1 to 5</td><td>Earliest, latest (the last stable offset for <code>read_committed</code>), the newest timestamp, and the first offset at or after a time</td></tr>
 <tr><td><code>Metadata</code></td><td>0 to 8</td><td>Topics made on first use unless turned off</td></tr>
 <tr><td><code>OffsetCommit</code>, <code>OffsetFetch</code></td><td>2 to 7, 1 to 5</td><td>Offsets kept in Dovy-DB</td></tr>
-<tr><td><code>FindCoordinator</code></td><td>0 to 2</td><td>Groups; transaction coordinators are not served yet</td></tr>
+<tr><td><code>FindCoordinator</code></td><td>0 to 2</td><td>Groups and transactions, which have the same coordinator</td></tr>
 <tr><td><code>JoinGroup</code>, <code>SyncGroup</code>, <code>Heartbeat</code>, <code>LeaveGroup</code></td><td>0 to 5, 0 to 3, 0 to 3, 0 to 3</td><td>The classic group protocol, with rebalancing and session timeouts</td></tr>
 <tr><td><code>DescribeGroups</code>, <code>ListGroups</code></td><td>0 to 4, 0 to 2</td><td></td></tr>
 <tr><td><code>ApiVersions</code></td><td>0 to 3</td><td></td></tr>
 <tr><td><code>CreateTopics</code>, <code>DeleteTopics</code>, <code>DeleteRecords</code></td><td>0 to 4, 0 to 3, 0 to 1</td><td>One replica per partition for now</td></tr>
-<tr><td><code>InitProducerId</code></td><td>0 to 1</td><td>Idempotent producers; a transactional id is refused until transactions land</td></tr>
+<tr><td><code>InitProducerId</code></td><td>0 to 1</td><td>Idempotent and transactional producers; a transactional id gets a new epoch, which fences the producer before it</td></tr>
+<tr><td><code>AddPartitionsToTxn</code>, <code>AddOffsetsToTxn</code>, <code>EndTxn</code>, <code>TxnOffsetCommit</code></td><td>0 to 2 each</td><td>Transactions, with commit and abort markers written to every partition before <code>EndTxn</code> answers (<a href="delivery-guarantees.html">Delivery guarantees</a>)</td></tr>
 <tr><td><code>DescribeConfigs</code></td><td>0 to 3</td><td>A topic's settings and Kafka's defaults for the rest; a broker's main settings</td></tr>
 </table></div>
-<p>The flexible versions of KIP-482 (compact encodings and tagged fields) are read and written for <code>ApiVersions</code>; the other APIs stop at their last version before them, which every current client accepts. In a cluster, a produce, fetch or list-offsets sent to a node that does not lead the partition gets <code>NOT_LEADER_OR_FOLLOWER</code>, and a group request sent to a node that does not coordinate gets <code>NOT_COORDINATOR</code>, so clients find the right node as they do with Kafka. Fetch sessions (KIP-227), the transactional APIs and the consumer protocol of KIP-848 are next.</p>
+<p>The flexible versions of KIP-482 (compact encodings and tagged fields) are read and written for <code>ApiVersions</code>; the other APIs stop at their last version before them, which every current client accepts. In a cluster, a produce, fetch or list-offsets sent to a node that does not lead the partition gets <code>NOT_LEADER_OR_FOLLOWER</code>, and a group request sent to a node that does not coordinate gets <code>NOT_COORDINATOR</code>, so clients find the right node as they do with Kafka. Fetch sessions (KIP-227), <code>DescribeTransactions</code> and <code>ListTransactions</code>, and the consumer protocol of KIP-848 are next.</p>
 <h2 id="clients-checked">Clients checked</h2>
 <div class="table"><table>
 <tr><th>Client</th><th>How</th><th>Result</th></tr>
 <tr><td>librdkafka 2.3 through Dovy's <code>kafka</code> package</td><td><code>stream/broker/src/server_test.dovy</code>: topics, idempotent producers, keyed records over partitions, two consumers of a group sharing partitions and one taking all when the other leaves, offsets and the log across a restart, retention</td><td>Passes</td></tr>
 <tr><td>kafka-python 3.0 (written from the protocol in Python, sharing no code with librdkafka)</td><td><code>stream/tests/clients.py</code>: admin, keyed produce, a group reading 300 records, commits, end and beginning offsets, groups listed and described, topics deleted</td><td>Passes</td></tr>
-<tr><td>confluent-kafka 2.16 (librdkafka from Python)</td><td><code>stream/tests/clients.py</code>: 1,000 idempotent lz4-compressed records produced and read back</td><td>Passes</td></tr>
-<tr><td>Kafka 4.4's Java client and tools</td><td><code>kafka-topics.sh</code> (create, list, describe), <code>kafka-console-producer.sh</code>, <code>kafka-console-consumer.sh</code> in a group, <code>kafka-consumer-groups.sh --describe</code>, <code>kafka-get-offsets.sh</code>, <code>kafka-producer-perf-test.sh</code>, <code>kafka-consumer-perf-test.sh</code>, against one node and against three with one killed</td><td>Passes</td></tr>
+<tr><td>confluent-kafka 2.16 (librdkafka from Python)</td><td><code>stream/tests/clients.py</code>: 1,000 idempotent lz4-compressed records produced and read back; <code>stream/tests/transactions.py</code>: exactly once through a consume-transform-produce copier with aborted transactions, on one node and on three with the coordinator killed</td><td>Passes</td></tr>
+<tr><td>Kafka 4.4's Java client and tools</td><td><code>kafka-topics.sh</code> (create, list, describe), <code>kafka-console-producer.sh</code>, <code>kafka-console-consumer.sh</code> in a group, <code>kafka-consumer-groups.sh --describe</code>, <code>kafka-get-offsets.sh</code>, <code>kafka-producer-perf-test.sh</code> (also with <code>--transactional-id</code>), <code>kafka-consumer-perf-test.sh</code>, against one node and against three with one killed</td><td>Passes</td></tr>
 </table></div>
 <h2 id="the-full-surface">The full surface</h2>
 <p>The APIs the broker is specified to answer once it is complete.</p>

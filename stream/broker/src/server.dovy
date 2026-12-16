@@ -75,6 +75,7 @@ internal shared class Broker(
     internal groups: Groups,
     internal offsets: Offsets,
     internal producerIds: ProducerIds,
+    internal txns: Transactions,
     internal options: StreamOptions,
     internal host: String,
     internal port: Int,
@@ -196,6 +197,18 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
         let me = self
         scope.spawn { me.acceptAll() }
         scope.spawn { me.housekeeping() }
+        scope.spawn { me.keepTransactions() }
+    }
+
+    // The transaction coordinator's round, every second: transactions
+    // past their timeout are aborted, prepared ones finished.
+    internal fun keepTransactions() {
+        while not stopped() {
+            sleep(1s)
+            if broker.coordinates() {
+                expireTransactions(broker)
+            }
+        }
     }
 
     internal static fun prepare(db: Database, options: StreamOptions): Result<StreamServer, StreamError> {
@@ -221,7 +234,11 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
         if loadProducerIds(db, ids).ok() == null {
             return Err(StreamError("could not load the producer ids"))
         }
-        let broker = Broker(db, topics, Groups(), offsets, ids, options, host, port)
+        let txns = Transactions(db)
+        if loadTransactions(db, txns).ok() == null {
+            return Err(StreamError("could not load the transactions"))
+        }
+        let broker = Broker(db, topics, Groups(), offsets, ids, txns, options, host, port)
         return Ok(StreamServer(listener, broker))
     }
 
@@ -480,6 +497,10 @@ internal fun handle(b: Broker, h: Header, r: Reader, peer: String): Bytes? = mat
     API_LIST_GROUPS -> listGroups(b, h, r)
     API_INIT_PRODUCER_ID -> initProducerId(b, h, r)
     API_DESCRIBE_CONFIGS -> describeConfigs(b, h, r)
+    API_ADD_PARTITIONS_TO_TXN -> addPartitionsToTxn(b, h, r)
+    API_ADD_OFFSETS_TO_TXN -> addOffsetsToTxn(b, h, r)
+    API_END_TXN -> endTxn(b, h, r)
+    API_TXN_OFFSET_COMMIT -> txnOffsetCommit(b, h, r)
     else -> null
 }
 
@@ -704,10 +725,6 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
                 parts.add(Produced(index, ERR_INVALID_REQUIRED_ACKS, -1, -1))
                 continue
             }
-            if transactionalId != null {
-                parts.add(Produced(index, ERR_INVALID_REQUEST, -1, -1))
-                continue
-            }
             let part = if topic != null and index >= 0 and index < topic.partitions.count { topic.partitions[index] } else { null }
             if part == null {
                 parts.add(Produced(index, ERR_UNKNOWN_TOPIC_OR_PARTITION, -1, -1))
@@ -722,6 +739,12 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
             }
             if batches.isEmpty {
                 parts.add(Produced(index, ERR_CORRUPT_MESSAGE, -1, -1))
+                continue
+            }
+            // Markers come from the coordinator only; a transactional
+            // producer sends transactional batches, others none.
+            if batches.any({ it.0.control or it.0.transactional != (transactionalId != null) }) {
+                parts.add(Produced(index, ERR_INVALID_RECORD, -1, -1))
                 continue
             }
             if not b.leads(part) {
@@ -788,7 +811,7 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
     let maxWait = r.int32()
     let minBytes = r.int32()
     let maxBytes = r.int32()
-    _ = r.int8()
+    let committed = r.int8() == 1
     if v >= 7 {
         _ = r.int32()
         _ = r.int32()
@@ -825,7 +848,7 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
     }
     let wake = Channel<Int>(capacity = 1)
     let started = monotonicMs()
-    var results = readParts(b, wanted, maxBytes, wake)
+    var results = readParts(b, wanted, maxBytes, wake, committed)
     while results.1 < max(minBytes, 1) and not results.2 {
         let left = maxWait - (monotonicMs() - started)
         if left <= 0 {
@@ -838,7 +861,7 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
         if not woke {
             break
         }
-        results = readParts(b, wanted, maxBytes, wake)
+        results = readParts(b, wanted, maxBytes, wake, committed)
     }
     for f in wanted {
         b.topics.get(f.topic)?.partitions?.getOrNull(f.index)?.unwatch(wake)
@@ -870,11 +893,19 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
             w.int32(f.index)
             w.int16(plan.error)
             w.int64(plan.highWatermark)
-            w.int64(plan.highWatermark)
+            w.int64(plan.lastStable)
             if v >= 5 {
                 w.int64(plan.logStart)
             }
-            w.int32(0)
+            if committed {
+                w.int32(plan.aborted.count)
+                for a in plan.aborted {
+                    w.int64(a.producerId)
+                    w.int64(a.first)
+                }
+            } else {
+                w.int32(-1)
+            }
             if v >= 11 {
                 w.int32(-1)
             }
@@ -886,7 +917,7 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
 
 // Read every partition asked for once: the results, the bytes read, and
 // whether any partition answered with an error (which ends the wait).
-internal fun readParts(b: Broker, wanted: List<FetchPart>, maxBytes: Int, wake: Channel<Int>): (List<(FetchPart, ReadPlan, Bytes)>, Int, Bool) {
+internal fun readParts(b: Broker, wanted: List<FetchPart>, maxBytes: Int, wake: Channel<Int>, committed: Bool): (List<(FetchPart, ReadPlan, Bytes)>, Int, Bool) {
     var out = List<(FetchPart, ReadPlan, Bytes)>()
     var total = 0
     var errors = false
@@ -905,10 +936,10 @@ internal fun readParts(b: Broker, wanted: List<FetchPart>, maxBytes: Int, wake: 
         part.watch(wake)
         let room = if total == 0 { f.maxBytes } else { min(f.maxBytes, maxBytes - total) }
         if room <= 0 {
-            out.add((f, ReadPlan(ERR_NONE, part.logEnd, part.logStart), Bytes.empty()))
+            out.add((f, ReadPlan(ERR_NONE, part.logEnd, part.logStart, part.lastStable()), Bytes.empty()))
             continue
         }
-        let plan = part.plan(f.offset, room)
+        let plan = part.plan(f.offset, room, committed)
         if plan.error != ERR_NONE {
             errors = true
         }
@@ -924,8 +955,9 @@ internal fun readParts(b: Broker, wanted: List<FetchPart>, maxBytes: Int, wake: 
 internal fun listOffsets(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
     _ = r.int32()
+    var committed = false
     if v >= 2 {
-        _ = r.int8()
+        committed = r.int8() == 1
     }
     let w = Writer()
     if v >= 2 {
@@ -957,7 +989,7 @@ internal fun listOffsets(b: Broker, h: Header, r: Reader): Bytes {
                 w.int64(-1)
             } else {
                 let (offset, stamp) = match time {
-                    -1 -> (part.logEnd, -1)
+                    -1 -> (if committed { part.lastStable() } else { part.logEnd }, -1)
                     -2 -> (part.logStart, -1)
                     -3 -> part.maxTimestamp()
                     else -> part.offsetForTime(time)
@@ -1161,16 +1193,17 @@ internal fun findCoordinator(b: Broker, h: Header, r: Reader): Bytes {
     if v >= 1 {
         w.int32(0)
     }
-    if keyType != 0 {
-        w.int16(ERR_COORDINATOR_NOT_AVAILABLE)
+    if keyType != 0 and keyType != 1 {
+        w.int16(ERR_INVALID_REQUEST)
         if v >= 1 {
-            w.nullableString("transactions are not served yet")
+            w.nullableString("unknown coordinator type $keyType")
         }
         w.int32(-1)
         w.string("")
         w.int32(-1)
         return w.toBytes()
     }
+    // Groups and transactions have the same coordinator.
     var coordinator = BrokerAddress(b.nodeId(), b.host, b.port)
     let link = b.link()
     if link != null {
@@ -1562,13 +1595,14 @@ internal fun listGroups(b: Broker, h: Header, r: Reader): Bytes {
 // InitProducerId (22): an id for an idempotent producer.
 internal fun initProducerId(b: Broker, h: Header, r: Reader): Bytes {
     let transactionalId = r.nullableString()
-    _ = r.int32()
+    let timeoutMs = r.int32()
     let w = Writer()
     w.int32(0)
     if transactionalId != null {
-        w.int16(ERR_COORDINATOR_NOT_AVAILABLE)
-        w.int64(-1)
-        w.int16(-1)
+        let answer = initTransactional(b, transactionalId, timeoutMs)
+        w.int16(answer.error)
+        w.int64(if answer.error == ERR_NONE { answer.producerId } else { -1 })
+        w.int16(if answer.error == ERR_NONE { answer.epoch } else { -1 })
         return w.toBytes()
     }
     let link = b.link()
@@ -1691,6 +1725,193 @@ internal fun describeConfigs(b: Broker, h: Header, r: Reader): Bytes {
                 w.int8(0)
                 w.nullableString(null)
             }
+        }
+    }
+    return w.toBytes()
+}
+
+// --- transactions ---
+
+// InitProducerId with a transactional id: a transaction still open is
+// aborted first (its producer is fenced), then the id gets a new epoch.
+internal fun initTransactional(b: Broker, id: String, timeoutMs: Int): TxnAnswer {
+    if id.isEmpty {
+        return TxnAnswer(ERR_INVALID_REQUEST)
+    }
+    if timeoutMs <= 0 or timeoutMs > TXN_MAX_TIMEOUT_MS {
+        return TxnAnswer(ERR_INVALID_TRANSACTION_TIMEOUT)
+    }
+    if not b.coordinates() {
+        return TxnAnswer(ERR_NOT_COORDINATOR)
+    }
+    let s = b.txns.get(id)
+    if s != null and (s.phase == TXN_ONGOING or s.phase == TXN_PREPARE_COMMIT or s.phase == TXN_PREPARE_ABORT) {
+        let fenced = runTxn(b, TxnCommand.Fence(id))
+        if fenced.error != ERR_NONE {
+            return fenced
+        }
+        if finishTxn(b, id, fenced) != ERR_NONE {
+            return TxnAnswer(ERR_CONCURRENT_TRANSACTIONS)
+        }
+    }
+    return runTxn(b, TxnCommand.Init(id, timeoutMs))
+}
+
+// AddPartitionsToTxn (24).
+internal fun addPartitionsToTxn(b: Broker, h: Header, r: Reader): Bytes {
+    let id = r.string()
+    let producerId = r.int64()
+    let epoch = r.int16()
+    var asked = List<(String, List<Int>)>()
+    let n = r.arrayCount()
+    for i in 0..<n {
+        let name = r.string()
+        var ps = List<Int>()
+        let pn = r.arrayCount()
+        for j in 0..<pn {
+            ps.add(r.int32())
+        }
+        asked.add((name, ps))
+    }
+    // Every partition must exist, or none is added.
+    var missing = false
+    var parts = List<TxnPart>()
+    for (name, ps) in asked {
+        let t = b.topics.get(name)
+        for p in ps {
+            if t == null or p < 0 or p >= t.partitions.count {
+                missing = true
+            } else {
+                parts.add(TxnPart(name, p))
+            }
+        }
+    }
+    var error = ERR_NONE
+    if not b.coordinates() {
+        error = ERR_NOT_COORDINATOR
+    } else if not missing {
+        error = runTxn(b, TxnCommand.Add(id, producerId, epoch, parts, [], __clockWallNanos() / 1000000)).error
+    }
+    let w = Writer()
+    w.int32(0)
+    w.int32(asked.count)
+    for (name, ps) in asked {
+        let t = b.topics.get(name)
+        w.string(name)
+        w.int32(ps.count)
+        for p in ps {
+            w.int32(p)
+            if missing {
+                let exists = t != null and p >= 0 and p < t.partitions.count
+                w.int16(if exists { ERR_OPERATION_NOT_ATTEMPTED } else { ERR_UNKNOWN_TOPIC_OR_PARTITION })
+            } else {
+                w.int16(error)
+            }
+        }
+    }
+    return w.toBytes()
+}
+
+// AddOffsetsToTxn (25).
+internal fun addOffsetsToTxn(b: Broker, h: Header, r: Reader): Bytes {
+    let id = r.string()
+    let producerId = r.int64()
+    let epoch = r.int16()
+    let group = r.string()
+    var error = ERR_NONE
+    if not b.coordinates() {
+        error = ERR_NOT_COORDINATOR
+    } else if group.isEmpty {
+        error = ERR_INVALID_GROUP_ID
+    } else {
+        error = runTxn(b, TxnCommand.Add(id, producerId, epoch, [], [group], __clockWallNanos() / 1000000)).error
+    }
+    let w = Writer()
+    w.int32(0)
+    w.int16(error)
+    return w.toBytes()
+}
+
+// EndTxn (26): the transaction is prepared, its markers written, and it
+// is completed before the answer.
+internal fun endTxn(b: Broker, h: Header, r: Reader): Bytes {
+    let id = r.string()
+    let producerId = r.int64()
+    let epoch = r.int16()
+    let commit = r.bool()
+    var error = ERR_NONE
+    if not b.coordinates() {
+        error = ERR_NOT_COORDINATOR
+    } else {
+        let prepared = runTxn(b, TxnCommand.Prepare(id, producerId, epoch, commit))
+        error = prepared.error
+        if error == ERR_NONE {
+            error = finishTxn(b, id, prepared)
+            if error != ERR_NONE and error != ERR_NOT_COORDINATOR {
+                // The coordinator's round finishes it; the producer asks
+                // again and is told it is done.
+                error = ERR_CONCURRENT_TRANSACTIONS
+            }
+        }
+    }
+    let w = Writer()
+    w.int32(0)
+    w.int16(error)
+    return w.toBytes()
+}
+
+// TxnOffsetCommit (28): offsets stored when the transaction commits.
+internal fun txnOffsetCommit(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let id = r.string()
+    let group = r.string()
+    let producerId = r.int64()
+    let epoch = r.int16()
+    var asked = List<(String, List<(Int, Int, String?)>)>()
+    let n = r.arrayCount()
+    for i in 0..<n {
+        let name = r.string()
+        var parts = List<(Int, Int, String?)>()
+        let pn = r.arrayCount()
+        for j in 0..<pn {
+            let index = r.int32()
+            let offset = r.int64()
+            if v >= 2 {
+                _ = r.int32()
+            }
+            parts.add((index, offset, r.nullableString()))
+        }
+        asked.add((name, parts))
+    }
+    var entries = List<CommitEntry>()
+    var unknown = Set<String>()
+    for (name, parts) in asked {
+        let t = b.topics.get(name)
+        for (index, offset, meta) in parts {
+            if t == null or index < 0 or index >= t.partitions.count {
+                unknown.add("$name/$index")
+            } else {
+                entries.add(CommitEntry(name, index, offset, meta))
+            }
+        }
+    }
+    var error = ERR_NONE
+    if not b.coordinates() {
+        error = ERR_NOT_COORDINATOR
+    } else if group.isEmpty {
+        error = ERR_INVALID_GROUP_ID
+    } else if not entries.isEmpty {
+        error = runTxn(b, TxnCommand.Offsets(id, producerId, epoch, group, entries)).error
+    }
+    let w = Writer()
+    w.int32(0)
+    w.int32(asked.count)
+    for (name, parts) in asked {
+        w.string(name)
+        w.int32(parts.count)
+        for (index, _, _) in parts {
+            w.int32(index)
+            w.int16(if unknown.contains("$name/$index") { ERR_UNKNOWN_TOPIC_OR_PARTITION } else { error })
         }
     }
     return w.toBytes()

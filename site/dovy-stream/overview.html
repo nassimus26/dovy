@@ -105,12 +105,12 @@
 <h1>Overview</h1>
 <p class="hero-lead">Dovy-Stream is an event-streaming broker written in Dovy. Kafka producers and consumers, in any language, connect to it unchanged. Its topics are partitioned logs kept on Dovy-DB's write-ahead log, replicated by Raft, moved automatically when nodes come and go, and tiered to object storage when they grow old.</p>
 </header>
-<div class="note"><strong>Status.</strong> The broker runs as one node or as a cluster (step 5.3 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>): Kafka's clients and tools produce, consume in groups, commit offsets and manage topics against it, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced, and replicas move by themselves when nodes come and go. Transactions, compaction and tiered storage are not built yet. The Kafka client for Dovy programs, the <code>kafka</code> package, works and is tested against the broker and librdkafka's mock cluster. See <a href="status.html">Status</a>.</div>
+<div class="note"><strong>Status.</strong> The broker runs as one node or as a cluster (step 5.3 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>): Kafka's clients and tools produce, consume in groups, commit offsets and manage topics against it, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced, and replicas move by themselves when nodes come and go, and transactions give exactly once. Compaction and tiered storage are not built yet. The Kafka client for Dovy programs, the <code>kafka</code> package, works and is tested against the broker and librdkafka's mock cluster. See <a href="status.html">Status</a>.</div>
 <h2 id="two-parts">Two parts</h2>
 <div class="table"><table>
 <tr><th>Part</th><th>What it is</th><th>Status</th></tr>
 <tr><td><strong>The <code>kafka</code> package</strong></td><td>A Kafka client for Dovy programs over librdkafka: producers with idempotence and transactions, consumers in groups with committed offsets, topic administration, an in-process mock cluster for tests</td><td>Works today</td></tr>
-<tr><td><strong>The broker</strong></td><td>Nodes that answer Kafka's wire protocol: produce, fetch, metadata, admin, consumer groups, transactions</td><td>Works on one node and as a Raft-replicated cluster (<code>stream/broker</code>, the <code>dovy-stream</code> command); transactions planned</td></tr>
+<tr><td><strong>The broker</strong></td><td>Nodes that answer Kafka's wire protocol: produce, fetch, metadata, admin, consumer groups, transactions</td><td>Works on one node and as a Raft-replicated cluster, transactions included (<code>stream/broker</code>, the <code>dovy-stream</code> command)</td></tr>
 </table></div>
 <h2 id="why-a-broker-written-in-dovy">Why a broker written in Dovy</h2>
 <ul>

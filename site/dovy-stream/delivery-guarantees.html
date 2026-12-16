@@ -110,7 +110,7 @@
 <tr><td>At least once</td><td><code>acks=all</code>, producer retries, consumer commits after processing</td><td>The <code>kafka</code> package today</td></tr>
 <tr><td>No duplicates from a producer</td><td>Idempotent producer: on by default in the <code>kafka</code> package</td><td>The <code>kafka</code> package today</td></tr>
 <tr><td>Atomic writes to several partitions</td><td>Transactional producer: <code>transactional.id</code> and <code>transaction { }</code></td><td>The <code>kafka</code> package today</td></tr>
-<tr><td>Exactly once from input to output</td><td>Transactions with the consumer's offsets inside, read with <code>isolation.level=read_committed</code></td><td>The <code>kafka</code> package today, against Kafka; the Dovy-Stream broker planned</td></tr>
+<tr><td>Exactly once from input to output</td><td>Transactions with the consumer's offsets inside, read with <code>isolation.level=read_committed</code></td><td>The <code>kafka</code> package and the Dovy-Stream broker today, on one node and in a cluster</td></tr>
 </table></div>
 <h2 id="idempotent-producers">Idempotent producers</h2>
 <p>Each record carries the producer's id and a sequence number per partition; the broker keeps the last sequence numbers and drops a record it already stored. A retried <code>send</code> is therefore stored once. The <code>kafka</code> package turns idempotence on unless the settings say <code>enable.idempotence=false</code>.</p>
@@ -128,9 +128,17 @@ let dropped: Result&lt;Int, KafkaError&gt; = p.transaction {
 }
 // A read_committed consumer sees "credit 10" and "debit 4" only.</code></pre></div>
 <p>A producer without a <code>transactional.id</code> refuses <code>transaction { }</code> with an error.</p>
-<h2 id="exactly-once-broker-planned">Exactly once (broker, planned)</h2>
-<div class="note"><strong>Planned.</strong> This describes the Dovy-Stream broker, which is not built yet.</div>
-<p>The broker keeps each transaction's state in a transaction log partition replicated by Raft, writes commit and abort markers into every partition the transaction touched, and serves <code>read_committed</code> consumers only up to the last stable offset. A consume-transform-produce loop that commits its input offsets inside its output transaction processes each input record exactly once, across crashes of the producer, the consumer and any minority of brokers. These guarantees are checked in deterministic simulations with crashes and partitions, and by Kafka clients' own transaction tests.</p>
+<h2 id="exactly-once-in-the-broker">Exactly once in the broker</h2>
+<p>The broker is its own transaction coordinator, on the same node as the group coordinator (the metadata group's leader in a cluster):</p>
+<ul>
+<li><strong>State.</strong> Each transactional id's state (producer id, epoch, its partitions and groups, the offsets sent with <code>TxnOffsetCommit</code>, and where it stands) is one key of Dovy-DB. In a cluster every change to it is an entry of the metadata's Raft group, applied on every node, so a new coordinator finds each transaction where the old one left it.</li>
+<li><strong>Fencing.</strong> <code>InitProducerId</code> with a transactional id gives a new epoch; an older producer with the same id is refused (<code>INVALID_PRODUCER_EPOCH</code>, which clients report as fenced). A transaction still open when that happens is aborted first.</li>
+<li><strong>Ending.</strong> <code>EndTxn</code> moves the transaction to "prepare commit" or "prepare abort", writes a marker (a control batch) to each of its partitions through their leaders, then completes it, storing a commit's offsets with the completion, before it answers. A coordinator that finds a transaction prepared and not completed (its predecessor was lost in between) writes the markers again and completes it.</li>
+<li><strong>Timeouts.</strong> A transaction open longer than its <code>transaction.timeout.ms</code> (at most 15 minutes) is aborted with a new epoch, which fences its producer.</li>
+<li><strong>Reading.</strong> Each partition knows where every producer's open transaction began; the last stable offset is the first of those, and <code>read_committed</code> fetches stop there. Fetches list the aborted transactions that overlap what they return, so consumers skip their records; <code>read_uncommitted</code> fetches return everything. <code>ListOffsets</code> gives the last stable offset as the end for <code>read_committed</code> consumers.</li>
+</ul>
+<p>Checked by <code>stream/broker/src/txn_test.dovy</code> (commit and abort, an open transaction holding <code>read_committed</code> readers, fencing, a restart) and <code>cluster_test.dovy</code> (a transaction's coordinator lost between two transactions), and by <code>stream/tests/transactions.py</code>: a confluent-kafka consume-transform-produce copier that aborts every seventh transaction and is replaced each time; every one of 10,000 input records reaches the output exactly once on one node and on three nodes, and exactly once for 40,000 with the coordinator killed (<code>kill -9</code>) while the copier runs. Kafka 4.4's <code>kafka-producer-perf-test.sh --transactional-id</code> writes 50,000 records in transactions of 200 ms and a <code>read_committed</code> console consumer reads them all.</p>
+<p>*Planned:* <code>DescribeTransactions</code>, <code>ListTransactions</code> and <code>DescribeProducers</code> for <code>kafka-transactions.sh</code>, the partition checks of KIP-890, and the deterministic simulations with crashes and partitions.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -141,7 +149,7 @@ let dropped: Result&lt;Int, KafkaError&gt; = p.transaction {
 <ul>
 <li><a href="#idempotent-producers">Idempotent producers</a></li>
 <li><a href="#transactions">Transactions</a></li>
-<li><a href="#exactly-once-broker-planned">Exactly once (broker, planned)</a></li>
+<li><a href="#exactly-once-in-the-broker">Exactly once in the broker</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

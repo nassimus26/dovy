@@ -32,7 +32,11 @@ internal const ERR_INVALID_REQUEST: Int = 42
 internal const ERR_UNSUPPORTED_FOR_MESSAGE_FORMAT: Int = 43
 internal const ERR_OUT_OF_ORDER_SEQUENCE_NUMBER: Int = 45
 internal const ERR_INVALID_PRODUCER_EPOCH: Int = 47
+internal const ERR_INVALID_TXN_STATE: Int = 48
+internal const ERR_INVALID_PRODUCER_ID_MAPPING: Int = 49
 internal const ERR_INVALID_TRANSACTION_TIMEOUT: Int = 50
+internal const ERR_CONCURRENT_TRANSACTIONS: Int = 51
+internal const ERR_OPERATION_NOT_ATTEMPTED: Int = 55
 internal const ERR_KAFKA_STORAGE_ERROR: Int = 56
 internal const ERR_UNKNOWN_PRODUCER_ID: Int = 59
 internal const ERR_GROUP_ID_NOT_FOUND: Int = 69
@@ -56,6 +60,10 @@ internal const API_CREATE_TOPICS: Int = 19
 internal const API_DELETE_TOPICS: Int = 20
 internal const API_DELETE_RECORDS: Int = 21
 internal const API_INIT_PRODUCER_ID: Int = 22
+internal const API_ADD_PARTITIONS_TO_TXN: Int = 24
+internal const API_ADD_OFFSETS_TO_TXN: Int = 25
+internal const API_END_TXN: Int = 26
+internal const API_TXN_OFFSET_COMMIT: Int = 28
 internal const API_DESCRIBE_CONFIGS: Int = 32
 
 // An API the broker serves, with the versions it accepts. Every version
@@ -83,6 +91,10 @@ internal fun apis(): List<Api> = [
     Api(API_DELETE_TOPICS, 0, 3, 4),
     Api(API_DELETE_RECORDS, 0, 1, 2),
     Api(API_INIT_PRODUCER_ID, 0, 1, 2),
+    Api(API_ADD_PARTITIONS_TO_TXN, 0, 2, 3),
+    Api(API_ADD_OFFSETS_TO_TXN, 0, 2, 3),
+    Api(API_END_TXN, 0, 2, 3),
+    Api(API_TXN_OFFSET_COMMIT, 0, 2, 3),
     Api(API_DESCRIBE_CONFIGS, 0, 3, 4),
 ]
 
