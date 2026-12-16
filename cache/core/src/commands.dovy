@@ -100,6 +100,8 @@ pub fun commandTable(): List<CommandSpec> = [
     CommandSpec("lmove", 5, "write,denyoom", 1, 2, 1),
     CommandSpec("rpoplpush", 3, "write,denyoom", 1, 2, 1),
     CommandSpec("lmpop", -4, "write,movablekeys", 0, 0, 0),
+    CommandSpec("sort", -2, "write,denyoom,movablekeys", 1, 1, 1),
+    CommandSpec("sort_ro", -2, "readonly,movablekeys", 1, 1, 1),
     CommandSpec("blpop", -3, "write,blocking", 1, -2, 1),
     CommandSpec("brpop", -3, "write,blocking", 1, -2, 1),
     CommandSpec("blmove", 6, "write,denyoom,blocking", 1, 2, 1),
@@ -276,6 +278,17 @@ fun movableKeys(name: String, args: List<Bytes>): List<Bytes> {
     match name {
         "lmpop" | "sintercard" | "zmpop" | "zunion" | "zinter" | "zdiff" | "zintercard" | "fcall" | "fcall_ro" | "eval" | "evalsha" -> return counted(args, if name == "fcall" or name == "fcall_ro" or name == "eval" or name == "evalsha" { 2 } else { 1 })
         "blmpop" | "bzmpop" -> return counted(args, 2)
+        "sort" | "sort_ro" -> {
+            var out = [args[1]]
+            var i = 2
+            while i + 1 < args.count {
+                if (args[i].decodeUtf8() ?? "").upper() == "STORE" {
+                    out.add(args[i + 1])
+                }
+                i += 1
+            }
+            return out
+        }
         "zunionstore" | "zinterstore" | "zdiffstore" -> {
             var out = [args[1]]
             out.addAll(counted(args, 2))

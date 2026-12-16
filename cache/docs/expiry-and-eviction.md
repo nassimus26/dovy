@@ -21,9 +21,9 @@ Time is measured on the monotonic clock, so a change of the system's wall clock 
 
 `Cache(size = n)` keeps at most `n` entries. Past that, putting a new entry evicts the least recently used one. Reading an entry with `get` or `getOrLoad` marks it as recently used; `peek` and `containsKey` read without marking it. `stats().evictions` counts the entries evicted.
 
-## Eviction under a memory budget (planned, server)
+## Eviction under a memory budget (server)
 
-> **Planned.** The server keeps every node under a memory budget.
+> **Works on one node today** (`--maxmemory`, `--maxmemory-policy`). The server keeps every node under a memory budget.
 
 | Setting | Effect |
 |---|---|

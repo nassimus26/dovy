@@ -1,0 +1,121 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Layout (30.4): constraints in, sizes out. Text is 7 dp a character at
+// the body size of 14 and 17.5 dp tall, until shaping lands.
+
+test "a row places its children side by side with its gap" {
+    let screen = render(width = 400, height = 300) {
+        Row(gap = 10.dp) {
+            Text("ab", modifier = Modifier.id("a"))
+            Text("cdef", modifier = Modifier.id("b"))
+        }
+    }
+    expect(screen.find(byId("a"))).toHaveBounds(0, 0, 14, 17.5)
+    expect(screen.find(byId("b"))).toHaveBounds(24, 0, 28, 17.5)
+}
+
+fun weighted() {
+    Row(modifier = Modifier.fillWidth()) {
+        Text("ab", modifier = Modifier.id("fixed"))
+        Spacer(modifier = Modifier.weight(1) + Modifier.id("one"))
+        Spacer(modifier = Modifier.weight(3) + Modifier.id("three"))
+    }
+}
+
+test "weights share what a row leaves, and right-to-left mirrors it" {
+    let ltr = render(width = 414, height = 100, content = weighted)
+    expect(ltr.find(byId("fixed"))).toHaveBounds(0, 0, 14, 17.5)
+    expect(ltr.find(byId("one"))).toHaveBounds(14, 0, 100, 0)
+    expect(ltr.find(byId("three"))).toHaveBounds(114, 0, 300, 0)
+    let rtl = render(width = 414, height = 100, rtl = true, content = weighted)
+    expect(rtl.find(byId("fixed"))).toHaveBounds(400, 0, 14, 17.5)
+    expect(rtl.find(byId("three"))).toHaveBounds(0, 0, 300, 0)
+}
+
+test "padding and fixed sizes come from modifiers, not wrappers" {
+    let screen = render(width = 400, height = 300) {
+        Column(gap = 4.dp, modifier = Modifier.padding(8.dp)) {
+            Text("x", modifier = Modifier.id("x"))
+            Spacer(modifier = Modifier.size(50.dp, 20.dp) + Modifier.id("box"))
+        }
+    }
+    expect(screen.find(byId("x"))).toHaveBounds(8, 8, 7, 17.5)
+    expect(screen.find(byId("box"))).toHaveBounds(8, 29.5, 50, 20)
+}
+
+test "a grid sizes fixed, automatic and fraction columns, with spans" {
+    let screen = render(width = 300, height = 300) {
+        Grid(columns = [Track.Fixed(50), Track.Auto, Track.Fr(1)], gap = 10.dp, rowGap = 5.dp) {
+            Text("a", modifier = Modifier.id("a"))
+            Text("bbbb", modifier = Modifier.id("b"))
+            Text("c", modifier = Modifier.id("c"))
+            Text("wide", modifier = Modifier.span(columns = 2) + Modifier.id("d"))
+            Text("e", modifier = Modifier.id("e"))
+        }
+    }
+    expect(screen.find(byId("a"))).toHaveBounds(0, 0, 50, 17.5)
+    expect(screen.find(byId("b"))).toHaveBounds(60, 0, 28, 17.5)
+    expect(screen.find(byId("c"))).toHaveBounds(98, 0, 202, 17.5)
+    expect(screen.find(byId("d"))).toHaveBounds(0, 22.5, 88, 17.5)
+    expect(screen.find(byId("e"))).toHaveBounds(98, 22.5, 202, 17.5)
+}
+
+test "a flow wraps its children into lines" {
+    let screen = render(width = 100, height = 300) {
+        Flow(gap = 10.dp, modifier = Modifier.fillWidth()) {
+            for i in 0..<4 {
+                key(i) {
+                    Spacer(modifier = Modifier.size(40.dp, 10.dp) + Modifier.id("s$i"))
+                }
+            }
+        }
+    }
+    expect(screen.find(byId("s1"))).toHaveBounds(50, 0, 40, 10)
+    expect(screen.find(byId("s2"))).toHaveBounds(0, 20, 40, 10)
+}
+
+test "text wraps at spaces within its width" {
+    let screen = render(width = 70, height = 300) {
+        Text("one two three", modifier = Modifier.id("t"))
+    }
+    expect(screen.find(byId("t"))).toHaveBounds(0, 0, 49, 35)
+}
+
+test "a split shares its space by ratio" {
+    let screen = render(width = 400, height = 200) {
+        Split(ratio = 0.25) {
+            Text("left", modifier = Modifier.id("l"))
+            Text("right", modifier = Modifier.id("r"))
+        }
+    }
+    expect(screen.find(byId("l"))).toHaveBounds(0, 0, 100, 200)
+    expect(screen.find(byId("r"))).toHaveBounds(100, 0, 300, 200)
+}
+
+@View
+fun Measured() {
+    let width = state(f32(0))
+    Column {
+        Text("measure me", modifier = Modifier.onLayout { b -> width.value = b.w })
+        Text("width ${width.value}")
+    }
+}
+
+test "state set in onLayout lays the window out again in the same frame" {
+    let screen = render { Measured() }
+    expect(screen.find(byText("width 70"))).toFindOne()
+    assert(screen.window.frames == 1)
+    assert(screen.problems().isEmpty)
+}
+
+@View
+fun Unsettled() {
+    let n = state(0)
+    Text("n ${n.value}", modifier = Modifier.onLayout { b -> n.value += 1 })
+}
+
+test "layout that does not settle is reported, and the frame still ends" {
+    let screen = render { Unsettled() }
+    assert(screen.problems().contains("layout did not settle within four passes"))
+}

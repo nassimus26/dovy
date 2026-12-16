@@ -81,6 +81,10 @@ pub struct TestArgs {
     /// this seed picks, which replays a failure `--race` found.
     #[arg(long, value_name = "SEED", conflicts_with = "race")]
     pub schedule: Option<i64>,
+    /// Write the golden images that `toMatchGolden` compares with, instead
+    /// of comparing (chapter 30.12).
+    #[arg(long)]
+    pub update_goldens: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -201,6 +205,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     // `--release` tests the optimized build (19.12), where
     // `@When(profile = "release")` holds (12.7).
     dovy_hir::facts::set_release(args.release);
+    crate::set_cpu_features(args.release, None);
     let deps = project::DepOptions { offline, dev: true, ..Default::default() };
     let tmp = std::env::temp_dir().join("dovy-test");
     let target = crate::targets::current();
@@ -319,6 +324,9 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     };
     if coverage {
         command.env("DOVY_COVERAGE_OUT", &keys_file);
+    }
+    if args.update_goldens {
+        command.env("DOVY_UPDATE_GOLDENS", "1");
     }
     let mut child = command
         .current_dir(&root)

@@ -77,7 +77,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 ## Dovy-Cache documentation
 
 - [Overview](https://dovy.cc/dovy-cache/overview.md): Dovy-Cache is an in-memory data store written in Dovy.
-- [Getting started](https://dovy.cc/dovy-cache/getting-started.md): This page starts with what works today, a cache inside a Dovy program, and then shows how the Dovy-Cache server will be run and reached once it is built.
+- [Getting started](https://dovy.cc/dovy-cache/getting-started.md): This page starts with a cache inside a Dovy program, and then runs the Dovy-Cache server and reaches it with a Redis client.
 - [Data types](https://dovy.cc/dovy-cache/data-types.md): Dovy-Cache keeps the data types of Redis, with the same commands and the same semantics, so a client written for Redis gets the answers it expects.
 - [Expiry and eviction](https://dovy.cc/dovy-cache/expiry-and-eviction.md): A cache forgets on purpose: entries expire after a time to live, and when memory runs short the least useful entries are evicted.
 - [Transactions and scripts](https://dovy.cc/dovy-cache/transactions-and-scripts.md): Dovy-Cache runs several commands as one step in two ways: Redis's transactions, MULTI and EXEC with optimistic WATCH, and scripts, which are Dovy functions instead of Lua.
@@ -86,7 +86,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Caching in services](https://dovy.cc/dovy-cache/caching-in-services.md): Most caching in an application is a function whose results are worth keeping.
 - [Commands](https://dovy.cc/dovy-cache/commands.md): The Redis commands Dovy-Cache answers, by group.
 - [API reference](https://dovy.cc/dovy-cache/api-reference.md): The cache package of the standard library, which works today.
-- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is planned: 0% of its server is built (checked on 2026-12-15).
+- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is about 67% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, fails over, and grows and heals by itself.
 
 ## Dovy-Stream documentation
 
@@ -100,7 +100,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Operations](https://dovy.cc/dovy-stream/operations.md): What there will be to set, watch and plan for when Dovy-Stream runs in production.
 - [Compatibility](https://dovy.cc/dovy-stream/compatibility.md): The Kafka protocol APIs the broker answers.
 - [API reference](https://dovy.cc/dovy-stream/api-reference.md): The kafka package, which works today.
-- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 59% built (checked on 2026-12-16).
+- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 80% built (checked on 2026-12-16).
 
 ## Dovy-AI documentation
 
@@ -112,10 +112,11 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Training](https://dovy.cc/dovy-ai/training.md): How to feed a model and run its training loop well: batches loaded on fibers, learning-rate schedules, gradient clipping and mixed precision.
 - [Memory](https://dovy.cc/dovy-ai/memory.md): A training step's peak memory decides the largest batch and model that fit.
 - [Parallel and distributed](https://dovy.cc/dovy-ai/parallel-and-distributed.md): Dovy-AI trains on every core of a machine and on the machines of a cluster, with the same result as training on the whole batch at once.
+- [Classical machine learning](https://dovy.cc/dovy-ai/classical-machine-learning.md): The learn package is classical machine learning for scikit-learn users, written in Dovy over tensor: the same estimators with the same parameters, fit and predict, transformers, Pipeline, cross-validation and metrics.
 - [From PyTorch and Python](https://dovy.cc/dovy-ai/from-pytorch-and-python.md): Most models and most data work start in Python.
 - [GPU](https://dovy.cc/dovy-ai/gpu.md): Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.
 - [API reference](https://dovy.cc/dovy-ai/api-reference.md): The packages of Dovy-AI that work today, with their main declarations.
-- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 35% done (checked on 2026-12-15).
+- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 43% done (checked on 2026-12-16).
 
 ## Dovy-UI documentation
 
@@ -131,7 +132,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [The web](https://dovy.cc/dovy-ui/the-web.md): On the web, a Dovy-UI application compiles to WebAssembly and draws into a canvas with the same renderer as every other platform.
 - [Testing and tools](https://dovy.cc/dovy-ui/testing-and-tools.md): A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.
 - [API reference](https://dovy.cc/dovy-ui/api-reference.md): The ui package as it is specified in chapter 30 of the specification and used in the user interfaces guide.
-- [Status](https://dovy.cc/dovy-ui/status.md): Dovy-UI, step 5.5 of the roadmap, is planned: 0% is built (checked on 2026-12-15).
+- [Status](https://dovy.cc/dovy-ui/status.md): Dovy-UI, step 5.5 of the roadmap, is being built (checked on 2026-12-16).
 
 ## Specification
 

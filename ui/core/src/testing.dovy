@@ -1,0 +1,297 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Component tests (30.12): `render { }` builds components in the test's
+// own process, headless, with no application; every action and every
+// `expect` runs the window to idle first, so a test never sleeps and
+// never waits for the screen to be still.
+
+import fs
+import os
+
+/// A window built for a test, and what a test does with it.
+pub class Screen(pub window: Window) : Expectable {
+    fun expectation(): QueryExpectation = QueryExpectation(Query(window, 0, 0, Finder([])), true)
+
+    /// The frame drawn by the CPU reference rasterizer.
+    pub fun image(): Image {
+        idle()
+        return window.rasterize()
+    }
+
+    /// Every element the finder finds.
+    pub fun find(f: Finder): Query = window.find(f)
+
+    /// A string finds by label, then by text.
+    pub fun get(text: String): Query = window.find(by(text))
+
+    /// The elements Tab visits, in order (30.9).
+    pub fun tabOrder(): TabOrder {
+        idle()
+        return TabOrder(window.tabStops().map { window.handle(it) })
+    }
+
+    pub fun pressTab() {
+        key(Key.Tab, false)
+    }
+
+    pub fun pressShiftTab() {
+        key(Key.Tab, true)
+    }
+
+    pub fun pressArrow(d: Direction) {
+        key(match d {
+            Direction.Left  -> Key.Left
+            Direction.Right -> Key.Right
+            Direction.Up    -> Key.Up
+            Direction.Down  -> Key.Down
+        }, false)
+    }
+
+    /// Presses a key, as the keyboard does: the focused element's own
+    /// keys, then commands, then default and cancel buttons.
+    pub fun press(k: Key) {
+        key(k, false)
+    }
+
+    /// Presses a key with modifiers: `screen.press(Mod + Key.S)`.
+    pub fun pressKeys(s: Shortcut) {
+        idle()
+        window.inWindow { window.pressShortcut(s) }
+        idle()
+    }
+
+    internal fun key(k: Key, shift: Bool) {
+        idle()
+        window.inWindow { window.pressShortcut(Shortcut(k, KeyMods(shift = shift))) }
+        idle()
+    }
+
+    /// The focused element, if any.
+    pub fun focused(): Handle? {
+        idle()
+        let e = window.focusedEl
+        return if e == 0 then null else window.handle(e)
+    }
+
+    /// Runs frames until nothing is left to do.
+    pub fun idle() {
+        window.settle()
+    }
+
+    /// Runs one frame.
+    pub fun frame() {
+        window.frame()
+    }
+
+    /// Resizes the window and lays it out again.
+    pub fun resize(width: f32, height: f32) {
+        window.width = width
+        window.height = height
+        window.relayout()
+        idle()
+    }
+
+    /// How many times the component named `name` ran (30.2).
+    pub fun reruns(name: String): Int = window.runs(name)
+
+    /// The memory of the window's tree (30.13).
+    pub fun memory(): MemoryReport {
+        idle()
+        return window.memory()
+    }
+
+    /// Problems found: layout loops, duplicate ids, focus numbering.
+    pub fun problems(): List<String> = window.diagnostics()
+}
+
+/// The Tab order of a window.
+pub value TabOrder(stops: List<Handle>) {
+    pub fun show(): String = "TabOrder(${labels()})"
+
+    /// The label of each stop, or its text.
+    pub fun labels(): List<String> = stops.map { it.label ?? it.text ?? "" }
+}
+
+/// Builds `content` in a window of `width` by `height` dp, runs it to
+/// idle, and returns the screen to test it through.
+pub fun render(
+    width: f32 = 800,
+    height: f32 = 600,
+    rtl: Bool = false,
+    content: () -> Unit,
+): Screen {
+    let w = Window("test", content)
+    w.width = width
+    w.height = height
+    w.rtl = rtl
+    w.testing = true
+    w.settle()
+    return Screen(w)
+}
+
+/// Expectations about what a query finds (30.12); each runs the window to
+/// idle first and fails the test with what was found instead.
+pub fun expect<S: Expectable>(subject: S): QueryExpectation = subject.expectation()
+
+/// What `expect` takes: a query, or a whole screen.
+pub trait Expectable {
+    fun expectation(): QueryExpectation
+}
+
+pub class QueryExpectation(internal var q: Query, internal var whole: Bool = false) {
+    internal fun found(): List<u32> {
+        q.window.settle()
+        return q.evaluate()
+    }
+
+    internal fun near(): String {
+        let xs = found()
+        return if xs.isEmpty then "nothing" else xs.map { q.window.describe(it) }.join(", ")
+    }
+
+    pub fun toFindOne() {
+        let n = found().count
+        if n != 1 {
+            fail("expected one element, found ${near()}")
+        }
+    }
+
+    pub fun toFindNone() {
+        if not found().isEmpty {
+            fail("expected nothing, found ${near()}")
+        }
+    }
+
+    pub fun toFind(n: Int) {
+        if found().count != n {
+            fail("expected $n elements, found ${near()}")
+        }
+    }
+
+    pub fun toFindAtLeast(n: Int) {
+        if found().count < n {
+            fail("expected at least $n elements, found ${near()}")
+        }
+    }
+
+    internal fun one(): u32 {
+        let xs = found()
+        if xs.count != 1 {
+            fail("expected one element, found ${near()}")
+        }
+        return xs[0]
+    }
+
+    pub fun toHaveText(text: String) {
+        let e = one()
+        let t = q.window.textOf(e)
+        if t != text {
+            fail("expected the text \"$text\", found \"${t ?? ""}\"")
+        }
+    }
+
+    pub fun toBeDisabled() {
+        if q.window.isEnabled(one()) {
+            fail("expected ${near()} to be disabled")
+        }
+    }
+
+    pub fun toBeEnabled() {
+        if not q.window.isEnabled(one()) {
+            fail("expected ${near()} to be enabled")
+        }
+    }
+
+    pub fun toBeFocused() {
+        let e = one()
+        if q.window.focusedEl != e {
+            let f = q.window.focusedEl
+            let other = if f == 0 then "nothing" else q.window.describe(f)
+            fail("expected ${near()} to be focused, but $other is")
+        }
+    }
+
+    pub fun toBeVisible() {
+        if q.window.isHidden(one()) {
+            fail("expected ${near()} to be visible")
+        }
+    }
+
+    pub fun toBeHidden() {
+        if not q.window.isHidden(one()) {
+            fail("expected ${near()} to be hidden")
+        }
+    }
+
+    /// The element's box in the window, in dp.
+    pub fun toHaveBounds(x: f32, y: f32, w: f32, h: f32) {
+        let b = q.window.boundsOf(one())
+        if b.x != x or b.y != y or b.w != w or b.h != h {
+            fail("expected bounds ($x, $y, $w, $h), found (${b.x}, ${b.y}, ${b.w}, ${b.h})")
+        }
+    }
+}
+
+extend QueryExpectation {
+    /// The pixels of the screen, or of the one element found, match the
+    /// golden image `name` under `goldens/`, drawn by the CPU reference
+    /// rasterizer, identical on every machine (30.12). Elements that
+    /// `mask` finds are painted over first. `dovy test --update-goldens`
+    /// writes the images instead; a mismatch writes the image drawn
+    /// and a difference image under `goldens/failures/`.
+    pub fun toMatchGolden(name: String, mask: List<Finder> = []) {
+        let w = self.q.window
+        w.settle()
+        var img = w.rasterize()
+        if not self.whole {
+            let xs = self.q.evaluate()
+            if xs.count != 1 {
+                fail("a golden image of one element, found ${self.near()}")
+            }
+            img = img.crop(w.boundsOf(xs[0]))
+        }
+        let origin = if self.whole then Rect(0, 0, 0, 0) else w.boundsOf(self.q.evaluate()[0])
+        for f in mask {
+            for e in w.findIn(w.root, f) {
+                let b = w.boundsOf(e)
+                img.mask(Rect(b.x - origin.x, b.y - origin.y, b.w, b.h))
+            }
+        }
+        checkGolden(img, name)
+    }
+}
+
+// Compares `img` with the golden file `name`, or writes it.
+internal fun checkGolden(img: Image, name: String) {
+    let dir = os.env("DOVY_GOLDENS") ?? "goldens"
+    let path = "$dir/$name"
+    let png = img.png()
+    if os.env("DOVY_UPDATE_GOLDENS") == "1" {
+        writeFile(path, png)
+        return
+    }
+    if not fs.exists(path) {
+        fail("no golden image `$path`: `dovy test --update-goldens` writes it")
+    }
+    let bytes = fs.readBytes(path).ok() ?? fail("cannot read `$path`")
+    let golden = Image.fromPng(bytes) ?? fail("`$path` is not a PNG image this reader takes")
+    let n = img.differences(golden)
+    if n == 0 {
+        return
+    }
+    let stem = if name.endsWith(".png") then name.dropLast(4) else name
+    writeFile("$dir/failures/$stem.png", png)
+    writeFile("$dir/failures/$stem-diff.png", img.diffWith(golden).png())
+    let what =
+        if n < 0 then "has another size (${img.width} by ${img.height}, the golden ${golden.width} by ${golden.height})" else "differs in $n pixels"
+    fail("the image $what from `$path`; see `$dir/failures/$stem.png` and `$stem-diff.png`")
+}
+
+internal fun writeFile(path: String, bytes: Bytes) {
+    let slash = path.lastIndexOf("/")
+    if slash != null {
+        _ = fs.createDir(path.slice(StrIndex(0), slash), parents = true)
+    }
+    fs.writeBytes(path, bytes).ok() ?? fail("cannot write `$path`")
+}

@@ -7,7 +7,7 @@
 
 // What a command runs against: one database, the time in milliseconds
 // and the protocol of the connection.
-pub value Cx(pub db: Db, pub now: Int, pub proto: Int)
+pub value Cx(pub db: Db, pub now: Int, pub proto: Int, pub limits: EncodingLimits = EncodingLimits())
 
 // An argument as an option word, in upper case.
 pub fun word(b: Bytes): String = (b.decodeUtf8() ?? "").upper()
