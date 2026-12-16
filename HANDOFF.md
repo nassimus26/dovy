@@ -556,9 +556,21 @@ that compares their dumps.
    Fixed on the way in hir/packages.dovy (`item`): a function of a
    test file that named a private type of its project in its signature
    was refused by `dovyc` alone (19.2).
-   Every command of `dovy` is now in `dovyc`. Still only in `dovy`:
-   `check --watch` and `check --effects NAME` (both CLAIMED 16 Dec by
-   the thread on branch `claude/project-thread-sv90ll`).
+   `dovyc check --effects NAME` and `dovyc check --watch` are done
+   (16 Dec): `effectsReport` in compiler/src/check/effects.dovy
+   (`report` of effects.rs; asked through `Layout.effectsOf`) and
+   `watched` in compiler/src/build.dovy over the incremental `Session`,
+   which now keeps the errors of its last check (`Session.errors`).
+   Test `dovyc_explains_effects_and_watches_as_dovy_does`
+   (selfhost_unit). Every command and option of `dovy` is now in
+   `dovyc`. Known difference, open: the Dovy session reuses fewer
+   bodies than the Rust one, because `bodyKey` of
+   compiler/src/check/incremental.dovy keys five kinds of bodies and
+   `key` of incremental.rs all of them (lazy globals and their getters,
+   generated members, field getters, parent initializers, setters):
+   after an edit of one body `dovy check --watch` checks 1 body and
+   `dovyc check --watch` about 134, all of the prelude and small. The
+   results are the same.
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
@@ -897,8 +909,16 @@ that compares their dumps.
    batch read the segment (cache `SegmentCache`); `tierNow()` for tests.
    Partition Raft logs are compacted with snapshots (`snapshot.dovy`,
    every `snapshotEvery` entries and right after each Tier), installed by
-   replicas behind them. Left, in order: simulated fault runs, Kafka
-   clients' own suites, benchmarks against Kafka (in the cloud).
+   replicas behind them. Simulated fault runs (`sim_test.dovy`, 16 Dec):
+   three brokers on `cluster.simulate` under `deterministic(seed)`, using
+   `StreamOptions(listen = false)` and `StreamServer.call(api, version,
+   body)` in place of sockets; a run replays across processes only with
+   the same `DOVY_HASH_SEED`. To sweep seeds, run the chaos function for one
+   seed per process (a test has a 60 s real-time limit). Topics now store
+   their replication factor (`Topic.replication`); `watchMembers` runs
+   `rebalanceReplicas` (with `trimSurplus`) and `syncVoters` every 5 s.
+   Left, in order: Kafka clients' own suites, benchmarks against Kafka (in
+   the cloud).
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
