@@ -768,6 +768,27 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 
 Status: `@Transactional` is implemented on methods of a class with a `sql.Database` field: the method's body moves to a private `__tx_<name>` and the method runs it through `Database.run`, so calls from inside the class go through the transaction too. `Required`, `Nested` (a savepoint), `Mandatory`, `Supports`, `NotSupported` and `Never` are honoured, and `readOnly` refuses writes with an error. A function that is not a method, a class with no database and a method not returning `Result<T>` are compile errors. Not yet: `RequiresNew` (it needs a second connection, a compile error for now), `isolation` and `timeout` (accepted, not applied), and `@Retry` on a transaction.
 
+### Replicating between databases
+
+With one database per service, a table owned by one service is often needed, whole or in part, in the databases of others. Dovy-DB keeps such copies itself: a replication keeps a table of another database equal to the result of a query over this one, whatever that query does (a whole table, some columns, computed columns, a filter, joins of several tables, groups with aggregates), from a backfill at one commit and then after every commit, exactly once and in commit order ([Replicating between databases](../db/docs/cross-database-replication.md), under CC BY-NC-SA 4.0 like this chapter).
+
+```sql
+create replication customers_for_billing
+  to 'postgresql://sync@billing-db:5432/billing'
+  into customers (key id)
+  as select c.id, c.name, lower(c.email) as email, a.city
+     from customers c left join addresses a on a.id = c.address_id
+     where c.active
+```
+
+- **Results, not events.** For each source commit the replication finds the keys of the result the commit can change (the query restricted to each changed row, before and after the commit), computes those rows at the commit, and writes them, with the deletions of the keys that left the result, to the target. The target receives rows, never increments, so writing a batch twice gives the same table.
+- **Exactly once, in order.** The source commit token is written to the target (its `dovy_replication` table) in the same transaction as the rows, and the replication goes on from the target's token after any crash; a slot on the source keeps the log and the row versions after it. After each target commit the target holds the query's result at one source commit, and those commits only move forward.
+- **Schema changes** of the tables the query reads stop the replication at their commit, plan the query again, and resync the target (only the rows that differ are written); a result that gains columns adds them to the target (`on_schema_change = 'evolve'`), and a query that no longer runs stops it with state `failed` until `alter replication ... as select ...`.
+- **Lag** is a view, `dovy_replications` (state, applied and newest source tokens, commits behind, `lag_ms`, rows written, the slot's retained bytes, the last error), and `Replications.status()` in a program.
+- **In a program**, `dovydb_replicate.Replications.start(db)` runs the replications defined in a database's catalog; `Replication(...)` runs one without SQL and takes a `transform` function from each result row to the row written. Targets implement the trait `ReplicationTarget` (read the token held for a replication; write rows, deletions and the token at once): `DatabaseTarget` for a Dovy-DB database in the same program, `SqlTarget` for a Dovy-DB or PostgreSQL server through the `postgres` driver (24.6).
+
+Status: specified on 2026-12-16; being built in `db/replicate`.
+
 ## 24.7 Caching, scheduling and resilience
 
 ```kotlin dovy
