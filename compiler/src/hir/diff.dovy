@@ -1894,9 +1894,10 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             for t in s.params {
                 tensors = tensors or t.tensor
             }
-            if tensors and depth > 0 {
+            if tensors and depth > 0 and placeholder == "" {
                 return fail(SCALAR_BRANCHES)
             }
+            let held = initial(s.ret.tensor)
             next += 1
             let t = "__t$next"
             let pb = "__pb$next"
@@ -1923,7 +1924,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             let budgeted = not recompute and budget != ""
             let kept = "__kept$next"
             if recompute and depth > 0 {
-                hoisted.add("var $t: ${dtyText(s.ret)} = 0.0")
+                hoisted.add("var $t: ${dtyText(s.ret)} = $held")
                 forward.add("$t = $path($list)")
             } else if recompute {
                 forward.add("let $t = $path($list)")
@@ -1938,7 +1939,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 let inBranch = depth > 0
                 var value = t
                 if inBranch {
-                    hoisted.add("var $t: $ret = 0.0")
+                    hoisted.add("var $t: $ret = $held")
                     hoisted.add("var $kept: List<($ret) -> $grads> = []")
                     value = "__r$next"
                 }
@@ -1981,23 +1982,18 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             } else if depth == 0 {
                 forward.add("let ($t, $pb) = ${path}__vjp($list)")
             } else {
-                var n = 0
+                // Never called: the pullback is replaced when its branch runs.
+                var zeros: List<String> = []
                 for p in s.params {
                     if not dtyConstant(p) {
-                        n += 1
+                        zeros.add(initial(p.tensor))
                     }
                 }
                 let ret = dtyText(s.ret)
                 let gty = gradsType(s.params)
-                var zeros: List<String> = []
-                var z = 0
-                while z < n {
-                    zeros.add("0.0")
-                    z += 1
-                }
-                let zeroText = if n == 1 then "0.0" else "(${zeros.join(", ")})"
+                let zeroText = if zeros.count == 1 then zeros[0] else "(${zeros.join(", ")})"
                 let whole = "__r$next"
-                hoisted.add("var $t: $ret = 0.0")
+                hoisted.add("var $t: $ret = $held")
                 hoisted.add("var $pb: ($ret) -> $gty = { __s: $ret -> $zeroText }")
                 forward.add("let $whole = ${path}__vjp($list)")
                 forward.add("$t = $whole.0")
