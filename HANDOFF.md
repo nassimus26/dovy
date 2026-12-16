@@ -833,18 +833,17 @@ that compares their dumps.
    replayed or remapped), the gate machines and per-merge runs.
 
 8. **5.3 Dovy-Stream** (cloud thread, 15 Dec; `stream/`). Done: the
-   broker (`stream/broker`, package `dovystream`) answers 27 Kafka APIs;
-   Produce 3-11, Fetch 4-12 (with KIP-227 fetch sessions, `fetch.dovy`),
-   Metadata 0-12, ListOffsets 1-10, FindCoordinator 0-6, ApiVersions 0-4
-   and the flexible-only admin APIs (`admin.dovy`: DescribeCluster,
-   ListTransactions, DescribeTransactions, DescribeProducers) use codecs
+   broker (`stream/broker`, package `dovystream`) answers 27 Kafka APIs,
+   all in their flexible versions (versions in `codes.dovy` `apis()`),
+   Fetch with KIP-227 sessions (`fetch.dovy`), the flexible-only admin
+   APIs in `admin.dovy` (DescribeCluster, List/DescribeTransactions,
+   DescribeProducers). Every handler reads and writes through codecs
    generated from Kafka 4.4's JSON schemas: `python3
    stream/tools/kafka_messages.py DIR` (DIR = `common/message` extracted
    from kafka-clients-4.4.0.jar) writes `messages.dovy`; add a message to
-   its MESSAGES list to get its codec. The group, offset, topic and
-   transaction-writing APIs are still hand-written in non-flexible
-   versions. No topic IDs yet (all zero), so Fetch 13+ and Produce 12+
-   are not offered. Keeps
+   its MESSAGES list to get its codec. Not offered yet: topic IDs (all
+   zero, so Fetch 13+, Produce 12+), KIP-890 transactions v2
+   (InitProducerId 5, EndTxn 4+), KIP-848 ConsumerGroupHeartbeat. Keeps
    each record batch as one Dovy-DB key (`"b" topic 0 partition offset`),
    and runs alone (`StreamServer.start`) or as a cluster
    (`StreamServer.startCluster`, `cluster.dovy`): each partition a Raft
@@ -875,8 +874,7 @@ that compares their dumps.
    compaction (`compact.dovy`, codecs in `codecs.dovy`: LZ4 frame and
    Snappy decoded locally) cleans each replica's copy on its own.
    `stream/tests/sessions.py` checks fetch sessions with raw requests.
-   Left, in order: flexible versions of the remaining APIs, tiered
-   storage, simulated fault runs, Kafka clients' own suites, benchmarks
+   Left, in order: tiered storage, simulated fault runs, Kafka clients' own suites, benchmarks
    against Kafka (in the cloud).
 
 ## Deploying dovy.cc
