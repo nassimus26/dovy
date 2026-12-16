@@ -105,7 +105,7 @@
 <h1>Commands</h1>
 <p class="hero-lead">The Redis commands Dovy-Cache answers, by group. The goal is that Redis clients' own test suites pass against it; a command not listed here is answered with an error that names it, never silently ignored.</p>
 </header>
-<div class="note"><strong>Planned.</strong> This is the command set specified for the server, which is not built yet.</div>
+<div class="note"><strong>Works on one node today</strong>: 209 commands, listed by <code>COMMAND</code>, with Redis's arity, flags and key positions. Cluster commands (<code>CLUSTER ...</code>, <code>ASKING</code>, <code>READONLY</code>) come with the cluster.</div>
 <h2 id="protocol">Protocol</h2>
 <p>RESP2 and RESP3 on the same port. <code>HELLO 3</code> switches a connection to RESP3, with maps, sets, doubles, push messages and client-side caching (<code>CLIENT TRACKING</code>). TLS and <code>AUTH</code> with users and ACLs (<code>ACL SETUSER</code>, <code>ACL WHOAMI</code>) are supported.</p>
 <h2 id="by-group">By group</h2>

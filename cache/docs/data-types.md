@@ -2,7 +2,7 @@
 
 Dovy-Cache keeps the data types of Redis, with the same commands and the same semantics, so a client written for Redis gets the answers it expects.
 
-> **Planned.** The server and its data types are specified and not built yet. The in-process `Cache<K, V>` of the standard library, which works today, keeps typed Dovy values instead: see [API reference](api-reference.md).
+> **Works on one node today**: every type below, with the encodings Redis reports (`OBJECT ENCODING`). The in-process `Cache<K, V>` of the standard library keeps typed Dovy values instead: see [API reference](api-reference.md).
 
 | Type | What it holds | Typical commands |
 |---|---|---|

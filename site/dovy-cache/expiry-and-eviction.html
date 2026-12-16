@@ -116,8 +116,8 @@ print("${short.get("x")} ${short.get("forever")} ${short.stats().expirations}") 
 <p>Time is measured on the monotonic clock, so a change of the system's wall clock neither ends nor extends an entry's life. Under <code>test.clock</code>, expiry follows the virtual clock, so a test of expiry never waits.</p>
 <h2 id="eviction-by-size-works-today">Eviction by size (works today)</h2>
 <p><code>Cache(size = n)</code> keeps at most <code>n</code> entries. Past that, putting a new entry evicts the least recently used one. Reading an entry with <code>get</code> or <code>getOrLoad</code> marks it as recently used; <code>peek</code> and <code>containsKey</code> read without marking it. <code>stats().evictions</code> counts the entries evicted.</p>
-<h2 id="eviction-under-a-memory-budget-planned-server">Eviction under a memory budget (planned, server)</h2>
-<div class="note"><strong>Planned.</strong> The server keeps every node under a memory budget.</div>
+<h2 id="eviction-under-a-memory-budget-server">Eviction under a memory budget (server)</h2>
+<div class="note"><strong>Works on one node today</strong> (<code>--maxmemory</code>, <code>--maxmemory-policy</code>). The server keeps every node under a memory budget.</div>
 <div class="table"><table>
 <tr><th>Setting</th><th>Effect</th></tr>
 <tr><td><code>maxmemory</code></td><td>The node's budget, in bytes of keys, values and their overhead</td></tr>
@@ -137,7 +137,7 @@ print("${short.get("x")} ${short.get("forever")} ${short.stats().expirations}") 
 <ul>
 <li><a href="#time-to-live-works-today">Time to live (works today)</a></li>
 <li><a href="#eviction-by-size-works-today">Eviction by size (works today)</a></li>
-<li><a href="#eviction-under-a-memory-budget-planned-server">Eviction under a memory budget (planned, server)</a></li>
+<li><a href="#eviction-under-a-memory-budget-server">Eviction under a memory budget (server)</a></li>
 <li><a href="#statistics">Statistics</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
