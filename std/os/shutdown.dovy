@@ -26,8 +26,11 @@ pub enum Shutdown {
 /// the first request from then on.
 pub fun shutdownAsked(): Shutdown? = asked("")
 
-// `how` is "wait" from `awaitShutdown`: the reference interpreter, which
-// nothing asks to end, refuses to wait rather than wait for ever.
+// `how` is "wait" from `awaitShutdown`: the fiber parks until the program
+// is asked to end, and the request wakes it; it also comes back, with
+// nothing asked, when the fiber is cancelled and once an hour. The
+// reference interpreter, which nothing asks to end, refuses to wait
+// rather than wait for ever.
 fun asked(how: String): Shutdown? = match __fs(54, how, "") {
     "1" -> Shutdown.Interrupt
     "2" -> Shutdown.Terminate
@@ -52,7 +55,8 @@ pub fun awaitShutdown(): Shutdown {
         if by != null {
             return by
         }
-        __sleepFor(20ms)
+        // Where a cancellation ends the wait.
+        __sleepFor(0ms)
     }
     return Shutdown.Terminate
 }

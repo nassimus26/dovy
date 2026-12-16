@@ -3188,10 +3188,21 @@ fun main(args: List<String>) {
         return
     }
     print(os.shutdownAsked() == null)
+    // A time limit ends the wait, and a fiber cancelled while it waits
+    // leaves it.
+    print(timeout(50ms) { os.awaitShutdown() } == null)
+    let given = async { os.awaitShutdown() }
+    sleep(20ms)
+    given.cancel()
+    // Every fiber that waits is woken by the one request.
+    let others = [async { os.awaitShutdown() }, async { os.awaitShutdown() }]
     print("ready")
     let by = os.awaitShutdown()
     print(if by == Shutdown.Interrupt then "the user asked" else "the system asked")
     print(os.shutdownAsked() == by)
+    for other in others {
+        print((await other) == by)
+    }
     if args.contains("hang") {
         print("hanging")
         sleep(30s)
@@ -3283,11 +3294,31 @@ fn programs_end_in_order_when_asked() {
         let ending = build(who, "ending");
         for (signal, by) in [("TERM", "the system asked"), ("INT", "the user asked")] {
             let (mut child, mut reader, mut seen) = started(&ending, &[], "ready");
+            // A program that waits to be asked is woken by the request:
+            // it does not look again and again, so none of its threads
+            // runs meanwhile.
+            if cfg!(target_os = "linux") {
+                let switches = |id: u32| -> u64 {
+                    let mut all = 0;
+                    for task in std::fs::read_dir(format!("/proc/{id}/task")).unwrap().flatten() {
+                        let status = std::fs::read_to_string(task.path().join("status")).unwrap_or_default();
+                        for line in status.lines().filter(|l| l.contains("ctxt_switches")) {
+                            all += line.split_whitespace().last().unwrap().parse::<u64>().unwrap();
+                        }
+                    }
+                    all
+                };
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                let before = switches(child.id());
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let ran = switches(child.id()) - before;
+                assert!(ran < 6, "{who}: a waiting program ran {ran} times in 600 ms");
+            }
             send(signal, child.id());
             reader.read_to_string(&mut seen).unwrap();
             let status = child.wait().unwrap();
             assert_eq!(status.code(), Some(0), "{who} {signal}: {seen}");
-            assert_eq!(seen, format!("true\nready\n{by}\ntrue\nended in order\n"), "{who} {signal}");
+            assert_eq!(seen, format!("true\ntrue\nready\n{by}\ntrue\ntrue\ntrue\nended in order\n"), "{who} {signal}");
         }
         // Asked twice while it hangs: ended by the second, as a program
         // that never listened.
@@ -3305,7 +3336,7 @@ fn programs_end_in_order_when_asked() {
         reader.read_to_string(&mut seen).unwrap();
         let status = child.wait().unwrap();
         assert_eq!(status.signal(), Some(15), "{who} asked twice: {seen}");
-        assert_eq!(seen, "true\nready\nthe system asked\ntrue\nhanging\n", "{who}");
+        assert_eq!(seen, "true\ntrue\nready\nthe system asked\ntrue\ntrue\ntrue\nhanging\n", "{who}");
         // A program that does not listen ends at the first request.
         let (mut child, mut reader, mut seen) = started(&ending, &["deaf"], "ready");
         send("TERM", child.id());
