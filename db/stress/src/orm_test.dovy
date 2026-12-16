@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovydb.*
+
+@Timeout(300s)
+test "the service layer keeps the bank: @Transactional transfers, rollbacks half way, savepoints, @Version conflicts and vanishing clients" {
+    let r = orm(freshDir("t-orm"), OrmConfig(clients = 8, accounts = 12, duration = 3s))
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+    assert r.ok
+    assert r.counters["transfers"] ?? 0 > 20
+    assert r.counters["rolled back half way"] ?? 0 > 0
+    assert r.counters["fees rolled back in their savepoint"] ?? 0 > 0
+    assert r.counters["conflicts retried"] ?? 0 > 0
+}
