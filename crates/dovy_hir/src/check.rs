@@ -608,6 +608,13 @@ struct BodyCk<'a> {
     arg_modes: Vec<(bool, bool)>,
     /// The `@CallSite` arguments filled in this body so far.
     call_sites: u64,
+    /// The function's declaration, read for the sites of its calls of
+    /// wrapped components.
+    decl: Option<SyntaxNode>,
+    /// For each call in `decl`, by where it starts: its count among the
+    /// calls of the same function before it, arms of one `if` or `match`
+    /// counted from the same number (30.2).
+    site_counts: Option<std::collections::HashMap<u32, u64>>,
     /// The `lazy` parameters of the function: a read runs `Lazy.get`.
     lazy_locals: Vec<LocalId>,
     /// The `let`s declared without a value, with their written types.
@@ -725,6 +732,8 @@ impl<'a> BodyCk<'a> {
             c_varargs: false,
             arg_modes: Vec::new(),
             call_sites: 0,
+            decl: None,
+            site_counts: None,
             lazy_locals: Vec::new(),
             deferred: Vec::new(),
             loops: Vec::new(),
@@ -2188,6 +2197,7 @@ impl<'a> BodyCk<'a> {
     // ------------------------------------------------------------- bodies
 
     fn fun_body(&mut self, decl: &SyntaxNode) {
+        self.decl = Some(decl.clone());
         let params: Vec<(String, Ty, bool, bool)> = self.cx.hir.funcs[self.func.0 as usize]
             .params
             .iter()
@@ -7550,8 +7560,11 @@ impl<'a> BodyCk<'a> {
         let def = &self.cx.hir.funcs[func.0 as usize];
         let fname = def.name.clone();
         let generics = def.generics.clone();
-        let params: Vec<(String, Ty, bool)> =
-            def.params.iter().map(|p| (p.name.clone(), p.ty, p.default.is_some())).collect();
+        let params: Vec<(String, Ty, bool)> = def
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty, p.default.is_some() || p.name == crate::wrap::SITE_PARAM))
+            .collect();
         let inout: Vec<bool> = def.params.iter().map(|p| p.inout).collect();
         let kind = def.kind;
         let mut inf = Infer::new(&generics);
@@ -7794,7 +7807,34 @@ impl<'a> BodyCk<'a> {
     fn fill_call_sites(&mut self, func: FuncId, written: &mut Vec<(usize, ExprId)>, range: TextRange) {
         let n = self.cx.hir.funcs[func.0 as usize].params.len();
         for i in 0..n {
-            if written.iter().any(|(k, _)| *k == i) || !self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "CallSite") {
+            let hidden = self.cx.hir.funcs[func.0 as usize].params[i].name == crate::wrap::SITE_PARAM;
+            if written.iter().any(|(k, _)| *k == i)
+                || !(hidden || self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "CallSite"))
+            {
+                continue;
+            }
+            // A wrapped component's site: the calling function, the
+            // function called, and its count among such calls, so the only
+            // call in each arm of an `if` or `match` is one place (30.2).
+            if hidden {
+                if self.site_counts.is_none() {
+                    let mut out = std::collections::HashMap::new();
+                    if let Some(d) = self.decl.clone() {
+                        site_walk(&d, &mut std::collections::HashMap::new(), &mut out);
+                    }
+                    self.site_counts = Some(out);
+                }
+                let k = self.site_counts.as_ref().and_then(|m| m.get(&u32::from(range.start())).copied()).unwrap_or(0);
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for b in self.cx.hir.funcs[self.func.0 as usize].name.bytes() {
+                    h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                }
+                for b in self.cx.hir.funcs[func.0 as usize].name.bytes() {
+                    h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                }
+                h = (h ^ k).wrapping_mul(0x100_0000_01b3);
+                let e = self.alloc(ExprKind::Lit(Lit::Int(i128::from(h as i64))), Ty::INT, range);
+                written.push((i, e));
                 continue;
             }
             let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -7851,8 +7891,12 @@ impl<'a> BodyCk<'a> {
         // parameter is a function and the lambda would otherwise land on
         // a parameter left to its default, or follow named arguments:
         // `retry(3) { ... }`, `retry(times = 3) { ... }` (chapter 3).
-        let to_last = extra.is_some() && variadic.is_none() && !self.c_varargs && params.len() > 1 && {
-            let last = params.len() - 1;
+        // A wrapped function's hidden call site is never written, so the
+        // last parameter is the one before it.
+        let sited = params.last().is_some_and(|p| p.0 == crate::wrap::SITE_PARAM);
+        let shown_len = if sited { params.len() - 1 } else { params.len() };
+        let to_last = extra.is_some() && variadic.is_none() && !self.c_varargs && shown_len > 1 && {
+            let last = shown_len - 1;
             let written_positional = list.iter().filter(|x| x.0.is_none()).count();
             let named_seen = list.iter().any(|x| x.0.is_some());
             let last_is_fn = self.cx.hir.fn_of(params[last].1).is_some();
@@ -7873,7 +7917,7 @@ impl<'a> BodyCk<'a> {
             let a = &a;
             let start = self.body.exprs.len() as u32;
             let index = match name {
-                None if trailing_at == Some(at) => params.len() - 1,
+                None if trailing_at == Some(at) => shown_len - 1,
                 Some(n) => {
                     seen_named = true;
                     let n_text = n.text();
@@ -9379,5 +9423,48 @@ fn empty_literal(node: &SyntaxNode) -> bool {
             matches!(inner.as_slice(), [s] if s.kind() == EXPR_STMT && s.children().next().is_some_and(|e| empty_literal(&e)))
         }
         _ => false,
+    }
+}
+
+/// The count of each call in `node` among the earlier calls of the same
+/// callee, as written, the arms of an `if` or a `match` each counted from
+/// the count before it (30.2); by where each call starts.
+fn site_walk(
+    node: &SyntaxNode,
+    counts: &mut std::collections::HashMap<String, u64>,
+    out: &mut std::collections::HashMap<u32, u64>,
+) {
+    let kids: Vec<SyntaxNode> = node.children().collect();
+    let arms_from = match node.kind() {
+        IF_EXPR => 1,
+        MATCH_ARM_LIST => 0,
+        _ => kids.len(),
+    };
+    if node.kind() == CALL_EXPR
+        && let Some(callee) = kids.first()
+    {
+        let key: String =
+            callee.text().to_string().chars().filter(|c| !matches!(c, ' ' | '\n' | '\t' | '\r')).collect();
+        let k = counts.get(&key).copied().unwrap_or(0);
+        counts.insert(key, k + 1);
+        out.entry(u32::from(node.text_range().start())).or_insert(k);
+    }
+    for kid in &kids[..arms_from] {
+        site_walk(kid, counts, out);
+    }
+    if arms_from < kids.len() {
+        let before = counts.clone();
+        let mut merged = before.clone();
+        for arm in &kids[arms_from..] {
+            let mut c = before.clone();
+            site_walk(arm, &mut c, out);
+            for (key, v) in c {
+                let m = merged.entry(key).or_insert(0);
+                if v > *m {
+                    *m = v;
+                }
+            }
+        }
+        *counts = merged;
     }
 }

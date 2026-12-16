@@ -1226,7 +1226,7 @@ fn the_kafka_package_passes_its_tests() {
     let out = dovy(&root, &["test", "--group", "kafka"]);
     assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
     let both = stdout(&out) + &stderr(&out);
-    assert!(both.contains("7 passed, 0 failed"), "{both}");
+    assert!(both.contains("8 passed, 0 failed"), "{both}");
 }
 
 /// Dovy-DB's packages pass their tests (Phase 5): the storage engine's
@@ -1266,7 +1266,13 @@ fn module_selected(name: &str) -> bool {
 /// The modules each module may depend on besides `core`
 /// (docs/03-building-by-module.md). A module not listed depends on `core`
 /// only.
-const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["db-drivers"]), ("ai", &["db"])];
+const MODULE_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["db-drivers", "packages"]), ("ai", &["db"])];
+
+/// The modules a module's tests may use besides those: only as
+/// `[dev-dependencies]`, so that building the module never builds them.
+/// Dovy-Stream is built on Dovy-DB, and the database's replication into
+/// Kafka topics is tested against it.
+const MODULE_TEST_DEPENDENCIES: &[(&str, &[&str])] = &[("db", &["stream"])];
 
 /// The module a path of this repository is in: its first directory, or
 /// `packages` for the packaged drivers and clients.
@@ -1333,10 +1339,14 @@ fn modules_depend_only_on_what_they_declare() {
                     let Some(path) = dep.get("path").and_then(|p| p.as_str()) else { continue };
                     let target = e.path().join(path).canonicalize().unwrap_or_else(|_| e.path().join(path));
                     let Some(module) = module_of(&root, &target) else { continue };
+                    let in_tests = section == "dev-dependencies"
+                        && MODULE_TEST_DEPENDENCIES
+                            .iter()
+                            .any(|(m, deps)| *m == own && deps.contains(&module.as_str()));
                     assert!(
-                        module == own || allowed.contains(&module.as_str()),
+                        module == own || allowed.contains(&module.as_str()) || in_tests,
                         "{}: `{name}` is in the `{module}` module, which `{own}` does not declare \
-                         (MODULE_DEPENDENCIES in this test and docs/03-building-by-module.md)",
+                         (MODULE_DEPENDENCIES and MODULE_TEST_DEPENDENCIES in this test and docs/03-building-by-module.md)",
                         manifest.strip_prefix(&root).unwrap().display()
                     );
                 }
@@ -1470,7 +1480,12 @@ fn committed_lock_files_name_local_packages_by_relative_paths() {
     // a member.
     let whole = std::fs::read_to_string(root.join("dovy.lock")).unwrap();
     assert!(whole.matches("\"path+").count() > 10, "{whole}");
-    for member in ["db/server", "cache/server", "stream/broker"] {
-        assert!(!root.join(member).join("dovy.lock").exists(), "{member} keeps a lock file of its own");
+    for name in String::from_utf8_lossy(&listed.stdout).split('\0') {
+        let member =
+            ["packages/", "db-drivers/", "db/", "cache/", "stream/", "ui/", "ai/"].iter().any(|m| name.starts_with(m));
+        assert!(
+            !(member && name.ends_with("/dovy.lock")),
+            "{name}: a member of the workspace has no lock file of its own (12.6); a `dovy` built before the workspace's lock file wrote it: build `dovy` again and remove it"
+        );
     }
 }

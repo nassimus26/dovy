@@ -14,7 +14,7 @@ import hir.{closestName, NOT_YET, Program, FuncDef, FieldDef, Param, FuncKind, A
 import hir.{SOURCE_NONE, SOURCE_FUN, SOURCE_CONST, SOURCE_DEFAULT, SOURCE_CTOR, SOURCE_GENERATED, SOURCE_LAZY, SOURCE_LAZY_GETTER, SOURCE_FIELD_GETTER, SOURCE_PARENT_INIT, SOURCE_SCRIPT, SOURCE_TEST, SOURCE_SETTER, SOURCE_LAZY_FIELD}
 import hir.{ITEM_TRAIT, ITEM_ADT, ITEM_OTHER, ITEM_FUNC, ITEM_CONST, ITEM_ANNOTATION, ITEM_ALIAS}
 import hir.{MEMBER_FIELD, MEMBER_METHOD, MEMBER_GETTER, MEMBER_STATIC, MEMBER_VARIANT, MEMBER_STATIC_GETTER}
-import hir.{ON_PARAM}
+import hir.{ON_PARAM, SITE_PARAM}
 
 // Where a body stands: not started, being checked, or done.
 internal const NOT_STARTED: Int = 0
@@ -898,6 +898,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal var source: FuncSource = ck.cx.source(func)
     internal var file: Int = 0
     internal var tree: Tree = ck.cx.files[0]
+    // The function's declaration, read for the sites of its calls of
+    // wrapped components, and for each call there, by where it starts,
+    // its count among the calls of the same function before it (30.2).
+    internal var declNode: Int = -1
+    internal var siteCounts: Map<Int, Int>? = null
     // The type whose members are in scope, or -1.
     internal var selfAdt: Int = -1
     // The trait whose members are in scope, or -1.
@@ -1474,6 +1479,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun funBody(decl: Int) {
+        declNode = decl
         for p in def.params {
             let l = addLocal(p.name, p.ty, p.isInout, false)
             body.locals[l].isInout = p.isInout
@@ -7625,13 +7631,50 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             sites = found
         }
         let set = sites ?? return written
-        if set.isEmpty {
+        let sited = program.funcs[f].params.count > 0 and program.funcs[f].params[program.funcs[f].params.count - 1].name == SITE_PARAM
+        if set.isEmpty and not sited {
             return written
         }
         var items = written.items
         var places = written.places
         var i = 0
         while i < program.funcs[f].params.count {
+            // A wrapped component's site: the calling function, the
+            // function called, and its count among such calls, so the
+            // only call in each arm of an `if` or `match` is one place (30.2).
+            if not places.contains(i) and program.funcs[f].params[i].name == SITE_PARAM {
+                var counts = siteCounts
+                if counts == null {
+                    var out: Map<Int, Int> = [:]
+                    if declNode >= 0 {
+                        var seen: Map<String, Int> = [:]
+                        siteWalk(tree, declNode, &seen, &out)
+                    }
+                    siteCounts = out
+                    counts = out
+                }
+                let k = (counts ?? [:])[start] ?? 0
+                var h = -3750763034362895579
+                let name = program.funcs[func].name
+                var b = 0
+                while b < name.byteCount {
+                    h = (h ^ Int(name.byteAt(b))).wrappingMul(1099511628211)
+                    b += 1
+                }
+                let callee = program.funcs[f].name
+                b = 0
+                while b < callee.byteCount {
+                    h = (h ^ Int(callee.byteAt(b))).wrappingMul(1099511628211)
+                    b += 1
+                }
+                h = (h ^ k).wrappingMul(1099511628211)
+                let lit = alloc(E_LIT, INT, start, end)
+                lit.lit = Lit(L_INT, h, "")
+                items.add(body.exprs.count - 1)
+                places.add(i)
+                i += 1
+                continue
+            }
             if not places.contains(i) and set.contains(f * 4096 + i) {
                 var h = -3750763034362895579
                 let name = program.funcs[func].name
@@ -7705,8 +7748,11 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         var trailingAt = -1
         let cVar = cVarargs
         cVarargs = false
-        if extra >= 0 and variadic < 0 and not cVar and params.count > 1 {
-            let last = params.count - 1
+        // A wrapped function's hidden call site is never written, so the
+        // last parameter is the one before it.
+        let shownCount = if params.count > 0 and params[params.count - 1].name == SITE_PARAM then params.count - 1 else params.count
+        if extra >= 0 and variadic < 0 and not cVar and shownCount > 1 {
+            let last = shownCount - 1
             var writtenPositional = 0
             var namedSeen = false
             var namedLast = false
@@ -7723,7 +7769,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                 i += 1
             }
             let lastIsFn = isFn(params[last].ty)
-            if lastIsFn and not namedLast and writtenPositional < last and (namedSeen or (params[writtenPositional].fallback >= 0 and not isFn(params[writtenPositional].ty))) {
+            if lastIsFn and not namedLast and writtenPositional < last and (namedSeen or (defaulted(params[writtenPositional]) and not isFn(params[writtenPositional].ty))) {
                 trailingAt = names.count
             }
         }
@@ -7751,7 +7797,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             k += 1
             var index = -1
             if nameN < 0 and trailingAt == here {
-                index = params.count - 1
+                index = shownCount - 1
             } else if nameN >= 0 {
                 seenNamed = true
                 let n = tree.textOf(nameN)
@@ -7959,7 +8005,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             var missing: List<String> = []
             var i = 0
             while i < params.count {
-                if given[i] < 0 and params[i].fallback < 0 {
+                if given[i] < 0 and not defaulted(params[i]) {
                     missing.add("`${params[i].name}`")
                 }
                 i += 1
@@ -8665,5 +8711,57 @@ extend BodyCk {
         e.b = first
         e.c = self.body.locals.count
         return self.body.exprs.count - 1
+    }
+}
+
+// Whether a call may leave the parameter out: it has a default, or it is
+// a wrapped function's hidden call site, filled by the call.
+internal fun defaulted(p: Param): Bool = p.fallback >= 0 or p.name == SITE_PARAM
+
+// The count of each call in the element `node` of `tree` among the earlier
+// calls of the same callee, as written, the arms of an `if` or a `match`
+// each counted from the count before it (30.2); by where each call starts.
+internal fun siteWalk(tree: Tree, node: Int, counts: inout Map<String, Int>, out: inout Map<Int, Int>) {
+    let kids = tree.nodes(node)
+    var armsFrom = kids.count
+    if tree.kinds[node] == Kind.IF_EXPR {
+        armsFrom = 1
+    } else if tree.kinds[node] == Kind.MATCH_ARM_LIST {
+        armsFrom = 0
+    }
+    if tree.kinds[node] == Kind.CALL_EXPR and kids.count > 0 {
+        var key = StringBuilder()
+        for c in tree.textOf(kids[0]).chars() {
+            if c != ' ' and c != '\n' and c != '\t' and c != '\r' {
+                key.append("$c")
+            }
+        }
+        let name = key.build()
+        let k = counts[name] ?? 0
+        counts[name] = k + 1
+        let at = tree.starts[node]
+        if out[at] == null {
+            out[at] = k
+        }
+    }
+    var i = 0
+    while i < armsFrom and i < kids.count {
+        siteWalk(tree, kids[i], &counts, &out)
+        i += 1
+    }
+    if armsFrom < kids.count {
+        let before = counts
+        var merged = before
+        while i < kids.count {
+            var c = before
+            siteWalk(tree, kids[i], &c, &out)
+            for (key, v) in c {
+                if v > (merged[key] ?? 0) {
+                    merged[key] = v
+                }
+            }
+            i += 1
+        }
+        counts = merged
     }
 }

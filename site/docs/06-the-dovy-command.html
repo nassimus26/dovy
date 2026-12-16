@@ -197,7 +197,7 @@ hello, Dana</code></pre></div>
 <h2 id="test-format-and-document">Test, format and document</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td><code>dovy test</code></td><td>Runs <code>test</code> blocks, <code>*_test.dovy</code> files and <code>tests/</code>, in parallel</td></tr>
+<tr><td><code>dovy test</code></td><td>Runs <code>test</code> blocks, <code>*_test.dovy</code> files and <code>tests/</code>, in parallel (in a workspace: <code>--group</code>, <code>-p</code>; the members' tests are built at once and run one member after the other)</td></tr>
 <tr><td><code>dovy test --release</code></td><td>The same tests against the optimized build</td></tr>
 <tr><td><code>dovy test --watch</code></td><td>Runs the tests again at every change, until stopped</td></tr>
 <tr><td><code>dovy test --changed</code></td><td>Only the tests that uncommitted changes can affect</td></tr>
