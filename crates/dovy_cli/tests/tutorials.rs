@@ -167,6 +167,10 @@ fn href(target: &str, dir: &str) -> String {
         }
     }
     let joined = parts.join("/");
+    // A file of the website (a chart, a picture) is served from it.
+    if let Some(rest) = joined.strip_prefix("site/") {
+        return format!("../{rest}{anchor}");
+    }
     // Pages of the site link to each other on the site.
     for product in PRODUCTS {
         if let Some(rest) = joined.strip_prefix(&format!("{}/", product.dir))
@@ -221,6 +225,17 @@ fn inline(s: &str, dir: &str) -> String {
             let inner: String = chars[i + 2..end].iter().collect();
             out.push_str(&format!("<strong>{}</strong>", inline(&inner, dir)));
             i = end + 2;
+            continue;
+        }
+        if c == '!'
+            && chars.get(i + 1) == Some(&'[')
+            && let Some(mid) = find(i + 2, "](")
+            && let Some(end) = find(mid + 2, ")")
+        {
+            let alt: String = chars[i + 2..mid].iter().collect();
+            let target: String = chars[mid + 2..end].iter().collect();
+            out.push_str(&format!("<img src=\"{}\" alt=\"{}\" loading=\"lazy\">", esc(&href(&target, dir)), esc(&alt)));
+            i = end + 1;
             continue;
         }
         if c == '['
@@ -744,7 +759,7 @@ const PRODUCTS: &[Product] = &[
             ("Start here", &["overview", "getting-started", "building"]),
             ("Concepts", &["data-models", "transactions", "storage-format"]),
             ("Guides", &["reactive", "backup-and-restore", "security", "replication", "clusters", "operations"]),
-            ("Reference", &["sql-reference", "api-reference", "status"]),
+            ("Reference", &["sql-reference", "api-reference", "testing", "status"]),
         ],
     },
     Product {

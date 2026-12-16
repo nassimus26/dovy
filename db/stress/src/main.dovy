@@ -10,6 +10,7 @@
 //     dovydb_stress sql     [--clients N] [--accounts N] [--seconds S] [--level ...] [--seed N]
 //     dovydb_stress crash   [--rounds N] [--clients N] [--accounts N] [--seed N]
 //     dovydb_stress chaos   [--rounds N] [--nodes N] [--max-nodes N] [--writers N] [--accounts N] [--seed N]
+//                           [--appenders N] [--power-cut] [--mid-op-crashes]
 //     dovydb_stress all     [--seconds S] [--clients N] [--seed N]
 //     dovydb_stress serve DIR PORT
 //
@@ -30,6 +31,8 @@ internal class Args(internal list: List<String>) {
         }
         return fallback
     }
+
+    internal fun has(name: String): Bool = list.contains("--$name")
 
     internal fun text(name: String, fallback: String): String {
         for i in 0..<list.count - 1 {
@@ -121,7 +124,7 @@ fun main(args: List<String>): Result<Unit> {
         ok = emit(crashLoop(freshDir("crash"), c), json) and ok
     }
     if what == "chaos" or what == "all" {
-        let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed)
+        let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed, appenders = a.int("appenders", 0), powerCut = a.has("power-cut"), midOperationCrashes = a.has("mid-op-crashes"))
         ok = emit(clusterChaos(c), json) and ok
     }
     if what == "locks" or what == "all" {

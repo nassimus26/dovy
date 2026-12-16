@@ -17,6 +17,7 @@ The documentation of the database written in Dovy, the first product of the Dovy
 | Clusters | Nodes, ranges, replication, rebalancing, failures, rolling upgrades | [Written](clusters.md) |
 | Operations | Configuration, monitoring, metrics and traces, capacity | [Written](operations.md); metrics and traces export planned |
 | Reference | SQL dialect, wire protocols, configuration keys, command-line tools, error codes | [SQL reference](sql-reference.md) and [API reference](api-reference.md) written; the rest planned |
+| Testing | The five things the database must never do (break ACID, lose data, corrupt data, freeze, deadlock), the scenarios that try to make each happen, their checkers and results | [Written](testing.md) |
 | Status | What is done and what is left | [Written](status.md) |
 
 ## Licence
