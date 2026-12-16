@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Status · Dovy-Stream documentation</title>
-<meta name="description" content="Dovy-Stream, step 5.3 of the roadmap, is about 92% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…">
+<meta name="description" content="Dovy-Stream, step 5.3 of the roadmap, is about 95% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…">
 <link rel="canonical" href="https://dovy.cc/dovy-stream/status.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/status.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Status · Dovy-Stream documentation">
-<meta property="og:description" content="Dovy-Stream, step 5.3 of the roadmap, is about 92% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…">
+<meta property="og:description" content="Dovy-Stream, step 5.3 of the roadmap, is about 95% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…">
 <meta property="og:url" content="https://dovy.cc/dovy-stream/status.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Status",
-  "description": "Dovy-Stream, step 5.3 of the roadmap, is about 92% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…",
+  "description": "Dovy-Stream, step 5.3 of the roadmap, is about 95% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…",
   "url": "https://dovy.cc/dovy-stream/status.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -103,7 +103,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
 <h1>Status</h1>
-<p class="hero-lead">Dovy-Stream, step 5.3 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, is about 92% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, replicas move by themselves when a node joins or is lost, transactions give exactly once, compacted topics keep the newest record of each key, every API is served in Kafka's flexible versions, with fetch sessions, and tiered storage keeps older records in a directory or an S3 bucket while the nodes keep only the recent ones. Simulated fault runs replayable from a seed check that no acknowledged record is lost through cuts, crashes and a new node, and Kafka clients' own test suites (librdkafka's and franz-go's) run against three nodes, one of them killed partway; benchmarks against Kafka come next.</p>
+<p class="hero-lead">Dovy-Stream, step 5.3 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, is about 95% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, replicas move by themselves when a node joins or is lost, transactions give exactly once, compacted topics keep the newest record of each key, every API is served in Kafka's flexible versions, with fetch sessions, and tiered storage keeps older records in a directory or an S3 bucket while the nodes keep only the recent ones. Simulated fault runs replayable from a seed check that no acknowledged record is lost through cuts, crashes and a new node, and Kafka clients' own test suites (librdkafka's and franz-go's) run against three nodes, one of them killed partway; the first benchmark against Kafka is published, with every case Dovy loses (below).</p>
 </header>
 <h2 id="works-today">Works today</h2>
 <div class="table"><table>
@@ -130,8 +130,19 @@
 <tr><th>Item</th><th>Weight</th><th>Done</th></tr>
 <tr><td>The broker: topics as partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, reassigned when a node joins or is lost; Kafka's wire protocol (produce, fetch, metadata, admin, consumer groups with rebalancing and committed offsets); retention by time and size; log compaction</td><td>45%</td><td>100%: the protocol (27 APIs in their flexible versions, fetch sessions, the transaction admin APIs), groups, offsets, retention and log compaction, on one node and replicated by Raft with failover, replicas moved when a node joins or is lost</td></tr>
 <tr><td>Guarantees: idempotent and transactional producers, exactly-once reads with transactions, tiered storage to object storage, and the <code>kafka</code> package tested against the broker</td><td>35%</td><td>100%: idempotent and transactional producers, exactly once with <code>read_committed</code>, tiered storage to a directory or an S3 bucket with Raft snapshots for new replicas, and the <code>kafka</code> package tested against the broker</td></tr>
-<tr><td>Simulated fault runs replayable from a seed; Kafka clients' test suites run against it; benchmarks against Kafka published with the cases Dovy loses; this documentation completed</td><td>20%</td><td>60%: simulated fault runs replayable from a seed; librdkafka's and franz-go's test suites against three nodes, franz-go's at its full default load, librdkafka's with a node lost and one joining</td></tr>
+<tr><td>Simulated fault runs replayable from a seed; Kafka clients' test suites run against it; benchmarks against Kafka published with the cases Dovy loses; this documentation completed</td><td>20%</td><td>75%: simulated fault runs replayable from a seed; librdkafka's and franz-go's test suites against three nodes, franz-go's at its full default load, librdkafka's with a node lost and one joining; the first benchmark against Kafka, below. Left: producer throughput, and this documentation completed</td></tr>
 </table></div>
+<h2 id="benchmark-against-kafka">Benchmark against Kafka</h2>
+<p>The first benchmark, on 2026-12-16, ran Apache Kafka 4.4.0 (the latest release, KRaft mode, OpenJDK 21.0.13, a 1 GiB heap per node, default settings) and <code>dovy-stream</code> built by dovy 0.1.1 one after the other on one 4-core x86-64 cloud machine, measured by Kafka's own <code>kafka-producer-perf-test</code> and <code>kafka-consumer-perf-test</code>, on topics of 8 partitions (median of three runs; three replicas on three nodes). Dovy loses every case today:</p>
+<div class="table"><table>
+<tr><th>Case</th><th>One node: Dovy / Kafka</th><th>Three nodes: Dovy / Kafka</th></tr>
+<tr><td>Produce 100 B records, <code>acks=all</code></td><td>150k / 844k records/s (18%)</td><td>63k / 524k (12%)</td></tr>
+<tr><td>Produce 1 KiB records, <code>acks=all</code></td><td>11k / 197k (6%)</td><td>4.6k / 101k (5%)</td></tr>
+<tr><td>Produce 100 B records, <code>acks=1</code></td><td>72k / 917k (8%)</td><td>29k / 547k (5%)</td></tr>
+<tr><td>Consume 100 B records</td><td>848k / 1.54M (55%)</td><td>1.20M / 1.24M (97%)</td></tr>
+<tr><td>99th percentile latency at 5,000 records/s</td><td>586 ms / 10 ms</td><td>2,063 ms / 20 ms</td></tr>
+</table></div>
+<p>Dovy also slows as its store grows: its second and third runs are up to three times slower than the first, where Kafka's get faster as the JVM warms up. Dovy syncs every produce to disk before answering and Kafka by default does not, but running Dovy with <code>--no-sync</code> gives the same figures, so the disk is not what holds it back; finding what does is the next step. The chart is on the <a href="https://dovy.cc/ecosystem.html#stream">ecosystem page</a>; the raw output, the scripts and the summary are in <code>bench/stream</code> and <code>bench/results/2026-12-16-stream-vs-kafka-linux-x64.json</code>.</p>
 <h2 id="done-when">Done when</h2>
 <p>Existing Kafka clients run their own test suites against a three-node cluster that loses a node and keeps serving, and gains a node and rebalances onto it without stopping; simulated fault runs pass; the benchmarks against Kafka are published.</p>
 <aside class="licence" aria-label="Licence">
@@ -144,6 +155,7 @@
 <ul>
 <li><a href="#works-today">Works today</a></li>
 <li><a href="#planned-in-order">Planned, in order</a></li>
+<li><a href="#benchmark-against-kafka">Benchmark against Kafka</a></li>
 <li><a href="#done-when">Done when</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
