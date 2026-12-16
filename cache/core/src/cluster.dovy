@@ -1393,6 +1393,6 @@ internal fun applyData(store: Store, link: CacheLink, c: Committed): Bytes {
             return encoded(Reply.Error("TRYAGAIN the slot is moving to another group"), 3)
         }
     }
-    let r = store.applyEntry(db, e.now, e.proto, c.group * 1000003 + c.index, e.commands, e.multi)
+    let r = store.applyEntry(db, e.now, e.proto, c.group * 1000003 + c.index, e.commands, e.multi, LuaEngine())
     return encoded(r, 3)
 }

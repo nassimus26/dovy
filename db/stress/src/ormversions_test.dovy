@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@History` over Dovy-DB (chapter 24.6 of the spec): through the
+// PostgreSQL wire protocol, the ORM asks the server to keep the table's
+// row versions (`alter table ... set history = on`) instead of writing a
+// `<table>_history` of its own, and reads them with `for system_time`.
+
+import sql
+import sql.{Crud, Migration}
+import time.{Instant}
+import dovydb.*
+import dovydb_server.{PgServer}
+
+@Table("hv_prices")
+@History
+value Price(@Id pub id: Int, pub item: String, pub cents: Int)
+
+@Repository
+trait PriceRepo : Crud<Price, Int> {}
+
+@Timeout(120s)
+test "@History reads the row versions Dovy-DB keeps itself" {
+    let db = Database.open(freshDir("t-orm-versions")).ok() ?? fail("open")
+    let server = PgServer.start(db).ok() ?? fail("server")
+    let conn = connectTo(server.port).ok() ?? fail("connect")
+    _ = conn.apply([Migration("0001_prices.sql", "create table hv_prices (id int primary key, item text, cents int)")]).ok() ?? fail("migrate")
+    let repo = PriceRepoImpl(conn)
+    _ = repo.insert(Price(1, "tea", 300)).ok() ?? fail("insert")
+    _ = repo.insert(Price(2, "cake", 450)).ok() ?? fail("insert")
+    _ = repo.save(Price(1, "tea", 320)).ok() ?? fail("save")
+    let between = Instant.now()
+    _ = repo.save(Price(1, "tea", 350)).ok() ?? fail("save")
+    _ = repo.delete(2).ok() ?? fail("delete")
+    let tea = match repo.history(1) { Ok(v) -> v, Err(e) -> fail("history: ${e.message}") }
+    assert tea.map { it.row.cents } == [300, 320, 350]
+    assert tea[2].validTo == null
+    assert tea[0].validTo != null
+    assert tea.all { it.changedBy == null }
+    let cake = repo.history(2).ok() ?? fail("history of a deleted row")
+    assert cake.count == 1 and cake[0].validTo != null
+    let earlier = repo.asOf(between).list().ok() ?? fail("asOf")
+    assert earlier.map { "${it.id}:${it.cents}" }.sorted() == ["1:320", "2:450"]
+    assert (repo.all().ok() ?? []).map { it.cents } == [350]
+    // No `hv_prices_history` table was needed: the server kept the versions.
+    let direct = conn.query("select count(*) from hv_prices for system_time all", []).ok() ?? fail("for system_time")
+    assert direct.rows[0][0] == sql.SqlValue.Integer(4)
+    server.close()
+    db.close()
+}

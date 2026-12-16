@@ -1,11 +1,15 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import dovylua.{sha1Hex}
+
 // The server over a real socket, as a Redis client sees it: the
 // protocols, each data type, expiry, eviction under a memory budget,
 // transactions with WATCH, pub/sub, blocking pops and scripts.
 
 import net.{TcpStream}
+import net.tls
+import net.tls.{TlsStream, TlsConfig, TrustStore, Certificate}
 
 // A minimal client: sends commands and reads one reply each.
 class Client(let tcp: TcpStream) {
@@ -218,7 +222,44 @@ test "scripts as Dovy functions" {
     assert c.call(["FCALL", "transfer", "2", "a", "b", "30"]) == "(integer) 20"
     assert c.call(["FCALL", "transfer", "2", "a", "b", "30"]) == "(error) ERR insufficient"
     assert c.call(["MGET", "a", "b"]) == "[\"20\", \"30\"]"
-    assert c.call(["EVAL", "return 1", "0"]).contains("Dovy functions")
+    assert c.call(["EVAL", "return 1", "0"]) == "(integer) 1"
+    s.close()
+}
+
+test "Lua scripts: EVAL, EVALSHA, the script cache and libraries of functions" {
+    let s = started(CacheOptions())
+    let c = connect(s)
+    assert c.call(["SET", "a", "2"]) == "OK"
+    let multiply = "local value = redis.call('GET', KEYS[1])\nvalue = tonumber(value)\nreturn value * ARGV[1]"
+    assert c.call(["EVAL", multiply, "1", "a", "3"]) == "(integer) 6"
+    let sha = sha1Hex(multiply.bytes())
+    assert c.call(["EVALSHA", sha, "1", "a", "4"]) == "(integer) 8"
+    assert c.call(["SCRIPT", "EXISTS", sha, "0000"]) == "[(integer) 1, (integer) 0]"
+    assert c.call(["SCRIPT", "FLUSH"]) == "OK"
+    assert c.call(["EVALSHA", sha, "1", "a", "4"]).startsWith("(error) NOSCRIPT")
+    assert c.call(["SCRIPT", "LOAD", "return 'x'"]) == "\"${sha1Hex("return 'x'".bytes())}\""
+    assert c.call(["EVAL", "return {1, 'two', {3}, redis.status_reply('FINE')}", "0"]) == "[(integer) 1, \"two\", [(integer) 3], FINE]"
+    assert c.call(["EVAL", "return redis.call('INCR', KEYS[1])", "1", "n"]) == "(integer) 1"
+    assert c.call(["EVAL_RO", "return redis.call('DEL', KEYS[1])", "1", "n"]).contains("Write commands are not allowed from read-only scripts")
+    assert c.call(["EVAL", "return redis.call('LPUSH', KEYS[1], 'x')", "1", "a"]).startsWith("(error) WRONGTYPE")
+    assert c.call(["EVAL", "return redis.pcall('LPUSH', KEYS[1], 'x')['err']", "1", "a"]).startsWith("\"WRONGTYPE")
+    assert c.call(["EVAL", "return name", "0"]).contains("Script attempted to access nonexistent global variable 'name'")
+    assert c.call(["EVAL", "x = 1", "0"]).contains("Attempt to modify a readonly table")
+    assert c.call(["EVAL", "return cmsgpack.unpack(ARGV[1]).name", "0", "\u{81}\u{A4}name\u{A3}Joe"]) != ""
+    assert c.call(["EVAL", "return cjson.encode({a = 1})", "0"]) == "\"{\"a\":1}\""
+    assert c.call(["EVAL", "return redis.sha1hex('')", "0"]) == "\"da39a3ee5e6b4b0d3255bfef95601890afd80709\""
+    assert c.call(["EVAL", "return 'unclosed", "0"]).contains("Error compiling script")
+    let lib = "#!lua name=mylib\nredis.register_function('set', function(keys, args) return redis.call('SET', keys[1], args[1]) end)\nredis.register_function{function_name='get', callback=function(keys) return redis.call('GET', keys[1]) end, flags={'no-writes'}}"
+    assert c.call(["FUNCTION", "LOAD", lib]) == "\"mylib\""
+    assert c.call(["FUNCTION", "LOAD", lib]).contains("already exists")
+    assert c.call(["FUNCTION", "LOAD", "REPLACE", lib]) == "\"mylib\""
+    assert c.call(["FCALL", "set", "1", "k", "v"]) == "OK"
+    assert c.call(["FCALL_RO", "get", "1", "k"]) == "\"v\""
+    assert c.call(["FCALL_RO", "set", "1", "k", "w"]).contains("write flag")
+    let d = connect(s)
+    assert d.call(["FCALL", "get", "1", "k"]) == "\"v\""
+    assert c.call(["FUNCTION", "DELETE", "mylib"]) == "OK"
+    assert d.call(["FCALL", "get", "1", "k"]).contains("Function not found")
     s.close()
 }
 
@@ -230,4 +271,101 @@ test "glob patterns and RESP parsing" {
     assert parseInt("-9223372036854775808".bytes()) == -9223372036854775807 - 1
     assert parseInt("01".bytes()) == null
     assert splitArgs("set k \"a b\\n\"".bytes()) == ["set".bytes(), "k".bytes(), "a b\n".bytes()]
+}
+
+test "ACL users, their passwords and what they may run" {
+    let s = started()
+    let c = connect(s)
+    assert c.call(["ACL", "WHOAMI"]) == "\"default\""
+    assert c.call(["ACL", "SETUSER", "app", "on", ">secret", "~cache:*", "+get", "+set", "+@hash", "-hset", "&news:*"]) == "OK"
+    assert c.call(["ACL", "LIST"]) == "[\"user app on sanitize-payload #2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b ~cache:* resetchannels &news:* -@all +get +set +@hash -hset\", \"user default on nopass sanitize-payload ~* &* +@all\"]"
+    assert c.call(["ACL", "DRYRUN", "app", "get", "cache:1"]) == "OK"
+    assert c.call(["ACL", "DRYRUN", "app", "get", "other"]) == "\"User app has no permissions to access the 'other' key\""
+    assert c.call(["ACL", "DRYRUN", "app", "hset", "cache:1", "f", "v"]) == "\"User app has no permissions to run the 'hset' command\""
+    assert c.call(["ACL", "SETUSER", "app", "+nosuch"]) == "(error) ERR Error in ACL SETUSER modifier '+nosuch': Unknown command or category name in ACL"
+    assert c.call(["ACL", "SETUSER", "w", "on", "nopass", "(+set %W~app*)"]) == "OK"
+    assert c.call(["ACL", "DRYRUN", "w", "set", "app1", "v"]) == "OK"
+    assert c.call(["ACL", "DRYRUN", "w", "get", "app1"]) == "\"User w has no permissions to run the 'get' command\""
+    let u = connect(s)
+    assert u.call(["AUTH", "app", "wrong"]) == "(error) WRONGPASS invalid username-password pair or user is disabled."
+    assert u.call(["AUTH", "app", "secret"]) == "OK"
+    assert u.call(["SET", "cache:1", "v"]) == "OK"
+    assert u.call(["GET", "cache:1"]) == "\"v\""
+    assert u.call(["GET", "other"]) == "(error) NOPERM No permissions to access a key"
+    assert u.call(["HSET", "cache:2", "f", "v"]) == "(error) NOPERM User app has no permissions to run the 'hset' command"
+    assert u.call(["HGET", "cache:2", "f"]) == "(nil)"
+    assert u.call(["ACL", "WHOAMI"]) == "(error) NOPERM User app has no permissions to run the 'acl|whoami' command"
+    assert c.call(["ACL", "LOG", "1"]).contains("\"reason\"")
+    assert c.call(["ACL", "LOG", "RESET"]) == "OK"
+    assert c.call(["ACL", "DELUSER", "app", "w", "sel"]).startsWith("(integer) ")
+    assert c.call(["ACL", "DELUSER", "default"]) == "(error) ERR The 'default' user cannot be removed"
+    assert c.call(["CONFIG", "SET", "requirepass", "pw"]) == "OK"
+    let d = connect(s)
+    assert d.call(["GET", "x"]) == "(error) NOAUTH Authentication required."
+    assert d.call(["AUTH", "pw"]) == "OK"
+    assert d.call(["GET", "x"]) == "(nil)"
+    assert c.call(["CONFIG", "SET", "requirepass", ""]) == "OK"
+    assert c.call(["ACL", "GENPASS", "555"]).byteCount == 141
+    s.close()
+}
+
+test "client-side caching: CLIENT TRACKING sends invalidations" {
+    let s = started()
+    let reader = connect(s)
+    let writer = connect(s)
+    assert reader.call(["HELLO", "3"]).contains("proto")
+    assert reader.call(["CLIENT", "TRACKING", "ON"]) == "OK"
+    assert writer.call(["SET", "k", "1"]) == "OK"
+    assert reader.call(["GET", "k"]) == "\"1\""
+    assert writer.call(["SET", "k", "2"]) == "OK"
+    let push = showReply(reader.next())
+    assert push.contains("invalidate") and push.contains("\"k\"")
+    // Read once more to be told again; a flush drops every key.
+    assert reader.call(["GET", "k"]) == "\"2\""
+    assert writer.call(["FLUSHALL"]) == "OK"
+    assert showReply(reader.next()).contains("invalidate")
+    assert reader.call(["CLIENT", "TRACKING", "OFF"]) == "OK"
+    assert reader.call(["CLIENT", "TRACKING", "ON", "BCAST", "PREFIX", "user:"]) == "OK"
+    assert reader.call(["CLIENT", "TRACKINGINFO"]).contains("bcast")
+    assert writer.call(["SET", "other", "1"]) == "OK"
+    assert writer.call(["SET", "user:1", "1"]) == "OK"
+    assert showReply(reader.next()).contains("user:1")
+    assert reader.call(["CLIENT", "TRACKING", "OFF"]) == "OK"
+    assert reader.call(["CLIENT", "TRACKING", "ON", "OPTIN"]) == "OK"
+    assert reader.call(["GET", "a"]) == "(nil)"
+    assert reader.call(["CLIENT", "CACHING", "YES"]) == "OK"
+    assert reader.call(["GET", "b"]) == "(nil)"
+    assert writer.call(["MSET", "a", "1", "b", "1"]) == "OK"
+    let only = showReply(reader.next())
+    assert only.contains("\"b\"") and not only.contains("\"a\"")
+    assert reader.call(["PING"]) == "PONG"
+    s.close()
+}
+
+// A test root and a leaf for localhost (the TLS conformance program's).
+const TEST_CA: String = "-----BEGIN CERTIFICATE-----\nMIIBZDCCAQqgAwIBAgIUTlazI9Xt1W3gzseFoGbYZ/eg3z0wCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMRG92eSBUZXN0IENBMCAXDTI2MTIwOTE4MzI1NloYDzIxMjYx\nMTE1MTgzMjU2WjAXMRUwEwYDVQQDDAxEb3Z5IFRlc3QgQ0EwWTATBgcqhkjOPQIB\nBggqhkjOPQMBBwNCAAQRNFiriGXh0GPnXUrWOmt2YL1arLjyBz7t0MZlibF1Kt5A\nm49dDbqRppY7/U7QHRI9uyYvJcrW1wVcGM5UwjBDozIwMDAdBgNVHQ4EFgQUUa/C\nHbIEMiYH+TILP6Wb+05ZdIYwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNI\nADBFAiEA7g7/gQi46H5mHN136AVUgtp/hV92uy5nq2JvDMPKmYkCICSP2bHRd2MV\nN5FRX6H01G6t4T9hWuZiDUcYuDL5gzcQ\n-----END CERTIFICATE-----\n"
+const TEST_CHAIN: String = "-----BEGIN CERTIFICATE-----\nMIIBZTCCAQugAwIBAgIUVHRR70TMn6ozi8/X1+QsJKpUfJEwCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMRG92eSBUZXN0IENBMCAXDTI2MTIwOTE4MzI1NloYDzIxMjYx\nMTE1MTgzMjU2WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggq\nhkjOPQMBBwNCAARMycO190wi+gHUKSQBmVItz9SgT8AMRtQr3sBY/+OxBocDaRZv\nI7EeznWDbC4ahAbtEAOV5iakl2fA6lEwIJMhozYwNDAJBgNVHRMEAjAAMCcGA1Ud\nEQQgMB6CCWxvY2FsaG9zdIILKi5kb3Z5LnRlc3SHBH8AAAEwCgYIKoZIzj0EAwID\nSAAwRQIhAI8TP3OSXSyvlHMCSRB+mYeCaTksPECyNSGOjcAF31EDAiAg+WCLhSX0\ntVPAekNOusj7wPoLnUQY0R0kCV3JxxXu9Q==\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nMIIBZDCCAQqgAwIBAgIUTlazI9Xt1W3gzseFoGbYZ/eg3z0wCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMRG92eSBUZXN0IENBMCAXDTI2MTIwOTE4MzI1NloYDzIxMjYx\nMTE1MTgzMjU2WjAXMRUwEwYDVQQDDAxEb3Z5IFRlc3QgQ0EwWTATBgcqhkjOPQIB\nBggqhkjOPQMBBwNCAAQRNFiriGXh0GPnXUrWOmt2YL1arLjyBz7t0MZlibF1Kt5A\nm49dDbqRppY7/U7QHRI9uyYvJcrW1wVcGM5UwjBDozIwMDAdBgNVHQ4EFgQUUa/C\nHbIEMiYH+TILP6Wb+05ZdIYwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNI\nADBFAiEA7g7/gQi46H5mHN136AVUgtp/hV92uy5nq2JvDMPKmYkCICSP2bHRd2MV\nN5FRX6H01G6t4T9hWuZiDUcYuDL5gzcQ\n-----END CERTIFICATE-----\n"
+const TEST_KEY: String = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQggVM7JSZERIe7IINy\nF4qkWLmYTEf+V2BByyOXD11PZF6hRANCAARMycO190wi+gHUKSQBmVItz9SgT8AM\nRtQr3sBY/+OxBocDaRZvI7EeznWDbC4ahAbtEAOV5iakl2fA6lEwIJMh\n-----END PRIVATE KEY-----\n"
+
+fun tlsCall(conn: TlsStream, request: String): String {
+    _ = conn.write(request.bytes())
+    return (conn.read().ok() ?? Bytes.empty()).decodeUtf8() ?? ""
+}
+
+test "TLS: clients connect with TLS 1.3, and a subscriber gets what others publish" {
+    let config = tlsConfigFromPem(TEST_CHAIN, TEST_KEY).ok() ?? fail("the test certificate")
+    let s = started(CacheOptions(tls = config))
+    assert s.tlsPort > 0
+    let ca = Certificate.parse(tls.pemBlocks(TEST_CA, "CERTIFICATE")[0]).ok() ?? fail("the test root")
+    let tcp = TcpStream.connect("127.0.0.1", s.tlsPort).ok() ?? fail("connect")
+    let conn = TlsStream.over(tcp, "localhost", TlsConfig(roots = TrustStore([ca]))).ok() ?? fail("handshake")
+    assert tlsCall(conn, "PING\r\n") == "+PONG\r\n"
+    assert tlsCall(conn, "*3\r\n\$3\r\nSET\r\n\$1\r\nk\r\n\$1\r\nv\r\n") == "+OK\r\n"
+    assert tlsCall(conn, "SUBSCRIBE news\r\n").startsWith("*3\r\n\$9\r\nsubscribe")
+    let c = connect(s)
+    assert c.call(["GET", "k"]) == "\"v\""
+    assert c.call(["PUBLISH", "news", "hello"]) == "(integer) 1"
+    assert (conn.read().ok() ?? Bytes.empty()).decodeUtf8() == "*3\r\n\$7\r\nmessage\r\n\$4\r\nnews\r\n\$5\r\nhello\r\n"
+    conn.close()
+    s.close()
 }

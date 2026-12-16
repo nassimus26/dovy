@@ -8,8 +8,9 @@
 // source's field of the same name, or by its default when `@Ignore` names
 // it; anything else is an error naming the field. A value whose type
 // differs is converted by the mapper's own method from the one type to
-// the other, element by element for lists, and through a null check for
-// nullables. It follows crates/dovy_hir/src/mapper.rs and writes the
+// the other, element by element for lists and sets, through a null
+// check for nullables, and by variant name for enums.
+// It follows crates/dovy_hir/src/mapper.rs and writes the
 // same text.
 
 import syntax.{Tree, Kind}
@@ -50,6 +51,47 @@ fun typeFields(files: List<Tree>, name: String): List<TField>? {
             }
             return out
         }
+    }
+    return null
+}
+
+// A variant of an enum, and whether it has fields.
+internal value EnumVariant(name: String, hasFields: Bool)
+
+// The variants of the enum `name` of `files`, or null when `name` is not
+// an enum.
+fun enumVariants(files: List<Tree>, name: String): List<EnumVariant>? {
+    for tree in files {
+        for decl in tree.nodes(0) {
+            if tree.kinds[decl] != Kind.ENUM_DECL or (nameOf(tree, decl) ?? "") != name {
+                continue
+            }
+            var out: List<EnumVariant> = []
+            let body = tree.child(decl, Kind.BODY)
+            if body >= 0 {
+                for list in tree.nodes(body) {
+                    if tree.kinds[list] != Kind.VARIANT_LIST {
+                        continue
+                    }
+                    for v in tree.nodes(list) {
+                        if tree.kinds[v] != Kind.VARIANT {
+                            continue
+                        }
+                        let vname = nameOf(tree, v) ?? continue
+                        out.add(EnumVariant(vname, tree.child(v, Kind.VARIANT_FIELD) >= 0))
+                    }
+                }
+            }
+            return out
+        }
+    }
+    return null
+}
+
+// `t` without the collection `c` (`List<` or `Set<`) around it, or null.
+fun elementOf(t: String, c: String): String? {
+    if t.startsWith(c) and t.endsWith(">") {
+        return t.__slice(c.byteCount, t.byteCount - 1)
     }
     return null
 }
@@ -144,6 +186,8 @@ fun mapMethods(tree: Tree, decl: Int): List<MapMethod> {
 internal class MapWriter(internal files: List<Tree>, internal methods: List<MapMethod>) {
     // Helpers for nullable conversions, written once each.
     internal var helpers: List<String> = []
+    // Conversions that cannot be written, as errors.
+    internal var problems: List<String> = []
 
     // `expr`, of type `from`, as a `to`: copied, or converted by a method
     // of the mapper, element by element for a list; null when nothing
@@ -157,9 +201,50 @@ internal class MapWriter(internal files: List<Tree>, internal methods: List<MapM
                 return "${m.name}($expr)"
             }
         }
-        if from.startsWith("List<") and from.endsWith(">") and to.startsWith("List<") and to.endsWith(">") {
-            let each = convert("it", from.__slice(5, from.byteCount - 1), to.__slice(5, to.byteCount - 1)) ?? return null
-            return "$expr.map { $each }"
+        for pair in [["List<", "List<"], ["Set<", "Set<"], ["List<", "Set<"], ["Set<", "List<"]] {
+            let a = elementOf(from, pair[0])
+            let b = elementOf(to, pair[1])
+            if a != null and b != null {
+                let list = if pair[0] == "Set<" { "$expr.elements" } else { expr }
+                var mapped = list
+                if a != b {
+                    let each = convert("it", a, b) ?? return null
+                    mapped = "$list.map { $each }"
+                }
+                return if pair[1] == "Set<" { "Set.of($mapped)" } else { mapped }
+            }
+        }
+        let vs = enumVariants(files, from)
+        if vs != null {
+            if to == "String" {
+                return "\"\${$expr}\""
+            }
+            let ws = enumVariants(files, to) ?? return null
+            let arms = StringBuilder()
+            for v in vs {
+                var found = false
+                for w in ws {
+                    if w.name == v.name and not w.hasFields {
+                        found = true
+                    }
+                }
+                if v.hasFields or not found {
+                    problems.add("`$from.${v.name}` has no variant without fields of the same name in `$to`")
+                    return expr
+                }
+                arms.append("            $from.${v.name} -> $to.${v.name}\n")
+            }
+            let name = "__map${identOf(from)}To${identOf(to)}"
+            var known = false
+            for h in helpers {
+                if h.contains("fun $name(") {
+                    known = true
+                }
+            }
+            if not known {
+                helpers.add("    fun $name(x: $from): $to {\n        return match x {\n${arms.build()}        }\n    }\n")
+            }
+            return "$name($expr)"
         }
         if from.endsWith("?") and to.endsWith("?") {
             let a = from.__slice(0, from.byteCount - 1)
@@ -419,7 +504,12 @@ fun mapBody(w: MapWriter, mapper: String, m: MapMethod, strict: Bool): MapBody {
             }
         }
         if given {
-            let value = w.convert(expr, ty, f.ty) ?? return mapFail("`$fname`: `${f.name}` of `$target` is a `${f.ty}`, and `$expr` a `$ty`: add a method to `$mapper` from `$ty` to `${f.ty}`")
+            let converted = w.convert(expr, ty, f.ty)
+            if w.problems.count > 0 {
+                let p = w.problems.removeLast() ?? ""
+                return mapFail("`$fname`: $p")
+            }
+            let value = converted ?? return mapFail("`$fname`: `${f.name}` of `$target` is a `${f.ty}`, and `$expr` a `$ty`: add a method to `$mapper` from `$ty` to `${f.ty}`")
             args.add("${f.name} = $value")
         } else if targetParam == null {
             var names: List<String> = []

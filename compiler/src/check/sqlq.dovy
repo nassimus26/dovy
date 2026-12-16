@@ -27,6 +27,14 @@ internal value SqlTarget(internal kind: Int, internal row: Type, internal whole:
 internal class SqlOut {
     internal var text = StringBuilder()
     internal var params: List<Int> = []
+    // The parameters compared with an `@Encrypted` field: sealed as it
+    // is, so the database compares ciphertexts.
+    internal var sealed: List<Int> = []
+    // Whether the column read next may be an `@Encrypted` one: it is the
+    // side of an equality or `in` (deterministic only), or of `is null`
+    // (`nulls`, either).
+    internal var allow = false
+    internal var nulls = false
     internal var whyAt = -1
     internal var whyEnd = -1
     internal var why = ""
@@ -148,7 +156,22 @@ extend BodyCk {
                 c.a = toValue.id
                 c.tys = [t]
             }
-            values.add(body.exprs.count - 1)
+            var value = body.exprs.count - 1
+            if out.sealed.contains(values.count) {
+                let seal = ck.cx.pkgItem("std.sql", "sealed")
+                if seal == null or seal.kind != ITEM_FUNC {
+                    return errorExpr(start, end)
+                }
+                let yes = alloc(E_LIT, BOOL, start, end)
+                yes.lit = Lit(L_BOOL, 1, "")
+                let yesId = body.exprs.count - 1
+                let sc = alloc(E_CALL, sqlValueTy, start, end)
+                sc.a = seal.id
+                sc.items = [value, yesId]
+                sc.places = [0, 1]
+                value = body.exprs.count - 1
+            }
+            values.add(value)
         }
         let listAdt = self.preludeAdt("List")
         if listAdt < 0 {
@@ -256,6 +279,52 @@ extend BodyCk {
             }
         }
         return null
+    }
+
+    // How the field `e` reads is `@Encrypted`: "deterministic", "random",
+    // or "" when it is not.
+    internal fun sqlSealing(e: Int): String {
+        let x = body.exprs[e]
+        if x.kind == E_NON_NULL or x.kind == E_LIFT {
+            return self.sqlSealing(x.a)
+        }
+        if x.kind != E_FIELD {
+            return ""
+        }
+        let adt = types.adtOf(ty(x.a))
+        if adt < 0 or x.b >= program.adts[adt].fields.count {
+            return ""
+        }
+        let d = self.sqlFieldDecl(adt, program.adts[adt].fields[x.b].name)
+        if d < 0 {
+            return ""
+        }
+        let src = ck.cx.source(program.adts[adt].ctor)
+        let a = sqlAnnotation(src.tree, d, "Encrypted")
+        if a < 0 {
+            return ""
+        }
+        return if src.tree.textOf(a).replace(" ", "").contains("deterministic=true") then "deterministic" else "random"
+    }
+
+    // One side of an equality or `in`: an `@Encrypted` column is read as
+    // it is, and the parameters of a side that is not one are sealed.
+    internal fun sqlSide(e: Int, other: Int, rows: List<SqlRow>, first: Int, out: SqlOut): Bool {
+        let firstParam = out.params.count
+        out.allow = self.sqlSealing(e) != "" and self.sqlColumn(e, rows) != null
+        let done = self.sqlify(e, rows, first, out)
+        out.allow = false
+        if not done {
+            return false
+        }
+        if self.sqlSealing(e) == "" and self.sqlSealing(other) != "" {
+            var i = firstParam
+            while i < out.params.count {
+                out.sealed.add(i)
+                i += 1
+            }
+        }
+        return true
     }
 
     internal fun noSql(out: SqlOut, at: Int, why: String, end: Int = -1): Bool {
@@ -372,6 +441,15 @@ extend BodyCk {
             if show(ty(e)).startsWith("Rel<") {
                 return self.noSql(out, at, "`$c` is a relation, which a typed query cannot read yet", x.end)
             }
+            if not out.nulls {
+                let sealing = self.sqlSealing(e)
+                if sealing == "random" {
+                    return self.noSql(out, at, "`$c` is `@Encrypted` with a random nonce, so no query can compare it: make it `@Encrypted(deterministic = true)`", x.end)
+                }
+                if sealing == "deterministic" and not out.allow {
+                    return self.noSql(out, at, "`$c` is `@Encrypted`, so a typed query compares it for equality only (`==`, `!=`, `in`)", x.end)
+                }
+            }
             out.text.append(c)
             return true
         }
@@ -410,7 +488,10 @@ extend BodyCk {
             return true
         }
         if k == E_IS_NULL {
-            if not self.sqlify(x.a, rows, first, out) {
+            out.nulls = self.sqlColumn(x.a, rows) != null
+            let done = self.sqlify(x.a, rows, first, out)
+            out.nulls = false
+            if not done {
                 return false
             }
             out.text.append(if x.flag then " is not null" else " is null")
@@ -445,12 +526,22 @@ extend BodyCk {
                 return self.noSql(out, at, "this operator has no SQL in a typed query", x.end)
             }
             out.text.append("(")
-            if not self.sqlify(x.a, rows, first, out) {
-                return false
-            }
-            out.text.append(" $textOp ")
-            if not self.sqlify(x.b, rows, first, out) {
-                return false
+            if op == B_EQ or op == B_NE {
+                if not self.sqlSide(x.a, x.b, rows, first, out) {
+                    return false
+                }
+                out.text.append(" $textOp ")
+                if not self.sqlSide(x.b, x.a, rows, first, out) {
+                    return false
+                }
+            } else {
+                if not self.sqlify(x.a, rows, first, out) {
+                    return false
+                }
+                out.text.append(" $textOp ")
+                if not self.sqlify(x.b, rows, first, out) {
+                    return false
+                }
             }
             out.text.append(")")
             return true
@@ -487,10 +578,16 @@ extend BodyCk {
             }
             // `ids.contains(it.id)`: `id in (...)`.
             if r >= 0 and arg >= 0 and name == "contains" and not self.readsRow(r, first) {
-                if not self.sqlify(arg, rows, first, out) {
+                out.allow = self.sqlSealing(arg) != "" and self.sqlColumn(arg, rows) != null
+                let done = self.sqlify(arg, rows, first, out)
+                out.allow = false
+                if not done {
                     return false
                 }
                 out.text.append(" in (?)")
+                if self.sqlSealing(arg) != "" {
+                    out.sealed.add(out.params.count)
+                }
                 out.params.add(r)
                 return true
             }
@@ -501,11 +598,11 @@ extend BodyCk {
             // `==` on values that compare by `equals`.
             if r >= 0 and arg >= 0 and (name == "equals" or name == "eq") {
                 out.text.append("(")
-                if not self.sqlify(r, rows, first, out) {
+                if not self.sqlSide(r, arg, rows, first, out) {
                     return false
                 }
                 out.text.append(" = ")
-                if not self.sqlify(arg, rows, first, out) {
+                if not self.sqlSide(arg, r, rows, first, out) {
                     return false
                 }
                 out.text.append(")")

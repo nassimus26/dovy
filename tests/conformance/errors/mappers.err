@@ -1,26 +1,31 @@
 error: `toDto`: nothing gives `fullName` of `UserDto`: map it with `@Map("fullName = ...")`, or leave it to its default with `@Ignore("fullName")`
-  --> mappers.dovy:19:9
+  --> mappers.dovy:28:9
    |
-19 |     fun toDto(u: User): UserDto
+28 |     fun toDto(u: User): UserDto
    |         ^^^^^
 error: `named`: `User` has no field `nmae`; did you mean `name`?
-  --> mappers.dovy:22:9
+  --> mappers.dovy:31:9
    |
-22 |     fun named(u: User): UserDto
+31 |     fun named(u: User): UserDto
    |         ^^^^^
 error: `ages`: `age` of `AgeDto` is a `String`, and `u.age` a `Int`: add a method to `UserMapper` from `Int` to `String`
-  --> mappers.dovy:24:9
+  --> mappers.dovy:33:9
    |
-24 |     fun ages(u: User): AgeDto
+33 |     fun ages(u: User): AgeDto
    |         ^^^^
 error: `tagged`: `@Ignore` leaves `tag` to its default, and `NameDto` gives it none
-  --> mappers.dovy:27:9
+  --> mappers.dovy:36:9
    |
-27 |     fun tagged(u: User): NameDto
+36 |     fun tagged(u: User): NameDto
    |         ^^^^^^
-error: `plain`: `StrictMapper` is strict, and no field of `Plain` takes `password` of `User`: map it, or name it in `@IgnoreSource("password")`
-  --> mappers.dovy:34:9
+error: `task`: `Level.Urgent` has no variant without fields of the same name in `LevelDto`
+  --> mappers.dovy:38:9
    |
-34 |     fun plain(u: User): Plain
+38 |     fun task(t: Task): TaskDto
+   |         ^^^^
+error: `plain`: `StrictMapper` is strict, and no field of `Plain` takes `password` of `User`: map it, or name it in `@IgnoreSource("password")`
+  --> mappers.dovy:45:9
+   |
+45 |     fun plain(u: User): Plain
    |         ^^^^^
-error: could not compile `mappers`: 5 errors
+error: could not compile `mappers`: 6 errors

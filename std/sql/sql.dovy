@@ -15,7 +15,11 @@
 
 import fs
 import data
-import time.{Instant}
+import json
+import crypto
+import cache
+import encoding.binary
+pub import time.{Instant}
 pub import data.{Repository, Crud, Paging, Page, Slice, PageOf, SortOrder, Sort, patch}
 
 // A value in a row or a parameter. `Many` is a parameter only, for `in`.
@@ -93,6 +97,11 @@ pub trait Driver {
     // PostgreSQL does, rather than in `Exec.lastId`.
     fun returnsKeys(): Bool
 
+    // Whether the database keeps row versions itself, as Dovy-DB does
+    // (`alter table t set history = on`, read with `for system_time`):
+    // `@History` then uses them, and writes no `<table>_history`.
+    fun keepsVersions(): Bool = false
+
     // Run `statements` in order and give what each did. A driver whose
     // protocol allows it sends them together and reads the answers after
     // (PostgreSQL's pipelining); this one runs them one by one, stopping
@@ -133,11 +142,29 @@ pub value Done(pub changed: Int, pub rows: Rows)
 // A migration: a name that orders it, and its SQL.
 pub value Migration(pub name: String, pub text: String)
 
-// A database over a driver.
-pub class Database(driver: any Driver) {
+// A database over a driver. With `replicas` (`sql.routed`), reads outside
+// a transaction and `readOnly` transactions go to a replica, everything
+// else to `driver`, the primary; a read within `stickiness` of a write
+// through this database reads the primary, so a client sees its writes.
+pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickiness: Duration = 1s) {
     var depth = 0
     // Inside a read-only transaction.
     var reading = false
+    // The replica the open transaction runs on, or -1 for the primary.
+    var onReplica = -1
+    var nextReplica = 0
+    var wroteAt: Instant? = null
+    // Tables whose rows keep every version (`@History`), with their key.
+    var histories: Map<String, String> = Map()
+    // Of those, the tables the database was asked to keep the versions of.
+    var versioned: List<String> = []
+    // Tables whose reads are cached (`@CachedRows`), and what is cached.
+    var cacheRules: Map<String, CacheRule> = Map()
+    var cached: Map<String, Map<String, CachedRead>> = Map()
+    // Tables written in the open transaction: their cache is dropped
+    // again when it ends.
+    var touched: List<String> = []
+
     // The time written into `@CreatedAt`, `@UpdatedAt` and `@DeletedAt`:
     // the clock in context, a `TestClock`'s in tests.
     pub fun now(): Instant = Instant.now()
@@ -163,14 +190,261 @@ pub class Database(driver: any Driver) {
         return Ok(t)
     }
 
+    // Keep every version of the rows of `table` in `<table>_history`
+    // (`@History`): a repository of such a type calls it when made.
+    pub fun keepHistory(table: String, key: String): Bool {
+        histories[table] = key
+        return true
+    }
+
+    // Cache the reads of `table` by its key `key` for `ttl`, and with
+    // `queries` every read of the table alone (`@CachedRows`). With
+    // `store`, in the `cache.CacheStore` registered under that name (a
+    // Dovy-Cache cluster, shared by every process), once one is.
+    pub fun cacheRows(table: String, key: String, ttl: Duration = 5min, queries: Bool = false, store: String = ""): Bool {
+        cacheRules[table] = CacheRule(key, ttl, queries, store)
+        return true
+    }
+
+    // Drop what the cache holds of `table`: in a shared store, by moving
+    // the table to a new generation, so every process stops reading the
+    // rows kept under the old one, which expire.
+    pub fun evict(table: String) {
+        cached.remove(table)
+        let rule = cacheRules[table] ?? return
+        if rule.store != "" {
+            let s = cache.storeNamed(rule.store)
+            if s != null {
+                s.put(generationKey(table), crypto.random(8).hex().bytes(), null)
+            }
+        }
+    }
+
+    // The driver statements of the open transaction run on.
+    fun current(): any Driver {
+        if onReplica >= 0 {
+            return replicas[onReplica]
+        }
+        return driver
+    }
+
+    // The driver a read goes to.
+    fun reader(): any Driver {
+        if depth > 0 or replicas.count == 0 {
+            return current()
+        }
+        let w = wroteAt
+        if w != null and now() - w < stickiness {
+            return driver
+        }
+        let r = replicas[nextReplica % replicas.count]
+        nextReplica += 1
+        return r
+    }
+
     pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
         if reading {
             return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${text.trim()}"))
         }
-        return driver.execute(text, params)
+        let target = writeTarget(text)
+        if target == null {
+            return current().execute(text, params)
+        }
+        wroteAt = now()
+        evict(target.table)
+        if depth > 0 and not touched.contains(target.table) {
+            touched.add(target.table)
+        }
+        let key = histories[target.table]
+        if key == null {
+            return current().execute(text, params)
+        }
+        if driver.keepsVersions() {
+            keepVersions(target.table)?
+            return current().execute(text, params)
+        }
+        if depth > 0 {
+            return keptWrite(target, key, text, params)
+        }
+        // Outside a transaction, the row and its version are written in
+        // one of their own.
+        current().execute("begin", [])?
+        let out = keptWrite(target, key, text, params)
+        match out {
+            Ok(_) -> current().execute("commit", [])?
+            Err(_) -> current().execute("rollback", [])?
+        }
+        return out
     }
 
-    pub fun query(text: String, params: List<SqlValue> = []): Result<Rows, DbError> = driver.query(text, params)
+    // A write to a table that keeps its history: the rows it touches are
+    // found first, then their versions closed, and the new ones written.
+    fun keptWrite(target: WriteTarget, key: String, text: String, params: List<SqlValue>): Result<Exec, DbError> {
+        let d = current()
+        if target.kind == "insert" {
+            let done = d.execute(text, params)?
+            var keys: List<SqlValue> = []
+            if done.lastId != null {
+                keys.add(SqlValue.Integer(done.lastId ?? 0))
+            } else {
+                let at = insertedColumns(text).indexOf(key.lower())
+                if at != null and at < params.count {
+                    keys.add(params[at])
+                }
+            }
+            archive(target.table, key, keys, false)?
+            return Ok(done)
+        }
+        let lower = text.lower()
+        let w = lower.indexOf(" where ")
+        var keys: List<SqlValue> = []
+        if w == null {
+            let all = d.query("select $key from ${target.table}", [])?
+            for row in all.rows {
+                keys.add(row[0])
+            }
+        } else {
+            let cond = text.slice(StrIndex(w.byte + 7))
+            let n = cond.split("?").count - 1
+            var whereParams: List<SqlValue> = []
+            var i = params.count - n
+            while i < params.count {
+                whereParams.add(params[i])
+                i += 1
+            }
+            let found = d.query("select $key from ${target.table} where $cond", whereParams)?
+            for row in found.rows {
+                keys.add(row[0])
+            }
+        }
+        let done = d.execute(text, params)?
+        // A write that changed nothing (a stale `@Version`, or a row another
+        // transaction changed first) keeps no version. One that changed
+        // other rows than those found just before it (another transaction
+        // wrote between the two) cannot tell which versions to keep: it is
+        // refused as a serialization failure, to be run again.
+        if done.rows == 0 {
+            return Ok(done)
+        }
+        if done.rows != keys.count {
+            return Err(DbError(DbErrorKind.Conflict, "the rows of `${target.table}` changed while their versions were kept [40001]"))
+        }
+        archive(target.table, key, keys, target.kind == "delete")?
+        return Ok(done)
+    }
+
+    // Ask a database that keeps row versions (Dovy-DB) to keep those of
+    // `table`, once.
+    fun keepVersions(table: String): Result<Unit, DbError> {
+        if versioned.contains(table) {
+            return Ok(())
+        }
+        current().execute("alter table $table set history = on", [])?
+        versioned.add(table)
+        return Ok(())
+    }
+
+    // A read of `<table>_history` as a read of the versions the database
+    // keeps: `<table> for system_time all`, whose columns are `valid_from`
+    // and `valid_to`, and which knows no `changedBy`.
+    fun onKeptVersions(text: String): Result<String, DbError> {
+        if histories.count == 0 or not driver.keepsVersions() {
+            return Ok(text)
+        }
+        var out = text
+        for (table, _) in histories {
+            if out.contains("${table}_history") {
+                keepVersions(table)?
+                out = out.replace("${table}_history", "$table for system_time all")
+                out = out.replace(", changedBy", "").replace("validFrom", "valid_from").replace("validTo", "valid_to")
+            }
+        }
+        return Ok(out)
+    }
+
+    // Close the open versions of the rows `keys` of `table`, and unless
+    // they were deleted, write their versions as they are now.
+    fun archive(table: String, key: String, keys: List<SqlValue>, deleted: Bool): Result<Unit, DbError> {
+        if keys.count == 0 {
+            return Ok(())
+        }
+        let d = current()
+        let at = toValue(now())
+        d.execute("update ${table}_history set validTo = ? where $key in (?) and validTo is null", [at, SqlValue.Many(keys)])?
+        if deleted {
+            return Ok(())
+        }
+        let rows = d.query("select * from $table where $key in (?)", [SqlValue.Many(keys)])?
+        let cols = rows.columns.join(", ")
+        let marks = rows.columns.map { "?" }.join(", ")
+        for r in rows.rows {
+            var vals = r
+            vals.add(at)
+            vals.add(SqlValue.Null)
+            vals.add(toValue(currentAuditor()))
+            d.execute("insert into ${table}_history ($cols, validFrom, validTo, changedBy) values ($marks, ?, ?, ?)", vals)?
+        }
+        return Ok(())
+    }
+
+    pub fun query(given: String, params: List<SqlValue> = []): Result<Rows, DbError> {
+        let text = onKeptVersions(given)?
+        let table = if depth == 0 { cachedTable(text) } else { null }
+        if table == null {
+            return reader().query(text, params)
+        }
+        let k = "$text|${params.map { it.show() }.join(",")}"
+        let rule = cacheRules[table] ?? return reader().query(text, params)
+        if rule.store != "" {
+            let s = cache.storeNamed(rule.store)
+            if s != null {
+                let generation = s.get(generationKey(table))?.decodeUtf8() ?? "0"
+                let at = "dovy.sql.rows:$table:$generation:$k".bytes()
+                let kept = s.get(at)
+                if kept != null {
+                    match binary.decode<Rows>(kept) {
+                        Ok(rows) -> return Ok(rows)
+                        Err(_) -> {}
+                    }
+                }
+                let rows = reader().query(text, params)?
+                s.put(at, binary.encode(rows), rule.ttl)
+                return Ok(rows)
+            }
+        }
+        let hit = cached[table]?[k]
+        if hit != null and now() < hit.until {
+            return Ok(hit.rows)
+        }
+        let rows = reader().query(text, params)?
+        var of = cached[table] ?? Map()
+        of[k] = CachedRead(rows, now() + rule.ttl)
+        cached[table] = of
+        return Ok(rows)
+    }
+
+    // The table a read is cached for: a `select` from one table whose
+    // rows are `@CachedRows`, by its key unless `queries` is set.
+    fun cachedTable(text: String): String? {
+        if cacheRules.count == 0 {
+            return null
+        }
+        let t = text.trim().lower()
+        if not t.startsWith("select") or t.contains(" join ") {
+            return null
+        }
+        let at = t.indexOf(" from ") ?? return null
+        let rest = t.slice(StrIndex(at.byte + 6)).trim()
+        let name = firstWord(rest)
+        let rule = cacheRules[name] ?? return null
+        if rule.queries {
+            return name
+        }
+        if rest.slice(StrIndex(name.byteCount)).trim().startsWith("where ${rule.key.lower()} = ?") {
+            return name
+        }
+        return null
+    }
 
     // Run `statements` together (24.6): over PostgreSQL in one round trip,
     // as one implicit transaction unless one is open, so an error undoes
@@ -184,16 +458,28 @@ pub class Database(driver: any Driver) {
                 }
             }
         }
-        return driver.pipeline(statements)
+        for s in statements {
+            let target = writeTarget(s.text)
+            if target != null {
+                wroteAt = now()
+                evict(target.table)
+            }
+        }
+        return current().pipeline(statements)
     }
 
     // Run `body` in a transaction: committed when it returns `Ok`, rolled
     // back when it returns `Err`. A transaction inside another joins it.
+    // A read-only one runs on a replica when there are some.
     pub fun transaction<R>(body: () -> Result<R>): Result<R> {
         if depth > 0 {
             return body()
         }
-        driver.execute("begin", [])?
+        if reading and replicas.count > 0 {
+            onReplica = nextReplica % replicas.count
+            nextReplica += 1
+        }
+        current().execute("begin", [])?
         depth = 1
         // A failure inside (a bug, a timeout) rolls back too, then goes on
         // failing: left open, the transaction would hold the failed work,
@@ -204,15 +490,28 @@ pub class Database(driver: any Driver) {
             Ok(r) -> r
             Err(failure) -> {
                 reading = false
-                _ = driver.execute("rollback", [])
+                _ = current().execute("rollback", [])
+                ended()
                 fail(failure.message)
             }
         }
-        match out {
-            Ok(_) -> driver.execute("commit", [])?
-            Err(_) -> driver.execute("rollback", [])?
+        let closed = match out {
+            Ok(_) -> current().execute("commit", [])
+            Err(_) -> current().execute("rollback", [])
         }
+        ended()
+        closed?
         return out
+    }
+
+    // The transaction is over: back on the primary, and the cache of what
+    // it wrote dropped again, so no read inside it is kept.
+    fun ended() {
+        onReplica = -1
+        for t in touched {
+            evict(t)
+        }
+        touched = []
     }
 
     // Run an `insert`, with the key it made in `lastId`.
@@ -250,13 +549,13 @@ pub class Database(driver: any Driver) {
                     return guarded(readOnly, body)
                 }
                 let point = "dovy_sp$depth"
-                driver.execute("savepoint $point", [])?
+                current().execute("savepoint $point", [])?
                 depth += 1
                 let out = body()
                 depth -= 1
                 match out {
-                    Ok(_) -> driver.execute("release savepoint $point", [])?
-                    Err(_) -> driver.execute("rollback to savepoint $point", [])?
+                    Ok(_) -> current().execute("release savepoint $point", [])?
+                    Err(_) -> current().execute("rollback to savepoint $point", [])?
                 }
                 return out
             }
@@ -330,6 +629,53 @@ pub class Database(driver: any Driver) {
     }
 }
 
+// A database whose reads go to `replicas` and writes to `primary` (24.6),
+// as Django's routers and Rails' `connects_to` do.
+pub fun routed(primary: any Driver, replicas: List<any Driver>, stickiness: Duration = 1s): Database =
+    Database(primary, replicas, stickiness)
+
+// What `@CachedRows` keeps of a table: reads by `key`, or with `queries`
+// every read of it alone, for `ttl`.
+value CacheRule(key: String, ttl: Duration, queries: Bool, store: String)
+
+// The key under which a shared store holds the generation of `table`.
+fun generationKey(table: String): Bytes = "dovy.sql.generation:$table".bytes()
+
+value CachedRead(rows: Rows, until: Instant)
+
+// What a statement writes: its kind (`insert`, `update`, `delete`) and
+// its table.
+value WriteTarget(kind: String, table: String)
+
+fun writeTarget(text: String): WriteTarget? {
+    let t = text.trim().lower()
+    for (kind, head) in [("insert", "insert into "), ("update", "update "), ("delete", "delete from ")] {
+        if t.startsWith(head) {
+            return WriteTarget(kind, firstWord(t.slice(StrIndex(head.byteCount)).trim()))
+        }
+    }
+    return null
+}
+
+// The name at the start of `text`: up to a space or a parenthesis.
+fun firstWord(text: String): String {
+    let b = StringBuilder()
+    for c in text.chars() {
+        if c == ' ' or c == '(' or c == '\n' or c == ',' or c == ';' {
+            break
+        }
+        b.append("$c")
+    }
+    return b.build()
+}
+
+// The columns an `insert into t (a, b) values ...` names, lowercase.
+fun insertedColumns(text: String): List<String> {
+    let open = text.indexOf("(") ?? return []
+    let close = text.indexOf(")") ?? return []
+    return text.slice(StrIndex(open.byte + 1), close).split(",").map { it.trim().lower() }
+}
+
 // The auditor and the tenant in context (24.6).
 lazy let auditorKey: ContextKey<String> = ContextKey<String>()
 lazy let tenantKey: ContextKey<SqlValue> = ContextKey<SqlValue>()
@@ -382,6 +728,8 @@ pub fun toValue<T>(x: T): SqlValue {
         return toValue(inner)
     } else if T.name == "SqlValue" {
         return x
+    } else if T.implements<ColumnType>() {
+        return x.toColumn()
     } else if T.name == "Int" {
         return SqlValue.Integer(x)
     } else if T.name == "f64" {
@@ -419,6 +767,8 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
         }
     } else if T.name == "SqlValue" {
         return Ok(v)
+    } else if T.implements<ColumnType>() {
+        return fromColumnOf<T>(v)
     } else if T.name == "Int" {
         match v {
             SqlValue.Integer(n) -> return Ok(n)
@@ -465,8 +815,9 @@ pub fun fromValue<T>(v: SqlValue, column: String): Result<T, DbError> {
 fun mismatch(v: SqlValue, column: String, wanted: String): DbError =
     DbError(DbErrorKind.Mapping, "`$column`: expected $wanted, found ${v.show()}")
 
-// The fields of `x` as SQL values, in their order.
-// A relation is not a column: it is left out.
+// The fields of `x` as SQL values, in their order: `@AsJson` as JSON
+// text, `@Separated` lists joined, `@Encrypted` text sealed. A relation is
+// not a column: it is left out.
 pub fun values<T>(x: T): List<SqlValue> {
     var out: List<SqlValue> = []
     comptime for f in T.fields {
@@ -474,10 +825,14 @@ pub fun values<T>(x: T): List<SqlValue> {
             for v in values(x.get(f)) {
                 out.add(v)
             }
+        } else if f.annotation<AsJson>() != null {
+            out.add(sealedIf(SqlValue.Text(json.encode(x.get(f))), f.annotation<Encrypted>()?.deterministic))
+        } else if f.annotation<Separated>() != null {
+            out.add(sealedIf(SqlValue.Text(x.get(f).join(f.annotation<Separated>()?.separator ?? ",")), f.annotation<Encrypted>()?.deterministic))
         } else {
             let c = column(x.get(f))
             if c != null {
-                out.add(c)
+                out.add(sealedIf(c, f.annotation<Encrypted>()?.deterministic))
             }
         }
     }
@@ -504,8 +859,12 @@ fun decodeAt<T>(rows: Rows, row: List<SqlValue>, prefix: String): Result<T, DbEr
     return Ok(T.construct { f ->
         comptime if f.annotation<Embedded>() != null {
             decodeAt<f.type>(rows, row, columnName(prefix, f.name))?
+        } else if f.annotation<AsJson>() != null {
+            jsonCell<f.type>(rows, row, columnName(prefix, f.name), f.annotation<Encrypted>() != null)?
+        } else if f.annotation<Separated>() != null {
+            separatedCell(rows, row, columnName(prefix, f.name), f.annotation<Separated>()?.separator ?? ",", f.annotation<Encrypted>() != null)?
         } else {
-            cell<f.type>(rows, row, columnName(prefix, f.name))?
+            cell<f.type>(rows, row, columnName(prefix, f.name), f.annotation<Encrypted>() != null)?
         }
     })
 }
@@ -517,13 +876,140 @@ fun columnName(prefix: String, name: String): String {
     return prefix + name.slice(StrIndex(0), StrIndex(1)).upper() + name.slice(StrIndex(1))
 }
 
-fun cell<F>(rows: Rows, row: List<SqlValue>, name: String): Result<F, DbError> {
+fun cell<F>(rows: Rows, row: List<SqlValue>, name: String, encrypted: Bool): Result<F, DbError> {
     comptime if F.name == "Rel" {
         return Ok(F.construct())
     } else {
-        let at = rows.column(name) ?? return Err(DbError(DbErrorKind.Mapping, "no column `$name`"))
-        return fromValue(row[at], name)
+        return fromValue(rawCell(rows, row, name, encrypted)?, name)
     }
+}
+
+// The value of the column `name`, opened when it is `@Encrypted`.
+fun rawCell(rows: Rows, row: List<SqlValue>, name: String, encrypted: Bool): Result<SqlValue, DbError> {
+    let at = rows.column(name) ?? return Err(DbError(DbErrorKind.Mapping, "no column `$name`"))
+    if encrypted {
+        return opened(row[at], name)
+    }
+    return Ok(row[at])
+}
+
+fun jsonCell<F>(rows: Rows, row: List<SqlValue>, name: String, encrypted: Bool): Result<F, DbError> {
+    let v = rawCell(rows, row, name, encrypted)?
+    let t = match v {
+        SqlValue.Text(s) -> s
+        else -> return Err(mismatch(v, name, "JSON text"))
+    }
+    return match json.decode<F>(t) {
+        Ok(x) -> Ok(x)
+        Err(e) -> Err(DbError(DbErrorKind.Mapping, "`$name`: ${e.message}"))
+    }
+}
+
+fun separatedCell(rows: Rows, row: List<SqlValue>, name: String, separator: String, encrypted: Bool): Result<List<String>, DbError> {
+    let v = rawCell(rows, row, name, encrypted)?
+    return match v {
+        SqlValue.Text(s) -> Ok(if s == "" { [] } else { s.split(separator) })
+        SqlValue.Null -> Ok([])
+        else -> Err(mismatch(v, name, "text"))
+    }
+}
+
+// ------------------------------------------------------------ converters
+
+// A type stored through a converter (24.6), as JPA's `AttributeConverter`
+// and Entity Framework's value converters are: written as the column
+// value `toColumn` gives, read back by `fromColumn`. `sql.toValue` and
+// `sql.fromValue<T>` turn its parts into columns and back.
+pub trait ColumnType {
+    fun toColumn(): SqlValue
+
+    static fun fromColumn(v: SqlValue): Result<Self, DbError>
+}
+
+fun fromColumnOf<C: ColumnType>(v: SqlValue): Result<C, DbError> = C.fromColumn(v)
+
+// ------------------------------------------------------ encrypted columns
+
+// The keys `@Encrypted` fields are sealed with: the first seals, every one
+// opens, so keys rotate by putting the new one first.
+value Keys(keys: List<crypto.AeadKey> = [], nonceKeys: List<Bytes> = [])
+
+shared class Keyring() {
+    var keys: Keys = Keys()
+
+    internal fun set(k: Keys) {
+        keys = k
+    }
+
+    internal fun get(): Keys = keys
+}
+
+lazy let keyring: Keyring = Keyring()
+
+// Seal `@Encrypted` fields with `key` (32 bytes, AES-256-GCM, typically
+// the secret `sql.encryption.key` of the configuration), and still open
+// what `previous` keys sealed.
+pub fun encryptWith(key: Bytes, previous: List<Bytes> = []): Result<Unit, DbError> {
+    var keys: List<crypto.AeadKey> = []
+    var nonceKeys: List<Bytes> = []
+    var all = [key]
+    all.addAll(previous)
+    for k in all {
+        match crypto.AeadKey.from(crypto.Aead.Aes256Gcm, k) {
+            Ok(a) -> keys.add(a)
+            Err(_) -> return Err(DbError(DbErrorKind.Driver, "an encryption key is 32 bytes, not ${k.count}"))
+        }
+        nonceKeys.add(crypto.hmac(k, "dovy.sql.nonce".bytes()))
+    }
+    keyring.set(Keys(keys, nonceKeys))
+    return Ok(())
+}
+
+// `v` sealed when `deterministic` is not null (the field is
+// `@Encrypted`), else `v`.
+pub fun sealedIf(v: SqlValue, deterministic: Bool?): SqlValue {
+    if deterministic == null {
+        return v
+    }
+    return sealed(v, deterministic)
+}
+
+// Text sealed with the first key: a random nonce, or with `deterministic`
+// one derived from the text (HMAC-SHA256), so equal texts seal equal and
+// a query can look one up. Null stays null.
+pub fun sealed(v: SqlValue, deterministic: Bool): SqlValue {
+    let t = match v {
+        SqlValue.Text(s) -> s
+        SqlValue.Null -> return v
+        SqlValue.Many(items) -> return SqlValue.Many(items.map { sealed(it, deterministic) })
+        else -> fail("only text is encrypted, not ${v.show()}")
+    }
+    let ring = keyring.get()
+    require(ring.keys.count > 0, "an `@Encrypted` field was written before `sql.encryptWith(key)` gave a key")
+    let plain = t.bytes()
+    let nonce = if deterministic { crypto.hmac(ring.nonceKeys[0], plain).take(12) } else { crypto.random(12) }
+    let box = ring.keys[0].sealWith(nonce, plain)
+    return SqlValue.Text("enc:" + (nonce + box).base64())
+}
+
+// Sealed text opened with the first key that authenticates it; text not
+// sealed is read as it is, so a column can be encrypted row by row.
+fun opened(v: SqlValue, column: String): Result<SqlValue, DbError> {
+    let t = match v {
+        SqlValue.Text(s) -> s
+        else -> return Ok(v)
+    }
+    if not t.startsWith("enc:") {
+        return Ok(v)
+    }
+    let raw = Bytes.fromBase64(t.slice(StrIndex(4))) ?? return Err(DbError(DbErrorKind.Mapping, "`$column`: not sealed text"))
+    for k in keyring.get().keys {
+        match k.open(raw.take(12), raw.drop(12)) {
+            Ok(plain) -> return Ok(SqlValue.Text(plain.decodeUtf8() ?? ""))
+            Err(_) -> {}
+        }
+    }
+    return Err(DbError(DbErrorKind.Mapping, "`$column`: no key given to `sql.encryptWith` opens it"))
 }
 
 // ------------------------------------------------------------ relations
@@ -542,6 +1028,29 @@ pub value Rel<T>(items: List<T> = []) {
 }
 
 pub fun loaded<T>(value: T): Rel<T> = Rel([value])
+
+// A version of a row kept by `@History` (24.6): the row as it was, from
+// when to when (null: it still is), and who wrote it.
+pub value Version<T>(pub row: T, pub validFrom: Instant, pub validTo: Instant?, pub changedBy: String?)
+
+// The versions a query of `<table>_history` reads, in its order.
+pub fun versions<T>(db: Database, text: String, params: List<SqlValue>): Result<List<Version<T>>, DbError> {
+    let rows = db.query(text, params)?
+    var out: List<Version<T>> = []
+    // Versions Dovy-DB keeps itself come as `valid_from` and `valid_to`,
+    // with no `changedBy`.
+    let from = rows.column("validFrom") ?? rows.column("valid_from") ?? return Err(DbError(DbErrorKind.Mapping, "no column `validFrom`"))
+    let to = rows.column("validTo") ?? rows.column("valid_to") ?? return Err(DbError(DbErrorKind.Mapping, "no column `validTo`"))
+    let by = rows.column("changedBy")
+    var i = 0
+    while i < rows.count {
+        let x: T = decodeRow(rows, i)?
+        let r = rows.rows[i]
+        out.add(Version(x, fromValue<Instant>(r[from], "validFrom")?, fromValue<Instant?>(r[to], "validTo")?, if by != null { fromValue<String?>(r[by], "changedBy")? } else { null }))
+        i += 1
+    }
+    return Ok(out)
+}
 
 // Every row as a `T`.
 pub fun decodeAll<T>(rows: Rows): Result<List<T>, DbError> {
@@ -776,6 +1285,10 @@ pub value Query<T>(
     // What `update` writes, from `set`: `column = ...`, and the values.
     internal sets: List<String> = [],
     internal setValues: List<SqlValue> = [],
+    // The table of `@History` versions of `T`, or "", and whether the
+    // query reads it (`asOf`).
+    internal history: String = "",
+    internal past: Bool = false,
 ) {
     // Only the rows for which `w` holds; several filters all hold.
     pub fun filter(w: Where<T>): Query<T> = self.copy(conditions = joined(conditions, ["(${w.text})"]), values = joined(values, w.params))
@@ -795,12 +1308,24 @@ pub value Query<T>(
     // The SQL the query runs, with `?` for its parameters.
     pub fun text(): String = written("select $columns from $table")
 
+    // The rows as they were at `time` (`@History`): read from the versions
+    // kept, each the one that held then.
+    pub fun asOf(time: Instant): Query<T> {
+        let at = toValue(time)
+        return self.copy(past = true, conditions = joined(conditions, ["validFrom <= ?", "(validTo is null or validTo > ?)"]), values = joined(values, [at, at]))
+    }
+
     internal fun written(head: String): String {
         let b = StringBuilder()
-        b.append(head)
+        if past {
+            b.append(unqualified(head).replace(" from $table", " from $history"))
+        } else {
+            b.append(head)
+        }
         if conditions.count > 0 {
             b.append(" where ")
-            b.append(conditions.join(" and "))
+            let joinedText = conditions.join(" and ")
+            b.append(if past { unqualified(joinedText) } else { joinedText })
         }
         let rows = head.startsWith("select") and not head.startsWith("select count") and not head.startsWith("select sum") and not head.startsWith("select avg") and not head.startsWith("select min") and not head.startsWith("select max")
         if order.count > 0 and rows {
@@ -841,6 +1366,9 @@ pub value Query<T>(
 
     // The rows, with the relations asked for by `load`.
     pub fun list(): Result<List<T>> {
+        if past and history == "" {
+            return Err(DbError(DbErrorKind.Schema, "`$table` keeps no versions: mark its type `@History` to read it `asOf` a time"))
+        }
         let q = scoped()?
         var rows: List<T> = reader(db.query(q.text(), q.parameters())?)?
         for p in paths {
@@ -881,6 +1409,9 @@ pub value Query<T>(
         if sets.count == 0 {
             return Err(DbError(DbErrorKind.Syntax, "`update` of `$table` without `set`"))
         }
+        if past {
+            return Err(DbError(DbErrorKind.Syntax, "the rows of `$table` as of a time are read, not written"))
+        }
         let q = scoped()?
         var parts = sets
         var vals = setValues
@@ -897,6 +1428,9 @@ pub value Query<T>(
     // Delete every row of the query, in one statement; with
     // `@SoftDelete`, mark them deleted. The number of rows.
     pub fun delete(): Result<Int> {
+        if past {
+            return Err(DbError(DbErrorKind.Syntax, "the rows of `$table` as of a time are read, not written"))
+        }
         let q = scoped()?
         if softDelete != "" {
             var parts = ["$softDelete = ?"]

@@ -1,0 +1,7 @@
+100 v0 by ada open false
+120 v1 by bob open false
+150 v2 by null open true
+[100]
+[150]
+1 true
+150

@@ -106,7 +106,7 @@
 <h1>Overview</h1>
 <p class="hero-lead">Dovy-Cache is an in-memory data store written in Dovy. It speaks Redis's protocol, so Redis clients and tools connect to it unchanged; it shards itself across a cluster and moves its slots online when a node joins or fails; and it can keep its data on Dovy-DB's write-ahead log when a cache must survive a restart.</p>
 </header>
-<div class="note"><strong>Status.</strong> One node passes most of Redis 7.4's own test suite, redis-py's suite passes 857 tests against a three-node cluster, and the cluster moves slots online, fails over and grows by itself (step 5.2 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, about 90%). The cache inside one program, <code>cache.Cache</code> and <code>@Cached</code>, works and is tested. See <a href="status.html">Status</a>.</div>
+<div class="note"><strong>Status.</strong> One node passes most of Redis 7.4's own test suite, redis-py's suite passes 958 tests against a three-node cluster, Lua scripts, ACLs, client-side caching and TLS included, and the cluster moves slots online, fails over and grows by itself (step 5.2 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, about 95%). The cache inside one program, <code>cache.Cache</code> and <code>@Cached</code>, works and is tested. See <a href="status.html">Status</a>.</div>
 <h2 id="two-forms-one-cache">Two forms, one cache</h2>
 <div class="table"><table>
 <tr><th>Form</th><th>What it is</th><th>Status</th></tr>
@@ -118,7 +118,7 @@
 <ul>
 <li><strong>Drop-in.</strong> Existing Redis clients, in any language, run their own test suites against it. Nothing in an application changes but the address.</li>
 <li><strong>The cluster runs itself.</strong> Slots are owned by Raft groups on Dovy's cluster runtime. A node that joins takes its share, a node that is lost has its slots taken over, and clients follow <code>MOVED</code> redirects. There is no separate sentinel or manager to run.</li>
-<li><strong>Scripts are typed code.</strong> Server-side scripts are Dovy functions, compiled and type-checked, in place of Lua (<a href="transactions-and-scripts.html">Transactions and scripts</a>).</li>
+<li><strong>Scripts, old and typed.</strong> Redis's Lua scripts and function libraries run unchanged, and server-side scripts can also be Dovy functions, compiled and type-checked (<a href="transactions-and-scripts.html">Transactions and scripts</a>).</li>
 <li><strong>Shared foundations.</strong> Dovy-Cache reuses what Dovy-DB already proved: SWIM membership, Raft consensus (<code>cluster.consensus</code>), the write-ahead log, <code>cluster.rebalancing</code> and deterministic simulation of crashes and partitions.</li>
 </ul>
 <h2 id="competes-with">Competes with</h2>

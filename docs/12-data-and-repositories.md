@@ -556,9 +556,160 @@ fun main(): Result<Unit> {
 [cap v0]
 ```
 
+## Converters, encrypted columns, history and caching
+
+A field of a type the driver does not know is stored through a converter: a type that implements `sql.ColumnType` says which column value it is (`toColumn`) and how to read it back (`fromColumn`); `@AsJson` stores a value as JSON text and `@Separated(";")` a list of strings as one text. `@Encrypted` stores a `String` sealed with AES-256-GCM under the key given to `sql.encryptWith`: at random by default, or `deterministic = true` so equal values are stored equal and a derived query can still find one by equality, its parameter sealed for it. Comparing a random one, or a deterministic one with `Containing` or `IgnoreCase`, is a compile error. Typed queries follow the same rule: `filter { it.email == address }` compares the sealed value, and `it.email.startsWith(...)` does not compile.
+
+```kotlin dovy
+import sql
+import sql.{Crud, Migration, SqlValue, DbError, DbErrorKind}
+
+value Money(cents: Int, currency: String) : sql.ColumnType {
+    fun toColumn(): SqlValue = SqlValue.Text("$cents $currency")
+
+    static fun fromColumn(v: SqlValue): Result<Money, DbError> {
+        let text: String = sql.fromValue(v, "price")?
+        let parts = text.split(" ")
+        let cents = parts[0].toInt() ?? return Err(DbError(DbErrorKind.Mapping, "not an amount: $text"))
+        return Ok(Money(cents, parts[1]))
+    }
+}
+
+@Derive(Json)
+value Prefs(theme: String, digest: Bool)
+
+@Table("customers")
+value Customer(
+    @Id id: Int,
+    price: Money,
+    @AsJson prefs: Prefs,
+    @Separated(";") tags: List<String>,
+    @Encrypted(deterministic = true) email: String,
+    @Encrypted notes: String?,
+)
+
+@Repository
+trait CustomerRepo : Crud<Customer, Int> {
+    fun findByEmail(email: String): Result<Customer?>
+}
+
+fun main(): Result<Unit> {
+    sql.encryptWith(Bytes.zeros(32))?          // in a real program, a secret from the configuration
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table customers (id integer primary key, price text, prefs text, tags text, email text, notes text)")])?
+    let customers: any CustomerRepo = CustomerRepoImpl(db)
+    customers.insert(Customer(1, Money(1250, "EUR"), Prefs("dark", true), ["vip", "eu"], "ada@example.org", "pays late"))?
+    let raw = db.query("select price, prefs, tags, email from customers")?
+    print("${raw.rows[0][0].show()} ${raw.rows[0][1].show()} ${raw.rows[0][2].show()}")
+    print(raw.rows[0][3].show().startsWith("'enc:"))
+    let found = customers.findByEmail("ada@example.org")?
+    print(found)
+    return Ok(())
+}
+```
+
+```text
+'1250 EUR' '{"theme":"dark","digest":true}' 'vip;eu'
+true
+Customer(id=1, price=Money(cents=1250, currency=EUR), prefs=Prefs(theme=dark, digest=true), tags=[vip, eu], email=ada@example.org, notes=pays late)
+```
+
+`@History` keeps every version of a row in `<table>_history`, which a migration creates with the row's columns and `validFrom`, `validTo` and `changedBy`. Every write through the database records the versions, bulk ones included, in the transaction that made them; `history(id)` lists them and `asOf(time)` is a typed query over the rows as they were:
+
+```kotlin dovy
+import sql
+import sql.{Crud, Migration}
+import time.{Instant}
+
+@Table("prices")
+@History
+value Price(@Id id: Int, item: String, cents: Int, @Version version: Int = 0)
+
+@Repository
+trait PriceRepo : Crud<Price, Int> {
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table prices (id integer primary key, item text, cents integer, version integer); create table prices_history (id integer, item text, cents integer, version integer, validFrom integer, validTo integer, changedBy text)")])?
+    let prices: any PriceRepo = PriceRepoImpl(db)
+    let clock = TestClock()
+    return clock.run<Result<Unit>> { repriced(db, prices, clock) }
+}
+
+fun repriced(db: sql.Database, prices: any PriceRepo, clock: TestClock): Result<Unit> {
+    let pen = db.asAuditor("ada") { prices.insert(Price(1, "pen", 100)) }?
+    clock.advance(Duration(1_000_000_000))
+    let before = Instant.now()
+    clock.advance(Duration(1_000_000_000))
+    db.asAuditor("bob") { prices.save(pen.copy(cents = 120)) }?
+    for v in prices.history(1)? {
+        print("${v.row.cents} by ${v.changedBy}, still ${v.validTo == null}")
+    }
+    let old = prices.asOf(before).filter { it.item == "pen" }.list()?
+    print(old.map { it.cents })
+    return Ok(())
+}
+```
+
+```text
+100 by ada, still false
+120 by bob, still true
+[100]
+```
+
+On Dovy-DB there is no `<table>_history` to create: the database keeps the row versions itself (`alter table prices set history = on`, which the repository runs on first use), and `history` and `asOf` read them with `for system_time`. The engine knows when each version was written but not by whom, so `changedBy` is null there ([Dovy-DB's history](../db/docs/history.md)).
+
+`@CachedRows(ttl = 10min)` keeps the rows read by key in the database's cache (`queries = true` caches every read of the table); a write through the database drops them, and a read inside a transaction never fills the cache. With `store = "rates"` the rows go to the `cache.CacheStore` registered under that name with `cache.useStore`, such as a Dovy-Cache cluster, shared by every process of the service. `sql.routed(primary, replicas)` sends writes to the primary and reads to a replica, except just after a write (`stickiness`, one second by default), and runs `readOnly` transactions on a replica:
+
+```kotlin dovy
+import sql
+import sql.{Crud, Migration, MemoryDriver}
+
+@Table("rates")
+@CachedRows(ttl = 10min)
+value Rate(@Id id: Int, code: String, value: Int)
+
+@Repository
+trait RateRepo : Crud<Rate, Int> {
+}
+
+fun read(rates: any RateRepo): Result<Int> {
+    let r = rates.get(1)?
+    return Ok(r.value)
+}
+
+fun main(): Result<Unit> {
+    let primary = MemoryDriver()
+    let replica = MemoryDriver()
+    for d in [sql.Database(primary), sql.Database(replica)] {
+        d.apply([Migration("0001.sql", "create table rates (id integer primary key, code text, value integer)")])?
+    }
+    sql.Database(replica).execute("insert into rates (id, code, value) values (1, 'EUR', 7)")?
+    let db = sql.routed(primary, [replica])
+    let rates: any RateRepo = RateRepoImpl(db)
+    let clock = TestClock()
+    return clock.run<Result<Unit>> {
+        rates.insert(Rate(1, "EUR", 9))?          // to the primary
+        print(read(rates)?)                       // just written: the primary
+        clock.advance(Duration(2_000_000_000))
+        print(read(rates)?)                       // cached: no query at all
+        clock.advance(Duration(11 * 60 * 1_000_000_000))
+        print(read(rates)?)                       // the cache expired: a replica
+        Ok(())
+    }
+}
+```
+
+```text
+9
+9
+7
+```
+
 ## Mapping to DTOs
 
-A `@Mapper` trait does what MapStruct does in Java, at compile time: each method without a body copies its source into its result, field by field, with `@Map` rules for renamed fields (`"customerName = customer.name"`) and computed ones (`"lineCount = countLines()"`), the mapper's own methods for nested values and lists, and `@Ignore` for fields left to their defaults. A field nothing gives is a compile error naming it, so a field added to the result cannot be forgotten. A `@Target` parameter is the value to update: the result is its copy with the other parameters' fields.
+A `@Mapper` trait does what MapStruct does in Java, at compile time: each method without a body copies its source into its result, field by field, with `@Map` rules for renamed fields (`"customerName = customer.name"`) and computed ones (`"lineCount = countLines()"`), the mapper's own methods for nested values, lists and sets, enums mapped by variant name, and `@Ignore` for fields left to their defaults. A field nothing gives is a compile error naming it, so a field added to the result cannot be forgotten. A `@Target` parameter is the value to update: the result is its copy with the other parameters' fields.
 
 ```kotlin dovy
 @Mapper

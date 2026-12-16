@@ -14,7 +14,7 @@
 // once with a serialization failure, as PostgreSQL's "could not serialize
 // access due to concurrent update".
 
-internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots }
+internal enum Op { Stats, Begin, Get, Scan, Put, Delete, Changed, Savepoint, Rollback, RollbackTo, Commit, Close, BackupStart, BackupEnd, Rotate, Flush, RotateKey, Rewrap, Prepare, Apply, Follow, TableScan, TableAggregate, PutMany, BeginAt, Slot, DropSlot, Slots, Versions, CommitAt }
 
 internal value Call(
     internal op: Op,
@@ -45,7 +45,8 @@ internal value Answer(
     internal events: List<ChangeEvent> = [],
     internal scanned: List<Row> = [],
     internal groups: List<AggGroup> = [],
-    internal stats: ScanStats? = null
+    internal stats: ScanStats? = null,
+    internal versions: List<KeyVersion> = []
 )
 
 // The table, columns and ranges of a scan run in the engine, where the
@@ -547,6 +548,11 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
                     Err(e) -> Answer(error = e)
                 }
             }
+            Op.Versions -> match t.versions(call.key, call.high) {
+                Ok(vs) -> Answer(versions = vs)
+                Err(e) -> Answer(error = e)
+            }
+            Op.CommitAt -> answer(db.commitAt(call.point))
             Op.Scan -> match t.scan(call.key, call.high) {
                 Ok(rows) -> Answer(rows = rows)
                 Err(e) -> Answer(error = e)
@@ -881,6 +887,28 @@ pub shared class Transaction(internal db: Database, pub id: Int, pub isolation: 
     pub fun kvDelete(key: Bytes): Result<Unit, DbError> = delete(key)
 
     pub fun kvScan(low: Bytes, high: Bytes?): Result<List<(Bytes, Bytes)>, DbError> = scan(low, high)
+
+    // Every version of the keys in `low..<high` that this transaction's
+    // snapshot holds, when the database keeps them for history.
+    pub fun versions(low: Bytes, high: Bytes?): Result<List<KeyVersion>, DbError> {
+        let a = call(Op.Versions, low, high)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.versions)
+    }
+
+    pub override fun kvVersions(low: Bytes, high: Bytes?): Result<List<KeyVersion>, DbError> = versions(low, high)
+
+    pub override fun kvCommitAt(wall: Int): Result<Int, DbError> {
+        let a = call(Op.CommitAt, point = wall)
+        let e = a.error
+        if e != null {
+            return Err(e)
+        }
+        return Ok(a.number)
+    }
 
     // So does an aggregate, folded there while the rows stream.
     pub override fun kvTableAggregate(table: Table, query: AggQuery, ranges: List<Range>): Result<List<AggGroup>, DbError>? {

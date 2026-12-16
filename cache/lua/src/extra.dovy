@@ -1,0 +1,836 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The libraries Redis gives its scripts beside Lua's own: bit (LuaBitOp),
+// cjson, cmsgpack, and the SHA1 that names scripts.
+
+// Every library a Redis script can use.
+pub fun openScriptLibs(interp: Interp) {
+    openLibs(interp)
+    openBit(interp)
+    openCjson(interp)
+    openCmsgpack(interp)
+}
+
+// The entries of a table: its array part, then its other keys in the
+// order they were added.
+pub fun entries(t: LuaTable): List<(LuaValue, LuaValue)> {
+    var out: List<(LuaValue, LuaValue)> = []
+    for i in 0..<t.arr.count {
+        if not t.arr[i].isNil {
+            out.add((luaNum(i + 1), t.arr[i]))
+        }
+    }
+    for (k, key) in t.keys {
+        let v = t.hash[k] ?? continue
+        out.add((key, v))
+    }
+    return out
+}
+
+// ---- SHA1 -----------------------------------------------------------
+
+fun rotl(x: Int, n: Int): Int = ((x << n) | (x >> (32 - n))) & 0xFFFFFFFF
+
+fun hex8(v: Int): String {
+    let digits = "0123456789abcdef"
+    var out = StringBuilder()
+    for i in 0..<8 {
+        let d = (v >> (28 - 4 * i)) & 15
+        out.append(digits.drop(d).take(1))
+    }
+    return out.build()
+}
+
+// The SHA1 of `data` in lower-case hex, as Redis names a script.
+pub fun sha1Hex(data: Bytes): String {
+    var h0 = 0x67452301
+    var h1 = 0xEFCDAB89
+    var h2 = 0x98BADCFE
+    var h3 = 0x10325476
+    var h4 = 0xC3D2E1F0
+    var m = List<u8>()
+    m.reserve(data.count + 72)
+    for x in data {
+        m.add(x)
+    }
+    m.add(u8(0x80))
+    while m.count % 64 != 56 {
+        m.add(u8(0))
+    }
+    let bits = data.count * 8
+    for i in 0..<8 {
+        m.add(u8((bits >> (56 - 8 * i)) & 0xFF))
+    }
+    var w = List<Int>()
+    for _ in 0..<80 {
+        w.add(0)
+    }
+    var off = 0
+    while off < m.count {
+        for i in 0..<16 {
+            let p = off + 4 * i
+            w[i] = (Int(m[p]) << 24) | (Int(m[p + 1]) << 16) | (Int(m[p + 2]) << 8) | Int(m[p + 3])
+        }
+        for i in 16..<80 {
+            w[i] = rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
+        }
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        for i in 0..<80 {
+            var f = 0
+            var k = 0
+            if i < 20 {
+                f = (b & c) | ((b ^ 0xFFFFFFFF) & d)
+                k = 0x5A827999
+            } else if i < 40 {
+                f = b ^ c ^ d
+                k = 0x6ED9EBA1
+            } else if i < 60 {
+                f = (b & c) | (b & d) | (c & d)
+                k = 0x8F1BBCDC
+            } else {
+                f = b ^ c ^ d
+                k = 0xCA62C1D6
+            }
+            let t = (rotl(a, 5) + f + e + k + w[i]) & 0xFFFFFFFF
+            e = d
+            d = c
+            c = rotl(b, 30)
+            b = a
+            a = t
+        }
+        h0 = (h0 + a) & 0xFFFFFFFF
+        h1 = (h1 + b) & 0xFFFFFFFF
+        h2 = (h2 + c) & 0xFFFFFFFF
+        h3 = (h3 + d) & 0xFFFFFFFF
+        h4 = (h4 + e) & 0xFFFFFFFF
+        off += 64
+    }
+    return hex8(h0) + hex8(h1) + hex8(h2) + hex8(h3) + hex8(h4)
+}
+
+// ---- bit --------------------------------------------------------------
+
+// A number as LuaBitOp reads it: rounded, taken modulo 2^32, signed.
+pub fun toBit(n: f64): Int {
+    if not n.isFinite {
+        return 0
+    }
+    let m = n - (n / 4294967296.0).floor() * 4294967296.0
+    var i = Int((m + 0.5).floor()) & 0xFFFFFFFF
+    if i >= 0x80000000 {
+        i -= 0x100000000
+    }
+    return i
+}
+
+fun signed32(x: Int): Int {
+    let u = x & 0xFFFFFFFF
+    return if u >= 0x80000000 { u - 0x100000000 } else { u }
+}
+
+fun bitArg(a: List<LuaValue>, i: Int, fname: String): Result<Int, LuaError> = Ok(toBit(checkNum(a, i, fname)?) & 0xFFFFFFFF)
+
+fun bitResult(x: Int): Result<List<LuaValue>, LuaError> = Ok([luaNum(signed32(x))])
+
+fun openBit(interp: Interp) {
+    let b = LuaTable()
+    interp.globals.setStr("bit", LuaValue.Table(b))
+    b.setStr("tobit", native("tobit") { _, a -> bitResult(bitArg(a, 0, "tobit")?) })
+    b.setStr("bnot", native("bnot") { _, a -> bitResult(bitArg(a, 0, "bnot")? ^ 0xFFFFFFFF) })
+    b.setStr("band", native("band") { _, a ->
+        var x = bitArg(a, 0, "band")?
+        for i in 1..<a.count {
+            x = x & bitArg(a, i, "band")?
+        }
+        return bitResult(x)
+    })
+    b.setStr("bor", native("bor") { _, a ->
+        var x = bitArg(a, 0, "bor")?
+        for i in 1..<a.count {
+            x = x | bitArg(a, i, "bor")?
+        }
+        return bitResult(x)
+    })
+    b.setStr("bxor", native("bxor") { _, a ->
+        var x = bitArg(a, 0, "bxor")?
+        for i in 1..<a.count {
+            x = x ^ bitArg(a, i, "bxor")?
+        }
+        return bitResult(x)
+    })
+    b.setStr("lshift", native("lshift") { _, a -> bitResult((bitArg(a, 0, "lshift")? << (bitArg(a, 1, "lshift")? & 31)) & 0xFFFFFFFF) })
+    b.setStr("rshift", native("rshift") { _, a -> bitResult(bitArg(a, 0, "rshift")? >> (bitArg(a, 1, "rshift")? & 31)) })
+    b.setStr("arshift", native("arshift") { _, a -> bitResult(signed32(bitArg(a, 0, "arshift")?) >> (bitArg(a, 1, "arshift")? & 31)) })
+    b.setStr("rol", native("rol") { _, a ->
+        let n = bitArg(a, 1, "rol")? & 31
+        let x = bitArg(a, 0, "rol")?
+        return bitResult(if n == 0 { x } else { rotl(x, n) })
+    })
+    b.setStr("ror", native("ror") { _, a ->
+        let n = bitArg(a, 1, "ror")? & 31
+        let x = bitArg(a, 0, "ror")?
+        return bitResult(if n == 0 { x } else { rotl(x, 32 - n) })
+    })
+    b.setStr("bswap", native("bswap") { _, a ->
+        let x = bitArg(a, 0, "bswap")?
+        return bitResult(((x & 0xFF) << 24) | ((x & 0xFF00) << 8) | ((x >> 8) & 0xFF00) | ((x >> 24) & 0xFF))
+    })
+    b.setStr("tohex", native("tohex") { _, a ->
+        let x = bitArg(a, 0, "tohex")?
+        var n = if a.count > 1 { toBit(checkNum(a, 1, "tohex")?) } else { 8 }
+        let upper = n < 0
+        if upper {
+            n = -n
+        }
+        if n > 8 {
+            n = 8
+        }
+        let digits = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+        var out = StringBuilder()
+        for i in 0..<n {
+            let d = (x >> (4 * (n - 1 - i))) & 15
+            out.append(digits.drop(d).take(1))
+        }
+        return Ok([luaStr(out.build())])
+    })
+}
+
+// ---- cjson ------------------------------------------------------------
+
+fun isNullSentinel(t: LuaTable, nul: LuaTable): Bool = t.id == nul.id
+
+fun openCjson(interp: Interp) {
+    let j = LuaTable()
+    let nul = LuaTable()
+    interp.globals.setStr("cjson", LuaValue.Table(j))
+    j.setStr("null", LuaValue.Table(nul))
+    j.setStr("encode", native("encode") { _, a ->
+        if a.count != 1 {
+            return Err(luaError("bad argument #1 to 'encode' (expected 1 argument)"))
+        }
+        var out = ByteBuffer()
+        jsonEncode(a[0], &out, 0, nul)?
+        return Ok([LuaValue.Str(out.toBytes())])
+    })
+    j.setStr("decode", native("decode") { _, a ->
+        let s = checkStr(a, 0, "decode")?
+        var p = JsonReader(s, nul)
+        let v = p.value(0)?
+        p.space()
+        if p.at < s.count {
+            return Err(luaError("Expected the end but found invalid token at character ${p.at + 1}"))
+        }
+        return Ok([v])
+    })
+}
+
+fun jsonString(s: Bytes, out: inout ByteBuffer) {
+    let hex = "0123456789abcdef".bytes()
+    _ = out.add(u8(34))
+    for x in s {
+        match Int(x) {
+            34 -> {
+                _ = out.addText("\\\"")
+            }
+            92 -> {
+                _ = out.addText("\\\\")
+            }
+            47 -> {
+                _ = out.addText("\\/")
+            }
+            8 -> {
+                _ = out.addText("\\b")
+            }
+            12 -> {
+                _ = out.addText("\\f")
+            }
+            10 -> {
+                _ = out.addText("\\n")
+            }
+            13 -> {
+                _ = out.addText("\\r")
+            }
+            9 -> {
+                _ = out.addText("\\t")
+            }
+            else -> {
+                if x < 32 or x == 127 {
+                    _ = out.addText("\\u00")
+                    _ = out.add(hex[Int(x) >> 4])
+                    _ = out.add(hex[Int(x) & 15])
+                } else {
+                    _ = out.add(x)
+                }
+            }
+        }
+    }
+    _ = out.add(u8(34))
+}
+
+fun jsonNumber(n: f64): Result<String, LuaError> {
+    if not n.isFinite {
+        return Err(luaError("Cannot serialise number: must not be NaN or Inf"))
+    }
+    return Ok(formatNumber(n))
+}
+
+fun jsonEncode(v: LuaValue, out: inout ByteBuffer, depth: Int, nul: LuaTable): Result<Unit, LuaError> {
+    match v {
+        Nil -> {
+            _ = out.addText("null")
+        }
+        Bool(b) -> {
+            _ = out.addText(if b { "true" } else { "false" })
+        }
+        Num(n) -> {
+            _ = out.addText(jsonNumber(n)?)
+        }
+        Str(s) -> jsonString(s, &out)
+        Func(_) -> return Err(luaError("Cannot serialise function: type not supported"))
+        Table(t) -> {
+            if isNullSentinel(t, nul) {
+                _ = out.addText("null")
+                return Ok(())
+            }
+            if depth >= 1000 {
+                return Err(luaError("Cannot serialise, excessive nesting (1001)"))
+            }
+            let items = entries(t)
+            // An array when every key is a positive integer.
+            var max = 0
+            var isArray = items.count > 0
+            for (k, _) in items {
+                match k {
+                    Num(n) -> {
+                        if n >= 1.0 and n == n.floor() and n < 9007199254740992.0 {
+                            let i = Int(n)
+                            if i > max {
+                                max = i
+                            }
+                        } else {
+                            isArray = false
+                        }
+                    }
+                    else -> {
+                        isArray = false
+                    }
+                }
+            }
+            if isArray and max > items.count * 2 and max > 10 {
+                return Err(luaError("Cannot serialise table: excessive sparse array"))
+            }
+            if isArray {
+                _ = out.add(u8(91))
+                for i in 1..max {
+                    if i > 1 {
+                        _ = out.add(u8(44))
+                    }
+                    jsonEncode(t.getInt(i), &out, depth + 1, nul)?
+                }
+                _ = out.add(u8(93))
+                return Ok(())
+            }
+            _ = out.add(u8(123))
+            var first = true
+            for (k, val) in items {
+                if not first {
+                    _ = out.add(u8(44))
+                }
+                first = false
+                match k {
+                    Str(s) -> jsonString(s, &out)
+                    Num(n) -> jsonString((jsonNumber(n)?).bytes(), &out)
+                    else -> return Err(luaError("Cannot serialise table: table key must be a number or string"))
+                }
+                _ = out.add(u8(58))
+                jsonEncode(val, &out, depth + 1, nul)?
+            }
+            _ = out.add(u8(125))
+        }
+    }
+    return Ok(())
+}
+
+class JsonReader(let src: Bytes, let nul: LuaTable) {
+    internal var at = 0
+
+    internal fun space() {
+        while at < src.count {
+            let c = src[at]
+            if c == 32 or c == 9 or c == 10 or c == 13 {
+                at += 1
+            } else {
+                return
+            }
+        }
+    }
+
+    fun bad(what: String): LuaError {
+        if at >= src.count {
+            return luaError("Expected $what but found T_END at character ${at + 1}")
+        }
+        return luaError("Expected $what but found invalid token at character ${at + 1}")
+    }
+
+    fun word(w: String, v: LuaValue): Result<LuaValue, LuaError> {
+        let b = w.bytes()
+        if src.drop(at).startsWith(b) {
+            at += b.count
+            return Ok(v)
+        }
+        return Err(bad("value"))
+    }
+
+    internal fun value(depth: Int): Result<LuaValue, LuaError> {
+        if depth > 1000 {
+            return Err(luaError("Found too many nested data structures (1001) at character ${at + 1}"))
+        }
+        space()
+        if at >= src.count {
+            return Err(bad("value"))
+        }
+        let c = Int(src[at])
+        match c {
+            123 -> {
+                at += 1
+                let t = LuaTable()
+                space()
+                if at < src.count and src[at] == 125 {
+                    at += 1
+                    return Ok(LuaValue.Table(t))
+                }
+                while true {
+                    space()
+                    if at >= src.count or src[at] != 34 {
+                        return Err(bad("object key string"))
+                    }
+                    let k = str()?
+                    space()
+                    if at >= src.count or src[at] != 58 {
+                        return Err(bad("colon"))
+                    }
+                    at += 1
+                    let v = value(depth + 1)?
+                    _ = t.set(LuaValue.Str(k), v)
+                    space()
+                    if at < src.count and src[at] == 44 {
+                        at += 1
+                        continue
+                    }
+                    if at < src.count and src[at] == 125 {
+                        at += 1
+                        return Ok(LuaValue.Table(t))
+                    }
+                    return Err(bad("comma or object end"))
+                }
+                return Ok(LuaValue.Table(t))
+            }
+            91 -> {
+                at += 1
+                let t = LuaTable()
+                space()
+                if at < src.count and src[at] == 93 {
+                    at += 1
+                    return Ok(LuaValue.Table(t))
+                }
+                var i = 1
+                while true {
+                    let v = value(depth + 1)?
+                    _ = t.set(luaNum(i), v)
+                    i += 1
+                    space()
+                    if at < src.count and src[at] == 44 {
+                        at += 1
+                        continue
+                    }
+                    if at < src.count and src[at] == 93 {
+                        at += 1
+                        return Ok(LuaValue.Table(t))
+                    }
+                    return Err(bad("comma or array end"))
+                }
+                return Ok(LuaValue.Table(t))
+            }
+            34 -> return Ok(LuaValue.Str(str()?))
+            116 -> return word("true", LuaValue.Bool(true))
+            102 -> return word("false", LuaValue.Bool(false))
+            110 -> return word("null", LuaValue.Table(nul))
+            else -> {
+                let start = at
+                while at < src.count {
+                    let d = Int(src[at])
+                    if (d >= 48 and d <= 57) or d == 45 or d == 43 or d == 46 or d == 101 or d == 69 {
+                        at += 1
+                    } else {
+                        break
+                    }
+                }
+                if at == start {
+                    return Err(bad("value"))
+                }
+                let n = parseNumber(src.slice(start, at)) ?? return Err(luaError("Expected value but found invalid number at character ${start + 1}"))
+                return Ok(LuaValue.Num(n))
+            }
+        }
+    }
+
+    fun hex4(): Result<Int, LuaError> {
+        if at + 4 > src.count {
+            return Err(luaError("Expected value but found invalid unicode escape code at character ${at + 1}"))
+        }
+        var v = 0
+        for i in 0..<4 {
+            let d = Int(src[at + i])
+            let x = if d >= 48 and d <= 57 { d - 48 } else if d >= 97 and d <= 102 { d - 87 } else if d >= 65 and d <= 70 { d - 55 } else { -1 }
+            if x < 0 {
+                return Err(luaError("Expected value but found invalid unicode escape code at character ${at + 1}"))
+            }
+            v = v * 16 + x
+        }
+        at += 4
+        return Ok(v)
+    }
+
+    fun str(): Result<Bytes, LuaError> {
+        at += 1
+        var out = ByteBuffer()
+        while true {
+            if at >= src.count {
+                return Err(luaError("Expected value but found unexpected end of string at character ${at + 1}"))
+            }
+            let c = src[at]
+            at += 1
+            if c == 34 {
+                break
+            }
+            if c != 92 {
+                _ = out.add(c)
+                continue
+            }
+            if at >= src.count {
+                return Err(luaError("Expected value but found unexpected end of string at character ${at + 1}"))
+            }
+            let e = src[at]
+            at += 1
+            match Int(e) {
+                98 -> {
+                    _ = out.add(u8(8))
+                }
+                102 -> {
+                    _ = out.add(u8(12))
+                }
+                110 -> {
+                    _ = out.add(u8(10))
+                }
+                114 -> {
+                    _ = out.add(u8(13))
+                }
+                116 -> {
+                    _ = out.add(u8(9))
+                }
+                117 -> {
+                    var cp = hex4()?
+                    if cp >= 0xD800 and cp < 0xDC00 and at + 6 <= src.count and src[at] == 92 and src[at + 1] == 117 {
+                        at += 2
+                        let lo = hex4()?
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                    }
+                    utf8(cp, &out)
+                }
+                else -> {
+                    _ = out.add(e)
+                }
+            }
+        }
+        return Ok(out.toBytes())
+    }
+}
+
+fun utf8(cp: Int, out: inout ByteBuffer) {
+    if cp < 0x80 {
+        _ = out.add(u8(cp))
+    } else if cp < 0x800 {
+        _ = out.add(u8(0xC0 | (cp >> 6)))
+        _ = out.add(u8(0x80 | (cp & 0x3F)))
+    } else if cp < 0x10000 {
+        _ = out.add(u8(0xE0 | (cp >> 12)))
+        _ = out.add(u8(0x80 | ((cp >> 6) & 0x3F)))
+        _ = out.add(u8(0x80 | (cp & 0x3F)))
+    } else {
+        _ = out.add(u8(0xF0 | (cp >> 18)))
+        _ = out.add(u8(0x80 | ((cp >> 12) & 0x3F)))
+        _ = out.add(u8(0x80 | ((cp >> 6) & 0x3F)))
+        _ = out.add(u8(0x80 | (cp & 0x3F)))
+    }
+}
+
+// ---- cmsgpack -----------------------------------------------------------
+
+fun openCmsgpack(interp: Interp) {
+    let m = LuaTable()
+    interp.globals.setStr("cmsgpack", LuaValue.Table(m))
+    m.setStr("pack", native("pack") { _, a ->
+        if a.count == 0 {
+            return Err(luaError("MessagePack pack needs input."))
+        }
+        var out = ByteBuffer()
+        for v in a {
+            packValue(v, &out, 0)
+        }
+        return Ok([LuaValue.Str(out.toBytes())])
+    })
+    m.setStr("unpack", native("unpack") { _, a ->
+        let s = checkStr(a, 0, "unpack")?
+        var r = PackReader(s)
+        var out: List<LuaValue> = []
+        while r.at < s.count {
+            out.add(r.value(0)?)
+        }
+        return Ok(out)
+    })
+}
+
+fun bigEndian(out: inout ByteBuffer, v: Int, size: Int) {
+    for i in 0..<size {
+        _ = out.add(u8((v >> (8 * (size - 1 - i))) & 0xFF))
+    }
+}
+
+fun packHead(out: inout ByteBuffer, n: Int, fix: Int, fixMax: Int, m16: Int, m32: Int) {
+    if n < fixMax {
+        _ = out.add(u8(fix | n))
+    } else if n < 0x10000 {
+        _ = out.add(u8(m16))
+        bigEndian(&out, n, 2)
+    } else {
+        _ = out.add(u8(m32))
+        bigEndian(&out, n, 4)
+    }
+}
+
+fun packValue(v: LuaValue, out: inout ByteBuffer, depth: Int) {
+    match v {
+        Nil -> {
+            _ = out.add(u8(0xC0))
+        }
+        Bool(b) -> {
+            _ = out.add(u8(if b { 0xC3 } else { 0xC2 }))
+        }
+        Num(n) -> {
+            if n.isFinite and n == n.floor() and n > -9223372036854775808.0 and n < 9223372036854775808.0 {
+                let i = Int(n)
+                if i >= 0 {
+                    if i < 128 {
+                        _ = out.add(u8(i))
+                    } else if i < 0x100 {
+                        _ = out.add(u8(0xCC))
+                        bigEndian(&out, i, 1)
+                    } else if i < 0x10000 {
+                        _ = out.add(u8(0xCD))
+                        bigEndian(&out, i, 2)
+                    } else if i < 0x100000000 {
+                        _ = out.add(u8(0xCE))
+                        bigEndian(&out, i, 4)
+                    } else {
+                        _ = out.add(u8(0xCF))
+                        bigEndian(&out, i, 8)
+                    }
+                } else if i >= -32 {
+                    _ = out.add(u8(i & 0xFF))
+                } else if i >= -128 {
+                    _ = out.add(u8(0xD0))
+                    bigEndian(&out, i, 1)
+                } else if i >= -32768 {
+                    _ = out.add(u8(0xD1))
+                    bigEndian(&out, i, 2)
+                } else if i >= -2147483648 {
+                    _ = out.add(u8(0xD2))
+                    bigEndian(&out, i, 4)
+                } else {
+                    _ = out.add(u8(0xD3))
+                    bigEndian(&out, i, 8)
+                }
+            } else {
+                _ = out.add(u8(0xCB))
+                bigEndian(&out, __f64Bits(n), 8)
+            }
+        }
+        Str(s) -> {
+            let n = s.count
+            if n < 32 {
+                _ = out.add(u8(0xA0 | n))
+            } else if n < 0x100 {
+                _ = out.add(u8(0xD9))
+                bigEndian(&out, n, 1)
+            } else if n < 0x10000 {
+                _ = out.add(u8(0xDA))
+                bigEndian(&out, n, 2)
+            } else {
+                _ = out.add(u8(0xDB))
+                bigEndian(&out, n, 4)
+            }
+            _ = out.addBytes(s)
+        }
+        Func(_) -> {
+            _ = out.add(u8(0xC0))
+        }
+        Table(t) -> {
+            if depth >= 16 {
+                _ = out.add(u8(0xC0))
+                return
+            }
+            let items = entries(t)
+            let isArray = items.count > 0 and items.count == t.arr.count
+            if isArray {
+                packHead(&out, items.count, 0x90, 16, 0xDC, 0xDD)
+                for (_, x) in items {
+                    packValue(x, &out, depth + 1)
+                }
+            } else {
+                packHead(&out, items.count, 0x80, 16, 0xDE, 0xDF)
+                for (k, x) in items {
+                    packValue(k, &out, depth + 1)
+                    packValue(x, &out, depth + 1)
+                }
+            }
+        }
+    }
+}
+
+class PackReader(let src: Bytes) {
+    internal var at = 0
+
+    fun need(n: Int): Result<Unit, LuaError> {
+        if at + n > src.count {
+            return Err(luaError("Missing bytes in input."))
+        }
+        return Ok(())
+    }
+
+    fun uint(n: Int): Result<Int, LuaError> {
+        need(n)?
+        var v = 0
+        for i in 0..<n {
+            v = v * 256 + Int(src[at + i])
+        }
+        at += n
+        return Ok(v)
+    }
+
+    // A big-endian 64-bit word, as Int bits.
+    fun word64(): Result<Int, LuaError> {
+        let hi = uint(4)?
+        let lo = uint(4)?
+        let h = if hi >= 0x80000000 { hi - 0x100000000 } else { hi }
+        return Ok(h * 4294967296 + lo)
+    }
+
+    fun sint(n: Int): Result<Int, LuaError> {
+        if n == 8 {
+            return word64()
+        }
+        let u = uint(n)?
+        let top = 1 << (8 * n - 1)
+        return Ok(if u >= top { u - 2 * top } else { u })
+    }
+
+    fun bytes(n: Int): Result<LuaValue, LuaError> {
+        need(n)?
+        let s = src.slice(at, at + n)
+        at += n
+        return Ok(LuaValue.Str(s))
+    }
+
+    fun array(n: Int, depth: Int): Result<LuaValue, LuaError> {
+        let t = LuaTable()
+        for i in 1..n {
+            let v = value(depth + 1)?
+            _ = t.set(luaNum(i), v)
+        }
+        return Ok(LuaValue.Table(t))
+    }
+
+    fun map(n: Int, depth: Int): Result<LuaValue, LuaError> {
+        let t = LuaTable()
+        for _ in 0..<n {
+            let k = value(depth + 1)?
+            let v = value(depth + 1)?
+            _ = t.set(k, v)
+        }
+        return Ok(LuaValue.Table(t))
+    }
+
+    internal fun value(depth: Int): Result<LuaValue, LuaError> {
+        need(1)?
+        let c = Int(src[at])
+        at += 1
+        if c < 0x80 {
+            return Ok(luaNum(c))
+        }
+        if c < 0x90 {
+            return map(c & 15, depth)
+        }
+        if c < 0xA0 {
+            return array(c & 15, depth)
+        }
+        if c < 0xC0 {
+            return bytes(c & 31)
+        }
+        if c >= 0xE0 {
+            return Ok(luaNum(c - 256))
+        }
+        match c {
+            0xC0 -> return Ok(NIL)
+            0xC2 -> return Ok(LuaValue.Bool(false))
+            0xC3 -> return Ok(LuaValue.Bool(true))
+            0xC4 | 0xD9 -> return bytes(uint(1)?)
+            0xC5 | 0xDA -> return bytes(uint(2)?)
+            0xC6 | 0xDB -> return bytes(uint(4)?)
+            0xC7 | 0xC8 | 0xC9 -> {
+                let n = uint(if c == 0xC7 { 1 } else if c == 0xC8 { 2 } else { 4 })?
+                _ = uint(1)?
+                return bytes(n)
+            }
+            0xD4 | 0xD5 | 0xD6 | 0xD7 | 0xD8 -> {
+                _ = uint(1)?
+                return bytes(1 << (c - 0xD4))
+            }
+            0xCA -> {
+                let bits = uint(4)?
+                let sign = if bits >= 0x80000000 { -1.0 } else { 1.0 }
+                let e = (bits >> 23) & 0xFF
+                let man = f64(bits & 0x7FFFFF)
+                if e == 0xFF {
+                    return Ok(LuaValue.Num(if man == 0.0 { sign / 0.0 } else { 0.0 / 0.0 }))
+                }
+                if e == 0 {
+                    return Ok(LuaValue.Num(sign * man * 2.0.pow(-149.0)))
+                }
+                return Ok(LuaValue.Num(sign * (1.0 + man / 8388608.0) * 2.0.pow(f64(e - 127))))
+            }
+            0xCB -> return Ok(LuaValue.Num(__f64FromBits(word64()?)))
+            0xCC -> return Ok(luaNum(uint(1)?))
+            0xCD -> return Ok(luaNum(uint(2)?))
+            0xCE -> return Ok(luaNum(uint(4)?))
+            0xCF -> {
+                let hi = uint(4)?
+                let lo = uint(4)?
+                return Ok(LuaValue.Num(f64(hi) * 4294967296.0 + f64(lo)))
+            }
+            0xD0 -> return Ok(luaNum(sint(1)?))
+            0xD1 -> return Ok(luaNum(sint(2)?))
+            0xD2 -> return Ok(luaNum(sint(4)?))
+            0xD3 -> return Ok(LuaValue.Num(f64(sint(8)?)))
+            0xDC -> return array(uint(2)?, depth)
+            0xDD -> return array(uint(4)?, depth)
+            0xDE -> return map(uint(2)?, depth)
+            0xDF -> return map(uint(4)?, depth)
+            else -> return Err(luaError("Bad data format in input."))
+        }
+    }
+}
