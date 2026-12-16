@@ -22,7 +22,7 @@ Dovy-DB is about 98% done (step 5.1 of the [roadmap](../../spec/roadmap.md), che
 
 | Item | Status |
 |---|---|
-| Replicating between databases: tables, columns, computed columns, joins and groups kept equal in another database, exactly once ([page](cross-database-replication.md)) | Specified on 2026-12-16, being built |
+| Replicating between databases: tables, columns, computed columns, joins and groups kept equal in another database, exactly once ([page](cross-database-replication.md)) | `create replication` runs, to Dovy-DB and PostgreSQL targets, through crashes and restores of either side; publications and subscriptions, `@Replicated` and the Dovy-Stream target are being built |
 | Live top-n queries and live queries over a cluster | Planned, the last part of the reactive API |
 | The remaining long simulated fault runs and the full published benchmark set | In progress |
 | A prebuilt server binary that chooses its data models with `--features` | Planned ([Building](building.md)) |

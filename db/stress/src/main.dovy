@@ -10,8 +10,10 @@
 //     dovydb_stress sql     [--clients N] [--accounts N] [--seconds S] [--level ...] [--seed N]
 //     dovydb_stress crash   [--rounds N] [--clients N] [--accounts N] [--seed N]
 //     dovydb_stress chaos   [--rounds N] [--nodes N] [--max-nodes N] [--writers N] [--accounts N] [--seed N]
+//     dovydb_stress replicate [--rounds N] [--seed N]
 //     dovydb_stress all     [--seconds S] [--clients N] [--seed N]
 //     dovydb_stress serve DIR PORT
+//     dovydb_stress replica-source DIR PORT SEED [verify]
 //
 // Each run prints one line per workload (PASS or FAIL with what broke)
 // and, with `--json FILE`, appends the reports as JSON lines. The exit
@@ -72,7 +74,7 @@ internal value Failed(internal what: String) : Error {
 
 fun main(args: List<String>): Result<Unit> {
     if args.isEmpty {
-        return Err(Failed("usage: dovydb_stress bank | append | locks | sql | crash | chaos | all | serve DIR PORT [options]"))
+        return Err(Failed("usage: dovydb_stress bank | append | locks | sql | crash | replicate | chaos | all | serve DIR PORT [options]"))
     }
     let a = Args(args)
     let what = args[0]
@@ -90,6 +92,13 @@ fun main(args: List<String>): Result<Unit> {
         while true {
             sleep(1h)
         }
+    }
+    if what == "replica-source" and args.count >= 4 {
+        let fine = replicaSource(args[1], args[2].toInt() ?? 0, args[3].toInt() ?? 1, args.count >= 5 and args[4] == "verify")
+        if not fine {
+            return Err(Failed("the replications did not converge"))
+        }
+        return Ok(())
     }
     let seconds = a.int("seconds", 10)
     let seed = a.int("seed", Int(__wallNanos() % 1000000))
@@ -119,6 +128,10 @@ fun main(args: List<String>): Result<Unit> {
     if what == "crash" or what == "all" {
         let c = CrashConfig(rounds = a.int("rounds", 10), accounts = a.int("accounts", 50), clients = a.int("clients", 32), level = a.level(Isolation.ReadCommitted), seed = seed)
         ok = emit(crashLoop(freshDir("crash"), c), json) and ok
+    }
+    if what == "replicate" or what == "all" {
+        let c = ReplicaCrashConfig(rounds = a.int("rounds", 8), seed = seed)
+        ok = emit(replicaCrash(freshDir("replicate"), c), json) and ok
     }
     if what == "chaos" or what == "all" {
         let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed)

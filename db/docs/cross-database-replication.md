@@ -1,6 +1,6 @@
 # Replicating between databases
 
-> Status: specified on 2026-12-16, being built: first `create replication` (the engine every other form runs on), then publications and subscriptions, then `@Replicated` and `@Published`. This page describes the design; [Status](status.md) says which parts run.
+> Status: `create replication` runs (package `dovydb_replicate`, 2026-12-16): whole tables, columns, computed columns, filters, joins and groups, to another Dovy-DB database in the same program or to a Dovy-DB or PostgreSQL server; exactly once through crashes of either side (a kill -9 loop in `dovydb_stress replicate`) and through backups restored on either side. Still being built: publications and subscriptions over `pgoutput`, `@Replicated` and `@Published`, `on_row_error`, the retention limits and the Dovy-Stream target. [Status](status.md) keeps the list.
 
 A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy. Dovy-DB does this once, inside the database: a **replication** keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.
 
@@ -136,7 +136,7 @@ Every replication of a source is a row of the view `dovy_replications`:
 | Column | Is |
 |---|---|
 | `name`, `target`, `target_table` | What it is |
-| `state` | `backfilling`, `streaming`, `retrying`, `paused`, `failed` or `lost` |
+| `state` | `backfilling`, `streaming`, `reconciling`, `retrying`, `paused`, `failed` or `lost` |
 | `applied_token` | The last source commit token the target holds |
 | `source_token` | The source's newest commit token |
 | `behind_commits` | Source commits after `applied_token` |

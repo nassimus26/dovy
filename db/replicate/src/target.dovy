@@ -30,7 +30,10 @@ pub value TargetState(
     pub position: Int,
     pub generation: Int,
     pub rebuild: Int,
-    pub columns: String
+    pub columns: String,
+    // The source's history id when the state was written: a source
+    // restored from a backup has another.
+    pub history: String = ""
 )
 
 // One target transaction: rows written (by key), keys deleted, and the
@@ -137,7 +140,7 @@ pub class SqlTarget(internal link: any SqlLink) : ReplicationTarget {
         if ready {
             return Ok(Unit)
         }
-        match link.query("create table if not exists $STATE_TABLE (name text primary key, token bigint not null, wall bigint not null, phase text not null, backfill_token bigint not null, position bigint not null, generation bigint not null, rebuild bigint not null, columns text not null)", []) {
+        match link.query("create table if not exists $STATE_TABLE (name text primary key, token bigint not null, wall bigint not null, phase text not null, backfill_token bigint not null, position bigint not null, generation bigint not null, rebuild bigint not null, columns text not null, history text not null)", []) {
             Ok(_) -> {}
             Err(e) -> {
                 // Another replication into this database created it at the
@@ -153,12 +156,12 @@ pub class SqlTarget(internal link: any SqlLink) : ReplicationTarget {
 
     pub fun stateOf(replication: String): Result<TargetState?, ReplicateError> {
         prepare()?
-        let rows = link.query("select token, wall, phase, backfill_token, position, generation, rebuild, columns from $STATE_TABLE where name = \$1", [Datum.S(replication)])?
+        let rows = link.query("select token, wall, phase, backfill_token, position, generation, rebuild, columns, history from $STATE_TABLE where name = \$1", [Datum.S(replication)])?
         if rows.isEmpty {
             return Ok(null)
         }
         let r = rows[0]
-        return Ok(TargetState(asInt(r[0]), asInt(r[1]), asText(r[2]), asInt(r[3]), asInt(r[4]), asInt(r[5]), asInt(r[6]), asText(r[7])))
+        return Ok(TargetState(asInt(r[0]), asInt(r[1]), asText(r[2]), asInt(r[3]), asInt(r[4]), asInt(r[5]), asInt(r[6]), asText(r[7]), asText(r[8])))
     }
 
     pub fun tableColumns(table: String): Result<List<Column>?, ReplicateError> = link.columnsOf(table)
@@ -234,8 +237,8 @@ pub class SqlTarget(internal link: any SqlLink) : ReplicationTarget {
             statements.add((ins, r))
         }
         let s = b.state
-        statements.add(("insert into $STATE_TABLE (name, token, wall, phase, backfill_token, position, generation, rebuild, columns) values (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9) on conflict (name) do update set token = excluded.token, wall = excluded.wall, phase = excluded.phase, backfill_token = excluded.backfill_token, position = excluded.position, generation = excluded.generation, rebuild = excluded.rebuild, columns = excluded.columns",
-            [Datum.S(b.replication), Datum.I(s.token), Datum.I(s.wall), Datum.S(s.phase), Datum.I(s.backfillToken), Datum.I(s.position), Datum.I(s.generation), Datum.I(s.rebuild), Datum.S(s.columns)]))
+        statements.add(("insert into $STATE_TABLE (name, token, wall, phase, backfill_token, position, generation, rebuild, columns, history) values (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9, \$10) on conflict (name) do update set token = excluded.token, wall = excluded.wall, phase = excluded.phase, backfill_token = excluded.backfill_token, position = excluded.position, generation = excluded.generation, rebuild = excluded.rebuild, columns = excluded.columns, history = excluded.history",
+            [Datum.S(b.replication), Datum.I(s.token), Datum.I(s.wall), Datum.S(s.phase), Datum.I(s.backfillToken), Datum.I(s.position), Datum.I(s.generation), Datum.I(s.rebuild), Datum.S(s.columns), Datum.S(s.history)]))
         return link.atomically(statements)
     }
 
