@@ -1,6 +1,6 @@
 # Status
 
-Dovy-Cache, step 5.2 of the [roadmap](../../spec/roadmap.md), is about 75% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs `@Cached`.
+Dovy-Cache, step 5.2 of the [roadmap](../../spec/roadmap.md), is about 81% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs `@Cached`.
 
 ## Works today
 
