@@ -1,0 +1,218 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-Cache inside `deterministic { }` (19.9, 29.11): three nodes over a
+// simulated network that loses, delays and reorders messages, on
+// simulated disks that tear what a crash left unsynced, on a virtual
+// clock, with the order of fibers picked by the seed. Two clients write
+// while a node is cut off, healed, crashed, and replaced by a new node the
+// cluster moves the lost node's replicas to. Every acknowledged write must
+// be read back, a list pushed to must hold each acknowledged value once,
+// and the same seed must replay the whole run exactly.
+
+import cluster
+import cluster.{Cluster, Faults, Simulation}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import fs
+import fs.{DiskFaults}
+
+fun simNode(sim: Simulation, index: Int, id: Int, on: Cluster, peers: List<RaftPeer>, join: Bool): CacheServer = sim.run(index) {
+    _ = fs.createDir("/cache-$id", parents = true)
+    let options = CacheOptions(port = 0, replicas = 3, logs = "/cache-$id/raft", join = join, lostAfter = Duration(2000000000), snapshotEvery = 20, listen = false)
+    match CacheServer.startCluster(on, id, peers, options, RaftConfig(seed = id)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+}
+
+// The nodes running, as the clients see them while nodes come and go.
+internal shared class SimNodes(first: List<CacheServer?>) {
+    var list = first
+
+    internal fun all(): List<CacheServer?> = list
+
+    internal fun set(i: Int, s: CacheServer?) {
+        list[i] = s
+    }
+}
+
+// Runs a command on whichever node leads its slot: the answer, or null
+// when no node took it (the outcome of a write is then unknown).
+fun simCall(nodes: List<CacheServer?>, words: List<String>): Reply? {
+    let a = words.map({ it.bytes() })
+    for s in nodes {
+        if s == null {
+            continue
+        }
+        let r = s.execute(a)
+        match r {
+            Error(t) -> {
+                if t.startsWith("MOVED") {
+                    continue
+                }
+                return null
+            }
+            else -> return r
+        }
+    }
+    return null
+}
+
+fun simChaos(seed: Int): String {
+    return deterministic<String>(seed = seed, explore = true) {
+        let start = __monotonicNanos()
+        var log = List<String>()
+        let faults = Faults(drop = 0.02, delay = Duration(500000), jitter = Duration(2000000), seed = seed)
+        let sim = cluster.simulate(3, faults, disks = DiskFaults(tornWrites = true, seed = seed), labels = [cacheLabels(1), cacheLabels(2), cacheLabels(3)]).ok() ?? fail("simulate")
+        var nodes = List<Cluster>()
+        for i in 0..2 {
+            nodes.add(sim.at(i) ?? fail("node $i"))
+        }
+        assert soon({ nodes.all({ it.nodes().count == 3 }) })
+        let peers = [RaftPeer(1, nodes[0].node), RaftPeer(2, nodes[1].node), RaftPeer(3, nodes[2].node)]
+        var servers = List<CacheServer?>()
+        for i in 0..2 {
+            servers.add(simNode(sim, i, i + 1, nodes[i], peers, false))
+        }
+        let first = servers
+        assert soon({ first.all({ s ->
+            let l = s?.link ?? return false
+            l.slots.ready() and l.slots.groups().all({ l.leaderOf(it) != 0 })
+        }) })
+        log.add("ready at ${(__monotonicNanos() - start) / 1000000}ms")
+        // What the clients were told, and what they sent without knowing
+        // the outcome.
+        let acked = Channel<String>(capacity = 10000)
+        let unknown = Channel<String>(capacity = 10000)
+        let live = SimNodes(servers)
+        let scope = TaskScope()
+        for w in 0..1 {
+            scope.spawn {
+                var n = 0
+                while n < 90 {
+                    let value = "w$w-$n"
+                    // A key of its own, and a push to a list every write shares.
+                    let set = simCall(live.all(), ["SET", "key:$value", value])
+                    let push = simCall(live.all(), ["RPUSH", "{log}list", value])
+                    if set == Reply.Simple("OK") and push is Integer {
+                        acked.send(value)
+                    } else {
+                        unknown.send(value)
+                    }
+                    n += 1
+                    sleep(Duration(15000000))
+                }
+            }
+        }
+        sleep(Duration(150000000))
+        sim.isolate(2)
+        sleep(Duration(400000000))
+        sim.heal()
+        sleep(Duration(200000000))
+        // Node 3 crashes, its unsynced writes torn; a new node, 4, joins in
+        // its place, and the cluster moves node 3's replicas to it.
+        sim.crash(2)
+        live.set(2, null)
+        servers[2]?.close()
+        sleep(Duration(200000000))
+        let back = sim.restart(2, labels = cacheLabels(4)).ok() ?? fail("restart")
+        assert soon({ back.nodes().count == 3 })
+        let peers4 = [peers[0], peers[1], peers[2], RaftPeer(4, back.node)]
+        live.set(2, simNode(sim, 2, 4, back, peers4, true))
+        sleep(Duration(300000000))
+        // Node 1 crashes and comes back on its own disk: it loads its
+        // groups' snapshots and logs, torn where they were not synced.
+        sim.crash(0)
+        live.set(0, null)
+        servers[0]?.close()
+        sleep(Duration(100000000))
+        let again = sim.restart(0, labels = cacheLabels(1)).ok() ?? fail("restart node 1")
+        assert soon({ again.nodes().count == 3 })
+        var peersBack = [RaftPeer(1, again.node)]
+        peersBack.addAll(peers4.drop(1))
+        live.set(0, simNode(sim, 0, 1, again, peersBack, false))
+        scope.join()
+        scope.close()
+        let now = live.all()
+        // Node 3's replicas move to node 4.
+        let settled = soon({ now.all({ s ->
+            let l = s?.link ?? return false
+            l.slots.groups().all({ g -> l.slots.replicasOf(g).sorted() == [1, 2, 4] and l.leaderOf(g) != 0 })
+        }) }, tries = 6000)
+        if not settled {
+            for s in now {
+                let l = s?.link ?? continue
+                printError("node ${l.id}: groups ${l.slots.groups()} " + l.slots.groups().map({ g -> "$g=${l.slots.replicasOf(g)} leader ${l.leaderOf(g)}" }).join("; ") + " live ${l.local.live()}")
+                for g in [1, 100, 101, 102, 103] {
+                    printError("  $g runs ${l.local.runs(g)} ${l.service.status(g)}")
+                }
+            }
+        }
+        assert settled
+        acked.close()
+        unknown.close()
+        var told = Set<String>()
+        while true {
+            let a = acked.receive() ?? break
+            told.add(a)
+        }
+        var maybe = Set<String>()
+        while true {
+            let u = unknown.receive() ?? break
+            maybe.add(u)
+        }
+        // Every acknowledged write is there; the list holds each value at
+        // most once, and every acknowledged one.
+        for value in told {
+            assert soon({ simCall(now, ["GET", "key:$value"]) == Reply.Bulk(value.bytes()) })
+        }
+        let items = match simCall(now, ["LRANGE", "{log}list", "0", "-1"]) {
+            Array(xs) -> xs
+            else -> fail("the list cannot be read")
+        }
+        var seen = Set<String>()
+        for item in items {
+            let v = match item {
+                Bulk(b) -> text(b)
+                else -> fail("not a value: $item")
+            }
+            assert not seen.contains(v)
+            seen.add(v)
+            assert told.contains(v) or maybe.contains(v)
+        }
+        for value in told {
+            assert seen.contains(value)
+        }
+        // Every replica of the list's group holds the same list.
+        let g = now[0]?.link?.slots?.groupOf(keySlot("log".bytes())) ?? fail("no group")
+        assert soon({
+            var lists = List<String>()
+            for s in now {
+                let l = s?.link ?? return false
+                lists.add("${s?.store?.run(l.spaces.dbOf(g), ["LRANGE".bytes(), "{log}list".bytes(), "0".bytes(), "-1".bytes()], 3)}")
+            }
+            lists.all({ it == lists[0] })
+        }, tries = 4000)
+        assert told.count >= 140
+        log.add("${told.count} acknowledged, ${maybe.count} unknown, ${items.count} in the list, done at ${(__monotonicNanos() - start) / 1000000}ms")
+        for s in now {
+            s?.close()
+        }
+        sim.close()
+        log.join(", ")
+    }
+}
+
+@Serial
+test "a simulated cluster keeps every acknowledged write through a cut, a crash and a new node, and replays from its seed" {
+    let one = simChaos(7)
+    assert one.contains("acknowledged")
+    assert simChaos(7) == one
+}
+
+@Serial
+test "simulated faults keep every acknowledged write, from many seeds" {
+    for seed in [1, 2, 3, 6, 11, 16, 23, 42] {
+        assert simChaos(seed).contains("acknowledged")
+    }
+}
