@@ -877,6 +877,27 @@ that compares their dumps.
    Left, in order: tiered storage, simulated fault runs, Kafka clients' own suites, benchmarks
    against Kafka (in the cloud).
 
+9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
+   independent review and implementation design were written (project files
+   `dovy/ui-design/01-spec-review.md`, 33 findings, and
+   `02-implementation-design.md`, decisions D1-D10, build order M0-M10);
+   every finding is applied to spec chapter 30 (commit 0910f82). Done in
+   `ui/core` (package `ui`): the flat arena tree (56-byte records), scopes
+   with rerun-with-skip, cursor reconciliation, keyed identity, `State`,
+   `Derived`, effects, layout (Row, Column, Stack, Flow, Grid, Scroll,
+   Split, Adaptive), focus by source order (FocusGroup, Tab.Single,
+   arrow keys by structure, cells, restore rules, autofocus that never
+   steals), commands and shortcuts, modal Dialog traps, `find`/handles/
+   overrides/rules (spec 30.10), component tests (`render`, `expect`).
+   Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
+   `target.wrap` annotation and the composer travels in a `ContextKey`;
+   identity is function name + ordinal until the compiler pass (M2) gives
+   real call sites. Left, in order: lazy containers and retained keyed
+   state (M4), display list and CPU rasterizer with PNG goldens (M5), the
+   `@View` compiler pass in both compilers (M2), theme and full component
+   set, Linux shell and application tests, then GPU rendering (needs
+   hardware the cloud lacks).
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
