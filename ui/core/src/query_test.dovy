@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Direct manipulation of any element (30.10).
+
+@View
+fun Form(rows: State<Int>) {
+    let title = state("")
+    Column(gap = 8.dp, modifier = Modifier.id("form")) {
+        TextField(title, label = "Title")
+        for i in 0..<rows.value {
+            key(i) {
+                TextField(state(""), label = "Field $i")
+            }
+        }
+        Text("title is ${title.value}")
+        Button("Focus title") {
+            find(byLabel("Title")).first()?.focus()
+        }
+    }
+}
+
+test "a field is focused from a button in one line" {
+    let screen = render { Form(state(1)) }
+    screen.find(byLabel("Focus title")).click()
+    expect(screen.find(byLabel("Title"))).toBeFocused()
+}
+
+test "text typed through a handle writes the state it is bound to" {
+    let screen = render { Form(state(1)) }
+    screen.find(byLabel("Title")).type("Dovy")
+    expect(screen.find(byText("title is Dovy"))).toFindOne()
+    screen.find(byLabel("Title")).first()?.setText("UI")
+    expect(screen.find(byText("title is UI"))).toFindOne()
+}
+
+test "a rule disables every input, those built later included (C4)" {
+    var cell: State<Int>? = null
+    let screen = render {
+        let n = state(2)
+        cell = n
+        Form(n)
+    }
+    let rule = screen.find(byId("form")).rule(byRole(Role.Input), enabled = false)
+    expect(screen.find(byLabel("Field 1"))).toBeDisabled()
+    let n = cell ?? fail("no state")
+    n.value = 4
+    screen.idle()
+    expect(screen.find(byLabel("Field 3"))).toBeDisabled()
+    expect(screen.find(byLabel("Title"))).toBeDisabled()
+    assert(screen.tabOrder().labels() == ["Focus title"])
+    rule.remove()
+    expect(screen.find(byLabel("Field 3"))).toBeEnabled()
+}
+
+@View
+fun Vendor() {
+    Row {
+        Text("Vendor title", modifier = Modifier.part("title"))
+        Button("Vendor action") {}
+    }
+}
+
+test "an override changes what a package's element does without its code" {
+    let screen = render {
+        Column {
+            Vendor()
+            Button("Mine") {}
+        }
+    }
+    let action = screen.find(byLabel("Vendor action")).first() ?? fail("not found")
+    action.setOverride(label = "Renamed", enabled = false)
+    expect(screen.find(byLabel("Renamed"))).toBeDisabled()
+    action.clearOverrides()
+    expect(screen.find(byLabel("Vendor action"))).toBeEnabled()
+    expect(screen.find(byPart("title"))).toHaveText("Vendor title")
+    expect(screen.find(byView("Vendor"))).toFindOne()
+}
+
+test "hide takes an element out of layout and the Tab order, and keeps it findable" {
+    let screen = render {
+        Row {
+            Button("A", modifier = Modifier.id("a")) {}
+            Button("B") {}
+        }
+    }
+    screen.find(byLabel("A")).hide()
+    expect(screen.find(byLabel("A"))).toBeHidden()
+    expect(screen.find(byLabel("B"))).toHaveBounds(0, 0, 39, 36)
+    assert(screen.tabOrder().labels() == ["B"])
+    screen.find(byLabel("A")).reveal()
+    expect(screen.find(byLabel("B"))).toHaveBounds(39, 0, 39, 36)
+}
+
+test "a handle follows its element's identity across a rebuild, and is null once it is gone" {
+    var cell: State<Int>? = null
+    let screen = render {
+        let n = state(3)
+        cell = n
+        Form(n)
+    }
+    let h = screen.find(byLabel("Field 2")).first() ?? fail("not found")
+    assert(h.current != null)
+    let n = cell ?? fail("no state")
+    n.value = 1
+    screen.idle()
+    assert(h.current == null)
+    n.value = 3
+    screen.idle()
+    assert(h.current?.label == "Field 2")
+}
+
+test "finders combine, search inside an element, and strict actions name what they found" {
+    let screen = render {
+        Column {
+            Row(modifier = Modifier.id("top")) {
+                Button("Save") {}
+            }
+            Row(modifier = Modifier.id("bottom")) {
+                Button("Save") {}
+                Text("Save")
+            }
+        }
+    }
+    expect(screen.find(byLabel("Save"))).toFind(3)
+    expect(screen.find(byLabel("Save") + byRole(Role.Button))).toFind(2)
+    expect(screen.find(byRole(Role.Button).inside(byId("bottom")))).toFindOne()
+    expect(screen.find(byId("bottom")).find(byRole(Role.Text))).toFindOne()
+    expect(screen.find(byId("top").containing(byLabel("Save")))).toFindOne()
+    expect(screen.get("Save")).toFind(3)
+    let r = catchFailure { screen.find(byLabel("Save")).click() }
+    assert(r.ok() == null)
+}
+
+test "bounds are known after layout, in the window's coordinates" {
+    let screen = render {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Text("hello", modifier = Modifier.id("t"))
+        }
+    }
+    let b = (screen.find(byId("t")).first() ?? fail("not found")).bounds
+    assert(b.x == 10 and b.y == 10 and b.w == 35)
+}

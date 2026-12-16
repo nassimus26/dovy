@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Commands, key order and modal surfaces (30.9).
+
+@View
+fun Editor() {
+    let saved = state(0)
+    let canSave = state(true)
+    let confirm = state(false)
+    Column {
+        Text("saved ${saved.value}")
+        TextField(state(""), label = "Body", modifier = Modifier.autofocus())
+        Button("Delete") { confirm.value = true }
+        Checkbox(canSave, label = "Can save")
+        commands([
+            Command("Save", keys = [Mod + Key.S], enabled = canSave.value) { saved.value += 1 },
+        ])
+        if confirm.value {
+            Dialog("Delete?", onDismiss = { confirm.value = false }) {
+                Row(gap = 8.dp) {
+                    Button("Keep") { confirm.value = false }
+                    Button("Delete it") { confirm.value = false }
+                }
+            }
+        }
+    }
+}
+
+test "a shortcut runs its command from wherever focus is, and a disabled one stops" {
+    let screen = render { Editor() }
+    screen.pressKeys(Mod + Key.S)
+    expect(screen.find(byText("saved 1"))).toFindOne()
+    screen.find(byLabel("Can save")).click()
+    screen.pressKeys(Mod + Key.S)
+    expect(screen.find(byText("saved 1"))).toFindOne()
+}
+
+test "Space presses the focused button before any command" {
+    let screen = render { Editor() }
+    screen.find(byLabel("Can save")).focus()
+    screen.press(Key.Space)
+    screen.pressKeys(Mod + Key.S)
+    expect(screen.find(byText("saved 0"))).toFindOne()
+}
+
+test "a dialog traps focus, Escape closes it, and focus goes back to its opener" {
+    let screen = render { Editor() }
+    screen.find(byLabel("Delete")).focus()
+    screen.press(Key.Enter)
+    expect(screen.find(byRole(Role.Dialog))).toFindOne()
+    expect(screen.find(byLabel("Keep"))).toBeFocused()
+    assert(screen.tabOrder().labels() == ["Keep", "Delete it"])
+    screen.pressTab()
+    screen.pressTab()
+    expect(screen.find(byLabel("Keep"))).toBeFocused()
+    // What is behind the dialog cannot be reached.
+    screen.find(byLabel("Can save")).click()
+    expect(screen.find(byLabel("Keep"))).toBeFocused()
+    screen.press(Key.Escape)
+    expect(screen.find(byRole(Role.Dialog))).toFindNone()
+    expect(screen.find(byLabel("Delete"))).toBeFocused()
+}
+
+test "two commands on the same keys at one level are reported" {
+    let screen = render {
+        Column {
+            commands([
+                Command("One", keys = [Mod + Key.K]) {},
+                Command("Two", keys = [Mod + Key.K]) {},
+            ])
+        }
+    }
+    assert(screen.problems().contains("two commands are bound to the same keys at one level: Two"))
+}
