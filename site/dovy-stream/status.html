@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Status · Dovy-Stream documentation</title>
-<meta name="description" content="Dovy-Stream, step 5.3 of the roadmap, is about 55% built (checked on 2026-12-15). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…">
+<meta name="description" content="Dovy-Stream, step 5.3 of the roadmap, is about 59% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…">
 <link rel="canonical" href="https://dovy.cc/dovy-stream/status.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/status.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Status · Dovy-Stream documentation">
-<meta property="og:description" content="Dovy-Stream, step 5.3 of the roadmap, is about 55% built (checked on 2026-12-15). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…">
+<meta property="og:description" content="Dovy-Stream, step 5.3 of the roadmap, is about 59% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…">
 <meta property="og:url" content="https://dovy.cc/dovy-stream/status.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Status",
-  "description": "Dovy-Stream, step 5.3 of the roadmap, is about 55% built (checked on 2026-12-15). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…",
+  "description": "Dovy-Stream, step 5.3 of the roadmap, is about 59% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…",
   "url": "https://dovy.cc/dovy-stream/status.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -103,7 +103,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
 <h1>Status</h1>
-<p class="hero-lead">Dovy-Stream, step 5.3 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, is about 55% built (checked on 2026-12-15). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, replicas move by themselves when a node joins or is lost, and transactions give exactly once. Log compaction, the flexible versions and fetch sessions come next, then tiered storage.</p>
+<p class="hero-lead">Dovy-Stream, step 5.3 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, is about 59% built (checked on 2026-12-16). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, replicas move by themselves when a node joins or is lost, transactions give exactly once, and compacted topics keep the newest record of each key. The flexible versions and fetch sessions come next, then tiered storage.</p>
 </header>
 <h2 id="works-today">Works today</h2>
 <div class="table"><table>
@@ -117,6 +117,7 @@
 <tr><td>Clusters: each partition a Raft group on its replicas, the metadata (topics, offsets, producer ids, brokers) a Raft group on every node, the group coordinator on the metadata leader, leaders announced to the nodes that keep no replica</td><td><code>stream/broker/src/cluster.dovy</code></td><td><code>stream/broker/src/cluster_test.dovy</code>: three brokers in one process serving a group, a partition's leader lost while producers and consumers go on, partitions with one replica found through any broker; three <code>dovy-stream</code> processes with one killed (<code>kill -9</code>) under load and restarted</td></tr>
 <tr><td>Replicas moved when a node joins (it becomes a metadata voter and takes replicas from the busiest nodes, replaying their logs) or is lost past a grace (its replicas go to the live nodes keeping fewest); <code>--join</code> and <code>--reassign-after</code></td><td><code>stream/broker/src/cluster.dovy</code></td><td><code>cluster_test.dovy</code>: a fourth node joining, a node lost for good; four <code>dovy-stream</code> processes, one killed under load, its replicas moved and all records read, then restarted and given replicas again</td></tr>
 <tr><td>Transactions and exactly once: the broker as transaction coordinator (state in Dovy-DB, replicated through the metadata group), producers fenced by epoch, commit and abort markers, <code>read_committed</code> reads up to the last stable offset with aborted transactions listed, timeouts</td><td><code>stream/broker/src/txn.dovy</code>, <code>log.dovy</code></td><td><code>txn_test.dovy</code>, <code>cluster_test.dovy</code>; <code>stream/tests/transactions.py</code> (confluent-kafka copier, exactly once with the coordinator killed); Kafka's transactional perf producer</td></tr>
+<tr><td>Log compaction: the newest record of each key kept, offsets unchanged, tombstones dropped after <code>delete.retention.ms</code>, batches of every codec read (gzip, Snappy, LZ4, zstd)</td><td><code>stream/broker/src/compact.dovy</code>, <code>codecs.dovy</code></td><td><code>compact_test.dovy</code></td></tr>
 <tr><td>The <code>dovy-stream</code> command, alone or as a cluster node</td><td><code>stream/server</code></td><td><code>stream/tests/clients.py</code> against one node and against three</td></tr>
 <tr><td>The Kafka client for Dovy programs: producers with idempotence and transactions, consumers in groups with committed offsets, topic administration, librdkafka's mock cluster</td><td><code>packages/kafka</code></td><td><code>packages/kafka/src/lib_test.dovy</code>, and the broker's own tests</td></tr>
 <tr><td>What the cluster will run on: SWIM membership, Raft with thousands of groups per node (<code>cluster.consensus</code>, <code>RaftHost</code>), replicated state machines, <code>cluster.rebalancing</code>, deterministic simulation, the <code>objectstore</code> package</td><td><code>std/cluster</code>, <code>std/objectstore</code></td><td>Dovy-DB's cluster tests and the conformance suite</td></tr>
@@ -124,7 +125,7 @@
 <h2 id="planned-in-order">Planned, in order</h2>
 <div class="table"><table>
 <tr><th>Item</th><th>Weight</th><th>Done</th></tr>
-<tr><td>The broker: topics as partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, reassigned when a node joins or is lost; Kafka's wire protocol (produce, fetch, metadata, admin, consumer groups with rebalancing and committed offsets); retention by time and size; log compaction</td><td>45%</td><td>75%: the protocol, groups, offsets and retention, on one node and replicated by Raft with failover, replicas moved when a node joins or is lost. Left: log compaction, the flexible versions of every API, fetch sessions</td></tr>
+<tr><td>The broker: topics as partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, reassigned when a node joins or is lost; Kafka's wire protocol (produce, fetch, metadata, admin, consumer groups with rebalancing and committed offsets); retention by time and size; log compaction</td><td>45%</td><td>85%: the protocol, groups, offsets, retention and log compaction, on one node and replicated by Raft with failover, replicas moved when a node joins or is lost. Left: the flexible versions of every API, fetch sessions</td></tr>
 <tr><td>Guarantees: idempotent and transactional producers, exactly-once reads with transactions, tiered storage to object storage, and the <code>kafka</code> package tested against the broker</td><td>35%</td><td>60%: idempotent and transactional producers, exactly once with <code>read_committed</code>, and the <code>kafka</code> package tested against the broker. Left: tiered storage</td></tr>
 <tr><td>Simulated fault runs replayable from a seed; Kafka clients' test suites run against it; benchmarks against Kafka published with the cases Dovy loses; this documentation completed</td><td>20%</td><td>0%</td></tr>
 </table></div>

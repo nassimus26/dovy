@@ -2,7 +2,7 @@
 
 Dovy-Stream is an event-streaming broker written in Dovy. Kafka producers and consumers, in any language, connect to it unchanged. Its topics are partitioned logs kept on Dovy-DB's write-ahead log, replicated by Raft, moved automatically when nodes come and go, and tiered to object storage when they grow old.
 
-> **Status.** The broker runs as one node or as a cluster (step 5.3 of the [roadmap](../../spec/roadmap.md)): Kafka's clients and tools produce, consume in groups, commit offsets and manage topics against it, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced, and replicas move by themselves when nodes come and go, and transactions give exactly once. Compaction and tiered storage are not built yet. The Kafka client for Dovy programs, the `kafka` package, works and is tested against the broker and librdkafka's mock cluster. See [Status](status.md).
+> **Status.** The broker runs as one node or as a cluster (step 5.3 of the [roadmap](../../spec/roadmap.md)): Kafka's clients and tools produce, consume in groups, commit offsets and manage topics against it, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced, and replicas move by themselves when nodes come and go, transactions give exactly once, and compacted topics keep the newest record of each key. Tiered storage is not built yet. The Kafka client for Dovy programs, the `kafka` package, works and is tested against the broker and librdkafka's mock cluster. See [Status](status.md).
 
 ## Two parts
 
