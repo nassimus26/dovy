@@ -95,7 +95,7 @@ Every scenario, and which of the five properties it checks (✓). A scenario che
 Not covered yet, and planned:
 
 - Rolling upgrades with nodes of two versions in one cluster. This needs two releases; until then every build must open a database written by an earlier one (the upgrade test).
-- Soak runs of a day or more, watching memory and file counts as well as the checks above.
+- Soak runs of a day or more. A 300-round run (12 minutes, 52,879 operations, ORM clients, clocks 2 s apart) passes every check. It also shows memory growing by about 5 MB for each node restarted inside the test process: the Raft replicas of the stopped nodes stay alive. A run with no faults, or with partitions only, levels off at about 220 MB. Open files stay flat. Finding what keeps those replicas alive is the open item. `chaos --faults none|restarts|partitions` runs one kind of fault at a time to measure this.
 
 ## Results
 
@@ -123,6 +123,7 @@ Also passed: list-append with 128 clients for 30 s at each level (3,877, 3,764 a
 
 Each was fixed with a regression test in the package where it lived:
 
+- A storage transaction dropped while still open, by a caller that returned early on an error, was never ended. The engine kept its writes, its snapshot and its locks for as long as the database ran. A transaction now rolls back when its last reference goes.
 - A transaction name reused after a node restarted let an old vote decide a new transaction, losing acknowledged commits: names now carry a nonce drawn at each start.
 - A vote was matched to a log entry by its index alone, so a vote for an entry a new leader overwrote counted for the new one: votes carry a fingerprint of the entry.
 - The ranges of a lost node were not always copied back: a restarted node was taken for the lost one, and a failed move was never tried again. A repair loop now runs on the coordinator.

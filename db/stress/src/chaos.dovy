@@ -55,6 +55,9 @@ pub value ChaosConfig(
     // Each node's wall clock is set off the true time by up to this, ahead
     // or behind (0: every clock agrees).
     pub clockSkew: Duration = Duration(0),
+    // Which faults the rounds inject: "all", or only one kind ("none",
+    // "restarts", "partitions") to see what a long run's memory goes to.
+    pub faults: String = "all",
 )
 
 // How far node `id`'s clock is off: one of -skew, -skew/2, 0, skew/2,
@@ -507,7 +510,13 @@ pub fun clusterChaos(c: ChaosConfig): Report {
             printError("round $round: ${rss} MB resident, $files open files (${rssAtStart} MB and $filesAtStart at the start)")
         }
         let live = members.all()
-        let roll = rng.next(if c.midOperationCrashes { 6 } else { 4 })
+        let drawn = rng.next(if c.midOperationCrashes { 6 } else { 4 })
+        let roll = match c.faults {
+            "none" -> -1
+            "restarts" -> 1
+            "partitions" -> 3
+            else -> drawn
+        }
         if roll == 0 and nextId <= c.maxNodes {
             let id = nextId
             nextId += 1
@@ -594,7 +603,7 @@ pub fun clusterChaos(c: ChaosConfig): Report {
                 }
                 stats.failure("round $round: the ranges of lost node ${victim.id} were not copied back to ${c.factor} replicas (${views.join("; ")})")
             }
-        } else {
+        } else if roll >= 0 {
             let victim = live[rng.next(live.count)]
             var others = List<Int>()
             for m in live {
