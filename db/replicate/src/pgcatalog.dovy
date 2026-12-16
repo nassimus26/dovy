@@ -1,0 +1,237 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The parts of PostgreSQL's catalog that its subscribers and Debezium's
+// PostgreSQL connector read, recognised by the shape of their queries
+// (db/docs/cross-database-replication.md, "On the wire").
+
+import dovydb.*
+import dovydb_sql.*
+import dovydb_server.{CatalogSession, CatalogAnswer}
+
+// A PostgreSQL type the catalog lists: its oid, name, array type's oid and
+// category.
+internal value PgType(internal oid: Int, internal name: String, internal array: Int, internal category: String)
+
+internal const PG_TYPES: List<PgType> = [
+    PgType(16, "bool", 1000, "B"),
+    PgType(17, "bytea", 1001, "U"),
+    PgType(18, "char", 1002, "S"),
+    PgType(19, "name", 1003, "S"),
+    PgType(20, "int8", 1016, "N"),
+    PgType(21, "int2", 1005, "N"),
+    PgType(23, "int4", 1007, "N"),
+    PgType(25, "text", 1009, "S"),
+    PgType(26, "oid", 1028, "N"),
+    PgType(114, "json", 199, "U"),
+    PgType(700, "float4", 1021, "N"),
+    PgType(701, "float8", 1022, "N"),
+    PgType(1042, "bpchar", 1014, "S"),
+    PgType(1043, "varchar", 1015, "S"),
+    PgType(1082, "date", 1182, "D"),
+    PgType(1114, "timestamp", 1115, "D"),
+    PgType(1184, "timestamptz", 1185, "D"),
+    PgType(1700, "numeric", 1231, "N"),
+    PgType(2950, "uuid", 2951, "U"),
+    PgType(3220, "pg_lsn", 3221, "U"),
+    PgType(3802, "jsonb", 3807, "U"),
+]
+
+// Which catalog query `q` (lower case, spaces squeezed) is, or "" when
+// it is none.
+internal fun catalogKind(q: String, conn: CatalogSession): String {
+    if q.contains("set_config('search_path'") {
+        return "search_path"
+    }
+    if q == "show wal_level" {
+        return "wal_level"
+    }
+    if q == "select pg_is_in_recovery()" {
+        return "recovery"
+    }
+    if q == "select current_catalog" {
+        return "catalog"
+    }
+    if q.startsWith("set transaction snapshot ") {
+        return "snapshot"
+    }
+    if q.contains("from pg_roles where pg_has_role(") {
+        return "roles"
+    }
+    if q.contains("as aws_superuser") and q.contains("from pg_roles r") {
+        return "role_flags"
+    }
+    if q.contains("t.typname as name, n.nspname as schema_name") {
+        return "type_registry"
+    }
+    if q.contains("n.nspname = any(current_schemas(true)), n.nspname, t.typname from pg_catalog.pg_type t") {
+        return "type_schema"
+    }
+    if q.contains("typinput='pg_catalog.array_in'::regproc as is_array") {
+        return "type_info"
+    }
+    if q.contains("from pg_catalog.pg_type") and q.contains("typinput='array_in'::regproc") {
+        return "types"
+    }
+    if q.contains("as pg_current_wal_lsn") {
+        return "wal_lsn"
+    }
+    if q.contains("as pg_current_txid") {
+        return "txid"
+    }
+    if q.startsWith("select * from pg_replication_slots where slot_name = ") {
+        return "slots"
+    }
+    if q.startsWith("select puballtables from pg_publication where pubname = ") {
+        return "pub_all_tables"
+    }
+    if q.contains("from pg_catalog.pg_publication t where t.pubname in") {
+        return "publications"
+    }
+    if q.contains("select distinct n.nspname, c.relname, gpt.attrs") {
+        return "publication_tables"
+    }
+    if q.contains("from pg_catalog.pg_class c inner join pg_catalog.pg_namespace n") {
+        return "relation"
+    }
+    if q.startsWith("select relreplident from pg_catalog.pg_class c") {
+        return "replident"
+    }
+    if q.contains("array_length(gpt.attrs") {
+        return "column_list"
+    }
+    if q.contains("pg_get_expr(gpt.qual") {
+        return "row_filter"
+    }
+    if q.contains("from pg_catalog.pg_attribute a") and q.contains("a.attrelid = ") and q.contains("pg_get_replica_identity_index") {
+        return "attributes"
+    }
+    if q.contains("as \"table_type\"") and q.contains("from pg_catalog.pg_namespace n, pg_catalog.pg_class c") {
+        return "tables"
+    }
+    if q.contains("a.attnotnull or (t.typtype = 'd' and t.typnotnull) as attnotnull") {
+        return "columns"
+    }
+    if q.contains("con.contype = 'p'") and q.contains("as \"pk_name\"") {
+        return "primary_keys"
+    }
+    if q.startsWith("copy ") and q.contains(" to stdout") {
+        return "copy"
+    }
+    if q.startsWith("select ") and q.contains(" from \"public\".\"") and versioned(q) {
+        return "snapshot_select"
+    }
+    return ""
+}
+
+// Rows of text columns.
+internal fun answer(columns: List<String>, rows: List<List<Datum>>): CatalogAnswer {
+    var types = List<ColumnType>()
+    if not rows.isEmpty {
+        for d in rows[0] {
+            types.add(match d {
+                Datum.B(_) -> ColumnType.Boolean
+                Datum.I(_) -> ColumnType.Integer
+                Datum.F(_) -> ColumnType.Float
+                else -> ColumnType.Text
+            })
+        }
+    } else {
+        for _ in columns {
+            types.add(ColumnType.Text)
+        }
+    }
+    return CatalogAnswer(columns, types, rows)
+}
+
+// The type with oid `oid`, or the array of one: its name and whether it
+// is an array.
+internal fun typeRows(oid: Int?): List<(String, Bool)> {
+    let o = oid ?? return []
+    for t in PG_TYPES {
+        if t.oid == o {
+            return [(t.name, false)]
+        }
+        if t.array == o {
+            return [("_${t.name}", true)]
+        }
+    }
+    return []
+}
+
+// The number in quotes (or not) after `marker`.
+internal fun quotedNumber(text: String, marker: String): Int? {
+    let quoted = quotedAfter(text, marker)
+    if quoted != null {
+        return quoted.toInt()
+    }
+    return numberAfter(text, marker)
+}
+
+internal fun typeLength(oid: Int): Int = match oid {
+    16 -> 1
+    20 -> 8
+    701 -> 8
+    else -> -1
+}
+
+// The pattern of `like '...'` after `marker`, or null when there is none.
+internal fun likeAfter(text: String, marker: String): String? = quotedAfter(text, marker)
+
+// Whether `name` matches a `like` pattern (`%` any run, `_` one character);
+// no pattern matches everything.
+internal fun likeMatches(pattern: String?, name: String): Bool {
+    let p = pattern ?? return true
+    return likeAt(p.bytes(), 0, name.bytes(), 0)
+}
+
+internal fun likeAt(p: Bytes, i: Int, s: Bytes, j: Int): Bool {
+    if i == p.count {
+        return j == s.count
+    }
+    let c = p[i]
+    if c == u8(37) {
+        var k = j
+        while k <= s.count {
+            if likeAt(p, i + 1, s, k) {
+                return true
+            }
+            k += 1
+        }
+        return false
+    }
+    if j == s.count {
+        return false
+    }
+    if c == u8(95) or c == s[j] {
+        return likeAt(p, i + 1, s, j + 1)
+    }
+    return false
+}
+
+// The rows of the publication `d`, read at `snapshot` (0: now).
+internal fun publicationRows(one: Database, d: ReplicationDef, snapshot: Int): Result<(List<Column>, List<List<Datum>>), SqlError> {
+    let select = parseSelect(d.select)?
+    let txn = if snapshot > 0 {
+        match one.beginAt(snapshot) {
+            Ok(v) -> v
+            Err(e) -> return Err(SqlError(e.detail, e.sqlState))
+        }
+    } else {
+        one.begin(Isolation.RepeatableRead)
+    }
+    let r = Session(one).resultIn(txn, select)
+    txn.rollback()
+    return r
+}
+
+// Whether the relation `q` selects from is named like a publication
+// version (`<name>_v<version>`).
+internal fun versioned(q: String): Bool {
+    let at = q.indexOf(" from \"public\".\"")?.byte ?? return false
+    let rest = q.__slice(at + 16, q.byteCount)
+    let end = rest.indexOf("\"")?.byte ?? return false
+    let rel = rest.__slice(0, end)
+    let v = rel.lastIndexOf("_v")?.byte ?? return false
+    return v > 0 and v + 2 < rel.byteCount and rel.__slice(v + 2, rel.byteCount).toInt() != null
+}
