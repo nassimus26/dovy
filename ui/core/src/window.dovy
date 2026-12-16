@@ -53,6 +53,16 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // Lazy items being built, and the keyed slots made inside them, which
     // outlive their item's recycling (30.10).
     internal var lazyDepth: Int = 0
+    // The window's clock in nanoseconds, the components with an animation
+    // running, and the system's reduced-motion setting (animate.dovy).
+    pub var clock: Int = 0
+    internal var animating: Set<u32> = []
+    pub var reducedMotion: Bool = false
+    // The route being built, the keyed slots of each route, and the focus
+    // each covered route had (router.dovy).
+    internal var currentRoute: u64 = 0
+    internal var routeSlots: Map<u64, Set<u64>> = [:]
+    internal var routeFocus: Map<u64, u64> = [:]
     // The ambient values in force where components run, by type name.
     internal var ambients: Map<String, any Slot> = [:]
     // The theme, an ambient every component can read (30.5).
@@ -104,6 +114,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         sc.name = name
         sc.identity = identity
         sc.parent = parent
+        sc.route = currentRoute
         if parent != 0 {
             sc.depth = scopeAt(parent).depth + 1
         }
@@ -474,6 +485,13 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         for (ident, c) in sc.children {
             let child = scopes[Int(c)]
             if child == null or child.visited != epoch or not child.alive {
+                if child != null and child.alive and child.route != 0 and child.route != currentRoute and routeSlots[child.route] != null {
+                    // In a covered route: dehydrated, its state kept.
+                    child.topCount = 0
+                    child.firstEl = 0
+                    child.dirty = true
+                    continue
+                }
                 gone.add(ident)
                 if child != null and child.alive {
                     disposeScope(c)
