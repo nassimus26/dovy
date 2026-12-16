@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The `dovy-cache` command: a Dovy-Cache node that Redis clients connect
+# to (`dovy run --release cache/server -- --port 6379`).
+[package]
+name = "dovycache_server"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+dovycache = { path = "../core" }

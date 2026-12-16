@@ -1,0 +1,304 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Metrics of predictions against true values, as scikit-learn's
+// `sklearn.metrics` computes them.
+
+import tensor.{Tensor, tensor}
+
+fun pairs(yTrue: Tensor<f64>, yPred: Tensor<f64>, what: String): (List<f64>, List<f64>) {
+    if yTrue.count != yPred.count {
+        fail("${what}: ${yTrue.count} true values and ${yPred.count} predictions")
+    }
+    if yTrue.count == 0 {
+        fail("${what} needs at least one value")
+    }
+    return (yTrue.toList(), yPred.toList())
+}
+
+// The share of predictions equal to the true labels.
+pub fun accuracyScore(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
+    let (a, b) = pairs(yTrue, yPred, "accuracyScore")
+    var right = 0
+    for i in 0..<a.count {
+        if a[i] == b[i] {
+            right += 1
+        }
+    }
+    return f64(right) / f64(a.count)
+}
+
+// The mean of the squared errors.
+pub fun meanSquaredError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
+    let (a, b) = pairs(yTrue, yPred, "meanSquaredError")
+    var s = 0.0
+    for i in 0..<a.count {
+        s += (a[i] - b[i]) * (a[i] - b[i])
+    }
+    return s / f64(a.count)
+}
+
+// The mean of the absolute errors.
+pub fun meanAbsoluteError(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
+    let (a, b) = pairs(yTrue, yPred, "meanAbsoluteError")
+    var s = 0.0
+    for i in 0..<a.count {
+        s += (a[i] - b[i]).abs()
+    }
+    return s / f64(a.count)
+}
+
+// The coefficient of determination: 1 - SSres / SStot (1 when the true
+// values are all equal and predicted exactly, 0 when not).
+pub fun r2Score(yTrue: Tensor<f64>, yPred: Tensor<f64>): f64 {
+    let (a, b) = pairs(yTrue, yPred, "r2Score")
+    var mean = 0.0
+    for v in a {
+        mean += v
+    }
+    mean = mean / f64(a.count)
+    var res = 0.0
+    var tot = 0.0
+    for i in 0..<a.count {
+        res += (a[i] - b[i]) * (a[i] - b[i])
+        tot += (a[i] - mean) * (a[i] - mean)
+    }
+    if tot == 0.0 {
+        return if res == 0.0 { 1.0 } else { 0.0 }
+    }
+    return 1.0 - res / tot
+}
+
+// The confusion matrix: row i, column j counts samples of the i-th label
+// predicted as the j-th, the labels being those of both, in order.
+pub fun confusionMatrix(yTrue: Tensor<f64>, yPred: Tensor<f64>): Tensor<Int> {
+    let (a, b) = pairs(yTrue, yPred, "confusionMatrix")
+    var seen: Set<f64> = []
+    for v in a {
+        seen.add(v)
+    }
+    for v in b {
+        seen.add(v)
+    }
+    let labels = sortedValues(seen)
+    var index: Map<f64, Int> = [:]
+    for (i, l) in labels.indexed() {
+        index[l] = i
+    }
+    let k = labels.count
+    var counts: List<Int> = []
+    for _ in 0..<k * k {
+        counts.add(0)
+    }
+    for i in 0..<a.count {
+        let at = (index[a[i]] ?? 0) * k + (index[b[i]] ?? 0)
+        counts[at] = counts[at] + 1
+    }
+    return tensor(counts, [k, k])
+}
+
+// Precision, recall and F1 of one class or averaged over classes.
+pub enum Average {
+    // The class `positive` alone (labels 0 and 1: class 1).
+    Binary
+    // The unweighted mean over the classes.
+    Macro
+    // The mean weighted by each class's number of true samples.
+    Weighted
+    // Counted over every sample at once.
+    Micro
+}
+
+// (precision, recall, F1) of the predictions. A class never predicted
+// has precision 0, as scikit-learn's `zero_division=0`.
+pub fun precisionRecallF1(yTrue: Tensor<f64>, yPred: Tensor<f64>, average: Average = Average.Binary, positive: f64 = 1.0): (f64, f64, f64) {
+    let (a, b) = pairs(yTrue, yPred, "precisionRecallF1")
+    var seen: Set<f64> = []
+    for v in a {
+        seen.add(v)
+    }
+    for v in b {
+        seen.add(v)
+    }
+    let labels = sortedValues(seen)
+    var tps: List<f64> = []
+    var fps: List<f64> = []
+    var fns: List<f64> = []
+    var support: List<f64> = []
+    for l in labels {
+        var tp = 0.0
+        var fp = 0.0
+        var fn = 0.0
+        for i in 0..<a.count {
+            if b[i] == l and a[i] == l {
+                tp += 1.0
+            } else if b[i] == l {
+                fp += 1.0
+            } else if a[i] == l {
+                fn += 1.0
+            }
+        }
+        tps.add(tp)
+        fps.add(fp)
+        fns.add(fn)
+        support.add(tp + fn)
+    }
+    let ratio = { x: f64, y: f64 -> if y == 0.0 { 0.0 } else { x / y } }
+    let f1 = { p: f64, r: f64 -> if p + r == 0.0 { 0.0 } else { 2.0 * p * r / (p + r) } }
+    match average {
+        Average.Binary -> {
+            var i = -1
+            for (j, l) in labels.indexed() {
+                if l == positive {
+                    i = j
+                }
+            }
+            if i < 0 {
+                return (0.0, 0.0, 0.0)
+            }
+            let p = ratio(tps[i], tps[i] + fps[i])
+            let r = ratio(tps[i], tps[i] + fns[i])
+            return (p, r, f1(p, r))
+        }
+        Average.Micro -> {
+            var tp = 0.0
+            var fp = 0.0
+            var fn = 0.0
+            for i in 0..<labels.count {
+                tp += tps[i]
+                fp += fps[i]
+                fn += fns[i]
+            }
+            let p = ratio(tp, tp + fp)
+            let r = ratio(tp, tp + fn)
+            return (p, r, f1(p, r))
+        }
+        else -> {
+            var ps = 0.0
+            var rs = 0.0
+            var fs = 0.0
+            var total = 0.0
+            for i in 0..<labels.count {
+                let w = if average == Average.Weighted { support[i] } else { 1.0 }
+                let p = ratio(tps[i], tps[i] + fps[i])
+                let r = ratio(tps[i], tps[i] + fns[i])
+                ps += w * p
+                rs += w * r
+                fs += w * f1(p, r)
+                total += w
+            }
+            return (ps / total, rs / total, fs / total)
+        }
+    }
+}
+
+// The mean negative log-likelihood of the true labels under predicted
+// probabilities (`[samples, classes]`, classes in increasing order).
+pub fun logLoss(yTrue: Tensor<f64>, probabilities: Tensor<f64>): f64 {
+    let n = probabilities.shape[0]
+    let k = probabilities.shape[1]
+    let labels = labelsOf(yTrue, n, "logLoss")
+    let classes = classesOf(labels)
+    let p = probabilities.toList()
+    var s = 0.0
+    for r in 0..<n {
+        var at = 0
+        for (i, cl) in classes.indexed() {
+            if cl == labels[r] {
+                at = i
+            }
+        }
+        var q = p[r * k + at]
+        if q < 1e-15 {
+            q = 1e-15
+        }
+        s -= q.log()
+    }
+    return s / f64(n)
+}
+
+// The area under the ROC curve of scores for labels 0 and 1: the chance
+// that a random positive scores above a random negative, ties counting
+// one half.
+pub fun rocAucScore(yTrue: Tensor<f64>, scores: Tensor<f64>): f64 {
+    let (a, s) = pairs(yTrue, scores, "rocAucScore")
+    var order: List<Int> = []
+    for i in 0..<s.count {
+        order.add(i)
+    }
+    order = order.sortedBy { s[it] }
+    // Ranks, ties sharing their mean rank.
+    var ranks = repeatedF(0.0, s.count)
+    var i = 0
+    while i < order.count {
+        var j = i
+        while j + 1 < order.count and s[order[j + 1]] == s[order[i]] {
+            j += 1
+        }
+        let rank = f64(i + j) / 2.0 + 1.0
+        for q in i..j {
+            ranks[order[q]] = rank
+        }
+        i = j + 1
+    }
+    var positives = 0.0
+    var sum = 0.0
+    for q in 0..<a.count {
+        if a[q] == 1.0 {
+            positives += 1.0
+            sum += ranks[q]
+        }
+    }
+    let negatives = f64(a.count) - positives
+    if positives == 0.0 or negatives == 0.0 {
+        fail("rocAucScore needs both classes among the true labels")
+    }
+    return (sum - positives * (positives + 1.0) / 2.0) / (positives * negatives)
+}
+
+// The values of `seen`, in increasing order.
+internal fun sortedValues(seen: Set<f64>): List<f64> {
+    var out: List<f64> = []
+    for v in seen {
+        out.add(v)
+    }
+    return out.sortedWith { a, b -> if a < b { -1 } else if a > b { 1 } else { 0 } }
+}
+
+// How well two clusterings of the same samples agree, corrected for
+// chance: 1 when they are the same up to the names of the clusters,
+// about 0 for unrelated ones (scikit-learn's `adjusted_rand_score`).
+pub fun adjustedRandScore(a: List<f64>, b: List<f64>): f64 {
+    if a.count != b.count {
+        fail("adjustedRandScore: ${a.count} and ${b.count} labels")
+    }
+    let n = a.count
+    var pairs: Map<(f64, f64), Int> = [:]
+    var rows: Map<f64, Int> = [:]
+    var columns: Map<f64, Int> = [:]
+    for i in 0..<n {
+        pairs[(a[i], b[i])] = (pairs[(a[i], b[i])] ?? 0) + 1
+        rows[a[i]] = (rows[a[i]] ?? 0) + 1
+        columns[b[i]] = (columns[b[i]] ?? 0) + 1
+    }
+    var index = 0.0
+    for (_, c) in pairs {
+        index += choose2(c)
+    }
+    var sumRows = 0.0
+    for (_, c) in rows {
+        sumRows += choose2(c)
+    }
+    var sumColumns = 0.0
+    for (_, c) in columns {
+        sumColumns += choose2(c)
+    }
+    let expected = sumRows * sumColumns / choose2(n)
+    let most = (sumRows + sumColumns) / 2.0
+    if most == expected {
+        return 1.0
+    }
+    return (index - expected) / (most - expected)
+}
+
+internal fun choose2(c: Int): f64 = f64(c) * f64(c - 1) / 2.0

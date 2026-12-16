@@ -1,0 +1,237 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The broker through librdkafka (the `kafka` package), as any Kafka
+// client would use it: topics made by the admin client and on first use,
+// idempotent producers, consumer groups with committed offsets and
+// rebalancing, and the log kept across a restart.
+
+import dovydb.{Database}
+import fs
+import kafka.{Producer, Consumer, Admin, Outgoing, Record, KafkaError}
+
+fun Result<T, KafkaError>.mustOk<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail("${e.name}: ${e.detail}")
+}
+
+fun freshDir(name: String): String {
+    let dir = ".dovy-build/stream-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+fun startOn(dir: String, options: StreamOptions = StreamOptions()): (Database, StreamServer) {
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+    let server = match StreamServer.start(db, options) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    return (db, server)
+}
+
+fun settings(s: StreamServer): Map<String, String> {
+    var m: Map<String, String> = Map()
+    m["bootstrap.servers"] = s.bootstrap
+    m["broker.address.family"] = "v4"
+    return m
+}
+
+fun consumer(s: StreamServer, group: String, autoCommit: Bool = true): Consumer {
+    var m = settings(s)
+    m["group.id"] = group
+    m["auto.offset.reset"] = "earliest"
+    m["enable.auto.commit"] = if autoCommit { "true" } else { "false" }
+    m["session.timeout.ms"] = "6000"
+    m["heartbeat.interval.ms"] = "300"
+    m["fetch.wait.max.ms"] = "50"
+    return Consumer.open(m).mustOk()
+}
+
+fun drain(c: Consumer, want: Int): List<Record> {
+    var out: List<Record> = []
+    while out.count < want {
+        let r = c.poll(20s).mustOk() ?? break
+        out.add(r)
+    }
+    return out
+}
+
+test "records a producer sends reach a consumer group, in order, with their keys" {
+    let (db, server) = startOn(freshDir("order"))
+    let admin = Admin.open(settings(server)).mustOk()
+    admin.createTopic("orders", 1).mustOk()
+    let p = Producer.open(settings(server)).mustOk()
+    let first = p.send("orders", "tea", key = "ada").mustOk()
+    assert first.offset == 0
+    let rest = p.sendAll([Outgoing("orders", "cake".bytes(), "bob"), Outgoing("orders", "jam".bytes())]).mustOk()
+    assert rest.map { it.offset } == [1, 2]
+    let c = consumer(server, "shop")
+    c.subscribe(["orders"]).mustOk()
+    let got = drain(c, 3)
+    assert got.map { it.text ?? "?" } == ["tea", "cake", "jam"]
+    assert got.map { it.key ?? "-" } == ["ada", "bob", "-"]
+    assert got.map { it.offset } == [0, 1, 2]
+    c.close()
+    p.close()
+    admin.close()
+    server.close()
+    db.close()
+}
+
+test "the admin client creates, lists and deletes topics" {
+    let (db, server) = startOn(freshDir("admin"))
+    let admin = Admin.open(settings(server)).mustOk()
+    admin.createTopic("a", 3).mustOk()
+    admin.createTopic("b", 1).mustOk()
+    let again = admin.createTopic("a", 1)
+    assert again is Err
+    let bad = admin.createTopic("c", 1, replication = 3)
+    assert bad is Err
+    let topics = admin.topics().mustOk().sortedBy { it.name }
+    assert topics.map { "${it.name}:${it.partitions}" } == ["a:3", "b:1"]
+    admin.deleteTopic("a").mustOk()
+    assert admin.topics().mustOk().map { it.name } == ["b"]
+    admin.close()
+    server.close()
+    db.close()
+}
+
+test "a topic is made on first use, and keyed records spread over its partitions" {
+    let (db, server) = startOn(freshDir("auto"), StreamOptions(defaultPartitions = 4))
+    let p = Producer.open(settings(server)).mustOk()
+    var parts: Set<Int> = Set()
+    for i in 0..<40 {
+        let d = p.send("clicks", "click $i", key = "user-$i").mustOk()
+        parts.add(d.partition)
+    }
+    assert parts.count > 1
+    let c = consumer(server, "stats")
+    c.subscribe(["clicks"]).mustOk()
+    let got = drain(c, 40)
+    assert got.count == 40
+    assert Set.of(got.map { it.text ?? "" }).count == 40
+    c.close()
+    p.close()
+    server.close()
+    db.close()
+}
+
+test "committed offsets and the log survive a restart" {
+    let dir = freshDir("restart")
+    let (db, server) = startOn(dir)
+    let p = Producer.open(settings(server)).mustOk()
+    for i in 0..<5 {
+        _ = p.send("log", "entry $i").mustOk()
+    }
+    p.close()
+    let c = consumer(server, "readers", autoCommit = false)
+    c.subscribe(["log"]).mustOk()
+    let firstThree = drain(c, 3)
+    assert firstThree.map { it.offset } == [0, 1, 2]
+    c.commit().mustOk()
+    c.close()
+    server.close()
+    db.close()
+
+    let (db2, server2) = startOn(dir)
+    let p2 = Producer.open(settings(server2)).mustOk()
+    let d = p2.send("log", "entry 5").mustOk()
+    assert d.offset == 5
+    p2.close()
+    let c2 = consumer(server2, "readers")
+    c2.subscribe(["log"]).mustOk()
+    let rest = drain(c2, 3)
+    assert rest.map { it.text ?? "" } == ["entry 3", "entry 4", "entry 5"]
+    c2.close()
+    server2.close()
+    db2.close()
+}
+
+test "two consumers of a group share the partitions, and one takes all when the other leaves" {
+    let (db, server) = startOn(freshDir("rebalance"))
+    let admin = Admin.open(settings(server)).mustOk()
+    admin.createTopic("jobs", 4).mustOk()
+    admin.close()
+    let p = Producer.open(settings(server)).mustOk()
+    var batch = List<Outgoing>()
+    for i in 0..<40 {
+        batch.add(Outgoing("jobs", "job $i".bytes(), partition = i % 4))
+    }
+    _ = p.sendAll(batch).mustOk()
+    let one = consumer(server, "workers")
+    let two = consumer(server, "workers")
+    one.subscribe(["jobs"]).mustOk()
+    two.subscribe(["jobs"]).mustOk()
+    var seen: Set<String> = Set()
+    var fromOne: Set<Int> = Set()
+    var fromTwo: Set<Int> = Set()
+    var rounds = 0
+    while seen.count < 40 and rounds < 400 {
+        let a = one.poll(50ms).mustOk()
+        if a != null {
+            seen.add(a.text ?? "")
+            fromOne.add(a.partition)
+        }
+        let b = two.poll(50ms).mustOk()
+        if b != null {
+            seen.add(b.text ?? "")
+            fromTwo.add(b.partition)
+        }
+        rounds += 1
+    }
+    assert seen.count == 40
+    one.commit().mustOk()
+    two.commit().mustOk()
+    two.close()
+    var more = List<Outgoing>()
+    for i in 0..<8 {
+        more.add(Outgoing("jobs", "late $i".bytes(), partition = i % 4))
+    }
+    _ = p.sendAll(more).mustOk()
+    var late: Set<String> = Set()
+    var parts: Set<Int> = Set()
+    while late.count < 8 {
+        let r = one.poll(20s).mustOk() ?? break
+        if (r.text ?? "").startsWith("late") {
+            late.add(r.text ?? "")
+            parts.add(r.partition)
+        }
+    }
+    assert late.count == 8
+    assert parts.count == 4
+    one.close()
+    p.close()
+    server.close()
+    db.close()
+}
+
+test "retention by size drops the oldest batches and moves the log start" {
+    let (db, server) = startOn(freshDir("retention"))
+    let admin = Admin.open(settings(server)).mustOk()
+    admin.createTopic("small", 1).mustOk()
+    admin.close()
+    let p = Producer.open(settings(server)).mustOk()
+    for i in 0..<20 {
+        _ = p.send("small", "value number $i").mustOk()
+    }
+    p.close()
+    let t = server.broker.topics.get("small") ?? fail("no topic")
+    let part = t.partitions[0]
+    let before = part.size
+    let writes = part.trim(-1, before / 2, -1, __clockWallNanos() / 1000000)
+    _ = db.applyWrites(writes)
+    assert part.logStart > 0
+    assert part.size <= before / 2
+    let c = consumer(server, "late")
+    c.subscribe(["small"]).mustOk()
+    let got = drain(c, 20 - part.logStart)
+    assert got[0].offset == part.logStart
+    assert got[got.count - 1].text == "value number 19"
+    c.close()
+    server.close()
+    db.close()
+}

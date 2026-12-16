@@ -14,6 +14,7 @@ Dovy-AI is about 35% done. Training on the CPU works today and is tested: tensor
 | [Training](training.md) | Batches on fibers, schedules, clipping, mixed precision | Written |
 | [Memory](memory.md) | What the backward pass keeps, `@Checkpoint`, `@MemoryBudget` | Written |
 | [Parallel and distributed](parallel-and-distributed.md) | Over cores and over a cluster's machines | Written |
+| [Classical machine learning](classical-machine-learning.md) | The `learn` package for scikit-learn users | Written |
 | [From PyTorch and Python](from-pytorch-and-python.md) | PyTorch checkpoints, the mapping, migration, Python libraries | Written |
 | [GPU](gpu.md) | `@Kernel`, CUDA and Metal | Written (planned feature) |
 | [API reference](api-reference.md) | `tensor`, `math.diff`, `ml` | Written |

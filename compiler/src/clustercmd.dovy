@@ -1,0 +1,363 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc cluster manifest [PATH]` and `dovyc cluster check OLD NEW`
+// (chapter 29.8), as `cluster` of crates/dovy_cli/src/main.rs and
+// `compare` of crates/dovy_hir/src/manifest.rs do them: the cluster
+// manifest of a build, and what a rolling upgrade from one build to
+// another would break.
+
+import check.{clusterManifest}
+import driver.{loadUnit, unitLayout}
+import fs
+import lower.{checkUnitProgram}
+
+const MANIFEST_HEADER: String = "dovy-cluster-manifest 1"
+
+internal fun clusterCommand(args: List<String>): Int {
+    match clusterRun(args) {
+        Ok(code) -> return code
+        Err(e)   -> {
+            if e != "" {
+                printError("error: $e")
+            }
+            return 1
+        }
+    }
+}
+
+fun clusterRun(args: List<String>): Result<Int, String> {
+    let usage = "usage: dovyc cluster manifest [PATH] | dovyc cluster check OLD NEW"
+    if args.count < 2 {
+        return Err(usage)
+    }
+    var paths: List<String> = []
+    var given: List<String> = ["build"]
+    var i = 2
+    while i < args.count {
+        let a = args[i]
+        let valued = a == "--std" or a == "--prelude" or a == "--runtime"
+        if valued and i + 1 < args.count {
+            given.add(a)
+            given.add(args[i + 1])
+            i += 2
+            continue
+        }
+        if a == "--offline" {
+            given.add(a)
+        } else if a.startsWith("-") {
+            return Err("unknown option `$a`")
+        } else {
+            paths.add(a)
+        }
+        i += 1
+    }
+    if args[1] == "manifest" and paths.count <= 1 {
+        let path = if paths.isEmpty then "." else paths[0]
+        let _ = fs.stdout().write(manifestOf(path, given)?)
+        return Ok(0)
+    }
+    if args[1] == "check" and paths.count == 2 {
+        let found = compareManifests(manifestOf(paths[0], given)?, manifestOf(paths[1], given)?)
+        if found.isEmpty {
+            print("the two builds agree on every remote method, task and value")
+            return Ok(0)
+        }
+        for f in found {
+            print(f)
+        }
+        return Ok(1)
+    }
+    return Err(usage)
+}
+
+// The cluster manifest of `path`: read when it is a saved one, else made
+// by checking the program.
+fun manifestOf(path: String, given: List<String>): Result<String, String> {
+    if fs.exists(path) and not fs.isDirectory(path) {
+        let text = fs.readText(path).ok()
+        if text != null and isManifest(text) {
+            return Ok(text)
+        }
+    }
+    var args = given
+    args.add(path)
+    let request = buildRequest(args)?
+    let unit = loadUnit(request.path, request.std, false, fetching(request.offline, request.target))?
+    var texts: List<String> = []
+    for f in unit.files {
+        texts.add(f.text)
+    }
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
+    let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
+    if not reported(checked, unit, saved.files, saved.displays) {
+        return Err("")
+    }
+    let checker = checked.checker ?? return Err("the program was not checked")
+    return Ok(clusterManifest(checker))
+}
+
+fun isManifest(text: String): Bool {
+    let end = text.__find("\n", 0)
+    let first = if end >= 0 then text.__slice(0, end) else text
+    return first == MANIFEST_HEADER or first == "$MANIFEST_HEADER\r"
+}
+
+// The entries of a manifest by their key, `kind name`, each with what
+// follows the name; a later entry of one key replaces an earlier one.
+class ManifestEntries {
+    internal var keys: List<String> = []
+    internal var values: Map<String, String> = Map()
+
+    internal fun put(key: String, value: String) {
+        if not values.containsKey(key) {
+            keys.add(key)
+        }
+        values[key] = value
+    }
+
+    internal fun sortedKeys(): List<String> = keys.sorted()
+}
+
+fun manifestEntries(text: String): ManifestEntries {
+    let out = ManifestEntries()
+    var first = true
+    for l in text.lines() {
+        if first {
+            first = false
+            continue
+        }
+        let space = l.__find(" ", 0)
+        if space < 0 {
+            continue
+        }
+        let kind = l.__slice(0, space)
+        let rest = l.__slice(space + 1, l.byteCount)
+        var cut = 0
+        while cut < rest.byteCount {
+            let b = rest.__byte(cut)
+            if b == 40 or b == 32 {
+                break
+            }
+            cut += 1
+        }
+        var value = rest.__slice(cut, rest.byteCount)
+        while value.startsWith(" = ") {
+            value = value.__slice(3, value.byteCount)
+        }
+        out.put("$kind ${rest.__slice(0, cut)}", value)
+    }
+    return out
+}
+
+// The kind and the name of a key.
+fun keyParts(key: String): (String, String) {
+    let space = key.__find(" ", 0)
+    if space < 0 {
+        return ("", key)
+    }
+    return (key.__slice(0, space), key.__slice(space + 1, key.byteCount))
+}
+
+// What a rolling upgrade from the build of `old` to that of `new` would
+// break, one finding per line, with the direction: old to new is a call
+// or value from an old node reaching a new one. Empty when the two can
+// run side by side.
+fun compareManifests(oldText: String, newText: String): List<String> {
+    let old = manifestEntries(oldText)
+    let new = manifestEntries(newText)
+    var out: List<String> = []
+    for key in old.sortedKeys() {
+        let (kind, name) = keyParts(key)
+        let before = old.values[key] ?? ""
+        let after = new.values[key]
+        if after == null {
+            if kind != "type" {
+                out.add("$kind `$name` is gone in the new build: old to new, its calls get `Gone`; remove its callers first")
+            }
+            continue
+        }
+        if after == before {
+            continue
+        }
+        if kind == "task" {
+            out.add("remote task `$name` changed, from `$before` to `$after`: tasks are known by their place in the build, so mixed builds cannot run them; name the work with a published object")
+        } else if kind == "type" {
+            let line = typeChange(name, before, after)
+            if line != null {
+                out.add(line)
+            }
+        } else {
+            var dot = -1
+            var k = name.__find(".", 0)
+            while k >= 0 {
+                dot = k
+                k = name.__find(".", k + 1)
+            }
+            let short = if dot >= 0 then name.__slice(dot + 1, name.byteCount) else name
+            out.add("$kind `$name` changed, from `$before` to `$after`: incompatible both ways; add a new method, such as `${short}V2`, instead")
+        }
+    }
+    for key in new.sortedKeys() {
+        if old.values.containsKey(key) or key.startsWith("type ") {
+            continue
+        }
+        let (kind, name) = keyParts(key)
+        if kind == "task" {
+            out.add("remote task `$name` is new: new to old, an old node does not have it and answers `Gone`")
+        } else {
+            out.add("$kind `$name` is new: new to old, old nodes answer `Gone`; upgrade every node before calling it")
+        }
+    }
+    return out
+}
+
+// How a type's change breaks the exchange of its values, in each
+// direction; null when values still pass both ways.
+fun typeChange(name: String, before: String, after: String): String? {
+    let oldToNew = readable(before, after)
+    let newToOld = readable(after, before)
+    if oldToNew == null and newToOld == null {
+        return null
+    }
+    if oldToNew == null {
+        return "type `$name` changed: old to new is compatible; new to old is not, since $newToOld: upgrade the readers first"
+    }
+    if newToOld == null {
+        return "type `$name` changed: new to old is compatible; old to new is not, since $oldToNew: upgrade the writers first"
+    }
+    return "type `$name` changed, from `$before` to `$after`: incompatible both ways: old to new, $oldToNew; new to old, $newToOld"
+}
+
+// Why values written with shape `from` cannot be read with shape `to`,
+// or null: every field the reader needs is sent or has a default, fields
+// both know have one type, and every variant sent is known to the reader.
+fun readable(from: String, to: String): String? {
+    let sentValue = shapeItems(from, "value(")
+    let readValue = shapeItems(to, "value(")
+    if sentValue != null and readValue != null {
+        return fieldsReadable(sentValue, readValue, "")
+    }
+    if sentValue != null or readValue != null {
+        return "one is a value and the other an enum"
+    }
+    let sent = shapeItems(from, "enum(")
+    let read = shapeItems(to, "enum(")
+    if sent == null or read == null {
+        return if from == to then null else "`$from` is read as `$to`"
+    }
+    var known: Map<String, List<String>> = Map()
+    for v in read {
+        let (n, fields) = variantOf(v)
+        known[n] = fields
+    }
+    for v in sent {
+        let (n, fields) = variantOf(v)
+        let theirs = known[n] ?? return "the reader does not know the variant `$n`"
+        let why = fieldsReadable(fields, theirs, " of `$n`")
+        if why != null {
+            return why
+        }
+    }
+    return null
+}
+
+// A variant as written in the manifest: its name and its fields.
+fun variantOf(v: String): (String, List<String>) {
+    let open = v.__find("(", 0)
+    if open < 0 {
+        return (v.trim(), [])
+    }
+    var rest = v.__slice(open + 1, v.byteCount)
+    if rest.endsWith(")") {
+        rest = rest.__slice(0, rest.byteCount - 1)
+    }
+    return (v.__slice(0, open).trim(), splitTop(rest))
+}
+
+// The items of a shape `value(...)` or `enum(...)` with that prefix.
+fun shapeItems(shape: String, prefix: String): List<String>? {
+    if not shape.startsWith(prefix) or not shape.endsWith(")") {
+        return null
+    }
+    return splitTop(shape.__slice(prefix.byteCount, shape.byteCount - 1))
+}
+
+// A field as written in the manifest: its name, type and whether it has
+// a default, by its wire key (the `#id`, else the name).
+value KeyedField(key: String, name: String, ty: String, hasDefault: Bool)
+
+fun keyedFields(fields: List<String>): List<KeyedField> {
+    var out: List<KeyedField> = []
+    for f in fields {
+        let colon = f.__find(": ", 0)
+        if colon < 0 {
+            continue
+        }
+        let head = f.__slice(0, colon)
+        var ty = f.__slice(colon + 2, f.byteCount)
+        var hasDefault = false
+        if ty.endsWith(" = default") {
+            ty = ty.__slice(0, ty.byteCount - 10)
+            hasDefault = true
+        }
+        let hash = head.__find("#", 0)
+        let name = if hash >= 0 then head.__slice(0, hash) else head
+        let key = if hash >= 0 then head.__slice(hash, head.byteCount) else head
+        // A later field of one key replaces an earlier one.
+        var i = 0
+        var replaced = false
+        while i < out.count {
+            if out[i].key == key {
+                out[i] = KeyedField(key, name, ty, hasDefault)
+                replaced = true
+            }
+            i += 1
+        }
+        if not replaced {
+            out.add(KeyedField(key, name, ty, hasDefault))
+        }
+    }
+    return out.sortedBy { f -> f.key }
+}
+
+fun fieldsReadable(sent: List<String>, read: List<String>, of: String): String? {
+    let given = keyedFields(sent)
+    for r in keyedFields(read) {
+        let s = given.find { g -> g.key == r.key }
+        if s != null {
+            if s.ty != r.ty {
+                return "field `${r.name}`$of is a `${s.ty}` written and a `${r.ty}` read"
+            }
+        } else if not r.hasDefault {
+            return "the reader needs field `${r.name}`$of, which is not sent and has no default"
+        }
+    }
+    return null
+}
+
+// The parts of `s` separated by commas outside parentheses, angle
+// brackets and square brackets.
+fun splitTop(s: String): List<String> {
+    var out: List<String> = []
+    var depth = 0
+    var start = 0
+    var i = 0
+    while i < s.byteCount {
+        let b = s.__byte(i)
+        if b == 40 or b == 60 or b == 91 {
+            depth += 1
+        } else if b == 41 or b == 62 or b == 93 {
+            depth -= 1
+        } else if b == 44 and depth == 0 {
+            out.add(s.__slice(start, i).trim())
+            start = i + 1
+        }
+        i += 1
+    }
+    let last = s.__slice(start, s.byteCount).trim()
+    if last != "" {
+        out.add(last)
+    }
+    return out
+}

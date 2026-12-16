@@ -715,7 +715,7 @@ internal class Server(internal std: String, internal prelude: String) {
             texts = self.texts(i)
         }
         let unit = p.unit
-        let saved = savedUnit(prelude, unitLayout(unit), texts)
+        let saved = savedUnit(prelude, unitLayout(unit), texts, unit.migrationTexts)
         // A project is checked as `dovy test` sees it: test blocks and the
         // files under `tests/` are checked too.
         if not p.single and unit.root != "" {

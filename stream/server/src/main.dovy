@@ -1,0 +1,155 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy-stream --listen HOST:PORT --data DIR`: serve the topics kept in
+// DIR to Kafka clients until the process is stopped.
+//
+//   --listen HOST:PORT     where to listen (default 127.0.0.1:9092)
+//   --advertise HOST       the host clients are told to connect to
+//   --data DIR             where the broker keeps its log (required)
+//   --partitions N         partitions of a topic made on first use (1)
+//   --no-auto-create       refuse topics no one created
+//   --no-sync              acknowledge before the log is synced
+//
+// A cluster: each node gets an id, its own cluster port and the seeds,
+// and waits for `--nodes` nodes before it serves:
+//
+//   --node-id N            this node's id (1, 2, 3...), also its Kafka id
+//   --cluster HOST:PORT    where the node talks to the others
+//   --seeds HOST:PORT,...  nodes already running, to join through
+//   --nodes K              how many nodes the cluster has (3)
+//   --join                 join a cluster already running, as a new node:
+//                          it gets replicas from the busiest nodes
+//   --reassign-after SECS  how long a node may be lost before its
+//                          replicas move to the others (30)
+
+import fs
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus.{RaftPeer}
+import dovydb.{Database}
+import dovystream.{StreamServer, StreamOptions, streamLabels}
+
+value UsageError(text: String) : Error {
+    get message = text
+}
+
+fun main(args: List<String>): Result<Unit> {
+    var host = "127.0.0.1"
+    var port = 9092
+    var data: String? = null
+    var advertise: String? = null
+    var partitions = 1
+    var autoCreate = true
+    var sync = true
+    var nodeId = 0
+    var clusterHost = "127.0.0.1"
+    var clusterPort = 7000
+    var seeds = List<String>()
+    var expected = 3
+    var join = false
+    var reassign = 30
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        let next = if i + 1 < args.count { args[i + 1] } else { "" }
+        match a {
+            "--listen" -> {
+                let parts = next.split(":")
+                if parts.count != 2 {
+                    return Err(UsageError("--listen takes HOST:PORT"))
+                }
+                host = parts[0]
+                port = parts[1].toInt() ?? return Err(UsageError("not a port: $next"))
+                i += 1
+            }
+            "--data" -> {
+                data = next
+                i += 1
+            }
+            "--advertise" -> {
+                advertise = next
+                i += 1
+            }
+            "--partitions" -> {
+                partitions = next.toInt() ?? return Err(UsageError("not a number: $next"))
+                i += 1
+            }
+            "--no-auto-create" -> {
+                autoCreate = false
+            }
+            "--no-sync" -> {
+                sync = false
+            }
+            "--node-id" -> {
+                nodeId = next.toInt() ?? return Err(UsageError("not a node id: $next"))
+                i += 1
+            }
+            "--cluster" -> {
+                let parts = next.split(":")
+                if parts.count != 2 {
+                    return Err(UsageError("--cluster takes HOST:PORT"))
+                }
+                clusterHost = parts[0]
+                clusterPort = parts[1].toInt() ?? return Err(UsageError("not a port: $next"))
+                i += 1
+            }
+            "--seeds" -> {
+                seeds = next.split(",")
+                i += 1
+            }
+            "--join" -> {
+                join = true
+            }
+            "--reassign-after" -> {
+                reassign = next.toInt() ?? return Err(UsageError("not a number of seconds: $next"))
+                i += 1
+            }
+            "--nodes" -> {
+                expected = next.toInt() ?? return Err(UsageError("not a number: $next"))
+                i += 1
+            }
+            else -> return Err(UsageError("unknown option: $a"))
+        }
+        i += 1
+    }
+    let dir = data ?? return Err(UsageError("usage: dovy-stream --data DIR [--listen HOST:PORT]"))
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir)?
+    let options = StreamOptions(host = host, port = port, advertisedHost = advertise, autoCreateTopics = autoCreate, defaultPartitions = partitions, syncWrites = sync, reassignAfter = Duration(reassign * 1000000000), join = join)
+    if nodeId == 0 {
+        let server = StreamServer.start(db, options)?
+        print("dovy-stream listening on ${server.bootstrap}, data in $dir")
+        while true {
+            sleep(1h)
+        }
+    }
+    let on = match cluster.join(ClusterConfig(name = "dovy-stream-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = streamLabels(nodeId))) {
+        Ok(c) -> c
+        Err(e) -> return Err(UsageError("could not join the cluster: ${e.message}"))
+    }
+    print("node $nodeId waiting for $expected nodes on ${on.node.host}:${on.node.port}")
+    var peers = List<RaftPeer>()
+    while peers.count < expected {
+        peers = []
+        for n in on.nodes() {
+            for l in n.labels {
+                if l.startsWith("dovy-stream-node=") {
+                    let id = l.split("=")[1].toInt() ?? 0
+                    if id > 0 {
+                        peers.add(RaftPeer(id, n))
+                    }
+                }
+            }
+        }
+        if peers.count < expected {
+            sleep(200ms)
+        }
+    }
+    let server = StreamServer.startCluster(db, on, nodeId, peers, dir, options)?
+    print("dovy-stream node $nodeId listening on ${server.bootstrap}, data in $dir")
+    while true {
+        sleep(1h)
+    }
+    return Ok(())
+}

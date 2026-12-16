@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy-cache`: a Dovy-Cache node that Redis clients connect to.
+//
+//   dovy-cache [--bind HOST] [--port N] [--databases N]
+//              [--maxmemory SIZE] [--maxmemory-policy POLICY]
+//              [--requirepass PASSWORD]
+//
+// Options take the names of Redis's configuration, so a command line
+// written for `redis-server` works for the options both know.
+
+import dovycache.*
+
+fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD]"
+
+fun main(args: List<String>): Result<Unit> {
+    var options = CacheOptions()
+    var i = 0
+    while i < args.count {
+        let opt = args[i]
+        if opt == "--help" or opt == "-h" {
+            print(usage())
+            return Ok(())
+        }
+        if i + 1 >= args.count {
+            printError(usage())
+            return Err(BadOption(opt))
+        }
+        let value = args[i + 1]
+        match opt {
+            "--bind" -> {
+                options = options.copy(host = value)
+            }
+            "--port" -> {
+                options = options.copy(port = value.toInt() ?? return Err(BadOption(opt)))
+            }
+            "--databases" -> {
+                options = options.copy(databases = value.toInt() ?? return Err(BadOption(opt)))
+            }
+            "--maxmemory" -> {
+                options = options.copy(maxMemory = parseMemory(value) ?? return Err(BadOption(opt)))
+            }
+            "--maxmemory-policy" -> {
+                if policyOf(value) == null {
+                    return Err(BadOption(opt))
+                }
+                options = options.copy(policy = value)
+            }
+            "--requirepass" -> {
+                options = options.copy(password = value)
+            }
+            else -> {
+                printError(usage())
+                return Err(BadOption(opt))
+            }
+        }
+        i += 2
+    }
+    let server = CacheServer.start(options)?
+    print("Dovy-Cache $DOVY_CACHE_VERSION ready on ${options.host}:${server.port}")
+    while true {
+        sleep(1h)
+    }
+    return Ok(())
+}
+
+value BadOption(option: String) : Error {
+    get message = "bad value or unknown option: $option"
+}

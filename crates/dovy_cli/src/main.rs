@@ -457,17 +457,11 @@ fn command(cli: Cli) -> ExitCode {
             eprintln!("Created {}. Run it with: cd {} && dovy run", name.display(), name.display());
             ExitCode::SUCCESS
         }),
-        Command::Build(args) => build_selected(&args).and_then(|outputs| {
+        Command::Build(args) => build_selected(&args).map(|outputs| {
             for out in outputs {
-                if args.cluster_manifest {
-                    let mut path = out.clone().into_os_string();
-                    path.push(".cluster-manifest");
-                    std::fs::write(&path, MANIFEST.with(|m| m.borrow().clone()))
-                        .map_err(|e| Failure::Message(format!("cannot write the cluster manifest: {e}")))?;
-                }
                 eprintln!("Built {}", out.display());
             }
-            Ok(ExitCode::SUCCESS)
+            ExitCode::SUCCESS
         }),
         Command::Run { build: args, args: program_args } => {
             let code = build(&args, true).and_then(|outputs| run(&outputs[0], &program_args));
@@ -765,6 +759,14 @@ pub(crate) fn select_target(triple: &str) -> Result<(), Failure> {
     dovy_hir::foreign::set_long_is_32(triple.contains("windows"));
     dovy_hir::facts::set_target(Some(targets::name_of(triple).to_string()));
     Ok(())
+}
+
+/// `Target.cpuHas(name)` (chapter 23.4): the features of the processor
+/// `--cpu` names, or of the target's baseline, in release builds; none in
+/// dev builds.
+pub(crate) fn set_cpu_features(release: bool, cpu: Option<&str>) {
+    let features = if release { dovy_codegen_llvm::cpu_features(cpu, &targets::current_parsed()) } else { Vec::new() };
+    dovy_hir::facts::set_cpu_features(features);
 }
 
 /// The bytes of `Simd<T, auto>` (27.5) on `target` with `--cpu`: 32 where
@@ -1305,7 +1307,7 @@ pub(crate) fn workspace_members(
 /// workspace, each built as if by `dovy build <member>`.
 fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
     let Some(members) = workspace_members(args.path.as_deref(), args.group.as_deref(), args.package.as_deref())? else {
-        return build(args, false);
+        return build_recorded(args);
     };
     if args.output.is_some() && members.len() > 1 {
         return Err("`-o` names one output; build one member with `-p`".to_string().into());
@@ -1317,7 +1319,7 @@ fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
         one.path = Some(m.clone());
         one.group = None;
         one.package = None;
-        match build(&one, false) {
+        match build_recorded(&one) {
             Ok(out) => outputs.extend(out),
             Err(Failure::Reported) => failed = true,
             Err(Failure::Message(e)) => {
@@ -1327,6 +1329,21 @@ fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
         }
     }
     if failed { Err(Failure::Reported) } else { Ok(outputs) }
+}
+
+/// One build, with `--cluster-manifest` the manifest of the program just
+/// checked beside each output: each member of a workspace gets its own.
+fn build_recorded(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
+    let outputs = build(args, false)?;
+    if args.cluster_manifest {
+        for out in &outputs {
+            let mut path = out.clone().into_os_string();
+            path.push(".cluster-manifest");
+            std::fs::write(&path, MANIFEST.with(|m| m.borrow().clone()))
+                .map_err(|e| Failure::Message(format!("cannot write the cluster manifest: {e}")))?;
+        }
+    }
+    Ok(outputs)
 }
 
 /// Build the program, or the C library, and say what was written: the
@@ -1374,6 +1391,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         None => std::env::current_dir().map_err(|e| e.to_string())?,
     };
     dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
+    set_cpu_features(args.release, args.cpu.as_deref());
     let mut unit = timings::time("load", || {
         project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options())
     })?;

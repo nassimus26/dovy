@@ -858,10 +858,8 @@ extend BodyCk {
                     max = Lit(L_INT, (1 << (bits - 1)) - 1, "")
                 }
             } else if bits == 64 {
-                if hiNode < 0 {
-                    return notPortedPat("an open range of `u64`")
-                }
-                max = Lit(L_INT, 9223372036854775807, "")
+                // `u64`'s largest value, kept as its 64 bits.
+                max = Lit(L_INT, -1, "18446744073709551615")
             } else {
                 max = Lit(L_INT, (1 << bits) - 1, "")
             }
@@ -898,7 +896,11 @@ extend BodyCk {
             }
             return simplePat(P_WILD, ERROR, node)
         }
-        if lo.int > hiv.int or (not inclusive and lo.int == hiv.int) {
+        // `u64` values are kept as their 64 bits: compared without sign.
+        let unsigned = t.kind == TypeKind.Int and not intSigned(t.id) and intBits(t.id) == 64
+        let a = if unsigned then flipU64(lo.int) else lo.int
+        let b = if unsigned then flipU64(hiv.int) else hiv.int
+        if a > b or (not inclusive and a == b) {
             error(start, "this range is empty, so the arm never matches", end)
         }
         let p = allocPat(P_RANGE, t, start, end)

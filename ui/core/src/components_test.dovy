@@ -1,0 +1,277 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Components, state, reruns and identity (30.2).
+
+@View
+fun Counter(start: Int = 0) {
+    let count = state(start)
+    Row(gap = 8.dp, align = Align.Center) {
+        Button("−", enabled = count.value > 0) { count.value -= 1 }
+        Text("${count.value}", style = Type.Title)
+        Button("+") { count.value += 1 }
+    }
+}
+
+test "the counter cannot go below zero" {
+    let screen = render { Counter(start = 1) }
+    screen.find(byLabel("−")).click()
+    expect(screen.find(byRole(Role.Heading))).toHaveText("0")
+    expect(screen.find(byLabel("−"))).toBeDisabled()
+    screen.find(byLabel("+")).click()
+    screen.find(byLabel("+")).click()
+    expect(screen.find(byRole(Role.Heading))).toHaveText("2")
+    expect(screen.find(byLabel("−"))).toBeEnabled()
+}
+
+@View
+fun Label(text: String) {
+    Text(text)
+}
+
+@View
+fun Pair() {
+    let left = state(0)
+    let right = state(0)
+    Column {
+        Button("left ${left.value}") { left.value += 1 }
+        Label("fixed")
+        Button("right ${right.value}") { right.value += 1 }
+    }
+}
+
+test "a rerun skips children whose arguments did not change" {
+    let screen = render { Pair() }
+    assert(screen.reruns("Label") == 1)
+    screen.find(byText("left 0")).click()
+    expect(screen.find(byText("left 1"))).toFindOne()
+    assert(screen.reruns("Pair") == 2)
+    assert(screen.reruns("Label") == 1)
+}
+
+@View
+fun Tally(name: String) {
+    let n = state(0)
+    Button("$name ${n.value}") { n.value += 1 }
+}
+
+@View
+fun Board(order: State<List<String>>) {
+    Column {
+        for name in order.value {
+            key(name) {
+                Tally(name)
+            }
+        }
+    }
+}
+
+test "keyed components keep their state when the order changes" {
+    var order: State<List<String>>? = null
+    let screen = render {
+        let o = state(["a", "b", "c"])
+        order = o
+        Board(o)
+    }
+    screen.find(byText("b 0")).click()
+    screen.find(byText("b 1")).click()
+    screen.find(byText("c 0")).click()
+    let o = order ?? fail("no state")
+    o.value = ["c", "b", "a"]
+    screen.idle()
+    let texts = screen.find(byRole(Role.Button)).all().map { it.text ?? "" }
+    assert(texts == ["c 1", "b 2", "a 0"])
+    o.value = ["c", "a"]
+    screen.idle()
+    let after = screen.find(byRole(Role.Button)).all().map { it.text ?? "" }
+    assert(after == ["c 1", "a 0"])
+}
+
+@View
+fun MessageList() {
+    let read = state(0)
+    Button("read ${read.value}") { read.value += 1 }
+}
+
+@View
+fun Mail(): Unit = Adaptive { size ->
+    match size.width {
+        SizeClass.Compact  -> Stack {
+            MessageList()
+        }
+        SizeClass.Medium   -> Row {
+            Text("rail")
+            MessageList()
+        }
+        SizeClass.Expanded -> Row {
+            Text("drawer")
+            MessageList()
+            Text("reader")
+        }
+    }
+}
+
+test "a component keeps its state when the size class moves it (30.2, C1)" {
+    let screen = render(width = 400) { Mail() }
+    screen.find(byText("read 0")).click()
+    screen.find(byText("read 1")).click()
+    screen.find(byText("read 2")).focus()
+    screen.resize(700, 600)
+    expect(screen.find(byText("rail"))).toFindOne()
+    expect(screen.find(byText("read 2"))).toFindOne()
+    expect(screen.find(byText("read 2"))).toBeFocused()
+    screen.resize(1000, 600)
+    expect(screen.find(byText("reader"))).toFindOne()
+    expect(screen.find(byText("read 2"))).toFindOne()
+    expect(screen.find(byText("read 2"))).toBeFocused()
+    screen.resize(400, 600)
+    expect(screen.find(byText("rail"))).toFindNone()
+    expect(screen.find(byText("read 2"))).toFindOne()
+}
+
+@View
+fun Doubler(n: State<Int>) {
+    let twice = derived { n.value * 2 }
+    let parity = derived { n.value % 2 == 0 }
+    Column {
+        Text("twice ${twice.value}")
+        Text(if parity.value then "even" else "odd")
+    }
+}
+
+test "derived values follow the state they read" {
+    var cell: State<Int>? = null
+    let screen = render {
+        let n = state(1)
+        cell = n
+        Doubler(n)
+    }
+    expect(screen.find(byText("twice 2"))).toFindOne()
+    expect(screen.find(byText("odd"))).toFindOne()
+    let n = cell ?? fail("no state")
+    n.value = 4
+    screen.idle()
+    expect(screen.find(byText("twice 8"))).toFindOne()
+    expect(screen.find(byText("even"))).toFindOne()
+}
+
+fun with(xs: List<String>, x: String): List<String> {
+    var ys = xs
+    ys.add(x)
+    return ys
+}
+
+@View
+fun Effects(log: State<List<String>>) {
+    let n = state(0)
+    onAppear {
+        log.value = with(log.peek(), "appear")
+    }
+    onChange(of = n.value) { v ->
+        log.value = with(log.peek(), "changed $v")
+    }
+    onDispose {
+        log.value = with(log.peek(), "dispose")
+    }
+    Button("bump") { n.value += 1 }
+}
+
+test "effects run after the frame, and dispose when the component leaves" {
+    var logCell: State<List<String>>? = null
+    var showCell: State<Bool>? = null
+    let screen = render {
+        let log = state(List<String>())
+        let show = state(true)
+        logCell = log
+        showCell = show
+        Column {
+            if show.value {
+                Effects(log)
+            }
+            Text("log ${log.value.count}")
+        }
+    }
+    screen.find(byLabel("bump")).click()
+    screen.idle()
+    let show = showCell ?? fail("no state")
+    show.value = false
+    screen.idle()
+    let log = logCell ?? fail("no state")
+    assert(log.peek() == ["appear", "changed 1", "dispose"])
+    expect(screen.find(byLabel("bump"))).toFindNone()
+}
+
+test "the tree's record stays within its memory target (30.13)" {
+    let screen = render {
+        Column {
+            for i in 0..<200 {
+                key(i) {
+                    Text("row $i")
+                }
+            }
+        }
+    }
+    let m = screen.memory()
+    assert(m.recordBytes <= 56)
+    assert(m.elements == 202)
+    assert(m.scopes == 1)
+}
+
+test "elements that leave the tree give their slots back" {
+    var countCell: State<Int>? = null
+    let screen = render {
+        let n = state(100)
+        countCell = n
+        Column {
+            for i in 0..<n.value {
+                key(i) {
+                    Text("row $i")
+                }
+            }
+        }
+    }
+    let before = screen.memory()
+    let n = countCell ?? fail("no state")
+    n.value = 10
+    screen.idle()
+    let after = screen.memory()
+    assert(after.elements == 12)
+    assert(after.slots == before.slots)
+    n.value = 100
+    screen.idle()
+    assert(screen.memory().slots == before.slots)
+}
+
+@View
+fun Checklist(items: State<List<String>>) {
+    Column {
+        for name in items.value {
+            key(name) {
+                let done = state(false)
+                Checkbox(done, label = name)
+            }
+        }
+        let note = state("kept")
+        Text("note ${note.value}")
+    }
+}
+
+test "state inside a keyed block follows its key, and state after a loop keeps its place" {
+    var cell: State<List<String>>? = null
+    let screen = render {
+        let xs = state(["milk", "eggs"])
+        cell = xs
+        Checklist(xs)
+    }
+    screen.find(byLabel("eggs")).click()
+    let xs = cell ?? fail("no state")
+    xs.value = ["bread", "milk", "eggs"]
+    screen.idle()
+    let checked = screen.window.checks.items
+    let eggs = screen.find(byLabel("eggs")).first() ?? fail("no eggs")
+    let bread = screen.find(byLabel("bread")).first() ?? fail("no bread")
+    assert(screen.window.checks.get(screen.window.arena.props[Int(eggs.index)]).value.peek())
+    assert(not screen.window.checks.get(screen.window.arena.props[Int(bread.index)]).value.peek())
+    expect(screen.find(byText("note kept"))).toFindOne()
+    assert(checked.count > 0)
+}

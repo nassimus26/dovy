@@ -75,11 +75,13 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="components-and-state.html">Components and state</a></li>
+<li><a href="focus-and-keyboard.html">Focus and the keyboard</a></li>
 <li><a href="layout.html">Layout</a></li>
 <li><a href="styling-and-animation.html">Styling and animation</a></li>
 </ul>
 <p class="side-group">Guides</p>
 <ul>
+<li><a href="coming-from-flutter.html">Coming from Flutter</a></li>
 <li><a href="rendering.html">Rendering</a></li>
 <li><a href="platforms.html">Platforms</a></li>
 <li><a href="the-web.html">The web</a></li>
@@ -105,7 +107,7 @@
 <h1>API reference</h1>
 <p class="hero-lead">The <code>ui</code> package as it is specified in <a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a> and used in the <a href="../docs/19-user-interfaces.html">user interfaces guide</a>. Names may still change while it is built, and the full set of components is settled as the toolkit is.</p>
 </header>
-<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a>) and not built yet. This reference lists the API as designed.</div>
+<div class="note"><strong>Being built.</strong> The core of Dovy-UI runs headless today: components, state, layout, focus, finding and acting on elements, and component tests (<a href="status.html">Status</a>). Windows, drawing and the GPU come next. Examples on this page that use parts not built yet are marked in <a href="status.html">Status</a>.</div>
 <h2 id="running">Running</h2>
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th></tr>
@@ -123,6 +125,17 @@
 <tr><td><code>task { }</code></td><td>A fiber tied to the component</td></tr>
 <tr><td><code>navigate(route)</code></td><td>Moves to another screen</td></tr>
 </table></div>
+<h2 id="focus-and-direct-access">Focus and direct access</h2>
+<div class="table"><table>
+<tr><th>Declaration</th><th>What it does</th></tr>
+<tr><td><code>FocusGroup { }</code>, <code>Modifier.focusOrder(n)</code>, <code>Modifier.autofocus()</code>, <code>Modifier.focusable()</code></td><td>Focus order and groups</td></tr>
+<tr><td><code>focused()</code></td><td>Whether this component has focus, as state</td></tr>
+<tr><td><code>commands { }</code>, <code>Command(name, keys, enabled) { }</code>, <code>Key</code>, <code>Mod</code></td><td>Keyboard shortcuts and menu commands</td></tr>
+<tr><td><code>ref&lt;T&gt;()</code>, <code>.current</code></td><td>A typed handle to a component on screen</td></tr>
+<tr><td><code>ui.find(byId, byRole, byLabel, byText, byType&lt;T&gt;())</code>, <code>and</code>, <code>inside</code>, <code>near</code>, <code>handle.find(...)</code>, <code>Modifier.id(name)</code></td><td>Any element on screen, from any package</td></tr>
+<tr><td><code>focus()</code>, <code>scrollIntoView()</code>, <code>show()</code>, <code>hide()</code>, <code>enable()</code>, <code>disable()</code>, <code>click()</code>, <code>bounds</code>, <code>style { }</code>; typed actions per element (<code>text</code>, <code>insert</code>, <code>value</code>, <code>scrollTo</code>, <code>open</code>, <code>play</code>); <code>item(index)</code>, <code>item(key)</code>, <code>cell(row, column)</code>; <code>override { }</code>, <code>clearOverrides()</code></td><td>Acting on any element directly</td></tr>
+<tr><td><code>Modifier.onLayout { bounds -&gt; }</code>, <code>measure</code>, <code>place</code></td><td>Sizes after layout and custom layouts</td></tr>
+</table></div>
 <h2 id="components">Components</h2>
 <div class="table"><table>
 <tr><th>Group</th><th>Components</th></tr>
@@ -137,7 +150,7 @@
 <h2 id="styling">Styling</h2>
 <p><code>Theme</code> (<code>colors</code>, <code>type</code>, <code>shapes</code>, spacing, motion), <code>Tokens</code>, <code>Type</code>, <code>Color</code>, <code>Shapes</code>, <code>ui.theme.cupertino</code>, <code>ui.theme.material</code>, <code>animate(value, spec)</code>, <code>Spring</code>.</p>
 <h2 id="testing">Testing</h2>
-<p><code>ui.test</code>: <code>render { }</code>, <code>byRole</code>, <code>byLabel</code>, <code>click</code>, <code>type</code>, <code>scroll</code>, <code>matchesGolden</code>, <code>Role</code>.</p>
+<p><code>ui.test</code>: component tests with <code>render { }</code> and <code>@Variants</code>; application tests with <code>launch()</code>, <code>app.device</code>, <code>app.keyboard</code>, <code>app.pointer</code>, <code>app.touch</code>, <code>measureFrames</code>, <code>screenshot</code>; finders (<code>byText</code>, <code>byId</code>, <code>byType&lt;T&gt;()</code>, <code>byIcon</code>, <code>byTooltip</code>, <code>byLabel</code>, <code>byRole</code>, <code>byPredicate</code>, <code>inside</code>, <code>containing</code>, <code>near</code>, <code>app("label")</code>); actions (<code>click</code>, <code>longPress</code>, <code>type</code>, <code>drag</code>, <code>fling</code>, <code>scrollIntoView</code>); expectations (<code>toFindOne</code>, <code>toFindNone</code>, <code>toFind(n)</code>, <code>toHaveText</code>, <code>toBeDisabled</code>, <code>toHaveSemantics</code>, <code>toMatchGolden</code>, <code>toMeet(Guideline...)</code>, <code>toBeAccessible</code>); focus (<code>tabOrder()</code>, <code>pressTab()</code>, <code>pressArrow(dir)</code>, <code>focused()</code>); <code>advance(d)</code>, <code>frame()</code>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -148,6 +161,7 @@
 <ul>
 <li><a href="#running">Running</a></li>
 <li><a href="#state-and-effects">State and effects</a></li>
+<li><a href="#focus-and-direct-access">Focus and direct access</a></li>
 <li><a href="#components">Components</a></li>
 <li><a href="#layout-and-units">Layout and units</a></li>
 <li><a href="#styling">Styling</a></li>

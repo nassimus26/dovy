@@ -2,7 +2,7 @@
 
 Dovy-UI is the `ui` package: one declarative toolkit that lays out and draws the same interface, pixel for pixel, on macOS, Windows, Linux, the web, iOS and Android, and adapts it to every screen, from a phone held upright to a desktop window on a wide monitor.
 
-> **Planned.** Dovy-UI is specified ([chapter 30 of the specification](../../spec/30-user-interfaces.md)) and not built yet. See [Status](status.md).
+> **Being built.** The core of Dovy-UI runs headless today: components, state, layout, focus, finding and acting on elements, and component tests ([Status](status.md)). Windows, drawing and the GPU come next. Examples on this page that use parts not built yet are marked in [Status](status.md).
 
 ## The principles
 
@@ -13,6 +13,7 @@ Dovy-UI is the `ui` package: one declarative toolkit that lays out and draws the
 | Responsive by construction | Layout works from the space a component is given, not from the screen it runs on |
 | Fine-grained reactivity | A change redraws only what reads the changed state; there is no virtual tree diffed on every change |
 | Compiled ahead of time | Components are ordinary Dovy functions, compiled like any other code; development builds reload changed functions into the running program |
+| Simple to master | Three ideas carry an application: `@View` functions, state and modifiers. Focus follows the source order, any element on screen, from any package, can be found and changed in one line, and nothing needs disposing ([Coming from Flutter](coming-from-flutter.md)) |
 | Accessible by default | Every component carries a role, label, value, state and actions, exposed to each platform's accessibility interface; a component without a label is a lint warning |
 
 ## A first look
