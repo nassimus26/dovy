@@ -7,6 +7,7 @@
 
 import net.{TcpStream}
 import fs
+import cache
 import cluster
 import cluster.{Cluster, ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
@@ -358,4 +359,67 @@ internal fun removeTree(path: String) {
         }
     }
     _ = fs.removeDir(path)
+}
+
+internal shared class Tally() {
+    var n = 0
+
+    internal fun bump() {
+        n += 1
+    }
+
+    internal fun count(): Int = n
+}
+
+lazy let computed: Tally = Tally()
+
+@cache.Cached(store = "ring", ttl = 1min)
+internal fun slowSquare(x: Int): Int {
+    computed.bump()
+    return x * x
+}
+
+internal value NoRate(text: String) : Error {
+    get message = "no rate for $text"
+}
+
+@cache.Cached(store = "ring")
+internal fun rate(from: String, to: String): Result<f64, NoRate> {
+    computed.bump()
+    if from == to {
+        return Err(NoRate(from))
+    }
+    return Ok(1.25)
+}
+
+test "@Cached keeps its results in the cluster, shared by every process that uses it" {
+    let r = ring("cache-cached")
+    let client = CacheClient.connect("127.0.0.1", r.servers[0].port, prefix = "app:")
+    cache.useStore("ring", cacheStore(client))
+    assert slowSquare(12) == 144
+    assert slowSquare(12) == 144
+    assert computed.count() == 1
+    assert rate("EUR", "USD").ok() == 1.25
+    assert rate("EUR", "USD").ok() == 1.25
+    assert rate("EUR", "EUR").ok() == null
+    assert rate("EUR", "EUR").ok() == null
+    assert computed.count() == 4
+    // The results live in the cluster: another process sees them, and
+    // they carry the time to live.
+    let c = Follower(r)
+    let d = Client(TcpStream.connect("127.0.0.1", r.servers[1].port).ok() ?? fail("connect"))
+    assert soon({ d.call(["DBSIZE"]) == "(integer) 2" })
+    // A second client, as another process would have, gets the kept value.
+    disconnect(client)
+    let other = CacheClient.connect("127.0.0.1", r.servers[2].port, prefix = "app:")
+    cache.useStore("ring", cacheStore(other))
+    assert slowSquare(12) == 144
+    assert computed.count() == 4
+    assert other.connections() <= 3
+    cache.dropStore("ring")
+    assert slowSquare(12) == 144
+    assert computed.count() == 5
+    disconnect(other)
+    _ = c
+    closeRing(r)
 }
