@@ -145,6 +145,7 @@ pub shared class Store(databases: Int = 16) {
     var misses = 0
     var started = nowMillis()
     var lastSave = nowMillis() / 1000
+    var savedAt = 0
     var connections = 0
     var connected = 0
     var blockedClients = 0
@@ -236,6 +237,29 @@ pub shared class Store(databases: Int = 16) {
     // of those are unblocked by the key's deletion (XREADGROUP).
     var blockingKeys: Map<WatchKey, (Int, Int)> = [:]
 
+    // Blocked clients by connection id, for CLIENT UNBLOCK, and how each
+    // asked to be unblocked was (1 TIMEOUT, 2 ERROR).
+    var blockedById: Map<Int, Channel<Bool>> = [:]
+    var unblocked: Map<Int, Int> = [:]
+
+    pub fun blockedAs(client: Int, signal: Channel<Bool>?) {
+        if signal == null {
+            blockedById.remove(client)
+            unblocked.remove(client)
+        } else {
+            blockedById[client] = signal
+        }
+    }
+
+    pub fun unblock(client: Int, mode: Int): Bool {
+        let signal = blockedById[client] ?? return false
+        unblocked[client] = mode
+        _ = signal.trySend(true)
+        return true
+    }
+
+    pub fun unblockedHow(client: Int): Int = unblocked[client] ?? 0
+
     pub fun blocking(by: Int, db: Int, keys: List<Bytes>, onNoKey: Bool) {
         blockedClients += by
         for k in keys {
@@ -324,7 +348,7 @@ pub shared class Store(databases: Int = 16) {
     pub fun runOrWait(db: Int, a: List<Bytes>, proto: Int, signal: Channel<Bool>, ticket: Int): Reply {
         let head = takeWaiter(signal)
         let now = nowMillis()
-        let r = runOne(db, a, proto, now)
+        let r = runOne(db, a, proto, now, true)
         let waits = match r {
             Error(_) -> isWrongTypeReply(r) and sourceChangedType(db, a, now)
             else -> keepsWaiting(r)
@@ -362,16 +386,67 @@ pub shared class Store(databases: Int = 16) {
         return false
     }
 
-    fun runOne(db: Int, a: List<Bytes>, proto: Int, now: Int): Reply {
+    // Per command: calls, microseconds, rejected and failed calls; per
+    // error prefix: how many replies; for INFO commandstats/errorstats.
+    var commandStats: Map<String, (Int, Int, Int, Int)> = [:]
+    var errorStats: Map<String, Int> = [:]
+    var errorReplies = 0
+
+    fun countCommand(name: String, call: Int, usec: Int, rejected: Int, failed: Int) {
+        let (c0, u0, r0, f0) = commandStats[name] ?? (0, 0, 0, 0)
+        commandStats[name] = (c0 + call, u0 + usec, r0 + rejected, f0 + failed)
+    }
+
+    fun countError(r: Reply) {
+        match r {
+            Error(t) -> {
+                let prefix = t.split(" ")[0]
+                errorStats[prefix] = (errorStats[prefix] ?? 0) + 1
+                errorReplies += 1
+            }
+            else -> {}
+        }
+    }
+
+    // Runs one command and keeps its statistics; `rerun` is a blocked
+    // command run again, which Redis counts as one call.
+    fun runOne(db: Int, a: List<Bytes>, proto: Int, now: Int, rerun: Bool = false): Reply {
         let name = text(a[0]).lower()
-        let spec = commandSpec(name) ?? return unknownCommand(a)
+        let spec = commandSpec(name)
+        if spec == null {
+            let r = unknownCommand(a)
+            countError(r)
+            return r
+        }
         if not arityOk(spec, a.count) {
-            return wrongArity(name)
+            let r = wrongArity(name)
+            countCommand(name, 0, 0, 1, 0)
+            countError(r)
+            return r
         }
-        commands += 1
+        if not rerun {
+            commands += 1
+        }
         if spec.has("denyoom") and maxMemory > 0 and not freeMemory(now) {
-            return Reply.Error("OOM command not allowed when used memory > 'maxmemory'.")
+            let r = Reply.Error("OOM command not allowed when used memory > 'maxmemory'.")
+            countCommand(name, 0, 0, 1, 0)
+            countError(r)
+            return r
         }
+        let t0 = __monotonicNanos()
+        let reply = execute(db, a, proto, now, name, spec)
+        let waiting = spec.has("blocking") and keepsWaiting(reply)
+        let failed = isError(reply)
+        if failed {
+            countError(reply)
+        }
+        if not waiting or not rerun {
+            countCommand(name, if rerun { 0 } else { 1 }, (__monotonicNanos() - t0) / 1000, 0, if failed { 1 } else { 0 })
+        }
+        return reply
+    }
+
+    fun execute(db: Int, a: List<Bytes>, proto: Int, now: Int, name: String, spec: CommandSpec): Reply {
         let cx = Cx(dbs[db], now, proto, limits)
         let reply = runKeyed(cx, a, name) ?? runServer(db, a, name, proto, now)
         if spec.isWrite {
@@ -588,10 +663,12 @@ pub shared class Store(databases: Int = 16) {
         "lastsave" -> Reply.Integer(lastSave)
         "save" -> {
             lastSave = now / 1000
+            savedAt = changes
             OK
         }
         "bgsave" -> {
             lastSave = now / 1000
+            savedAt = changes
             Reply.Simple("Background saving started")
         }
         "info" -> Reply.Verbatim("txt", info(a, now))
@@ -718,6 +795,9 @@ pub shared class Store(databases: Int = 16) {
                 return OK
             }
             "RESETSTAT" -> {
+                commandStats = [:]
+                errorStats = [:]
+                errorReplies = 0
                 commands = 0
                 hits = 0
                 misses = 0
@@ -927,12 +1007,12 @@ pub shared class Store(databases: Int = 16) {
         section("clients", "connected_clients:$connected\r\nblocked_clients:$blockedClients\r\ntotal_blocking_keys:${blockingKeys.count}\r\ntotal_blocking_keys_on_nokey:${blockingKeysOnNoKey()}\r\nmaxclients:10000\r\n")
         let used = memory
         section("memory", "used_memory:$used\r\nused_memory_human:${used / 1024}K\r\nused_memory_dataset:$used\r\nmaxmemory:$maxMemory\r\nmaxmemory_policy:${config["maxmemory-policy"] ?? "noeviction"}\r\nmem_allocator:dovy\r\n")
-        section("persistence", "loading:0\r\nrdb_changes_since_last_save:0\r\nrdb_bgsave_in_progress:0\r\nrdb_last_save_time:$lastSave\r\naof_enabled:0\r\n")
+        section("persistence", "loading:0\r\nrdb_changes_since_last_save:${changes - savedAt}\r\nrdb_bgsave_in_progress:0\r\nrdb_last_save_time:$lastSave\r\naof_enabled:0\r\n")
         var expired = 0
         for d in dbs {
             expired += d.expiredKeys
         }
-        section("stats", "total_connections_received:$connections\r\ntotal_commands_processed:$commands\r\nexpired_keys:$expired\r\nevicted_keys:$evicted\r\nkeyspace_hits:$hits\r\nkeyspace_misses:$misses\r\n")
+        section("stats", "total_connections_received:$connections\r\ntotal_commands_processed:$commands\r\nexpired_keys:$expired\r\nevicted_keys:$evicted\r\nkeyspace_hits:$hits\r\nkeyspace_misses:$misses\r\ntotal_error_replies:$errorReplies\r\n")
         section("replication", "role:master\r\nconnected_slaves:0\r\n")
         section("cpu", "used_cpu_sys:0.0\r\nused_cpu_user:0.0\r\n")
         section("cluster", "cluster_enabled:0\r\n")
@@ -943,6 +1023,26 @@ pub shared class Store(databases: Int = 16) {
             }
         }
         section("keyspace", ks.build())
+        // Not in the default INFO, as in Redis.
+        let more = wanted.contains("all") or wanted.contains("everything")
+        if more or wanted.contains("commandstats") {
+            let cs = StringBuilder()
+            for (name, st) in commandStats {
+                let (calls, usec, rejected, failed) = st
+                let per = if calls == 0 { "0.00" } else { "${usec / calls}.00" }
+                cs.append("cmdstat_$name:calls=$calls,usec=$usec,usec_per_call=$per,rejected_calls=$rejected,failed_calls=$failed\r\n")
+            }
+            out.append(if out.byteCount > 0 { "\r\n# Commandstats\r\n" } else { "# Commandstats\r\n" })
+            out.append(cs.build())
+        }
+        if more or wanted.contains("errorstats") {
+            let es = StringBuilder()
+            for (prefix, n) in errorStats {
+                es.append("errorstat_$prefix:count=$n\r\n")
+            }
+            out.append(if out.byteCount > 0 { "\r\n# Errorstats\r\n" } else { "# Errorstats\r\n" })
+            out.append(es.build())
+        }
         return out.build()
     }
 }
@@ -1000,12 +1100,13 @@ fun limitsOf(config: Map<String, String>): EncodingLimits {
         -3 -> 16384
         -4 -> 32768
         -5 -> 65536
-        else -> if listSize > 0 { listSize * 64 } else { 8192 }
+        else -> 8192
     }
     return EncodingLimits(
         limitOf(config, "hash-max-listpack-entries", 128),
         limitOf(config, "hash-max-listpack-value", 64),
         listBytes,
+        if listSize > 0 { listSize } else { 0 },
         limitOf(config, "set-max-intset-entries", 512),
         limitOf(config, "set-max-listpack-entries", 128),
         limitOf(config, "set-max-listpack-value", 64),
