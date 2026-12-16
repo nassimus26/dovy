@@ -873,9 +873,16 @@ that compares their dumps.
    deadlocked tests that run the broker in the same process). Log
    compaction (`compact.dovy`, codecs in `codecs.dovy`: LZ4 frame and
    Snappy decoded locally) cleans each replica's copy on its own.
-   `stream/tests/sessions.py` checks fetch sessions with raw requests.
-   Left, in order: tiered storage, simulated fault runs, Kafka clients' own suites, benchmarks
-   against Kafka (in the cloud).
+`stream/tests/sessions.py` checks fetch sessions with raw requests.
+   Tiered storage (`tier.dovy`): `StreamOptions.tier` = `TierStore.directory`
+   or `TierStore.s3` (`--tier-dir`, `--tier-s3 s3://B/P`); the leader
+   uploads closed runs as `TOPIC/PART/BASE-LAST.seg` and proposes
+   `PartCommand.Tier`; segments are "R" keys; fetches below the first local
+   batch read the segment (cache `SegmentCache`); `tierNow()` for tests.
+   Partition Raft logs are compacted with snapshots (`snapshot.dovy`,
+   every `snapshotEvery` entries and right after each Tier), installed by
+   replicas behind them. Left, in order: simulated fault runs, Kafka
+   clients' own suites, benchmarks against Kafka (in the cloud).
 
 ## Deploying dovy.cc
 

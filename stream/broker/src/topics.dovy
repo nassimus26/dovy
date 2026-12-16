@@ -16,6 +16,21 @@ internal value Topic(internal name: String, internal partitions: List<Partition>
     // Whether retention deletes old batches: "delete", alone or with
     // "compact".
     internal get deletes: Bool = (configs["cleanup.policy"] ?? "delete").contains("delete")
+    // Tiered storage: on with `remote.storage.enable`, never for a
+    // compacted topic (as in Kafka).
+    internal get tiered: Bool = configs["remote.storage.enable"] == "true" and not compacted
+    // How long, and up to how many bytes, batches stay on local disk once
+    // in tiered storage; -2 is the same as the topic's retention.
+    internal get localRetentionMs: Int {
+        let v = (configs["local.retention.ms"]?.toInt()) ?? -2
+        return if v == -2 { retentionMs } else { v }
+    }
+    internal get localRetentionBytes: Int {
+        let v = (configs["local.retention.bytes"]?.toInt()) ?? -2
+        return if v == -2 { retentionBytes } else { v }
+    }
+    internal get segmentBytes: Int = (configs["segment.bytes"]?.toInt()) ?? 1073741824
+    internal get segmentMs: Int = (configs["segment.ms"]?.toInt()) ?? 604800000
 }
 
 // A topic name Kafka accepts: 1 to 249 of `a-z A-Z 0-9 . _ -`, not "."
@@ -158,7 +173,7 @@ internal fun partitionsOf(db: Database, name: String, partitions: Int, placement
 // Delete every key of a topic, a range at a time.
 internal fun dropTopic(db: Database, name: String): Result<Unit, DbError> {
     db.applyWrites([Change(topicKey(name), null)])?
-    for kind in ["b", "i", "p", "s", "A"] {
+    for kind in ["b", "i", "p", "s", "A", "R"] {
         let (low, high) = topicRange(kind, name)
         let keys = scanKeys(db, low, high)?
         var writes = List<Change>()
@@ -195,7 +210,9 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
         var bounds = List<(Int, Int)?>()
         var producers = List<Map<Int, ProducerState>>()
         var aborted = List<List<AbortedTxn>>()
+        var segs = List<List<Segment>>()
         for i in 0..<n {
+            segs.add([])
             entries.add([])
             bounds.add(null)
             producers.add(Map())
@@ -208,6 +225,14 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
                 var l = aborted[p]
                 l.add(AbortedTxn(av.readI64(0, true), av.readI64(8, true), keyOffset(ak, name)))
                 aborted[p] = l
+            }
+        }
+        let (rl, rh) = topicRange("R", name)
+        for (rk, rv) in scanKeys(db, rl, rh)? {
+            let p = keyPartition(rk, name)
+            let seg = decodeSegment(keyOffset(rk, name), rv)
+            if p < n and seg != null {
+                segs[p].add(seg)
             }
         }
         let (il, ih) = topicRange("i", name)
@@ -239,7 +264,7 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
         }
         let ps = partitionsOf(db, name, n, stored.placement)
         for i in 0..<n {
-            ps[i].restore(entries[i], bounds[i], producers[i], aborted[i])
+            ps[i].restore(entries[i], bounds[i], producers[i], aborted[i], segs[i])
         }
         out.add(Topic(name, ps, configs))
     }
