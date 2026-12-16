@@ -3343,11 +3343,12 @@ fn programs_end_in_order_when_asked() {
     }
 }
 
-/// `dovyc task` and `dovyc run --watch` do what `dovy task` and `dovy run
-/// --watch` do (chapters 18.1 and 18.7): the tasks of a project and of
-/// the workspace around it, listed and run; a program built and started
-/// again at each change, asked to end first, kept running when the build
-/// fails, and ended with the compiler.
+/// `dovyc task`, `dovyc run --watch` and `dovyc test --watch` do what
+/// those of `dovy` do (chapters 18.1, 18.7 and 19.12): the tasks of a
+/// project and of the workspace around it, listed and run; a program
+/// built and started again at each change, asked to end first, kept
+/// running when the build fails, and ended with the compiler; the tests
+/// run again at each change.
 #[test]
 fn dovyc_runs_tasks_and_watches_runs_as_dovy_does() {
     if !cfg!(unix) {
@@ -3507,6 +3508,95 @@ fn dovyc_runs_tasks_and_watches_runs_as_dovy_does() {
          version 3 leaves\nversion 3 leaves\nversion 4 [given]\nversion 4 ends in order\n"
     );
     assert!(b.1.contains("error: cannot find `nope`\n"), "{}", b.1);
+
+    // `test --watch` from the workspace: the tests of its member run
+    // again at each change of the program or of the tests, and a program
+    // that does not compile is a run that failed.
+    let tested = |who: &str| -> String {
+        let work = base.join(format!("by-{who}"));
+        let app = work.join("app");
+        let twice = |by: &str| format!("fun twice(n: Int): Int = n * {by}\n");
+        write(&app, "src/twice.dovy", &twice("2"));
+        write(&app, "src/twice_test.dovy", "test \"twice doubles\" {\n    assert twice(2) == 4\n}\n");
+        let seen = base.join(format!("{who}.tests"));
+        let both = std::fs::File::create(&seen).unwrap();
+        let mut child = command(who, "")
+            .args(["test", "--watch"])
+            .stdin(std::process::Stdio::null())
+            .stdout(both.try_clone().unwrap())
+            .stderr(both)
+            .spawn()
+            .unwrap();
+        let until = |times: usize| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(240);
+            while std::fs::read_to_string(&seen).unwrap_or_default().matches("; waiting for a change\n").count() < times
+            {
+                if std::time::Instant::now() > end {
+                    let _ = Command::new("kill").arg(child.id().to_string()).status();
+                    panic!("{who}: run {times} did not end:\n{:?}", std::fs::read_to_string(&seen));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        let edit = |rel: &str, text: &str| {
+            let fresh = app.join("fresh.tmp");
+            std::fs::write(&fresh, text).unwrap();
+            std::fs::rename(&fresh, app.join(rel)).unwrap();
+        };
+        until(1);
+        edit("src/twice.dovy", &twice("3"));
+        until(2);
+        edit("src/twice.dovy", &twice(""));
+        until(3);
+        edit("src/twice.dovy", &twice("2"));
+        until(4);
+        edit("src/twice_test.dovy", "test \"twice doubles twice\" {\n    assert twice(twice(1)) == 4\n}\n");
+        until(5);
+        assert!(Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
+        assert_eq!(child.wait().unwrap().code(), None, "{who}: ended by the signal");
+        // Without the times and the side's directory.
+        let text = std::fs::read_to_string(&seen).unwrap().replace(&format!("by-{who}"), "by");
+        let mut plain = String::new();
+        for line in text.lines() {
+            let line = match (line.starts_with("test result:"), line.starts_with("FAIL test")) {
+                (true, _) => line.split(';').next().unwrap(),
+                (_, true) => line.split(" (").next().unwrap(),
+                _ => line,
+            };
+            plain.push_str(line);
+            plain.push('\n');
+        }
+        plain
+    };
+    let a = tested("rust");
+    let b = tested("dovyc");
+    assert_eq!(a, b, "dovy, then dovyc");
+    let runs: Vec<&str> = b.lines().filter(|l| l.starts_with("[tests]") || l.starts_with("test result")).collect();
+    assert_eq!(
+        runs,
+        [
+            "test result: ok. 1 passed, 0 failed",
+            "[tests] passed; waiting for a change",
+            "[tests] change seen, running",
+            "test result: FAILED. 0 passed, 1 failed",
+            "[tests] failed; waiting for a change",
+            "[tests] change seen, running",
+            "[tests] failed; waiting for a change",
+            "[tests] change seen, running",
+            "test result: ok. 1 passed, 0 failed",
+            "[tests] passed; waiting for a change",
+            "[tests] change seen, running",
+            "test result: ok. 1 passed, 0 failed",
+            "[tests] passed; waiting for a change",
+        ],
+        "{b}"
+    );
+    assert!(b.contains("FAIL test \"twice doubles\"\n") && b.contains("error: expected an expression\n"), "{b}");
+    // `--watch` has nothing to watch when nothing runs.
+    for who in ["rust", "dovyc"] {
+        let out = command(who, "app").args(["test", "--watch", "--no-run"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{who}: {}", String::from_utf8_lossy(&out.stderr));
+    }
 }
 
 /// The scripts `dovyc` carries (`embed` reads only inside its project)

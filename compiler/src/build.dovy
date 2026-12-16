@@ -1241,11 +1241,12 @@ internal fun checkCommand(args: List<String>): Int {
 }
 
 // The unit `request` names as it is on disk now, for what watches it
-// (`run --watch`).
-internal fun watchedUnit(request: BuildRequest): Result<BuildUnit, String> {
+// (`run --watch`, and `test --watch` with the test code and the
+// development dependencies).
+internal fun watchedUnit(request: BuildRequest, tests: Bool): Result<BuildUnit, String> {
     let how = fetching(request.offline, request.target)
     how.singleOut = os.tempDir()
-    return loadUnit(request.path, request.std, false, how)
+    return loadUnit(request.path, request.std, tests, how)
 }
 
 fun checkedAlone(request: BuildRequest, effectsOf: String): Result<Unit, String> {

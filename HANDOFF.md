@@ -591,8 +591,10 @@ that compares their dumps.
    Left there: the Windows side is compiled and not run (Wine has no
    console to close), `SIGHUP` and a Windows service's stop are not
    events yet, `awaitShutdown` looks every 20 ms instead of being
-   woken, `dovy test --watch`, and replacing functions in the running
-   program (18.7).
+   woken, and replacing functions in the running program (18.7).
+   `dovy test --watch` (19.12) is in both since 16 Dec (`watched` of
+   test.rs, `watchedTests` of compiler/src/test.dovy, over what
+   `run --watch` reads, with the test code; same test).
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against

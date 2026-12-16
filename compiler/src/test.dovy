@@ -47,6 +47,8 @@ class TestRequest {
     internal var noRun = false
     // `--update-goldens`: `toMatchGolden` writes its images (30.12).
     internal var updateGoldens = false
+    // `--watch`: the tests run again at every change (19.12).
+    internal var watch = false
     // An option that is not there yet, which stops the run.
     internal var later = ""
     // `--group NAME[,NAME]` and `-p MEMBER`: the members of a workspace.
@@ -79,6 +81,8 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
             r.noRun = true
         } else if a == "--update-goldens" {
             r.updateGoldens = true
+        } else if a == "--watch" {
+            r.watch = true
         } else if a == "--race" {
             // The number of schedules is optional: 20 without one.
             let n = value.toInt(10)
@@ -137,6 +141,9 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
         }
         i += 1
     }
+    if r.watch and r.noRun {
+        return Err("`--watch` cannot be used with `--no-run`")
+    }
     return Ok(r)
 }
 
@@ -148,6 +155,76 @@ internal fun testCommand(args: List<String>): Int {
             return 2
         }
     }
+    if request.watch {
+        return watchedTests(request)
+    }
+    return testsOnce(request)
+}
+
+// What the build is asked for the tests of the project in `dir`.
+fun testBuild(args: TestRequest, dir: String): Result<BuildRequest, String> {
+    var buildArgs = ["build", dir, "-o", "-"]
+    for a in args.build {
+        buildArgs.add(a)
+    }
+    let request = buildRequest(buildArgs)?
+    request.release = args.release
+    return Ok(request)
+}
+
+// What `--watch` compares: each watched file of the project, or of each
+// member of the workspace the run covers, with its contents; or why they
+// cannot be read.
+fun testsSeen(args: TestRequest): List<String> {
+    var dirs = ["."]
+    match workspaceMembers(".", args.group, args.package) {
+        Ok(members) -> {
+            if members != null {
+                dirs = members
+            }
+        }
+        Err(e)      -> return ["", e]
+    }
+    var all: List<String> = []
+    for dir in dirs {
+        match testBuild(args, dir) {
+            Ok(request) -> {
+                for part in watchSeen(request, true).files {
+                    all.add(part)
+                }
+            }
+            Err(e)      -> {
+                all.add("")
+                all.add(e)
+            }
+        }
+    }
+    return all
+}
+
+// `dovyc test --watch` (19.12): the tests run, and run again whenever a
+// file of what they are built from changes (`watched` of
+// crates/dovy_cli/src/test.rs). A change made while the tests run is seen
+// when they end: what is compared is what was on disk before the run.
+fun watchedTests(request: TestRequest): Int {
+    var last: List<String>? = null
+    while true {
+        let now = testsSeen(request)
+        if last == null or last != now {
+            if last != null {
+                printError("[tests] change seen, running")
+            }
+            let passed = testsOnce(request) == 0
+            printError("[tests] ${if passed then "passed" else "failed"}; waiting for a change")
+            last = now
+        }
+        __sleepFor(250ms)
+    }
+    return 0
+}
+
+// One run of the tests, and its status.
+fun testsOnce(request: TestRequest): Int {
     match testSelected(request) {
         Ok(status) -> return status
         Err(e)     -> {
@@ -282,12 +359,7 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
     if args.later != "" {
         return Err(args.later)
     }
-    var buildArgs = ["build", dir, "-o", "-"]
-    for a in args.build {
-        buildArgs.add(a)
-    }
-    let request = buildRequest(buildArgs)?
-    request.release = args.release
+    let request = testBuild(args, dir)?
     if not fs.exists(request.std) {
         return Err("no standard library in ${request.std}: give its directory with --std DIR or DOVY_STD")
     }

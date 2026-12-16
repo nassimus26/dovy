@@ -34,7 +34,7 @@ const GRACE: Duration = Duration::from_secs(5);
 
 /// What a change is told by: the unit's name, then each watched file with
 /// its contents.
-type Seen = Result<(String, Vec<(PathBuf, Vec<u8>)>), String>;
+pub(crate) type Seen = Result<(String, Vec<(PathBuf, Vec<u8>)>), String>;
 
 pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failure> {
     // The member `-p` chooses is the unit that is watched.
@@ -60,7 +60,7 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
             let _ = std::fs::remove_dir_all(run_dir());
             return Ok(ExitCode::from(128 + signal as u8));
         }
-        let now = seen(one.path.as_deref());
+        let now = seen(one.path.as_deref(), &deps_options());
         if last.as_ref() != Some(&now) {
             if let Ok((n, _)) = &now {
                 name.clone_from(n);
@@ -121,8 +121,8 @@ pub fn run(args: &BuildArgs, program_args: &[String]) -> Result<ExitCode, Failur
 }
 
 /// The unit's name and what it is made of, as it is on disk now.
-fn seen(path: Option<&Path>) -> Seen {
-    let unit = project::load(path, targets::host_triple(), &std::env::temp_dir(), &deps_options())?;
+pub(crate) fn seen(path: Option<&Path>, deps: &project::DepOptions) -> Seen {
+    let unit = project::load(path, targets::host_triple(), &std::env::temp_dir(), deps)?;
     let mut files: Vec<(PathBuf, Vec<u8>)> =
         unit.files.iter().map(|f| (f.path.clone(), f.text.clone().into_bytes())).collect();
     if let Some(root) = &unit.root {

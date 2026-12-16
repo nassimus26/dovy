@@ -180,6 +180,7 @@ $ dovy task dev
 <tr><th>Command</th><th>What it does</th></tr>
 <tr><td><code>dovy test</code></td><td>Runs <code>test</code> blocks, <code>*_test.dovy</code> files and <code>tests/</code>, in parallel</td></tr>
 <tr><td><code>dovy test --release</code></td><td>The same tests against the optimized build</td></tr>
+<tr><td><code>dovy test --watch</code></td><td>Runs the tests again at every change, until stopped</td></tr>
 <tr><td><code>dovy test --changed</code></td><td>Only the tests that uncommitted changes can affect</td></tr>
 <tr><td><code>dovy test --doc</code></td><td>Only the examples in <code>///</code> comments, which every <code>dovy test</code> also runs</td></tr>
 <tr><td><code>dovy test --coverage</code></td><td>Also writes <code>target/test/lcov.info</code>; <code>--coverage-min 80</code> fails below 80%</td></tr>
