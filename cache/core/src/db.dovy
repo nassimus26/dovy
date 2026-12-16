@@ -335,6 +335,12 @@ pub shared class Db(pub id: Int) {
     }
 
     // A pseudo-random number (xorshift64), for samples and `SPOP`.
+    // Starts the random draws again from `s`, as every replica of a group
+    // does before an entry.
+    pub fun reseed(s: Int) {
+        seed = u64(s & 9223372036854775807) + 1
+    }
+
     // SplitMix64: uniform enough for sampling and random members.
     pub fun random(): Int {
         seed = seed.wrappingAdd(0x9E3779B97F4A7C15)

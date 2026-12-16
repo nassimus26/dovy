@@ -2,7 +2,7 @@
 
 A component is a function marked `@View`. It describes what to show; Dovy-UI calls it again when the state it read changes, and redraws only what changed.
 
-> **Planned.** Dovy-UI is specified ([chapter 30 of the specification](../../spec/30-user-interfaces.md)) and not built yet. The examples on this page show the toolkit as it is designed; they do not compile yet.
+> **Being built.** The core of Dovy-UI runs headless today: components, state, layout, focus, finding and acting on elements, and component tests ([Status](status.md)). Windows, drawing and the GPU come next. Examples on this page that use parts not built yet are marked in [Status](status.md).
 
 ## State and effects
 

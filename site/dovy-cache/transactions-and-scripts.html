@@ -105,7 +105,7 @@
 <h1>Transactions and scripts</h1>
 <p class="hero-lead">Dovy-Cache runs several commands as one step in two ways: Redis's transactions, <code>MULTI</code> and <code>EXEC</code> with optimistic <code>WATCH</code>, and scripts, which are Dovy functions instead of Lua.</p>
 </header>
-<div class="note"><strong>Planned.</strong> Both are specified for the server and not built yet.</div>
+<div class="note"><strong>Works on one node today</strong> (<code>cache/core</code>): <code>MULTI</code>, <code>EXEC</code>, <code>DISCARD</code>, <code>WATCH</code> and scripts called with <code>FCALL</code>. Slots and the cluster rules below come with the cluster.</div>
 <h2 id="multi-exec-and-watch">MULTI, EXEC and WATCH</h2>
 <p>As in Redis:</p>
 <ul>
@@ -116,6 +116,30 @@
 <p>In a cluster, every key of a transaction must hash to the same slot, as in Redis Cluster; hash tags (<code>{user42}:cart</code>, <code>{user42}:profile</code>) put related keys in one slot.</p>
 <h2 id="scripts-as-dovy-functions">Scripts as Dovy functions</h2>
 <p>Redis runs Lua scripts with <code>EVAL</code> and functions with <code>FCALL</code>. Dovy-Cache runs Dovy functions: compiled, type-checked, and loaded into the server as a library.</p>
+<p>Today a script is a Dovy function given to the server when a program starts it. It runs the server's own commands through <code>call</code> and returns a reply; an <code>Err</code> undoes every write it made:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import dovycache.*
+
+// Moves `amount` between two counters, refusing to go below zero.
+fun transfer(call: ScriptCall): Result&lt;Reply, ScriptError&gt; {
+    let amount = parseInt(call.arg(0)) ?? return Err(ScriptError("amount is not an integer"))
+    _ = call.call(["DECRBY".bytes(), call.key(0), call.arg(0)])
+    let left = match call.call(["GET".bytes(), call.key(0)]) {
+        Bulk(b) -&gt; parseInt(b) ?? 0
+        else -&gt; 0
+    }
+    if left &lt; 0 {
+        return Err(ScriptError("insufficient"))
+    }
+    _ = call.call(["INCRBY".bytes(), call.key(1), "$amount".bytes()])
+    return Ok(Reply.Integer(left))
+}
+
+fun main() {
+    let server = CacheServer.start(CacheOptions(port = 6379, scripts = [CacheScript("transfer", "bank", false, transfer)])).ok() ?? fail("cannot start")
+    print("listening on ${server.port}")
+    sleep(1h)
+}</code></pre></div>
+<p><code>FUNCTION LIST</code> shows the scripts; <code>redis-cli fcall transfer 2 a b 30</code> runs one. The typed form below, loaded from a file with <code>FUNCTION LOAD</code>, comes next:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import cachescript.*
 
 // Moves `amount` from one counter to another, never below zero.

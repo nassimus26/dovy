@@ -1,0 +1,225 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The element arena of one window (30.13): one record per element, stored
+// as columns (structure of arrays) and addressed by a 32-bit index, with no
+// object and no pointer per element. Index 0 means "none". Siblings form a
+// ring through `prev`, so the last child of `p` is `prev[first[p]]`.
+
+// The bytes of one element's record across the columns below: kind 2,
+// flags 2, gen 4, parent 4, first 4, next 4, prev 4, box 16, scope 4,
+// props 4, identity 8. Gated at 56 or less (30.13).
+internal const RECORD_BYTES: Int = 56
+
+// Element flags.
+internal const F_FOCUSABLE: u16 = 1
+internal const F_HAS_MODS: u16 = 2
+internal const F_HAS_OVERRIDE: u16 = 4
+internal const F_VISITED: u16 = 8
+internal const F_DIRTY_LAYOUT: u16 = 16
+internal const F_KEYED: u16 = 32
+
+internal class Arena() {
+    internal var kind: List<u16> = [0]
+    internal var flags: List<u16> = [0]
+    internal var gen: List<u32> = [0]
+    internal var parent: List<u32> = [0]
+    internal var first: List<u32> = [0]
+    internal var next: List<u32> = [0]
+    internal var prev: List<u32> = [0]
+    internal var x: List<f32> = [0]
+    internal var y: List<f32> = [0]
+    internal var w: List<f32> = [0]
+    internal var h: List<f32> = [0]
+    internal var scope: List<u32> = [0]
+    internal var props: List<u32> = [0]
+    internal var identity: List<u64> = [0]
+    internal var free: List<u32> = []
+    internal var live: Int = 0
+
+    // A fresh element of `kind`, not yet in the tree.
+    internal fun alloc(k: u16, sc: u32, id: u64): u32 {
+        live += 1
+        if free.count > 0 {
+            let i = free[free.count - 1]
+            free.removeLast()
+            let n = Int(i)
+            kind[n] = k
+            flags[n] = 0
+            parent[n] = 0
+            first[n] = 0
+            next[n] = 0
+            prev[n] = 0
+            x[n] = 0
+            y[n] = 0
+            w[n] = 0
+            h[n] = 0
+            scope[n] = sc
+            props[n] = 0
+            identity[n] = id
+            return i
+        }
+        kind.add(k)
+        flags.add(0)
+        gen.add(1)
+        parent.add(0)
+        first.add(0)
+        next.add(0)
+        prev.add(0)
+        x.add(0)
+        y.add(0)
+        w.add(0)
+        h.add(0)
+        scope.add(sc)
+        props.add(0)
+        identity.add(id)
+        return u32(kind.count - 1)
+    }
+
+    // Gives the slot back; a handle to it is stale from now on.
+    internal fun release(e: u32) {
+        let n = Int(e)
+        gen[n] = gen[n].wrappingAdd(1)
+        kind[n] = 0
+        free.add(e)
+        live -= 1
+    }
+
+    internal fun lastChild(p: u32): u32 {
+        let f = first[Int(p)]
+        if f == 0 {
+            return 0
+        }
+        return prev[Int(f)]
+    }
+
+    internal fun nextSibling(e: u32): u32 {
+        let n = next[Int(e)]
+        return n
+    }
+
+    // Inserts `e` into `p` after `after` (0: as the first child).
+    internal fun insertAfter(p: u32, after: u32, e: u32) {
+        let n = Int(e)
+        parent[n] = p
+        let f = first[Int(p)]
+        if f == 0 {
+            first[Int(p)] = e
+            next[n] = 0
+            prev[n] = e
+            return
+        }
+        if after == 0 {
+            let last = prev[Int(f)]
+            next[n] = f
+            prev[n] = last
+            prev[Int(f)] = e
+            first[Int(p)] = e
+            return
+        }
+        let nx = next[Int(after)]
+        next[n] = nx
+        prev[n] = after
+        next[Int(after)] = e
+        if nx == 0 {
+            prev[Int(f)] = e
+        } else {
+            prev[Int(nx)] = e
+        }
+    }
+
+    // Takes `e` out of its parent's children, keeping its own subtree.
+    internal fun detach(e: u32) {
+        let n = Int(e)
+        let p = parent[n]
+        if p == 0 {
+            return
+        }
+        let f = first[Int(p)]
+        let nx = next[n]
+        let pv = prev[n]
+        if f == e {
+            first[Int(p)] = nx
+            if nx != 0 {
+                prev[Int(nx)] = pv
+            }
+        } else {
+            next[Int(pv)] = nx
+            if nx == 0 {
+                prev[Int(f)] = pv
+            } else {
+                prev[Int(nx)] = pv
+            }
+        }
+        parent[n] = 0
+        next[n] = 0
+        prev[n] = 0
+    }
+
+    // The previous sibling, or 0 for the first child.
+    internal fun prevSibling(e: u32): u32 {
+        let p = parent[Int(e)]
+        if p == 0 or first[Int(p)] == e {
+            return 0
+        }
+        return prev[Int(e)]
+    }
+
+    internal fun children(p: u32): List<u32> {
+        var out: List<u32> = []
+        var c = first[Int(p)]
+        while c != 0 {
+            out.add(c)
+            c = next[Int(c)]
+        }
+        return out
+    }
+
+    internal fun has(e: u32, f: u16): Bool = (flags[Int(e)] & f) != 0
+
+    internal fun set(e: u32, f: u16, on: Bool) {
+        let n = Int(e)
+        if on {
+            flags[n] = flags[n] | f
+        } else {
+            flags[n] = flags[n] & ~f
+        }
+    }
+
+    // Slots ever made, including free ones: the arena's capacity.
+    internal get slots: Int = kind.count - 1
+}
+
+// A pool of property records of one type, addressed like the arena.
+internal class Slab<T>() {
+    internal var items: List<T?> = [null]
+    internal var free: List<u32> = []
+
+    internal fun put(v: T): u32 {
+        if free.count > 0 {
+            let i = free[free.count - 1]
+            free.removeLast()
+            items[Int(i)] = v
+            return i
+        }
+        items.add(v)
+        return u32(items.count - 1)
+    }
+
+    internal fun get(i: u32): T = items[Int(i)] ?? fail("an empty property slot was read")
+
+    internal fun find(i: u32): T? = if i == 0 or Int(i) >= items.count then null else items[Int(i)]
+
+    internal fun replace(i: u32, v: T) {
+        items[Int(i)] = v
+    }
+
+    internal fun drop(i: u32) {
+        if i != 0 {
+            items[Int(i)] = null
+            free.add(i)
+        }
+    }
+
+    internal get used: Int = items.count - 1 - free.count
+}

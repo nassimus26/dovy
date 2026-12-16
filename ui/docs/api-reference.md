@@ -2,7 +2,7 @@
 
 The `ui` package as it is specified in [chapter 30 of the specification](../../spec/30-user-interfaces.md) and used in the [user interfaces guide](../../docs/19-user-interfaces.md). Names may still change while it is built, and the full set of components is settled as the toolkit is.
 
-> **Planned.** Dovy-UI is specified ([chapter 30 of the specification](../../spec/30-user-interfaces.md)) and not built yet. This reference lists the API as designed.
+> **Being built.** The core of Dovy-UI runs headless today: components, state, layout, focus, finding and acting on elements, and component tests ([Status](status.md)). Windows, drawing and the GPU come next. Examples on this page that use parts not built yet are marked in [Status](status.md).
 
 ## Running
 

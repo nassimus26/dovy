@@ -27,7 +27,11 @@ import sys
 MESSAGES = [
     "ApiVersions", "Metadata", "Produce", "Fetch", "ListOffsets",
     "FindCoordinator", "DescribeCluster", "ListTransactions",
-    "DescribeTransactions", "DescribeProducers",
+    "DescribeTransactions", "DescribeProducers", "OffsetCommit",
+    "OffsetFetch", "JoinGroup", "SyncGroup", "Heartbeat", "LeaveGroup",
+    "DescribeGroups", "ListGroups", "CreateTopics", "DeleteTopics",
+    "DeleteRecords", "InitProducerId", "AddPartitionsToTxn",
+    "AddOffsetsToTxn", "EndTxn", "TxnOffsetCommit", "DescribeConfigs",
 ]
 
 KEYWORDS = {
@@ -164,7 +168,7 @@ class Gen:
         t = f["type"]
         sfx = f["name"]
         nv = Versions(f.get("nullableVersions"))
-        nullable_cond = nv.cond() if not nv.empty() else "false"
+        nullable_cond = (nv.cond() or "true") if not nv.empty() else "false"
         L = []
         if t.startswith("[]"):
             base = t[2:]

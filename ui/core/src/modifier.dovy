@@ -1,0 +1,214 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Modifiers (30.2, 30.11): padding, size, alignment, background, identity,
+// focus and semantics are parameters of the element they style, never
+// wrapper components. `Modifier.padding(8.dp) + Modifier.id("save")`
+// combines them.
+
+/// The role of an element for assistive technology and for `byRole`.
+pub enum Role {
+    None
+    Text
+    Heading
+    Button
+    Input
+    Checkbox
+    Image
+    Group
+    List
+    ListItem
+    Grid
+    Cell
+    Tree
+    Toolbar
+    Tabs
+    RadioGroup
+    Menu
+    ScrollView
+    Dialog
+    Window
+}
+
+/// Whether a role is a composite control: one Tab stop with arrows inside
+/// (30.9).
+pub fun Role.isComposite(): Bool = match self {
+    Role.Grid       -> true
+    Role.List       -> true
+    Role.Tree       -> true
+    Role.Toolbar    -> true
+    Role.Tabs       -> true
+    Role.RadioGroup -> true
+    Role.Menu       -> true
+    else            -> false
+}
+
+internal enum ModItem {
+    Padding(l: f32, t: f32, r: f32, b: f32)
+    Width(v: f32)
+    Height(v: f32)
+    FillWidth
+    FillHeight
+    Weight(v: f32)
+    Background(c: Color)
+    Id(name: String)
+    Part(name: String)
+    Label(text: String)
+    RoleIs(role: Role)
+    Focusable
+    FocusOrder(n: Int)
+    Autofocus
+    OnLayout(f: (Rect) -> Unit)
+    Span(columns: Int, rows: Int)
+    GridAt(row: Int, column: Int)
+}
+
+/// Styling, identity, focus and semantics of an element.
+pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
+    pub static const NONE: Modifier = Modifier([])
+
+    pub fun add(other: Modifier): Modifier {
+        var xs = items
+        for i in other.items {
+            xs.add(i)
+        }
+        return Modifier(xs)
+    }
+
+    pub static fun padding(all: Dp): Modifier =
+        Modifier([ModItem.Padding(all.v, all.v, all.v, all.v)])
+    pub static fun paddingXY(horizontal: Dp, vertical: Dp): Modifier =
+        Modifier([ModItem.Padding(horizontal.v, vertical.v, horizontal.v, vertical.v)])
+    pub static fun width(v: Dp): Modifier = Modifier([ModItem.Width(v.v)])
+    pub static fun height(v: Dp): Modifier = Modifier([ModItem.Height(v.v)])
+    pub static fun size(w: Dp, h: Dp): Modifier =
+        Modifier([ModItem.Width(w.v), ModItem.Height(h.v)])
+    pub static fun fillWidth(): Modifier = Modifier([ModItem.FillWidth])
+    pub static fun fillHeight(): Modifier = Modifier([ModItem.FillHeight])
+    pub static fun fill(): Modifier = Modifier([ModItem.FillWidth, ModItem.FillHeight])
+    /// A share of the space left in a `Row` or `Column`.
+    pub static fun weight(v: f32): Modifier = Modifier([ModItem.Weight(v)])
+    pub static fun background(c: Color): Modifier = Modifier([ModItem.Background(c)])
+    /// A name that `byId` finds, unique in its window.
+    pub static fun id(name: String): Modifier = Modifier([ModItem.Id(name)])
+    /// A part a package stands behind, found with `byPart` (30.10).
+    pub static fun part(name: String): Modifier = Modifier([ModItem.Part(name)])
+    /// The label read by assistive technology and `byLabel`.
+    pub static fun label(text: String): Modifier = Modifier([ModItem.Label(text)])
+    pub static fun role(r: Role): Modifier = Modifier([ModItem.RoleIs(r)])
+    pub static fun focusable(): Modifier = Modifier([ModItem.Focusable])
+    /// The place of this component in its focus group, local to the group.
+    pub static fun focusOrder(n: Int): Modifier = Modifier([ModItem.FocusOrder(n)])
+    pub static fun autofocus(): Modifier = Modifier([ModItem.Autofocus])
+    /// Called after layout with the element's box; state changed here lays
+    /// the window out again before anything is drawn (30.10).
+    pub static fun onLayout(f: (Rect) -> Unit): Modifier = Modifier([ModItem.OnLayout(f)])
+    /// The tracks a child of a `Grid` covers.
+    pub static fun span(columns: Int = 1, rows: Int = 1): Modifier =
+        Modifier([ModItem.Span(columns, rows)])
+    /// The cell a child of a `Grid` starts in (indices from 0).
+    pub static fun cellAt(row: Int, column: Int): Modifier = Modifier([ModItem.GridAt(row, column)])
+
+    internal get isEmpty: Bool = items.isEmpty
+}
+
+// What layout and focus read from a modifier, worked out once.
+internal value Mods(
+    padL: f32 = 0,
+    padT: f32 = 0,
+    padR: f32 = 0,
+    padB: f32 = 0,
+    width: f32 = -1,
+    height: f32 = -1,
+    fillW: Bool = false,
+    fillH: Bool = false,
+    weight: f32 = 0,
+    background: Color? = null,
+    id: String? = null,
+    part: String? = null,
+    label: String? = null,
+    role: Role? = null,
+    focusable: Bool = false,
+    focusOrder: Int? = null,
+    autofocus: Bool = false,
+    spanC: Int = 1,
+    spanR: Int = 1,
+    atRow: Int = -1,
+    atColumn: Int = -1,
+)
+
+internal fun layoutCallback(m: Modifier): ((Rect) -> Unit)? {
+    var f: ((Rect) -> Unit)? = null
+    for it in m.items {
+        match it {
+            OnLayout(g) -> {
+                f = g
+            }
+            else        -> {}
+        }
+    }
+    return f
+}
+
+internal fun resolveMods(m: Modifier): Mods {
+    var r = Mods()
+    for it in m.items {
+        match it {
+            Padding(l, t, rr, b) -> {
+                r.padL += l
+                r.padT += t
+                r.padR += rr
+                r.padB += b
+            }
+            Width(v)             -> {
+                r.width = v
+            }
+            Height(v)            -> {
+                r.height = v
+            }
+            FillWidth            -> {
+                r.fillW = true
+            }
+            FillHeight           -> {
+                r.fillH = true
+            }
+            Weight(v)            -> {
+                r.weight = v
+            }
+            Background(c)        -> {
+                r.background = c
+            }
+            Id(n)                -> {
+                r.id = n
+            }
+            Part(n)              -> {
+                r.part = n
+            }
+            Label(t)             -> {
+                r.label = t
+            }
+            RoleIs(x)            -> {
+                r.role = x
+            }
+            Focusable            -> {
+                r.focusable = true
+            }
+            FocusOrder(n)        -> {
+                r.focusOrder = n
+            }
+            Autofocus            -> {
+                r.autofocus = true
+            }
+            OnLayout(_)          -> {}
+            Span(c, rows)        -> {
+                r.spanC = c
+                r.spanR = rows
+            }
+            GridAt(row, col)     -> {
+                r.atRow = row
+                r.atColumn = col
+            }
+        }
+    }
+    return r
+}

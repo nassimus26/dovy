@@ -2,7 +2,7 @@
 
 The documentation of Dovy-UI, the user-interface toolkit of the Dovy ecosystem, step 5.5 of the [roadmap](../../spec/roadmap.md). The same pages are on the website at [dovy.cc/dovy-ui](https://dovy.cc/dovy-ui/index.html).
 
-Dovy-UI is specified and planned: 0% of it is built today. These pages describe the toolkit as it is designed, from [chapter 30 of the specification](../../spec/30-user-interfaces.md), and every page says so. It is built in two stages: the desktop and the web first, then iOS and Android.
+Dovy-UI is specified and being built: its core runs headless today, with components, state, layout, focus, finding and acting on any element, and component tests ([Status](status.md)). These pages describe the toolkit as it is designed, from [chapter 30 of the specification](../../spec/30-user-interfaces.md), and each says how much of it is built. It is built in two stages: the desktop and the web first, then iOS and Android.
 
 | Part | Covers | Status |
 |---|---|---|
