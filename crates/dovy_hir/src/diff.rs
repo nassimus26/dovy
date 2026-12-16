@@ -504,8 +504,37 @@ impl Writer<'_> {
             slots.push((v, snap));
             inits.push(init);
         }
-        for s in body.children() {
-            self.statement(&s)?;
+        // `if cond { break }` and `if cond { continue }` at the top of
+        // the body: checked before the iteration records anything, so the
+        // pullback's loop walks the iterations that ran, and only them.
+        let stmts: Vec<SyntaxNode> = body.children().collect();
+        let mut guards = Vec::new();
+        let mut first = 0;
+        while let Some(jump) = stmts.get(first).and_then(guard) {
+            let (cond, word) = jump;
+            let saved = self.locals.clone();
+            for (n, name) in carried.iter().enumerate() {
+                let o = saved[name].clone();
+                let v = self.var_like(format!("__v{k}_{n}"), &o);
+                self.locals.insert(name.clone(), v);
+            }
+            let text = self.condition(&cond)?;
+            self.locals = saved;
+            guards.push(format!("if {text} {{\n{word}\n}}"));
+            first += 1;
+        }
+        for g in guards.into_iter().rev() {
+            self.forward.insert(0, g);
+        }
+        for s in &stmts[first..] {
+            if s.descendants().any(|n| matches!(n.kind(), BREAK_EXPR | CONTINUE_EXPR)) {
+                return Err((
+                    s.text_range(),
+                    "`break` and `continue` in a @Differentiable loop go in `if cond { break }` at the top of its body yet"
+                        .into(),
+                ));
+            }
+            self.statement(s)?;
         }
         let mut finals = Vec::new();
         for (n, name) in carried.iter().enumerate() {
@@ -1863,6 +1892,30 @@ impl Writer<'_> {
         let zeros = adjoints.iter().filter(|(v, _)| !started.contains(v)).map(|(v, t)| self.zero(v, *t)).collect();
         (shapes, zeros, steps)
     }
+}
+
+/// `if cond { break }` or `if cond { continue }`, with no `else`: its
+/// condition and its word.
+fn guard(st: &SyntaxNode) -> Option<(SyntaxNode, &'static str)> {
+    use SyntaxKind::*;
+    if st.kind() != EXPR_STMT {
+        return None;
+    }
+    let e = st.children().next().filter(|e| e.kind() == IF_EXPR)?;
+    if e.children().any(|c| c.kind() == ELSE_BRANCH) {
+        return None;
+    }
+    let mut kids = e.children();
+    let (cond, block) = (kids.next()?, kids.next()?);
+    let inner: Vec<SyntaxNode> = block.children().collect();
+    let [only] = inner.as_slice() else { return None };
+    let jump = only.children().next()?;
+    let word = match jump.kind() {
+        BREAK_EXPR => "break",
+        CONTINUE_EXPR => "continue",
+        _ => return None,
+    };
+    (only.kind() == EXPR_STMT && jump.children().next().is_none()).then_some((cond, word))
 }
 
 /// The bytes of one element of a tensor of `elem`.
