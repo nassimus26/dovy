@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// @Transactional (chapter 24.6) rolls back on a failure too: the failed
+// call's write is gone, the connection is out of the transaction, and the
+// next call starts its own.
+
+import sql
+import sql.{Migration}
+
+class Svc(db: sql.Database) {
+    @Transactional
+    pub fun boom(xs: List<Int>): Result<Unit> {
+        db.execute("insert into t values (1)")?
+        print(xs[5])
+        return Ok(())
+    }
+
+    @Transactional
+    pub fun ok(): Result<Unit> {
+        db.execute("insert into t values (2)")?
+        return Ok(())
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table t (id integer primary key)")])?
+    let s = Svc(db)
+    let r = catchFailure { s.boom([1]) }
+    print(r.ok() == null)
+    print(db.inTransaction)
+    print(s.ok())
+    print(sql.number(db, "select count(*) from t", [])?)
+    return Ok(())
+}

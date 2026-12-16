@@ -1,0 +1,505 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Mappers (chapter 24.11): a trait marked `@Mapper` gets a class
+// `<Trait>Impl()` written at the end of its file, whose methods copy one
+// type into another. Each field of the result is given, in this order, by
+// a rule of `@Map("field = path")` or `@Map("field = method()")`, by the
+// source's field of the same name, or by its default when `@Ignore` names
+// it; anything else is an error naming the field. A value whose type
+// differs is converted by the mapper's own method from the one type to
+// the other, element by element for lists, and through a null check for
+// nullables. It follows crates/dovy_hir/src/mapper.rs and writes the
+// same text.
+
+import syntax.{Tree, Kind}
+
+// A field of a value or class, as written.
+internal value TField(name: String, ty: String, hasDefault: Bool)
+
+// A type as written, without white space.
+fun bareType(ty: String): String {
+    let b = StringBuilder()
+    for c in ty.chars() {
+        if c != ' ' and c != '\n' and c != '\t' and c != '\r' {
+            b.append("$c")
+        }
+    }
+    return b.build()
+}
+
+// The fields of the value or class `name` of `files`, in order.
+fun typeFields(files: List<Tree>, name: String): List<TField>? {
+    for tree in files {
+        for decl in tree.nodes(0) {
+            let k = tree.kinds[decl]
+            if (k != Kind.VALUE_DECL and k != Kind.CLASS_DECL) or (nameOf(tree, decl) ?? "") != name {
+                continue
+            }
+            let header = tree.child(decl, Kind.HEADER)
+            if header < 0 {
+                return null
+            }
+            var out: List<TField> = []
+            for f in tree.nodes(header) {
+                if tree.kinds[f] != Kind.FIELD and tree.kinds[f] != Kind.PARAM {
+                    continue
+                }
+                let fname = nameOf(tree, f) ?? continue
+                out.add(TField(fname, bareType(typeText(tree, f)), initializer(tree, f) >= 0))
+            }
+            return out
+        }
+    }
+    return null
+}
+
+// A parameter of a mapping method, and whether it is its `@Target`.
+internal value MapParam(name: String, ty: String, target: Bool)
+
+// A method of a mapper: its parameters, result, rules and what it leaves
+// out.
+internal value MapMethod(
+    name: String,
+    params: List<MapParam>,
+    ret: String,
+    hasBody: Bool,
+    ruleTo: List<String>,
+    ruleFrom: List<String>,
+    ignored: List<String>,
+    ignoredSources: List<String>,
+    inverse: String?,
+    start: Int,
+    end: Int,
+    texts: List<String>,
+)
+
+fun mapMethods(tree: Tree, decl: Int): List<MapMethod> {
+    var out: List<MapMethod> = []
+    let body = tree.child(decl, Kind.BODY)
+    for member in (if body >= 0 then tree.nodes(body) else []) {
+        if tree.kinds[member] != Kind.FUN_DECL {
+            continue
+        }
+        let name = nameOf(tree, member) ?? continue
+        let n = tree.child(member, Kind.NAME)
+        let place = if n >= 0 then n else member
+        let retAt = tree.child(member, Kind.RET_TYPE)
+        var ret = if retAt >= 0 then tree.textOf(retAt).trim() else ""
+        while ret.startsWith(":") {
+            ret = ret.drop(1)
+        }
+        ret = bareType(ret)
+        var params: List<MapParam> = []
+        for list in tree.nodes(member) {
+            if tree.kinds[list] != Kind.PARAM_LIST {
+                continue
+            }
+            for p in tree.nodes(list) {
+                if tree.kinds[p] != Kind.PARAM {
+                    continue
+                }
+                let pn = tree.child(p, Kind.NAME)
+                if pn < 0 {
+                    continue
+                }
+                params.add(MapParam(tree.textOf(pn), bareType(typeText(tree, p)), annotationNamed(tree, p, "Target") >= 0))
+            }
+        }
+        var ruleTo: List<String> = []
+        var ruleFrom: List<String> = []
+        let mapAt = annotationNamed(tree, member, "Map")
+        if mapAt >= 0 {
+            for r in argStrings(tree, mapAt) {
+                let parts = r.split("=")
+                if parts.count > 1 {
+                    ruleTo.add(parts[0].trim())
+                    ruleFrom.add(parts.drop(1).join("=").trim())
+                } else {
+                    ruleTo.add(r.trim())
+                    ruleFrom.add("")
+                }
+            }
+        }
+        let ign = annotationNamed(tree, member, "Ignore")
+        let ignSrc = annotationNamed(tree, member, "IgnoreSource")
+        let inv = annotationNamed(tree, member, "InverseOf")
+        var inverse: String? = null
+        if inv >= 0 {
+            let all = argStrings(tree, inv)
+            if all.count > 0 {
+                inverse = all[0]
+            }
+        }
+        var texts: List<String> = []
+        for p in paramsOf(tree, member) {
+            texts.add(p.text)
+        }
+        out.add(MapMethod(name, params, ret, tree.child(member, Kind.FUN_BODY) >= 0, ruleTo, ruleFrom, if ign >= 0 then argStrings(tree, ign) else [], if ignSrc >= 0 then argStrings(tree, ignSrc) else [], inverse, tree.starts[place], tree.ends[place], texts))
+    }
+    return out
+}
+
+// What the generated class of one mapper is written from.
+internal class MapWriter(internal files: List<Tree>, internal methods: List<MapMethod>) {
+    // Helpers for nullable conversions, written once each.
+    internal var helpers: List<String> = []
+
+    // `expr`, of type `from`, as a `to`: copied, or converted by a method
+    // of the mapper, element by element for a list; null when nothing
+    // converts it.
+    internal fun convert(expr: String, from: String, to: String): String? {
+        if from == to or "$from?" == to {
+            return expr
+        }
+        for m in methods {
+            if m.params.count == 1 and m.params[0].ty == from and m.ret == to and not m.params[0].target {
+                return "${m.name}($expr)"
+            }
+        }
+        if from.startsWith("List<") and from.endsWith(">") and to.startsWith("List<") and to.endsWith(">") {
+            let each = convert("it", from.__slice(5, from.byteCount - 1), to.__slice(5, to.byteCount - 1)) ?? return null
+            return "$expr.map { $each }"
+        }
+        if from.endsWith("?") and to.endsWith("?") {
+            let a = from.__slice(0, from.byteCount - 1)
+            let b = to.__slice(0, to.byteCount - 1)
+            let each = convert("x", a, b) ?? return null
+            let name = "__map${identOf(a)}To${identOf(b)}"
+            var known = false
+            for h in helpers {
+                if h.contains("fun $name(") {
+                    known = true
+                }
+            }
+            if not known {
+                helpers.add("    fun $name(x: $from): $to {\n        if x == null {\n            return null\n        }\n        return $each\n    }\n")
+            }
+            return "$name($expr)"
+        }
+        return null
+    }
+}
+
+// Where `s` is in `list`, or -1.
+fun indexIn(list: List<String>, s: String): Int {
+    var i = 0
+    while i < list.count {
+        if list[i] == s {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// A type as part of a name: `List<Line>?` is `ListLineOrNull`.
+fun identOf(t: String): String {
+    let b = StringBuilder()
+    for c in t.replace("?", "OrNull").chars() {
+        if (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or Int(c) >= 0x80 {
+            b.append("$c")
+        }
+    }
+    return b.build()
+}
+
+// The type a path reads from the type `start`, or why it cannot: the
+// type in `ty`, the message in `error`.
+internal value PathType(ty: String, error: String)
+
+fun pathType(files: List<Tree>, start: String, path: List<String>): PathType {
+    var ty = start
+    var i = 0
+    while i < path.count {
+        let seg = path[i]
+        var base = ty
+        while base.endsWith("?") {
+            base = base.__slice(0, base.byteCount - 1)
+        }
+        let fields = typeFields(files, base) ?? return PathType("", "`${path.take(i).join(".")}` is a `$ty`, whose fields a mapper cannot read")
+        var found: TField? = null
+        for f in fields {
+            if f.name == seg {
+                found = f
+                break
+            }
+        }
+        let f = found
+        if f == null {
+            var names: List<String> = []
+            for x in fields {
+                names.add(x.name)
+            }
+            let near = closestFieldName(seg, names)
+            return PathType("", if near != null then "`$base` has no field `$seg`; did you mean `$near`?" else "`$base` has no field `$seg`")
+        }
+        ty = f.ty
+        i += 1
+    }
+    return PathType(ty, "")
+}
+
+// A method's body, or the error found: the body in `text`, the message in
+// `error`.
+internal value MapBody(text: String, error: String)
+
+fun mapFail(m: String): MapBody = MapBody("", m)
+
+fun mapBody(w: MapWriter, mapper: String, m: MapMethod, strict: Bool): MapBody {
+    let fname = m.name
+    var targetParam: MapParam? = null
+    var sources: List<MapParam> = []
+    for p in m.params {
+        if p.target {
+            targetParam = p
+        } else {
+            sources.add(p)
+        }
+    }
+    if sources.count == 0 {
+        return mapFail("`$fname` maps from its parameters, and has none to map from")
+    }
+    let target = m.ret
+    let tfields = typeFields(w.files, target) ?? return mapFail("`$fname` returns `$target`, which is not a value or class of this program")
+    let tp = targetParam
+    if tp != null and tp.ty != target {
+        return mapFail("`$fname`: its `@Target` parameter `${tp.name}` is a `${tp.ty}`, and it returns a `$target`")
+    }
+    var sourceFields: List<List<TField>> = []
+    for s in sources {
+        let fs = typeFields(w.files, s.ty) ?? return mapFail("`$fname`: its parameter `${s.name}` is a `${s.ty}`, which is not a value or class of this program")
+        sourceFields.add(fs)
+    }
+    // The rules, with those of the inverse method turned around.
+    var ruleTo = m.ruleTo
+    var ruleFrom = m.ruleFrom
+    let inv = m.inverse
+    if inv != null {
+        var other: MapMethod? = null
+        for o in w.methods {
+            if o.name == inv {
+                other = o
+                break
+            }
+        }
+        let o = other ?? return mapFail("`$fname` is the inverse of `$inv`, which `$mapper` has not")
+        var r = 0
+        while r < o.ruleTo.count {
+            let to = o.ruleTo[r]
+            let from = o.ruleFrom[r]
+            r += 1
+            let head = from.split(".")[0]
+            var inTarget = false
+            for f in tfields {
+                if f.name == head {
+                    inTarget = true
+                }
+            }
+            if from.endsWith("()") or not inTarget {
+                continue
+            }
+            if from.contains(".") or to.contains(".") {
+                return mapFail("`$fname` cannot turn `$to = $from` of `$inv` around: give the field its own rule in `@Map`")
+            }
+            if not ruleTo.contains(from) {
+                ruleTo.add(from)
+                ruleFrom.add(to)
+            }
+        }
+    }
+    for to in ruleTo {
+        var known = false
+        for f in tfields {
+            if f.name == to {
+                known = true
+            }
+        }
+        if not known {
+            return mapFail("`$fname`: `@Map` names `$to`, which `$target` has not")
+        }
+    }
+    for i in m.ignored {
+        var found: TField? = null
+        for f in tfields {
+            if f.name == i {
+                found = f
+            }
+        }
+        let f = found ?? return mapFail("`$fname`: `@Ignore` names `$i`, which `$target` has not")
+        if not f.hasDefault and targetParam == null {
+            return mapFail("`$fname`: `@Ignore` leaves `$i` to its default, and `$target` gives it none")
+        }
+    }
+    var usedAt: List<Int> = []
+    var usedName: List<String> = []
+    var args: List<String> = []
+    for f in tfields {
+        if m.ignored.contains(f.name) {
+            continue
+        }
+        var expr = ""
+        var ty = ""
+        var given = false
+        let rule = indexIn(ruleTo, f.name)
+        if rule >= 0 {
+            let from = ruleFrom[rule]
+            given = true
+            if from.endsWith("()") {
+                let method = from.__slice(0, from.byteCount - 2)
+                var called: MapMethod? = null
+                for o in w.methods {
+                    if o.name == method {
+                        called = o
+                        break
+                    }
+                }
+                let c = called ?? return mapFail("`$fname`: `@Map` calls `$method`, which `$mapper` has not")
+                var names: List<String> = []
+                for s in sources {
+                    names.add(s.name)
+                }
+                expr = "$method(${names.join(", ")})"
+                ty = c.ret
+            } else {
+                let segs = from.split(".")
+                var k = 0
+                var rest = segs
+                var startsWithSource = false
+                var j = 0
+                while j < sources.count {
+                    if sources[j].name == segs[0] and segs.count > 1 {
+                        k = j
+                        rest = segs.drop(1)
+                        startsWithSource = true
+                        break
+                    }
+                    j += 1
+                }
+                if sources.count > 1 and not startsWithSource {
+                    return mapFail("`$fname`: `@Map` reads `$from`, and with several sources a path starts with the parameter's name")
+                }
+                let pt = pathType(w.files, sources[k].ty, rest)
+                if pt.error != "" {
+                    return mapFail("`$fname`: ${pt.error}")
+                }
+                usedAt.add(k)
+                usedName.add(rest[0])
+                expr = "${sources[k].name}.${rest.join(".")}"
+                ty = pt.ty
+            }
+        } else {
+            var found: List<Int> = []
+            var k = 0
+            while k < sources.count {
+                for s in sourceFields[k] {
+                    if s.name == f.name {
+                        found.add(k)
+                        break
+                    }
+                }
+                k += 1
+            }
+            if found.count > 1 {
+                let a = sources[found[0]].name
+                return mapFail("`$fname`: `${f.name}` is a field of `$a` and of `${sources[found[1]].name}`: say which with `@Map(\"${f.name} = $a.${f.name}\")`")
+            }
+            if found.count == 1 {
+                let k0 = found[0]
+                usedAt.add(k0)
+                usedName.add(f.name)
+                for s in sourceFields[k0] {
+                    if s.name == f.name {
+                        ty = s.ty
+                        break
+                    }
+                }
+                expr = "${sources[k0].name}.${f.name}"
+                given = true
+            }
+        }
+        if given {
+            let value = w.convert(expr, ty, f.ty) ?? return mapFail("`$fname`: `${f.name}` of `$target` is a `${f.ty}`, and `$expr` a `$ty`: add a method to `$mapper` from `$ty` to `${f.ty}`")
+            args.add("${f.name} = $value")
+        } else if targetParam == null {
+            var names: List<String> = []
+            for fs in sourceFields {
+                for s in fs {
+                    names.add(s.name)
+                }
+            }
+            let near = closestFieldName(f.name, names)
+            if near != null {
+                return mapFail("`$fname`: nothing gives `${f.name}` of `$target`; did you mean `@Map(\"${f.name} = $near\")`? Or leave it to its default with `@Ignore(\"${f.name}\")`")
+            }
+            return mapFail("`$fname`: nothing gives `${f.name}` of `$target`: map it with `@Map(\"${f.name} = ...\")`, or leave it to its default with `@Ignore(\"${f.name}\")`")
+        }
+    }
+    if strict {
+        var k = 0
+        while k < sourceFields.count {
+            for s in sourceFields[k] {
+                var used = false
+                var u = 0
+                while u < usedAt.count {
+                    if usedAt[u] == k and usedName[u] == s.name {
+                        used = true
+                    }
+                    u += 1
+                }
+                let named = "${sources[k].name}.${s.name}"
+                if not used and not m.ignoredSources.contains(s.name) and not m.ignoredSources.contains(named) {
+                    return mapFail("`$fname`: `$mapper` is strict, and no field of `$target` takes `${s.name}` of `${sources[k].ty}`: map it, or name it in `@IgnoreSource(\"${s.name}\")`")
+                }
+            }
+            k += 1
+        }
+    }
+    if tp != null {
+        if args.count == 0 {
+            return MapBody("return ${tp.name}", "")
+        }
+        return MapBody("return ${tp.name}.copy(${args.join(", ")})", "")
+    }
+    return MapBody("return $target(${args.join(", ")})", "")
+}
+
+// The class of each `@Mapper` trait of `tree`, and the errors found.
+internal value MapperClasses(text: String, errors: List<GenError>)
+
+internal fun mapperClasses(tree: Tree, files: List<Tree>): MapperClasses {
+    let out = StringBuilder()
+    var errors: List<GenError> = []
+    for decl in tree.nodes(0) {
+        if tree.kinds[decl] != Kind.TRAIT_DECL {
+            continue
+        }
+        let a = annotationNamed(tree, decl, "Mapper")
+        if a < 0 {
+            continue
+        }
+        let name = nameOf(tree, decl) ?? continue
+        let strict = noSpaces(tree.textOf(a)).contains("strict=true")
+        let methods = mapMethods(tree, decl)
+        let w = MapWriter(files, methods)
+        var written: List<String> = []
+        for m in methods {
+            if m.hasBody {
+                continue
+            }
+            let sig = "    pub fun ${m.name}(${m.texts.join(", ")}): ${m.ret}"
+            let b = mapBody(w, name, m, strict)
+            if b.error == "" {
+                written.add("$sig {\n        ${b.text}\n    }\n")
+            } else {
+                errors.add(GenError(m.start, m.end, b.error))
+                written.add("$sig {\n        fail(\"not generated\")\n    }\n")
+            }
+        }
+        for h in w.helpers {
+            written.add(h)
+        }
+        out.append("\n// Generated for `@Mapper` on `$name` (chapter 24.11).\npub class ${name}Impl() : $name {\n${written.join("\n")}}\n")
+    }
+    return MapperClasses(out.build(), errors)
+}

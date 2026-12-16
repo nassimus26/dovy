@@ -5,6 +5,7 @@
 //! requirements, resolution, the lock file, the cache and the Git client.
 
 pub mod archive;
+pub mod features;
 pub mod git;
 pub mod lock;
 pub mod manifest;

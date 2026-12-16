@@ -154,6 +154,17 @@ testkit = "github.com/acme/testkit@1.2"                         # for tests only
 <tr><td><code>dovy fetch</code></td><td>Downloads everything locked, for offline work (<code>--offline</code> then uses only the cache)</td></tr>
 <tr><td><code>dovy vendor</code></td><td>Copies every dependency's source into <code>vendor/</code></td></tr>
 </table></div>
+<h2 id="optional-parts-of-a-library">Optional parts of a library</h2>
+<p>A library can keep parts of itself optional, as *features* named in its <code>dovy.toml</code>, so a program pays only for what it uses. You ask for them where you declare the dependency:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+postgres = { version = "0.9", features = ["tls"] }         # what it enables by default, and `tls`
+json     = { version = "1.4", default-features = false }   # only what you ask for</code></pre></div>
+<p><code>dovy add postgres --features tls</code> writes the first line. In the library, the optional code sits behind <code>@When(feature = "tls")</code>, and its manifest declares the feature:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[features]
+default = ["pool"]
+pool = []
+tls = []</code></pre></div>
+<p>A library is compiled once for the whole program, with every feature that any package asks of it. Asking for a feature it does not have is an error that lists the ones it has.</p>
 <h2 id="libraries-from-other-languages">Libraries from other languages</h2>
 <p>Dovy calls C, Python and Java libraries directly, and <code>dovy.toml</code> declares them in their own sections. <code>dovy</code> resolves and pins them in the same lock file:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[c-dependencies]
@@ -174,6 +185,7 @@ numpy = "&gt;=2.0"</code></pre></div>
 <li><a href="#a-dependency-of-your-own">A dependency of your own</a></li>
 <li><a href="#dependencies-from-git">Dependencies from Git</a></li>
 <li><a href="#the-lock-file">The lock file</a></li>
+<li><a href="#optional-parts-of-a-library">Optional parts of a library</a></li>
 <li><a href="#libraries-from-other-languages">Libraries from other languages</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>

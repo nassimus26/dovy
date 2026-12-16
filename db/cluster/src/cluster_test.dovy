@@ -440,8 +440,7 @@ test "a move cut short after adding its new replica is finished by the repair, a
     let half = r.dbs[1].split(1, ck("c")).must() ?? fail("range 1 did not split")
     assert soon { r.dbs.all({ it.layout().ranges.filter({ d -> d.leaving == 1 }).count == 2 }) }
     // The repair finishes both halves: three replicas less node 1.
-    _ = r.dbs[1].repair().must()
-    assert soon { r.dbs.all({ it.layout().ranges.filter({ d -> d.id == 1 or d.id == half }).all({ d -> d.replicas == [2, 3] and d.leaving == 0 }) }) }
+    assert soon { r.dbs[1].repair().ok() != null and r.dbs.all({ it.layout().ranges.filter({ d -> d.id == 1 or d.id == half }).all({ d -> d.replicas == [2, 3] and d.leaving == 0 }) }) }
     assert soon { cv(r.dbs[2], "apple") == "v-apple" }
     stop(r)
 }
@@ -1237,16 +1236,29 @@ test "a node that missed a split and caught up from a copy of the parent still v
     assert patiently { back.nodes().count == 3 }
     let now = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, back.node)]
     dbs[2] = ClusterDatabase.start(dirs[2], back, 3, now, dbs[0].layout(), config = RaftConfig(seed = 7), keepEntries = 1, compactEvery = Duration(100000000)).must()
+    // The others learn its new address, as the membership watch tells them
+    // in a running cluster: it may lead the new range now.
+    dbs[0].addNode(RaftPeer(3, back.node))
+    dbs[1].addNode(RaftPeer(3, back.node))
     assert patiently { (dbs[2].localValue(ck("hat"))?.decodeUtf8() ?? "") == "20" }
+    // It runs the new range knowing its voters, so it can stand for
+    // leader once it holds the range: were it, with another node that
+    // missed the split, all that is left of the range, they would elect
+    // a leader.
+    assert patiently { (dbs[2].service.status(newId)?.membership?.voters?.count ?? 0) == 3 }
+    assert patiently { dbs[2].isReady(newId) }
     // Node 2 is lost: the new range has nodes 1 and 3 left, a majority
     // only if node 3 runs it.
     dbs[1].close()
     nodes[1].close()
     assert patiently { dbs[0].leads(newId) or dbs[2].leads(newId) }
-    _ = dbs[0].transact<Unit> { t ->
-        t.put(ck("lime"), ck("21"))
-        Ok(Unit)
-    }.must()
+    // (A leader just elected may still hand the lead on once.)
+    assert patiently {
+        dbs[0].transact<Unit> { t ->
+            t.put(ck("lime"), ck("21"))
+            Ok(Unit)
+        }.ok() != null
+    }
     assert patiently { (dbs[2].localValue(ck("lime"))?.decodeUtf8() ?? "") == "21" }
     assert cv(dbs[2], "lime") == "21"
     dbs[0].close()

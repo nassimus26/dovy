@@ -129,7 +129,7 @@ utils    = { path = "../utils" }
 - **Exactly one of** `version`, `tag`, `branch` or `rev` selects what to build. With none, the newest version tag is used and written into the manifest.
 - **Repository URLs.** `github.com/owner/repo` is short for `https://github.com/owner/repo`. Any Git host works with a full `https://` or SSH URL: GitLab, Bitbucket, GitHub Enterprise and self-hosted servers. Plain `http://` and `git://` are refused.
 - **A repository may hold several packages.** `dir` names the directory of the package's `dovy.toml`. The default is the repository root.
-- `features`, `optional = true`, `link` and `load` ([12.5](#125-kinds-of-output)) apply to every form.
+- `features`, `default-features = false`, `optional = true`, `link` and `load` ([12.5](#125-kinds-of-output)) apply to every form. `features` lists the features of the dependency this project asks for, and `default-features = false` leaves out its `default` list ([12.7](#127-features-and-conditional-compilation)).
 
 ### Versions are Git tags
 
@@ -338,9 +338,35 @@ fun trace(event: String) {}
 
 A name or a value `@When` does not know, such as `os = "linx"`, is a compile error rather than code that is silently never compiled. Code excluded by `@When` is still parsed, and its syntax errors are reported, so it cannot rot unnoticed; it is not type-checked, since it may call what exists only on its own target. Excluded code is left out before anything else reads the file, so two declarations of one name for different targets do not clash.
 
-A feature is enabled by `--features a,b` on the command line or by the `default` list of `[features]`, which `--no-default-features` leaves out; each feature enables the features it lists, and `dep/feature` names a feature of a dependency. Naming a feature that `[features]` does not declare is an error listing the declared ones. Compile-time code reads the build through the prelude: `Feature.enabled("search")`, `Target.os()` (`linux`, `macos`, `windows`, `wasi`, `web`) and `Target.arch()` (`x64`, `arm64`, `wasm32`), in a constant, an annotation's argument such as `@Component(when = ...)` (24.4), a `comptime` block, or the condition of a `comptime if` (13.4), which compiles only the branch the build takes: `comptime if Target.os() == "windows" { ... } else { ... }`; they describe the build, so calling them from run-time code is a compile error.
+A feature is enabled by `--features a,b` on the command line or by the `default` list of `[features]`, which `--no-default-features` leaves out; each feature enables the features it lists, and `dep/feature` names a feature of a dependency. Naming a feature that `[features]` does not declare is an error listing the declared ones.
 
-Status: `[features]`, `--features`, `--no-default-features`, `Feature.enabled`, `Target.os()` and `Target.arch()` are implemented, and used by `@Component(when = ...)`. `@When` is implemented on declarations, imports and members, with every condition above (`run/conditional_compilation.dovy`, `errors/conditional_compilation.dovy`). Not yet: features of dependencies, and an import left out by `@When` still counts when `dovy` resolves the project's dependencies.
+### Features of dependencies
+
+A package's features are its own. `[features]` of its manifest says which exist, and its code reads only those: `feature = "tls"` in the package `postgres` asks whether `postgres` was built with its `tls`, whatever the program's features are called. The command line and the `default` list choose the features of the project being built. Its dependencies get theirs from the packages that depend on them:
+
+```toml
+[dependencies]
+postgres = { version = "0.9", features = ["tls"] }                 # its defaults, and `tls`
+json     = { version = "1.4", default-features = false }           # none but those asked for
+metrics  = "1.2"
+
+[features]
+default = ["json-fast"]
+json-fast = ["json/simd"]         # enabling `json-fast` here enables `simd` of `json`
+tracing   = ["metrics/tracing"]
+```
+
+- `features = [...]` in the entry of a dependency enables those features of it, always.
+- `key/feature` in a feature of this package enables that feature of the dependency imported as `key`, when the feature of this package is enabled.
+- The dependency's `default` list is enabled too, unless the entry says `default-features = false`.
+
+A package is compiled once for a build, however many packages depend on it, so it gets the union of what its dependents ask for: a feature is on when any of them asks for it, and the `default` list is left out only when all of them say `default-features = false`. Features therefore only add: a feature must never remove or change what the package offers without it, since another dependent may count on that. The members of a workspace are each built with their own choice, like projects apart ([12.6](#126-workspaces)), and `--features` names features of each member it builds.
+
+`dovy` checks the names when it reads the manifests: what a feature lists must be a feature of the same package or `key/feature` of one of its dependencies, and asking a dependency for a feature it does not declare is an error that names the package and lists its features. A feature's name is letters, digits, `_` and `-`, starting with a letter. Changing the features of a build rebuilds what reads them and nothing else.
+
+Compile-time code reads the build through the prelude: `Feature.enabled("search")`, `Target.os()` (`linux`, `macos`, `windows`, `wasi`, `web`) and `Target.arch()` (`x64`, `arm64`, `wasm32`), in a constant, an annotation's argument such as `@Component(when = ...)` (24.4), a `comptime` block, or the condition of a `comptime if` (13.4), which compiles only the branch the build takes: `comptime if Target.os() == "windows" { ... } else { ... }`; they describe the build, so calling them from run-time code is a compile error.
+
+Status: `[features]`, `--features`, `--no-default-features`, `Feature.enabled`, `Target.os()` and `Target.arch()` are implemented, and used by `@Component(when = ...)`. `@When` is implemented on declarations, imports and members, with every condition above (`run/conditional_compilation.dovy`, `errors/conditional_compilation.dovy`). Features of dependencies are implemented in both compilers: `features` and `default-features` of an entry, `key/feature`, the union over dependents and the checks above. Not yet: `optional = true` is read and has no effect (the dependency is always part of the build), and an import left out by `@When` still counts when `dovy` resolves the project's dependencies.
 
 ## 12.8 Editions
 

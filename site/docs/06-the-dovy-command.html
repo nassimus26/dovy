@@ -140,7 +140,7 @@
 <tr><td><code>--explain</code></td><td>Writes what the optimizer did, line by line, and why it did not</td></tr>
 <tr><td><code>--size-report</code></td><td>Lists what the binary contains and why each part is there</td></tr>
 <tr><td><code>--timings</code></td><td>Says how long each phase of the build took</td></tr>
-<tr><td><code>--features a,b</code> / <code>--no-default-features</code></td><td>Chooses the project's features</td></tr>
+<tr><td><code>--features a,b</code> / <code>--no-default-features</code></td><td>Chooses the project's features (those of a dependency are chosen in <code>dovy.toml</code>)</td></tr>
 <tr><td><code>--offline</code></td><td>Uses only the cache and <code>vendor/</code>, never the network</td></tr>
 </table></div>
 <h3 id="working-on-a-service-run-watch-and-tasks">Working on a service: <code>run --watch</code> and tasks</h3>
@@ -279,6 +279,14 @@ dev = "run --watch"</code></pre></div>
 <tr><td><code>[java-dependencies]</code></td><td>Maven packages</td></tr>
 </table></div>
 <p>Code reads the features of the build at compile time, with <code>Feature.enabled(name)</code>, and the target with <code>Target.os()</code> and <code>Target.arch()</code>: in a constant, in <code>@Component(when = ...)</code>, or in the condition of a <code>comptime if</code>, which compiles only the branch the build takes. <code>dovy build --features search</code> turns a feature on; <code>--no-default-features</code> leaves out the <code>default</code> list.</p>
+<p>A package's features are its own, and a dependency gets its features from the packages that use it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[dependencies]
+postgres = { version = "0.9", features = ["tls"] }         # its defaults, and `tls`
+json     = { version = "1.4", default-features = false }   # only what is asked for
+
+[features]
+fast = ["json/simd"]     # `--features fast` also enables `simd` of `json`</code></pre></div>
+<p>A dependency is compiled once, with every feature any of its users asks for, so a feature should only add to a package. Asking for a feature the dependency does not declare is an error that lists the ones it has. <code>dovy add postgres --features tls</code> writes the entry for you.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">const SEARCH: Bool = Feature.enabled("search")
 
 fun storage(): String {

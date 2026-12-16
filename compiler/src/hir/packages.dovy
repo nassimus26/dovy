@@ -44,6 +44,10 @@ pub value ProjectScope(
     pythonModule: Bool,
     depKeys: List<String>,
     depPrefixes: List<String>,
+    // The features enabled in a dependency (12.7): those its dependents
+    // ask for. The first project's are those of the build
+    // (`Layout.features`).
+    features: List<String>,
 )
 
 // The system and processor this compiler was built for.
@@ -56,6 +60,19 @@ pub class Layout {
     pub var packages: List<String> = []
     pub var fileScope: List<Int> = []
     pub var scopes: List<ProjectScope> = []
+
+    // The features enabled in `file`: its package's (12.7). A dependency
+    // has the features its dependents ask for, not the build's.
+    pub fun featuresIn(file: Int): List<String> {
+        if file >= 0 and file < fileScope.count {
+            let scope = fileScope[file]
+            if scope > 0 and scope < scopes.count {
+                return scopes[scope].features
+            }
+        }
+        return features
+    }
+
     // A library has no `fun main`.
     pub var library: Bool = false
     // As `dovy test` checks it (chapter 19): each `test` block is a

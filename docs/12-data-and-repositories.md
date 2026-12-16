@@ -456,6 +456,153 @@ Err(`Customer` has no relation `friends`)
 Err(the row of `orders` with the key 1 was changed since it was read)
 ```
 
+## Versions, timestamps, soft deletes and tenants
+
+The features other ORMs grew one by one are annotations on the row type, and each one only changes the SQL the repository writes, which `dovy db queries` shows:
+
+- `@Version` (an `Int`) makes `update` and `save` refuse a row that changed since it was read (`Err(Conflict)`), and `save` returns the row with its new version. `remove(x)` deletes the row as it was read, with the same check.
+- `@CreatedAt` and `@UpdatedAt` (`Instant`) are written by `insert` and by every update; `@CreatedBy` and `@UpdatedBy` take the user given to `db.asAuditor(user) { ... }`.
+- A method marked `@BeforeInsert`, `@BeforeUpdate` or `@BeforeWrite` returns the row to write, so normalizing or refusing a row is ordinary code (`internal`, so the generated class can call it).
+- `@SoftDelete` with a `@DeletedAt` field makes `delete` mark the row, every generated read skip it, and adds `restore`, `purge` and `allDeleted`.
+- `@TenantId` keeps every generated query to the tenant of `db.forTenant(t) { ... }`; with no tenant in context, the repository refuses to run.
+
+```kotlin dovy
+import sql
+import sql.{Crud, Migration}
+import time.{Instant}
+
+@Table("accounts")
+@SoftDelete
+value Account(
+    @Id id: Int,
+    owner: String,
+    balance: Int,
+    @Version version: Int = 0,
+    @CreatedAt createdAt: Instant = Instant(0),
+    @UpdatedAt updatedAt: Instant = Instant(0),
+    @UpdatedBy updatedBy: String? = null,
+    @DeletedAt deletedAt: Instant? = null,
+) {
+    @BeforeWrite
+    internal fun trimmed(): Account = self.copy(owner = owner.trim())
+}
+
+@Repository
+trait AccountRepo : Crud<Account, Int> {
+    fun findByOwnerStartingWith(prefix: String): Result<List<Account>>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table accounts (id integer primary key, owner text, balance integer, version integer, createdAt integer, updatedAt integer, updatedBy text, deletedAt integer)")])?
+    let accounts: any AccountRepo = AccountRepoImpl(db)
+    let a = accounts.insert(Account(1, " Ada ", 10))?
+    let b = db.asAuditor("bob") { accounts.save(a.copy(balance = 25)) }?
+    print("'${b.owner}' v${b.version} by ${b.updatedBy}")
+    print(accounts.update(a.copy(balance = 99)))
+    print(accounts.remove(a))
+    print(accounts.delete(1)?)
+    print("${accounts.count()?} ${(accounts.allDeleted()?).map { it.owner }}")
+    print(accounts.restore(1)?)
+    print((accounts.findByOwnerStartingWith("A")?).map { "${it.owner} ${it.balance}" })
+    return Ok(())
+}
+```
+
+```text
+'Ada' v1 by bob
+Err(the row of `accounts` with the key 1 was changed since it was read)
+Err(the row of `accounts` with the key 1 was changed since it was read)
+true
+0 [Ada]
+true
+[Ada 25]
+```
+
+## Bulk writes, aggregates and keyset pages
+
+A typed query can change or delete every row it selects in one statement, with `set { field }.to { value }` read into SQL like `filter`, bumping `@Version` and setting `@UpdatedAt`; `sum`, `sumInt`, `avg`, `min` and `max` aggregate a column; and `after { key }` reads the rows after a key in the query's order, a page that costs the same however deep it is:
+
+```kotlin dovy
+import sql
+import sql.{Crud, Migration}
+
+@Table("items")
+value Item(@Id id: Int, name: String, price: Int, stock: Int, @Version version: Int = 0)
+
+@Repository
+trait ItemRepo : Crud<Item, Int> {
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table items (id integer primary key, name text, price integer, stock integer, version integer)")])?
+    let items: any ItemRepo = ItemRepoImpl(db)
+    items.insertAll([Item(1, "pen", 3, 0), Item(2, "ink", 8, 5), Item(3, "pad", 5, 0), Item(4, "cap", 2, 9)])?
+    let limit = 4
+    print(items.query().filter { it.price > limit }.set { it.price }.to { it.price + 1 }.update()?)
+    print(items.query().filter { it.stock == 0 }.delete()?)
+    print("${items.query().sumInt { it.stock }?} ${items.query().avg { it.price }?} ${items.query().max { it.price }?}")
+    let last = 2
+    print((items.query().orderBy { it.id }.after { last }.limit(10).list()?).map { "${it.name} v${it.version}" })
+    return Ok(())
+}
+```
+
+```text
+2
+2
+14 5.5 9
+[cap v0]
+```
+
+## Mapping to DTOs
+
+A `@Mapper` trait does what MapStruct does in Java, at compile time: each method without a body copies its source into its result, field by field, with `@Map` rules for renamed fields (`"customerName = customer.name"`) and computed ones (`"lineCount = countLines()"`), the mapper's own methods for nested values and lists, and `@Ignore` for fields left to their defaults. A field nothing gives is a compile error naming it, so a field added to the result cannot be forgotten. A `@Target` parameter is the value to update: the result is its copy with the other parameters' fields.
+
+```kotlin dovy
+@Mapper
+trait OrderMapper {
+    @Map("customerName = customer.name", "lineCount = countLines()")
+    @Ignore("note")
+    fun toDto(o: Order): OrderDto
+
+    @Map("label = describe()")
+    fun toLine(l: Line): LineDto
+
+    fun applied(p: Patch, @Target o: Order): Order
+
+    fun countLines(o: Order): Int = o.lines.count
+
+    fun describe(l: Line): String = "${l.qty} x ${l.item}"
+}
+
+value Customer(name: String, email: String)
+
+value Line(item: String, qty: Int)
+
+value Order(id: Int, customer: Customer, lines: List<Line>, note: String)
+
+value LineDto(item: String, qty: Int, label: String = "")
+
+value OrderDto(id: Int, customerName: String, lines: List<LineDto>, lineCount: Int, note: String = "none")
+
+value Patch(note: String)
+
+fun main() {
+    let m = OrderMapperImpl()
+    let o = Order(7, Customer("Ada", "ada@example.org"), [Line("pen", 2), Line("ink", 1)], "rush")
+    let d = m.toDto(o)
+    print("${d.id} ${d.customerName} ${d.lineCount} ${d.note} ${d.lines.map { it.label }}")
+    print(m.applied(Patch("call first"), o).note)
+}
+```
+
+```text
+7 Ada 2 none [2 x pen, 1 x ink]
+call first
+```
+
 ## Transactions
 
 `@Transactional` on a method commits when it returns `Ok` and rolls back on `Err`. A transactional method called inside another joins it; `Propagation.Nested` makes a savepoint, `readOnly = true` refuses writes, and `Propagation.Mandatory` requires a transaction around it.
