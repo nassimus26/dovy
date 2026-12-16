@@ -198,6 +198,32 @@ pub shared class StreamServer(internal listener: TcpListener, internal broker: B
         scope.spawn { me.acceptAll() }
         scope.spawn { me.housekeeping() }
         scope.spawn { me.keepTransactions() }
+        scope.spawn { me.keepCompacted() }
+    }
+
+    // The log cleaner, as often as retention runs.
+    internal fun keepCompacted() {
+        while not stopped() {
+            sleep(broker.options.retentionCheck)
+            _ = compactAll(broker)
+        }
+    }
+
+    // Make topic `name` with `partitions` partitions and Kafka's topic
+    // settings `configs` (`cleanup.policy`, `retention.ms`...).
+    pub fun createTopic(name: String, partitions: Int = 1, configs: Map<String, String> = Map()): Result<Unit, StreamError> {
+        let code = makeTopic(broker, name, partitions, configs)
+        if code != ERR_NONE {
+            return Err(StreamError("topic $name not made: error $code"))
+        }
+        return Ok(())
+    }
+
+    // Clean the compacted topics now, however dirty: the batches rewritten
+    // and the records removed.
+    pub fun compactNow(): (Int, Int) {
+        let c = compactAll(broker, force = true)
+        return (c.batches, c.removed)
     }
 
     // The transaction coordinator's round, every second: transactions
@@ -367,6 +393,9 @@ internal fun applyRetention(b: Broker) {
     let now = __clockWallNanos() / 1000000
     let link = b.link()
     for t in b.topics.list() {
+        if not t.deletes {
+            continue
+        }
         for p in t.partitions {
             if link == null {
                 let writes = p.trim(t.retentionMs, t.retentionBytes, -1, now)
@@ -1916,3 +1945,6 @@ internal fun txnOffsetCommit(b: Broker, h: Header, r: Reader): Bytes {
     }
     return w.toBytes()
 }
+
+// `createTopic`, under a name `StreamServer.createTopic` does not hide.
+internal fun makeTopic(b: Broker, name: String, partitions: Int, configs: Map<String, String>): Int = createTopic(b, name, partitions, configs)

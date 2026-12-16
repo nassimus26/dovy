@@ -13,6 +13,9 @@ internal value Topic(internal name: String, internal partitions: List<Partition>
     internal get retentionMs: Int = (configs["retention.ms"]?.toInt()) ?? DEFAULT_RETENTION_MS
     internal get retentionBytes: Int = (configs["retention.bytes"]?.toInt()) ?? -1
     internal get compacted: Bool = (configs["cleanup.policy"] ?? "delete").contains("compact")
+    // Whether retention deletes old batches: "delete", alone or with
+    // "compact".
+    internal get deletes: Bool = (configs["cleanup.policy"] ?? "delete").contains("delete")
 }
 
 // A topic name Kafka accepts: 1 to 249 of `a-z A-Z 0-9 . _ -`, not "."

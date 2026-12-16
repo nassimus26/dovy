@@ -196,6 +196,8 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     var producers: Map<Int, ProducerState> = Map()
     var aborted = List<AbortedTxn>()
     var waiters = List<Channel<Int>>()
+    // The log cleaner has cleaned below this offset since the start.
+    var cleanedTo = 0
 
     internal get logEnd: Int = next
     internal get logStart: Int = start
@@ -522,6 +524,51 @@ internal shared class Partition(internal db: Database, internal topic: String, i
 
     internal fun replicaList(): List<Int> = replicas
 
+    // What the log cleaner works from.
+    internal fun cleanView(): CleanView = CleanView(entries, lastStable(), aborted, cleanedTo)
+
+    // Put the cleaner's batches in place of those with the same base (a
+    // null batch deletes it), skipping any retention dropped meanwhile.
+    @ParksLocked
+    internal fun replaceBatches(changes: List<(Entry, Bytes?)>, upTo: Int) {
+        var byBase: Map<Int, (Entry, Bytes?)> = Map()
+        for c in changes {
+            byBase[c.0.base] = c
+        }
+        var writes = List<Change>()
+        var kept = List<Entry>()
+        var size = 0
+        for e in entries {
+            let c = byBase[e.base]
+            if c == null {
+                kept.add(e)
+                size += e.size
+                continue
+            }
+            let (ne, nb) = c
+            if nb == null {
+                writes.add(Change(batchKey(topic, index, e.base), null))
+                writes.add(Change(indexKey(topic, index, e.base), null))
+            } else {
+                writes.add(Change(batchKey(topic, index, e.base), nb))
+                writes.add(Change(indexKey(topic, index, e.base), encodeEntry(ne)))
+                kept.add(ne)
+                size += ne.size
+            }
+        }
+        if not writes.isEmpty {
+            match db.applyWrites(writes, false) {
+                Ok(_) -> {}
+                Err(_) -> return
+            }
+        }
+        entries = kept
+        bytes = size
+        if upTo > cleanedTo {
+            cleanedTo = upTo
+        }
+    }
+
     internal fun setReplicas(rs: List<Int>) {
         replicas = rs
     }
@@ -546,6 +593,9 @@ internal fun keysOf(db: Database, topic: String, partition: Int): List<Change> {
     }
     return writes
 }
+
+// What the log cleaner reads of a partition.
+internal value CleanView(internal entries: List<Entry>, internal lastStable: Int, internal aborted: List<AbortedTxn>, internal cleanedTo: Int)
 
 // What a fetch reads from a partition.
 internal value ReadPlan(
