@@ -987,11 +987,15 @@ that compares their dumps.
    suites: memory note dovy-stream.md. Benchmark against Kafka 4.4.0
    (16 Dec, `bench/stream`: kafka.sh, dovy.sh, run.sh, chart.py; summary in
    `bench/results/2026-12-16-stream-vs-kafka-linux-x64.json`, chart on
-   ecosystem.html#stream): producers at 5 to 18% of Kafka and slowing as
-   the store grows (even one node with `--no-sync`), consumers 55 to 97%.
-   Left (5.3 at 95%): find and fix that producer slowdown (single node, so
-   not Raft; ~40% of broker CPU was the runtime's carrier spinning), then
-   rerun the benchmark; finish the docs.
+   ecosystem.html#stream). First run: producers 5 to 18% of Kafka and
+   slowing as the store grew; perf showed Dovy-DB merging tables inside
+   the write path (`Db.flush` -> `compactTiers`) and software CRC-32C.
+   Fixed: `dovy_rt_crc32c` uses SSE 4.2 / Arm CRC; `dovy-stream` opens its
+   DB with `Options(memtableBytes = 64 MiB, maxTables = 10)`. Rerun: one
+   node producers 33 to 79% of Kafka, steady; three nodes 12 to 24%;
+   consumers 74 to 91%. Left (5.3 at 95%): merge tables off the write
+   path (a background fiber reopening tables by path; Sst objects can't be
+   shared), the per-record cost on a cluster, finish the docs.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
