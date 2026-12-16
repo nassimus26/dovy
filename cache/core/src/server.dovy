@@ -62,6 +62,8 @@ pub value CacheError(pub detail: String) : Error {
 // A running server.
 pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, internal hub: Hub, internal host: String, internal password: String?) : Closeable {
     let scope = TaskScope()
+    // The node's users, `default` holding `requirepass`.
+    internal let acl: Acl = aclWith(password)
     let open = Clients()
     let cell = LinkCell()
 
@@ -84,7 +86,12 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         let s = server.scope
         s.spawn { server.acceptAll() }
         let st = store
-        s.every(100ms) { st.expireCycle() }
+        let cl = server.open
+        let h = server.hub
+        s.every(100ms) {
+            st.expireCycle()
+            deliverAll(st, cl, h)
+        }
         return Ok(server)
     }
 
@@ -185,10 +192,10 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
                     let clients = open
                     let st = store
                     let h = hub
-                    let pass = password
+                    let users = acl
                     let l = cell.get()
                     scope.spawn {
-                        let conn = Connection(id, tcp, st, h, clients, pass, l)
+                        let conn = Connection(id, tcp, st, h, clients, users, l)
                         conn.serve()
                         h.dropClient(id)
                         clients.remove(id)
@@ -233,6 +240,8 @@ pub value ClientInfo(pub id: Int, pub addr: String, pub name: String, pub db: In
 internal shared class Clients() {
     var streams: Map<Int, TcpStream> = Map()
     var infos: Map<Int, ClientInfo> = Map()
+    var protos: Map<Int, Int> = Map()
+    var sinks: Map<Int, Sink> = Map()
     var closed = false
 
     internal fun add(id: Int, t: TcpStream, addr: String): Bool {
@@ -247,7 +256,23 @@ internal shared class Clients() {
     internal fun remove(id: Int) {
         _ = streams.remove(id)
         _ = infos.remove(id)
+        _ = protos.remove(id)
+        _ = sinks.remove(id)
     }
+
+    internal fun setSink(id: Int, s: Sink) {
+        if streams.containsKey(id) {
+            sinks[id] = s
+        }
+    }
+
+    internal fun sink(id: Int): Sink? = sinks[id]
+
+    internal fun setProto(id: Int, proto: Int) {
+        protos[id] = proto
+    }
+
+    internal fun protoOf(id: Int): Int = protos[id] ?? 2
 
     internal fun update(info: ClientInfo) {
         if infos.containsKey(info.id) {
@@ -267,6 +292,57 @@ internal shared class Clients() {
         }
         closed = true
         return true
+    }
+}
+
+// The channel RESP2 clients hear invalidations on, through REDIRECT.
+const INVALIDATE_CHANNEL: Bytes = "__redis__:invalidate".bytes()
+
+// The writing end of a connection. Its lock orders what goes out: the
+// invalidations other clients' writes caused come before the replies
+// written after them, and those this connection's own commands caused
+// after the replies, as Redis sends them.
+internal shared class Sink(let tcp: TcpStream) {
+    // Writes made, which also gives the sink the lock that orders them.
+    var writes = 0
+
+    @ParksLocked
+    internal fun send(outbox: Outbox, hub: Hub, id: Int, proto: Int, data: Bytes): Bool {
+        writes += 1
+        let mine = if outbox.waiting.load() > 0 { outbox.takeFor(id) } else { [] }
+        var before = ByteBuffer()
+        var after = ByteBuffer()
+        if mine.count > 0 {
+            let sub = hub.subscriberOn(id, INVALIDATE_CHANNEL)
+            for inv in mine {
+                let keys = inv.keys
+                let payload = if keys == null { Reply.Nil } else { Reply.Array(keys.map { Reply.Bulk(it) }) }
+                let buf = if inv.from == id { after } else { before }
+                if sub != null {
+                    encode(buf, Reply.Push([bulkText("message"), Reply.Bulk(INVALIDATE_CHANNEL), payload]), sub.proto)
+                } else if proto == 3 {
+                    encode(buf, Reply.Push([bulkText("invalidate"), payload]), 3)
+                }
+            }
+        }
+        if before.count == 0 and after.count == 0 {
+            return data.count == 0 or tcp.write(data).ok() != null
+        }
+        let all = before.toBytes() + data + after.toBytes()
+        return tcp.write(all).ok() != null
+    }
+}
+
+// Sends every waiting invalidation message (those keys that expired
+// caused, which no command's reply carries out).
+internal fun deliverAll(store: Store, clients: Clients, hub: Hub) {
+    let ob = store.outbox
+    if ob.waiting.load() == 0 {
+        return
+    }
+    for to in ob.targets() {
+        let sk = clients.sink(to) ?? continue
+        _ = sk.send(ob, hub, to, clients.protoOf(to), Bytes.empty())
     }
 }
 
@@ -300,6 +376,15 @@ pub shared class Hub() {
                 shards = t
             }
         }
+    }
+
+    // Client `id`, when it listens to `channel`.
+    internal fun subscriberOn(id: Int, channel: Bytes): Subscriber? {
+        let ids = channels[channel] ?? return null
+        if not ids.contains(id) {
+            return null
+        }
+        return subscribers[id]
     }
 
     // Subscribes a client; how many subscriptions of that family it has.
@@ -409,7 +494,7 @@ pub fun publish(hub: Hub, channel: Bytes, message: Bytes, shard: Bool): Int {
 }
 
 // One client's connection, owned by its fiber.
-internal class Connection(internal id: Int, internal tcp: TcpStream, internal store: Store, internal hub: Hub, internal clients: Clients, internal password: String?, internal link: CacheLink? = null) {
+internal class Connection(internal id: Int, internal tcp: TcpStream, internal store: Store, internal hub: Hub, internal clients: Clients, internal acl: Acl, internal link: CacheLink? = null) {
     var subscriptions = 0
     var db = 0
     var proto = 2
@@ -417,6 +502,20 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     var libName = ""
     var libVersion = ""
     var authenticated = false
+    // The ACL user this connection runs as, as of `aclVersion`, and
+    // whether it may run everything unchecked.
+    var userName = "default"
+    var aclVersion = -1
+    var aclUser: AclUser? = null
+    var unchecked = true
+    // CLIENT TRACKING: this connection's tracker, its OPTIN/OPTOUT mode,
+    // CLIENT CACHING's answer for the next command, and whether the keys
+    // of the command running now are remembered for it.
+    var tracker: Tracker? = null
+    var optin = false
+    var optout = false
+    var caching = false
+    var remember = false
     var inMulti = false
     // READONLY: in a cluster, reads of a slot whose group this node keeps a
     // replica of are answered here, as a Redis replica answers them.
@@ -430,9 +529,13 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     var early = Bytes.empty()
     let out = ByteBuffer()
     let address = addressOf(tcp)
+    // Every write of replies and invalidation messages goes through it, so
+    // they reach the client in the order they happened.
+    let sink = Sink(tcp)
 
     internal fun serve() {
-        authenticated = password == null
+        clients.setSink(id, sink)
+        authenticated = defaultOpen()
         var buf = Bytes.empty()
         var at = 0
         while not quitting {
@@ -463,7 +566,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                             }
                         }
                         if batch.count > 1 {
-                            for r in store.runBatch(db, batch, proto, specs) {
+                            for r in store.runBatch(db, batch, proto, specs, id) {
                                 reply(r)
                             }
                             continue
@@ -541,6 +644,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         }
         _ = flush()
         store.unwatch(watched)
+        stopTracking()
     }
 
     // A command the store runs as it is, with nothing of the connection's
@@ -555,7 +659,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     // In a cluster, the group a plain write goes to when it may share an
     // entry with the writes around it; 0 otherwise.
     fun clusterGroup(l: CacheLink, a: List<Bytes>): Int {
-        if inMulti or subscriptions > 0 or not authenticated {
+        if inMulti or subscriptions > 0 or not authenticated or not aclFree() {
             return 0
         }
         let spec = lookupCommand(a[0]) ?? return 0
@@ -574,7 +678,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     // The spec of a command that may run in a batch, or null.
     fun batchable(a: List<Bytes>): CommandSpec? {
-        if link != null or inMulti or subscriptions > 0 or not authenticated {
+        if link != null or inMulti or subscriptions > 0 or not authenticated or tracker != null or not aclFree() {
             return null
         }
         let spec = lookupCommand(a[0]) ?? return null
@@ -597,12 +701,24 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     }
 
     fun flush(): Bool {
-        if out.count == 0 {
+        let ob = store.outbox
+        if ob.trackers.load() == 0 {
+            if out.count == 0 {
+                return true
+            }
+            let b = out.toBytes()
+            out.clear()
+            return tcp.write(b).ok() != null
+        }
+        if ob.waiting.load() > 0 {
+            deliver()
+        }
+        if out.count == 0 and ob.waiting.load() == 0 {
             return true
         }
         let b = out.toBytes()
         out.clear()
-        return tcp.write(b).ok() != null
+        return sink.send(ob, hub, id, proto, b)
     }
 
     fun info(lastCommand: String): ClientInfo = ClientInfo(id, address, name, db, lastCommand, libName, libVersion)
@@ -610,6 +726,10 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     internal fun handle(a: List<Bytes>): Reply {
         let cmd = text(a[0]).lower()
         let r = handleCommand(a, cmd)
+        // CLIENT CACHING's answer holds for the next command only.
+        if caching and cmd != "client" and not inMulti {
+            caching = false
+        }
         // How many channels the connection listens to changes only by its
         // own commands: counted again after those, not asked each time.
         if cmd.endsWith("subscribe") or cmd == "reset" or cmd == "hello" {
@@ -622,6 +742,15 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if not authenticated and cmd != "auth" and cmd != "hello" and cmd != "quit" and cmd != "reset" {
             return Reply.Error("NOAUTH Authentication required.")
         }
+        let refused = aclDenied(a, cmd)
+        if refused != null {
+            if inMulti {
+                multiFailed = true
+            }
+            return refused
+        }
+        let t = tracker
+        remember = t != null and not t.bcast and (if optin { caching } else if optout { not caching } else { true })
         // In RESP2, a subscribed connection only subscribes, unsubscribes,
         // pings and quits.
         if proto == 2 and subscriptions > 0 and not ["subscribe", "unsubscribe", "psubscribe", "punsubscribe", "ssubscribe", "sunsubscribe", "ping", "quit", "reset"].contains(cmd) {
@@ -687,6 +816,21 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 OK
             }
             "auth" -> auth(a)
+            "acl" -> aclCommand(a)
+            "config" -> {
+                let r = run(a, cmd)
+                // `requirepass` is the default user's password.
+                if not isError(r) and a.count >= 4 and word(a[1]) == "SET" {
+                    var i = 2
+                    while i + 1 < a.count {
+                        if text(a[i]).lower() == "requirepass" {
+                            acl.requirePass(text(a[i + 1]))
+                        }
+                        i += 2
+                    }
+                }
+                r
+            }
             "client" -> client(a)
             "multi" -> {
                 if inMulti {
@@ -774,7 +918,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             endMulti()
             return r
         }
-        let (r, newDb) = store.exec(db, forStore, proto, watched)
+        let (r, newDb) = store.exec(db, forStore, proto, watched, id)
         endMulti()
         let results = match r {
             Array(items) -> items
@@ -809,7 +953,10 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         proto = 2
         name = ""
         replyMode = 0
-        authenticated = password == null
+        userName = "default"
+        aclVersion = -1
+        stopTracking()
+        authenticated = defaultOpen()
         return Reply.Simple("RESET")
     }
 
@@ -886,7 +1033,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 "AUTH" -> {
                     let user = r.next() ?? return syntaxError()
                     let pass = r.next() ?? return syntaxError()
-                    if not checkPassword(text(user), text(pass)) {
+                    if not checkPassword(text(user), pass, text(a[0])) {
                         return Reply.Error("WRONGPASS invalid username-password pair or user is disabled.")
                     }
                 }
@@ -900,6 +1047,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             return Reply.Error("NOAUTH HELLO must be called with the client already authenticated, otherwise the HELLO <proto> AUTH <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time")
         }
         proto = version
+        clients.setProto(id, proto)
         let n = newName
         if n != null {
             name = n
@@ -915,15 +1063,16 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         ])
     }
 
-    fun checkPassword(user: String, pass: String): Bool {
-        let p = password
-        if p == null {
-            return user == "default"
-        }
-        if (user == "default" or user == "") and pass == p {
+    // Logs in as `user` when `pass` opens it; notes a failure in ACL LOG.
+    fun checkPassword(user: String, pass: Bytes, verb: String): Bool {
+        let u = acl.state.load().users[user]
+        if u != null and u.opens(pass) {
+            userName = user
+            aclVersion = -1
             authenticated = true
             return true
         }
+        acl.note("auth", if inMulti { "multi" } else { "toplevel" }, verb, user, clientLine(info(verb.lower())).trim(), nowMillis())
         return false
     }
 
@@ -931,15 +1080,173 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if a.count < 2 or a.count > 3 {
             return wrongArity("auth")
         }
-        if password == null {
+        if a.count == 2 and defaultOpen() {
             return err("AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?")
         }
         let user = if a.count == 3 { text(a[1]) } else { "default" }
-        let pass = text(a[a.count - 1])
-        if not checkPassword(user, pass) {
+        if not checkPassword(user, a[a.count - 1], text(a[0])) {
             return Reply.Error("WRONGPASS invalid username-password pair or user is disabled.")
         }
         return OK
+    }
+
+    // The default user lets a new connection in without AUTH.
+    fun defaultOpen(): Bool {
+        let u = acl.state.load().users["default"] ?? return false
+        return u.enabled and u.nopass
+    }
+
+    // Reads the connection's user again when the users changed; false
+    // when it was deleted.
+    fun aclFresh(): Bool {
+        let st = acl.state.load()
+        if st.version == aclVersion {
+            return aclUser != null
+        }
+        aclVersion = st.version
+        let u = st.users[userName]
+        aclUser = u
+        unchecked = u?.unrestricted ?? false
+        return u != null
+    }
+
+    // Whether this connection's commands need no ACL check.
+    fun aclFree(): Bool = aclFresh() and unchecked
+
+    // The NOPERM error for a command the user may not run, noted in ACL
+    // LOG; null when it may run (or is unknown, or has the wrong number
+    // of arguments: those errors come first, as in Redis).
+    fun aclDenied(a: List<Bytes>, cmd: String): Reply? {
+        if not aclFresh() {
+            // Its user was deleted: Redis closes such connections.
+            quitting = true
+            return Reply.Error("NOPERM the user of this connection was deleted")
+        }
+        if unchecked {
+            return null
+        }
+        let u = aclUser ?? return null
+        let spec = commandSpec(cmd) ?? return null
+        if not arityOk(spec, a.count) or not knownToAcl(cmd, a) {
+            return null
+        }
+        let d = checkUser(u, cmd, a)
+        if d.kind == 0 {
+            return null
+        }
+        let reason = match d.kind {
+            1 -> "command"
+            2 -> "key"
+            else -> "channel"
+        }
+        acl.note(reason, if inMulti { "multi" } else { "toplevel" }, d.what, userName, clientLine(info(cmd)).trim(), nowMillis())
+        return Reply.Error("NOPERM ${denialText(d, userName, false)}")
+    }
+
+    // `ACL ...`
+    fun aclCommand(a: List<Bytes>): Reply {
+        let sub = word(a[1])
+        match sub {
+            "SETUSER" -> {
+                if a.count < 3 {
+                    return wrongArity("acl|setuser")
+                }
+                let name = text(a[2])
+                if name.contains(" ") or name.contains("\u{0}") {
+                    return err("Usernames can't contain spaces or null characters")
+                }
+                let e = acl.change(name, a.drop(3).map { text(it) })
+                if e != null {
+                    return err(e)
+                }
+                return OK
+            }
+            "DELUSER" -> {
+                if a.count < 3 {
+                    return wrongArity("acl|deluser")
+                }
+                let names = a.drop(2).map { text(it) }
+                if names.contains("default") {
+                    return err("The 'default' user cannot be removed")
+                }
+                return Reply.Integer(acl.delete(names))
+            }
+            "GETUSER" -> {
+                if a.count != 3 {
+                    return wrongArity("acl|getuser")
+                }
+                let u = acl.state.load().users[text(a[2])] ?? return Reply.Nil
+                return userReply(u)
+            }
+            "LIST" | "USERS" -> {
+                if a.count != 2 {
+                    return wrongArity("acl|${sub.lower()}")
+                }
+                var names = acl.state.load().users.keys
+                names.sort()
+                let users = acl.state.load().users
+                var out: List<Reply> = []
+                for n in names {
+                    let u = users[n] ?? continue
+                    out.add(bulkText(if sub == "USERS" { n } else { u.describe() }))
+                }
+                return Reply.Array(out)
+            }
+            "WHOAMI" -> {
+                if a.count != 2 {
+                    return wrongArity("acl|whoami")
+                }
+                return bulkText(userName)
+            }
+            "CAT" -> {
+                if a.count > 3 {
+                    return wrongArity("acl|cat")
+                }
+                return aclCat(if a.count == 3 { text(a[2]) } else { null })
+            }
+            "GENPASS" -> {
+                if a.count > 3 {
+                    return wrongArity("acl|genpass")
+                }
+                return genpass(a)
+            }
+            "LOG" -> {
+                if a.count > 3 {
+                    return wrongArity("acl|log")
+                }
+                var count = 10
+                if a.count == 3 {
+                    if word(a[2]) == "RESET" {
+                        acl.resetLog()
+                        return OK
+                    }
+                    count = max(parseInt(a[2]) ?? return notInteger(), 0)
+                }
+                let now = nowMillis()
+                return Reply.Array(acl.entries(count).map { logReply(it, now) })
+            }
+            "DRYRUN" -> {
+                if a.count < 4 {
+                    return wrongArity("acl|dryrun")
+                }
+                let who = text(a[2])
+                let u = acl.state.load().users[who] ?? return err("User '$who' not found")
+                let words = a.drop(3)
+                let name = text(words[0]).lower()
+                let spec = commandSpec(name) ?? return err("Command '${text(words[0])}' not found")
+                if not arityOk(spec, words.count) {
+                    return err("wrong number of arguments for '${aclName(name, words)}' command")
+                }
+                let d = checkUser(u, name, words)
+                if d.kind != 0 {
+                    return bulkText(denialText(d, who, true))
+                }
+                return OK
+            }
+            "LOAD" | "SAVE" -> return err("This Redis instance is not configured to use an ACL file. You may want to specify users via the ACL SETUSER command and then issue a CONFIG REWRITE (assuming you have a Redis configuration file set) in order to store users in the Redis configuration.")
+            "HELP" -> return bulks(aclHelp().map { it.bytes() })
+            else -> return err("unknown subcommand or wrong number of arguments for '${text(a[1])}'. Try ACL HELP.")
+        }
     }
 
     fun client(a: List<Bytes>): Reply {
@@ -1026,19 +1333,173 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             }
             "PAUSE" | "UNPAUSE" | "NO-EVICT" | "NO-TOUCH" -> return OK
             "TRACKING" -> {
-                if a.count >= 3 and word(a[2]) == "OFF" {
-                    return OK
+                if a.count < 3 {
+                    return wrongArity("client|tracking")
                 }
-                return err("CLIENT TRACKING is not supported by Dovy-Cache yet")
+                return clientTracking(a)
             }
-            "TRACKINGINFO" -> return Reply.MapReply([(bulkText("flags"), Reply.SetReply([bulkText("off")])), (bulkText("redirect"), Reply.Integer(-1)), (bulkText("prefixes"), Reply.Array([]))])
-            "GETREDIR" -> return Reply.Integer(-1)
+            "CACHING" -> {
+                if a.count != 3 {
+                    return wrongArity("client|caching")
+                }
+                if tracker == null {
+                    return err("CLIENT CACHING can be called only when the client is in tracking mode with OPTIN or OPTOUT mode enabled")
+                }
+                match word(a[2]) {
+                    "YES" -> {
+                        if not optin {
+                            return err("CLIENT CACHING YES is only valid when tracking is enabled in OPTIN mode.")
+                        }
+                    }
+                    "NO" -> {
+                        if not optout {
+                            return err("CLIENT CACHING NO is only valid when tracking is enabled in OPTOUT mode.")
+                        }
+                    }
+                    else -> return syntaxError()
+                }
+                caching = true
+                return OK
+            }
+            "TRACKINGINFO" -> {
+                let t = tracker
+                var flags = [bulkText(if t != null { "on" } else { "off" })]
+                if t != null and t.bcast {
+                    flags.add(bulkText("bcast"))
+                }
+                if optin {
+                    flags.add(bulkText("optin"))
+                    if caching {
+                        flags.add(bulkText("caching-yes"))
+                    }
+                }
+                if optout {
+                    flags.add(bulkText("optout"))
+                    if caching {
+                        flags.add(bulkText("caching-no"))
+                    }
+                }
+                if t != null and t.noloop {
+                    flags.add(bulkText("noloop"))
+                }
+                let prefixes = t?.prefixes ?? []
+                return Reply.MapReply([(bulkText("flags"), Reply.SetReply(flags)), (bulkText("redirect"), Reply.Integer(if t != null { t.redirect } else { -1 })), (bulkText("prefixes"), Reply.Array(prefixes.map { Reply.Bulk(it) }))])
+            }
+            "GETREDIR" -> {
+                let t = tracker
+                return Reply.Integer(if t != null { t.redirect } else { -1 })
+            }
             "HELP" -> return bulks(["CLIENT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "ID", "INFO", "LIST", "GETNAME", "SETNAME <name>", "SETINFO <option> <value>", "REPLY (ON|OFF|SKIP)", "HELP"].map { it.bytes() })
             else -> return err("unknown subcommand '${text(a[1])}'. Try CLIENT HELP.")
         }
     }
 
-    fun clientLine(c: ClientInfo): String = "id=${c.id} addr=${c.addr} laddr=? fd=0 name=${c.name} age=0 idle=0 flags=N db=${c.db} sub=0 psub=0 ssub=0 multi=-1 watch=0 qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 rbs=0 rbp=0 obl=0 oll=0 omem=0 events=r cmd=${c.lastCommand} user=default redir=-1 resp=$proto lib-name=${c.libName} lib-ver=${c.libVersion}\n"
+    // `CLIENT TRACKING ON|OFF [REDIRECT id] [PREFIX p]... [BCAST] [OPTIN] [OPTOUT] [NOLOOP]`
+    fun clientTracking(a: List<Bytes>): Reply {
+        var redirect = 0
+        var bcast = false
+        var wantIn = false
+        var wantOut = false
+        var noloop = false
+        var prefixes: List<Bytes> = []
+        var i = 3
+        while i < a.count {
+            let w = word(a[i])
+            let more = i + 1 < a.count
+            if w == "REDIRECT" and more {
+                i += 1
+                if redirect != 0 {
+                    return err("A client can only redirect to a single other client")
+                }
+                redirect = parseInt(a[i]) ?? return notInteger()
+                if clients.stream(redirect) == null {
+                    return err("The client ID you want redirect to does not exist")
+                }
+            } else if w == "BCAST" {
+                bcast = true
+            } else if w == "OPTIN" {
+                wantIn = true
+            } else if w == "OPTOUT" {
+                wantOut = true
+            } else if w == "NOLOOP" {
+                noloop = true
+            } else if w == "PREFIX" and more {
+                i += 1
+                prefixes.add(a[i])
+            } else {
+                return syntaxError()
+            }
+            i += 1
+        }
+        match word(a[2]) {
+            "ON" -> {
+                if not bcast and prefixes.count > 0 {
+                    return err("PREFIX option requires BCAST mode to be enabled")
+                }
+                let old = tracker
+                if old != null and old.bcast != bcast {
+                    return err("You can't switch BCAST mode on/off before disabling tracking for this client, and then re-enabling it with a different mode.")
+                }
+                if bcast and (wantIn or wantOut) {
+                    return err("OPTIN and OPTOUT are not compatible with BCAST")
+                }
+                if wantIn and wantOut {
+                    return err("You can't specify both OPTIN mode and OPTOUT mode")
+                }
+                if (wantIn and optout) or (wantOut and optin) {
+                    return err("You can't switch OPTIN/OPTOUT mode before disabling tracking for this client, and then re-enabling it with a different mode.")
+                }
+                if bcast {
+                    var all = old?.prefixes ?? []
+                    all.addAll(prefixes)
+                    for x in 0..<all.count {
+                        for y in 0..<all.count {
+                            if x != y and all[x] != all[y] and all[y].startsWith(all[x]) {
+                                return err("Prefix '${text(all[x])}' overlaps with another provided prefix '${text(all[y])}'. Prefixes for a single client must not overlap.")
+                            }
+                        }
+                    }
+                    prefixes = old?.prefixes ?? []
+                    for p in all.drop((old?.prefixes ?? []).count) {
+                        if not prefixes.contains(p) {
+                            prefixes.add(p)
+                        }
+                    }
+                }
+                let t = Tracker(id, bcast, prefixes, noloop, redirect)
+                tracker = t
+                optin = wantIn
+                optout = wantOut
+                store.track(t)
+            }
+            "OFF" -> stopTracking()
+            else -> return syntaxError()
+        }
+        return OK
+    }
+
+    fun stopTracking() {
+        if tracker != null {
+            store.untrack(id)
+        }
+        tracker = null
+        optin = false
+        optout = false
+        caching = false
+    }
+
+    // Sends the invalidation messages the store queued for the other
+    // connections; this connection's go out with its replies.
+    fun deliver() {
+        for to in store.outbox.targets() {
+            if to != id {
+                let sk = clients.sink(to) ?? continue
+                _ = sk.send(store.outbox, hub, to, clients.protoOf(to), Bytes.empty())
+            }
+        }
+    }
+
+    fun clientLine(c: ClientInfo): String = "id=${c.id} addr=${c.addr} laddr=? fd=0 name=${c.name} age=0 idle=0 flags=N db=${c.db} sub=0 psub=0 ssub=0 multi=-1 watch=0 qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 rbs=0 rbp=0 obl=0 oll=0 omem=0 events=r cmd=${c.lastCommand} user=${if c.id == id { userName } else { "default" }} redir=-1 resp=$proto lib-name=${c.libName} lib-ver=${c.libVersion}\n"
 
     // A store command, waiting for blocking ones.
     fun run(a: List<Bytes>, cmd: String): Reply {
@@ -1050,7 +1511,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if spec != null and spec.has("blocking") and arityOk(spec, a.count) {
             return block(a, cmd)
         }
-        return store.run(db, a, proto)
+        return store.run(db, a, proto, id, remember)
     }
 
     // The time a blocking command may wait, in ms (0 for ever), or the
@@ -1106,7 +1567,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if l != null {
             return clusterBlock(l, a, cmd, limit)
         }
-        let r0 = store.run(db, a, proto)
+        let r0 = store.run(db, a, proto, id, remember)
         let ms = limit ?? return r0
         let empty = if cmd == "blmove" or cmd == "brpoplpush" { Reply.Nil } else { Reply.NilArray }
         if not isEmptyReply(r0) {
@@ -1162,9 +1623,9 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     }
 
     fun clusterRun(l: CacheLink, a: List<Bytes>, cmd: String): Reply {
-        let spec = commandSpec(cmd) ?? return store.run(db, a, proto)
+        let spec = commandSpec(cmd) ?? return store.run(db, a, proto, id, remember)
         if not arityOk(spec, a.count) {
-            return store.run(db, a, proto)
+            return store.run(db, a, proto, id, remember)
         }
         if cmd == "flushall" or cmd == "flushdb" {
             return clusterFlush(l, a)
@@ -1172,7 +1633,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if readOnly and not spec.isWrite {
             let g = replicaRead(l, keysOf(spec, a))
             if g != 0 {
-                return store.run(l.spaces.dbOf(g), a, proto)
+                return store.run(l.spaces.dbOf(g), a, proto, id, remember)
             }
         }
         let group = match route(l, keysOf(spec, a)) {
@@ -1183,7 +1644,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             return keyless(l, a, cmd)
         }
         if not spec.isWrite {
-            return store.run(l.spaces.dbOf(group), a, proto)
+            return store.run(l.spaces.dbOf(group), a, proto, id, remember)
         }
         return settled(l, keysOf(spec, a), l.write(group, db, proto, [a], false)) { g -> l.write(g, db, proto, [a], false) }
     }
@@ -1212,7 +1673,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             "dbsize" -> {
                 var n = 0
                 for d in dbs {
-                    match store.run(d, a, proto) {
+                    match store.run(d, a, proto, id, remember) {
                         Integer(k) -> {
                             n += k
                         }
@@ -1224,7 +1685,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             "keys" -> {
                 var out: List<Reply> = []
                 for d in dbs {
-                    match store.run(d, a, proto) {
+                    match store.run(d, a, proto, id, remember) {
                         Array(items) -> out.addAll(items)
                         else -> {}
                     }
@@ -1233,7 +1694,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             }
             "randomkey" -> {
                 for d in dbs {
-                    let r = store.run(d, a, proto)
+                    let r = store.run(d, a, proto, id, remember)
                     if not isEmptyReply(r) {
                         return r
                     }
@@ -1243,7 +1704,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             // The cursor keeps which group's database the scan is in, in
             // its low twelve bits.
             "scan" -> {
-                let cursor = parseInt(a[1]) ?? return store.run(db, a, proto)
+                let cursor = parseInt(a[1]) ?? return store.run(db, a, proto, id, remember)
                 var pos = cursor % 4096
                 var inner = cursor / 4096
                 var keys: List<Reply> = []
@@ -1258,7 +1719,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 while pos < dbs.count {
                     var args = a
                     args[1] = "$inner".bytes()
-                    match store.run(dbs[pos], args, proto) {
+                    match store.run(dbs[pos], args, proto, id, remember) {
                         Array(parts) -> {
                             if parts.count == 2 {
                                 match parts[1] {
@@ -1287,7 +1748,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 }
                 return Reply.Array([bulkText("0"), Reply.Array(keys)])
             }
-            else -> return store.run(db, a, proto)
+            else -> return store.run(db, a, proto, id, remember)
         }
     }
 
@@ -1353,7 +1814,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     // and again after each change of the store until it takes something
     // or its time runs out.
     fun clusterBlock(l: CacheLink, a: List<Bytes>, cmd: String, limit: Int?): Reply {
-        let spec = commandSpec(cmd) ?? return store.run(db, a, proto)
+        let spec = commandSpec(cmd) ?? return store.run(db, a, proto, id, remember)
         let keys = keysOf(spec, a)
         let group = match route(l, keys) {
             Ok(g) -> g
@@ -1616,7 +2077,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
 // The commands a connection answers itself rather than the store.
 fun isConnectionCommand(cmd: String): Bool = match cmd {
-    "ping" | "quit" | "reset" | "select" | "hello" | "cluster" | "readonly" | "readwrite" | "asking" | "auth" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
+    "ping" | "quit" | "reset" | "select" | "hello" | "cluster" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
     "subscribe" | "psubscribe" | "ssubscribe" | "unsubscribe" | "punsubscribe" | "sunsubscribe" | "publish" | "spublish" | "pubsub" -> true
     else -> false
 }

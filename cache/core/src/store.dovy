@@ -8,9 +8,50 @@
 // watched keys, the scripts loaded, the configuration and the counts
 // `INFO` shows.
 
+import sync.{Atomic}
+
 // The version this server reports to clients that check Redis's.
 pub const REDIS_VERSION: String = "7.4.0"
 pub const DOVY_CACHE_VERSION: String = "0.1.0"
+
+// A connection that tracks the keys it reads, for its client-side cache
+// (CLIENT TRACKING): in BCAST mode it hears of every change to a key
+// with one of its prefixes instead.
+pub value Tracker(pub id: Int, pub bcast: Bool, pub prefixes: List<Bytes>, pub noloop: Bool, pub redirect: Int)
+
+// An invalidation message for connection `to`: the keys that changed, or
+// null for all of them (a flush); `from` is the connection whose command
+// changed them (0 for none).
+pub value Invalidation(pub to: Int, pub keys: List<Bytes>?, pub from: Int)
+
+// The invalidation messages the store queued, by the connection they go
+// to, which they are sent to once out of the store's lock. `waiting`
+// lets connections look without taking the lock.
+pub shared class Outbox() {
+    pub let waiting: Atomic<Int> = Atomic<Int>(0)
+    // How many connections track keys: none, and writes need no ordering.
+    pub let trackers: Atomic<Int> = Atomic<Int>(0)
+    var items: Map<Int, List<Invalidation>> = [:]
+    var total = 0
+
+    pub fun add(i: Invalidation) {
+        var list = items[i.to] ?? []
+        list.add(i)
+        items[i.to] = list
+        total += 1
+        waiting.store(total)
+    }
+
+    // The connections with messages waiting.
+    pub fun targets(): List<Int> = items.keys
+
+    pub fun takeFor(id: Int): List<Invalidation> {
+        let list = items.remove(id) ?? return []
+        total -= list.count
+        waiting.store(total)
+        return list
+    }
+}
 
 // A key of one database, for `WATCH`.
 pub value WatchKey(pub db: Int, pub key: Bytes)
@@ -342,18 +383,129 @@ pub shared class Store(databases: Int = 16) {
     // Runs one command on database `db` for a client speaking `proto`.
     // Connection commands (`SELECT`, `MULTI`, `SUBSCRIBE`...) are the
     // connection's own and never reach here.
-    pub fun run(db: Int, a: List<Bytes>, proto: Int): Reply {
+    // `client` is the connection asking (for NOLOOP tracking); when
+    // `remember`, the keys a read names are tracked for it.
+    pub fun run(db: Int, a: List<Bytes>, proto: Int, client: Int = 0, remember: Bool = false): Reply {
         let now = nowMillis()
-        return runOne(db, a, proto, now)
+        caller = client
+        let r = runOne(db, a, proto, now)
+        if remember {
+            rememberRead(client, a, r)
+        }
+        if tracking {
+            invalidateExpired()
+        }
+        caller = 0
+        return r
+    }
+
+    // The connections that track keys, the keys each read (by name, in
+    // every database, as Redis's table), and the connection running the
+    // command now.
+    var trackers: Map<Int, Tracker> = [:]
+    var trackedKeys: Map<Bytes, List<Int>> = [:]
+    var trackedTotal = 0
+    var caller = 0
+    var tracking = false
+    pub let outbox: Outbox = Outbox()
+
+    pub fun track(t: Tracker) {
+        trackers[t.id] = t
+        trackingChanged()
+    }
+
+    pub fun untrack(id: Int) {
+        if trackers.remove(id) != null {
+            trackingChanged()
+        }
+    }
+
+    fun trackingChanged() {
+        tracking = trackers.count > 0
+        outbox.trackers.store(trackers.count)
+        for d in dbs {
+            d.setNoteGone(tracking)
+        }
+        if not tracking {
+            trackedKeys = [:]
+            trackedTotal = 0
+        }
+    }
+
+    // Remembers the keys of a read that succeeded for `client`.
+    fun rememberRead(client: Int, a: List<Bytes>, r: Reply) {
+        if not tracking or isError(r) {
+            return
+        }
+        let spec = lookupCommand(a[0]) ?? return
+        if spec.isWrite or spec.has("pubsub") or not arityOk(spec, a.count) {
+            return
+        }
+        for k in keysOf(spec, a) {
+            var ids = trackedKeys[k] ?? []
+            if not ids.contains(client) {
+                ids.add(client)
+                trackedTotal += 1
+                trackedKeys[k] = ids
+            }
+        }
+    }
+
+    fun target(t: Tracker): Int = if t.redirect != 0 { t.redirect } else { t.id }
+
+    // Tells the connections that read `keys`, or follow a prefix of them,
+    // that they changed.
+    fun invalidate(keys: List<Bytes>) {
+        for k in keys {
+            let ids = trackedKeys.remove(k)
+            if ids != null {
+                trackedTotal -= ids.count
+                for id in ids {
+                    let t = trackers[id] ?? continue
+                    if t.bcast or (t.noloop and id == caller) {
+                        continue
+                    }
+                    outbox.add(Invalidation(target(t), [k], caller))
+                }
+            }
+            for (id, t) in trackers {
+                if not t.bcast or (t.noloop and id == caller) {
+                    continue
+                }
+                if t.prefixes.isEmpty or t.prefixes.any({ k.startsWith(it) }) {
+                    outbox.add(Invalidation(target(t), [k], caller))
+                }
+            }
+        }
+    }
+
+    // A flush: every tracking connection drops its whole cache.
+    fun invalidateAll() {
+        for (_, t) in trackers {
+            outbox.add(Invalidation(target(t), null, caller))
+        }
+        trackedKeys = [:]
+        trackedTotal = 0
+    }
+
+    // Keys that expired since: changed as much as written ones.
+    fun invalidateExpired() {
+        for d in dbs {
+            let gone = d.takeGone()
+            if gone.count > 0 {
+                invalidate(gone)
+            }
+        }
     }
 
     // Runs pipelined commands under one hold of the lock, as Redis runs
     // what one read brought; a bug in one answers that one with an error.
     // The batch shares one reading of the clock, as Redis's commands share
     // the time cached for one turn of its event loop.
-    pub fun runBatch(db: Int, batch: List<List<Bytes>>, proto: Int, specs: List<CommandSpec> = []): List<Reply> {
+    pub fun runBatch(db: Int, batch: List<List<Bytes>>, proto: Int, specs: List<CommandSpec> = [], client: Int = 0): List<Reply> {
         var out: List<Reply> = []
         let now = nowMillis()
+        caller = client
         var i = 0
         while i < batch.count {
             let ran = catchFailure({
@@ -519,6 +671,9 @@ pub shared class Store(databases: Int = 16) {
     fun touchedKeys(db: Int, keys: List<Bytes>) {
         changes += 1
         wakeWaiters()
+        if tracking {
+            invalidate(keys)
+        }
         if watchers.count == 0 {
             return
         }
@@ -533,6 +688,9 @@ pub shared class Store(databases: Int = 16) {
     fun touchAll(db: Int) {
         changes += 1
         wakeWaiters()
+        if tracking {
+            invalidateAll()
+        }
         for (w, _) in watchers {
             if db < 0 or w.db == db {
                 versions[w] = (versions[w] ?? 0) + 1
@@ -573,6 +731,7 @@ pub shared class Store(databases: Int = 16) {
     // a quarter of a sample had expired.
     pub fun expireCycle() {
         let now = nowMillis()
+        caller = 0
         for d in dbs {
             for _ in 0..<16 {
                 let (looked, gone) = d.expireSample(20, now)
@@ -586,6 +745,9 @@ pub shared class Store(databases: Int = 16) {
                     break
                 }
             }
+        }
+        if tracking {
+            invalidateExpired()
         }
     }
 
@@ -648,8 +810,9 @@ pub shared class Store(databases: Int = 16) {
 
     // `EXEC`: runs the queued commands as one step, unless a watched key
     // changed (the null array). The database `SELECT`s inside leave.
-    pub fun exec(db: Int, queued: List<List<Bytes>>, proto: Int, watched: List<Watched>): (Reply, Int) {
+    pub fun exec(db: Int, queued: List<List<Bytes>>, proto: Int, watched: List<Watched>, client: Int = 0): (Reply, Int) {
         let now = nowMillis()
+        caller = client
         if not stillWatched(watched, now) {
             return (Reply.NilArray, db)
         }
@@ -1177,7 +1340,7 @@ pub shared class Store(databases: Int = 16) {
         for d in dbs {
             expired += d.expiredKeys
         }
-        section("stats", "total_connections_received:$connections\r\ntotal_commands_processed:$commands\r\nexpired_keys:$expired\r\nevicted_keys:$evicted\r\nkeyspace_hits:$hits\r\nkeyspace_misses:$misses\r\ntotal_error_replies:$errorReplies\r\n")
+        section("stats", "total_connections_received:$connections\r\ntotal_commands_processed:$commands\r\nexpired_keys:$expired\r\nevicted_keys:$evicted\r\nkeyspace_hits:$hits\r\nkeyspace_misses:$misses\r\ntotal_error_replies:$errorReplies\r\ntracking_total_keys:${trackedKeys.count}\r\ntracking_total_items:$trackedTotal\r\ntracking_total_prefixes:${trackers.values.fold(0) { n, t -> n + t.prefixes.count }}\r\n")
         section("replication", "role:master\r\nconnected_slaves:0\r\n")
         section("cpu", "used_cpu_sys:0.0\r\nused_cpu_user:0.0\r\n")
         section("cluster", "cluster_enabled:${if inCluster { 1 } else { 0 }}\r\n")

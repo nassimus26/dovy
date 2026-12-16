@@ -1,0 +1,879 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Users and their permissions, as Redis 7's ACL: each user has
+// passwords (kept as SHA-256), a root selector and more selectors, each
+// naming the commands (by name and by category), the keys (with read
+// and write rights) and the Pub/Sub channels it allows. A command runs
+// when one selector allows it whole. The users of a node are its own, as
+// in Redis: a cluster's clients set them on each node.
+
+import crypto
+import sync.{Atomic}
+
+// A key pattern and what the commands may do with the keys it matches.
+pub value KeyRule(pub pattern: String, pub read: Bool, pub write: Bool) {
+    pub fun rule(): String = match {
+        read and write -> "~$pattern"
+        read -> "%R~$pattern"
+        else -> "%W~$pattern"
+    }
+}
+
+// What one selector allows. `everything` lets every command run without
+// looking it up; `future` is the mark `+@all` leaves, which `-@all`
+// alone takes off, and which the rules are described from.
+pub value AclSelector(
+    pub everything: Bool = false,
+    pub future: Bool = false,
+    pub allowed: Set<String> = Set(),
+    pub rules: List<String> = [],
+    pub firstArgs: Map<String, List<String>> = [:],
+    pub allKeys: Bool = false,
+    pub keys: List<KeyRule> = [],
+    pub allChannels: Bool = false,
+    pub channels: List<String> = [],
+) {
+    // The command rules, as ACL GETUSER and ACL LIST show them.
+    pub fun commandRules(): String {
+        var out = if future { "+@all" } else { "-@all" }
+        for r in rules {
+            out = "$out $r"
+        }
+        return out
+    }
+
+    pub fun keyRules(): String = if allKeys { "~*" } else { keys.map { it.rule() }.join(" ") }
+
+    pub fun channelRules(): String = if allChannels { "&*" } else { channels.map { "&$it" }.join(" ") }
+
+    // The selector as one line of ACL LIST.
+    pub fun describe(): String {
+        var parts: List<String> = []
+        if allKeys {
+            parts.add("~*")
+        } else {
+            for k in keys {
+                parts.add(k.rule())
+            }
+        }
+        if allChannels {
+            parts.add("&*")
+        } else {
+            parts.add("resetchannels")
+            for c in channels {
+                parts.add("&$c")
+            }
+        }
+        parts.add(commandRules())
+        return parts.join(" ")
+    }
+}
+
+// A user. `sanitize` is 1 for `sanitize-payload`, 2 for
+// `skip-sanitize-payload`, 0 for neither.
+pub value AclUser(
+    pub name: String,
+    pub enabled: Bool = false,
+    pub nopass: Bool = false,
+    pub sanitize: Int = 1,
+    pub passwords: List<String> = [],
+    pub root: AclSelector = AclSelector(),
+    pub selectors: List<AclSelector> = [],
+) {
+    // Allowed every command, key and channel: nothing to check.
+    pub get unrestricted: Bool = root.everything and root.allKeys and root.allChannels
+
+    pub fun flags(): List<String> {
+        var out = [if enabled { "on" } else { "off" }]
+        if nopass {
+            out.add("nopass")
+        }
+        if sanitize == 2 {
+            out.add("skip-sanitize-payload")
+        }
+        if sanitize == 1 {
+            out.add("sanitize-payload")
+        }
+        return out
+    }
+
+    // The user as ACL LIST shows it.
+    pub fun describe(): String {
+        var parts = ["user", name]
+        parts.addAll(flags())
+        for p in passwords {
+            parts.add("#$p")
+        }
+        parts.add(root.describe())
+        for s in selectors {
+            parts.add("(${s.describe()})")
+        }
+        return parts.join(" ")
+    }
+
+    // Whether `password` opens this user.
+    pub fun opens(password: Bytes): Bool {
+        if not enabled {
+            return false
+        }
+        if nopass {
+            return true
+        }
+        return passwords.contains(hashPassword(password))
+    }
+}
+
+pub fun hashPassword(p: Bytes): String = crypto.sha256(p).hex()
+
+// The commands ACL rules name: each command and subcommand with its
+// categories, and the subcommands of each container.
+internal value AclCatalog(byName: Map<String, AclCommand>, subs: Map<String, List<String>>, names: Set<String>)
+
+lazy let aclCatalog: AclCatalog = buildCatalog()
+
+fun buildCatalog(): AclCatalog {
+    var byName: Map<String, AclCommand> = [:]
+    for c in aclCommandTable() {
+        byName[c.name] = c
+    }
+    var subs: Map<String, List<String>> = [:]
+    var names: Set<String> = Set()
+    for c in aclCommandTable() {
+        names.add(c.name)
+        if not c.name.contains("|") {
+            continue
+        }
+        let container = c.name.split("|")[0]
+        var list = subs[container] ?? []
+        list.add(c.name)
+        subs[container] = list
+    }
+    // A command the server knows but Redis's list does not: its
+    // categories follow from its flags.
+    for spec in commandTable() {
+        if byName[spec.name] == null {
+            var bits = 0
+            if spec.has("write") {
+                bits = bits | categoryBit("write")
+            }
+            if spec.has("readonly") {
+                bits = bits | categoryBit("read")
+            }
+            if spec.has("admin") {
+                bits = bits | categoryBit("admin") | categoryBit("dangerous")
+            }
+            bits = bits | categoryBit(if spec.has("fast") { "fast" } else { "slow" })
+            byName[spec.name] = AclCommand(spec.name, bits, not spec.isWrite, spec.isWrite)
+            names.add(spec.name)
+        }
+    }
+    return AclCatalog(byName, subs, names)
+}
+
+internal fun categoryBit(name: String): Int {
+    let names = aclCategoryNames()
+    for i in 0..<names.count {
+        if names[i] == name {
+            return 1 << i
+        }
+    }
+    return 0
+}
+
+// The full name ACL rules know a request by: `config|get` for a
+// subcommand, the command's name otherwise.
+internal fun aclName(cmd: String, a: List<Bytes>): String {
+    if a.count >= 2 and aclCatalog.subs[cmd] != null {
+        let full = "$cmd|${text(a[1]).lower()}"
+        if aclCatalog.byName[full] != null {
+            return full
+        }
+    }
+    return cmd
+}
+
+// False for a subcommand Redis 7.4 does not have: the command answers
+// that it is unknown, before any ACL check, as Redis does.
+internal fun knownToAcl(cmd: String, a: List<Bytes>): Bool = aclCatalog.subs[cmd] == null or aclName(cmd, a) != cmd
+
+// Commands every user may run: those that log in and out.
+fun noAuth(name: String): Bool = name == "auth" or name == "hello" or name == "quit" or name == "reset"
+
+// Reasons SETUSER refuses a rule, as Redis words them.
+const UNKNOWN_NAME = "Unknown command or category name in ACL"
+const SYNTAX = "Syntax error"
+const AFTER_ALLKEYS = "Adding a pattern after the * pattern (or the 'allkeys' flag) is not valid and does not have any effect. Try 'resetkeys' to start with an empty list of patterns"
+const AFTER_ALLCHANNELS = "Adding a pattern after the * pattern (or the 'allchannels' flag) is not valid and does not have any effect. Try 'resetchannels' to start with an empty list of channels"
+const NO_SUCH_PASSWORD = "The password you are trying to remove from the user does not exist"
+const BAD_HASH = "The password hash must be exactly 64 characters and contain only lowercase hexadecimal characters"
+const SUBCOMMAND_ARG = "Allowing first-arg of a subcommand is not supported"
+
+// Allows or blocks one command, and its subcommands with it.
+fun changePerm(s: inout AclSelector, name: String, allow: Bool) {
+    if allow {
+        s.allowed.add(name)
+    } else {
+        s.allowed.remove(name)
+        s.everything = false
+    }
+    s.firstArgs.remove(name)
+    for sub in aclCatalog.subs[name] ?? [] {
+        if allow {
+            s.allowed.add(sub)
+        } else {
+            s.allowed.remove(sub)
+        }
+    }
+}
+
+// Keeps the rules in the order given, dropping an earlier rule for the
+// same command (or for one of its subcommands) or category.
+fun updateRules(s: inout AclSelector, rule: String, allow: Bool) {
+    var kept: List<String> = []
+    for r in s.rules {
+        let body = r.drop(1)
+        if body != rule and not body.startsWith("$rule|") {
+            kept.add(r)
+        }
+    }
+    kept.add(if allow { "+$rule" } else { "-$rule" })
+    s.rules = kept
+}
+
+// Applies one rule to a selector: null when it applied, else why not.
+internal fun applySelector(s: inout AclSelector, op: String): String? {
+    let low = op.lower()
+    match low {
+        "allkeys" | "~*" -> {
+            s.allKeys = true
+            s.keys = []
+            return null
+        }
+        "resetkeys" -> {
+            s.allKeys = false
+            s.keys = []
+            return null
+        }
+        "allchannels" | "&*" -> {
+            s.allChannels = true
+            s.channels = []
+            return null
+        }
+        "resetchannels" -> {
+            s.allChannels = false
+            s.channels = []
+            return null
+        }
+        "allcommands" | "+@all" -> {
+            s.allowed = aclCatalog.names
+            s.everything = true
+            s.future = true
+            s.rules = []
+            s.firstArgs = [:]
+            return null
+        }
+        "nocommands" | "-@all" -> {
+            s.allowed = Set()
+            s.everything = false
+            s.future = false
+            s.rules = []
+            s.firstArgs = [:]
+            return null
+        }
+        else -> {}
+    }
+    if op.startsWith("~") or op.startsWith("%") {
+        if s.allKeys {
+            return AFTER_ALLKEYS
+        }
+        var read = true
+        var write = true
+        var rest = op.drop(1)
+        if op.startsWith("%") {
+            read = false
+            write = false
+            var i = 1
+            var closed = false
+            for c in op.drop(1).chars() {
+                i += 1
+                if (c == 'R' or c == 'r') and not read {
+                    read = true
+                } else if (c == 'W' or c == 'w') and not write {
+                    write = true
+                } else if c == '~' {
+                    closed = true
+                    break
+                } else {
+                    return SYNTAX
+                }
+            }
+            if not closed {
+                return SYNTAX
+            }
+            rest = op.drop(i)
+        }
+        if rest.contains(" ") {
+            return SYNTAX
+        }
+        var merged = false
+        var list: List<KeyRule> = []
+        for k in s.keys {
+            if k.pattern == rest {
+                list.add(KeyRule(rest, k.read or read, k.write or write))
+                merged = true
+            } else {
+                list.add(k)
+            }
+        }
+        if not merged {
+            list.add(KeyRule(rest, read, write))
+        }
+        s.keys = list
+        s.allKeys = false
+        return null
+    }
+    if op.startsWith("&") {
+        if s.allChannels {
+            return AFTER_ALLCHANNELS
+        }
+        let pattern = op.drop(1)
+        if pattern.contains(" ") {
+            return SYNTAX
+        }
+        if not s.channels.contains(pattern) {
+            s.channels.add(pattern)
+        }
+        s.allChannels = false
+        return null
+    }
+    if low.startsWith("+@") or low.startsWith("-@") {
+        let allow = low.startsWith("+")
+        let cat = low.drop(2)
+        let bit = categoryBit(cat)
+        if bit == 0 {
+            return UNKNOWN_NAME
+        }
+        for (name, c) in aclCatalog.byName {
+            if c.categories & bit != 0 {
+                changePerm(&s, name, allow)
+            }
+        }
+        updateRules(&s, "@$cat", allow)
+        return null
+    }
+    if low.startsWith("+") {
+        let name = low.drop(1)
+        if not name.contains("|") {
+            if aclCatalog.byName[name] == null {
+                return UNKNOWN_NAME
+            }
+            changePerm(&s, name, true)
+            updateRules(&s, name, true)
+            return null
+        }
+        let parts = name.split("|")
+        let container = parts.take(parts.count - 1).join("|")
+        let sub = parts[parts.count - 1]
+        if aclCatalog.byName[container] == null {
+            return UNKNOWN_NAME
+        }
+        if container.contains("|") {
+            return SUBCOMMAND_ARG
+        }
+        if sub.isEmpty {
+            return SYNTAX
+        }
+        if aclCatalog.subs[container] != null {
+            if aclCatalog.byName[name] == null {
+                return UNKNOWN_NAME
+            }
+            changePerm(&s, name, true)
+        } else {
+            var args = s.firstArgs[container] ?? []
+            if not args.contains(sub) {
+                args.add(sub)
+            }
+            s.firstArgs[container] = args
+        }
+        updateRules(&s, name, true)
+        return null
+    }
+    if low.startsWith("-") {
+        let name = low.drop(1)
+        if aclCatalog.byName[name] == null {
+            return UNKNOWN_NAME
+        }
+        changePerm(&s, name, false)
+        updateRules(&s, name, false)
+        return null
+    }
+    return SYNTAX
+}
+
+fun isHash(h: String): Bool {
+    if h.byteCount != 64 {
+        return false
+    }
+    for c in h.chars() {
+        if not ((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f')) {
+            return false
+        }
+    }
+    return true
+}
+
+// Applies one rule to a user: null when it applied, else why not.
+internal fun applyUser(u: inout AclUser, op: String): String? {
+    if op.isEmpty {
+        return null
+    }
+    let low = op.lower()
+    match low {
+        "on" -> {
+            u.enabled = true
+        }
+        "off" -> {
+            u.enabled = false
+        }
+        "skip-sanitize-payload" -> {
+            u.sanitize = 2
+        }
+        "sanitize-payload" -> {
+            u.sanitize = 1
+        }
+        "nopass" -> {
+            u.nopass = true
+            u.passwords = []
+        }
+        "resetpass" -> {
+            u.nopass = false
+            u.passwords = []
+        }
+        "clearselectors" -> {
+            u.selectors = []
+        }
+        "reset" -> {
+            u.nopass = false
+            u.passwords = []
+            u.enabled = false
+            u.sanitize = 1
+            u.selectors = []
+            var r = u.root
+            _ = applySelector(&r, "resetkeys")
+            _ = applySelector(&r, "resetchannels")
+            _ = applySelector(&r, "-@all")
+            u.root = r
+        }
+        else -> {
+            if op.startsWith(">") or op.startsWith("#") {
+                let h = if op.startsWith(">") { hashPassword(op.drop(1).bytes()) } else { op.drop(1) }
+                if not isHash(h) {
+                    return BAD_HASH
+                }
+                if not u.passwords.contains(h) {
+                    u.passwords.add(h)
+                }
+                u.nopass = false
+                return null
+            }
+            if op.startsWith("<") or op.startsWith("!") {
+                let h = if op.startsWith("<") { hashPassword(op.drop(1).bytes()) } else { op.drop(1) }
+                if op.startsWith("!") and not isHash(h) {
+                    return BAD_HASH
+                }
+                if not u.passwords.contains(h) {
+                    return NO_SUCH_PASSWORD
+                }
+                u.passwords = u.passwords.filter { it != h }
+                return null
+            }
+            if op.startsWith("(") and op.endsWith(")") {
+                var s = AclSelector()
+                for part in op.drop(1).dropLast(1).split(" ") {
+                    if part.isEmpty {
+                        continue
+                    }
+                    let e = applySelector(&s, part)
+                    if e != null {
+                        return e
+                    }
+                }
+                u.selectors.add(s)
+                return null
+            }
+            var r = u.root
+            let e = applySelector(&r, op)
+            if e != null {
+                return e
+            }
+            u.root = r
+        }
+    }
+    return null
+}
+
+// A rule written over several arguments, `(~key* +get)`, joined into
+// one; null when a parenthesis is never closed, with where it opened.
+internal fun mergeSelectorArgs(args: List<String>): Result<List<String>, String> {
+    var out: List<String> = []
+    var open: String? = null
+    var opened = ""
+    for a in args {
+        let o = open
+        if o != null {
+            let joined = "$o $a"
+            if a.endsWith(")") {
+                out.add(joined)
+                open = null
+            } else {
+                open = joined
+            }
+        } else if a.startsWith("(") and not a.endsWith(")") {
+            open = a
+            opened = a
+        } else {
+            out.add(a)
+        }
+    }
+    if open != null {
+        return Err(opened)
+    }
+    return Ok(out)
+}
+
+// Why a user may not run a command: 0 it may, 1 the command, 2 a key,
+// 4 a channel (the order Redis ranks them in), with the key or channel.
+internal value Denial(kind: Int, what: String)
+
+const ALLOWED: Denial = Denial(0, "")
+
+fun keyAllowed(s: AclSelector, key: Bytes, read: Bool, write: Bool): Bool {
+    for k in s.keys {
+        if (read and not k.read) or (write and not k.write) {
+            continue
+        }
+        if globMatch(k.pattern.bytes(), key) {
+            return true
+        }
+    }
+    return false
+}
+
+fun channelAllowed(s: AclSelector, channel: Bytes, literal: Bool): Bool {
+    for c in s.channels {
+        if literal {
+            if c.bytes() == channel {
+                return true
+            }
+        } else if globMatch(c.bytes(), channel) {
+            return true
+        }
+    }
+    return false
+}
+
+// The channels a command names, and whether each is a pattern to match
+// as written (PSUBSCRIBE's).
+fun channelsOf(name: String, a: List<Bytes>): (List<Bytes>, Bool) = match name {
+    "subscribe" | "ssubscribe" -> (a.drop(1), false)
+    "psubscribe" -> (a.drop(1), true)
+    "publish" | "spublish" -> (if a.count > 1 { [a[1]] } else { [] }, false)
+    else -> ([], false)
+}
+
+// Whether a command reads and writes its keys. SET reads only with GET,
+// BITFIELD writes only with SET or INCRBY, as Redis's key specs say.
+fun keyAccess(name: String, base: String, a: List<Bytes>): (Bool, Bool) {
+    if base == "set" or base == "bitfield" {
+        var get = false
+        var change = base == "set"
+        for w in a.drop(2) {
+            let u = text(w).upper()
+            if u == "GET" {
+                get = true
+            } else if u == "SET" or u == "INCRBY" {
+                change = true
+            }
+        }
+        return (get, change)
+    }
+    let c = aclCatalog.byName[name] ?? aclCatalog.byName[base]
+    return (c?.readsKeys ?? false, c?.writesKeys ?? false)
+}
+
+fun checkSelector(s: AclSelector, name: String, base: String, a: List<Bytes>, spec: CommandSpec?): Denial {
+    if not s.everything and not noAuth(base) and not s.allowed.contains(name) {
+        let args = s.firstArgs[name] ?? return Denial(1, name)
+        if a.count < 2 or not args.contains(text(a[1]).lower()) {
+            return Denial(1, name)
+        }
+    }
+    if not s.allKeys {
+        let sp = spec
+        if sp != null {
+            let (read, write) = keyAccess(name, base, a)
+            for key in keysOf(sp, a) {
+                if not keyAllowed(s, key, read, write) {
+                    return Denial(2, text(key))
+                }
+            }
+        }
+    }
+    if not s.allChannels {
+        let (channels, literal) = channelsOf(base, a)
+        for ch in channels {
+            if not channelAllowed(s, ch, literal) {
+                return Denial(4, text(ch))
+            }
+        }
+    }
+    return ALLOWED
+}
+
+// Whether `u` may run the request `a` (its name in lower case `cmd`).
+internal fun checkUser(u: AclUser, cmd: String, a: List<Bytes>): Denial {
+    let name = aclName(cmd, a)
+    let spec = commandSpec(cmd)
+    var worst = checkSelector(u.root, name, cmd, a, spec)
+    if worst.kind == 0 {
+        return worst
+    }
+    for s in u.selectors {
+        let d = checkSelector(s, name, cmd, a, spec)
+        if d.kind == 0 {
+            return d
+        }
+        if d.kind > worst.kind {
+            worst = d
+        }
+    }
+    return worst
+}
+
+// The words Redis answers a refused command with.
+internal fun denialText(d: Denial, user: String, verbose: Bool): String = match d.kind {
+    1 -> "User $user has no permissions to run the '${d.what}' command"
+    2 -> if verbose { "User $user has no permissions to access the '${d.what}' key" } else { "No permissions to access a key" }
+    else -> if verbose { "User $user has no permissions to access the '${d.what}' channel" } else { "No permissions to access a channel" }
+}
+
+// The users at one moment: readers take it whole, without a lock.
+pub value AclState(pub users: Map<String, AclUser>, pub version: Int)
+
+// One entry of ACL LOG.
+internal value AclLogEntry(count: Int, reason: String, context: String, object: String, username: String, clientInfo: String, entryId: Int, created: Int, updated: Int)
+
+const LOG_MAX = 128
+
+fun defaultUser(): AclUser {
+    var u = AclUser("default")
+    _ = applyUser(&u, "+@all")
+    _ = applyUser(&u, "~*")
+    _ = applyUser(&u, "&*")
+    _ = applyUser(&u, "on")
+    _ = applyUser(&u, "nopass")
+    return u
+}
+
+// A node's users and the log of refused commands. It has no fields that
+// change, so it takes no lock: the users are swapped whole.
+pub shared class Acl() {
+    // Read by every connection for each command it checks.
+    pub let state: Atomic<AclState> = Atomic<AclState>(AclState(["default": defaultUser()], 0))
+    let book: AclLog = AclLog()
+
+    // The default user, with `password` (none: `nopass`), as `requirepass` sets it.
+    pub fun requirePass(password: String?) {
+        let p = password
+        let rule = if p == null or p.isEmpty { "nopass" } else { ">$p" }
+        _ = change("default", ["resetpass", rule])
+    }
+
+    // Applies `rules` to user `name`, made when it does not exist yet:
+    // all of them, or none and the reason.
+    pub fun change(name: String, rules: List<String>): String? {
+        let args = match mergeSelectorArgs(rules) {
+            Ok(x) -> x
+            Err(at) -> return "Unmatched parenthesis in acl selector starting at '$at'."
+        }
+        var failure: String? = null
+        _ = state.update { st ->
+            failure = null
+            var u = st.users[name] ?? AclUser(name)
+            for r in args {
+                let e = applyUser(&u, r)
+                if e != null {
+                    failure = "Error in ACL SETUSER modifier '$r': $e"
+                    return st
+                }
+            }
+            var users = st.users
+            users[name] = u
+            AclState(users, st.version + 1)
+        }
+        return failure
+    }
+
+    // Deletes the users named; how many there were.
+    pub fun delete(names: List<String>): Int {
+        var n = 0
+        _ = state.update { st ->
+            var users = st.users
+            n = 0
+            for name in names {
+                if users[name] != null {
+                    users.remove(name)
+                    n += 1
+                }
+            }
+            AclState(users, st.version + 1)
+        }
+        return n
+    }
+
+    internal fun note(reason: String, context: String, object: String, username: String, clientInfo: String, now: Int) {
+        book.note(reason, context, object, username, clientInfo, now)
+    }
+
+    internal fun entries(count: Int): List<AclLogEntry> = book.entries(count)
+
+    pub fun resetLog() {
+        book.reset()
+    }
+}
+
+// The refused commands and logins, newest first.
+shared class AclLog() {
+    var log: List<AclLogEntry> = []
+    var nextEntry = 0
+
+    // Notes a refusal, grouped with the same refusal of the last minute.
+    internal fun note(reason: String, context: String, object: String, username: String, clientInfo: String, now: Int) {
+        for i in 0..<log.count {
+            let e = log[i]
+            if e.reason == reason and e.context == context and e.object == object and e.username == username and now - e.updated < 60000 {
+                log.removeAt(i)
+                log.insert(0, e.copy(count = e.count + 1, clientInfo = clientInfo, updated = now))
+                return
+            }
+        }
+        log.insert(0, AclLogEntry(1, reason, context, object, username, clientInfo, nextEntry, now, now))
+        nextEntry += 1
+        while log.count > LOG_MAX {
+            _ = log.removeAt(log.count - 1)
+        }
+    }
+
+    internal fun entries(count: Int): List<AclLogEntry> = log.take(count)
+
+    internal fun reset() {
+        log = []
+    }
+}
+
+// The users of a new node: `default`, with `requirepass`'s password.
+internal fun aclWith(password: String?): Acl {
+    let acl = Acl()
+    let p = password
+    if p != null {
+        acl.requirePass(p)
+    }
+    return acl
+}
+
+// `ACL HELP`
+internal fun aclHelp(): List<String> = [
+    "ACL <subcommand> [<arg> [value] [opt] ...]. Subcommands are:",
+    "CAT [<category>]",
+    "    List all commands that belong to <category>, or all command categories",
+    "    when no category is specified.",
+    "DELUSER <username> [<username> ...]",
+    "    Delete a list of users.",
+    "DRYRUN <username> <command> [<arg> ...]",
+    "    Returns whether the user can execute the given command without executing the command.",
+    "GETUSER <username>",
+    "    Get the user's details.",
+    "GENPASS [<bits>]",
+    "    Generate a secure 256-bit user password. The optional `bits` argument can",
+    "    be used to specify a different size.",
+    "LIST",
+    "    Show users details in config file format.",
+    "LOAD",
+    "    Reload users from the ACL file.",
+    "LOG [<count> | RESET]",
+    "    Show the ACL log entries.",
+    "SAVE",
+    "    Save the current config to the ACL file.",
+    "SETUSER <username> <attribute> [<attribute> ...]",
+    "    Create or modify a user with the specified attributes.",
+    "USERS",
+    "    List all the registered usernames.",
+    "WHOAMI",
+    "    Return the current connection username.",
+    "HELP",
+    "    Print this help.",
+]
+
+fun selectorReply(s: AclSelector): List<(Reply, Reply)> = [
+    (bulkText("commands"), bulkText(s.commandRules())),
+    (bulkText("keys"), bulkText(s.keyRules())),
+    (bulkText("channels"), bulkText(s.channelRules())),
+]
+
+// `ACL GETUSER`'s answer.
+internal fun userReply(u: AclUser): Reply {
+    var pairs: List<(Reply, Reply)> = [
+        (bulkText("flags"), Reply.SetReply(u.flags().map { bulkText(it) })),
+        (bulkText("passwords"), Reply.Array(u.passwords.map { bulkText(it) })),
+    ]
+    pairs.addAll(selectorReply(u.root))
+    pairs.add((bulkText("selectors"), Reply.Array(u.selectors.map { Reply.MapReply(selectorReply(it)) })))
+    return Reply.MapReply(pairs)
+}
+
+// `ACL CAT [category]`
+internal fun aclCat(category: String?): Reply {
+    let c = category
+    if c == null {
+        return Reply.Array(aclCategoryNames().map { bulkText(it) })
+    }
+    let bit = categoryBit(c.lower())
+    if bit == 0 {
+        return err("Unknown category '$c'")
+    }
+    var out: List<Reply> = []
+    for cmd in aclCommandTable() {
+        if cmd.categories & bit != 0 {
+            out.add(bulkText(cmd.name))
+        }
+    }
+    return Reply.Array(out)
+}
+
+// `ACL GENPASS [bits]`
+internal fun genpass(a: List<Bytes>): Reply {
+    var bits = 256
+    if a.count == 3 {
+        bits = parseInt(a[2]) ?? return notInteger()
+    }
+    if bits <= 0 or bits > 4096 {
+        return err("ACL GENPASS argument must be the number of bits for the output password, a positive number up to 4096")
+    }
+    let chars = (bits + 3) / 4
+    return bulkText(crypto.random((chars + 1) / 2).hex().take(chars))
+}
+
+// One ACL LOG entry as a map.
+internal fun logReply(e: AclLogEntry, now: Int): Reply = Reply.MapReply([
+    (bulkText("count"), Reply.Integer(e.count)),
+    (bulkText("reason"), bulkText(e.reason)),
+    (bulkText("context"), bulkText(e.context)),
+    (bulkText("object"), bulkText(e.object)),
+    (bulkText("username"), bulkText(e.username)),
+    (bulkText("age-seconds"), Reply.Double(f64(now - e.updated) / 1000.0)),
+    (bulkText("client-info"), bulkText(e.clientInfo)),
+    (bulkText("entry-id"), Reply.Integer(e.entryId)),
+    (bulkText("timestamp-created"), Reply.Integer(e.created)),
+    (bulkText("timestamp-last-updated"), Reply.Integer(e.updated)),
+])
