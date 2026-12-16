@@ -63,6 +63,11 @@ pub enum DbErrorKind {
 pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
     pub get message: String = detail
 
+    // A conflict (a stale `@Version`, a serialization failure, 40001) or a
+    // deadlock (40P01) goes away when the transaction runs again, so
+    // `@Retry` retries it.
+    override get isTransient: Bool = kind == DbErrorKind.Conflict or detail.contains("[40001]") or detail.contains("[40P01]")
+
     pub fun show(): String = "$kind: $detail"
 }
 
@@ -601,6 +606,34 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Run `body` as `@Transactional` asks (24.6): joining the transaction
     // open, in a savepoint of it, or in one of its own, as `propagation`
     // says; with `readOnly`, a write inside it is an error.
+    // `run`, as `@Retry` with `@Transactional` makes it: outside a
+    // transaction, an error that `isTransient` (a conflict, a deadlock)
+    // runs the whole transaction again, a new one each time, up to `times`
+    // attempts, waiting `delay`, then `backoff` times longer each time.
+    // Inside one, it joins it and is not retried: the outermost retries.
+    pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, body: () -> Result<R>): Result<R> {
+        if depth > 0 {
+            return run(propagation, readOnly, body)
+        }
+        var attempt = 1
+        var wait = delay
+        while true {
+            let out = run(propagation, readOnly, body)
+            match out {
+                Ok(_) -> return out
+                Err(e) -> {
+                    if attempt >= times or not e.isTransient {
+                        return out
+                    }
+                }
+            }
+            sleep(wait)
+            wait = Duration(Int(f64(wait.nanos) * backoff))
+            attempt += 1
+        }
+        return run(propagation, readOnly, body)
+    }
+
     pub fun run<R>(propagation: Propagation, readOnly: Bool, body: () -> Result<R>): Result<R> {
         match propagation {
             Propagation.Mandatory -> {
