@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import dovydb.{Database}
+import fs
+
 test "transactional id patterns match like Java's regular expressions" {
     assert matchesPattern("orders-1", "orders-.*")
     assert matchesPattern("orders-1", ".*-1")
@@ -11,4 +14,185 @@ test "transactional id patterns match like Java's regular expressions" {
     assert not matchesPattern("orders-12", "orders-.")
     assert not matchesPattern("payments-1", "orders-.*")
     assert not matchesPattern("orders", "orders-.*")
+}
+
+// The admin APIs that change what exists, called as a client would.
+fun alterServer(): StreamServer {
+    let dir = ".dovy-build/stream-alter-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open(dir).ok() ?? fail("db")
+    return match StreamServer.start(db, StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, listen = false)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+}
+
+fun answerOf(s: StreamServer, api: Int, version: Int, write: (Writer) -> Unit): Reader {
+    let w = Writer()
+    write(w)
+    return Reader(s.call(api, version, w.toBytes()) ?? fail("no answer"), 0)
+}
+
+test "a topic gets more partitions, and never fewer" {
+    let s = alterServer()
+    assert s.createTopic("grow", 2).ok() != null
+    let r = answerOf(s, API_CREATE_PARTITIONS, 3) { w ->
+        writeCreatePartitionsRequest(w, 3, CreatePartitionsRequest(topics = [
+            CreatePartitionsRequestCreatePartitionsTopic(name = "grow", count = 5, assignments = null),
+            CreatePartitionsRequestCreatePartitionsTopic(name = "grow2", count = 5, assignments = null),
+        ]))
+    }
+    let results = readCreatePartitionsResponse(r, 3).results
+    assert results[0].errorCode == ERR_NONE
+    assert results[1].errorCode == ERR_UNKNOWN_TOPIC_OR_PARTITION
+    assert s.replicas("grow", 4) == [] and s.logEnd("grow", 4) == 0
+    let again = answerOf(s, API_CREATE_PARTITIONS, 3) { w ->
+        writeCreatePartitionsRequest(w, 3, CreatePartitionsRequest(topics = [CreatePartitionsRequestCreatePartitionsTopic(name = "grow", count = 3, assignments = null)]))
+    }
+    let refused = readCreatePartitionsResponse(again, 3).results[0]
+    assert refused.errorCode == ERR_INVALID_PARTITIONS
+    s.close()
+}
+
+test "settings change one by one or all at once, and unknown ones are refused" {
+    let s = alterServer()
+    assert s.createTopic("conf", 1).ok() != null
+    let r = answerOf(s, API_INCREMENTAL_ALTER_CONFIGS, 1) { w ->
+        writeIncrementalAlterConfigsRequest(w, 1, IncrementalAlterConfigsRequest(resources = [
+            IncrementalAlterConfigsRequestAlterConfigsResource(resourceType = 2, resourceName = "conf", configs = [
+                IncrementalAlterConfigsRequestAlterableConfig(name = "cleanup.policy", configOperation = 2, valueField = "compact"),
+                IncrementalAlterConfigsRequestAlterableConfig(name = "retention.ms", configOperation = 0, valueField = "1000"),
+            ]),
+            IncrementalAlterConfigsRequestAlterConfigsResource(resourceType = 2, resourceName = "conf", configs = [
+                IncrementalAlterConfigsRequestAlterableConfig(name = "dummy.doesntexist", configOperation = 0, valueField = "x"),
+            ]),
+        ]))
+    }
+    let out = readIncrementalAlterConfigsResponse(r, 1).responses
+    assert out[0].errorCode == ERR_NONE
+    assert out[1].errorCode == ERR_INVALID_CONFIG
+    let d = answerOf(s, API_DESCRIBE_CONFIGS, 4) { w ->
+        writeDescribeConfigsRequest(w, 4, DescribeConfigsRequest(resources = [DescribeConfigsRequestDescribeConfigsResource(resourceType = 2, resourceName = "conf", configurationKeys = ["cleanup.policy", "retention.ms"])]))
+    }
+    let configs = readDescribeConfigsResponse(d, 4).results[0].configs
+    assert configs.any({ it.name == "cleanup.policy" and it.valueField == "delete,compact" })
+    assert configs.any({ it.name == "retention.ms" and it.valueField == "1000" })
+    // AlterConfigs replaces every setting: what it leaves out goes back
+    // to its default.
+    let a = answerOf(s, API_ALTER_CONFIGS, 2) { w ->
+        writeAlterConfigsRequest(w, 2, AlterConfigsRequest(resources = [AlterConfigsRequestAlterConfigsResource(resourceType = 2, resourceName = "conf", configs = [AlterConfigsRequestAlterableConfig(name = "retention.ms", valueField = "2000")])]))
+    }
+    assert readAlterConfigsResponse(a, 2).responses[0].errorCode == ERR_NONE
+    let d2 = answerOf(s, API_DESCRIBE_CONFIGS, 4) { w ->
+        writeDescribeConfigsRequest(w, 4, DescribeConfigsRequest(resources = [DescribeConfigsRequestDescribeConfigsResource(resourceType = 2, resourceName = "conf", configurationKeys = ["cleanup.policy"])]))
+    }
+    assert readDescribeConfigsResponse(d2, 4).results[0].configs[0].valueField == "delete"
+    s.close()
+}
+
+test "a compacted topic refuses records without a key, naming each one" {
+    let s = alterServer()
+    var configs: Map<String, String> = Map()
+    configs["cleanup.policy"] = "compact"
+    assert s.createTopic("keys", 1, configs).ok() != null
+    let batch = buildBatch(0, 1, -1, -1, -1, 0, [("k".bytes(), "a".bytes()), (null, "b".bytes()), ("k".bytes(), "c".bytes())])
+    let r = answerOf(s, API_PRODUCE, 9) { w ->
+        writeProduceRequest(w, 9, ProduceRequest(acks = -1, timeoutMs = 5000, topicData = [
+            ProduceRequestTopicProduceData(name = "keys", partitionData = [ProduceRequestPartitionProduceData(0, batch)]),
+        ]))
+    }
+    let p = readProduceResponse(r, 9).responses[0].partitionResponses[0]
+    assert p.errorCode == ERR_INVALID_RECORD
+    assert p.recordErrors.count == 1 and p.recordErrors[0].batchIndex == 1
+    assert s.logEnd("keys", 0) == 0
+    s.close()
+}
+
+test "a group with offsets and no members is deleted, offsets and all" {
+    let s = alterServer()
+    assert s.createTopic("read", 1).ok() != null
+    let c = answerOf(s, API_OFFSET_COMMIT, 2) { w ->
+        writeOffsetCommitRequest(w, 2, OffsetCommitRequest(groupId = "g1", generationIdOrMemberEpoch = -1, memberId = "", topics = [
+            OffsetCommitRequestOffsetCommitRequestTopic(name = "read", partitions = [OffsetCommitRequestOffsetCommitRequestPartition(partitionIndex = 0, committedOffset = 7)]),
+        ]))
+    }
+    _ = readOffsetCommitResponse(c, 2)
+    let d = answerOf(s, API_DELETE_GROUPS, 2) { w ->
+        writeDeleteGroupsRequest(w, 2, DeleteGroupsRequest(groupsNames = ["g1", "nobody"]))
+    }
+    let out = readDeleteGroupsResponse(d, 2).results
+    assert out[0].errorCode == ERR_NONE
+    assert out[1].errorCode == ERR_GROUP_ID_NOT_FOUND
+    let again = answerOf(s, API_DELETE_GROUPS, 2) { w ->
+        writeDeleteGroupsRequest(w, 2, DeleteGroupsRequest(groupsNames = ["g1"]))
+    }
+    assert readDeleteGroupsResponse(again, 2).results[0].errorCode == ERR_GROUP_ID_NOT_FOUND
+    s.close()
+}
+
+test "ACLs deny what they name and are listed and deleted by filter" {
+    let s = alterServer()
+    assert s.createTopic("guarded", 1).ok() != null
+    let c = answerOf(s, API_CREATE_ACLS, 3) { w ->
+        writeCreateAclsRequest(w, 3, CreateAclsRequest(creations = [
+            CreateAclsRequestAclCreation(resourceType = RES_TOPIC, resourceName = "guarded", resourcePatternType = PATTERN_LITERAL, principal = "User:*", host = "*", operation = OP_WRITE, permissionType = PERM_DENY),
+            CreateAclsRequestAclCreation(resourceType = RES_TOPIC, resourceName = "guarded", resourcePatternType = PATTERN_LITERAL, principal = "User:*", host = "*", operation = OP_DESCRIBE, permissionType = PERM_ALLOW),
+        ]))
+    }
+    assert readCreateAclsResponse(c, 3).results.all({ it.errorCode == ERR_NONE })
+    let batch = buildBatch(0, 1, -1, -1, -1, 0, [(null, "x".bytes())])
+    let p = answerOf(s, API_PRODUCE, 9) { w ->
+        writeProduceRequest(w, 9, ProduceRequest(acks = -1, timeoutMs = 5000, topicData = [
+            ProduceRequestTopicProduceData(name = "guarded", partitionData = [ProduceRequestPartitionProduceData(0, batch)]),
+        ]))
+    }
+    assert readProduceResponse(p, 9).responses[0].partitionResponses[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED
+    // Describe is allowed, so the topic shows in metadata; another topic,
+    // which no ACL names, stays open to everyone.
+    assert s.createTopic("open", 1).ok() != null
+    let d = answerOf(s, API_DESCRIBE_ACLS, 3) { w ->
+        writeDescribeAclsRequest(w, 3, DescribeAclsRequest(resourceTypeFilter = RES_ANY, resourceNameFilter = null, patternTypeFilter = PATTERN_ANY, principalFilter = null, hostFilter = null, operation = OP_ANY, permissionType = PERM_ANY))
+    }
+    let listed = readDescribeAclsResponse(d, 3).resources
+    assert listed.count == 1 and listed[0].acls.count == 2
+    let del = answerOf(s, API_DELETE_ACLS, 3) { w ->
+        writeDeleteAclsRequest(w, 3, DeleteAclsRequest(filters = [DeleteAclsRequestDeleteAclsFilter(resourceTypeFilter = RES_TOPIC, resourceNameFilter = "guarded", patternTypeFilter = PATTERN_LITERAL, principalFilter = null, hostFilter = null, operation = OP_WRITE, permissionType = PERM_ANY)]))
+    }
+    assert readDeleteAclsResponse(del, 3).filterResults[0].matchingAcls.count == 1
+    let again = answerOf(s, API_PRODUCE, 9) { w ->
+        writeProduceRequest(w, 9, ProduceRequest(acks = -1, timeoutMs = 5000, topicData = [
+            ProduceRequestTopicProduceData(name = "guarded", partitionData = [ProduceRequestPartitionProduceData(0, batch)]),
+        ]))
+    }
+    // An ALLOW for Describe remains, so Write, which it does not cover,
+    // is still refused, as Kafka's authorizer refuses it.
+    assert readProduceResponse(again, 9).responses[0].partitionResponses[0].errorCode == ERR_TOPIC_AUTHORIZATION_FAILED
+    s.close()
+}
+
+test "a topic stamped with the broker's time, and offsets found by a record's time" {
+    let s = alterServer()
+    var configs: Map<String, String> = Map()
+    configs["message.timestamp.type"] = "LogAppendTime"
+    assert s.createTopic("stamped", 1, configs).ok() != null
+    assert s.createTopic("timed", 1).ok() != null
+    // Two records in one batch, at 1234 and far later.
+    let batch = buildBatch(0, 1234, -1, -1, -1, 0, [(null, "a".bytes()), (null, "b".bytes())], deltas = [0, 999999998765])
+    for name in ["stamped", "timed"] {
+        let p = answerOf(s, API_PRODUCE, 9) { w ->
+            writeProduceRequest(w, 9, ProduceRequest(acks = -1, timeoutMs = 5000, topicData = [
+                ProduceRequestTopicProduceData(name = name, partitionData = [ProduceRequestPartitionProduceData(0, batch)]),
+            ]))
+        }
+        let pr = readProduceResponse(p, 9).responses[0].partitionResponses[0]
+        assert pr.errorCode == ERR_NONE
+        assert (pr.logAppendTimeMs > 0) == (name == "stamped")
+    }
+    let l = answerOf(s, API_LIST_OFFSETS, 7) { w ->
+        writeListOffsetsRequest(w, 7, ListOffsetsRequest(replicaId = -1, topics = [ListOffsetsRequestListOffsetsTopic(name = "timed", partitions = [
+            ListOffsetsRequestListOffsetsPartition(partitionIndex = 0, timestamp = 999999999999),
+        ])]))
+    }
+    assert readListOffsetsResponse(l, 7).topics[0].partitions[0].offset == 1
+    s.close()
 }

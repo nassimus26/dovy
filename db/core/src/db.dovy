@@ -7,8 +7,9 @@
 // join the memtable, a sorted map of internal keys. When the memtable
 // passes `Options.memtableBytes` it is written out as a table and the log
 // starts a new segment; when there are more than `Options.maxTables`
-// tables, compaction merges them into one and drops the versions no open
-// transaction can see. The MANIFEST names the live tables and the first
+// tables, compaction merges the newest of them (size-tiered, streaming a
+// block of each at a time) and drops the versions no open transaction can
+// see. The MANIFEST names the live tables and the first
 // log segment to replay, and is replaced whole, so the files on disk
 // always describe one state.
 //
@@ -988,7 +989,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         memtable = memtableOrder()
         memBytes = 0
         if tables.count > options.maxTables {
-            compact()?
+            compactTiers()?
         }
         return Ok(Unit)
     }
@@ -1007,55 +1008,114 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
 
     // Merge every table into one, keeping of each key the versions an open
     // transaction may still read, and no deletion with nothing under it.
-    pub fun compact(): Result<Unit, DbError> {
+    pub fun compact(): Result<Unit, DbError> = mergeNewest(tables.count)
+
+    // After a flush leaves too many tables: merge the newest ones, taking
+    // older ones in while each is no bigger than those taken together
+    // (size-tiered). A byte is then rewritten about as many times as the
+    // database doubles in size, not at every compaction.
+    internal fun compactTiers(): Result<Unit, DbError> {
         if tables.count < 2 {
             return Ok(Unit)
         }
-        var all = List<Entry>()
-        for t in tables {
-            all.addAll(match t.range(Bytes.empty(), null) { Ok(v) -> v, Err(e) -> return Err(failed(e)) })
+        var k = 2
+        var total = tables[0].size + tables[1].size
+        while k < tables.count and tables[k].size <= total {
+            total += tables[k].size
+            k += 1
         }
-        all = all.sortedWith { a, b -> compareIKeys(a.ikey, b.ikey) }
+        return mergeNewest(k)
+    }
+
+    // Merge the `n` newest tables into one, streaming: a block of each is
+    // in memory at a time. Of each key it keeps the versions an open
+    // transaction may still read; a deletion goes only when no older
+    // table may hold the key.
+    internal fun mergeNewest(n: Int): Result<Unit, DbError> {
+        if n < 2 or tables.count < 2 {
+            return Ok(Unit)
+        }
+        let merged = tables.take(n)
+        let older = tables.drop(n)
         let floor = oldestSnapshot()
-        var kept = List<Entry>()
-        var i = 0
-        while i < all.count {
-            let key = all[i].ikey.key
-            var settled = false
-            while i < all.count and compareBytes(all[i].ikey.key, key) == 0 {
-                let e = all[i]
-                i += 1
-                if settled {
-                    continue
-                }
-                if e.ikey.ts > floor {
-                    kept.add(e)
-                    continue
-                }
-                // The newest version at or below every snapshot: the last
-                // one anyone can read.
-                settled = true
-                if e.value != null {
-                    kept.add(e)
-                }
-            }
-        }
         let id = nextId
         nextId += 1
         let path = tableName(dir, id)
-        match writeTable(path, kept, id, fileRing) { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
+        let w = match TableWriter.create(path, id, fileRing) { Ok(v) -> v, Err(e) -> return Err(io(e)) }
+        var cursors = List<TableCursor>()
+        for t in merged {
+            cursors.add(TableCursor(t))
+        }
+        var key: Bytes? = null
+        var settled = false
+        var previous: IKey? = null
+        while true {
+            var best = -1
+            var bestEntry: Entry? = null
+            for i in 0..<cursors.count {
+                let e = match cursors[i].peek() {
+                    Ok(v) -> v
+                    Err(e) -> {
+                        w.abandon()
+                        return Err(failed(e))
+                    }
+                }
+                if e != null {
+                    let b = bestEntry
+                    if b == null or compareIKeys(e.ikey, b.ikey) < 0 {
+                        best = i
+                        bestEntry = e
+                    }
+                }
+            }
+            let e = bestEntry ?? break
+            cursors[best].advance()
+            let p = previous
+            if p != null and compareIKeys(p, e.ikey) == 0 {
+                // The same version in two tables: once is enough.
+                continue
+            }
+            previous = e.ikey
+            let k = key
+            if k == null or compareBytes(k, e.ikey.key) != 0 {
+                key = e.ikey.key
+                settled = false
+            }
+            if settled {
+                continue
+            }
+            var keep = true
+            if e.ikey.ts <= floor {
+                // The newest version at or below every snapshot: the last
+                // one anyone can read. A deletion of it stays only while an
+                // older table may hold the key.
+                settled = true
+                keep = e.value != null or older.any({ t -> t.mayHold(e.ikey.key) })
+            }
+            if keep {
+                match w.add(e) {
+                    Ok(_) -> {}
+                    Err(x) -> {
+                        w.abandon()
+                        return Err(io(x))
+                    }
+                }
+            }
+        }
+        match w.finish() { Ok(_) -> {}, Err(e) -> return Err(io(e)) }
         let table = match Sst.open(id, path, fileRing, blockCache) { Ok(v) -> v, Err(e) -> return Err(failed(e)) }
-        let old = tables
-        tables = [table]
+        var next = [table]
+        next.addAll(older)
+        tables = next
         writeManifest()?
-        for t in old {
+        for t in merged {
             t.close()
             discard(t.path)
         }
         // Every table is under the current key now; drop the keys nothing
         // live was sealed with.
         let ring = fileRing
-        if ring != null and firstSegment == wal.number and feedSegments.isEmpty {
+        if older.isEmpty and ring != null and firstSegment == wal.number and feedSegments.isEmpty {
             ring.prune(wal.keysUsed)?
         }
         return Ok(Unit)

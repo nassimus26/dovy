@@ -137,7 +137,7 @@
 <li>A consumer reading recent records reads from local disk, as before.</li>
 <li>A consumer reading old records is served from the store: the segment holding the offset is fetched whole, checked, and kept in a cache (64 MiB by default, <code>StreamOptions.tierCacheBytes</code>), so reading on through it costs one request.</li>
 <li><code>ListOffsets</code> answers the earliest local offset (<code>-4</code>, <code>kafka-get-offsets.sh --time -4</code>) and the latest tiered one (<code>-5</code>), and a lookup by time finds the batch inside a segment.</li>
-<li>A new replica, after a node joins or replicas move, receives a snapshot of the partition (its segments, producers and the batches not tiered yet) instead of the partition's whole log, and reads the tiered part from the store. In a test with 500,000 records over three partitions (52 MB), a fourth node took three replicas with 2 MB of local data.</li>
+<li>A new replica, after a node joins or replicas move, installs a snapshot of the partition (its segments, producers and the batches not tiered yet, carried or pulled from another replica, see <a href="clusters.html">Clusters</a>) instead of the partition's whole log, and reads the tiered part from the store. In a test with 500,000 records over three partitions (52 MB), a fourth node took three replicas with 2 MB of local data.</li>
 </ul>
 <div class="table"><table>
 <tr><th>Setting</th><th>Effect</th></tr>

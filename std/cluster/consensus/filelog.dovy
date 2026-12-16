@@ -19,7 +19,7 @@
 // on voting or acknowledging.
 
 import fs
-import fs.{File, IoError, IoErrorKind}
+import fs.{File, IoError, IoErrorKind, DataSync}
 
 internal const RECORD_ENTRIES = 1
 internal const RECORD_STATE = 2
@@ -94,6 +94,8 @@ pub class FileLog(pub dir: String, internal mem: MemoryLog, internal var file: F
     pub fun sync() {
         sure(file.syncData())
     }
+
+    pub override fun dataSync(): DataSync? = file.dataSync()
 
     pub override fun close() {
         file.close()

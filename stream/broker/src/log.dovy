@@ -123,7 +123,9 @@ internal value Written(internal firstSequence: Int, internal lastSequence: Int, 
 
 // `txnFirst`: the first offset of the producer's open transaction in the
 // partition, -1 when none is open.
-internal value ProducerState(internal epoch: Int, internal recent: List<Written>, internal txnFirst: Int = -1) {
+// `markers`: the serial after the last transaction marker applied for the
+// producer; a marker with a lower serial is a late copy and is skipped.
+internal value ProducerState(internal epoch: Int, internal recent: List<Written>, internal txnFirst: Int = -1, internal markers: Int = 0) {
     internal get lastSequence: Int = if recent.isEmpty { -1 } else { recent[recent.count - 1].lastSequence }
 }
 
@@ -140,6 +142,7 @@ internal fun encodeProducer(s: ProducerState): Bytes {
         w.int64(r.lastOffset)
     }
     w.int64(s.txnFirst)
+    w.int64(s.markers)
     return w.toBytes()
 }
 
@@ -152,10 +155,11 @@ internal fun decodeProducer(b: Bytes): ProducerState? {
         recent.add(Written(r.int32(), r.int32(), r.int64(), r.int64()))
     }
     let txnFirst = if r.left >= 8 { r.int64() } else { -1 }
+    let markers = if r.left >= 8 { r.int64() } else { 0 }
     if r.bad {
         return null
     }
-    return ProducerState(epoch, recent, txnFirst)
+    return ProducerState(epoch, recent, txnFirst, markers)
 }
 
 // A transaction a marker aborted: its producer, its first offset in the
@@ -251,7 +255,9 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     // held while the write is made, so the batches of a partition are
     // stored, and given their offsets, one request after another.
     @ParksLocked
-    internal fun append(batches: List<(BatchHeader, Bytes)>, now: Int, sync: Bool, extra: List<Change> = []): List<Appended> {
+    // `serial`, for a transaction marker the coordinator wrote: its
+    // transaction's serial (-1 unchecked).
+    internal fun append(batches: List<(BatchHeader, Bytes)>, now: Int, sync: Bool, extra: List<Change> = [], serial: Int = -1): List<Appended> {
         var out = List<Appended>()
         var writes = List<Change>()
         var offset = next
@@ -275,6 +281,12 @@ internal shared class Partition(internal db: Database, internal topic: String, i
                     continue
                 }
                 let s = states[h.producerId]
+                if serial >= 0 and s != null and serial < s.markers {
+                    // A late copy of a marker already applied (a retried
+                    // proposal): it must not end a newer transaction.
+                    out.add(Appended(ERR_NONE, -1, start))
+                    continue
+                }
                 let first = s?.txnFirst ?? -1
                 let stored = placed(batch, offset, 0)
                 let e = Entry(offset, offset + h.lastOffsetDelta, if h.maxTimestamp < 0 { now } else { h.maxTimestamp }, h.size)
@@ -287,7 +299,8 @@ internal shared class Partition(internal db: Database, internal topic: String, i
                 }
                 let epoch = if s == null or h.producerEpoch > s.epoch { h.producerEpoch } else { s.epoch }
                 let recent = if s != null and s.epoch == epoch { s.recent } else { List<Written>() }
-                let ns = ProducerState(epoch, recent, -1)
+                let done = max(s?.markers ?? 0, serial + 1)
+                let ns = ProducerState(epoch, recent, -1, done)
                 states[h.producerId] = ns
                 changed[h.producerId] = ns
                 out.add(Appended(ERR_NONE, offset, start))
@@ -342,7 +355,7 @@ internal shared class Partition(internal db: Database, internal topic: String, i
                 // here, when none is open.
                 let open = s?.txnFirst ?? -1
                 let txnFirst = if not h.transactional { -1 } else if open >= 0 { open } else { offset }
-                let ns = ProducerState(h.producerEpoch, recent, txnFirst)
+                let ns = ProducerState(h.producerEpoch, recent, txnFirst, s?.markers ?? 0)
                 states[h.producerId] = ns
                 changed[h.producerId] = ns
             }
@@ -467,13 +480,25 @@ internal shared class Partition(internal db: Database, internal topic: String, i
 
     // The offset of the first batch whose timestamp is at or after
     // `timestamp`, or the log end when none is.
+    // The base offset of the first batch holding a record at or after
+    // `timestamp`, or -1.
+    internal fun batchForTime(timestamp: Int): Int {
+        for e in entries {
+            if e.maxTimestamp >= timestamp {
+                return e.base
+            }
+        }
+        return -1
+    }
+
     internal fun offsetForTime(timestamp: Int): (Int, Int) {
         for e in entries {
             if e.maxTimestamp >= timestamp {
                 return (if e.base < start { start } else { e.base }, e.maxTimestamp)
             }
         }
-        return (next, -1)
+        // No record that late: Kafka answers offset -1.
+        return (-1, -1)
     }
 
     // The newest timestamp and the offset of the batch holding it.
@@ -573,15 +598,23 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     internal fun tieredList(): List<Segment> = tiered
 
     // Count an applied entry of `bytes`: whether a snapshot is due.
-    internal fun noteApplied(bytes: Int, every: Int): Bool {
+    // Counts an applied entry; whether a snapshot is due after `every`
+    // entries or `maxBytes` of them.
+    internal fun noteApplied(bytes: Int, every: Int, maxBytes: Int): Bool {
         sinceSnapshot += 1
         sinceSnapshotBytes += bytes
-        return sinceSnapshot >= every or sinceSnapshotBytes >= 33554432
+        return sinceSnapshot >= every or sinceSnapshotBytes >= maxBytes
     }
 
-    internal fun snapshotTaken() {
+    // The bytes of Raft log entries held since the last snapshot.
+    internal get heldLogBytes: Int = sinceSnapshotBytes
+
+    // A snapshot replaced the log: gives back the bytes it held.
+    internal fun snapshotTaken(): Int {
+        let held = sinceSnapshotBytes
         sinceSnapshot = 0
         sinceSnapshotBytes = 0
+        return held
     }
 
     // What a snapshot of the partition holds, but its batches: the bounds,

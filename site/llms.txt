@@ -99,10 +99,10 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Delivery guarantees](https://dovy.cc/dovy-stream/delivery-guarantees.md): What happens to a record when a producer retries, a broker fails or a consumer crashes, and how to get each of Kafka's guarantees.
 - [Clusters](https://dovy.cc/dovy-stream/clusters.md): A Dovy-Stream cluster is a set of identical nodes running one binary.
 - [Retention and tiered storage](https://dovy.cc/dovy-stream/retention-and-tiered-storage.md): A log grows forever unless something removes old records.
-- [Operations](https://dovy.cc/dovy-stream/operations.md): What there will be to set, watch and plan for when Dovy-Stream runs in production.
+- [Operations](https://dovy.cc/dovy-stream/operations.md): What there is to set, watch and plan for when Dovy-Stream runs.
 - [Compatibility](https://dovy.cc/dovy-stream/compatibility.md): The Kafka protocol APIs the broker answers.
 - [API reference](https://dovy.cc/dovy-stream/api-reference.md): The kafka package, which works today.
-- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 86% built (checked on 2026-12-16).
+- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 92% built (checked on 2026-12-16).
 
 ## Dovy-AI documentation
 

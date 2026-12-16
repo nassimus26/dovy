@@ -37,6 +37,8 @@ internal value Member(
     internal assignment: Bytes = Bytes.empty(),
     internal joinReply: Channel<JoinAnswer>? = null,
     internal syncReply: Channel<SyncAnswer>? = null,
+    // A static member's `group.instance.id` (KIP-345).
+    internal instanceId: String? = null,
 )
 
 internal enum GroupState { Empty, PreparingRebalance, CompletingRebalance, Stable }
@@ -49,11 +51,41 @@ internal fun stateName(s: GroupState): String = match s {
 }
 
 // A member as `DescribeGroups` shows it.
-internal value MemberView(internal id: String, internal clientId: String, internal clientHost: String, internal metadata: Bytes, internal assignment: Bytes)
+internal value MemberView(internal id: String, internal clientId: String, internal clientHost: String, internal metadata: Bytes, internal assignment: Bytes, internal instanceId: String? = null)
 
 internal value GroupView(internal name: String, internal state: String, internal protocolType: String, internal protocol: String, internal members: List<MemberView>)
 
 internal fun monotonicMs(): Int = __monotonicNanos() / 1000000
+
+// A group as its coordinator stores it once it settles (its members have
+// their assignment, or it has none), through the metadata group in a
+// cluster: the node that coordinates next carries on with the same
+// generation and members, as Kafka's coordinator reloads a group from
+// `__consumer_offsets`.
+internal value StoredProtocol(internal name: String, internal metadata: Bytes)
+
+internal value StoredMember(
+    internal id: String,
+    internal clientId: String,
+    internal clientHost: String,
+    internal sessionMs: Int,
+    internal rebalanceMs: Int,
+    internal protocols: List<StoredProtocol>,
+    internal assignment: Bytes,
+    internal instanceId: String?,
+)
+
+internal value StoredGroup(
+    internal name: String,
+    // Grows with each record, so an older one applied late is ignored.
+    internal version: Int,
+    internal generation: Int,
+    internal protocolType: String,
+    internal protocol: String,
+    internal leader: String,
+    internal counter: Int,
+    internal members: List<StoredMember>,
+)
 
 internal shared class Group(internal name: String) {
     var state = GroupState.Empty
@@ -64,13 +96,114 @@ internal shared class Group(internal name: String) {
     var leader = ""
     var deadline = 0
     var counter = 0
+    var version = 0
+    internal get storedVersion: Int = version
+    // The shape last stored: generation, state and members.
+    var storedAs = ""
 
     internal get currentGeneration: Int = generation
+
+    fun shape(): String {
+        var out = "$generation/${stateName(state)}"
+        for (id, _) in members {
+            out = "$out/$id"
+        }
+        return out
+    }
+
+    // The record to store, when the group settled in a shape not stored
+    // yet; null otherwise.
+    internal fun toStore(): StoredGroup? {
+        if state != GroupState.Stable and state != GroupState.Empty {
+            return null
+        }
+        let now = shape()
+        if now == storedAs {
+            return null
+        }
+        storedAs = now
+        version += 1
+        var list = List<StoredMember>()
+        for (_, m) in members {
+            list.add(StoredMember(m.id, m.clientId, m.clientHost, m.sessionMs, m.rebalanceMs, m.protocols.map { StoredProtocol(it.0, it.1) }, m.assignment, m.instanceId))
+        }
+        return StoredGroup(name, version, generation, protocolType, protocol, leader, counter, list)
+    }
+
+    // Carry on from a stored record: its members have a whole session
+    // from `now` to show up at this coordinator.
+    internal fun restore(s: StoredGroup, now: Int) {
+        version = s.version
+        generation = s.generation
+        protocolType = s.protocolType
+        protocol = s.protocol
+        leader = s.leader
+        counter = s.counter
+        var kept: Map<String, Member> = Map()
+        for m in s.members {
+            kept[m.id] = Member(m.id, m.clientId, m.clientHost, m.sessionMs, m.rebalanceMs, m.protocols.map { (it.name, it.metadata) }, now, m.assignment, null, null, m.instanceId)
+        }
+        members = kept
+        state = if members.isEmpty { GroupState.Empty } else { GroupState.Stable }
+        storedAs = shape()
+    }
+
+    // This node no longer coordinates: the waits end.
+    internal fun abandon() {
+        for (_, m) in members {
+            _ = m.joinReply?.trySend(JoinAnswer(ERR_NOT_COORDINATOR))
+            _ = m.syncReply?.trySend(SyncAnswer(ERR_NOT_COORDINATOR))
+        }
+    }
     internal get isEmpty: Bool = members.isEmpty
 
     // A member joins, or joins again; the answer comes on the channel.
-    internal fun join(memberId: String, clientId: String, clientHost: String, sessionMs: Int, rebalanceMs: Int, type: String, protocols: List<(String, Bytes)>, now: Int): Channel<JoinAnswer> {
+    // The member id each static member has now.
+    internal fun staticMember(instanceId: String): String? {
+        for (id, m) in members {
+            if m.instanceId == instanceId {
+                return id
+            }
+        }
+        return null
+    }
+
+    internal fun join(memberId: String, clientId: String, clientHost: String, sessionMs: Int, rebalanceMs: Int, type: String, protocols: List<(String, Bytes)>, now: Int, instanceId: String? = null): Channel<JoinAnswer> {
         let reply = Channel<JoinAnswer>(capacity = 1)
+        let instance = instanceId
+        if instance != null {
+            let known = staticMember(instance)
+            if not memberId.isEmpty and known != null and known != memberId {
+                _ = reply.trySend(JoinAnswer(ERR_FENCED_INSTANCE_ID, memberId = memberId))
+                return reply
+            }
+            if memberId.isEmpty and known != null {
+                // A static member back after a restart takes its old place
+                // under a new member id; the old id is fenced. With the
+                // group stable and the same protocols, nothing rebalances.
+                let old = members[known] ?? fail("static member $known")
+                counter += 1
+                let fresh = "$instance-${generation}-$counter-${__monotonicNanos() % 1000000007}"
+                _ = old.joinReply?.trySend(JoinAnswer(ERR_FENCED_INSTANCE_ID, memberId = known))
+                _ = old.syncReply?.trySend(SyncAnswer(ERR_FENCED_INSTANCE_ID))
+                members.remove(known)
+                if leader == known {
+                    leader = fresh
+                }
+                let same = old.protocols.count == protocols.count and old.protocols.map({ it.0 }) == protocols.map({ it.0 }) and type == protocolType
+                if state == GroupState.Stable and same {
+                    members[fresh] = Member(fresh, clientId, clientHost, sessionMs, rebalanceMs, protocols, now, old.assignment, null, null, instance)
+                    _ = reply.trySend(JoinAnswer(ERR_NONE, generation, protocol, leader, fresh, []))
+                    return reply
+                }
+                members[fresh] = Member(fresh, clientId, clientHost, sessionMs, rebalanceMs, protocols, now, old.assignment, reply, null, instance)
+                if state != GroupState.PreparingRebalance {
+                    prepare(now)
+                }
+                complete(now)
+                return reply
+            }
+        }
         if protocols.isEmpty or (not members.isEmpty and type != protocolType) {
             _ = reply.trySend(JoinAnswer(ERR_INCONSISTENT_GROUP_PROTOCOL))
             return reply
@@ -108,7 +241,7 @@ internal shared class Group(internal name: String) {
             _ = old.syncReply?.trySend(SyncAnswer(ERR_REBALANCE_IN_PROGRESS))
             _ = old.joinReply?.trySend(JoinAnswer(ERR_UNKNOWN_MEMBER_ID, memberId = id))
         }
-        members[id] = Member(id, clientId, clientHost, sessionMs, rebalanceMs, protocols, now, old?.assignment ?? Bytes.empty(), reply, null)
+        members[id] = Member(id, clientId, clientHost, sessionMs, rebalanceMs, protocols, now, old?.assignment ?? Bytes.empty(), reply, null, instanceId)
         if members.count == 1 {
             protocolType = type
         }
@@ -246,11 +379,20 @@ internal shared class Group(internal name: String) {
         return ERR_NONE
     }
 
-    internal fun leave(memberId: String, now: Int): Int {
-        let m = members[memberId] ?? return ERR_UNKNOWN_MEMBER_ID
-        _ = m.joinReply?.trySend(JoinAnswer(ERR_UNKNOWN_MEMBER_ID, memberId = memberId))
+    internal fun leave(memberId: String, now: Int, instanceId: String? = null): Int {
+        var id = memberId
+        let instance = instanceId
+        if instance != null {
+            let known = staticMember(instance) ?? return ERR_UNKNOWN_MEMBER_ID
+            if not memberId.isEmpty and memberId != known {
+                return ERR_FENCED_INSTANCE_ID
+            }
+            id = known
+        }
+        let m = members[id] ?? return ERR_UNKNOWN_MEMBER_ID
+        _ = m.joinReply?.trySend(JoinAnswer(ERR_UNKNOWN_MEMBER_ID, memberId = id))
         _ = m.syncReply?.trySend(SyncAnswer(ERR_UNKNOWN_MEMBER_ID))
-        members.remove(memberId)
+        members.remove(id)
         rebalanceAfterLoss(now)
         return ERR_NONE
     }
@@ -272,15 +414,21 @@ internal shared class Group(internal name: String) {
     // Whether an offset commit from `memberId` in `gen` is accepted.
     internal fun commitAllowed(memberId: String, gen: Int, now: Int): Int {
         if gen < 0 {
-            // A commit outside group management (generation -1).
-            return if members.isEmpty or memberId.isEmpty { ERR_NONE } else { ERR_ILLEGAL_GENERATION }
+            // A commit outside group management (generation -1), as the
+            // admin client makes: only while the group has no members.
+            return if members.isEmpty { ERR_NONE } else { ERR_UNKNOWN_MEMBER_ID }
         }
-        let m = members[memberId] ?? return ERR_UNKNOWN_MEMBER_ID
+        if members[memberId] == null {
+            return ERR_UNKNOWN_MEMBER_ID
+        }
         if gen != generation {
             return ERR_ILLEGAL_GENERATION
         }
-        members[memberId] = m.copy(lastSeen = now)
-        if state == GroupState.PreparingRebalance {
+        // As Kafka's classic coordinator: a member of the current
+        // generation may still commit while the group prepares a
+        // rebalance (it is giving up its partitions), not once the new
+        // generation is being formed. Commits do not extend the session.
+        if state == GroupState.CompletingRebalance {
             return ERR_REBALANCE_IN_PROGRESS
         }
         return ERR_NONE
@@ -316,7 +464,7 @@ internal shared class Group(internal name: String) {
                     meta = b
                 }
             }
-            list.add(MemberView(id, m.clientId, m.clientHost, meta, m.assignment))
+            list.add(MemberView(id, m.clientId, m.clientHost, meta, m.assignment, m.instanceId))
         }
         let s = if members.isEmpty { "Empty" } else { stateName(state) }
         return GroupView(name, s, protocolType, protocol, list)
@@ -326,6 +474,45 @@ internal shared class Group(internal name: String) {
 // Every group the broker coordinates.
 internal shared class Groups() {
     var all: Map<String, Group> = Map()
+    // The metadata group's term the groups were loaded in; -1 before.
+    var term = -1
+
+    internal fun loadedIn(): Int = term
+
+    // Start coordinating in `t`. A group stored by another coordinator
+    // since this node last held it is taken from its record; a group this
+    // node holds at least as new as its record stays as it is, mid-rebalance
+    // included, so a leader that lost its term and won the next one keeps
+    // its members (only stable groups are stored).
+    internal fun reset(t: Int, stored: List<StoredGroup>, now: Int) {
+        if t == term {
+            return
+        }
+        var fresh: Map<String, Group> = Map()
+        for s in stored {
+            let held = all[s.name]
+            if held != null and held.storedVersion >= s.version {
+                fresh[s.name] = held
+            } else {
+                held?.abandon()
+                let g = Group(s.name)
+                g.restore(s, now)
+                fresh[s.name] = g
+            }
+        }
+        for (name, g) in all {
+            if fresh[name] == null {
+                if g.storedVersion == 0 and not g.isEmpty {
+                    // Never stored yet: made here, so no record is newer.
+                    fresh[name] = g
+                } else {
+                    g.abandon()
+                }
+            }
+        }
+        all = fresh
+        term = t
+    }
 
     internal fun get(name: String): Group {
         let g = all[name]
@@ -338,6 +525,10 @@ internal shared class Groups() {
     }
 
     internal fun find(name: String): Group? = all[name]
+
+    internal fun remove(name: String) {
+        _ = all.remove(name)
+    }
 
     internal fun list(): List<Group> = all.values
 }

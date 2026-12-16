@@ -195,6 +195,8 @@ internal class Sst(
     internal filter: Bytes,
     internal ring: Keyring? = null,
     internal cache: BlockCache = BlockCache(1048576),
+    // The table's size on disk, which compaction weighs tables by.
+    internal size: Int = 0,
 ) {
     internal static fun open(id: Int, path: String, ring: Keyring? = null, cache: BlockCache = BlockCache(1048576)): Result<Sst, any Error> {
         let file = File.open(path)?
@@ -219,7 +221,7 @@ internal class Sst(
         if r.bad {
             return Err(Corruption(path, "a malformed index"))
         }
-        return Ok(Sst(id, path, file, blocks, filter, ring, cache))
+        return Ok(Sst(id, path, file, blocks, filter, ring, cache, size))
     }
 
     // Whether the table may hold `key`.
@@ -388,4 +390,133 @@ internal fun checked(path: String, block: Bytes): Result<Bytes, Corruption> {
         return Err(Corruption(path, "a block fails its checksum"))
     }
     return Ok(body)
+}
+
+// Writes a table a block at a time, as `writeTable` lays it out, for
+// compaction: the entries go to the file as blocks fill, so merging tables
+// holds a block of each in memory, never the tables themselves.
+internal class TableWriter(internal file: File, internal id: Int, internal ring: Keyring?) {
+    // Bytes in the file so far, and those waiting to be written.
+    internal var at = 0
+    internal var pending = ByteBuffer()
+    internal var index = ByteBuffer()
+    internal var block = ByteBuffer()
+    internal var last: IKey? = null
+    internal var lastKey: Bytes? = null
+    internal var hashes = List<(Int, Int)>()
+    internal var count = 0
+
+    internal static fun create(path: String, id: Int, ring: Keyring? = null): Result<TableWriter, IoError> {
+        return Ok(TableWriter(File.create(path)?, id, ring))
+    }
+
+    internal fun add(e: Entry): Result<Unit, IoError> {
+        let lk = lastKey
+        if lk == null or compareBytes(lk, e.ikey.key) != 0 {
+            hashes.add(bloomHashes(e.ikey.key))
+            lastKey = e.ikey.key
+        }
+        putEntry(block, e)
+        last = e.ikey
+        count += 1
+        if block.count >= BLOCK {
+            endBlock()?
+        }
+        return Ok(Unit)
+    }
+
+    internal fun seal(plain: Bytes): Result<Unit, IoError> {
+        var body = plain
+        let r = ring
+        if r != null {
+            body = r.seal(plain, blockAad(id, at))
+        }
+        pending.addBytes(body)
+        putFixed(pending, crc32c(body), 4)
+        at += body.count + 4
+        if pending.count >= 1048576 {
+            file.writeBytes(pending.toBytes())?
+            pending = ByteBuffer()
+        }
+        return Ok(Unit)
+    }
+
+    internal fun endBlock(): Result<Unit, IoError> {
+        let tail = last ?? return Ok(Unit)
+        if block.count == 0 {
+            return Ok(Unit)
+        }
+        let start = at
+        seal(block.toBytes())?
+        let k = encodeIKey(tail)
+        putVarint(index, k.count)
+        index.addBytes(k)
+        putVarint(index, start)
+        putVarint(index, at - start)
+        block = ByteBuffer()
+        return Ok(Unit)
+    }
+
+    internal fun finish(): Result<Unit, IoError> {
+        endBlock()?
+        let indexAt = at
+        seal(index.toBytes())?
+        let indexLength = at - indexAt
+        var bits = hashes.count * BLOOM_BITS_PER_KEY
+        if bits < 64 {
+            bits = 64
+        }
+        bits = (bits + 7) / 8 * 8
+        var filter = List<u8>()
+        for _ in 0..<bits / 8 {
+            filter.add(u8(0))
+        }
+        for (h1, h2) in hashes {
+            for i in 0..<BLOOM_PROBES {
+                let bit = (h1 + i * h2) % bits
+                filter[bit / 8] = u8(Int(filter[bit / 8]) | (1 << (bit % 8)))
+            }
+        }
+        let bloomAt = at
+        seal(Bytes(filter))?
+        let bloomLength = at - bloomAt
+        putFixed(pending, indexAt, 8)
+        putFixed(pending, indexLength, 8)
+        putFixed(pending, bloomAt, 8)
+        putFixed(pending, bloomLength, 8)
+        putFixed(pending, MAGIC, 8)
+        file.writeBytes(pending.toBytes())?
+        pending = ByteBuffer()
+        file.finish()?
+        return Ok(Unit)
+    }
+
+    internal fun abandon() {
+        file.close()
+    }
+}
+
+// Reads a table's entries in order a block at a time, around the block
+// cache, for compaction.
+internal class TableCursor(internal table: Sst) {
+    internal var blockAt = 0
+    internal var entries = List<Entry>()
+    internal var j = 0
+
+    // The entry under the cursor, or null at the end.
+    internal fun peek(): Result<Entry?, any Error> {
+        while j >= entries.count {
+            if blockAt >= table.blocks.count {
+                return Ok(null)
+            }
+            entries = table.readBlock(blockAt)?
+            blockAt += 1
+            j = 0
+        }
+        return Ok(entries[j])
+    }
+
+    internal fun advance() {
+        j += 1
+    }
 }

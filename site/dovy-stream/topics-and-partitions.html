@@ -116,12 +116,12 @@
 </ul>
 <h2 id="offsets">Offsets</h2>
 <p>An offset is a record's position in its partition, starting at 0. A producer's <code>send</code> returns the offset where its record was stored (<code>Delivered(topic, partition, offset)</code>); a consumer remembers how far it has read by committing offsets. A consumer with no committed offset starts at the beginning or the end of the partition, as <code>auto.offset.reset</code> says (<code>earliest</code> or <code>latest</code>).</p>
-<h2 id="replication-broker-planned">Replication (broker, planned)</h2>
-<div class="note"><strong>Planned.</strong> This describes the Dovy-Stream broker, which is not built yet.</div>
-<p>Each partition has a replication factor, three by default, and is one Raft group on the cluster runtime:</p>
+<h2 id="replication-works-today">Replication (works today)</h2>
+<p>Each partition has a replication factor, up to the number of nodes, and is one Raft group on the cluster runtime (<a href="clusters.html">Clusters</a>):</p>
 <ul>
 <li>The group's leader takes the partition's writes and appends them to its log; a write is acknowledged with <code>acks=all</code> once a majority of the replicas has it on disk, so an acknowledged record survives the loss of any minority of replicas.</li>
-<li>Followers copy the log in order. Kafka's in-sync replica set maps to the replicas that are caught up with the Raft log, and is reported as such in metadata, so tools that read it keep working.</li>
+<li>Followers copy the log in order. Metadata reports every replica as in sync, as the Raft group holds the acknowledged records on a majority; tools that read the in-sync set keep working.</li>
+<li><code>CreatePartitions</code> adds partitions to a topic (each a new Raft group, placed like the first ones), and <code>ElectLeaders</code> is accepted: Raft elects leaders by itself, so the answer reports each partition's leader as it is.</li>
 <li>When a leader's node is lost, the replicas elect a new one; no acknowledged record is lost and none is exposed that was not acknowledged.</li>
 <li><code>acks=1</code> is accepted, and treated as <code>acks=all</code>: Raft has no weaker acknowledgement, and the latency cost is one round trip to the nearest majority, which group commit amortises.</li>
 </ul>
@@ -143,7 +143,7 @@ for t in admin.topics()? {
 <li><a href="#records">Records</a></li>
 <li><a href="#partitions-and-ordering">Partitions and ordering</a></li>
 <li><a href="#offsets">Offsets</a></li>
-<li><a href="#replication-broker-planned">Replication (broker, planned)</a></li>
+<li><a href="#replication-works-today">Replication (works today)</a></li>
 <li><a href="#creating-topics">Creating topics</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
