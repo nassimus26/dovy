@@ -17,7 +17,7 @@ The two meet in services: `@Cached` keeps its entries in the program by default,
 
 - **Drop-in.** Existing Redis clients, in any language, run their own test suites against it. Nothing in an application changes but the address.
 - **The cluster runs itself.** Slots are owned by Raft groups on Dovy's cluster runtime. A node that joins takes its share, a node that is lost has its slots taken over, and clients follow `MOVED` redirects. There is no separate sentinel or manager to run.
-- **Scripts are typed code.** Server-side scripts are Dovy functions, compiled and type-checked, in place of Lua ([Transactions and scripts](transactions-and-scripts.md)).
+- **Scripts, old and typed.** Redis's Lua scripts and function libraries run unchanged, and server-side scripts can also be Dovy functions, compiled and type-checked ([Transactions and scripts](transactions-and-scripts.md)).
 - **Shared foundations.** Dovy-Cache reuses what Dovy-DB already proved: SWIM membership, Raft consensus (`cluster.consensus`), the write-ahead log, `cluster.rebalancing` and deterministic simulation of crashes and partitions.
 
 ## Competes with
