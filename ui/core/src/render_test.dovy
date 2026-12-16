@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The display list, the CPU reference rasterizer and golden images
+// (30.3, 30.12).
+
+@View
+fun Welcome() {
+    let name = state("")
+    let agreed = state(false)
+    Column(gap = 12.dp, modifier = Modifier.padding(16.dp)) {
+        Text("Welcome to Dovy", style = Type.Headline)
+        Text(
+            "One interface, every screen. This sentence wraps inside its column.",
+            modifier = Modifier.width(240.dp),
+        )
+        TextField(name, label = "Name", modifier = Modifier.autofocus())
+        Checkbox(agreed, label = "I agree")
+        Row(gap = 8.dp) {
+            Button("Cancel", role = ButtonRole.Cancel) {}
+            Button("Continue", role = ButtonRole.Default, enabled = agreed.value) {}
+        }
+    }
+}
+
+test "an image survives the trip through a PNG file" {
+    let img = Image(7, 5)
+    img.fill(Rect(1, 1, 3, 2), Color(200, 10, 30, 255))
+    img.fill(Rect(2, 2, 4, 3), Color(0, 0, 255, 128))
+    let back = Image.fromPng(img.png()) ?? fail("not read back")
+    assert(back.width == 7 and back.height == 5)
+    assert(back.differences(img) == 0)
+    assert(back.at(1, 1) == Color(200, 10, 30, 255))
+}
+
+test "the display list draws what layout placed" {
+    let screen = render(width = 400, height = 300) { Welcome() }
+    let ops = screen.window.displayList()
+    var texts: List<String> = []
+    for op in ops {
+        match op {
+            Glyphs(_, _, t, _, _) -> texts.add(t)
+            else                  -> {}
+        }
+    }
+    assert(texts.contains("Welcome to Dovy"))
+    assert(texts.contains("Continue"))
+    // The sentence is drawn on the lines layout wrapped it into.
+    assert(texts.contains("One interface, every screen. This"))
+}
+
+test "pixels follow state: a default button lights up once enabled" {
+    let screen = render(width = 400, height = 300) { Welcome() }
+    let b = screen.find(byLabel("Continue")).first()?.bounds ?? fail("no button")
+    let x = Int(b.x) + 3
+    let y = Int(b.y) + 3
+    assert(screen.image().at(x, y) == SURFACE)
+    screen.find(byLabel("I agree")).click()
+    assert(screen.image().at(x, y) == ACCENT)
+}
+
+test "the keyboard's focus is drawn as a ring, the pointer's is not" {
+    let screen = render(width = 400, height = 300) { Welcome() }
+    screen.find(byLabel("Cancel")).click()
+    let b = screen.find(byLabel("Cancel")).first()?.bounds ?? fail("no button")
+    assert(screen.image().at(Int(b.x) - 1, Int(b.y) + 4) != RING)
+    screen.pressTab()
+    screen.pressShiftTab()
+    expect(screen.find(byLabel("Cancel"))).toBeFocused()
+    assert(screen.image().at(Int(b.x) - 1, Int(b.y) + 4) == RING)
+}
+
+test "a lazy list draws inside its box only" {
+    let screen = render(width = 200, height = 200) {
+        Column {
+            Box(modifier = Modifier.height(100.dp)) {
+                LazyColumn((0..<1000).toList(), key = { it }, modifier = Modifier.fill()) { i ->
+                    Text(
+                        "row $i",
+                        modifier = Modifier.background(
+                            Color(255, 0, 0, 255),
+                        ) + Modifier.fillWidth(),
+                    )
+                }
+            }
+        }
+    }
+    let img = screen.image()
+    assert(img.at(5, 50) == Color(255, 0, 0, 255))
+    assert(img.at(5, 150) == PAPER)
+}
+
+test "the welcome screen matches its golden image" {
+    let screen = render(width = 400, height = 300) { Welcome() }
+    expect(screen).toMatchGolden("welcome.png")
+}
+
+test "one element matches its golden image, with a part masked" {
+    let screen = render(width = 400, height = 300) { Welcome() }
+    expect(screen.find(byLabel("Continue"))).toMatchGolden("continue-button.png")
+    expect(screen).toMatchGolden("welcome-masked.png", mask = [byRole(Role.Input)])
+}

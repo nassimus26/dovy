@@ -128,30 +128,46 @@ extend Window {
         if chars * adv <= maxW or maxW >= INF {
             return Size(chars * adv, lineH)
         }
-        // Wrap at spaces, greedily.
-        let perLine = max(1, Int((maxW / adv).floor()))
-        var lines = 1
-        var col = 0
+        let lines = textLines(text, size, maxW)
         var widest = 0
+        for l in lines {
+            widest = max(widest, l.charCount())
+        }
+        return Size(min(maxW, f32(widest) * adv), f32(lines.count) * lineH)
+    }
+
+    // The lines `text` is wrapped into within `maxW`: at spaces, greedily,
+    // and inside a word longer than a line.
+    internal fun textLines(text: String, size: f32, maxW: f32): List<String> {
+        let adv = size * TEXT_ADVANCE
+        if f32(text.charCount()) * adv <= maxW or maxW >= INF {
+            return [text]
+        }
+        let perLine = max(1, Int((maxW / adv).floor()))
+        var out: List<String> = []
+        var cur = ""
+        var col = 0
         for word in text.split(" ") {
             let n = word.charCount()
             if col == 0 {
+                cur = word
                 col = n
             } else if col + 1 + n <= perLine {
+                cur = "$cur $word"
                 col += 1 + n
             } else {
-                widest = max(widest, col)
-                lines += 1
+                out.add(cur)
+                cur = word
                 col = n
             }
             while col > perLine {
-                widest = perLine
-                lines += 1
+                out.add(cur.take(perLine))
+                cur = cur.drop(perLine)
                 col -= perLine
             }
         }
-        widest = max(widest, col)
-        return Size(min(maxW, f32(widest) * adv), f32(lines) * lineH)
+        out.add(cur)
+        return out
     }
 
     internal fun measureText(e: u32, c: Constraints): Size {
