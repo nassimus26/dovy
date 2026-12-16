@@ -37,7 +37,7 @@ internal fun levelOf(m: BankMode): Isolation = match m {
 }
 
 // What the acknowledged transfers did to each account.
-shared class Ledger(n: Int) {
+internal shared class Ledger(n: Int) {
     var deltas: List<Int> = (0..<n).toList().map { _ -> 0 }
 
     internal fun move(from: Int, to: Int, amount: Int) {

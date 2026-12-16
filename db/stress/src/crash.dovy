@@ -25,13 +25,17 @@ pub value CrashConfig(
     pub minRun: Duration = 300ms,
     pub maxRun: Duration = 2s,
     pub seed: Int = 1,
+    // A server with a tiny memtable, so flushes and compactions run all
+    // the time and the kills land in the middle of them.
+    pub small: Bool = false,
 )
 
 internal value Served(internal process: Process, internal port: Int)
 
 // Start `serve` on `dir` and wait for its port.
-internal fun startServer(exe: String, dir: String): Result<Served, String> {
-    let p = match os.start(exe, ["serve", dir, "0"], stderr = os.Stdio.Inherit) {
+internal fun startServer(exe: String, dir: String, small: Bool = false): Result<Served, String> {
+    let args = if small { ["serve", dir, "0", "--small"] } else { ["serve", dir, "0"] }
+    let p = match os.start(exe, args, stderr = os.Stdio.Inherit) {
         Ok(p) -> p
         Err(e) -> return Err("start: ${e.message}")
     }
@@ -74,7 +78,7 @@ pub fun crashLoop(dir: String, c: CrashConfig): Report {
             // and writes again: every table must read back whole.
             integrity(dir, stats, "after kill $round")
         }
-        let served = match startServer(exe, dir) {
+        let served = match startServer(exe, dir, c.small) {
             Ok(s) -> s
             Err(e) -> {
                 stats.failure("round $round: $e")
