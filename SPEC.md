@@ -55,7 +55,7 @@ The compiler on `main` implements most of the language; the [implementation stat
 | 18 | [Tooling](spec/18-tooling.md) | The `dovy` command, diagnostics, formatter, lints, editor support, documentation |
 | 19 | [Testing](spec/19-testing.md) | `test`, `assert`, mocks, property tests, benchmarks, coverage |
 | 20 | [Debugging and observability](spec/20-debugging.md) | Debugger, fibers, stack traces, runtime inspection, profiling and the flight recorder |
-| 24 | [Built-in conveniences](spec/24-conveniences.md) | Validation, serialization, configuration, dependency injection, HTTP controllers and clients, checked SQL, caching, scheduling, resilience, events |
+| 24 | [Built-in conveniences](spec/24-conveniences.md) | Validation, serialization, configuration, dependency injection, HTTP controllers and clients, checked SQL, caching, scheduling, resilience, events, mapping between types |
 | 28 | [Collections and streams](spec/28-collections-and-streams.md) | Collection types and their costs, copy-on-write, persistent and thread-safe collections, fused pipelines, lazy, concurrent, push-based, parallel and I/O streams |
 
 ### The implementation and the project
