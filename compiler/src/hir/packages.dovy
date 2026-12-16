@@ -78,6 +78,9 @@ pub class Layout {
     // `Target.arch()`, this machine's unless `--target` names another.
     pub var targetOs: String = HOST_OS
     pub var targetArch: String = HOST_ARCH
+    // The instruction-set features of optimized code (`Target.cpuHas`,
+    // chapter 23.4): empty in dev builds.
+    pub var cpuFeatures: List<String> = []
     // What each file's `embed("path")` and `embedBytes("path")` read
     // (chapter 13.4), by `file<TAB>path`: `+` and the bytes in hex, or
     // `-` and why the file could not be read.

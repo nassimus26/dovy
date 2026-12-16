@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Matrix products of every shape against the plain triple loop: the
+// small ones `@` computes directly, the large ones it packs into panels
+// and shares over the worker threads (27.5), including edges that do not
+// fill a tile, transposed operands and stacks. Integers check exactly;
+// floats within rounding, since fused multiply-adds round once.
+
+import tensor.{Tensor, tensor, randn}
+
+fun naive(a: Tensor<f64>, b: Tensor<f64>): Tensor<f64> {
+    let m = a.shape[0]
+    let k = a.shape[1]
+    let n = b.shape[1]
+    let x = a.toList()
+    let y = b.toList()
+    var out: List<f64> = []
+    for i in 0..<m {
+        for j in 0..<n {
+            var s = 0.0
+            for p in 0..<k {
+                s += x[i * k + p] * y[p * n + j]
+            }
+            out.add(s)
+        }
+    }
+    return tensor(out, [m, n])
+}
+
+fun worst(a: Tensor<f64>, b: Tensor<f64>): f64 {
+    var w = 0.0
+    for (x, y) in a.toList().zip(b.toList()) {
+        let d = if x > y { x - y } else { y - x }
+        let scale = if y > 1.0 or y < -1.0 { if y < 0.0 { -y } else { y } } else { 1.0 }
+        if d / scale > w {
+            w = d / scale
+        }
+    }
+    return w
+}
+
+fun check(m: Int, k: Int, n: Int) {
+    let a: Tensor<f32> = randn([m, k], seed = m * 7 + k)
+    let b: Tensor<f32> = randn([k, n], seed = n * 3 + 1)
+    let err = worst((a @ b).toF64(), naive(a.toF64(), b.toF64()))
+    print("${m}x${k}x${n}: ${if err < 1.0e-4 { "ok" } else { "off by ${err}" }}")
+}
+
+fun main() {
+    // Small, then packed with every kind of edge, then large enough for
+    // several threads.
+    check(3, 5, 7)
+    check(12, 8, 16)
+    check(13, 17, 33)
+    check(37, 300, 70)
+    check(128, 784, 256)
+    check(250, 520, 31)
+    check(97, 129, 300)
+
+    // Transposed operands, as a layer's backward pass multiplies them.
+    let x: Tensor<f32> = randn([64, 96], seed = 5)
+    let w: Tensor<f32> = randn([80, 96], seed = 6)
+    print(worst((x @ w.t).toF64(), naive(x.toF64(), w.t.contiguous().toF64())) < 1.0e-4)
+    print(worst((w.t.t @ x.t).toF64(), naive(w.toF64(), x.t.contiguous().toF64())) < 1.0e-4)
+
+    // Stacks broadcast their leading dimension.
+    let s: Tensor<f32> = randn([3, 40, 50], seed = 8)
+    let r: Tensor<f32> = randn([50, 60], seed = 9)
+    let stacked = s @ r
+    print(stacked.shape)
+    print(worst(stacked.slice(0, 2, 3).reshaped([40, 60]).toF64(), naive(s.slice(0, 2, 3).reshaped([40, 50]).toF64(), r.toF64())) < 1.0e-4)
+
+    // Integers: exact.
+    var ai: List<Int> = []
+    var bi: List<Int> = []
+    for i in 0..<(30 * 40) {
+        ai.add(i % 7 - 3)
+    }
+    for i in 0..<(40 * 50) {
+        bi.add(i % 5 - 2)
+    }
+    let ci = tensor(ai, [30, 40]) @ tensor(bi, [40, 50])
+    print([ci.at([0, 0]), ci.at([3, 7]), ci.at([29, 49]), ci.at([17, 23])])
+}

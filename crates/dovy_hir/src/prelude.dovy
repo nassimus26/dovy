@@ -200,6 +200,22 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     // `n` copies of `element`, which holds no reference, at the end.
     internal mut fun appendCopies(element: T, n: Int): Unit = intrinsic()
 
+    /// `n` copies of `element` at the end: one fill of memory for numbers
+    /// and `Bool`, as the tensors of `std/tensor` need for their buffers.
+    pub mut fun __addCopies(element: T, n: Int) {
+        if n <= 0 {
+            return
+        }
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+            appendCopies(element, n)
+            return
+        }
+        reserve(n)
+        for i in 0..<n {
+            add(element)
+        }
+    }
+
     /// Adds every element of `elements` at the end, in order.
     pub mut fun addAll(elements: List<T>) {
         for e in elements {
@@ -912,7 +928,7 @@ fun __orderOf<K: Ord>(keys: List<K>): List<Int> {
 
 // Whether `A` and `B` are one type: a constant in each instance of a
 // generic function, so the path not taken is dead code.
-fun __sameType<A, B>(): Bool = intrinsic()
+pub fun __sameType<A, B>(): Bool = intrinsic()
 
 /// `value` as a `B`; only on a path where `__sameType<A, B>()` holds, or
 /// where `A` and `B` are instances of one class whose layout does not
@@ -5288,6 +5304,12 @@ pub value Target() {
 
     /// `x64`, `arm64` or `wasm32`.
     pub static fun arch(): String = intrinsic()
+
+    /// Whether optimized code may use the instruction-set feature `name`
+    /// (`"fma"`, `"avx2"`, `"avx512f"`, `"neon"`, `"sve"`...): those of the
+    /// processor `--cpu` names, or of the target's baseline without it
+    /// (chapter 23.4). False in dev builds, whose code is not optimized.
+    pub static fun cpuHas(name: String): Bool = intrinsic()
 }
 
 /// One instance for every `wire` (`Shared`), one for each dependent

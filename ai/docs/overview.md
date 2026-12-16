@@ -13,7 +13,7 @@ Dovy-AI is a deep-learning stack written in Dovy and compiled ahead of time. Ten
 | `ml` | Layers, losses, optimizers, schedules, clipping, mixed precision, data loading on fibers, safetensors checkpoints under PyTorch's names, data-parallel training | Works on the CPU |
 | `ml.distributed` | Data-parallel training across a cluster's machines over remote tasks | Works |
 | `gpu` | `@Kernel` for CUDA and Metal through MLIR; Dovy's own matrix-product, attention and normalization kernels | Planned |
-| `learn` | Classical machine learning for scikit-learn users | Planned |
+| `learn` | Classical machine learning for scikit-learn users | Works |
 | `python.*` | Typed bindings to NumPy, pandas, Polars, matplotlib, SciPy, ONNX, OpenCV and more | Most work today ([Data science libraries](../../docs/23-data-science-libraries.md)) |
 
 ## Why its own stack

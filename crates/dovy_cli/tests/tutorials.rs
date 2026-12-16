@@ -788,7 +788,7 @@ const PRODUCTS: &[Product] = &[
         groups: &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["tensors", "automatic-differentiation", "layers-and-models"]),
-            ("Guides", &["training", "memory", "parallel-and-distributed", "from-pytorch-and-python", "gpu"]),
+            ("Guides", &["training", "memory", "parallel-and-distributed", "classical-machine-learning", "from-pytorch-and-python", "gpu"]),
             ("Reference", &["api-reference", "status"]),
         ],
     },
