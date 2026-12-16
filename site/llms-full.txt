@@ -5236,6 +5236,7 @@ Databases, storage engines, data loaders and caches need control that ordinary s
 |---|---|
 | `file.readAt(offset, into = buf)`, `file.writeAt(offset, bytes)` | Positional I/O, with no shared cursor, so many fibers use one file at once |
 | `file.sync()`, `file.syncData()` | Wait until the data and metadata, or the data alone, are on stable storage (fsync, fdatasync, `F_FULLFSYNC` on macOS) |
+| `file.dataSync()` | A `DataSync` value that runs `syncData` from any fiber (`run()`), so several open files are synced side by side; valid while the file is open |
 | `fs.syncDir(path)` | Make a create, rename or delete in a directory durable |
 | `file.allocate(offset, length)` | Reserve space ahead of writes |
 | `File.open(path, direct = true)` | Direct I/O around the page cache, where the system has it; buffers and offsets must be aligned, which `Bytes.aligned` gives and the call checks |

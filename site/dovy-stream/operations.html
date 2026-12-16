@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Operations · Dovy-Stream documentation</title>
-<meta name="description" content="What there will be to set, watch and plan for when Dovy-Stream runs in production.">
+<meta name="description" content="What there is to set, watch and plan for when Dovy-Stream runs. Each section says what works today and what is planned.">
 <link rel="canonical" href="https://dovy.cc/dovy-stream/operations.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/operations.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Operations · Dovy-Stream documentation">
-<meta property="og:description" content="What there will be to set, watch and plan for when Dovy-Stream runs in production.">
+<meta property="og:description" content="What there is to set, watch and plan for when Dovy-Stream runs. Each section says what works today and what is planned.">
 <meta property="og:url" content="https://dovy.cc/dovy-stream/operations.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Operations",
-  "description": "What there will be to set, watch and plan for when Dovy-Stream runs in production.",
+  "description": "What there is to set, watch and plan for when Dovy-Stream runs. Each section says what works today and what is planned.",
   "url": "https://dovy.cc/dovy-stream/operations.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -103,26 +103,31 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Stream documentation</a></p>
 <h1>Operations</h1>
-<p class="hero-lead">What there will be to set, watch and plan for when Dovy-Stream runs in production.</p>
+<p class="hero-lead">What there is to set, watch and plan for when Dovy-Stream runs. Each section says what works today and what is planned.</p>
 </header>
-<div class="note"><strong>Planned.</strong> This page describes the broker as it is specified; it is not built yet.</div>
-<h2 id="configuration">Configuration</h2>
-<p>A node takes its settings from a configuration file, the environment and the command line, in that order of precedence, through Dovy's configuration support. Topic settings are Kafka's and are changed with Kafka's tools (<code>kafka-configs.sh</code>) or the <code>kafka</code> package's <code>Admin</code>.</p>
+<h2 id="configuration-works-today">Configuration (works today)</h2>
+<p>A node takes its settings from the command line of <code>dovy-stream</code>:</p>
 <div class="table"><table>
-<tr><th>Setting</th><th>Default</th><th>Meaning</th></tr>
-<tr><td><code>listen</code></td><td><code>0.0.0.0:9092</code></td><td>Where clients connect; several listeners with TLS and SASL are allowed</td></tr>
-<tr><td><code>data</code></td><td>The directory of the node's logs</td></tr>
-<tr><td><code>join</code></td><td>The addresses of some members, to join a cluster</td></tr>
-<tr><td><code>zone</code></td><td>The node's zone, for placement</td></tr>
-<tr><td><code>default.replication.factor</code></td><td>3</td><td>For topics created without one</td></tr>
-<tr><td><code>num.partitions</code></td><td>1</td><td>For topics created without a count</td></tr>
-<tr><td><code>tiered.store</code></td><td>The object store of <a href="retention-and-tiered-storage.html">tiered storage</a></td></tr>
+<tr><th>Option</th><th>Default</th><th>Meaning</th></tr>
+<tr><td><code>--listen HOST:PORT</code></td><td><code>127.0.0.1:9092</code></td><td>Where clients connect</td></tr>
+<tr><td><code>--advertise HOST</code></td><td>the listen host</td><td>The host clients are told to connect to</td></tr>
+<tr><td><code>--data DIR</code></td><td>The directory of the node's Dovy-DB database (required)</td></tr>
+<tr><td><code>--partitions N</code></td><td>1</td><td>Partitions of a topic made on first use</td></tr>
+<tr><td><code>--no-auto-create</code></td><td>Refuse topics no one created</td></tr>
+<tr><td><code>--no-sync</code></td><td>Acknowledge before the log is synced to disk</td></tr>
+<tr><td><code>--tier-dir DIR</code>, <code>--tier-s3 s3://BUCKET/PREFIX</code></td><td>The store of <a href="retention-and-tiered-storage.html">tiered storage</a></td></tr>
+<tr><td><code>--node-id N</code>, <code>--cluster HOST:PORT</code>, <code>--seeds HOST:PORT,...</code>, <code>--nodes K</code></td><td>A cluster node: its id, where it talks to the others, the nodes to join through, how many nodes the cluster starts with</td></tr>
+<tr><td><code>--join</code></td><td>Join a running cluster as a new node, taking replicas from the busiest nodes</td></tr>
+<tr><td><code>--reassign-after SECS</code></td><td>30</td><td>How long a node may be lost before its replicas move</td></tr>
 </table></div>
+<p>Topic settings are Kafka's and are changed with Kafka's tools (<code>kafka-configs.sh</code>, <code>kafka-topics.sh --alter</code>) or the <code>kafka</code> package's <code>Admin</code>: <code>AlterConfigs</code> and <code>IncrementalAlterConfigs</code> (set, delete, append, subtract) check names and values as Kafka does, and in a cluster go through the metadata group. Dynamic broker settings and group settings are kept in memory on the node that took them. *Planned:* a configuration file and the environment, through Dovy's configuration support, in that order of precedence below the command line; zones for placement.</p>
 <h2 id="security">Security</h2>
-<p>TLS on every listener; SASL with SCRAM-SHA-256 and SCRAM-SHA-512, and OAUTHBEARER; ACLs per topic, group and transactional id, managed with Kafka's <code>kafka-acls.sh</code>.</p>
-<h2 id="monitoring">Monitoring</h2>
+<p><strong>ACLs (works today).</strong> <code>CreateAcls</code>, <code>DescribeAcls</code> and <code>DeleteAcls</code> keep ACLs on topics, groups, the cluster and transactional ids, literal or prefixed, as Kafka's <code>kafka-acls.sh</code> manages them, stored in Dovy-DB and replicated through the metadata group. They are enforced as Kafka's StandardAuthorizer does with <code>allow.everyone.if.no.acl.found=true</code>: a resource no ACL names is open; once ACLs name it, a request needs an ALLOW that matches and no DENY that matches, and READ, WRITE, DELETE and ALTER imply DESCRIBE. Produce, fetch, metadata, list-offsets and topic creation and deletion are checked; <code>Metadata</code>, <code>DescribeCluster</code> and <code>DescribeGroups</code> report the operations the caller is allowed. As clients connect without authentication, every request comes from <code>User:ANONYMOUS</code> at its address.</p>
+<p><strong>SCRAM credentials (works today).</strong> <code>DescribeUserScramCredentials</code> and <code>AlterUserScramCredentials</code> keep SCRAM-SHA-256 and SCRAM-SHA-512 credentials per user (4,096 to 16,384 iterations, as Kafka requires), stored and replicated like the ACLs, as <code>kafka-configs.sh --alter --add-config 'SCRAM-SHA-256=[...]'</code> sets them.</p>
+<p>*Planned:* TLS on every listener, SASL authentication with those SCRAM credentials and with OAUTHBEARER, so that ACLs name real principals.</p>
+<h2 id="monitoring-planned">Monitoring (planned)</h2>
 <p>Metrics in OpenMetrics format and traces in OpenTelemetry, through Dovy's <code>metrics</code> and <code>otel</code> packages: produce and fetch rates and latencies, bytes in and out per topic, consumer group lag, Raft leadership changes and replication lag per partition, segments tiered and their upload latency.</p>
-<h2 id="rolling-upgrades">Rolling upgrades</h2>
+<h2 id="rolling-upgrades-planned">Rolling upgrades (planned)</h2>
 <p>Nodes are upgraded one at a time. Each binary carries the cluster manifest of Dovy's cluster runtime, so a node refuses calls its build disagrees on instead of misreading them; leadership moves off a node before it stops, so clients see no error.</p>
 <h2 id="capacity">Capacity</h2>
 <p>Disk: the local retention of the partitions a node holds, times their replication factor divided by the number of nodes. Memory: the page cache does the heavy lifting, as with Kafka; the broker's own memory is bounded per connection and per fetch. Network: each acknowledged byte crosses the network once to each follower.</p>
@@ -134,10 +139,10 @@
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
-<li><a href="#configuration">Configuration</a></li>
+<li><a href="#configuration-works-today">Configuration (works today)</a></li>
 <li><a href="#security">Security</a></li>
-<li><a href="#monitoring">Monitoring</a></li>
-<li><a href="#rolling-upgrades">Rolling upgrades</a></li>
+<li><a href="#monitoring-planned">Monitoring (planned)</a></li>
+<li><a href="#rolling-upgrades-planned">Rolling upgrades (planned)</a></li>
 <li><a href="#capacity">Capacity</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
