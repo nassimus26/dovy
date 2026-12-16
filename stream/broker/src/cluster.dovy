@@ -53,7 +53,7 @@ import dovydb.{Database, Change}
 internal const META_GROUP: Int = 1
 internal const FIRST_PARTITION_GROUP: Int = 100
 
-internal value CommitEntry(topic: String, partition: Int, offset: Int, metadata: String?)
+internal value CommitEntry(topic: String, partition: Int, offset: Int, metadata: String?, leaderEpoch: Int = -1)
 
 internal enum MetaCommand {
     CreateTopic(name: String, partitions: Int, configs: Map<String, String>, replicas: List<List<Int>>)
@@ -63,6 +63,12 @@ internal enum MetaCommand {
     Broker(node: Int, host: String, port: Int)
     Reassign(topic: String, partition: Int, replicas: List<Int>)
     Txn(cmd: TxnCommand)
+    // Added after the first release of the log format: new kinds go last.
+    SetConfigs(topic: String, configs: Map<String, String>)
+    AddPartitions(topic: String, total: Int, replicas: List<List<Int>>)
+    DeleteOffsets(group: String, refs: List<OffsetRef>)
+    ChangeAcls(added: List<Acl>, removed: List<Acl>)
+    ChangeScram(upserted: List<ScramCredential>, deleted: List<ScramDeletion>)
 }
 
 // The label every node of a Dovy-Stream cluster carries, and the one
@@ -520,7 +526,7 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
         Commit(group, offsets) -> {
             var commits = List<(String, Int, CommittedOffset)>()
             for o in offsets {
-                commits.add((o.topic, o.partition, CommittedOffset(o.offset, o.metadata)))
+                commits.add((o.topic, o.partition, CommittedOffset(o.offset, o.metadata, o.leaderEpoch)))
             }
             if commitOffsets(b.offsets, group, commits, [applied]).ok() == null {
                 return code(ERR_COORDINATOR_NOT_AVAILABLE)
@@ -547,6 +553,57 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
                 extra.add(Change("mproducer-ids".bytes(), intBytes(nextId + 1)))
             }
             return binary.encode(b.txns.apply(cmd, nextId, extra, b.offsets))
+        }
+        SetConfigs(topic, configs) -> {
+            if b.topics.get(topic) == null {
+                _ = b.db.applyWrites([applied])
+                return code(ERR_UNKNOWN_TOPIC_OR_PARTITION)
+            }
+            return match setConfigs(b, topic, configs, [applied]) {
+                Ok(_) -> code(ERR_NONE)
+                Err(_) -> code(ERR_KAFKA_STORAGE_ERROR)
+            }
+        }
+        AddPartitions(topic, total, replicas) -> {
+            let t = b.topics.get(topic)
+            if t == null or total <= t.partitions.count or replicas.count != total - t.partitions.count {
+                _ = b.db.applyWrites([applied])
+                return code(if t == null { ERR_UNKNOWN_TOPIC_OR_PARTITION } else { ERR_INVALID_PARTITIONS })
+            }
+            let next = counterAt(b.db, "mnext-group")
+            let first = if next < FIRST_PARTITION_GROUP { FIRST_PARTITION_GROUP } else { next }
+            var groups = List<Int>()
+            for i in 0..<replicas.count {
+                groups.add(first + i)
+            }
+            let grown = match growTopic(b, topic, total, Placement(groups, replicas, t.factor), [applied, Change("mnext-group".bytes(), intBytes(first + replicas.count))]) {
+                Ok(g) -> g
+                Err(_) -> return code(ERR_KAFKA_STORAGE_ERROR)
+            }
+            for p in grown.partitions.drop(t.partitions.count) {
+                if p.replicaList().contains(link.id) {
+                    link.service.open(p.group, p.replicaList())
+                }
+            }
+            return code(ERR_NONE)
+        }
+        ChangeAcls(added, removed) -> {
+            return match changeAcls(b.acls, added, removed, [applied]) {
+                Ok(_) -> code(ERR_NONE)
+                Err(_) -> code(ERR_KAFKA_STORAGE_ERROR)
+            }
+        }
+        ChangeScram(upserted, deleted) -> {
+            return match changeScram(b.scram, upserted, deleted, [applied]) {
+                Ok(_) -> code(ERR_NONE)
+                Err(_) -> code(ERR_KAFKA_STORAGE_ERROR)
+            }
+        }
+        DeleteOffsets(group, refs) -> {
+            return match dropOffsets(b.offsets, group, refs, [applied]) {
+                Ok(_) -> code(ERR_NONE)
+                Err(_) -> code(ERR_COORDINATOR_NOT_AVAILABLE)
+            }
         }
         Reassign(topic, partition, replicas) -> {
             let t = b.topics.get(topic)

@@ -394,7 +394,7 @@ test "transactions commit across the cluster and survive the loss of their coord
 test "tiered segments recorded through Raft serve a new leader's readers" {
     let store = ".dovy-build/stream-cluster-tier-store-${__wallNanos()}"
     _ = fs.createDir(store, parents = true)
-    let r = ring("tier", options = StreamOptions(retentionCheck = 1h, tier = TierStore.directory(store)))
+    let r = ring("tier", options = StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, tier = TierStore.directory(store)))
     var configs: Map<String, String> = Map()
     configs["remote.storage.enable"] = "true"
     configs["segment.bytes"] = "4096"
@@ -444,7 +444,7 @@ test "tiered segments recorded through Raft serve a new leader's readers" {
 test "a new replica installs a snapshot and leaves the tiered batches in the store" {
     let store = ".dovy-build/stream-cluster-snap-store-${__wallNanos()}"
     _ = fs.createDir(store, parents = true)
-    let r = ring("snap", options = StreamOptions(retentionCheck = 1h, defaultReplicas = 2, tier = TierStore.directory(store), snapshotEvery = 5))
+    let r = ring("snap", options = StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, defaultReplicas = 2, tier = TierStore.directory(store), snapshotEvery = 5))
     var configs: Map<String, String> = Map()
     configs["remote.storage.enable"] = "true"
     configs["segment.bytes"] = "4096"

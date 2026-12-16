@@ -140,7 +140,7 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
     }
     let wake = Channel<Int>(capacity = 1)
     let started = monotonicMs()
-    var results = readParts(b, wanted, req.maxBytes, wake, committed)
+    var results = readParts(b, h, wanted, req.maxBytes, wake, committed)
     while results.1 < max(req.minBytes, 1) and not results.2 {
         let left = req.maxWaitMs - (monotonicMs() - started)
         if left <= 0 {
@@ -153,7 +153,7 @@ internal fun fetch(b: Broker, h: Header, r: Reader): Bytes {
         if not woke {
             break
         }
-        results = readParts(b, wanted, req.maxBytes, wake, committed)
+        results = readParts(b, h, wanted, req.maxBytes, wake, committed)
     }
     for f in wanted {
         b.topics.get(f.topic)?.partitions?.getOrNull(f.index)?.unwatch(wake)
@@ -223,11 +223,16 @@ internal fun fetchError(v: Int, error: Int): Bytes {
 
 // Read every partition asked for once: the results, the bytes read, and
 // whether any partition answered with an error (which ends the wait).
-internal fun readParts(b: Broker, wanted: List<FetchPart>, maxBytes: Int, wake: Channel<Int>, committed: Bool): (List<(FetchPart, ReadPlan, Bytes)>, Int, Bool) {
+internal fun readParts(b: Broker, h: Header, wanted: List<FetchPart>, maxBytes: Int, wake: Channel<Int>, committed: Bool): (List<(FetchPart, ReadPlan, Bytes)>, Int, Bool) {
     var out = List<(FetchPart, ReadPlan, Bytes)>()
     var total = 0
     var errors = false
     for f in wanted {
+        if not permits(b, h, RES_TOPIC, f.topic, OP_READ) {
+            out.add((f, ReadPlan(ERR_TOPIC_AUTHORIZATION_FAILED, -1, -1), Bytes.empty()))
+            errors = true
+            continue
+        }
         let part = b.topics.get(f.topic)?.partitions?.getOrNull(f.index)
         if part == null {
             out.add((f, ReadPlan(ERR_UNKNOWN_TOPIC_OR_PARTITION, -1, -1), Bytes.empty()))

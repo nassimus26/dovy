@@ -39,6 +39,7 @@ internal fun describeCluster(b: Broker, h: Header, r: Reader): Bytes {
         clusterId = b.options.clusterId,
         controllerId = if controller == 0 { -1 } else { controller },
         brokers = brokers.map { DescribeClusterResponseDescribeClusterBroker(it.node, it.host, it.port) },
+        clusterAuthorizedOperations = if req.includeClusterAuthorizedOperations { authorizedOperations(b, h, RES_CLUSTER, "kafka-cluster") } else { -2147483648 },
     ))
     return w.toBytes()
 }
