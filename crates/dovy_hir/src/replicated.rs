@@ -278,7 +278,7 @@ fn subscription(decl: &SyntaxNode, a: &SyntaxNode, files: &[Parse]) -> Result<St
             ));
         }
     }
-    let head = format!("create subscription if not exists {table}_from_{from} from '");
+    let head = format!("create or replace subscription {table}_from_{from} from '");
     let mut tail = format!(
         "' publication {publication} version {version} into {table} (key {}) as select {} from {publication}",
         key.join(", "),
@@ -288,8 +288,11 @@ fn subscription(decl: &SyntaxNode, a: &SyntaxNode, files: &[Parse]) -> Result<St
         tail.push_str(&format!(" where {filter}"));
     }
     let f = lower_first(&ty);
+    let lag = named_arg(a, "maxLag")
+        .and_then(|arg| arg.text().to_string().split_once('=').map(|(_, v)| v.trim().to_string()))
+        .unwrap_or_else(|| "0s".to_string());
     Ok(format!(
-        "\n/// The SQL that creates the subscription keeping the table of `{ty}`\n/// (`@Replicated`), from the database at `url`, with `options`.\npub fun {f}Subscription(url: String, options: String = \"\"): String = \"{}\" + url.replace(\"'\", \"''\") + \"{}\" + (if options == \"\" then \"\" else \" with (\" + options + \")\")\n",
+        "\n/// The subscription of `{ty}` (`@Replicated`): its name, its table and its `maxLag`.\npub fun {f}Replication(): ReplicatedTable = ReplicatedTable(\"{table}_from_{from}\", \"{table}\", {lag})\n\n/// The SQL that creates the subscription keeping the table of `{ty}`\n/// (`@Replicated`), from the database at `url`, with `options`.\npub fun {f}Subscription(url: String, options: String = \"\"): String = \"{}\" + url.replace(\"'\", \"''\") + \"{}\" + (if options == \"\" then \"\" else \" with (\" + options + \")\")\n",
         literal(&head),
         literal(&tail)
     ))

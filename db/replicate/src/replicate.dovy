@@ -865,9 +865,12 @@ pub class Replication(
     internal fun releaseSlot() {
         let t = source.begin(Isolation.ReadCommitted)
         let kept = t.get(keepSlotKey(def.name)).ok() ?? null
-        t.rollback()
         if kept == null {
+            _ = t.kvDelete(lostSlotKey(def.name))
+            _ = t.commit()
             _ = source.dropSlot(slot())
+        } else {
+            t.rollback()
         }
         forgetReplication(source, def.name)
     }
@@ -1029,6 +1032,19 @@ pub class Replication(
             report()
             sleep(100ms)
             return Ok(true)
+        }
+        if fromCatalog {
+            let t = source.begin(Isolation.ReadCommitted)
+            let lost = t.get(lostSlotKey(def.name)).ok() ?? null
+            t.rollback()
+            if lost != null {
+                let text = lost.decodeUtf8() ?? ""
+                let cut = text.indexOf("|")?.byte ?? 0
+                if (text.__slice(0, cut).toInt() ?? -1) == def.rebuild {
+                    figures.set(ReplicationState.Lost)
+                    return Err(ReplicateError("the source released this replication's slot: ${text.__slice(cut + 1, text.byteCount)}; refresh replication ${def.name} to copy the table again", "55000", retry = false))
+                }
+            }
         }
         plan(def)?
         sourceHistory = match source.history() {
@@ -1245,6 +1261,96 @@ internal fun runOne(d: ReplicationDef, source: Database, locals: Map<String, Dat
     running.remove(d.name)
 }
 
+// A key the source writes when it releases a replication's slot past its
+// retention limits: the replication is `lost` until it is refreshed
+// (its value is the `rebuild` count it was lost at, then the reason).
+pub fun lostSlotKey(name: String): Bytes = "S/lostslot/$name".bytes()
+
+// A size option: `500MB`, `1 GiB`, `10%` of `whole`, or bytes.
+pub fun sizeBytes(text: String, whole: Int, otherwise: Int): Int {
+    let t = text.trim().lower().replace(" ", "")
+    if t == "" {
+        return otherwise
+    }
+    if t.endsWith("%") {
+        let n = t.__slice(0, t.byteCount - 1).toInt() ?? return otherwise
+        return whole * n / 100
+    }
+    for (unit, n) in [("gib", 1073741824), ("gb", 1000000000), ("mib", 1048576), ("mb", 1000000), ("kib", 1024), ("kb", 1000), ("b", 1)] {
+        if t.endsWith(unit) {
+            let v = t.__slice(0, t.byteCount - unit.byteCount).toInt() ?? return otherwise
+            return v * n
+        }
+    }
+    return t.toInt() ?? otherwise
+}
+
+// What the slot at `token` holds back in `dir`: the bytes of the kept log
+// segments with commits after it, and the age in milliseconds of the
+// oldest of them (0 when none).
+pub fun slotHolds(dir: String, token: Int): (Int, Int) {
+    var bytes = 0
+    var oldest = 0
+    for name in fs.list(dir).ok() ?? [] {
+        if not name.startsWith("feed-") or not name.endsWith(".log") {
+            continue
+        }
+        let parts = name.__slice(5, name.byteCount - 4).split("-")
+        if parts.count != 2 {
+            continue
+        }
+        let last = parts[1].toInt() ?? continue
+        if last <= token {
+            continue
+        }
+        bytes += fs.size("$dir/$name").ok() ?? 0
+        let m = fs.modified("$dir/$name").ok() ?? 0
+        if m > 0 and (oldest == 0 or m < oldest) {
+            oldest = m
+        }
+    }
+    let age = if oldest == 0 { 0 } else { max(0, __wallNanos() / 1000000000 - oldest) * 1000 }
+    return (bytes, age)
+}
+
+// Release the slots of the replications that hold the source back past
+// their `max_retention` or `max_retained_size`, marking them lost.
+pub fun enforceRetention(source: Database, defs: List<ReplicationDef>) {
+    let dir = source.directory
+    if dir == "" {
+        return
+    }
+    let (slots, _) = source.slots().ok() ?? return
+    var whole = 0
+    for name in fs.list(dir).ok() ?? [] {
+        whole += fs.size("$dir/$name").ok() ?? 0
+    }
+    for d in defs {
+        let token = slots[slotName(d.name)] ?? continue
+        let (bytes, age) = slotHolds(dir, token)
+        let maxAge = durationMs(d.option("max_retention", ""), 7 * 86400000)
+        let maxBytes = sizeBytes(d.option("max_retained_size", ""), whole, max(whole / 10, 1073741824))
+        var reason = ""
+        if age > maxAge {
+            reason = "it held ${age / 1000} s of the log, past max_retention"
+        } else if bytes > maxBytes {
+            reason = "it held $bytes bytes of the log, past max_retained_size ($maxBytes)"
+        }
+        if reason == "" {
+            continue
+        }
+        let t = source.begin(Isolation.ReadCommitted)
+        match t.kvPut(lostSlotKey(d.name), "${d.rebuild}|$reason".bytes()) {
+            Ok(_) -> {
+                if t.commit().ok() != null {
+                    _ = source.dropSlot(slotName(d.name))
+                }
+            }
+            Err(_) -> t.rollback()
+        }
+    }
+}
+
 internal fun watchReplications(source: Database, locals: Map<String, Database>, stop: StopFlag, kinds: List<TargetKind> = []) {
     let running = RunningSet()
     let scope = TaskScope()
@@ -1267,6 +1373,7 @@ internal fun watchReplications(source: Database, locals: Map<String, Database>, 
         }
         let subs = subscriptionDefs(t).ok() ?? []
         t.rollback()
+        enforceRetention(source, defs)
         // This database's subscriptions to other databases' publications.
         for d in subs {
             let key = "$SUBSCRIPTION_ENTRY${d.name}"
@@ -1340,4 +1447,38 @@ internal shared class RunningSet() {
         }
         return out
     }
+}
+
+// The health of a `@Replicated` type's subscription (its
+// `<type>Replication()`): an error while it is not streaming, or while
+// its lag passes `maxLag` (when one is given).
+pub fun replicationHealth(db: Database, r: ReplicatedTable): Result<Unit, ReplicateError> {
+    let s = Session(db)
+    let rs = match s.execute("select state, lag_ms, last_error from dovy_replications where name = '${r.subscription.replace("'", "''")}'") {
+        Ok(v) -> v
+        Err(e) -> return Err(ReplicateError(e.message, e.code))
+    }
+    if rs.rows.isEmpty {
+        return Err(ReplicateError("the subscription ${r.subscription} of table ${r.table} is not running", "55000", retry = false))
+    }
+    let row = rs.rows[0]
+    let state = match row[0] {
+        Datum.S(v) -> v
+        else -> ""
+    }
+    let lag = match row[1] {
+        Datum.I(v) -> v
+        else -> 0
+    }
+    if state != "streaming" {
+        let detail = match row[2] {
+            Datum.S(v) -> if v == "" { "" } else { ": $v" }
+            else -> ""
+        }
+        return Err(ReplicateError("the subscription ${r.subscription} is $state$detail", "55000"))
+    }
+    if r.maxLag.millis > 0 and lag > r.maxLag.millis {
+        return Err(ReplicateError("the subscription ${r.subscription} is ${lag} ms behind, past its maxLag of ${r.maxLag.millis} ms", "55000"))
+    }
+    return Ok(Unit)
 }

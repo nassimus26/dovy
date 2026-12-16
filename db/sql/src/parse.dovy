@@ -504,7 +504,14 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
             return publication(p, "create")
         }
         if p.eatWord("subscription") {
-            return createSubscription(p)
+            return createSubscription(p, "create")
+        }
+        // `create or replace subscription`: changed only when it differs.
+        if p.isWord("or") and wordAt(p.toks, p.at + 1) == "replace" and wordAt(p.toks, p.at + 2) == "subscription" {
+            p.expectWord("or")?
+            p.expectWord("replace")?
+            p.expectWord("subscription")?
+            return createSubscription(p, "replace")
         }
         if p.eatWord("unique") {
             p.expectWord("index")?
@@ -828,6 +835,9 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         }
         if p.eatWord("subscription") {
             let name = p.name()?
+            if p.eatWord("as") {
+                return Ok(Statement.Subscription("alter", name, "", "", 0, "", [], replicationQuery(p)?, []))
+            }
             let op = if p.eatWord("pause") { "pause" } else {
                 p.expectWord("resume")?
                 "resume"
@@ -1852,7 +1862,7 @@ internal fun publication(p: Parser, op: String): Result<Statement, SqlError> {
     return Ok(Statement.Publication(op, name, version, key, query, ""))
 }
 
-internal fun createSubscription(p: Parser): Result<Statement, SqlError> {
+internal fun createSubscription(p: Parser, op: String): Result<Statement, SqlError> {
     let name = p.name()?
     p.expectWord("from")?
     let url = match p.next() {
@@ -1882,7 +1892,7 @@ internal fun createSubscription(p: Parser): Result<Statement, SqlError> {
         p.expectSym("(")?
         options = replicationOptions(p)?
     }
-    return Ok(Statement.Subscription("create", name, url, publication, version, table, key, query, options))
+    return Ok(Statement.Subscription(op, name, url, publication, version, table, key, query, options))
 }
 
 internal fun alterReplication(p: Parser): Result<Statement, SqlError> {

@@ -5569,6 +5569,11 @@ pub annotation Table(name: String) on Type
 /// repositories may only read.
 pub annotation Replicated(from: String, publication: String, version: Int = 1, filter: String = "", maxLag: Duration = 0s) on Type
 
+/// What a `@Replicated` row type's `<type>Replication()` gives: the name
+/// of its subscription, the table it keeps and how far behind it may be
+/// (`dovydb_replicate.replicationHealth` checks it).
+pub value ReplicatedTable(pub subscription: String, pub table: String, pub maxLag: Duration)
+
 /// A type whose fields are the columns of a publication of this database
 /// (24.6), the rows of `query`, or of the type's `@Table` when there is
 /// no query.
