@@ -682,6 +682,12 @@ pub shared class Store(databases: Int = 16) {
         return dbs.count - 1
     }
 
+    // Empties database `db` (a group this node takes or leaves).
+    pub fun clearDb(db: Int) {
+        dbs[db].clear()
+        touchAll(db)
+    }
+
     // How many keys of `slot` this node keeps, in every database.
     pub fun slotKeyCount(slot: Int): Int {
         var n = 0
