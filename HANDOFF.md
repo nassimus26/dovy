@@ -873,9 +873,16 @@ that compares their dumps.
    deadlocked tests that run the broker in the same process). Log
    compaction (`compact.dovy`, codecs in `codecs.dovy`: LZ4 frame and
    Snappy decoded locally) cleans each replica's copy on its own.
-   `stream/tests/sessions.py` checks fetch sessions with raw requests.
-   Left, in order: tiered storage, simulated fault runs, Kafka clients' own suites, benchmarks
-   against Kafka (in the cloud).
+`stream/tests/sessions.py` checks fetch sessions with raw requests.
+   Tiered storage (`tier.dovy`): `StreamOptions.tier` = `TierStore.directory`
+   or `TierStore.s3` (`--tier-dir`, `--tier-s3 s3://B/P`); the leader
+   uploads closed runs as `TOPIC/PART/BASE-LAST.seg` and proposes
+   `PartCommand.Tier`; segments are "R" keys; fetches below the first local
+   batch read the segment (cache `SegmentCache`); `tierNow()` for tests.
+   Partition Raft logs are compacted with snapshots (`snapshot.dovy`,
+   every `snapshotEvery` entries and right after each Tier), installed by
+   replicas behind them. Left, in order: simulated fault runs, Kafka
+   clients' own suites, benchmarks against Kafka (in the cloud).
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
@@ -891,13 +898,15 @@ that compares their dumps.
    overrides/rules (spec 30.10), component tests (`render`, `expect`),
    lazy containers (`LazyColumn`, `LazyRow`, `LazyGrid`: anchor by key,
    focused item kept built, changed state retained, reach by index, key,
-   cell or declared label).
+   cell or declared label), the display list and CPU reference
+   rasterizer with PNG golden images (`toMatchGolden`, `dovy test
+   --update-goldens`, images in `ui/core/goldens/`).
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
    identity is function name + ordinal until the compiler pass (M2) gives
    real call sites. Before pushing ui code, run the selfhost tests: they
    compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
-   block and `Reach.Scroll` (M4), display list and CPU rasterizer with PNG goldens (M5), the
+   block and `Reach.Scroll` (M4), the
    `@View` compiler pass in both compilers (M2), theme and full component
    set, Linux shell and application tests, then GPU rendering (needs
    hardware the cloud lacks).
@@ -927,12 +936,28 @@ that compares their dumps.
    --no-latency --clients 1`. Strings, incr, zset and stream pass fully;
    list 246/248, set 113/115, hash 73/75; `unit/sort` needs `EVAL`;
    keyspace and stream-cgroups have a few gaps (entries-read shown as nil,
-   COPY of a stream's node count, consumer active-time). Left, in order:
-   the cluster (hash slots, a Raft group per slot range on
-   `cluster.consensus`, MOVED/ASK, online resharding), persistence on
-   Dovy-DB's log, the `cache` backend for `@Cached`, keyspace
-   notifications and CLIENT TRACKING, redis-py's suite, benchmarks against
-   Redis (in the cloud), simulated fault runs.
+   COPY of a stream's node count, consumer active-time). The cluster
+   (`cache/core/src/cluster.dovy`, tests in `cluster_test.dovy`): a
+   metadata Raft group (1) on every node holds the layout as
+   `MetaCommand`s; data groups (100 on) own slot ranges, each kept on
+   `replicas` nodes, and each group's keys sit in a `Db` of their own on a
+   node (`Spaces`), so a group's log only touches its own keys. Writes go
+   through `CacheLink.write` to the group's leader; replicas apply with
+   the same time and seed. A slot moves by EXPORTSLOTS (the old group
+   freezes it), IMPORTSLOTS, meta `Move`, DROPSLOTS, `Settled`, each step
+   idempotent and driven by the metadata leader. The metadata leader's
+   `reconcile` makes live labelled nodes (`cacheLabels(id)`) voters, moves
+   lost nodes' replicas, gives a new node a group (`AddGroup`) and spreads
+   slots; every node hands groups it leads beyond its share to a replica
+   (`RaftService.transferLeader`, added to std). `dovy-cache --node-id N
+   --cluster HOST:PORT --seeds ... [--join]` runs a node; redis-cli -c and
+   redis-py's `RedisCluster` kept every key through a join and a kill -9
+   (replicas must be 3: a group of 2 stops when one is lost). Left, in
+   order: persistence (compacting group logs into snapshots, a restart
+   test), the `cache` backend for `@Cached`, follower reads, keyspace
+   notifications and CLIENT TRACKING, redis-py's own suite, benchmarks
+   against the latest Redis (in the cloud), simulated fault runs from a
+   seed.
 
 11. **5.4 Dovy-AI** (cloud thread, 15-16 Dec; `std/tensor`, `std/ml`,
    `std/learn`, `bench/ai`, `ai/docs`). Done this lane: the AI suite

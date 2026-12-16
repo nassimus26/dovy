@@ -19,6 +19,7 @@ import cluster
 import cluster.{Cluster, Node, Request}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
 import encoding.binary
+import fs
 
 pub const SLOTS: Int = 16384
 internal const META_GROUP: Int = 1
@@ -72,9 +73,105 @@ internal enum MetaCommand {
     // The groups, their replicas, and the first slot of each group's range
     // (group i owns slots from starts[i] to starts[i + 1] - 1).
     Layout(groups: List<Int>, replicas: List<List<Int>>, starts: List<Int>)
-    // Slot `slot` now belongs to group `group`.
-    Move(slot: Int, group: Int)
+    // The slots start moving from group `from` to group `to`.
+    Migrate(slots: List<Int>, from: Int, to: Int)
+    // The slots now belong to group `group`.
+    Move(slots: List<Int>, group: Int)
+    // The slots' old group has let go of their keys: the move is over.
+    Settled(slots: List<Int>)
+    // Group `group` is now kept by `nodes`.
+    Replicas(group: Int, nodes: List<Int>)
+    // A new group, with no slots yet, kept by `nodes`.
+    AddGroup(group: Int, nodes: List<Int>)
 }
+
+// The label every node of a Dovy-Cache cluster carries, and the one naming
+// its node id: nodes that carry them join and leave the cluster by
+// themselves.
+pub const CACHE_LABEL: String = "dovy-cache"
+
+pub fun cacheLabels(id: Int): List<String> = [CACHE_LABEL, "dovy-cache-node=$id"]
+
+internal fun cacheNodeId(n: Node): Int? {
+    for l in n.labels {
+        if l.startsWith("dovy-cache-node=") {
+            return l.split("=")[1].toInt()
+        }
+    }
+    return null
+}
+
+// The nodes of the cluster as this node knows them.
+internal shared class PeerBook(first: List<RaftPeer>) {
+    var peers = first
+
+    internal fun all(): List<RaftPeer> = peers
+
+    // A node joins, or comes back at a new address: the peers from now on.
+    internal fun add(p: RaftPeer): List<RaftPeer> {
+        peers = peers.filter { it.id != p.id }
+        peers.add(p)
+        return peers
+    }
+
+    internal fun knows(node: Int): Bool = peers.any { it.id == node }
+}
+
+// The nodes with the cache label as this node sees them, and since when
+// each one it saw is missing.
+internal shared class MemberLog() {
+    var seen: Set<Int> = Set()
+    var missing: Map<Int, Int> = Map()
+
+    // Notes the live nodes at monotonic time `now` (ms); the nodes new to
+    // this node.
+    internal fun look(live: List<Int>, now: Int): List<Int> {
+        var fresh: List<Int> = []
+        for n in live {
+            missing.remove(n)
+            if not seen.contains(n) {
+                seen.add(n)
+                fresh.add(n)
+            }
+        }
+        for n in seen {
+            if not live.contains(n) and missing[n] == null {
+                missing[n] = now
+            }
+        }
+        return fresh
+    }
+
+    // The nodes missing for `grace` ms or more.
+    internal fun lost(now: Int, grace: Int): List<Int> {
+        var out: List<Int> = []
+        for (n, since) in missing {
+            if now - since >= grace {
+                out.add(n)
+            }
+        }
+        return out.sorted()
+    }
+
+    internal fun live(): List<Int> {
+        var out: List<Int> = []
+        for n in seen {
+            if missing[n] == null {
+                out.add(n)
+            }
+        }
+        return out.sorted()
+    }
+}
+
+// A change of one group's voters, asked of its leader.
+internal value MembersRequest(group: Int, add: Int, remove: Int)
+
+// A key on its way to another group: its database, name, DUMP payload and
+// expiry (-1 for none).
+internal value SlotKey(db: Int, key: Bytes, payload: Bytes, at: Int)
+
+internal value SlotDump(keys: List<SlotKey>)
 
 // A data group's entry: commands run as one step, at time `now`.
 internal value CacheEntry(db: Int, now: Int, proto: Int, commands: List<List<Bytes>>, multi: Bool)
@@ -85,6 +182,13 @@ pub shared class SlotMap() {
     var owner: List<Int> = []
     var replicaMap: Map<Int, List<Int>> = Map()
     var addresses: Map<Int, (String, Int)> = Map()
+    // Slots on the move: slot -> (from, to).
+    var moving: Map<Int, (Int, Int)> = Map()
+    // Slots a data group no longer writes, as group * SLOTS + slot: set by
+    // the group's own log when the slot's keys leave.
+    var frozen: Set<Int> = Set()
+    // How many replicas a group should have: the first layout's.
+    var target = 1
 
     pub fun groupOf(slot: Int): Int = if owner.count == SLOTS { owner[slot] } else { 0 }
 
@@ -115,13 +219,174 @@ pub shared class SlotMap() {
                 for i in 0..<groups.count {
                     replicaMap[groups[i]] = replicas[i]
                 }
+                if replicas.count > 0 {
+                    target = replicas[0].count
+                }
             }
-            Move(slot, group) -> {
+            Migrate(slots, from, to) -> {
+                if owner.count == SLOTS and from != to and replicaMap[to] != null {
+                    for slot in slots {
+                        if slot >= 0 and slot < SLOTS and owner[slot] == from and moving[slot] == null {
+                            moving[slot] = (from, to)
+                        }
+                    }
+                }
+            }
+            Move(slots, group) -> {
                 if owner.count == SLOTS {
-                    owner[slot] = group
+                    for slot in slots {
+                        owner[slot] = group
+                    }
+                }
+            }
+            Settled(slots) -> {
+                for slot in slots {
+                    moving.remove(slot)
+                }
+            }
+            Replicas(group, nodes) -> {
+                if replicaMap[group] != null {
+                    replicaMap[group] = nodes
+                }
+            }
+            AddGroup(group, nodes) -> {
+                if replicaMap[group] == null {
+                    replicaMap[group] = nodes
                 }
             }
         }
+    }
+
+    pub fun targetReplicas(): Int = target
+
+    // How many replicas each node keeps, for the nodes `nodes`.
+    internal fun replicaCounts(nodes: List<Int>): Map<Int, Int> {
+        var held: Map<Int, Int> = Map()
+        for n in nodes {
+            held[n] = 0
+        }
+        for (_, rs) in replicaMap {
+            for r in rs {
+                if held[r] != null {
+                    held[r] = (held[r] ?? 0) + 1
+                }
+            }
+        }
+        return held
+    }
+
+    // How many slots each group owns.
+    pub fun slotCounts(): Map<Int, Int> {
+        var counts: Map<Int, Int> = Map()
+        for g in replicaMap.keys {
+            counts[g] = 0
+        }
+        if owner.count == SLOTS {
+            for slot in 0..<SLOTS {
+                counts[owner[slot]] = (counts[owner[slot]] ?? 0) + 1
+            }
+        }
+        return counts
+    }
+
+    internal fun thawAll(group: Int) {
+        var kept: Set<Int> = Set()
+        for f in frozen {
+            if f / SLOTS != group {
+                kept.add(f)
+            }
+        }
+        frozen = kept
+    }
+
+    // The moves under way, as (from, to, slots), at most `limit` slots each.
+    pub fun moves(limit: Int): List<(Int, Int, List<Int>)> {
+        var out: List<(Int, Int, List<Int>)> = []
+        for (slot, (from, to)) in moving {
+            var placed = false
+            for i in 0..<out.count {
+                let (f, t, list) = out[i]
+                if f == from and t == to and list.count < limit {
+                    var more = list
+                    more.add(slot)
+                    out[i] = (f, t, more)
+                    placed = true
+                    break
+                }
+            }
+            if not placed {
+                out.add((from, to, [slot]))
+            }
+        }
+        return out
+    }
+
+    pub fun movingCount(): Int = moving.count
+
+    pub fun isMoving(slot: Int): Bool = moving[slot] != null
+
+    internal fun freeze(group: Int, slots: List<Int>) {
+        for slot in slots {
+            frozen.add(group * SLOTS + slot)
+        }
+    }
+
+    internal fun thaw(group: Int, slots: List<Int>) {
+        for slot in slots {
+            frozen.remove(group * SLOTS + slot)
+        }
+    }
+
+    internal fun isFrozen(group: Int, slot: Int): Bool = frozen.contains(group * SLOTS + slot)
+
+    // How the slots would be split evenly over the groups: the moves, as
+    // (slots, from, to), that take each group to its share.
+    pub fun evenMoves(): List<(List<Int>, Int, Int)> {
+        var out: List<(List<Int>, Int, Int)> = []
+        let gs = replicaMap.keys.sorted()
+        if owner.count != SLOTS or gs.count == 0 {
+            return out
+        }
+        var counts: Map<Int, Int> = Map()
+        for g in gs {
+            counts[g] = 0
+        }
+        for slot in 0..<SLOTS {
+            counts[owner[slot]] = (counts[owner[slot]] ?? 0) + 1
+        }
+        var want: Map<Int, Int> = Map()
+        for i in 0..<gs.count {
+            want[gs[i]] = SLOTS / gs.count + (if i < SLOTS % gs.count { 1 } else { 0 })
+        }
+        // Slots given up by groups over their share, highest first.
+        var spare: List<(Int, Int)> = []
+        for slot in 0..<SLOTS {
+            let g = owner[slot]
+            if moving[slot] != null {
+                continue
+            }
+            if (counts[g] ?? 0) > (want[g] ?? 0) {
+                counts[g] = (counts[g] ?? 0) - 1
+                spare.add((slot, g))
+            }
+        }
+        var at = 0
+        for g in gs {
+            var need = (want[g] ?? 0) - (counts[g] ?? 0)
+            var bySource: Map<Int, List<Int>> = Map()
+            while need > 0 and at < spare.count {
+                let (slot, from) = spare[at]
+                at += 1
+                need -= 1
+                var list = bySource[from] ?? []
+                list.add(slot)
+                bySource[from] = list
+            }
+            for (from, list) in bySource {
+                out.add((list, from, g))
+            }
+        }
+        return out
     }
 
     // The slots as ranges of one owner each: (first, last, group).
@@ -136,6 +401,32 @@ pub shared class SlotMap() {
                 out.add((start, s - 1, owner[start]))
                 start = s
             }
+        }
+        return out
+    }
+}
+
+// The database each group's keys live in on this node: a group's state
+// stays apart from the other groups', so a replica that joins replays one
+// group's log without touching another's keys.
+pub shared class Spaces(store: Store) {
+    var dbs: Map<Int, Int> = Map()
+
+    pub fun dbOf(group: Int): Int {
+        let known = dbs[group]
+        if known != null {
+            return known
+        }
+        let d = store.addDb()
+        dbs[group] = d
+        return d
+    }
+
+    // The databases of every group this node keeps, by group.
+    pub fun all(): List<Int> {
+        var out: List<Int> = []
+        for g in dbs.keys.sorted() {
+            out.add(dbs[g] ?? 0)
         }
         return out
     }
@@ -217,6 +508,10 @@ internal shared class Applied() {
     internal fun reached(group: Int, index: Int) {
         applied[group] = index
     }
+
+    internal fun reset(group: Int) {
+        applied.remove(group)
+    }
 }
 
 internal fun monotonicMs(): Int = __monotonicNanos() / 1000000
@@ -226,12 +521,18 @@ pub shared class CacheLink(
     internal on: Cluster,
     pub id: Int,
     internal service: RaftService,
-    internal peers: List<RaftPeer>,
+    internal book: PeerBook,
     internal outcomes: Outcomes,
     pub slots: SlotMap,
+    pub spaces: Spaces,
     internal applied: Applied,
+    internal store: Store,
+    internal logs: String?,
     internal board: LeaderBoard = LeaderBoard(),
+    internal members: MemberLog = MemberLog(),
 ) {
+    internal get peers: List<RaftPeer> = book.all()
+
     pub fun leads(group: Int): Bool = service.leader(group) == id
 
     // The group's leader: as Raft knows it on a replica, as the leaders
@@ -334,6 +635,323 @@ pub shared class CacheLink(
 
     internal fun meta(cmd: MetaCommand): Result<Bytes, String> = submit(META_GROUP, binary.encode(cmd))
 
+    // Moves slots from group `from` to group `to`: the keys leave `from`
+    // through its log (which stops writing them), enter `to` through its
+    // log, the metadata hands the slots over, and `from` drops them. Every
+    // step can run again, so a new metadata leader finishes a move its
+    // predecessor started.
+    internal fun migrate(from: Int, to: Int, list: List<Int>): Result<Unit, String> {
+        var still: List<Int> = []
+        var handed: List<Int> = []
+        for slot in list {
+            let g = slots.groupOf(slot)
+            if g == from {
+                still.add(slot)
+            } else if g == to {
+                handed.add(slot)
+            }
+        }
+        if still.count > 0 {
+            let args = still.map { "$it".bytes() }
+            var export = ["EXPORTSLOTS".bytes()]
+            export.addAll(args)
+            let dumped = submit(from, entryOf(export))?
+            let dump = binary.decode<SlotDump>(dumped).ok() ?? return Err("group $from answered an unreadable slot dump")
+            var at = 0
+            while true {
+                var part: List<SlotKey> = []
+                while at < dump.keys.count and part.count < 256 {
+                    part.add(dump.keys[at])
+                    at += 1
+                }
+                var imp = ["IMPORTSLOTS".bytes(), binary.encode(SlotDump(part))]
+                imp.addAll(args)
+                _ = submit(to, entryOf(imp))?
+                if at >= dump.keys.count {
+                    break
+                }
+            }
+            _ = meta(MetaCommand.Move(still, to))?
+            handed.addAll(still)
+        }
+        if handed.count > 0 {
+            var drop = ["DROPSLOTS".bytes(), "$to".bytes()]
+            drop.addAll(handed.map { "$it".bytes() })
+            _ = submit(from, entryOf(drop))?
+        }
+        _ = meta(MetaCommand.Settled(list))?
+        return Ok(())
+    }
+
+    // This node now keeps group `group`: it starts empty and replays the
+    // group's log from its leader.
+    internal fun gain(group: Int) {
+        store.clearDb(spaces.dbOf(group))
+        applied.reset(group)
+        slots.thawAll(group)
+        service.open(group, [])
+    }
+
+    // This node no longer keeps group `group`: its keys go.
+    internal fun lose(group: Int) {
+        service.drop(group)
+        store.clearDb(spaces.dbOf(group))
+        applied.reset(group)
+        slots.thawAll(group)
+        let dir = logs
+        if dir != null {
+            let d = "$dir/group-$group"
+            for name in fs.list(d).ok() ?? [] {
+                _ = fs.remove("$d/$name")
+            }
+            _ = fs.removeDir(d)
+        }
+    }
+
+    // The leader of `group`: add or remove one voter, waiting until the
+    // change is committed. "ok" when done or nothing to do, else why not.
+    internal fun changeHere(req: MembersRequest): String {
+        let status = service.status(req.group) ?? return "no group ${req.group}"
+        if status.leader != id {
+            return "not the leader"
+        }
+        if req.add != 0 and not book.knows(req.add) {
+            return "node ${req.add} is not known yet"
+        }
+        if not status.membership.outgoing.isEmpty {
+            return "a change is under way"
+        }
+        var voters = status.membership.voters
+        var changed = false
+        if req.add != 0 and not voters.contains(req.add) {
+            voters.add(req.add)
+            changed = true
+        }
+        if req.remove != 0 and voters.contains(req.remove) and voters.count > 1 {
+            voters = voters.filter { it != req.remove }
+            changed = true
+        }
+        if not changed {
+            return "ok"
+        }
+        return service.changeMembers(req.group, voters).error ?? "ok"
+    }
+
+    internal fun serveMembers(r: Request): Result<Bytes, String> {
+        let req = binary.decode<MembersRequest>(r.payload).ok() ?? return Err("not a members request")
+        return Ok(changeHere(req).bytes())
+    }
+
+    // Add voter `add` to `group` and take out `remove`, through its leader
+    // wherever it is, trying again while the leader moves or is busy.
+    internal fun changeVoters(group: Int, add: Int, remove: Int, limit: Duration = 30s): Result<Unit, String> {
+        let req = MembersRequest(group, add, remove)
+        let started = __monotonicNanos()
+        var last = "no leader"
+        var turn = 0
+        while __monotonicNanos() - started < limit.nanos {
+            var leader = leaderOf(group)
+            let all = peers
+            if leader == 0 {
+                leader = all[turn % all.count].id
+                turn += 1
+            }
+            if leader == id {
+                last = changeHere(req)
+            } else {
+                let node = nodeOf(leader)
+                if node != null {
+                    last = match on.call(node, "cache.members", binary.encode(req), 10s) {
+                        Ok(b) -> b.decodeUtf8() ?? "an unreadable answer"
+                        Err(e) -> e.message
+                    }
+                }
+            }
+            if last == "ok" {
+                return Ok(())
+            }
+            sleep(100ms)
+        }
+        return Err("group $group did not change its voters: $last")
+    }
+
+    // Give group `group` one more replica, on node `to`.
+    internal fun addReplica(group: Int, to: Int): Result<Unit, String> {
+        let before = slots.replicasOf(group)
+        if before.contains(to) {
+            return Ok(())
+        }
+        if leaderOf(group) == 0 {
+            return Err("group $group has no leader")
+        }
+        var next = before
+        next.add(to)
+        _ = meta(MetaCommand.Replicas(group, next))?
+        match changeVoters(group, to, 0) {
+            Ok(_) -> return Ok(())
+            Err(e) -> {
+                _ = meta(MetaCommand.Replicas(group, before))
+                return Err(e)
+            }
+        }
+    }
+
+    // Take node `from` out of group `group`'s replicas.
+    internal fun removeReplica(group: Int, from: Int): Result<Unit, String> {
+        let before = slots.replicasOf(group)
+        if not before.contains(from) or before.count < 2 {
+            return Ok(())
+        }
+        if leaderOf(group) == 0 {
+            return Err("group $group has no leader")
+        }
+        changeVoters(group, 0, from)?
+        _ = meta(MetaCommand.Replicas(group, before.filter { it != from }))?
+        return Ok(())
+    }
+
+    // The live node keeping fewest replicas that does not keep `group`.
+    internal fun lightest(group: Int, live: List<Int>): Int {
+        let rs = slots.replicasOf(group)
+        let held = slots.replicaCounts(live)
+        var best = 0
+        for n in live {
+            if rs.contains(n) {
+                continue
+            }
+            if best == 0 or (held[n] ?? 0) < (held[best] ?? 0) {
+                best = n
+            }
+        }
+        return best
+    }
+
+    // What the metadata leader does every second: the nodes that joined
+    // become voters of the metadata and take replicas, each group has as
+    // many replicas as the layout asks on live nodes, the replicas spread
+    // evenly, a new node gets a group of its own and the slots spread over
+    // the groups again; a node lost past the grace gives its replicas up.
+    internal fun reconcile(grace: Int) {
+        let now = monotonicMs()
+        let live = members.live()
+        if not live.contains(id) or not slots.ready() {
+            return
+        }
+        let lost = members.lost(now, grace)
+        // 1. Every live node votes on the metadata; a lost one no longer.
+        let metaVoters = service.status(META_GROUP)?.membership?.voters ?? []
+        for n in live {
+            if not metaVoters.contains(n) {
+                _ = changeVoters(META_GROUP, n, 0)
+            }
+        }
+        for n in lost {
+            if metaVoters.contains(n) {
+                _ = changeVoters(META_GROUP, 0, n)
+            }
+        }
+        // 2. Lost replicas move to live nodes; groups short of replicas
+        // get more.
+        let want = min(slots.targetReplicas(), live.count)
+        for g in slots.groups() {
+            for r in slots.replicasOf(g) {
+                if lost.contains(r) {
+                    let to = lightest(g, live)
+                    if to != 0 {
+                        _ = addReplica(g, to)
+                    }
+                    _ = removeReplica(g, r)
+                }
+            }
+            while slots.replicasOf(g).filter({ live.contains(it) }).count < want {
+                let to = lightest(g, live)
+                if to == 0 or addReplica(g, to).ok() == null {
+                    break
+                }
+            }
+        }
+        // 3. A group for each node, then the slots spread evenly.
+        if slots.groups().count < live.count and slots.movingCount() == 0 {
+            let held = slots.replicaCounts(live)
+            var order = live
+            order.sortWith { a, b -> (held[a] ?? 0) - (held[b] ?? 0) }
+            var nodes: List<Int> = []
+            for n in order {
+                if nodes.count < want {
+                    nodes.add(n)
+                }
+            }
+            let last = slots.groups().max() ?? (FIRST_GROUP - 1)
+            let next = last + 1
+            if meta(MetaCommand.AddGroup(next, nodes)).ok() != null {
+                var tries = 0
+                while leaderOf(next) == 0 and tries < 200 {
+                    sleep(50ms)
+                    tries += 1
+                }
+                for (list, from, to) in slots.evenMoves() {
+                    _ = meta(MetaCommand.Migrate(list, from, to))
+                }
+            }
+            return
+        }
+        // 4. Replicas spread evenly: one move from the busiest node to the
+        // idlest at a time.
+        let held = slots.replicaCounts(live)
+        var heavy = 0
+        var light = 0
+        for n in live {
+            if heavy == 0 or (held[n] ?? 0) > (held[heavy] ?? 0) {
+                heavy = n
+            }
+            if light == 0 or (held[n] ?? 0) < (held[light] ?? 0) {
+                light = n
+            }
+        }
+        if heavy != 0 and (held[heavy] ?? 0) - (held[light] ?? 0) > 1 {
+            for g in slots.groups() {
+                let rs = slots.replicasOf(g)
+                if rs.contains(heavy) and not rs.contains(light) {
+                    if addReplica(g, light).ok() != null {
+                        _ = removeReplica(g, heavy)
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    // A node that leads more than its share of the groups hands one to a
+    // replica that leads fewer, so writes spread over the nodes.
+    internal fun spreadLeaders() {
+        let live = members.live()
+        let gs = slots.groups()
+        if live.isEmpty or gs.isEmpty {
+            return
+        }
+        var led: Map<Int, Int> = Map()
+        var mine: List<Int> = []
+        for g in gs {
+            let l = leaderOf(g)
+            led[l] = (led[l] ?? 0) + 1
+            if l == id {
+                mine.add(g)
+            }
+        }
+        let fair = (gs.count + live.count - 1) / live.count
+        if mine.count <= fair {
+            return
+        }
+        for g in mine {
+            for r in slots.replicasOf(g) {
+                if r != id and live.contains(r) and (led[r] ?? 0) + 1 <= fair {
+                    service.transferLeader(g, r)
+                    return
+                }
+            }
+        }
+    }
+
     // Where clients reach the leader of `group`, if known.
     pub fun leaderAddress(group: Int): (Int, String, Int)? {
         let l = leaderOf(group)
@@ -355,6 +973,20 @@ pub shared class CacheLink(
         let (r, _) = parseReply(got, 0) ?? return Reply.Error("ERR the replicas answered something unreadable")
         return r
     }
+}
+
+internal fun entryOf(command: List<Bytes>): Bytes = binary.encode(CacheEntry(0, nowMillis(), 3, [command], false))
+
+// The slot numbers that follow the first `skip` words of a command.
+internal fun slotArgs(a: List<Bytes>, skip: Int): List<Int> {
+    var out: List<Int> = []
+    for i in skip..<a.count {
+        let n = parseInt(a[i]) ?? continue
+        if n >= 0 and n < SLOTS {
+            out.add(n)
+        }
+    }
+    return out
 }
 
 // The layout a new cluster starts with: `groups` groups, each on
@@ -379,7 +1011,7 @@ internal fun firstLayout(nodes: List<Int>, groups: Int, replicas: Int): MetaComm
 
 // Start this node's part of a cluster on `on`: the metadata group and the
 // data groups, on every peer, applying what commits to `store`.
-internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, groups: Int, replicas: Int, config: RaftConfig, logs: String?): Result<CacheLink, String> {
+internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, groups: Int, replicas: Int, config: RaftConfig, logs: String?, join: Bool = false, grace: Duration = 10s): Result<CacheLink, String> {
     let nodes = peers.map { it.id }.sorted()
     let first = firstLayout(nodes, groups, replicas)
     var groupIds = [META_GROUP]
@@ -389,7 +1021,7 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
         Layout(ids, reps, _) -> {
             for i in 0..<ids.count {
                 layout[ids[i]] = reps[i]
-                if reps[i].contains(id) {
+                if reps[i].contains(id) and not join {
                     groupIds.add(ids[i])
                 }
             }
@@ -397,20 +1029,25 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
         else -> {}
     }
     let feed = Channel<Committed>(capacity = 1024)
-    let service = match RaftService.start(on, id, peers, groupIds, feed, config, logs = logs, layout = layout, entry = "cache.raft") {
+    let service = match RaftService.start(on, id, peers, groupIds, feed, config, logs = logs, join = join, layout = layout, entry = "cache.raft") {
         Ok(s) -> s
         Err(e) -> return Err("the node's Raft logs: ${e.message}")
     }
-    let link = CacheLink(on, id, service, peers, Outcomes(), SlotMap(), Applied())
+    let link = CacheLink(on, id, service, PeerBook(peers), Outcomes(), SlotMap(), Spaces(store), Applied(), store, logs)
     on.handle("cache.submit") { r -> link.serveSubmit(r) }
     on.handle("cache.leaders") { r -> link.serveLeaders(r) }
+    on.handle("cache.members") { r -> link.serveMembers(r) }
     scope.spawn {
         while true {
             let c = feed.receive() ?? break
             if c.snapshot or c.index <= link.applied.of(c.group) {
                 continue
             }
-            let result = if c.group == META_GROUP { applyMeta(link, c) } else { applyData(store, link.slots, c) }
+            // Entries of a group this node has left are not its own.
+            if c.group != META_GROUP and link.slots.ready() and not link.slots.replicasOf(c.group).contains(link.id) {
+                continue
+            }
+            let result = if c.group == META_GROUP { applyMeta(link, c) } else { applyData(store, link, c) }
             link.applied.reached(c.group, c.index)
             link.outcomes.put(c.group, c.index, result)
         }
@@ -418,14 +1055,51 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
     // The first metadata leader writes the first layout; a cluster that
     // restarts from its logs has it already.
     scope.spawn {
-        while not link.slots.ready() {
+        while not join and not link.slots.ready() {
             if link.leads(META_GROUP) {
                 _ = link.meta(first)
             }
             sleep(100ms)
         }
     }
+    // The metadata leader carries out the slot moves under way.
+    scope.spawn {
+        while true {
+            sleep(100ms)
+            if not link.leads(META_GROUP) or link.slots.movingCount() == 0 {
+                continue
+            }
+            for (from, to, list) in link.slots.moves(1024) {
+                _ = link.migrate(from, to, list)
+            }
+        }
+    }
     scope.every(1s) { link.announce(scope) }
+    // Every node learns where the nodes that join are; the metadata leader
+    // places replicas and groups on them, and away from nodes lost.
+    let graceMs = grace.nanos / 1000000
+    scope.spawn {
+        var turn = 0
+        while true {
+            var live: List<Int> = []
+            for n in on.nodes(CACHE_LABEL) {
+                let nid = cacheNodeId(n) ?? continue
+                live.add(nid)
+                if not link.book.knows(nid) or (link.nodeOf(nid)?.id ?? "") != n.id {
+                    link.service.setPeers(link.book.add(RaftPeer(nid, n)))
+                }
+            }
+            _ = link.members.look(live, monotonicMs())
+            if link.leads(META_GROUP) and link.slots.movingCount() == 0 {
+                link.reconcile(graceMs)
+            }
+            turn += 1
+            if turn % 4 == 0 {
+                link.spreadLeaders()
+            }
+            sleep(500ms)
+        }
+    }
     return Ok(link)
 }
 
@@ -441,25 +1115,78 @@ internal fun applyMeta(link: CacheLink, c: Committed): Bytes {
                 return encoded(OK, 3)
             }
         }
+        Replicas(group, nodes) -> {
+            let before = link.slots.replicasOf(group).contains(link.id)
+            link.slots.apply(cmd)
+            let after = link.slots.replicasOf(group).contains(link.id)
+            if after and not before {
+                link.gain(group)
+            } else if before and not after {
+                link.lose(group)
+            }
+            return encoded(OK, 3)
+        }
+        AddGroup(group, nodes) -> {
+            if not link.slots.replicasOf(group).isEmpty {
+                return encoded(OK, 3)
+            }
+            link.slots.apply(cmd)
+            if nodes.contains(link.id) {
+                link.store.clearDb(link.spaces.dbOf(group))
+                link.service.open(group, nodes)
+            }
+            return encoded(OK, 3)
+        }
         else -> {}
     }
     link.slots.apply(cmd)
     return encoded(OK, 3)
 }
 
-internal fun applyData(store: Store, slots: SlotMap, c: Committed): Bytes {
+internal fun applyData(store: Store, link: CacheLink, c: Committed): Bytes {
     if c.data.isEmpty {
         return encoded(OK, 3)
     }
+    let slots = link.slots
+    let db = link.spaces.dbOf(c.group)
     let e = binary.decode<CacheEntry>(c.data).ok() ?? return encoded(err("unreadable entry"), 3)
-    if e.commands.count == 1 and text(e.commands[0][0]) == "FLUSHSLOTS" {
-        var owned: List<Bool> = []
-        for slot in 0..<SLOTS {
-            owned.add(slots.groupOf(slot) == c.group)
+    let first = e.commands[0]
+    match text(first[0]) {
+        "FLUSHSLOTS" -> {
+            var owned: List<Bool> = []
+            for slot in 0..<SLOTS {
+                owned.add(not slots.isFrozen(c.group, slot))
+            }
+            _ = store.flushSlots(db, owned)
+            return encoded(OK, 3)
         }
-        _ = store.flushSlots(e.db, owned)
-        return encoded(OK, 3)
+        // The slots leave this group: it writes them no more, and the
+        // proposer gets their keys.
+        "EXPORTSLOTS" -> {
+            let list = slotArgs(first, 1)
+            slots.freeze(c.group, list)
+            return binary.encode(SlotDump(store.exportSlots(db, Set.of(list), e.now)))
+        }
+        "IMPORTSLOTS" -> {
+            let list = slotArgs(first, 2)
+            slots.thaw(c.group, list)
+            let dump = binary.decode<SlotDump>(first[1]).ok() ?? return encoded(err("unreadable slot dump"), 3)
+            _ = store.importKeys(db, dump.keys, e.now)
+            return encoded(OK, 3)
+        }
+        "DROPSLOTS" -> {
+            _ = store.dropSlots(db, Set.of(slotArgs(first, 2)), e.now)
+            return encoded(OK, 3)
+        }
+        else -> {}
     }
-    let r = store.applyEntry(e.db, e.now, e.proto, c.group * 1000003 + c.index, e.commands, e.multi)
+    for a in e.commands {
+        let spec = commandSpec(text(a[0]).lower()) ?? continue
+        let keys = keysOf(spec, a)
+        if keys.count > 0 and slots.isFrozen(c.group, keySlot(keys[0])) {
+            return encoded(Reply.Error("TRYAGAIN the slot is moving to another group"), 3)
+        }
+    }
+    let r = store.applyEntry(db, e.now, e.proto, c.group * 1000003 + c.index, e.commands, e.multi)
     return encoded(r, 3)
 }

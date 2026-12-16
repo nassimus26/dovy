@@ -1,0 +1,419 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Tiered storage (Kafka's KIP-405): a topic with
+// `remote.storage.enable=true` has its older batches copied to object
+// storage as segments, then dropped from local disk once older than
+// `local.retention.ms` (or past `local.retention.bytes`). The partition's
+// log still reaches back to `retention.ms`: a fetch below the first local
+// batch is served from the segment holding it, fetched whole and kept in
+// a cache.
+//
+// A segment is a run of batches, closed when it reaches `segment.bytes`
+// or its oldest batch is older than `segment.ms`, and only below the last
+// stable offset. Its object, written once and never changed, is
+//
+//   "DSTS"  version(1)  the batches as stored  CRC-32C of the batches
+//
+// at `TOPIC/PARTITION/BASE-LAST.seg` (offsets on 20 digits) under the
+// store's prefix, so a segment uploaded twice (a leader lost mid-upload)
+// is the same object. The segments a partition has are database keys
+// "R" topic 0 partition(4) base(8). In a cluster the partition's leader
+// uploads, and records each segment through the partition's Raft group
+// (`PartCommand.Tier`), so every replica knows them and drops its own
+// local copies; retention removes segments by moving the log's start, as
+// for local batches, and each node deletes the objects that fell below.
+
+import fs
+import objectstore.{StoreAt}
+import encoding.binary
+
+// Where segments are kept: a directory (on a shared or local disk), or a
+// bucket of S3 or a store that speaks its protocol.
+pub value TierStore(pub dir: String? = null, pub bucket: StoreAt? = null, pub prefix: String = "") {
+    pub static fun directory(path: String, prefix: String = ""): TierStore = TierStore(dir = path, prefix = prefix)
+
+    pub static fun s3(at: StoreAt, prefix: String = ""): TierStore = TierStore(bucket = at, prefix = prefix)
+
+    internal fun put(key: String, data: Bytes): Result<Unit, String> {
+        let name = "$prefix$key"
+        let d = dir
+        if d != null {
+            let path = fs.join(d, name)
+            let cut = path.split("/")
+            let parent = cut.slice(0, cut.count - 1).join("/")
+            match fs.createDir(parent, parents = true) {
+                Ok(_) -> {}
+                Err(e) -> return Err(e.message)
+            }
+            // Written aside, then renamed: a reader never sees half.
+            let aside = "$path.part"
+            match fs.writeBytes(aside, data) {
+                Ok(_) -> {}
+                Err(e) -> return Err(e.message)
+            }
+            return match fs.rename(aside, path) {
+                Ok(_) -> Ok(())
+                Err(e) -> Err(e.message)
+            }
+        }
+        let at = bucket ?? return Err("no tier store")
+        return match at.open().put(name, data) {
+            Ok(_) -> Ok(())
+            Err(e) -> Err(e.message)
+        }
+    }
+
+    internal fun get(key: String): Result<Bytes?, String> {
+        let name = "$prefix$key"
+        let d = dir
+        if d != null {
+            let path = fs.join(d, name)
+            if not fs.exists(path) {
+                return Ok(null)
+            }
+            return match fs.readBytes(path) {
+                Ok(b) -> Ok(b)
+                Err(e) -> Err(e.message)
+            }
+        }
+        let at = bucket ?? return Err("no tier store")
+        return match at.open().get(name) {
+            Ok(b) -> Ok(b)
+            Err(e) -> Err(e.message)
+        }
+    }
+
+    // Delete an object; one already gone is no error.
+    internal fun delete(key: String): Result<Unit, String> {
+        let name = "$prefix$key"
+        let d = dir
+        if d != null {
+            let path = fs.join(d, name)
+            if not fs.exists(path) {
+                return Ok(())
+            }
+            return match fs.remove(path) {
+                Ok(_) -> Ok(())
+                Err(e) -> Err(e.message)
+            }
+        }
+        let at = bucket ?? return Err("no tier store")
+        return match at.open().delete(name) {
+            Ok(_) -> Ok(())
+            Err(e) -> Err(e.message)
+        }
+    }
+
+    // The keys under `under` (a path ending in "/"), without the prefix.
+    internal fun list(under: String): Result<List<String>, String> {
+        let d = dir
+        if d != null {
+            var out = List<String>()
+            listInto(fs.join(d, "$prefix$under"), under, &out)
+            return Ok(out)
+        }
+        let at = bucket ?? return Err("no tier store")
+        return match at.open().list("$prefix$under") {
+            Ok(names) -> Ok(names.map { it.drop(prefix.charCount()) })
+            Err(e) -> Err(e.message)
+        }
+    }
+
+    pub fun show(): String {
+        let d = dir
+        if d != null {
+            return "$d/$prefix"
+        }
+        let at = bucket
+        return if at == null { "none" } else { "${at.show()}/$prefix" }
+    }
+}
+
+fun listInto(path: String, key: String, out: inout List<String>) {
+    let names = fs.list(path).ok() ?? return
+    for n in names {
+        let full = fs.join(path, n)
+        if fs.isDirectory(full) {
+            listInto(full, "$key$n/", &out)
+        } else if not n.endsWith(".part") {
+            out.add("$key$n")
+        }
+    }
+}
+
+// A segment in the tier store: its batches' offsets, newest timestamp,
+// size, and the CRC-32C of its batches.
+internal value Segment(internal base: Int, internal last: Int, internal maxTimestamp: Int, internal size: Int, internal crc: Int)
+
+internal fun segmentKey(topic: String, partition: Int, base: Int): Bytes {
+    let b = partitionPrefix("R", topic, partition)
+    be8(b, base)
+    return b.toBytes()
+}
+
+internal fun encodeSegment(s: Segment): Bytes {
+    let w = Writer()
+    w.int64(s.last)
+    w.int64(s.maxTimestamp)
+    w.int64(s.size)
+    w.int64(s.crc)
+    return w.toBytes()
+}
+
+internal fun decodeSegment(base: Int, b: Bytes): Segment? {
+    if b.count != 32 {
+        return null
+    }
+    return Segment(base, b.readI64(0, true), b.readI64(8, true), b.readI64(16, true), b.readI64(24, true))
+}
+
+internal fun pad20(n: Int): String {
+    var s = "$n"
+    while s.byteCount < 20 {
+        s = "0$s"
+    }
+    return s
+}
+
+// Where a partition's segments are, under the store's prefix.
+internal fun segmentDir(topic: String, partition: Int): String = "$topic/$partition/"
+
+internal fun segmentObject(topic: String, partition: Int, s: Segment): String = "${segmentDir(topic, partition)}${pad20(s.base)}-${pad20(s.last)}.seg"
+
+internal const SEGMENT_MAGIC: String = "DSTS"
+
+// The object of a segment holding `batches`.
+internal fun segmentBytes(batches: Bytes): Bytes {
+    let out = ByteBuffer()
+    out.addText(SEGMENT_MAGIC)
+    out.add(u8(1))
+    out.addBytes(batches)
+    out.addU32(batches.crc32c(), true)
+    return out.toBytes()
+}
+
+// The batches of a segment's object, checked against what the partition
+// recorded; null if the object is not that segment's.
+internal fun segmentBatches(obj: Bytes, s: Segment): Bytes? {
+    if obj.count < 9 or obj.slice(0, 4).decodeUtf8() != SEGMENT_MAGIC or obj[4] != u8(1) {
+        return null
+    }
+    let batches = obj.slice(5, obj.count - 4)
+    let crc = obj.readU32(obj.count - 4, true)
+    if crc != batches.crc32c() or crc != s.crc or batches.count != s.size {
+        return null
+    }
+    return batches
+}
+
+// Segments read lately, newest last, up to a budget in bytes.
+internal shared class SegmentCache(internal budget: Int = 67108864) {
+    var items: Map<String, Bytes> = Map()
+    var order = List<String>()
+    var held = 0
+
+    internal fun get(key: String): Bytes? {
+        let b = items[key] ?? return null
+        order = order.filter { it != key }
+        order.add(key)
+        return b
+    }
+
+    internal fun put(key: String, b: Bytes) {
+        if items[key] != null or b.count > budget {
+            return
+        }
+        items[key] = b
+        order.add(key)
+        held += b.count
+        while held > budget and not order.isEmpty {
+            let old = order[0]
+            order = order.drop(1)
+            held -= (items[old]?.count ?? 0)
+            _ = items.remove(old)
+        }
+    }
+
+    internal fun forget(key: String) {
+        let b = items.remove(key) ?? return
+        held -= b.count
+        order = order.filter { it != key }
+    }
+}
+
+// The batches of segment `s` of `topic`'s `partition`, from the cache or
+// the store.
+internal fun loadSegment(b: Broker, topic: String, partition: Int, s: Segment): Bytes? {
+    let store = b.options.tier ?? return null
+    let key = segmentObject(topic, partition, s)
+    let cached = b.segments.get(key)
+    if cached != null {
+        return cached
+    }
+    let obj = match store.get(key) {
+        Ok(o) -> o ?? return null
+        Err(_) -> return null
+    }
+    let batches = segmentBatches(obj, s) ?? return null
+    b.segments.put(key, batches)
+    return batches
+}
+
+// The base offset, last offset and newest timestamp of each batch of
+// `batches`, with where it starts and its size.
+internal value BatchSpan(internal at: Int, internal size: Int, internal base: Int, internal last: Int, internal maxTimestamp: Int)
+
+internal fun spansOf(batches: Bytes): List<BatchSpan> {
+    var out = List<BatchSpan>()
+    var at = 0
+    while at + 61 <= batches.count {
+        let base = batches.readI64(at, true)
+        let size = 12 + batches.readI32(at + 8, true)
+        if size < 61 or at + size > batches.count {
+            break
+        }
+        let last = base + batches.readI32(at + 23, true)
+        out.add(BatchSpan(at, size, base, last, batches.readI64(at + 35, true)))
+        at += size
+    }
+    return out
+}
+
+// What a fetch reads from a segment: the batches holding `from` and after,
+// below `limit`, up to `maxBytes` (one batch at least).
+internal fun readRemote(b: Broker, topic: String, partition: Int, plan: ReadPlan): Bytes {
+    let s = plan.remote ?? return Bytes.empty()
+    let batches = loadSegment(b, topic, partition, s) ?? return Bytes.empty()
+    var first = -1
+    var end = 0
+    var total = 0
+    for sp in spansOf(batches) {
+        if sp.last < plan.from {
+            continue
+        }
+        if sp.base >= plan.limit {
+            break
+        }
+        if first >= 0 and total + sp.size > plan.maxBytes {
+            break
+        }
+        if first < 0 {
+            first = sp.at
+        }
+        end = sp.at + sp.size
+        total += sp.size
+    }
+    return if first < 0 { Bytes.empty() } else { batches.slice(first, end) }
+}
+
+// The first offset at or after `timestamp` in a partition's segments, with
+// that batch's newest timestamp; null when no segment reaches it.
+internal fun tieredOffsetForTime(b: Broker, topic: String, p: Partition, timestamp: Int): (Int, Int)? {
+    for s in p.tieredList() {
+        if s.maxTimestamp < timestamp {
+            continue
+        }
+        let batches = loadSegment(b, topic, p.index, s) ?? return null
+        for sp in spansOf(batches) {
+            if sp.maxTimestamp >= timestamp and sp.last >= p.logStart {
+                return (max(sp.base, p.logStart), sp.maxTimestamp)
+            }
+        }
+    }
+    return null
+}
+
+// Upload the batches of `run` as a segment.
+internal fun uploadRun(b: Broker, store: TierStore, topic: String, p: Partition, run: List<Entry>): Result<Segment, String> {
+    let first = run[0]
+    let lastEntry = run[run.count - 1]
+    let kvs = match scanKeys(b.db, batchKey(topic, p.index, first.base), batchKey(topic, p.index, lastEntry.last + 1)) {
+        Ok(kv) -> kv
+        Err(e) -> return Err(e.message)
+    }
+    let out = ByteBuffer()
+    var newest = -1
+    for e in run {
+        newest = max(newest, e.maxTimestamp)
+    }
+    for (_, v) in kvs {
+        out.addBytes(v)
+    }
+    let batches = out.toBytes()
+    let s = Segment(first.base, lastEntry.last, newest, batches.count, batches.crc32c())
+    store.put(segmentObject(topic, p.index, s), segmentBytes(batches))?
+    return Ok(s)
+}
+
+// What a round of tiering did: segments uploaded, local batches dropped,
+// objects deleted.
+pub value Tiered(pub uploaded: Int, pub dropped: Int, pub deleted: Int)
+
+// One round over every topic with tiered storage: closed runs uploaded
+// (by the partition's leader in a cluster), local copies past local
+// retention dropped, and segments retention removed deleted.
+internal fun tierAll(b: Broker, now: Int, force: Bool = false): Tiered {
+    let store = b.options.tier ?? return Tiered(0, 0, 0)
+    let link = b.link()
+    var uploaded = 0
+    var dropped = 0
+    var deleted = 0
+    for t in b.topics.list() {
+        for p in t.partitions {
+            // Segments retention removed; a deleted topic's whole folder
+            // goes with it.
+            for s in p.takeDoomed() {
+                let key = segmentObject(t.name, p.index, s)
+                b.segments.forget(key)
+                if store.delete(key).ok() != null {
+                    deleted += 1
+                }
+            }
+            if not t.tiered {
+                continue
+            }
+            if link == null or link.leads(p.group) {
+                var rounds = 0
+                while rounds < 64 {
+                    rounds += 1
+                    let run = p.tierRun(t.segmentBytes, if force { 0 } else { t.segmentMs }, now)
+                    if run.isEmpty {
+                        break
+                    }
+                    let s = match uploadRun(b, store, t.name, p, run) {
+                        Ok(s) -> s
+                        Err(_) -> break
+                    }
+                    if link == null {
+                        if not p.recordTiered(s, []) {
+                            break
+                        }
+                    } else {
+                        let done = link.proposeHere(p.group, binary.encode(PartCommand.Tier(s)), 10s).ok() != null
+                        if not done {
+                            break
+                        }
+                    }
+                    uploaded += 1
+                }
+            }
+            let writes = p.localTrim(if force { 0 } else { t.localRetentionMs }, t.localRetentionBytes, now)
+            if not writes.isEmpty {
+                _ = b.db.applyWrites(writes)
+                dropped += writes.count / 2
+            }
+        }
+    }
+    return Tiered(uploaded, dropped, deleted)
+}
+
+// Delete every segment of a topic that is gone.
+internal fun dropTiered(b: Broker, topic: String) {
+    let store = b.options.tier ?? return
+    let keys = store.list("$topic/").ok() ?? return
+    for k in keys {
+        b.segments.forget(k)
+        _ = store.delete(k)
+    }
+}

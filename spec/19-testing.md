@@ -252,6 +252,7 @@ bench "parsing a large document" {
 | `dovy test --format teamcity` | Results as TeamCity service messages on standard output, as each test ends, for IDE test trees |
 | `dovy test --target linux-arm64` | The tests built for another target and run through its runner program, such as qemu |
 | `dovy test --no-run` | Build the test runner and print its path, without running it |
+| `dovy test --update-goldens` | Write the golden images that `toMatchGolden` compares with, instead of comparing ([30.12](30-user-interfaces.md#3012-testing-component-tests-and-application-tests)) |
 
 **Status:** `dovy test --coverage` measures line coverage of the project's own files, outside its tests: the compiler marks the first statement of each source line in each block, the test binary records the lines that run, and a statement counts as run when any line it spans ran. It prints the share per file with the lines not run, and writes `target/test/lcov.info`; `--coverage-min` fails the run below its percentage. Branch coverage and the editor view are not done yet.
 

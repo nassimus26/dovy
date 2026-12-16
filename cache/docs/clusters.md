@@ -1,34 +1,79 @@
 # Clusters
 
-A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged.
+A Dovy-Cache cluster spreads its keys over its nodes by hash slot, keeps each slot range on several nodes with Raft, and moves slots by itself when a node joins or is lost. Clients written for Redis Cluster connect unchanged: `redis-cli -c` and redis-py's `RedisCluster` were run against one while a node joined and another was killed, and kept every key.
 
-> **Planned.** The cluster is specified and not built yet. What it runs on, the cluster runtime, Raft consensus and `cluster.rebalancing`, is built and already carries Dovy-DB's clusters.
+## Starting a cluster
 
-## Slots
+Each node gets an id, a port for clients and a port where it talks to the other nodes. The first nodes wait until `--nodes` of them are up, then agree on a layout:
 
-The key space is cut into 16,384 hash slots, as in Redis Cluster: a key's slot is the CRC16 of the key (or of its hash tag, the part between `{` and `}`) modulo 16,384. Slots are grouped into ranges, and each range is owned by one Raft group.
+```sh
+dovy-cache --port 7301 --node-id 1 --cluster 127.0.0.1:7401 --seeds 127.0.0.1:7401 --nodes 3
+dovy-cache --port 7302 --node-id 2 --cluster 127.0.0.1:7402 --seeds 127.0.0.1:7401 --nodes 3
+dovy-cache --port 7303 --node-id 3 --cluster 127.0.0.1:7403 --seeds 127.0.0.1:7401 --nodes 3
+redis-cli -c -p 7301 set user:{42}:name ada
+```
 
-## Replication with Raft
+A node added later says so with `--join`:
 
-Each slot range has a leader and followers, as many as the replication factor asks (three by default). A write is acknowledged once a majority of the range's replicas has it, so it survives the loss of any minority. Reads go to the leader under its lease, so they are never stale; `READONLY` lets a client read from followers when it accepts slightly stale data, as in Redis Cluster.
+```sh
+dovy-cache --port 7304 --node-id 4 --cluster 127.0.0.1:7404 --seeds 127.0.0.1:7401 --join
+```
 
-When a leader's node is lost, the range's followers elect a new leader within an election timeout, and clients that asked the old one are redirected. There is no separate sentinel process.
+Other options: `--replicas R`, on how many nodes each group is kept (3); `--groups G`, how many groups the slots start in (one per node); `--lost-after SECS`, how long a node may be missing before its replicas move (10).
+
+In a program, `CacheServer.startCluster(on, id, peers, CacheOptions(...))` starts a node on a `cluster.join(...)` of the standard library; the nodes carry the labels `cacheLabels(id)`.
+
+## Slots and groups
+
+The key space is cut into 16,384 hash slots, as in Redis Cluster: a key's slot is the CRC16 of the key (or of its hash tag, the part between `{` and `}`) modulo 16,384. The slots are split among groups, and each group is a Raft group of `cluster.consensus` kept on `--replicas` nodes. A metadata group, kept on every node, records the layout: which group owns each slot, which nodes keep each group, and where each node takes clients.
+
+A write goes to the leader of its slot's group, is agreed by a majority of the group's replicas, and is then applied on each of them at the same time and with the same random draws, so every replica ends in the same state. On a node, each group's keys live in a keyspace of their own, so a group's log only ever touches its own keys.
+
+A node that is not the slot's leader answers `MOVED slot host:port`, and a command whose keys lie in several slots answers `CROSSSLOT`, as Redis Cluster does. `SELECT` other than 0 is refused.
+
+**How many replicas.** Raft needs a majority of a group's replicas to agree, so a group survives the loss of a minority: keep three replicas (the default) to survive the loss of one node, five for two. A group of two replicas stops when one is lost.
+
+## Failover
+
+When a leader's node is lost, the group's other replicas elect a new leader within an election timeout, with every acknowledged write. Until then, clients get `TRYAGAIN` or `MOVED` to the old leader, and retry. There is no separate sentinel process.
+
+## Moving slots
+
+Slots move between groups online, while clients keep using them:
+
+1. The keys of the slots leave through the old group's log, as one entry: from that point the old group writes those slots no more.
+2. They enter the new group through its log.
+3. The metadata hands the slots to the new group; clients now get `MOVED` to its leader.
+4. The old group drops its copy through its log.
+
+A write that meets a slot during its move waits until the move ends, then goes to the slot's new leader. Every step can run again, so a new metadata leader finishes a move its predecessor started, and nothing is lost or written twice. A whole slot moves at once, so `ASK` is not needed.
+
+| Command | What it does |
+|---|---|
+| `CLUSTER MOVESLOTS group slot [slot ...]` | Moves the slots to the group (a number from `CLUSTER GROUPS`, or the shard's 40-digit name) |
+| `CLUSTER MOVESLOTSRANGE group start end [start end ...]` | The same, by ranges |
+| `CLUSTER REBALANCE` | Spreads the slots evenly over the groups |
+| `CLUSTER GROUPS` | Each group, how many slots it owns, and its leader |
+
+`CLUSTER INFO` shows `cluster_slots_migrating` while a move is under way.
 
 ## Rebalancing
 
-The cluster watches its members with `cluster.rebalancing` of the standard library, the same watch Dovy-DB uses:
+The metadata group's leader watches the nodes that carry the cache's label and keeps the cluster in shape by itself:
 
-- **A node joins.** The coordinating node moves slot ranges onto it until every node holds about the same share.
-- **A node is lost** for longer than a grace period. Each range it held is re-replicated on the live nodes, so the replication factor comes back. A restart or a short cut moves nothing.
-- **A slot moves** key by key while the cluster serves. A client asking the old owner for a key that already moved gets `ASK` and asks the new owner once; once the whole slot has moved, clients get `MOVED` and update their slot map. Nothing is lost and nothing is served twice.
+- **A node joins.** It becomes a voter of the metadata, a new group is made with it as a replica, the slots spread evenly over the groups, and replicas move onto it until every node keeps about the same number.
+- **A node is lost** for longer than `--lost-after`. Each group it kept gets a replica on a live node and lets the lost one go, so the replication factor comes back. A restart or a short cut moves nothing.
+- **Leaders spread.** A node leading more than its share of the groups hands one to a replica, so writes spread over the nodes.
 
 ## Clients
 
-`CLUSTER SLOTS`, `CLUSTER SHARDS`, `CLUSTER NODES`, `MOVED`, `ASK`, `ASKING` and `READONLY` behave as in Redis Cluster, so cluster-aware clients route by slot as they do with Redis.
+`CLUSTER SLOTS`, `CLUSTER SHARDS`, `CLUSTER NODES`, `CLUSTER INFO`, `CLUSTER KEYSLOT`, `CLUSTER COUNTKEYSINSLOT`, `CLUSTER GETKEYSINSLOT`, `CLUSTER MYID`, `MOVED`, `CROSSSLOT`, `TRYAGAIN`, `CLUSTERDOWN`, `ASKING`, `READONLY` and `READWRITE` behave as in Redis Cluster, so cluster-aware clients route by slot as they do with Redis. `DBSIZE`, `KEYS`, `SCAN` and `RANDOMKEY` see the keys of every group a node keeps.
 
-## Tested like the database
+## Not yet
 
-The cluster's tests run in deterministic simulations replayable from a seed: lost and delayed messages, partitions, crashes, restarts and disk faults, with a node lost and a node added under load. Existing Redis clients' cluster test suites run against a three-node cluster that loses a node and keeps serving.
+- Reads from followers: `READONLY` is accepted, but reads still go to the leader.
+- Persistence: the Raft logs can be kept on disk (`CacheOptions(logs = dir)`), but a group's log is not compacted into snapshots yet, so a node that joins replays each group's log from the start.
+- Deterministic simulations of the cluster replayable from a seed, and Redis clients' own cluster test suites.
 
 ---
 
