@@ -13,6 +13,7 @@ The documentation of the database written in Dovy, the first product of the Dovy
 | Storage format | How data is kept on disk and why: the LSM decision, alternatives, file formats, recovery, measured performance | [Written](storage-format.md) |
 | Security | Encryption at rest per database, table or collection, column or field; keys and rotation | [Specified](security.md), being built |
 | Replication | One design: Raft-replicated ranges that balance themselves (full copies when nodes equal the factor), read replicas, change feed | [Written](replication.md) |
+| Replicating between databases | Keeping a table of another database (another service's, PostgreSQL) equal to a query over this one: whole tables, some columns, computed columns, joins and groups, exactly once and in order, with backfill, schema changes and lag | [Specified](cross-database-replication.md), being built |
 | Reactive API | Watches of keys and rows, live queries and live SQL: changes pushed to readers as they commit | [Written](reactive.md); aggregates, the other models and the wire protocol planned |
 | Clusters | Nodes, ranges, replication, rebalancing, failures, rolling upgrades | [Written](clusters.md) |
 | Operations | Configuration, monitoring, metrics and traces, capacity | [Written](operations.md); metrics and traces export planned |
