@@ -1,6 +1,6 @@
 # Status
 
-Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 43% done (checked on 2026-12-16). Everything marked done is on `main` with its tests passing.
+Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 45% done (checked on 2026-12-16). Everything marked done is on `main` with its tests passing.
 
 | Item | Done | Weight |
 |---|---|---|
@@ -9,7 +9,7 @@ Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 43% done (ch
 | Automatic differentiation as a compiled transform and the `ml` package: layers, losses, optimizers, mixed precision, data loading on fibers, safetensors, per-task gradients, data-parallel training over cores and machines | Mostly done | 26% |
 | Training memory: pullbacks that keep only what they read, `wrt`, `valueAndStep`, `@Checkpoint`, `@MemoryBudget`, in-place updates, fused backward kernels | 92% | 8% |
 | Migration from Python: profiling, the porting kit, `compat.py`, the PyTorch mapping, `dovy migrate --from python` | Done | 2% |
-| Classical machine learning: the native `learn` package (done, checked against scikit-learn), its porting pair and benchmark; a typed `python.sklearn` left | 75% | 7% |
+| Classical machine learning: the native `learn` package (done, checked against scikit-learn), its porting pair and benchmark, and the typed `python.sklearn` binding | Done | 7% |
 | Benchmark against PyTorch on the reference models: run and published on the CPU; CUDA, Metal and the largest batch left | 35% | 6% |
 | genta rewritten in Dovy, its results matched and its step time measured against PyTorch | 0%, planned | 7% |
 
@@ -21,7 +21,7 @@ The weights are the roadmap's; the roadmap is the authority when the two differ.
 |---|---|
 | NumPy, pandas, Polars, matplotlib, SciPy, ONNX and ONNX Runtime, OpenCV | Bound |
 | Jupyter kernel, XGBoost, LightGBM, Hugging Face | Partly bound |
-| scikit-learn | Native, as the `learn` package ([Classical machine learning](classical-machine-learning.md)) |
+| scikit-learn | Native, as the `learn` package ([Classical machine learning](classical-machine-learning.md)), and bound, as `python.sklearn` |
 
 ## Done when
 

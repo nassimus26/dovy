@@ -1253,6 +1253,61 @@ fun main() {
     );
 }
 
+/// `python.sklearn`: typed estimators, transformers, pipelines, splits, cross-validation, metrics and fit errors.
+#[test]
+fn sklearn_estimators_are_typed() {
+    if !python() || !has_modules(&["sklearn"]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(
+        dir.path(),
+        "sk.dovy",
+        r#"import python.numpy
+import python.sklearn
+
+fun main() {
+    // Two blobs: class 1 when x0 + x1 > 1.
+    var xs: List<f64> = []
+    var ys: List<f64> = []
+    for i in 0..<200 {
+        let a = f64(i % 20) / 20.0
+        let b = f64((i * 7) % 20) / 20.0
+        xs.add(a)
+        xs.add(b)
+        ys.add(if a + b > 1.0 { 1.0 } else { 0.0 })
+    }
+    let x = numpy.array(xs, [200, 2])
+    let y = numpy.array(ys)
+    let (xTrain, xTest, yTrain, yTest) = sklearn.trainTestSplit(x, y, testSize = 0.25, seed = 0).orFail("split")
+    let lr = sklearn.classifierPipeline([sklearn.standardScaler()], sklearn.logisticRegression(alpha = 0.01, maxIter = 1000)).fit(xTrain, yTrain).orFail("fit")
+    print("logistic ${lr.score(xTest, yTest) > 0.9} ${lr.predictProba(xTest).shape} ${lr.classes.toFloats()}")
+    let tree = sklearn.decisionTreeClassifier(maxDepth = 4, seed = 0).fit(xTrain, yTrain).orFail("fit")
+    print("tree ${sklearn.accuracy(yTest, tree.predict(xTest)) > 0.85} ${tree.importances.shape}")
+    let rf = sklearn.randomForestRegressor(trees = 20, seed = 0).fit(x, y).orFail("fit")
+    print("forest ${rf.score(x, y) > 0.8}")
+    let lin = sklearn.linearRegression().fit(x, y).orFail("fit")
+    print("linear ${lin.coefficients.shape} ${sklearn.r2(y, lin.predict(x)) > 0.5}")
+    let km = sklearn.kMeans(clusters = 2, starts = 3, seed = 0).fit(x).orFail("fit")
+    print("kmeans ${km.centers.shape} ${km.labels.shape}")
+    let scaled = sklearn.minMaxScaler().fitTransform(x).orFail("scale")
+    print("minmax ${scaled.min().item()} ${scaled.max().item() > 0.999}")
+    print("pca ${sklearn.pca(1).fitTransform(x).orFail("pca").shape}")
+    print("onehot ${sklearn.oneHotEncoder().fitTransform(numpy.array([0.0, 1.0, 2.0, 1.0], [4, 1])).orFail("oh").shape}")
+    let folds = sklearn.crossValScore(sklearn.kNeighborsClassifier(neighbors = 3), x, y, folds = 4).orFail("cv")
+    print("cv ${folds.count} ${folds.all { it > 0.8 }}")
+    // One class only: scikit-learn's error comes back as a Result.
+    print(sklearn.logisticRegression().fit(x, numpy.zeros([200])).ok() == null)
+}
+"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "logistic true [50, 2] [0, 1]\ntree true [2]\nforest true\nlinear [2] true\nkmeans [2, 2] [200]\nminmax 0 true\npca [200, 1]\nonehot [4, 3]\ncv 4 true\ntrue\n"
+    );
+}
+
 /// `python.xgboost` and `python.lightgbm`: typed parameters, training, saving, loading and predictions.
 #[test]
 fn gradient_boosting_trains_and_predicts() {

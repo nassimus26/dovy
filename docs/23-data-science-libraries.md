@@ -17,7 +17,8 @@ Dovy binds the libraries data work is done with, typed, so a notebook cell or a 
 | ONNX and ONNX Runtime | `python.onnx` | Inference sessions on any `.onnx` model; Dovy's `ml` layers exported to ONNX and imported back | ✅ Bound and tested |
 | Hugging Face | `python.huggingface` | `tokenizers` (typed encodings, training, files), Hub downloads, `transformers` pipelines with typed results | ✅ Tokenizers and Hub tested; 🔄 pipelines written, not yet tested (they need PyTorch) |
 | OpenCV | `python.opencv` | `Image` (files, colour, resizing, filters, edges, thresholds, contours, drawing, face cascades), `VideoReader`, `VideoWriter` | ✅ Bound and tested |
-| scikit-learn | `learn` | A native port in Dovy of scikit-learn's estimators: linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, splits, cross-validation and `Pipeline` ([Classical machine learning](../ai/docs/classical-machine-learning.md)) | ✅ Native, checked against scikit-learn 1.10; 🔄 sparse inputs and a typed `python.sklearn` binding planned |
+| scikit-learn | `learn` | A native port in Dovy of scikit-learn's estimators: linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, splits, cross-validation and `Pipeline` ([Classical machine learning](../ai/docs/classical-machine-learning.md)) | ✅ Native, checked against scikit-learn 1.10; 🔄 sparse inputs planned |
+| scikit-learn itself | `python.sklearn` | Estimators made by typed functions with scikit-learn's defaults (`logisticRegression(alpha, maxIter)`, `randomForestClassifier(trees, maxDepth, seed)`, ...): `Regressor`, `Classifier`, `Clusterer` and `Transformer`, pipelines, `trainTestSplit`, `crossValScore`, metrics | ✅ Bound and tested |
 
 Next: XGBoost, LightGBM and ONNX Runtime through their C APIs, so a trained model runs from a Dovy binary with no Python; and a Jupyter kernel that keeps one running process instead of running earlier cells again (see [Notebooks](#notebooks)).
 
@@ -32,6 +33,7 @@ pandas = ">=2.2"
 polars = ">=1.0"
 matplotlib = ">=3.8"
 scipy = ">=1.13"
+scikit-learn = ">=1.10"
 xgboost = ">=2.0"
 lightgbm = ">=4.0"
 onnx = ">=1.16"
@@ -129,6 +131,26 @@ fun main() {
 ```
 
 `scipy.describe`, `ttest`, `pearson`, `spearman`, `kstest` and `distribution("norm", loc = 0.0, scale = 1.0)` cover statistics; `sparse`, `csr` (from its three arrays, shared), `speye` and `spsolve` sparse matrices, with `@`; `butter`, `filtfilt`, `lfilter`, `findPeaks`, `welch` and `convolve` signals.
+
+## scikit-learn
+
+The native [`learn`](../ai/docs/classical-machine-learning.md) package needs no Python. For code that keeps scikit-learn, `python.sklearn` makes each estimator with a typed function, so a misspelt parameter or a wrong type is a compile error:
+
+```kotlin dovy preview
+import python.numpy
+import python.sklearn
+
+fun main() {
+    let x = numpy.randn([200, 2], seed = 1)
+    let y = numpy.array(x.sum(axis = 1).toFloats().map { if it > 0.0 { 1.0 } else { 0.0 } })
+    let (xTrain, xTest, yTrain, yTest) = sklearn.trainTestSplit(x, y, seed = 0).orFail("split")
+    let model = sklearn.classifierPipeline([sklearn.standardScaler()], sklearn.logisticRegression(alpha = 0.01))
+    print(model.fit(xTrain, yTrain).orFail("fit").score(xTest, yTest))
+    print(sklearn.crossValScore(sklearn.randomForestClassifier(trees = 50, seed = 0), x, y, folds = 5).ok())
+}
+```
+
+Fitting bad input, such as labels of one class only, returns scikit-learn's error.
 
 ## Gradient boosting
 
