@@ -10,7 +10,7 @@
 //     dovydb_stress sql     [--clients N] [--accounts N] [--seconds S] [--level ...] [--seed N]
 //     dovydb_stress crash   [--rounds N] [--clients N] [--accounts N] [--seed N] [--small]
 //     dovydb_stress chaos   [--rounds N] [--nodes N] [--max-nodes N] [--writers N] [--accounts N] [--seed N]
-//                           [--appenders N] [--power-cut] [--mid-op-crashes]
+//                           [--appenders N] [--power-cut] [--mid-op-crashes] [--faults all|none|restarts|partitions]
 //     dovydb_stress replicate [--rounds N] [--seed N]
 //     dovydb_stress drops | ddl | hotkey | longread | backup | edges  [--clients N] [--accounts N] [--seconds S] [--level ...] [--seed N]
 //     dovydb_stress all     [--seconds S] [--clients N] [--seed N]
@@ -150,7 +150,7 @@ fun main(args: List<String>): Result<Unit> {
         ok = emit(pgSubscriber(freshDir("pgsub"), c), json) and ok
     }
     if what == "chaos" or what == "all" {
-        let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed, appenders = a.int("appenders", 0), powerCut = a.has("power-cut"), midOperationCrashes = a.has("mid-op-crashes"), ormClients = a.int("orm-clients", 0), clockSkew = Duration(a.int("clock-skew-ms", 0) * 1000000))
+        let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed, appenders = a.int("appenders", 0), powerCut = a.has("power-cut"), midOperationCrashes = a.has("mid-op-crashes"), ormClients = a.int("orm-clients", 0), clockSkew = Duration(a.int("clock-skew-ms", 0) * 1000000), faults = a.text("faults", "all"))
         ok = emit(clusterChaos(c), json) and ok
     }
     if what == "locks" or what == "all" {
