@@ -82,7 +82,7 @@ pub shared class PgServer(internal listener: TcpListener, internal store: shared
     }
 
     internal fun acceptAll() {
-        let schema = Schema()
+        let schema = Schema.of(store())
         while true {
             match listener.accept() {
                 Ok(tcp) -> {
