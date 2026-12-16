@@ -1,6 +1,6 @@
 # Tensors
 
-`Tensor<T>` is an n-dimensional array of `f32`, `f64`, `f16`, `bf16` or `Int`, in the `tensor` package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-512 or AVX2 and FMA lanes from the CPU the program is built for (`--cpu`, read through `Target.cpuHas`); `exp`, `tanh`, GELU and `softmax` of `f32` tensors run on vector polynomials.
+`Tensor<T>` is an n-dimensional array of `f32`, `f64`, `f16`, `bf16` or `Int`, in the `tensor` package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-512 or AVX2 and FMA lanes from the CPU the program is built for (`--cpu`, read through `Target.cpuHas`). They read transposed and strided views (`.t`, attention heads split out of features) through their steps, without copying them first; `exp`, `tanh`, GELU and `softmax` of `f32` tensors run on vector polynomials.
 
 ## Making tensors
 
@@ -15,7 +15,7 @@
 
 ## Operations
 
-Arithmetic broadcasts like NumPy's; `@` is the matrix product, batched over leading dimensions; views such as `.t`, `slice` and `row` copy nothing; reductions (`sum`, `mean`, `max`, `min`, `argmax`) work on the whole tensor or along an axis, with `keep` to keep the reduced axis; `softmax`, `relu`, `tanh` and the other activations are methods.
+Arithmetic broadcasts like NumPy's; `@` is the matrix product, batched over leading dimensions; views such as `.t`, `slice` and `row` copy nothing; reductions (`sum`, `mean`, `max`, `min`, `argmax`) work on the whole tensor or along an axis, with `keep` to keep the reduced axis; `softmax`, `relu`, `tanh` and the other activations are methods. `scaledSoftmax(scale, causal)` scales and masks attention scores and takes their softmax in one pass, and `softmaxBackward(grad, scale)` gives its gradient.
 
 ```kotlin dovy
 import tensor.{Tensor, matrix, vector, tensor, ones, randn, arange, eye}

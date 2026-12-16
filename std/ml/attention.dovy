@@ -33,11 +33,7 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
         q = split(query.forward(x))
         k = split(key.forward(x))
         v = split(value.forward(x))
-        var scores = product(q, k.transposed(-2, -1), precision) * scale()
-        if causal {
-            scores = scores + mask(shape[1])
-        }
-        weights = scores.softmax(-1)
+        weights = product(q, k.transposed(-2, -1), precision).scaledSoftmax(scale(), causal = causal)
         return output.forward(merge(product(weights, v, precision)))
     }
 
@@ -45,8 +41,8 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
         let dcontext = split(output.backward(grad))
         let dweights = product(dcontext, v.transposed(-2, -1), precision)
         let dv = product(weights.transposed(-2, -1), dcontext, precision)
-        // The softmax's adjoint, row by row: p * (d - sum(d * p)).
-        let dscores = weights * (dweights - (dweights * weights).sum(-1, keep = true)) * scale()
+        // The softmax's adjoint, row by row: p * (d - sum(d * p)) * scale.
+        let dscores = weights.softmaxBackward(dweights, scale())
         let dq = product(dscores, k, precision)
         let dk = product(dscores.transposed(-2, -1), q, precision)
         return query.backward(merge(dq)) + key.backward(merge(dk)) + value.backward(merge(dv))
@@ -78,15 +74,3 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
     fun merge(x: Tensor<f32>): Tensor<f32> = x.transposed(1, 2).reshaped([shape[0], shape[1], size])
 }
 
-// `[t, t]`: 0 on and below the diagonal, a large negative number above,
-// so the softmax gives later positions no weight.
-fun mask(t: Int): Tensor<f32> {
-    var out: List<f32> = []
-    out.reserve(t * t)
-    for i in 0..<t {
-        for j in 0..<t {
-            out.add(if j > i { f32(-1e9) } else { f32(0) })
-        }
-    }
-    return tensor(out, [t, t])
-}
