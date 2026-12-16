@@ -11,7 +11,7 @@ import fs
 import cluster
 import cluster.{Cluster, ClusterConfig}
 import cluster.consensus.{RaftPeer, RaftConfig}
-import kafka.{Producer, Consumer, Admin, Outgoing, Record, KafkaError}
+import kafka.{Producer, Consumer, Admin, Outgoing, KafkaError}
 
 internal fun soon(ready: () -> Bool, tries: Int = 600): Bool {
     var n = 0
@@ -27,28 +27,59 @@ internal fun soon(ready: () -> Bool, tries: Int = 600): Bool {
 
 internal value Ring(nodes: List<Cluster>, dbs: List<Database>, servers: List<StreamServer>)
 
-internal fun ring(name: String): Ring {
-    let a = cluster.join(ClusterConfig(name = "$name-a")).ok() ?? fail("a")
-    let seed = "127.0.0.1:${a.node.port}"
-    let b = cluster.join(ClusterConfig(name = "$name-b", seeds = [seed])).ok() ?? fail("b")
-    let c = cluster.join(ClusterConfig(name = "$name-c", seeds = [seed])).ok() ?? fail("c")
-    let nodes = [a, b, c]
-    assert soon({ nodes.all({ it.nodes().count == 3 }) })
-    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+internal fun ring(name: String, count: Int = 3, options: StreamOptions = StreamOptions()): Ring {
+    let first = cluster.join(ClusterConfig(name = "$name-1", labels = streamLabels(1))).ok() ?? fail("node 1")
+    let seed = "127.0.0.1:${first.node.port}"
+    var nodes = [first]
+    for i in 2..count {
+        nodes.add(cluster.join(ClusterConfig(name = "$name-$i", seeds = [seed], labels = streamLabels(i))).ok() ?? fail("node $i"))
+    }
+    let all = nodes
+    assert soon({ all.all({ it.nodes().count == count }) })
+    var peers = List<RaftPeer>()
+    for i in 0..<count {
+        peers.add(RaftPeer(i + 1, nodes[i].node))
+    }
     var dbs = List<Database>()
     var servers = List<StreamServer>()
-    for i in 0..2 {
-        let dir = ".dovy-build/stream-cluster-$name-$i-${__wallNanos()}"
-        _ = fs.createDir(dir, parents = true)
-        let db = Database.open("$dir/db").ok() ?? fail("db $i")
+    for i in 0..<count {
+        let (db, s) = startNode(name, i, nodes[i], peers, options)
         dbs.add(db)
-        let s = match StreamServer.startCluster(db, nodes[i], i + 1, peers, dir, config = RaftConfig(seed = i + 1)) {
-            Ok(s) -> s
-            Err(e) -> fail(e.detail)
-        }
         servers.add(s)
     }
     assert soon({ servers.any({ it.coordinates }) })
+    return Ring(nodes, dbs, servers)
+}
+
+internal fun startNode(name: String, i: Int, on: Cluster, peers: List<RaftPeer>, options: StreamOptions): (Database, StreamServer) {
+    let dir = ".dovy-build/stream-cluster-$name-$i-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    let db = Database.open("$dir/db").ok() ?? fail("db $i")
+    let s = match StreamServer.startCluster(db, on, i + 1, peers, dir, options, config = RaftConfig(seed = i + 1)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    return (db, s)
+}
+
+// A new node joining the running ring `r`.
+internal fun grow(r: Ring, name: String, options: StreamOptions): Ring {
+    let i = r.nodes.count
+    let seed = "127.0.0.1:${r.nodes[0].node.port}"
+    let on = cluster.join(ClusterConfig(name = "$name-${i + 1}", seeds = [seed], labels = streamLabels(i + 1))).ok() ?? fail("node ${i + 1}")
+    var nodes = r.nodes
+    nodes.add(on)
+    let all = nodes
+    assert soon({ all.all({ it.nodes().count == i + 1 }) })
+    var peers = List<RaftPeer>()
+    for k in 0..i {
+        peers.add(RaftPeer(k + 1, nodes[k].node))
+    }
+    let (db, s) = startNode(name, i, on, peers, options.copy(join = true))
+    var dbs = r.dbs
+    dbs.add(db)
+    var servers = r.servers
+    servers.add(s)
     return Ring(nodes, dbs, servers)
 }
 
@@ -198,5 +229,164 @@ test "partitions kept by one replica each are found through any broker" {
     producer.close()
     for i in 0..<3 {
         stopNode(r, i)
+    }
+}
+
+// How many replicas of `topic`'s `partitions` partitions each node keeps,
+// as node `at` knows them.
+internal fun spread(r: Ring, at: Int, topic: String, partitions: Int): Map<Int, Int> {
+    var held: Map<Int, Int> = Map()
+    for p in 0..<partitions {
+        for n in r.servers[at].replicas(topic, p) {
+            held[n] = (held[n] ?? 0) + 1
+        }
+    }
+    return held
+}
+
+internal fun consumeAll(r: Ring, group: String, topic: String, want: Int, skip: Int = -1): Int {
+    var cs = base(r, skip)
+    cs["group.id"] = group
+    cs["auto.offset.reset"] = "earliest"
+    cs["session.timeout.ms"] = "6000"
+    cs["heartbeat.interval.ms"] = "300"
+    let c = mustOk(Consumer.open(cs))
+    mustOk(c.subscribe([topic]))
+    var seen: Set<String> = Set()
+    while seen.count < want {
+        let rec = mustOk(c.poll(20s)) ?? break
+        seen.add(rec.text ?? "")
+    }
+    c.close()
+    return seen.count
+}
+
+test "a node that joins becomes a replica and copies the partitions' logs" {
+    let options = StreamOptions(reassignAfter = 3s)
+    let r0 = ring("join", options = options)
+    let admin = mustOk(Admin.open(base(r0)))
+    mustOk(admin.createTopic("jobs", 4, replication = 2))
+    admin.close()
+    for p in 0..<4 {
+        assert soon({ r0.servers.any({ it.leads("jobs", p) }) })
+    }
+    let producer = mustOk(Producer.open(base(r0)))
+    var out = List<Outgoing>()
+    for i in 0..<40 {
+        out.add(Outgoing("jobs", "job $i".bytes(), partition = i % 4))
+    }
+    assert mustOk(producer.sendAll(out)).count == 40
+    producer.close()
+    let r = grow(r0, "join", options)
+    // Eight replicas over four nodes: two each once the moves are done.
+    assert soon({ spread(r, 0, "jobs", 4).values.all({ it == 2 }) and spread(r, 0, "jobs", 4).count == 4 }, tries = 2400)
+    // The new node's copies hold every record its partitions have.
+    for p in 0..<4 {
+        if r.servers[0].replicas("jobs", p).contains(4) {
+            assert soon({ r.servers[3].logEnd("jobs", p) == 10 }, tries = 1200)
+        }
+    }
+    // A node that left a partition dropped its copy.
+    for i in 0..<3 {
+        for p in 0..<4 {
+            if not r.servers[0].replicas("jobs", p).contains(i + 1) {
+                assert soon({ r.servers[i].logEnd("jobs", p) == 0 })
+            }
+        }
+    }
+    assert consumeAll(r, "after-join", "jobs", 40) == 40
+    for i in 0..<4 {
+        stopNode(r, i)
+    }
+}
+
+test "the replicas of a node lost for good move to the live nodes" {
+    let options = StreamOptions(reassignAfter = 2s)
+    let r = ring("lost", count = 4, options = options)
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("audit", 4, replication = 3))
+    admin.close()
+    for p in 0..<4 {
+        assert soon({ r.servers.any({ it.leads("audit", p) }) })
+    }
+    let producer = mustOk(Producer.open(base(r)))
+    var out = List<Outgoing>()
+    for i in 0..<20 {
+        out.add(Outgoing("audit", "entry $i".bytes(), partition = i % 4))
+    }
+    assert mustOk(producer.sendAll(out)).count == 20
+    producer.close()
+    stopNode(r, 3)
+    // Every partition has three replicas again, none on the lost node.
+    for p in 0..<4 {
+        assert soon({
+            let rs = r.servers[0].replicas("audit", p)
+            rs.count == 3 and not rs.contains(4)
+        }, tries = 2400)
+    }
+    assert consumeAll(r, "after-loss", "audit", 20, skip = 3) == 20
+    for i in 0..<3 {
+        stopNode(r, i)
+    }
+}
+
+test "transactions commit across the cluster and survive the loss of their coordinator" {
+    let r = ring("txn")
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("payments", 3, replication = 3))
+    admin.close()
+    for p in 0..<3 {
+        assert soon({ r.servers.any({ it.leads("payments", p) }) })
+    }
+    var settings = base(r)
+    settings["transactional.id"] = "payer"
+    let p1 = mustOk(Producer.open(settings))
+    mustOk(p1.transaction<Unit> {
+        for i in 0..<6 {
+            _ = p1.send("payments", "paid $i", partition = i % 3)?
+        }
+        Ok(())
+    })
+    _ = p1.transaction<Unit> {
+        _ = p1.send("payments", "refused", partition = 0)?
+        Err(KafkaError(-1, "TEST", "abort"))
+    }
+    p1.close()
+    var coordinator = 0
+    for i in 0..<3 {
+        if r.servers[i].coordinates {
+            coordinator = i
+        }
+    }
+    stopNode(r, coordinator)
+    assert soon({ (0..<3).toList().any({ it != coordinator and r.servers[it].coordinates }) }, tries = 1200)
+    var again = base(r, skip = coordinator)
+    again["transactional.id"] = "payer"
+    let p2 = mustOk(Producer.open(again))
+    mustOk(p2.transaction<Unit> {
+        _ = p2.send("payments", "paid 6", partition = 0)?
+        Ok(())
+    })
+    p2.close()
+    var cs = base(r, skip = coordinator)
+    cs["group.id"] = "auditor"
+    cs["auto.offset.reset"] = "earliest"
+    cs["isolation.level"] = "read_committed"
+    cs["session.timeout.ms"] = "6000"
+    cs["heartbeat.interval.ms"] = "300"
+    let c = mustOk(Consumer.open(cs))
+    mustOk(c.subscribe(["payments"]))
+    var seen = List<String>()
+    while seen.count < 8 {
+        let rec = mustOk(c.poll(5s)) ?? break
+        seen.add(rec.text ?? "")
+    }
+    c.close()
+    assert seen.count == 7
+    assert not seen.contains("refused")
+    for i in 0..<3 {
+        if i != coordinator {
+            stopNode(r, i)
+        }
     }
 }

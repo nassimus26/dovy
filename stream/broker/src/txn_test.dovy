@@ -1,0 +1,212 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Transactions through librdkafka: committed and aborted transactions as
+// `read_committed` and `read_uncommitted` consumers see them, an open
+// transaction holding readers at the last stable offset, a producer
+// fenced by a newer one with the same transactional id, and the state
+// kept across a restart.
+
+import dovydb.{Database}
+import fs
+import kafka.{Producer, Consumer, Admin, KafkaError}
+
+fun Result<T, KafkaError>.ok2<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail("${e.name}: ${e.detail}")
+}
+
+fun txnDir(name: String): String {
+    let dir = ".dovy-build/stream-txn-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+fun txnOpen(dir: String): (Database, StreamServer) {
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> fail(e.message)
+    }
+    let server = match StreamServer.start(db) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+    return (db, server)
+}
+
+fun txnBase(s: StreamServer): Map<String, String> {
+    var m: Map<String, String> = Map()
+    m["bootstrap.servers"] = s.bootstrap
+    m["broker.address.family"] = "v4"
+    return m
+}
+
+fun txnProducer(s: StreamServer, id: String): Producer {
+    var m = txnBase(s)
+    m["transactional.id"] = id
+    m["transaction.timeout.ms"] = "20000"
+    return Producer.open(m).ok2()
+}
+
+fun reader(s: StreamServer, group: String, committed: Bool): Consumer {
+    var m = txnBase(s)
+    m["group.id"] = group
+    m["auto.offset.reset"] = "earliest"
+    m["isolation.level"] = if committed { "read_committed" } else { "read_uncommitted" }
+    m["fetch.wait.max.ms"] = "50"
+    m["session.timeout.ms"] = "6000"
+    m["heartbeat.interval.ms"] = "300"
+    return Consumer.open(m).ok2()
+}
+
+// What `c` reads until `quiet` passes with nothing new, or `want` arrive.
+fun readAll(c: Consumer, want: Int, quiet: Duration = 3s): List<String> {
+    var out = List<String>()
+    while out.count < want {
+        let r = c.poll(quiet).ok2() ?? break
+        out.add(r.text ?? "?")
+    }
+    return out
+}
+
+value Refused(text: String) : Error {
+    get message = text
+}
+
+test "committed transactions are read and aborted ones skipped" {
+    let (db, server) = txnOpen(txnDir("commit"))
+    let admin = Admin.open(txnBase(server)).ok2()
+    admin.createTopic("ledger", 2).ok2()
+    admin.close()
+    let p = txnProducer(server, "ledger-writer")
+    p.transaction<Unit> {
+        for i in 0..<4 {
+            _ = p.send("ledger", "kept $i", partition = i % 2)?
+        }
+        Ok(())
+    }.ok2()
+    let aborted = p.transaction<Unit> {
+        for i in 0..<4 {
+            _ = p.send("ledger", "dropped $i", partition = i % 2)?
+        }
+        Err(KafkaError(-1, "TEST", "changed my mind"))
+    }
+    assert aborted.ok() == null
+    p.transaction<Unit> {
+        _ = p.send("ledger", "kept 4", partition = 0)?
+        _ = p.send("ledger", "kept 5", partition = 1)?
+        Ok(())
+    }.ok2()
+    p.close()
+    let committed = reader(server, "auditors", true)
+    committed.subscribe(["ledger"]).ok2()
+    let seen = readAll(committed, 6)
+    committed.close()
+    assert seen.count == 6
+    assert seen.all({ it.startsWith("kept") })
+    let everything = reader(server, "debuggers", false)
+    everything.subscribe(["ledger"]).ok2()
+    let all = readAll(everything, 10)
+    everything.close()
+    assert all.count == 10
+    assert all.filter({ it.startsWith("dropped") }).count == 4
+    server.close()
+    db.close()
+}
+
+test "an open transaction holds read_committed readers until it commits" {
+    let (db, server) = txnOpen(txnDir("open"))
+    let admin = Admin.open(txnBase(server)).ok2()
+    admin.createTopic("moves", 1).ok2()
+    admin.close()
+    let p = txnProducer(server, "mover")
+    var before = -1
+    var dirty = -1
+    p.transaction<Unit> {
+        for i in 0..<3 {
+            _ = p.send("moves", "move $i")?
+        }
+        let c = reader(server, "early", true)
+        c.subscribe(["moves"]).ok2()
+        before = readAll(c, 3, 2s).count
+        c.close()
+        let u = reader(server, "early-dirty", false)
+        u.subscribe(["moves"]).ok2()
+        dirty = readAll(u, 3, 5s).count
+        u.close()
+        Ok(())
+    }.ok2()
+    p.close()
+    assert before == 0
+    assert dirty == 3
+    let after = reader(server, "late", true)
+    after.subscribe(["moves"]).ok2()
+    assert readAll(after, 3).count == 3
+    after.close()
+    server.close()
+    db.close()
+}
+
+test "a newer producer with the same transactional id fences the older one" {
+    let (db, server) = txnOpen(txnDir("fence"))
+    let admin = Admin.open(txnBase(server)).ok2()
+    admin.createTopic("jobs", 1).ok2()
+    admin.close()
+    let old = txnProducer(server, "worker")
+    old.transaction<Unit> {
+        _ = old.send("jobs", "old 1")?
+        Ok(())
+    }.ok2()
+    let fresh = txnProducer(server, "worker")
+    fresh.transaction<Unit> {
+        _ = fresh.send("jobs", "new 1")?
+        Ok(())
+    }.ok2()
+    let late = old.transaction<Unit> {
+        _ = old.send("jobs", "old 2", timeout = 5s)?
+        Ok(())
+    }
+    assert late.ok() == null
+    old.close()
+    fresh.close()
+    let c = reader(server, "checker", true)
+    c.subscribe(["jobs"]).ok2()
+    let seen = readAll(c, 3)
+    c.close()
+    assert seen == ["old 1", "new 1"]
+    server.close()
+    db.close()
+}
+
+test "transactions and aborted ranges survive a restart" {
+    let dir = txnDir("restart")
+    let (db, server) = txnOpen(dir)
+    let admin = Admin.open(txnBase(server)).ok2()
+    admin.createTopic("events", 1).ok2()
+    admin.close()
+    let p = txnProducer(server, "emitter")
+    _ = p.transaction<Unit> {
+        _ = p.send("events", "lost")?
+        Err(KafkaError(-1, "TEST", "abort"))
+    }
+    p.transaction<Unit> {
+        _ = p.send("events", "kept")?
+        Ok(())
+    }.ok2()
+    p.close()
+    server.close()
+    db.close()
+    let (db2, server2) = txnOpen(dir)
+    let c = reader(server2, "after-restart", true)
+    c.subscribe(["events"]).ok2()
+    assert readAll(c, 2) == ["kept"]
+    c.close()
+    let p2 = txnProducer(server2, "emitter")
+    p2.transaction<Unit> {
+        _ = p2.send("events", "again")?
+        Ok(())
+    }.ok2()
+    p2.close()
+    server2.close()
+    db2.close()
+}
