@@ -1,0 +1,1810 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc migrate`, as `dovy migrate` (chapter 16;
+// crates/dovy_cli/src/migrate.rs). `migrate kit --from python` writes the
+// porting kit of 16.12 to a directory, for any tool that drives a model:
+// the specification, the guide for the source language's developers, the
+// compatibility library and the pairs of original and translated code.
+// `migrate profile` runs a program under a tracer and prints the Dovy
+// signatures its recorded types suggest (16.2, step 2).
+//
+// `dovy` carries the kit's files in itself. `dovyc` is given its standard
+// library as a directory (`--std`, `DOVY_STD`), and reads the kit from
+// the same place: the repository or the installation that holds `std`,
+// with `spec`, `docs` and `tests/porting` beside it. The tracer is
+// `py_profile.py`, the same file as the one of crates/dovy_cli/src.
+
+import fs
+import json
+import json.JsonValue
+import os
+
+// The tracer, run by the user's Python.
+const PY_PROFILER: String = embed("py_profile.py")
+
+// The kit's own index, which tells a model how to use the rest.
+const PYTHON_README: String =
+    "# Dovy porting kit: Python\n\nWritten by `dovy migrate kit --from python` for `dovy` {version}. It teaches a model to translate Python into Dovy that behaves the same (spec 16.1).\n\nRead in this order:\n\n1. `docs/05-dovy-for-python-developers.md`: the language from a Python developer's side, and the forms whose results differ.\n2. `spec/16-migration.md`: the pipeline, the compatibility table (16.4), the construct mapping (16.5) and the library mappings, with PyTorch to `ml` (16.6). Follow these tables; a translation that departs from them must say why.\n3. `compat/`: the source of `compat.py` (`import compat.py`), which keeps Python's behaviour where Dovy's own forms differ.\n4. `pairs/`: each `x.py` beside its translation `x.dovy`. Both print the same; the Dovy test suite checks it on every release.\n5. `SPEC.md` and `spec/`: the full specification, with the grammar in chapter 22.\n\nRules for a translation:\n\n- Translate one unit at a time, in dependency order, and give a source map from each Dovy line to the Python lines it comes from.\n- Keep Python's behaviour: use a `compat.py` form wherever Dovy's own form could give a different result, and a native form only where the operands make the two agree.\n- Type every function's parameters and results; use `dyn` only for values whose type changes at run time.\n"
+
+// `dovyc migrate ARGS`: the exit status.
+internal fun migrateCommand(args: List<String>): Int {
+    let action = if args.count >= 2 then args[1] else ""
+    let done = match action {
+        "kit"     -> kitAction(args)
+        "profile" -> profileAction(args)
+        else      -> migrateProgram(args)
+    }
+    match done {
+        Ok(status) -> return status
+        Err(e)     -> {
+            printError("error: $e")
+            return if e.startsWith("usage: ") then 2 else 1
+        }
+    }
+}
+
+// The options of a `migrate` action: each `--name VALUE` (or
+// `--name=VALUE`) among `names`, the words that are not options, and what
+// follows `--`.
+class MigrateWords {
+    internal var options: Map<String, String> = [:]
+    internal var plain: List<String> = []
+    internal var rest: List<String> = []
+}
+
+fun migrateWords(args: List<String>, names: List<String>, usage: String): Result<MigrateWords, String> {
+    let words = MigrateWords()
+    var i = 2
+    while i < args.count {
+        let a = args[i]
+        if a == "--" {
+            words.rest = args.drop(i + 1)
+            break
+        }
+        let eq = a.__find("=", 0)
+        if names.contains(a) and i + 1 < args.count {
+            words.options[a] = args[i + 1]
+            i += 1
+        } else if eq > 0 and names.contains(a.__slice(0, eq)) {
+            words.options[a.__slice(0, eq)] = a.__slice(eq + 1, a.byteCount)
+        } else if a.startsWith("-") {
+            return Err("usage: $usage")
+        } else {
+            words.plain.add(a)
+        }
+        i += 1
+    }
+    return Ok(words)
+}
+
+fun asciiLower(text: String): String {
+    var out: List<u8> = []
+    var i = 0
+    while i < text.byteCount {
+        let b = text.__byte(i)
+        out.add(if b >= 0x41 and b <= 0x5A then u8(b + 32) else u8(b))
+        i += 1
+    }
+    return __string(out)
+}
+
+fun kitAction(args: List<String>): Result<Int, String> {
+    let usage = "dovyc migrate kit --from LANGUAGE [--out DIR]"
+    let words = migrateWords(args, ["--from", "--out"], usage)?
+    let from = words.options["--from"] ?? return Err("usage: $usage")
+    if words.plain.count > 0 {
+        return Err("usage: $usage")
+    }
+    let files = kitFiles(from)?
+    let out = words.options["--out"] ?? "dovy-kit-${asciiLower(from)}"
+    for f in files {
+        let dest = fs.join(out, f.0)
+        let dir = migrateParent(dest)
+        if dir != "" {
+            migrateWrite(fs.createDir(dir, parents = true), "cannot create $dir")?
+        }
+        migrateWrite(fs.writeText(dest, f.1), "cannot write $dest")?
+    }
+    print("wrote the ${asciiLower(from)} porting kit (${files.count} files) to $out")
+    return Ok(0)
+}
+
+fun migrateParent(path: String): String {
+    var i = path.byteCount - 1
+    while i >= 0 {
+        let b = path.__byte(i)
+        if b == 0x2F or b == 0x5C {
+            return path.__slice(0, i)
+        }
+        i -= 1
+    }
+    return ""
+}
+
+fun migrateWrite(result: Result<Unit, fs.IoError>, what: String): Result<Unit, String> = match result {
+    Ok(_)  -> Ok(Unit)
+    Err(e) -> Err("$what: ${e.message}")
+}
+
+// The files of a language's kit, with its index first: each one's path in
+// the kit and its text.
+internal fun kitFiles(language: String): Result<List<(String, String)>, String> {
+    let name = asciiLower(language)
+    if name == "java" or name == "php" or name == "rust" {
+        return Err("the porting kit for $language is not written yet; it arrives with that language's migration (spec/roadmap.md)")
+    }
+    if name != "python" and name != "py" {
+        return Err("no porting kit for `$language`: the source languages are python, java, php and rust")
+    }
+    let request = buildRequest(["build", "."])?
+    let std = request.std
+    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
+    let base = if home == "" then "." else home
+    var files: List<(String, String)> = [("README.md", PYTHON_README.replace("{version}", VERSION))]
+    // The specification, the guide, the compatibility library, the pairs:
+    // where each is read, and where the kit holds it.
+    var wanted: List<(String, String)> = [("SPEC.md", "SPEC.md")]
+    for chapter in kitListed(fs.join(base, "spec"), "spec")? {
+        let digit = chapter.byteCount > 0 and chapter.__byte(0) >= 0x30 and chapter.__byte(0) <= 0x39
+        if digit and chapter.endsWith(".md") {
+            wanted.add(("spec/$chapter", "spec/$chapter"))
+        }
+    }
+    wanted.add(("docs/05-dovy-for-python-developers.md", "docs/05-dovy-for-python-developers.md"))
+    for part in ["py", "pyformat", "pybig", "pylist", "pystr", "pyobject"] {
+        wanted.add((fs.join(fs.join(std, "compat"), "$part.dovy"), "compat/$part.dovy"))
+    }
+    for pair in kitListed(fs.join(fs.join(fs.join(base, "tests"), "porting"), "python"), "tests/porting/python")? {
+        wanted.add(("tests/porting/python/$pair", "pairs/$pair"))
+    }
+    for w in wanted {
+        let path = if w.1.startsWith("compat/") then w.0 else fs.join(base, w.0)
+        let text = fs.readText(path).ok() ?? return Err("the porting kit is read beside the standard library ($std), and $path is not there: run `dovyc` with the `std` of a Dovy repository or installation")
+        files.add((w.1, text))
+    }
+    return Ok(files)
+}
+
+fun kitListed(dir: String, shown: String): Result<List<String>, String> {
+    let names = fs.list(dir).ok() ?? return Err("the porting kit is read beside the standard library, and `$shown` is not there ($dir): run `dovyc` with the `std` of a Dovy repository or installation")
+    let ordered = names.sorted()
+    return Ok(ordered)
+}
+
+fun profileAction(args: List<String>): Result<Int, String> {
+    let usage = "dovyc migrate profile --from LANGUAGE [--out FILE] [--root DIR] [--tests FILE] SCRIPT [-- ARGS]"
+    let words = migrateWords(args, ["--from", "--out", "--root", "--tests"], usage)?
+    let from = words.options["--from"] ?? return Err("usage: $usage")
+    if words.plain.count != 1 {
+        return Err("usage: $usage")
+    }
+    let script = words.plain[0]
+    let language = asciiLower(from)
+    if language != "python" and language != "py" {
+        return Err("profiling is for Python (and PHP, later); `$from` is typed already or not supported")
+    }
+    let out = words.options["--out"] ?? "dovy-profile.json"
+    let beside = migrateParent(script)
+    let root = words.options["--root"] ?? (if beside == "" then "." else beside)
+    let tracer = fs.join(os.tempDir(), "dovy-py-profile-${__monotonicNanos()}.py")
+    migrateWrite(fs.writeText(tracer, PY_PROFILER), "cannot write $tracer")?
+    var command = ["-I", tracer, out, root, script]
+    command.addAll(words.rest)
+    let python = os.env("DOVY_PYTHON") ?? (if os.target().contains("windows") then "python" else "python3")
+    let started = os.start(python, command, stdin = os.Stdio.Inherit, stdout = os.Stdio.Inherit, stderr = os.Stdio.Inherit)
+    let ended: Result<Int, String> = match started {
+        Ok(p)  -> Ok(p.wait().ok() ?? -1)
+        Err(e) -> Err("cannot run Python: ${e.message}; install Python 3.12 or newer, or set DOVY_PYTHON")
+    }
+    let _ = fs.remove(tracer)
+    let status = ended?
+    let shown = if status >= 0 then "exit status: $status" else "signal: ${-status}"
+    let text = fs.readText(out).ok() ?? return Err("the profiled program wrote no profile ($shown); Python 3.12 or newer is needed")
+    let profile = match json.parse(text) {
+        Ok(v)  -> v
+        Err(e) -> return Err("$out: ${e.message}")
+    }
+    let _ = fs.stdout().write(profileSignatures(profile))
+    let tests = words.options["--tests"]
+    if tests != null {
+        let recorded = recordedTests(profile)
+        migrateWrite(fs.writeText(tests, recorded.0), "cannot write $tests")?
+        printError("wrote ${recorded.1} recorded test${if recorded.1 == 1 then "" else "s"} to $tests")
+    }
+    printError("recorded types in $out")
+    if status != 0 {
+        return Err("the profiled program ended with $shown")
+    }
+    return Ok(0)
+}
+
+fun jsonMember(v: JsonValue, key: String): JsonValue = v.get(key) ?? JsonValue.Null
+
+fun jsonItems(v: JsonValue): List<JsonValue> = match v {
+    JsonValue.Array(items) -> items
+    else                   -> []
+}
+
+fun jsonString(v: JsonValue): String? = match v {
+    JsonValue.Str(s) -> s
+    else             -> null
+}
+
+fun jsonTrue(v: JsonValue): Bool = match v {
+    JsonValue.Bool(b) -> b
+    else              -> false
+}
+
+fun jsonIndex(v: JsonValue): Int? = match v {
+    JsonValue.Integer(n) -> if n >= 0 then n else null
+    else                 -> null
+}
+
+// Python's `snake_case` as Dovy's `camelCase`; dunder names stay.
+internal fun camelName(name: String): String {
+    if name.startsWith("__") or not name.contains("_") {
+        return name
+    }
+    var out = StringBuilder()
+    var first = true
+    for part in name.split("_") {
+        if part == "" {
+            continue
+        }
+        if first {
+            out.append(part)
+            first = false
+            continue
+        }
+        let b = part.__byte(0)
+        if b >= 0x61 and b <= 0x7A {
+            out.append(__string([u8(b - 32)]))
+            out.append(part.__slice(1, part.byteCount))
+        } else {
+            out.append(part)
+        }
+    }
+    return out.build()
+}
+
+fun seenKind(n: JsonValue): String = jsonString(jsonMember(n, "t")) ?? ""
+
+// The Dovy type for the union of types a value was seen with: one type
+// gives itself, `int` with `float` gives `f64`, `None` makes it nullable,
+// and anything else is `dyn`.
+fun dovyType(seen: List<JsonValue>): String {
+    var nullable = false
+    var rest: List<JsonValue> = []
+    for n in seen {
+        if seenKind(n) == "none" {
+            nullable = true
+        } else {
+            rest.add(n)
+        }
+    }
+    var ty = "dyn"
+    if rest.count == 1 {
+        ty = singleType(rest[0])
+    } else if rest.count > 1 and rest.all({ seenKind(it) == "int" or seenKind(it) == "float" }) {
+        ty = "f64"
+    }
+    return if nullable and ty != "dyn" then "$ty?" else ty
+}
+
+fun singleType(n: JsonValue): String {
+    let kind = seenKind(n)
+    if kind == "bool" {
+        return "Bool"
+    }
+    if kind == "int" {
+        return if jsonTrue(jsonMember(n, "big")) then "BigInt" else "Int"
+    }
+    if kind == "float" {
+        return "f64"
+    }
+    if kind == "str" {
+        return "String"
+    }
+    if kind == "bytes" {
+        return "Bytes"
+    }
+    if kind == "list" {
+        return "List<${dovyType(jsonItems(jsonMember(n, "of")))}>"
+    }
+    if kind == "set" {
+        return "Set<${dovyType(jsonItems(jsonMember(n, "of")))}>"
+    }
+    if kind == "dict" {
+        return "Map<${dovyType(jsonItems(jsonMember(n, "k")))}, ${dovyType(jsonItems(jsonMember(n, "v")))}>"
+    }
+    if kind == "tuple" {
+        let items = jsonItems(jsonMember(n, "items")).map { dovyType(jsonItems(it)) }
+        return "(${items.join(", ")})"
+    }
+    if kind == "class" and jsonString(jsonMember(n, "module")) != "builtins" {
+        let name = jsonString(jsonMember(n, "name")) ?? "dyn"
+        let parts = name.split(".")
+        return parts[parts.count - 1]
+    }
+    return "dyn"
+}
+
+fun seenOf(v: JsonValue): List<JsonValue> = jsonItems(jsonMember(v, "seen"))
+
+// Dovy tests from the calls a profile recorded (16.1): each calls the
+// translated function, by its `camelCase` name, with arguments the
+// original saw, and expects the result it gave; a method is called on the
+// receiver it saw, and the fields the call changed are checked after.
+// The text and the number of tests.
+internal fun recordedTests(profile: JsonValue): (String, Int) {
+    var out = StringBuilder()
+    out.append("// Recorded by `dovy migrate profile`: each test calls a translated function\n// with arguments a run of the original saw, and expects its result (16.1).\n")
+    var n = 0
+    for f in jsonItems(jsonMember(profile, "functions")) {
+        let qualified = jsonString(jsonMember(f, "name")) ?? "_"
+        // A method, `Class.method`, is called on the receiver it saw.
+        let dot = qualified.__find(".", 0)
+        let isMethod = dot >= 0
+        let methodName = if isMethod then camelName(qualified.__slice(dot + 1, qualified.byteCount)) else ""
+        let name = if isMethod then "${qualified.__slice(0, dot)}.$methodName" else camelName(qualified)
+        // Only `None` ever returned: the translation returns `Unit`.
+        let returns = jsonItems(jsonMember(f, "returns"))
+        let unit = returns.count > 0 and returns.all { seenKind(it) == "none" }
+        let params = jsonItems(jsonMember(f, "params"))
+        var i = 0
+        for e in jsonItems(jsonMember(f, "examples")) {
+            i += 1
+            var args: List<String> = []
+            for a in jsonItems(jsonMember(e, "args")) {
+                let text = jsonString(a)
+                if text != null {
+                    args.add(text)
+                }
+            }
+            let result = jsonString(jsonMember(e, "result")) ?? "null"
+            var body = StringBuilder()
+            // An argument the call changed is the caller's variable, passed
+            // `&` to an `inout` parameter and checked after the call.
+            var after: List<String> = []
+            for c in jsonItems(jsonMember(e, "inout")) {
+                let pair = jsonItems(c)
+                let k = (if pair.count > 0 then jsonIndex(pair[0]) else null) ?? continue
+                if k >= args.count {
+                    continue
+                }
+                let param = if k < params.count then params[k] else JsonValue.Null
+                let variable = camelName(jsonString(jsonMember(param, "name")) ?? "arg")
+                body.append("    var $variable: ${dovyType(seenOf(param))} = ${args[k]}\n")
+                args[k] = "&$variable"
+                after.add("    assert $variable == ${(if pair.count > 1 then jsonString(pair[1]) else null) ?? "null"}\n")
+            }
+            var call = ""
+            if isMethod {
+                if args.isEmpty {
+                    continue
+                }
+                body.append("    let receiver = ${args[0]}\n")
+                call = "receiver.$methodName(${args.drop(1).join(", ")})"
+            } else {
+                call = "$name(${args.join(", ")})"
+            }
+            if unit {
+                body.append("    $call\n")
+            } else if result == "null" {
+                body.append("    assert $call == null\n")
+            } else if jsonTrue(jsonMember(e, "text")) {
+                body.append("    assert \"\${$call}\" == \"\${$result}\"\n")
+            } else {
+                body.append("    assert $call == $result\n")
+            }
+            for c in jsonItems(jsonMember(e, "changed")) {
+                let pair = jsonItems(c)
+                let field = camelName((if pair.count > 0 then jsonString(pair[0]) else null) ?? "_")
+                body.append("    assert receiver.$field == ${(if pair.count > 1 then jsonString(pair[1]) else null) ?? "null"}\n")
+            }
+            for line in after {
+                body.append(line)
+            }
+            out.append("\ntest \"$name, ${jsonString(jsonMember(f, "file")) ?? "?"}:${jsonMember(f, "line").show()}, call $i\" {\n${body.build()}}\n")
+            n += 1
+        }
+    }
+    return (out.build(), n)
+}
+
+// How many types a profile gave as one static type, and how many stayed
+// `dyn`.
+class TypeCount {
+    internal var typed = 0
+    internal var dynamic = 0
+
+    internal fun count(t: String): String {
+        if t.startsWith("dyn") {
+            dynamic += 1
+        } else {
+            typed += 1
+        }
+        return t
+    }
+}
+
+// The signatures a profile suggests, as Dovy text with the source line
+// and call count of each, and a last line counting what stayed `dyn`.
+internal fun profileSignatures(profile: JsonValue): String {
+    var out = StringBuilder()
+    let counts = TypeCount()
+    for cls in jsonItems(jsonMember(profile, "classes")) {
+        var fields: List<String> = []
+        for f in jsonItems(jsonMember(cls, "fields")) {
+            let t = counts.count(dovyType(seenOf(f)))
+            fields.add("var ${camelName(jsonString(jsonMember(f, "name")) ?? "_")}: $t")
+        }
+        out.append("class ${jsonString(jsonMember(cls, "name")) ?? "_"}(${fields.join(", ")})\n\n")
+    }
+    for f in jsonItems(jsonMember(profile, "functions")) {
+        let name = jsonString(jsonMember(f, "name")) ?? "_"
+        var dot = -1
+        var at = name.__find(".", 0)
+        while at >= 0 {
+            dot = at
+            at = name.__find(".", at + 1)
+        }
+        let owned = dot >= 0
+        let short = if owned then name.__slice(dot + 1, name.byteCount) else name
+        var params: List<String> = []
+        var i = 0
+        for p in jsonItems(jsonMember(f, "params")) {
+            let index = i
+            i += 1
+            let pname = jsonString(jsonMember(p, "name")) ?? "_"
+            if index == 0 and owned and (pname == "self" or pname == "cls") {
+                continue
+            }
+            let t = counts.count(dovyType(seenOf(p)))
+            // A recorded call changed the argument in place.
+            var changed = false
+            for e in jsonItems(jsonMember(f, "examples")) {
+                for c in jsonItems(jsonMember(e, "inout")) {
+                    let pair = jsonItems(c)
+                    if pair.count > 0 and jsonIndex(pair[0]) == index {
+                        changed = true
+                    }
+                }
+            }
+            params.add("${camelName(pname)}: ${if changed then "inout " else ""}$t")
+        }
+        var result = ""
+        if jsonTrue(jsonMember(f, "generator")) {
+            let t = counts.count(dovyType(jsonItems(jsonMember(f, "yields"))))
+            result = ": Seq<$t>"
+        } else {
+            let seen = jsonItems(jsonMember(f, "returns"))
+            if not seen.all({ seenKind(it) == "none" }) {
+                let t = counts.count(dovyType(seen))
+                result = ": $t"
+            }
+        }
+        let calls = jsonMember(f, "calls").show()
+        let place = "// ${jsonString(jsonMember(f, "file")) ?? "?"}:${jsonMember(f, "line").show()}, $calls call${if calls == "1" then "" else "s"}${if owned then ", in ${name.__slice(0, dot)}" else ""}"
+        out.append("$place\nfun ${camelName(short)}(${params.join(", ")})$result\n\n")
+    }
+    out.append("// ${counts.typed} types seen as one static type, ${counts.dynamic} left `dyn`; types seen only in profiles are assumptions for the report (16.1)\n")
+    return out.build()
+}
+
+// ---- `dovyc migrate --from python FILES...` (16.2, step 4): translates
+// the program unit by unit, in dependency order, by a model, and checks
+// the result.
+
+// The units splitter, run by the user's Python.
+const PY_UNITS: String = embed("py_units.py")
+
+// What `dovyc migrate --from` was asked.
+class MigrateOptions {
+    internal var from: String? = null
+    internal var paths: List<String> = []
+    internal var out: String? = null
+    internal var modelCommand: String? = null
+    internal var types: String? = null
+    internal var tests: String? = null
+    internal var dryRun = false
+    internal var retries = 2
+    internal var compare = false
+    internal var strict = false
+}
+
+// A unit of translation: a top-level function or class, or a module's
+// remaining statements.
+class PyUnit {
+    internal var file = 0
+    internal var name = ""
+    internal var kind = ""
+    internal var start = 0
+    internal var end = 0
+    internal var source = ""
+    internal var uses: List<String> = []
+    // What the analyses of 16.3 found: `check`, `text`, and for some a
+    // `name`.
+    internal var facts: List<JsonValue> = []
+    // A function's parameters, with their defaults as Dovy source (`?`
+    // when not a constant).
+    internal var params: List<(String, String?)> = []
+}
+
+// What the splitter gives: the files' names, the units, the lines where
+// each file's statements start, and each file's top-level imports.
+class PySplit {
+    internal var names: List<String> = []
+    internal var units: List<PyUnit> = []
+    internal var statements: List<List<Int>> = []
+    internal var imports: List<String> = []
+}
+
+fun migrateOptions(args: List<String>): Result<MigrateOptions, String> {
+    let usage = "usage: dovyc migrate --from LANGUAGE FILES... [--out DIR] [--model-command COMMAND] [--types FILE] [--tests FILE] [--dry-run] [--retries N] [--compare] [--strict]"
+    let o = MigrateOptions()
+    var i = 1
+    while i < args.count {
+        var a = args[i]
+        var value: String? = null
+        let eq = a.__find("=", 0)
+        if a.startsWith("--") and eq > 0 {
+            value = a.__slice(eq + 1, a.byteCount)
+            a = a.__slice(0, eq)
+        }
+        if a == "--dry-run" and value == null {
+            o.dryRun = true
+        } else if a == "--compare" and value == null {
+            o.compare = true
+        } else if a == "--strict" and value == null {
+            o.strict = true
+        } else if ["--from", "--out", "--model-command", "--types", "--tests", "--retries"].contains(a) {
+            if value == null {
+                if i + 1 >= args.count {
+                    return Err(usage)
+                }
+                i += 1
+                value = args[i]
+            }
+            let given = value ?? ""
+            if a == "--from" {
+                o.from = given
+            } else if a == "--out" {
+                o.out = given
+            } else if a == "--model-command" {
+                o.modelCommand = given
+            } else if a == "--types" {
+                o.types = given
+            } else if a == "--tests" {
+                o.tests = given
+            } else {
+                let n = given.toInt() ?? -1
+                if n < 0 {
+                    return Err(usage)
+                }
+                o.retries = n
+            }
+        } else if a.startsWith("-") {
+            return Err(usage)
+        } else {
+            o.paths.add(args[i])
+        }
+        i += 1
+    }
+    return Ok(o)
+}
+
+// The lines of a text, without their ends; a last empty line is none.
+fun mgLines(text: String): List<String> {
+    var out: List<String> = []
+    for line in text.split("\n") {
+        out.add(if line.endsWith("\r") then line.__slice(0, line.byteCount - 1) else line)
+    }
+    if out.count > 0 and text.endsWith("\n") {
+        out.removeLast()
+    }
+    if text == "" {
+        return []
+    }
+    return out
+}
+
+fun mgBlank(b: Int): Bool = b == 0x20 or b == 0x0A or b == 0x0D or b == 0x09 or b == 0x0B or b == 0x0C
+
+fun mgTrimEnd(text: String): String {
+    var end = text.byteCount
+    while end > 0 and mgBlank(text.__byte(end - 1)) {
+        end -= 1
+    }
+    return text.__slice(0, end)
+}
+
+fun mgTrimStart(text: String): String {
+    var start = 0
+    while start < text.byteCount and mgBlank(text.__byte(start)) {
+        start += 1
+    }
+    return text.__slice(start, text.byteCount)
+}
+
+// The text without the line ends at its two ends.
+fun mgTrimNewlines(text: String): String {
+    var start = 0
+    var end = text.byteCount
+    while start < end and text.__byte(start) == 0x0A {
+        start += 1
+    }
+    while end > start and text.__byte(end - 1) == 0x0A {
+        end -= 1
+    }
+    return text.__slice(start, end)
+}
+
+fun mgWordByte(b: Int): Bool = (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or b == 0x5F
+
+fun mgLastIndex(text: String, needle: String): Int {
+    var found = -1
+    var at = text.__find(needle, 0)
+    while at >= 0 {
+        found = at
+        at = text.__find(needle, at + 1)
+    }
+    return found
+}
+
+// How many times `needle` is in `text`, one after the other.
+fun mgCount(text: String, needle: String): Int {
+    var n = 0
+    var at = text.__find(needle, 0)
+    while at >= 0 {
+        n += 1
+        at = text.__find(needle, at + needle.byteCount)
+    }
+    return n
+}
+
+// The last part of a path.
+fun mgFileName(path: String): String {
+    var end = path.byteCount
+    while end > 1 and (path.__byte(end - 1) == 0x2F or path.__byte(end - 1) == 0x5C) {
+        end -= 1
+    }
+    var start = end
+    while start > 0 and path.__byte(start - 1) != 0x2F and path.__byte(start - 1) != 0x5C {
+        start -= 1
+    }
+    return path.__slice(start, end)
+}
+
+fun mgRead(path: String): Result<String, String> = match fs.readText(path) {
+    Ok(t)  -> Ok(t)
+    Err(e) -> Err("cannot read $path: ${e.message}")
+}
+
+fun mgPython(): String = os.env("DOVY_PYTHON") ?? (if os.target().contains("windows") then "python" else "python3")
+
+fun mgStatus(status: Int): String = if status >= 0 then "exit status: $status" else "signal: ${-status}"
+
+fun migrateProgram(args: List<String>): Result<Int, String> {
+    let o = migrateOptions(args)?
+    let from = o.from ?? return Err("say which language to migrate from: `dovy migrate --from python FILES...`")
+    let language = asciiLower(from)
+    if language != "python" and language != "py" {
+        return Err("`dovy migrate --from $language` is not written yet; Python is")
+    }
+    let files = pythonFiles(o.paths)?
+    if files.isEmpty {
+        return Err("no Python files to migrate")
+    }
+    var model = o.modelCommand
+    if model == null and not o.dryRun {
+        model = os.env("DOVY_MIGRATE_MODEL") ?? return Err("give the model with --model-command (a command that reads a prompt on stdin and prints Dovy code) or DOVY_MIGRATE_MODEL, or write the prompts with --dry-run")
+    }
+    let split = splitUnits(files)?
+    let names = split.names
+    let units = split.units
+    let order = dependencyOrder(units)
+    let out = o.out ?? "dovy-migrated"
+    var profileRead: JsonValue? = null
+    let typesPath = o.types
+    if typesPath != null {
+        profileRead = match json.parse(mgRead(typesPath)?) {
+            Ok(v)  -> v
+            Err(e) -> return Err("$typesPath: ${e.message}")
+        }
+    }
+    let profile = profileRead
+    migrateWrite(fs.createDir(fs.join(out, "src"), parents = true), "cannot create $out")?
+    var package = ""
+    let last = mgFileName(out)
+    var c = 0
+    while c < last.byteCount {
+        let b = last.__byte(c)
+        if b >= 0x41 and b <= 0x5A {
+            package = package + __string([u8(b + 32)])
+        } else if (b >= 0x30 and b <= 0x39) or (b >= 0x61 and b <= 0x7A) {
+            package = package + __string([u8(b)])
+        } else if b < 0x80 or b >= 0xC0 {
+            // One `_` for a character, whatever its bytes.
+            package = package + "_"
+        }
+        c += 1
+    }
+    if last == "" or last == "." or last == ".." {
+        package = "migrated"
+    }
+    migrateWrite(fs.writeText(fs.join(out, "dovy.toml"), "[package]\nname = \"$package\"\nversion = \"0.1.0\"\nedition = \"2027\"\nmigrated = true\n"), "cannot write the manifest")?
+    let guide = kitGuide()?
+    let firstModule = firstModuleOf(units)
+    var translated: List<String?> = []
+    var prompts: List<String> = []
+    for _ in units {
+        translated.add(null)
+        prompts.add("")
+    }
+    var step = 0
+    for u in order {
+        step += 1
+        let unit = units[u]
+        var deps: List<String> = []
+        for n in unit.uses {
+            let d = unitNamed(units, n)
+            if d >= 0 {
+                let text = translated[d]
+                if text != null {
+                    deps.add(text)
+                }
+            }
+        }
+        let prompt = unitPrompt(unit, names[unit.file], u == firstModule, guide, profile, deps)
+        prompts[u] = prompt
+        if model == null {
+            let dir = fs.join(out, "prompts")
+            migrateWrite(fs.createDir(dir, parents = true), "cannot create $dir")?
+            var shown = unit.name
+            while shown.startsWith("<") or shown.startsWith(">") {
+                shown = shown.__slice(1, shown.byteCount)
+            }
+            while shown.endsWith("<") or shown.endsWith(">") {
+                shown = shown.__slice(0, shown.byteCount - 1)
+            }
+            migrateWrite(fs.writeText(fs.join(dir, "${"$step".padStart(3, '0')}-$shown.txt"), prompt), "cannot write a prompt")?
+        } else {
+            printError("translating ${names[unit.file]}:${unit.start} (${unit.kind} ${unit.name})")
+            translated[u] = askModel(model ?? "", prompt)?
+        }
+    }
+    let command = model ?? ""
+    if model == null {
+        print("wrote ${units.count} prompts to ${fs.join(out, "prompts")}, in dependency order")
+        return Ok(0)
+    }
+    let testsPath = o.tests
+    if testsPath != null {
+        migrateWrite(fs.writeText(fs.join(fs.join(out, "src"), "recorded_test.dovy"), mgRead(testsPath)?), "cannot write the recorded tests")?
+    }
+    let dovy = os.executablePath() ?? return Err("cannot find dovy itself: the system does not tell where this program is")
+    let plain: Map<String, String?> = ["NO_COLOR": "1"]
+    var retried = 0
+    var second: List<Int> = []
+    var passed: Int? = null
+    // The line coverage of the translation by the recorded tests.
+    var covered: String? = null
+    var bridged: List<Int> = []
+    // Steps 5 and 6: a unit that does not compile, or whose recorded tests
+    // fail, is translated again with the failure in hand, up to
+    // `--retries` times; the units it uses go first.
+    while true {
+        let spans = assembleProject(out, files, names, units, order, translated)?
+        let check = match os.run(dovy, ["check"], dir = out, env = plain) {
+            Ok(r)  -> r
+            Err(e) -> return Err("cannot run dovy check: ${e.message}")
+        }
+        var failures: List<(Int, String)> = []
+        var report = ""
+        if not check.success {
+            report = check.stderr
+            for block in checkDiagnostics(report) {
+                let u = locatedUnit(block, spans)
+                if u >= 0 {
+                    failures.add((u, block))
+                }
+            }
+        } else if testsPath != null {
+            let test = match os.run(dovy, ["test", "--coverage"], dir = out, env = plain) {
+                Ok(r)  -> r
+                Err(e) -> return Err("cannot run dovy test: ${e.message}")
+            }
+            let all = test.stdout + test.stderr
+            if test.success {
+                for l in mgLines(all) {
+                    if passed == null and l.startsWith("test result: ok. ") {
+                        passed = l.__slice(17, l.byteCount).split(" ")[0].toInt()
+                    }
+                    if covered == null and l.startsWith("coverage: ") {
+                        covered = l.__slice(10, l.byteCount)
+                    }
+                }
+            } else {
+                report = all
+            }
+            for block in report.split("\n\n") {
+                if not block.startsWith("FAIL test \"") {
+                    continue
+                }
+                var rest = block
+                while rest.startsWith("FAIL test \"") {
+                    rest = rest.__slice(11, rest.byteCount)
+                }
+                let name = rest.split(",")[0]
+                var u = 0
+                while u < units.count {
+                    if camelName(units[u].name) == name {
+                        failures.add((u, block))
+                        break
+                    }
+                    u += 1
+                }
+            }
+        }
+        // Step 4 of 16.2: a translation that departs from what the
+        // analyses found is wrong too, unless it says why.
+        for u in order {
+            if bridged.contains(u) {
+                continue
+            }
+            for d in unitDepartures(units[u], translated[u] ?? "") {
+                report = report + "${units[u].name}: $d\n"
+                failures.add((u, d))
+            }
+        }
+        if failures.isEmpty and report == "" {
+            break
+        }
+        var failed: List<Int> = []
+        for f in failures {
+            if not failed.contains(f.0) {
+                failed.add(f.0)
+            }
+        }
+        let inOrder = failed.sorted()
+        // Only the units none of whose dependencies fail too.
+        var failing: List<Int> = []
+        for u in inOrder {
+            var waits = false
+            for n in units[u].uses {
+                for other in inOrder {
+                    if units[other].name == n {
+                        waits = true
+                    }
+                }
+            }
+            if not waits {
+                failing.add(u)
+            }
+        }
+        // Each round bridges what newly fails; a bridged unit that still
+        // fails ends the migration.
+        if retried >= o.retries and not failing.isEmpty and not o.strict and failing.all({ not bridged.contains(it) }) {
+            // Step 6: what still fails stays in Python, over the bridge.
+            let stubs = bridgeUnits(out, names, units, split.imports, failing, profile)
+            if stubs != null {
+                for s in stubs {
+                    let unit = units[s.0]
+                    printError("keeping ${names[unit.file]}:${unit.start} (${unit.kind} ${unit.name}) in Python, called over the bridge")
+                    translated[s.0] = s.1
+                    bridged.add(s.0)
+                }
+                continue
+            }
+        }
+        if retried >= o.retries or failing.isEmpty {
+            let _ = fs.stderr().write(report)
+            let what = if not check.success then "does not compile" else if report.contains("departs from the analyses") then "departs from the analyses" else "compiles, but recorded tests fail"
+            return Err("the translation in $out $what (above)")
+        }
+        retried += 1
+        second.addAll(failing)
+        for u in failing {
+            var errors: List<String> = []
+            for f in failures {
+                if f.0 == u {
+                    errors.add(f.1)
+                }
+            }
+            let unit = units[u]
+            printError("translating ${names[unit.file]}:${unit.start} (${unit.kind} ${unit.name}) again")
+            let again = "${prompts[u]}\n\nYour previous answer for this unit was:\n${translated[u] ?? ""}\n\nIt failed:\n${errors.join("\n\n")}\n\nAnswer with the corrected unit, Dovy code only.\n"
+            translated[u] = askModel(command, again)?
+        }
+    }
+    let python = mgPython()
+    if o.compare {
+        let theirs = match os.run(python, ["-I", files[0]]) {
+            Ok(r)  -> r
+            Err(e) -> return Err("cannot run Python: ${e.message}")
+        }
+        let ours = match os.run(dovy, ["run"], dir = out) {
+            Ok(r)  -> r
+            Err(e) -> return Err("cannot run the translation: ${e.message}")
+        }
+        let a = theirs.stdout.replace("\r\n", "\n")
+        let b = ours.stdout.replace("\r\n", "\n")
+        if a != b or theirs.success != ours.success {
+            return Err("the translation's output differs from the original's\n--- ${files[0]}\n$a--- $out\n$b")
+        }
+    }
+    // The performance section: the original under Python against the
+    // translation built for release, each run three times without input.
+    var before: (f64, Int?)? = null
+    var after: (f64, Int?)? = null
+    if o.compare {
+        let built = match os.run(dovy, ["build", "--release"], dir = out) {
+            Ok(r)  -> r
+            Err(e) -> return Err("cannot run dovy build: ${e.message}")
+        }
+        let suffix = if os.target().contains("windows") then ".exe" else ""
+        let binary = fs.join(fs.join(fs.join(out, "target"), "release"), package + suffix)
+        if built.success {
+            before = measured([python, "-I", files[0]])
+            after = measured([binary])
+        }
+    }
+    let again = second.sorted()
+    var laterOnes = 0
+    var k = 0
+    while k < again.count {
+        if (k == 0 or again[k] != again[k - 1]) and not bridged.contains(again[k]) {
+            laterOnes += 1
+        }
+        k += 1
+    }
+    var compat = 0
+    for t in translated {
+        if t != null {
+            compat += mgCount(t, "py.")
+        }
+    }
+    var report = StringBuilder()
+    report.append("Migration report: ${if mgFileName(out) == "" then "?" else mgFileName(out)} (Python)\n\n")
+    report.append(reportRow("Files migrated", "${names.count} of ${names.count}"))
+    report.append(reportRow("Units", "${units.count}"))
+    report.append(reportRow("Model", "`$command`"))
+    report.append(reportRow("Translated", "${100.0 - mgPercent(bridged.count, units.count):.1} %   (all checked; ${mgPercent(laterOnes, units.count):.1} % on a later attempt)"))
+    if not bridged.isEmpty {
+        var which: List<String> = []
+        for u in bridged {
+            which.add(units[u].name)
+        }
+        let listed = which.sorted()
+        report.append(reportRow("Left on the Python bridge", "${mgPercent(bridged.count, units.count):.1} %    (${listed.join(", ")})"))
+    }
+    var recorded = "none given (dovy migrate profile --tests)"
+    if testsPath != null {
+        recorded = if passed != null then "$passed of $passed passing" else "passing"
+    }
+    report.append(reportRow("Recorded tests", recorded))
+    if covered != null {
+        report.append(reportRow("Translation covered", "$covered, by the recorded tests"))
+    }
+    report.append(reportRow("Same output", if o.compare then "yes, run without input" else "not compared (--compare)"))
+    var assumed = "no profile given (--types)"
+    if profile != null {
+        var n = 0
+        for l in mgLines(profileSignatures(profile)) {
+            if l.startsWith("fun ") or l.startsWith("class ") {
+                n += mgCount(l, ": ")
+            }
+        }
+        assumed = "$n          (types seen only in the profile)"
+    }
+    report.append(reportRow("Unverified assumptions", assumed))
+    report.append(reportRow("compat.py uses", "$compat          (forms kept for Python's behaviour)"))
+    if profile != null {
+        match jsonMember(profile, "lines") {
+            JsonValue.Object(members) -> {
+                var ran = 0
+                var all = 0
+                var f = 0
+                while f < names.count {
+                    var seen: List<Int> = []
+                    for m in members {
+                        if mgFileName(m.key) == names[f] {
+                            for l in jsonItems(m.value) {
+                                let line = jsonIndex(l)
+                                if line != null {
+                                    seen.add(line)
+                                }
+                            }
+                        }
+                    }
+                    all += split.statements[f].count
+                    for l in split.statements[f] {
+                        if seen.contains(l) {
+                            ran += 1
+                        }
+                    }
+                    f += 1
+                }
+                if all > 0 {
+                    report.append(reportRow("Lines executed", "${100.0 * f64(ran) / f64(all):.1} %     of the original's statements, in the profiled run"))
+                }
+            }
+            else                      -> {}
+        }
+    }
+    var code = StringBuilder()
+    for t in translated {
+        if t != null {
+            code.append("$t\n")
+        }
+    }
+    let lines = mgLines(code.build())
+    report.append("\nTypes   value ${declaredCount(lines, "value")}   class ${declaredCount(lines, "class")}   shared class ${declaredCount(lines, "shared class")}   trait ${declaredCount(lines, "trait")}   enum ${declaredCount(lines, "enum")}\n")
+    let first = before
+    let last2 = after
+    if first != null and last2 != null {
+        report.append("\n${"".padEnd(20, ' ')}${"before".padEnd(12, ' ')}after\n")
+        report.append("${"Run time".padEnd(20, ' ')}${"${first.0:.3} s".padEnd(12, ' ')}${last2.0:.3} s\n")
+        report.append("${"Peak memory".padEnd(20, ' ')}${megabytes(first.1).padEnd(12, ' ')}${megabytes(last2.1)}\n")
+    }
+    let text = report.build()
+    migrateWrite(fs.writeText(fs.join(out, "migration-report.txt"), text), "cannot write the report")?
+    print(text)
+    print("migrated ${units.count} units from ${names.count} file${if names.count == 1 then "" else "s"} to $out${if testsPath != null then "; the recorded tests pass" else ""}${if o.compare then "; it prints what the original prints" else ""}")
+    return Ok(0)
+}
+
+fun reportRow(label: String, value: String): String = "${label.padEnd(26, ' ')}$value\n"
+
+fun mgPercent(n: Int, of: Int): f64 = if of == 0 then 0.0 else 100.0 * f64(n) / f64(of)
+
+fun megabytes(kib: Int?): String = if kib != null then "${f64(kib) / 1024.0:.1} MB" else "?"
+
+// How many lines declare a `kind` whose name starts with a capital.
+fun declaredCount(lines: List<String>, kind: String): Int {
+    var n = 0
+    for line in lines {
+        var l = line
+        while l.startsWith("internal ") {
+            l = l.__slice(9, l.byteCount)
+        }
+        while l.startsWith("pub ") {
+            l = l.__slice(4, l.byteCount)
+        }
+        if l.startsWith("$kind ") and l.byteCount > kind.byteCount + 1 {
+            let b = l.__byte(kind.byteCount + 1)
+            if b >= 0x41 and b <= 0x5A {
+                n += 1
+            }
+        }
+    }
+    return n
+}
+
+fun unitNamed(units: List<PyUnit>, name: String): Int {
+    var i = 0
+    while i < units.count {
+        if units[i].name == name {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// The guide of the Python kit, which every prompt carries.
+fun kitGuide(): Result<String, String> {
+    let request = buildRequest(["build", "."])?
+    let std = request.std
+    let home = migrateParent(if std.endsWith("/") or std.endsWith("\\") then std.__slice(0, std.byteCount - 1) else std)
+    let path = fs.join(fs.join(if home == "" then "." else home, "docs"), "05-dovy-for-python-developers.md")
+    return match fs.readText(path) {
+        Ok(t)  -> Ok(t)
+        Err(_) -> Err("the guide for Python developers is read beside the standard library ($std), and $path is not there: run `dovyc` with the `std` of a Dovy repository or installation")
+    }
+}
+
+// The best of three runs of a program without input: seconds, and the
+// peak resident memory in KiB where the platform reports it (through
+// Python's `resource`, which every Unix has).
+fun measured(command: List<String>): (f64, Int?)? {
+    let harness = "import subprocess, sys, time\ntry:\n    import resource\nexcept ImportError:\n    resource = None\nt = time.perf_counter()\nr = subprocess.run(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\nt = time.perf_counter() - t\nm = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss if resource else -1\nm = m // 1024 if sys.platform == 'darwin' and m > 0 else m\nprint(t, m, r.returncode)\n"
+    var best: (f64, Int?)? = null
+    var round = 0
+    while round < 3 {
+        round += 1
+        var args = ["-I", "-c", harness]
+        args.addAll(command)
+        let output = os.run(mgPython(), args).ok() ?? return null
+        var parts: List<String> = []
+        for p in output.stdout.replace("\n", " ").replace("\r", " ").replace("\t", " ").split(" ") {
+            if p != "" {
+                parts.add(p)
+            }
+        }
+        if parts.count < 2 {
+            return null
+        }
+        let t = parts[0].toFloat() ?? return null
+        let m = parts[1].toInt() ?? return null
+        let memory: Int? = if m > 0 then m else null
+        let so = best
+        if so == null {
+            best = (t, memory)
+        } else {
+            let most = so.1
+            let larger = if memory != null and (most == null or memory > most) then memory else most
+            best = (if t < so.0 then t else so.0, larger)
+        }
+    }
+    return best
+}
+
+// Writes the project's files from the units' Dovy, in dependency order
+// within each file and with imports first, and returns where each unit
+// landed: the unit, its file under `src/`, and its first and last lines.
+// Each part is preceded by its source map (16.8), `// FILE:FIRST-LAST`,
+// FILE being the original's path from the project's directory, which the
+// language server follows to show the original beside the translation.
+fun assembleProject(
+    out: String,
+    sources: List<String>,
+    names: List<String>,
+    units: List<PyUnit>,
+    order: List<Int>,
+    translated: List<String?>,
+): Result<List<(Int, String, Int, Int)>, String> {
+    var spans: List<(Int, String, Int, Int)> = []
+    var f = 0
+    while f < names.count {
+        let name = names[f]
+        // The first file holds `main`, so it is the package's main file.
+        let file = "${if f == 0 then "main" else dovyFileName(name)}.dovy"
+        var imports: List<String> = []
+        var parts: List<(Int, String)> = []
+        for u in order {
+            if units[u].file != f {
+                continue
+            }
+            var code: List<String> = []
+            for line in mgLines(translated[u] ?? "") {
+                if line.startsWith("import ") {
+                    if not imports.contains(line) {
+                        imports.add(line)
+                    }
+                } else {
+                    code.add(line)
+                }
+            }
+            parts.add((u, mgTrimNewlines(code.join("\n"))))
+        }
+        var text = "// Translated by `dovy migrate` from $name; each part names its original lines.\n"
+        if not imports.isEmpty {
+            text = text + "\n" + imports.join("\n") + "\n"
+        }
+        let original = if f < sources.count then relativePath(out, sources[f]) else name
+        for p in parts {
+            text = text + "\n// $original:${units[p.0].start}-${units[p.0].end}\n"
+            let first = mgLines(text).count + 1
+            text = text + p.1 + "\n"
+            spans.add((p.0, file, first, mgLines(text).count))
+        }
+        let dest = fs.join(fs.join(out, "src"), file)
+        migrateWrite(fs.writeText(dest, text), "cannot write $dest")?
+        f += 1
+    }
+    return Ok(spans)
+}
+
+// The parts of a path as the system holds it: absolute, without `.` and
+// `..`, and with its links followed; null when it does not exist.
+fun realParts(path: String): List<String>? {
+    if not fs.exists(path) {
+        return null
+    }
+    var pending: List<String> = []
+    let absolute = path.startsWith("/") or path.startsWith("\\") or (path.byteCount > 1 and path.__byte(1) == 0x3A)
+    let whole = if absolute then path else fs.join(os.currentDir() ?? ".", path)
+    for part in whole.replace("\\", "/").split("/") {
+        pending.add(part)
+    }
+    var done: List<String> = []
+    var followed = 0
+    var i = 0
+    while i < pending.count {
+        let part = pending[i]
+        i += 1
+        if part == "" or part == "." {
+            continue
+        }
+        if part == ".." {
+            if done.count > 0 {
+                done.removeLast()
+            }
+            continue
+        }
+        done.add(part)
+        let here = "/" + done.join("/")
+        let at = if whole.startsWith("/") then here else done.join("/")
+        if fs.isLink(at) and followed < 40 {
+            followed += 1
+            let target = fs.readLink(at).ok() ?? return null
+            done.removeLast()
+            if target.startsWith("/") {
+                done = []
+            }
+            var rest: List<String> = []
+            for t in target.replace("\\", "/").split("/") {
+                rest.add(t)
+            }
+            rest.addAll(pending.drop(i))
+            pending = rest
+            i = 0
+        }
+    }
+    return done
+}
+
+// `to` as a path from the directory `from`, with `/` between its parts
+// (`../app/shop.py`); absolute when the two share no root.
+fun relativePath(from: String, to: String): String {
+    let a = realParts(from) ?? return to.replace("\\", "/")
+    let b = realParts(to) ?? return to.replace("\\", "/")
+    var common = 0
+    while common < a.count and common < b.count and a[common] == b[common] {
+        common += 1
+    }
+    let rooted = from.startsWith("/") or (os.currentDir() ?? "").startsWith("/")
+    if common == 0 and not rooted {
+        return to.replace("\\", "/")
+    }
+    var parts: List<String> = []
+    var up = a.count - common
+    while up > 0 {
+        parts.add("..")
+        up -= 1
+    }
+    parts.addAll(b.drop(common))
+    return parts.join("/")
+}
+
+// The errors of `dovy check`'s output, one block each.
+fun checkDiagnostics(output: String): List<String> {
+    var blocks: List<String> = []
+    for line in mgLines(output) {
+        if line.startsWith("error") or line.startsWith("warning") {
+            blocks.add("")
+        }
+        if blocks.count > 0 {
+            blocks[blocks.count - 1] = blocks[blocks.count - 1] + line + "\n"
+        }
+    }
+    return blocks.filter { it.startsWith("error") and it.contains("-->") }
+}
+
+// The unit a diagnostic points into, from its `--> src/file.dovy:line`,
+// or -1.
+fun locatedUnit(block: String, spans: List<(Int, String, Int, Int)>): Int {
+    for l in mgLines(block) {
+        let t = mgTrimStart(l)
+        if not t.startsWith("--> ") {
+            continue
+        }
+        let at = t.__slice(4, t.byteCount)
+        let colon = mgLastIndex(at, ":")
+        if colon <= 0 {
+            return -1
+        }
+        let before = at.__slice(0, colon)
+        let lineAt = mgLastIndex(before, ":")
+        if lineAt < 0 {
+            return -1
+        }
+        let line = before.__slice(lineAt + 1, before.byteCount).toInt() ?? return -1
+        let file = mgFileName(before.__slice(0, lineAt))
+        for s in spans {
+            if s.1 == file and s.2 <= line and line <= s.3 {
+                return s.0
+            }
+        }
+        return -1
+    }
+    return -1
+}
+
+// Keeps failing functions in Python (16.2, step 6): writes each file's
+// imports and functions and classes to `python/<file>_original.py`, which
+// the program finds (chapter 15), and gives each failing function a Dovy
+// stub with the profiled signature, or `dyn` where none was seen, that
+// calls the original. Null when a failing unit cannot be bridged: the
+// module's code, a class, or a function that changes an argument in
+// place, whose change a converted argument would not carry back.
+fun bridgeUnits(
+    out: String,
+    names: List<String>,
+    units: List<PyUnit>,
+    imports: List<String>,
+    failing: List<Int>,
+    profile: JsonValue?,
+): List<(Int, String)>? {
+    for u in failing {
+        if units[u].kind != "function" {
+            return null
+        }
+        for f in units[u].facts {
+            if jsonString(jsonMember(f, "check")) == "inout" {
+                return null
+            }
+        }
+    }
+    let dir = fs.join(out, "python")
+    if not migrateDone(fs.createDir(dir, parents = true)) {
+        return null
+    }
+    var files: List<Int> = []
+    for u in failing {
+        if not files.contains(units[u].file) {
+            files.add(units[u].file)
+        }
+    }
+    for f in files.sorted() {
+        var text = "# The original ${names[f]}, kept for what `dovy migrate` left in Python.\n" + imports[f]
+        for u in units {
+            if u.file == f and u.kind != "module" {
+                text = text + "\n\n" + mgTrimEnd(u.source) + "\n"
+            }
+        }
+        if not migrateDone(fs.writeText(fs.join(dir, "${originalModule(names[f])}.py"), text)) {
+            return null
+        }
+    }
+    let seen = if profile != null then mgLines(profileSignatures(profile)) else []
+    var stubs: List<(Int, String)> = []
+    for u in failing {
+        let unit = units[u]
+        let name = camelName(unit.name)
+        // The profiled signature, `fun name(a: A, b: B): R`, if any.
+        var found: String? = null
+        for l in seen {
+            if found == null and l.startsWith("fun $name(") {
+                found = l
+            }
+        }
+        let signature = found
+        var types: List<String> = []
+        var result: String? = "dyn"
+        if signature != null {
+            let open = signature.__find("(", 0)
+            let close = mgLastIndex(signature, ")")
+            if open < 0 or close < 0 {
+                return null
+            }
+            for p in splitParams(signature.__slice(open + 1, close)) {
+                let at = p.__find(": ", 0)
+                types.add(if at >= 0 then p.__slice(at + 2, p.byteCount) else "dyn")
+            }
+            let after = signature.__slice(close + 1, signature.byteCount).trim()
+            result = if after.startsWith(":") then after.__slice(1, after.byteCount).trim() else null
+        } else {
+            for _ in unit.params {
+                types.add("dyn")
+            }
+        }
+        if types.count != unit.params.count {
+            return null
+        }
+        var params: List<String> = []
+        var args: List<String> = []
+        var i = 0
+        while i < unit.params.count {
+            let p = unit.params[i]
+            let default = p.1
+            if default == "?" {
+                return null
+            }
+            params.add(if default != null then "${camelName(p.0)}: ${types[i]} = $default" else "${camelName(p.0)}: ${types[i]}")
+            args.add(camelName(p.0))
+            i += 1
+        }
+        let module = originalModule(names[unit.file])
+        let alias = camelName(module)
+        let call = "$alias.${unit.name}(${args.join(", ")})"
+        let body = if result == null then " {\n    $call\n}" else if result == "dyn" then ": dyn = $call" else ": $result = $call as $result"
+        stubs.add((u, "import py \"$module\" as $alias\n\n// Left in Python by `dovy migrate`: it failed every translation (16.2, step 6).\ninternal fun $name(${params.join(", ")})$body"))
+    }
+    return stubs
+}
+
+fun migrateDone(result: Result<Unit, fs.IoError>): Bool = match result {
+    Ok(_)  -> true
+    Err(_) -> false
+}
+
+// The module a file's original is kept in.
+fun originalModule(python: String): String {
+    var stem = dovyFileName(python)
+    while stem.endsWith("_") {
+        stem = stem.__slice(0, stem.byteCount - 1)
+    }
+    return "${stem}_original"
+}
+
+// The parameters of a signature's list, split at its top-level commas.
+fun splitParams(text: String): List<String> {
+    var out: List<String> = []
+    var depth = 0
+    var start = 0
+    var i = 0
+    while i < text.byteCount {
+        let b = text.__byte(i)
+        if b == 0x28 or b == 0x3C or b == 0x5B {
+            depth += 1
+        } else if b == 0x29 or b == 0x3E or b == 0x5D {
+            depth -= 1
+        } else if b == 0x2C and depth == 0 {
+            out.add(text.__slice(start, i).trim())
+            start = i + 1
+        }
+        i += 1
+    }
+    let last = text.__slice(start, text.byteCount).trim()
+    if last != "" {
+        out.add(last)
+    }
+    return out
+}
+
+// Whether `word` and then `name` are two words of `code` with one
+// character between them.
+fun declaresWord(code: String, word: String, name: String): Bool {
+    var previous = ""
+    var start = 0
+    var i = 0
+    while i <= code.byteCount {
+        let b = if i < code.byteCount then code.__byte(i) else 0x20
+        if b >= 0x80 and b < 0xC0 {
+            // The rest of a character that already ended a word.
+            start = i + 1
+        } else if not mgWordByte(b) {
+            let current = code.__slice(start, i)
+            if previous == word and current == name {
+                return true
+            }
+            previous = current
+            start = i + 1
+        }
+        i += 1
+    }
+    return false
+}
+
+// The facts of 16.3 a unit's Dovy departs from, each with the reason: a
+// nullable parameter or result written without `?`, a parameter changed
+// in place written without `inout`, a value written as a class or the
+// reverse, a class that locks written without `shared`. A `// departs:`
+// comment that names the fact's subject lets it be.
+internal fun unitDepartures(unit: PyUnit, code: String): List<String> {
+    var out: List<String> = []
+    let lines = mgLines(code)
+    for fact in unit.facts {
+        let text = jsonString(jsonMember(fact, "text")) ?? ""
+        let check = jsonString(jsonMember(fact, "check")) ?? ""
+        var subject = unit.name
+        var kept = true
+        if check == "nullable" {
+            let name = camelName(jsonString(jsonMember(fact, "name")) ?? "")
+            subject = name
+            // Every `name: Type` of the code; one must be nullable.
+            let needle = "$name:"
+            var any = false
+            var nullable = false
+            var at = code.__find(needle, 0)
+            while at >= 0 {
+                if at == 0 or not mgWordByte(code.__byte(at - 1)) {
+                    any = true
+                    var end = at + needle.byteCount
+                    while end < code.byteCount {
+                        let b = code.__byte(end)
+                        if b == 0x2C or b == 0x29 or b == 0x3D or b == 0x0A {
+                            break
+                        }
+                        if b == 0x3F {
+                            nullable = true
+                        }
+                        end += 1
+                    }
+                }
+                at = code.__find(needle, at + needle.byteCount)
+            }
+            kept = not any or nullable
+        } else if check == "nullable_result" {
+            let name = camelName(unit.name)
+            subject = name
+            let at = code.__find("fun $name(", 0)
+            if at >= 0 {
+                // The result type sits between the parameters' `)` and
+                // the body's `{` or `=`.
+                var depth = 0
+                var close = -1
+                var i = at
+                while i < code.byteCount and close < 0 {
+                    let b = code.__byte(i)
+                    if b == 0x28 {
+                        depth += 1
+                    } else if b == 0x29 {
+                        depth -= 1
+                        if depth == 0 {
+                            close = i
+                        }
+                    }
+                    i += 1
+                }
+                if close >= 0 {
+                    kept = false
+                    var j = close + 1
+                    while j < code.byteCount and code.__byte(j) != 0x7B and code.__byte(j) != 0x3D {
+                        if code.__byte(j) == 0x3F {
+                            kept = true
+                        }
+                        j += 1
+                    }
+                }
+            }
+        } else if check == "inout" {
+            let name = camelName(jsonString(jsonMember(fact, "name")) ?? "")
+            subject = name
+            kept = code.contains("$name: inout ")
+        } else if check == "value" {
+            kept = declaresWord(code, "value", unit.name)
+        } else if check == "class" {
+            kept = declaresWord(code, "class", unit.name) and not declaresWord(code, "value", unit.name)
+        } else if check == "shared" {
+            kept = code.contains("shared class ${unit.name}")
+        } else {
+            continue
+        }
+        if kept {
+            continue
+        }
+        var justified = false
+        for l in lines {
+            if l.contains("// departs:") and l.contains(subject) {
+                justified = true
+            }
+        }
+        if not justified {
+            out.add("the translation departs from the analyses: $text Keep it, or say why in a `// departs:` comment naming `$subject`.")
+        }
+    }
+    return out
+}
+
+// The `.py` files among `paths`, directories searched in name order.
+fun pythonFiles(paths: List<String>): Result<List<String>, String> {
+    var out: List<String> = []
+    for p in paths {
+        if fs.isDirectory(p) {
+            let listed = match fs.list(p) {
+                Ok(l)  -> l
+                Err(e) -> return Err("cannot read $p: ${e.message}")
+            }
+            var entries: List<String> = []
+            for name in listed.sorted() {
+                if not name.startsWith(".") and name != "venv" and name != "__pycache__" and name != "node_modules" {
+                    entries.add(fs.join(p, name))
+                }
+            }
+            out.addAll(pythonFiles(entries)?)
+        } else if p.endsWith(".py") and mgFileName(p) != ".py" {
+            out.add(p)
+        } else if not fs.exists(p) {
+            return Err("$p does not exist")
+        }
+    }
+    return Ok(out)
+}
+
+// The units of every file, by the Python splitter, and the files' names
+// as the prompts and source maps give them.
+fun splitUnits(files: List<String>): Result<PySplit, String> {
+    let script = fs.join(os.tempDir(), "dovy-py-units-${__monotonicNanos()}.py")
+    migrateWrite(fs.writeText(script, PY_UNITS), "cannot write $script")?
+    var args = ["-I", script]
+    args.addAll(files)
+    let ran = os.run(mgPython(), args)
+    let _ = fs.remove(script)
+    let output = match ran {
+        Ok(r)  -> r
+        Err(e) -> return Err("cannot run Python: ${e.message}; install Python 3, or set DOVY_PYTHON")
+    }
+    if not output.success {
+        return Err("Python could not read the files: ${output.stderr.trim()}")
+    }
+    let parsed = match json.parse(output.stdout) {
+        Ok(v)  -> v
+        Err(e) -> return Err("the units splitter gave no JSON: ${e.message}")
+    }
+    let split = PySplit()
+    var i = 0
+    for f in jsonItems(jsonMember(parsed, "files")) {
+        split.imports.add(jsonString(jsonMember(f, "imports")) ?? "")
+        var statements: List<Int> = []
+        for l in jsonItems(jsonMember(f, "statements")) {
+            let line = jsonIndex(l)
+            if line != null {
+                statements.add(line)
+            }
+        }
+        split.statements.add(statements)
+        let path = jsonString(jsonMember(f, "file")) ?? "?"
+        let name = mgFileName(path)
+        split.names.add(if name == "" then path else name)
+        for u in jsonItems(jsonMember(f, "units")) {
+            let unit = PyUnit()
+            unit.file = i
+            unit.name = jsonString(jsonMember(u, "name")) ?? "?"
+            unit.kind = jsonString(jsonMember(u, "kind")) ?? "?"
+            unit.start = jsonIndex(jsonMember(u, "start")) ?? 0
+            unit.end = jsonIndex(jsonMember(u, "end")) ?? 0
+            unit.source = jsonString(jsonMember(u, "source")) ?? ""
+            for n in jsonItems(jsonMember(u, "uses")) {
+                let used = jsonString(n)
+                if used != null {
+                    unit.uses.add(used)
+                }
+            }
+            unit.facts = jsonItems(jsonMember(u, "facts"))
+            for p in jsonItems(jsonMember(u, "params")) {
+                unit.params.add((jsonString(jsonMember(p, "name")) ?? "_", jsonString(jsonMember(p, "default"))))
+            }
+            split.units.add(unit)
+        }
+        i += 1
+    }
+    return Ok(split)
+}
+
+// The units with each after the units it uses (16.2: dependency order);
+// units that use each other come in source order.
+fun dependencyOrder(units: List<PyUnit>): List<Int> {
+    let walk = OrderWalk()
+    for _ in units {
+        walk.state.add(0)
+    }
+    var u = 0
+    while u < units.count {
+        walk.visit(u, units)
+        u += 1
+    }
+    return walk.out
+}
+
+class OrderWalk {
+    internal var state: List<Int> = []
+    internal var out: List<Int> = []
+
+    internal fun visit(u: Int, units: List<PyUnit>) {
+        if state[u] != 0 {
+            return
+        }
+        state[u] = 1
+        for name in units[u].uses {
+            let d = unitNamed(units, name)
+            if d >= 0 {
+                visit(d, units)
+            }
+        }
+        state[u] = 2
+        out.add(u)
+    }
+}
+
+// The first file's module-level unit, which becomes `main`, or -1.
+fun firstModuleOf(units: List<PyUnit>): Int {
+    var i = 0
+    while i < units.count {
+        if units[i].file == 0 and units[i].kind == "module" {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// `shop_items.py` as `shop_items`, a name a Dovy file can have, and not
+// `main`, which the first file takes.
+fun dovyFileName(python: String): String {
+    let stem = if python.endsWith(".py") then python.__slice(0, python.byteCount - 3) else python
+    if stem == "main" {
+        return "main_module"
+    }
+    var name = StringBuilder()
+    var i = 0
+    while i < stem.byteCount {
+        let b = stem.__byte(i)
+        if mgWordByte(b) {
+            name.append(__string([u8(b)]))
+        } else if b < 0x80 or b >= 0xC0 {
+            name.append("_")
+        }
+        i += 1
+    }
+    let made = name.build()
+    // `_test.dovy` files are tests, left out of builds.
+    return if made.endsWith("_test") then "${made}_" else made
+}
+
+// The prompt for one unit: what the model must do, the guide, the types
+// a run saw, the Dovy of what the unit uses, and the Python itself.
+fun unitPrompt(unit: PyUnit, file: String, isMain: Bool, guide: String, profile: JsonValue?, deps: List<String>): String {
+    var p = StringBuilder()
+    p.append("Translate one unit of a Python program into Dovy, keeping its behaviour exactly (spec 16.1).\nAnswer with Dovy code only: no explanations and no Markdown fences.\n\nRules:\n- Follow the guide below, and its section 9: where Python and Dovy differ, use the `compat.py` form unless the operands make them agree.\n- Mark top-level functions, classes and values `internal`, so the other files of the package can use them.\n- Name functions and parameters in camelCase, keep class names.\n- Give every parameter and result a type; use the profiled types below when there are some, and `dyn` only for values whose type changes.\n")
+    if unit.kind == "module" {
+        if isMain {
+            p.append("- This unit is the program's top-level code: put its statements, in order, in `fun main()`.\n")
+        } else {
+            p.append("- This unit is a module's top-level code: write its constants as `internal const`, and other statements as an `internal fun init()`.\n")
+        }
+    }
+    p.append("\nUnit: $file:${unit.start}-${unit.end} (${unit.kind} ${unit.name})\n")
+    if profile != null {
+        var seen: List<String> = []
+        for block in profileSignatures(profile).split("\n\n") {
+            let lines = mgLines(block)
+            var wanted = block.startsWith("class ${unit.name}(")
+            if lines.count > 0 and lines[0].startsWith("// $file:") {
+                let named = lines.count > 1 and lines[1].startsWith("fun ${camelName(unit.name)}(")
+                if lines[0].contains(", in ${unit.name}") or named {
+                    wanted = true
+                }
+            }
+            if wanted {
+                seen.add(block)
+            }
+        }
+        if not seen.isEmpty {
+            p.append("\nTypes seen when the original ran (`dovy migrate profile`):\n")
+            p.append(seen.join("\n\n"))
+            p.append("\n")
+        }
+    }
+    if not unit.facts.isEmpty {
+        p.append("\nFacts from the analyses (16.3), which the translation must keep; to depart from one, say why in a `// departs:` comment naming it:\n")
+        for f in unit.facts {
+            p.append("- ${jsonString(jsonMember(f, "text")) ?? ""}\n")
+        }
+    }
+    if not deps.isEmpty {
+        p.append("\nDovy already written for the units it uses:\n")
+        p.append(deps.join("\n\n"))
+        p.append("\n")
+    }
+    p.append("\nPython:\n")
+    p.append(unit.source)
+    p.append("\n\nThe guide, Dovy for Python developers:\n\n")
+    p.append(guide)
+    return p.build()
+}
+
+// Runs the model command with the prompt on standard input; its output,
+// without Markdown fences, is the unit's Dovy.
+fun askModel(command: String, prompt: String): Result<String, String> {
+    let windows = os.target().contains("windows")
+    let shell = if windows then "cmd" else "sh"
+    let output = match os.run(shell, [if windows then "/C" else "-c", command], stdin = prompt, err = os.Redirect.Inherit) {
+        Ok(r)  -> r
+        Err(e) -> return Err("cannot run the model command `$command`: ${e.message}")
+    }
+    if not output.success {
+        return Err("the model command `$command` ended with ${mgStatus(output.status)}")
+    }
+    var code: List<String> = []
+    for l in mgLines(output.stdout.replace("\r\n", "\n")) {
+        if not mgTrimStart(l).startsWith("```") {
+            code.add(l)
+        }
+    }
+    return Ok(code.join("\n").trim())
+}

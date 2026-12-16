@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import json
+
+// A function unit with the facts of 16.3 given as JSON.
+fun factsUnit(name: String, facts: String): PyUnit {
+    let unit = PyUnit()
+    unit.name = name
+    unit.kind = "function"
+    unit.start = 1
+    unit.end = 1
+    unit.facts = jsonItems(json.parse(facts).ok() ?? json.JsonValue.Null)
+    return unit
+}
+
+test "departures from the analyses are found unless justified" {
+    let find = factsUnit(
+        "find_item",
+        "[{\"check\": \"nullable\", \"name\": \"default_value\", \"text\": \"a\"}, {\"check\": \"nullable_result\", \"text\": \"b\"}, {\"check\": \"raises\", \"name\": \"KeyError\", \"text\": \"c\"}]",
+    )
+    let kept = "internal fun findItem(key: String, defaultValue: Int? = null): Int? { null }"
+    assert unitDepartures(find, kept).isEmpty
+    let restock = factsUnit("restock", "[{\"check\": \"inout\", \"name\": \"stock\", \"text\": \"g\"}]")
+    assert unitDepartures(restock, "internal fun restock(stock: Map<String, Int>) {}").count == 1
+    assert unitDepartures(restock, "internal fun restock(stock: inout Map<String, Int>) {}").isEmpty
+    let both = "internal fun findItem(key: String, defaultValue: Int = 0): Int { 0 }"
+    assert unitDepartures(find, both).count == 2
+    let justified = "// departs: `defaultValue` is never None at a call\ninternal fun findItem(key: String, defaultValue: Int = 0): Int? { null }"
+    assert unitDepartures(find, justified).isEmpty
+    let counter = factsUnit("Counter", "[{\"check\": \"shared\", \"text\": \"d\"}]")
+    assert unitDepartures(counter, "internal class Counter(var n: Int)").count == 1
+    assert unitDepartures(counter, "internal shared class Counter(var n: Int)").isEmpty
+    let point = factsUnit("Point", "[{\"check\": \"value\", \"text\": \"e\"}]")
+    assert unitDepartures(point, "internal class Point(pub x: Int)").count == 1
+    let account = factsUnit("Account", "[{\"check\": \"class\", \"text\": \"f\"}]")
+    assert unitDepartures(account, "internal value Account(pub x: Int)").count == 1
+    assert unitDepartures(account, "internal class Account(var x: Int)").isEmpty
+}
+
+test "Python names become Dovy names, and files Dovy files" {
+    assert camelName("price_with_tax") == "priceWithTax"
+    assert camelName("__init__") == "__init__"
+    assert camelName("_private_name") == "privateName"
+    assert camelName("plain") == "plain"
+    assert dovyFileName("shop_items.py") == "shop_items"
+    assert dovyFileName("main.py") == "main_module"
+    assert dovyFileName("shop_test.py") == "shop_test_"
+    assert dovyFileName("my-shop.py") == "my_shop"
+    assert splitParams("a: Map<String, Int>, b: (Int, Int), c: f64").count == 3
+}

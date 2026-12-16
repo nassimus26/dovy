@@ -251,6 +251,9 @@ fun main(given: List<String>): Int {
     if args.count >= 1 and args[0] == "dap" {
         return dapCommand(args)
     }
+    if args.count >= 1 and args[0] == "migrate" {
+        return migrateCommand(args)
+    }
     if args.count >= 1 and args[0] == "cluster" {
         return clusterCommand(args)
     }
@@ -277,6 +280,9 @@ fun main(given: List<String>): Int {
     }
     if args.count >= 1 and args[0] == "check" and args.contains("--json") {
         return checkJsonCommand(args)
+    }
+    if args.count >= 1 and args[0] == "check" {
+        return checkCommand(args)
     }
     if args.count >= 3 and args[0] == "incremental" {
         return incrementalCheck(args[1], args.drop(2))
@@ -613,7 +619,11 @@ fun main(given: List<String>): Int {
     print("       dovyc cluster manifest [PATH] | dovyc cluster check OLD NEW")
     print("       dovyc db new NAME | migrate | status | queries | diff [NAME]")
     print("       dovyc jupyter install [--prefix DIR] | cell --state DIR | script --state DIR")
+    print("       dovyc check [PATH] [--json]")
     print("       dovyc dap")
+    print("       dovyc migrate kit --from LANGUAGE [--out DIR]")
+    print("       dovyc migrate --from LANGUAGE FILES... [--out DIR] [--model-command COMMAND] [--types FILE] [--tests FILE] [--dry-run] [--retries N] [--compare] [--strict]")
+    print("       dovyc migrate profile --from LANGUAGE [--out FILE] [--root DIR] [--tests FILE] SCRIPT [-- ARGS]")
     print("       dovyc update [NAME...] [--offline]")
     print("       dovyc fetch [--target T]... [--offline]")
     print("       dovyc fmt [--check] [PATH...]")

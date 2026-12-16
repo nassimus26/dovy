@@ -773,7 +773,9 @@ extend Collector {
         let owner = if found.kind == OTHER then "Result" else name
         let own = namesOf(file)
         let how = own.declared[owner]
-        if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file {
+        // Test code sees every declaration of its project (19.2).
+        let tested = file >= 0 and file < pkgs.relaxed.count and pkgs.relaxed[file]
+        if how != null and how.vis == Vis.Private and own.items.containsKey(owner) and how.file != file and not tested {
             problem(file, tree, at, "`$owner` is private to the file that declares it", "mark it `internal` to use it in the whole package, or `pub` to export it")
         }
         return found
