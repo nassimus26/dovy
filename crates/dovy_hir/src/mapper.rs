@@ -8,8 +8,9 @@
 //! source's field of the same name, or by its default when `@Ignore` names
 //! it; anything else is an error naming the field. A value whose type
 //! differs is converted by the mapper's own method from the one type to
-//! the other, element by element for lists, and through a null check for
-//! nullables. `compiler/src/hir/mappers.dovy` is the same in Dovy.
+//! the other, element by element for lists and sets, through a null
+//! check for nullables, and by variant name for enums.
+//! `compiler/src/hir/mappers.dovy` is the same in Dovy.
 
 use dovy_syntax::SyntaxKind::*;
 use dovy_syntax::{Parse, SyntaxNode, TextRange};
@@ -38,6 +39,28 @@ fn fields_of(files: &[Parse], name: &str) -> Option<Vec<TField>> {
                 let ty = f.children().find(is_type).map(|t| plain(&t.text().to_string())).unwrap_or_default();
                 let default = crate::collect::initializer(&f).is_some();
                 out.push(TField { name: fname, ty, default });
+            }
+            return Some(out);
+        }
+    }
+    None
+}
+
+/// The variants of the enum `name` of `files`, each with whether it has
+/// fields, or `None` when `name` is not an enum.
+fn variants_of(files: &[Parse], name: &str) -> Option<Vec<(String, bool)>> {
+    for parse in files {
+        for decl in parse.tree().decls() {
+            if decl.kind() != ENUM_DECL || name_of(&decl).as_deref() != Some(name) {
+                continue;
+            }
+            let mut out = Vec::new();
+            let body = decl.children().find(|n| n.kind() == BODY);
+            for list in body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == VARIANT_LIST) {
+                for v in list.children().filter(|n| n.kind() == VARIANT) {
+                    let Some(vname) = name_of(&v) else { continue };
+                    out.push((vname, v.children().any(|n| n.kind() == VARIANT_FIELD)));
+                }
             }
             return Some(out);
         }
@@ -112,6 +135,8 @@ struct Writer<'a> {
     methods: &'a [Method],
     /// Helpers for nullable conversions, written once each.
     helpers: Vec<String>,
+    /// Conversions that cannot be written, as errors.
+    problems: Vec<String>,
 }
 
 impl Writer<'_> {
@@ -126,10 +151,36 @@ impl Writer<'_> {
         }) {
             return Some(format!("{}({expr})", m.name));
         }
-        let inner = |t: &str| t.strip_prefix("List<").and_then(|t| t.strip_suffix('>')).map(str::to_string);
-        if let (Some(a), Some(b)) = (inner(from), inner(to)) {
-            let each = self.convert("it", &a, &b)?;
-            return Some(format!("{expr}.map {{ {each} }}"));
+        let inner = |t: &str, c: &str| t.strip_prefix(c).and_then(|t| t.strip_suffix('>')).map(str::to_string);
+        for (fc, tc) in [("List<", "List<"), ("Set<", "Set<"), ("List<", "Set<"), ("Set<", "List<")] {
+            if let (Some(a), Some(b)) = (inner(from, fc), inner(to, tc)) {
+                let list = if fc == "Set<" { format!("{expr}.elements") } else { expr.to_string() };
+                let mapped = if a == b { list } else { format!("{list}.map {{ {} }}", self.convert("it", &a, &b)?) };
+                return Some(if tc == "Set<" { format!("Set.of({mapped})") } else { mapped });
+            }
+        }
+        if let Some(vs) = variants_of(self.files, from) {
+            if to == "String" {
+                return Some(format!("\"${{{expr}}}\""));
+            }
+            let ws = variants_of(self.files, to)?;
+            let mut arms = String::new();
+            for (v, fields) in &vs {
+                if *fields || ws.iter().all(|(w, wf)| w != v || *wf) {
+                    self.problems.push(format!(
+                        "`{from}.{v}` has no variant without fields of the same name in `{to}`"
+                    ));
+                    return Some(expr.to_string());
+                }
+                arms.push_str(&format!("            {from}.{v} -> {to}.{v}\n"));
+            }
+            let name = format!("__map{}To{}", ident(from), ident(to));
+            if !self.helpers.iter().any(|h| h.contains(&format!("fun {name}("))) {
+                self.helpers.push(format!(
+                    "    fun {name}(x: {from}): {to} {{\n        return match x {{\n{arms}        }}\n    }}\n"
+                ));
+            }
+            return Some(format!("{name}({expr})"));
         }
         if let (Some(a), Some(b)) = (from.strip_suffix('?'), to.strip_suffix('?')) {
             let each = self.convert("x", a, b)?;
@@ -275,7 +326,11 @@ fn body(w: &mut Writer, mapper: &str, m: &Method, strict: bool) -> Result<String
         };
         match given {
             Some((expr, ty)) => {
-                let Some(value) = w.convert(&expr, &ty, &f.ty) else {
+                let value = w.convert(&expr, &ty, &f.ty);
+                if let Some(p) = w.problems.pop() {
+                    return Err(format!("`{fname}`: {p}"));
+                }
+                let Some(value) = value else {
                     return Err(format!(
                         "`{fname}`: `{}` of `{target}` is a `{}`, and `{expr}` a `{ty}`: add a method to `{mapper}` from `{ty}` to `{}`",
                         f.name, f.ty, f.ty
@@ -333,7 +388,7 @@ pub(crate) fn mapper_classes(parse: &Parse, files: &[Parse], errors: &mut Vec<(T
         let Some(name) = name_of(&decl) else { continue };
         let strict = a.text().to_string().replace(' ', "").contains("strict=true");
         let methods = methods_of(&decl);
-        let mut w = Writer { files, methods: &methods, helpers: Vec::new() };
+        let mut w = Writer { files, methods: &methods, helpers: Vec::new(), problems: Vec::new() };
         let mut written = Vec::new();
         for m in methods.iter().filter(|m| !m.body) {
             let sig = format!(

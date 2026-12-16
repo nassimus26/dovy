@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@CachedRows` and read replicas (chapter 24.6): reads by key are cached
+// until a write through the database or the time to live drops them; a
+// routed database reads from a replica, but from the primary just after a
+// write, and runs read-only transactions on a replica.
+
+import sql
+import sql.{Crud, Migration, MemoryDriver}
+
+@Table("rates")
+@CachedRows(ttl = 10min)
+value Rate(@Id id: Int, code: String, value: Int)
+
+@Repository
+trait RateRepo : Crud<Rate, Int> {
+    fun findByCode(code: String): Result<Rate?>
+}
+
+@Table("fx")
+value Fx(@Id id: Int, code: String, value: Int)
+
+@Repository
+trait FxRepo : Crud<Fx, Int> {
+}
+
+fun fx(r: any FxRepo): Result<Int> {
+    let x = r.get(1)?
+    return Ok(x.value)
+}
+
+fun main(): Result<Unit> {
+    let clock = TestClock()
+    return clock.run<Result<Unit>> { run(clock) }
+}
+
+fun value(rates: any RateRepo): Result<Int> {
+    let r = rates.get(1)?
+    return Ok(r.value)
+}
+
+fun run(clock: TestClock): Result<Unit> {
+    let shared = MemoryDriver()
+    let db = sql.Database(shared)
+    let other = sql.Database(shared)
+    db.apply([Migration("0001.sql", "create table rates (id integer primary key, code text, value integer)")])?
+    let rates: any RateRepo = RateRepoImpl(db)
+    rates.insert(Rate(1, "EUR", 100))?
+    print(value(rates)?)
+    // A write the database does not see: the cached row is read.
+    other.execute("update rates set value = 1")?
+    print(value(rates)?)
+    print(rates.findByCode("EUR")?)
+    // A write through it drops the cache.
+    rates.save(Rate(1, "EUR", 110))?
+    print(value(rates)?)
+    other.execute("update rates set value = 2")?
+    print(value(rates)?)
+    clock.advance(Duration(11 * 60 * 1_000_000_000))
+    print(value(rates)?)
+
+    // Reads go to the replica, writes to the primary; a read just after a
+    // write reads the primary, and a read-only transaction the replica.
+    let main = MemoryDriver()
+    let copy = MemoryDriver()
+    let routed = sql.routed(main, [copy])
+    for d in [sql.Database(main), sql.Database(copy)] {
+        d.apply([Migration("0001.sql", "create table fx (id integer primary key, code text, value integer)")])?
+    }
+    sql.Database(copy).execute("insert into fx (id, code, value) values (1, 'USD', 5)")?
+    let viaRouted: any FxRepo = FxRepoImpl(routed)
+    viaRouted.insert(Fx(1, "USD", 9))?
+    print(fx(viaRouted)?)
+    clock.advance(Duration(2_000_000_000))
+    print(fx(viaRouted)?)
+    let inTx = routed.run<Int>(Propagation.Required, true) { fx(viaRouted) }?
+    print(inTx)
+    return Ok(())
+}

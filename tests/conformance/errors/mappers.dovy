@@ -3,8 +3,9 @@
 
 // What a mapper refuses at compile time (chapter 24.11): a field of the
 // result nothing gives, a path to a field the source lacks, a type no
-// method converts, `@Ignore` on a field without a default, and a source
-// field a strict mapper does not read.
+// method converts, `@Ignore` on a field without a default, an enum
+// variant the other enum lacks, and a source field a strict mapper does
+// not read.
 
 value User(id: Int, name: String, password: String, age: Int)
 
@@ -13,6 +14,14 @@ value UserDto(id: Int, fullName: String)
 value AgeDto(id: Int, age: String)
 
 value NameDto(id: Int, name: String, tag: String)
+
+enum Level { Low, High, Urgent }
+
+enum LevelDto { Low, High }
+
+value Task(level: Level)
+
+value TaskDto(level: LevelDto)
 
 @Mapper
 trait UserMapper {
@@ -25,6 +34,8 @@ trait UserMapper {
 
     @Ignore("tag")
     fun tagged(u: User): NameDto
+
+    fun task(t: Task): TaskDto
 }
 
 value Plain(id: Int, name: String)

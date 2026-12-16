@@ -5638,6 +5638,26 @@ pub annotation DeletedAt on Field
 /// the tenant in context (`db.forTenant`).
 pub annotation TenantId on Field
 
+/// A field stored as JSON text (24.6): any value `json` can write.
+pub annotation AsJson on Field
+
+/// A `List<String>` stored as one text, its items joined by `separator`.
+pub annotation Separated(separator: String = ",") on Field
+
+/// A `String` field stored encrypted with AES-256-GCM under the key given
+/// to `sql.encryptWith` (24.6); `deterministic` derives the nonce from the
+/// value, so equal values are stored equal and derived queries find them.
+pub annotation Encrypted(deterministic: Bool = false) on Field
+
+/// A row type whose every version is kept in `<table>_history`, with the
+/// period it held and who wrote it (24.6): `history(id)` and `asOf(time)`.
+pub annotation History on Type
+
+/// A row type whose rows `find`, `get` and `exists` read are kept in the
+/// database's cache for `ttl`, and with `queries` every read of its table
+/// alone; every write to the table drops them (24.6).
+pub annotation CachedRows(ttl: Duration = 5min, queries: Bool = false) on Type
+
 /// A method of a row type that gives the row to write before an insert,
 /// an update, or both.
 pub annotation BeforeInsert on Function
