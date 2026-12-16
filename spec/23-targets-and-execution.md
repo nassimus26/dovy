@@ -33,17 +33,18 @@ Dovy is compiled ahead of time to machine code, like Rust, Go, Swift and C++. *(
 | Hot code replacement | In dev builds, through `dovy run --watch` |
 | Heap dumps, thread dumps, live management, always-on profiling | The diagnostics endpoint, fiber dumps, the flight recorder and the profilers of [chapter 20](20-debugging.md#209-profiling), attachable to a live process |
 
-What is given up: a long-running program cannot re-optimize itself when its workload changes, and code cannot be generated and run inside a deployed program. For services, command-line tools and numeric code, the trade is strongly in favour of ahead-of-time compilation, and it is the source of the startup and memory figures the migration demo depends on.
+What is given up: a long-running program cannot re-optimize itself when its workload changes, and code cannot be compiled to machine code and run inside a deployed program (Dovy source loaded at run time is interpreted instead, [chapter 31](31-scripting.md)). For services, command-line tools and numeric code, the trade is strongly in favour of ahead-of-time compilation, and it is the source of the startup and memory figures the migration demo depends on.
 
 ### Where compilation at run time does appear
 
-Five places, none of them in a normal shipped program:
+Six places, none of them in a normal shipped program:
 
 1. **Developer tools.** `dovy repl` and hot reload use Cranelift as a JIT. They are part of the `dovy` tool, not of your binary.
 2. **The compiler itself** interprets compile-time code ([chapter 13](13-annotations-and-comptime.md)).
 3. **The optional Java and Python bridges.** A project that imports a Java library starts a JVM inside its process ([chapter 15](15-interop.md#155-java)), and one that imports a Python package embeds CPython ([chapter 15](15-interop.md)). The migration report lists every use, and a project without `import java` or `import py` contains neither.
 4. **Hosted WebAssembly.** A program that uses the `wasm` module to run components ([23.5](#hosting-webassembly-from-dovy)) loads and runs code supplied at run time, sandboxed.
-5. **GPU kernels.** Kernels are compiled for the device by its vendor's driver, which is how every GPU program runs, including fused kernels for tensor graphs built at run time ([27.6](27-performance.md#276-tensors)). CPU code never is.
+5. **Scripts.** A program that imports `script` loads Dovy source at run time and runs it in an interpreter, sandboxed ([chapter 31](31-scripting.md)). It generates no machine code.
+6. **GPU kernels.** Kernels are compiled for the device by its vendor's driver, which is how every GPU program runs, including fused kernels for tensor graphs built at run time ([27.6](27-performance.md#276-tensors)). CPU code never is.
 
 ## 23.2 Native targets
 
@@ -145,7 +146,7 @@ This lets a team write validation, models and business rules once and run them o
 
 ### Hosting WebAssembly from Dovy
 
-The `wasm` module runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants for memory, time and host functions. It is the supported way to load code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language.
+The `wasm` module runs WebAssembly components inside a native Dovy program, sandboxed, with explicit grants for memory, time and host functions. It is the supported way to load compiled code at run time: plugins, user-supplied rules and extensions, written in Dovy or any other language. Rules and extensions kept as Dovy source, changed while the program runs without any build, are scripts ([chapter 31](31-scripting.md)), which run under the same kind of grants.
 
 ### What is not available on WebAssembly
 
@@ -293,7 +294,7 @@ let bytes = (md.export(doc)?)?                               // Result<Result<By
 - **Safety.** A plugin runs in the host's process with the host's permissions. Loading checks the interface name, version and boundary layout before any plugin code runs. A failure inside a plugin call is isolated like `catchFailure`.
 - **Every call is fallible on the host side.** The host never holds a plugin as the interface itself but as `Plugged<I>`, which has every member of `I` with its result wrapped: a member returning `T` returns `Result<T, PluginFailure>` (getters included), and one returning `Result<T, E>` returns `Result<Result<T, E>, PluginFailure>`, so a plugin's own errors and its crashes stay apart. The plugin implements the plain interface. Inside the host's own code an implementation of `I` (a built-in exporter, a test double) is wrapped with `Plugged.local(x)`, which never fails.
 - **Unloading.** `plugin.unload()` releases a plugin once nothing refers to objects it created. Reference counting makes this checkable: unloading while references remain is refused.
-- **Untrusted plugins** should be WebAssembly components instead, which run sandboxed ([23.5](#hosting-webassembly-from-dovy)).
+- **Untrusted plugins** should be WebAssembly components instead, which run sandboxed ([23.5](#hosting-webassembly-from-dovy)), or scripts, which need no build ([chapter 31](31-scripting.md)). A script may implement a `@PluginInterface` trait, so one host accepts all three.
 
 ### The boundary contract
 

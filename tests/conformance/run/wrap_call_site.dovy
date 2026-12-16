@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A wrap block that reads `call.site` (13.2, 13.6): each call of the
+// wrapped function gets its own site, filled by the compiler, while the
+// function keeps its parameters and trailing lambda; the only call of a
+// function in each arm of an `if` or `match` shares one site.
+
+shared class Log {
+    var sites: List<Int> = []
+
+    pub fun add(site: Int) {
+        sites.add(site)
+    }
+
+    pub fun take(): List<Int> {
+        let all = sites
+        sites = []
+        return all
+    }
+}
+
+lazy let log = Log()
+
+annotation Placed on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        log.add(call.site)
+        call.proceed()
+    }
+}
+
+@Placed
+fun box(label: String, content: () -> Unit) {
+    content()
+}
+
+@Placed
+fun leaf(n: Int) {}
+
+fun tree(wide: Bool) {
+    box("outer") {
+        if wide {
+            leaf(1)
+        } else {
+            leaf(2)
+        }
+        leaf(3)
+    }
+    box(label = "named") {
+        match wide {
+            true  -> leaf(4)
+            false -> leaf(5)
+        }
+    }
+}
+
+fun main() {
+    tree(true)
+    let a = log.take()
+    tree(false)
+    let b = log.take()
+    print(a.count)
+    // Arms of the `if`, and of the `match`, share their site.
+    print(a == b)
+    // Every other call has a site of its own.
+    var unique: Set<Int> = []
+    for x in a {
+        unique.add(x)
+    }
+    print(unique.count == a.count)
+    print(a.all { it != 0 })
+}

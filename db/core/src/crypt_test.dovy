@@ -349,3 +349,30 @@ test "an object key wrapped by another master key cannot be read, and a plain da
     p.rollback()
     plain.close()
 }
+
+test "background merges write sealed tables and keep both data keys readable" {
+    let dir = cryptDir("background")
+    let master = masterNamed("background")
+    let options = Options(memtableBytes = 600, maxTables = 2, encryption = Encryption([master]), backgroundMerges = true)
+    let db = Db.open(dir, options).must()
+    for i in 0..<40 {
+        cryptPut(db, "a$i", "secret old $i")
+    }
+    _ = db.rotateDataKey().must()
+    for i in 0..<40 {
+        cryptPut(db, "b$i", "secret new $i")
+    }
+    _ = db.flush().must()
+    db.finishMerge().must()
+    assert cryptGet(db, "a7") == "secret old 7"
+    assert cryptGet(db, "b39") == "secret new 39"
+    db.close()
+    assert not plainIn(dir, "secret old 7")
+    assert not plainIn(dir, "secret new 39")
+    let again = Db.open(dir, options).must()
+    assert cryptGet(again, "a0") == "secret old 0"
+    assert cryptGet(again, "b20") == "secret new 20"
+    _ = again.compact().must()
+    assert cryptGet(again, "a39") == "secret old 39"
+    again.close()
+}

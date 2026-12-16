@@ -20,7 +20,7 @@ import net.{TcpListener, TcpStream}
 import cluster.{Cluster}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import encoding.binary
-import sync.{Atomic, add, sub}
+import sync.{Atomic, sub}
 
 // How the broker runs.
 pub value StreamOptions(
@@ -68,8 +68,9 @@ pub value StreamOptions(
     pub snapshotBytes: Int = 8388608,
     pub snapshotMaxBytes: Int = 1048576,
     // The bytes of Raft log entries all partitions of the node hold in
-    // memory before their snapshots; past it, each partition that gets an
-    // entry snapshots at once.
+    // memory before their snapshots; past it, partitions snapshot every
+    // eighth of `snapshotBytes`, and the ones holding the most are
+    // snapshotted within a second.
     pub raftLogBudget: Int = 268435456,
     // Listen for clients on `host:port`. Without, the broker serves only
     // requests handed to it in the process (simulated clusters use that).
@@ -213,6 +214,10 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
         return p.replicaList()
     }
 
+    // The bytes of Raft log entries this node's partitions hold until
+    // their snapshots.
+    pub get raftLogHeld: Int = broker.raftLogBytes.load()
+
     // The end of this node's copy of `topic`'s `partition`.
     pub fun logEnd(topic: String, partition: Int): Int {
         let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return -1
@@ -255,6 +260,7 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
         scope.spawn { me.housekeeping() }
         scope.spawn { me.keepTransactions() }
         scope.spawn { me.keepCompacted() }
+        scope.spawn { me.keepLogsSettled() }
         if broker.options.tier != null {
             scope.spawn { me.keepTiered() }
         }
@@ -272,6 +278,18 @@ pub shared class StreamServer(internal listener: TcpListener?, internal broker: 
     // stable offset copied whatever its age, and every local copy of a
     // copied batch dropped (tests and operators use it).
     pub fun tierNow(): Tiered = tierAll(broker, __clockWallNanos() / 1000000, force = true)
+
+    // In a cluster, every second: partitions that hold the Raft log past
+    // the node's budget are snapshotted.
+    internal fun keepLogsSettled() {
+        while not stopped() {
+            sleep(1s)
+            let link = broker.link()
+            if link != null {
+                settleLogs(broker, link)
+            }
+        }
+    }
 
     // The log cleaner, as often as retention runs.
     internal fun keepCompacted() {
