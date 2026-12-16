@@ -1423,6 +1423,8 @@ fn standalone_file(source: &str, version: &str, triple: &str) -> Result<(String,
 /// hash per target, or none for `"system"`.
 pub fn pinned(root: &Path, graph: &Graph, opts: &DepOptions, target: &str) -> Result<Option<Pinned>, String> {
     let Some(version) = graph.packages[0].manifest.python.version.clone() else { return Ok(None) };
+    // The interpreter is downloaded and unpacked once, in the cache.
+    let _cache = crate::cachelock::hold();
     let triple = standalone_triple(target)
         .ok_or_else(|| format!("[python] version = \"{version}\": dovy provides no interpreter for {target}"))?;
     let source = std::env::var("DOVY_PYTHON_SOURCE").unwrap_or_else(|_| STANDALONE.to_string());

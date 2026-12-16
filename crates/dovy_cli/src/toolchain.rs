@@ -106,6 +106,7 @@ fn sysroot(triple: &str) -> Result<Option<PathBuf>, String> {
         let lib = PathBuf::from(format!("/usr/lib/{arch}-linux-musl"));
         let include = PathBuf::from(format!("/usr/include/{arch}-linux-musl"));
         if lib.join("crt1.o").is_file() && include.is_dir() {
+            let _toolchains = crate::cachelock::hold();
             let usr = component.join("usr");
             std::fs::create_dir_all(&usr).map_err(|e| format!("cannot create {}: {e}", usr.display()))?;
             link_dir(&include, &usr.join("include"))?;

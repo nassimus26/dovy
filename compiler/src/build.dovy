@@ -85,6 +85,11 @@ internal class BuildRequest(pub var path: String) {
     // `--group` and `-p`: the members of a workspace to build (12.6).
     pub var group: String? = null
     pub var package: String? = null
+    // `--jobs`: how many members are worked on at once; below zero when
+    // not given. `--member`: the member this `dovyc` was started for by
+    // the `dovyc` working on the workspace.
+    pub var jobs = -1
+    pub var member: String? = null
     // What the build wrote: the executable, or a library's files.
     pub var outputs: List<String> = []
     // The cluster manifest of the program checked.
@@ -94,6 +99,8 @@ internal class BuildRequest(pub var path: String) {
     pub var std: String = ""
     pub var prelude: String = ""
     pub var runtime: String = ""
+    // Set by a build of a program: whether it gave warnings.
+    pub var warned = false
 }
 
 // The request of `dovyc build ARGS`, or why it is wrong.
@@ -112,6 +119,8 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     var clusterManifest = false
     var group: String? = null
     var package: String? = null
+    var jobs = -1
+    var member: String? = null
     var target = ""
     var std = os.env("DOVY_STD") ?? ""
     var prelude = os.env("DOVY_PRELUDE") ?? ""
@@ -144,11 +153,19 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
             } else {
                 sbom = "cyclonedx"
             }
-        } else if a == "-o" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--pgo" or a == "--cpu" or a == "--group" or a == "-p" or a == "--package" {
+        } else if a == "-o" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--pgo" or a == "--cpu" or a == "--group" or a == "-p" or a == "--package" or a == "-j" or a == "--jobs" or a == "--member" {
             if i + 1 >= args.count {
                 return Err("`$a` needs a value")
             }
-            if a == "-o" {
+            if a == "-j" or a == "--jobs" {
+                let n = value.toInt(10) ?? -1
+                if n < 0 {
+                    return Err("`--jobs` takes a number, not `$value`")
+                }
+                jobs = n
+            } else if a == "--member" {
+                member = value
+            } else if a == "-o" {
                 output = value
             } else if a == "--target" {
                 target = targetTriple(value)?
@@ -197,6 +214,8 @@ internal fun buildRequest(args: List<String>): Result<BuildRequest, String> {
     r.clusterManifest = clusterManifest
     r.group = group
     r.package = package
+    r.jobs = jobs
+    r.member = member
     r.command = args
     r.std = if std != "" then std else fs.join(home, "std")
     r.prelude = if prelude != "" then prelude else fs.join(home, "crates/dovy_hir/src")
@@ -342,28 +361,54 @@ internal fun buildCommand(args: List<String>): Int {
 // workspace, each built as if by `dovyc build MEMBER` (`build_selected`
 // of crates/dovy_cli/src/main.rs). What was written.
 fun buildSelected(request: BuildRequest, args: List<String>): Result<List<String>, String> {
+    // One member, for the `dovyc` building the workspace.
+    let alone = request.member
+    if alone != null {
+        return buildMember(alone, args)
+    }
     let members = workspaceMembers(request.path, request.group, request.package)? ?? return buildRecorded(request)
     if request.outputGiven and members.count > 1 {
         return Err("`-o` names one output; build one member with `-p`")
     }
-    var outputs: List<String> = []
-    var failed = false
+    let jobs = memberJobs(request.jobs, members.count)
+    if jobs > 1 {
+        // Each member says what it built.
+        return if membersEach(members, jobs, args, "")? then Ok([]) else Err("")
+    }
+    // Each member says what it built when it is done, so the output is
+    // the same however many are built at once.
+    var ok = true
     for m in members {
-        let one = buildRequest(args)?
-        one.path = m
-        one.group = null
-        one.package = null
-        match buildRecorded(one) {
-            Ok(written) -> outputs.addAll(written)
-            Err(e)      -> {
-                if e != "" {
-                    printError("error: $m: $e")
+        match buildMember(m, args) {
+            Ok(written) -> {
+                for out in written {
+                    printError("Built $out")
                 }
-                failed = true
+            }
+            Err(_)      -> {
+                ok = false
             }
         }
     }
-    return if failed then Err("") else Ok(outputs)
+    return if ok then Ok([]) else Err("")
+}
+
+// The member `m` built as if alone; its failure is reported here.
+fun buildMember(m: String, args: List<String>): Result<List<String>, String> {
+    let one = buildRequest(args)?
+    one.path = m
+    one.group = null
+    one.package = null
+    one.member = null
+    match buildRecorded(one) {
+        Ok(written) -> return Ok(written)
+        Err(e)      -> {
+            if e != "" {
+                printError("error: $m: $e")
+            }
+            return Err("")
+        }
+    }
 }
 
 // One build with its records, and the cluster manifest beside each
@@ -678,6 +723,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         return Err("")
     }
     let warnings = warned.build()
+    request.warned = warnings != ""
     let checker = checked.checker
     if request.clusterManifest and checker != null {
         request.manifest = clusterManifest(checker)
@@ -1178,6 +1224,7 @@ internal fun checkCommand(args: List<String>): Int {
     var named = false
     var effectsOf = ""
     var watching = false
+    var pathAt = 1
     var i = 1
     while i < args.count {
         let a = args[i]
@@ -1201,11 +1248,12 @@ internal fun checkCommand(args: List<String>): Int {
             continue
         }
         build.add(a)
-        if ["--std", "--prelude", "--runtime", "--target"].contains(a) and i + 1 < args.count {
+        if ["--std", "--prelude", "--runtime", "--target", "--group", "-p", "--package", "-j", "--jobs", "--member"].contains(a) and i + 1 < args.count {
             i += 1
             build.add(args[i])
         } else if not a.startsWith("-") {
             named = true
+            pathAt = build.count - 1
         }
         i += 1
     }
@@ -1219,6 +1267,60 @@ internal fun checkCommand(args: List<String>): Int {
             return 2
         }
     }
+    // One member, for the `dovyc` checking the workspace.
+    let alone = request.member
+    if alone != null {
+        request.path = alone
+        return if checkedMember(request, effectsOf) then 0 else 1
+    }
+    // The members of a workspace (12.6), each checked as if alone and
+    // named before its problems. `--watch` follows one program.
+    let members = match workspaceMembers(request.path, request.group, request.package) {
+        Ok(m)  -> m
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+    if members != null {
+        let all = members
+        if all.count == 1 {
+            request.path = all[0]
+        } else if watching {
+            printError("error: `dovy check --watch` follows one program; choose a member of the workspace with `-p`")
+            return 1
+        } else {
+            let jobs = memberJobs(request.jobs, all.count)
+            if jobs > 1 {
+                match membersEach(all, jobs, args, "Checking") {
+                    Ok(ok) -> return if ok then 0 else 1
+                    Err(e) -> {
+                        printError("error: $e")
+                        return 1
+                    }
+                }
+            }
+            var ok = true
+            for m in all {
+                printError("Checking $m")
+                var one = build
+                one[pathAt] = m
+                let each = match buildRequest(one) {
+                    Ok(r)  -> r
+                    Err(e) -> {
+                        printError("error: $e")
+                        return 2
+                    }
+                }
+                if not checkedMember(each, effectsOf) {
+                    ok = false
+                }
+            }
+            return if ok then 0 else 1
+        }
+    }
+    request.group = null
+    request.package = null
     if watching {
         match watched(request) {
             Ok(_)  -> return 0
@@ -1236,6 +1338,24 @@ internal fun checkCommand(args: List<String>): Int {
                 printError("error: $e")
             }
             return 1
+        }
+    }
+}
+
+// `request`'s program checked as one member of a workspace: its failure
+// is reported with the member's path. Whether it passed.
+fun checkedMember(request: BuildRequest, effectsOf: String): Bool {
+    let m = request.path
+    request.group = null
+    request.package = null
+    request.member = null
+    match checkedAlone(request, effectsOf) {
+        Ok(_)  -> return true
+        Err(e) -> {
+            if e != "" {
+                printError("error: $m: $e")
+            }
+            return false
         }
     }
 }

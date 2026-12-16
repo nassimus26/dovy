@@ -307,6 +307,25 @@ On Linux these go through `io_uring` and park only the fiber ([11.1](11-concurre
 
 **Status (links and permissions):** compiled on Unix and Windows and in the reference interpreter; tested by `run/fs_links_modes.dovy`.
 
+**File locks.** Programs that share files agree on who may change them with the lock of a file they all open:
+
+```kotlin dovy
+import fs
+
+fun rewrite(state: String): Result<Unit, fs.IoError> {
+    use lock = fs.File.append("state.lock")?
+    lock.lock()?                         // parks until no other program holds it
+    fs.writeText("state.json", state)?
+    return Ok(Unit)                      // closing the file gives the lock back
+}
+```
+
+`file.lock()` takes the lock alone and `file.lock(shared = true)` with every other holder that shares it, as readers do while a writer waits. Both park the fiber until the lock is free, can be cancelled, and can be bounded with `timeout`. `file.tryLock()` takes it only if it is free now and says whether it did. `file.unlock()` gives it back, and so does closing the file; when a program ends, however it ends, the system gives back what it held, so a crash never leaves a lock behind. The lock belongs to the open file, not to the path or the program: two `File` values opened on one path exclude each other inside one program as they do between two. It is advice, on every system: it stops only those who ask for it, and reading or writing the file needs no lock. Lock a file beside the data (`state.lock`) when the data is replaced by renaming, since a lock stays with the file that was opened. Network file systems may not keep locks; the simulated disk does.
+
+Asking again in the other way, shared after alone or alone after shared, gives up the lock held and then takes the new one: another program may take it in between, and nothing is held if the new one is not free. On Unix the lock is `flock`'s; on Windows it is `LockFileEx` on one byte far past the end of the file, so that the file can still be read and written by those who hold no lock.
+
+**Status (file locks):** compiled on Unix and in the reference interpreter, and kept by the simulated disk; tested by `run/fs_lock.dovy`, and between programs by the build tool's own lock ([18.10](18-tooling.md#1810-build-cache)). The Windows side compiles and has not been run.
+
 **The standard streams.** `fs.stdin()`, `fs.stdout()` and `fs.stderr()` are the program's standard input, output and error as files, the same on every system (a program does not open `/dev/stdin`, which only Unix has). They carry bytes as they are, with no translation of line endings, so a program can speak a framed protocol over them, as a language server does:
 
 ```kotlin dovy

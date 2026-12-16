@@ -17,7 +17,7 @@ Dovy is a statically typed, compiled language with a Kotlin-like look and its ow
 
 - Install the `dovy` command with `brew install nassimus26/dovy/dovy` (macOS, Linux), `curl -fsSL https://dovy.cc/install.sh | sh` (macOS, Linux), `curl -fsSL https://dovy.cc/apt.sh | sudo sh` then `sudo apt install dovy` (Debian, Ubuntu) or `irm https://dovy.cc/install.ps1 | iex` (Windows); dnf and Scoop are on https://dovy.cc/docs/24-tools-and-plugins.html.
 - `dovy run --watch` rebuilds and restarts the program at every change (a failed build leaves the last one running); `dovy task NAME` runs a `dovy` command named under `[tasks]` in `dovy.toml`, such as `dev = "run --watch"`.
-- Source files end in `.dovy`. `dovy run app.dovy` runs one file; `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
+- Source files end in `.dovy`. `dovy run app.dovy` runs one file (a script: top-level statements with `args` in scope when it has no `main`, dependencies as `//! dep: http = "2.1"` comment lines at its top, locked in `app.dovy.lock`); `dovy new NAME` makes a project (a `dovy.toml` and `src/main.dovy`), in which `dovy run`, `dovy check`, `dovy test` and `dovy fmt` work on the whole project.
 - A program starts at `fun main()`, which may return `Result<Unit>`: an `Err` prints `error: ` and the message, and exits with status 1.
 - No semicolons, no `new`, no exceptions, no `null` without a `?` type, no garbage collector pauses and no borrow checker.
 - Code blocks in Dovy's own documentation are fenced as `kotlin dovy`, so Kotlin highlighting applies; write `dovy` when that is not needed.
@@ -250,6 +250,8 @@ language
 - `let t = async { work() }` starts a task and `await t` gets its value; tasks are structured, so a scope waits for the tasks it started. `list.parMap(limit = 8) { fetch(it) }` runs work in parallel.
 - Mutable state shared between fibers is a `shared class` (its methods take its lock) or a type from `sync` such as `Atomic`; channels connect producers and consumers.
 - A server ends in order: `Server(port = 8080).serveUntilShutdown(router)?` serves until Ctrl-C or `SIGTERM`, answers the requests it has and returns; `os.awaitShutdown()` parks a fiber until the program is asked to end, for anything else to close. A second request ends the program at once. `os.signals(Signal.Hangup)` gives the arrivals of `SIGHUP` (also `Signal.User1`, `Signal.User2`): `.next()` parks until one comes, `.arrived()` asks without waiting; nothing arrives on Windows.
+- Programs that share files agree through a file lock: `use lock = fs.File.append("state.lock")?` then `lock.lock()?` parks until no other holder (`lock(shared = true)` for readers, `tryLock()` to not wait, `timeout(5s) { lock.lock() }` to bound it); closing the file or the end of the program gives it back. It is advisory and belongs to the open file.
+- In a workspace `dovy build`, `dovy check` and `dovy test` take `--group NAME[,NAME]`, `--group all` or `-p MEMBER`; build and check work on several members at once (`--jobs N`) and print them in order.
 - `@MustConsume` on a class makes every instance reach one of its `@Consumes` methods (`commit`, `rollback`) on every normal path out of the local holding it, or be handed on; forgetting one is a compile error.
 - `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
 - `dovy fix` applies the fixes that keep what the program does (class `proven`) and lists those that change it (class `compiles`); `dovy check --json` gives every problem with its fixes and `cause`, the first problem the same change fixes. Apply proven fixes first, then choose once per cause.
@@ -4488,15 +4490,18 @@ db = ["db/*"]
 default = ["drivers"]
 ```
 
-`dovy build --group drivers` builds and `dovy test --group kafka` tests the members of one group, `--group a,b` several, `--group all` every member, and `-p <member>` one member. A group lists members by path, and paths may end in `*`. Without `--group` or `-p`, a build covers `default` if it is declared, and every member otherwise. A member a group needs that is outside the group is built as its dependency, not as a target. Dovy's own repository uses this to build by module: the language (`core`, built by Cargo) never builds the database, the UI or the AI framework, each of which is a group (`db`, `ui`, `ai`) that `build.sh` builds only when named, and a module depends only on `core` and the modules it declares ([Building by module](https://dovy.cc/docs/03-building-by-module.md)).
+`dovy build --group drivers` builds, `dovy test --group kafka` tests and `dovy check --group db` checks the members of one group, `--group a,b` several, `--group all` every member, and `-p <member>` one member. A group lists members by path, and paths may end in `*`. Without `--group` or `-p`, a build covers `default` if it is declared, and every member otherwise. `dovy check` names each member (`Checking <member>`) before its problems, checks every one even after one fails, and fails if any did; `--watch` and `--json` follow one program, so in a workspace they take one member (`-p`).
+
+Members are built and checked several at once, one for each processor unless `--jobs N` (`-j N`) says otherwise. Each member is still built as if alone, and what it prints is held until the members before it have printed theirs, so the output and the result are the same whatever the number of jobs and whichever member finishes first. A failing member does not stop the others. What the members share on the machine, the downloads and the C libraries built in `~/.dovy`, is changed by one of them at a time ([18.10](https://dovy.cc/spec/18-tooling.md#1810-build-cache)). A member a group needs that is outside the group is built as its dependency, not as a target. Dovy's own repository uses this to build by module: the language (`core`, built by Cargo) never builds the database, the UI or the AI framework, each of which is a group (`db`, `ui`, `ai`) that `build.sh` builds only when named, and a module depends only on `core` and the modules it declares ([Building by module](https://dovy.cc/docs/03-building-by-module.md)).
 
 - Status:
   - Done:
     - `[workspace] members` and `[workspace.groups]`, with paths ending in `*` and groups that name other groups.
-    - `dovy build`, `dovy test` and `dovy run` take `--group a,b`, `--group all` and `-p <member>` (by directory, path or package name). In a workspace without a package of its own, a build covers `default`, or every member.
+    - `dovy build`, `dovy test`, `dovy check` and `dovy run` take `--group a,b`, `--group all` and `-p <member>` (by directory, path or package name). In a workspace without a package of its own, a build covers `default`, or every member.
+    - Members build and check in parallel (`--jobs N`, by default one for each processor), with the same output in the same order as one at a time; each says what it built when it is done.
     - Each member builds as if built alone, so a member outside the group is built as a dependency. A package without `src/main.dovy` is checked rather than linked.
     - This repository's `dovy.toml` declares one group per module (`drivers`, `kafka`, `keystores`, `db`, `ui`, `ai`), and `build.sh` builds the compiler (`core`) and then the modules named, tests them with `--test`, and lists them with `--list`. `DOVY_MODULES` limits which modules `cargo test` covers, and a test checks that each module's packages depend only on `core` and the modules it declares.
-  - Not yet: one lock file and one build cache for the whole workspace (each member keeps its own), `dovy check --group`, and members building in parallel.
+  - Not yet: one lock file and one build cache for the whole workspace (each member keeps its own), and `dovy test` over several members at once (its members are tested one after the other, each with its own `--jobs`).
 
 ## 12.7 Features and conditional compilation
 
@@ -5252,6 +5257,25 @@ On Linux these go through `io_uring` and park only the fiber ([11.1](https://dov
 `fs.walk` reports links as `EntryKind.Link` and follows them only when asked.
 
 **Status (links and permissions):** compiled on Unix and Windows and in the reference interpreter; tested by `run/fs_links_modes.dovy`.
+
+**File locks.** Programs that share files agree on who may change them with the lock of a file they all open:
+
+```kotlin dovy
+import fs
+
+fun rewrite(state: String): Result<Unit, fs.IoError> {
+    use lock = fs.File.append("state.lock")?
+    lock.lock()?                         // parks until no other program holds it
+    fs.writeText("state.json", state)?
+    return Ok(Unit)                      // closing the file gives the lock back
+}
+```
+
+`file.lock()` takes the lock alone and `file.lock(shared = true)` with every other holder that shares it, as readers do while a writer waits. Both park the fiber until the lock is free, can be cancelled, and can be bounded with `timeout`. `file.tryLock()` takes it only if it is free now and says whether it did. `file.unlock()` gives it back, and so does closing the file; when a program ends, however it ends, the system gives back what it held, so a crash never leaves a lock behind. The lock belongs to the open file, not to the path or the program: two `File` values opened on one path exclude each other inside one program as they do between two. It is advice, on every system: it stops only those who ask for it, and reading or writing the file needs no lock. Lock a file beside the data (`state.lock`) when the data is replaced by renaming, since a lock stays with the file that was opened. Network file systems may not keep locks; the simulated disk does.
+
+Asking again in the other way, shared after alone or alone after shared, gives up the lock held and then takes the new one: another program may take it in between, and nothing is held if the new one is not free. On Unix the lock is `flock`'s; on Windows it is `LockFileEx` on one byte far past the end of the file, so that the file can still be read and written by those who hold no lock.
+
+**Status (file locks):** compiled on Unix and in the reference interpreter, and kept by the simulated disk; tested by `run/fs_lock.dovy`, and between programs by the build tool's own lock ([18.10](https://dovy.cc/spec/18-tooling.md#1810-build-cache)). The Windows side compiles and has not been run.
 
 **The standard streams.** `fs.stdin()`, `fs.stdout()` and `fs.stderr()` are the program's standard input, output and error as files, the same on every system (a program does not open `/dev/stdin`, which only Unix has). They carry bytes as they are, with no translation of line endings, so a program can speak a framed protocol over them, as a language server does:
 
