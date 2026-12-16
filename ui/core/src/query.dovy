@@ -84,16 +84,22 @@ extend Window {
             return m.role ?? Role.None
         }
         return match arena.kind[Int(e)] {
-            K_TEXT   -> if texts.get(arena.props[Int(e)]).heading then Role.Heading else Role.Text
-            K_BUTTON -> Role.Button
-            K_FIELD  -> Role.Input
-            K_CHECK  -> Role.Checkbox
-            K_GRID   -> Role.Grid
-            K_SCROLL -> Role.ScrollView
-            K_GROUP  -> Role.Group
-            K_ROOT   -> Role.Window
-            K_DIALOG -> Role.Dialog
-            else     -> Role.None
+            K_TEXT      -> if texts.get(
+                arena.props[Int(e)],
+            ).heading then Role.Heading else Role.Text
+            K_BUTTON    -> Role.Button
+            K_FIELD     -> Role.Input
+            K_CHECK     -> Role.Checkbox
+            K_GRID      -> Role.Grid
+            K_SCROLL    -> Role.ScrollView
+            K_GROUP     -> Role.Group
+            K_ROOT      -> Role.Window
+            K_DIALOG    -> Role.Dialog
+            K_LAZY      -> if lazies.get(
+                arena.props[Int(e)],
+            ).columns > 1 then Role.Grid else Role.List
+            K_LAZY_ITEM -> Role.ListItem
+            else        -> Role.None
         }
     }
 
@@ -287,11 +293,14 @@ pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder) {
     pub fun show(): String = "Query($finder)"
 
     internal fun elements(): List<u32> {
-        if not window.busy and window.root != 0 {
+        if window.busy or window.root == 0 {
+            window.frame()
+        }
+        let xs = evaluate()
+        if xs.isEmpty and window.reachByLabel(if root == 0 then window.root else root, finder) {
             return evaluate()
         }
-        window.frame()
-        return evaluate()
+        return xs
     }
 
     internal fun evaluate(): List<u32> {
@@ -554,8 +563,47 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         if e == 0 {
             return null
         }
+        if window.arena.kind[Int(e)] == K_LAZY {
+            // Built, and scrolled into view, if it is not (30.10).
+            let item = window.reachLazy(e, index)
+            return if item == 0 then null else window.handle(item)
+        }
         let kids = window.layoutKids(e)
         return if index >= 0 and index < kids.count then window.handle(kids[index]) else null
+    }
+
+    /// The item of a lazy container whose key is `key`, built and scrolled
+    /// into view if it is not. Without an index by key this is a scan.
+    pub fun itemByKey<K: Hash>(key: K): Handle? {
+        let e = live()
+        if e == 0 or window.arena.kind[Int(e)] != K_LAZY {
+            return null
+        }
+        let p = window.lazies.get(window.arena.props[Int(e)])
+        let want = bitsOf(key.hash())
+        for i in 0..<p.count {
+            if p.keyAt(i) == want {
+                return item(i)
+            }
+        }
+        return null
+    }
+
+    /// Scrolls this element, a lazy container or a `Scroll`, by `delta` dp.
+    pub fun scrollBy(delta: f32) {
+        let e = live()
+        if e != 0 {
+            window.scrollElementBy(e, delta)
+            window.buildNow()
+        }
+    }
+
+    /// Scrolls a lazy container until item `index` is in view.
+    pub fun scrollTo(index: Int) {
+        let e = live()
+        if e != 0 and window.arena.kind[Int(e)] == K_LAZY {
+            window.reachLazy(e, index)
+        }
     }
 
     /// The cell of a grid at `row` and `column`, counting from 0; a
@@ -567,7 +615,16 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         }
         let g = window.gridOf(e)
         if g == 0 {
-            return null
+            let lz = window.lazyOf(e)
+            if lz == 0 or column < 0 {
+                return null
+            }
+            let p = window.lazies.get(window.arena.props[Int(lz)])
+            if p.columns < 2 or column >= p.columns {
+                return null
+            }
+            let item = window.reachLazy(lz, row * p.columns + column)
+            return if item == 0 then null else window.handle(item)
         }
         let found = window.gridCell(g, row, column)
         return if found == 0 then null else window.handle(found)
