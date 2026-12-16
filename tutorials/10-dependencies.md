@@ -84,7 +84,7 @@ In a [workspace](../spec/12-modules-and-packages.md#126-workspaces), several pro
 
 | Command | What it does |
 |---|---|
-| `dovy add <repo>@<version>` | Adds a dependency (`--path`, `--branch`, `--tag`, `--rev`, `--dev`, `--features`) |
+| `dovy add <repo>@<version>` | Adds a dependency (`--path`, `--branch`, `--tag`, `--rev`, `--dev`, `--features`, `--optional`) |
 | `dovy remove <name>` | Removes it |
 | `dovy update [name]` | Moves to the newest versions the requirements allow, and rewrites the lock file |
 | `dovy outdated` | Shows the locked, allowed and newest version of each dependency |
@@ -113,6 +113,8 @@ tls = []
 ```
 
 A library is compiled once for the whole program, with every feature that any package asks of it. Asking for a feature it does not have is an error that lists the ones it has.
+
+A dependency can itself be optional. `redis = { version = "2.0", optional = true }` (`dovy add redis --optional`) stays out of the build until someone asks for the feature `redis`, with `--features redis` or from another feature. The code that needs it, its `import` included, goes under `@When(feature = "redis")`.
 
 ## Libraries from other languages
 

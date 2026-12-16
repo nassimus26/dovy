@@ -40,7 +40,9 @@ internal enum Source {
 
 // `features` are those of the dependency this project asks for (12.7),
 // with its `default` ones unless `default-features = false`.
-internal value Dep(key: String, source: Source, features: List<String>, defaultFeatures: Bool)
+// `optional` (12.7): part of the build only when a feature of the package
+// that declares it enables it.
+internal value Dep(key: String, source: Source, features: List<String>, defaultFeatures: Bool, optional: Bool)
 
 internal class Manifest(pub name: String) {
     pub var version: Version? = null
@@ -277,7 +279,7 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
         if not s.contains("/") {
             let r = parseReq(s)
             return match r {
-                Ok(parsed) -> Ok(Dep(key, Source.Registry(key, null, null, parsed), [], true))
+                Ok(parsed) -> Ok(Dep(key, Source.Registry(key, null, null, parsed), [], true, false))
                 Err(e) -> Err("$ctx: $e; write a version requirement such as \"1.4\", or a repository such as \"github.com/owner/$key@1.4\"")
             }
         }
@@ -293,7 +295,7 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
                 Err(e) -> return Err("$ctx: $e")
             }
         }
-        return Ok(Dep(key, Source.Git(pair.0, pair.1, "", pick), [], true))
+        return Ok(Dep(key, Source.Git(pair.0, pair.1, "", pick), [], true, false))
     }
     let t = tableOf(value)
     if t == null {
@@ -318,6 +320,11 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
     let defaults = memberOf(t, "default-features")
     if defaults != null {
         defaultFeatures = boolOf(defaults) ?? return Err("$ctx: `default-features` is `true` or `false`")
+    }
+    var optional = false
+    let optionally = memberOf(t, "optional")
+    if optionally != null {
+        optional = boolOf(optionally) ?? return Err("$ctx: `optional` is `true` or `false`")
     }
     let known = ["git", "path", "version", "tag", "branch", "rev", "dir", "features", "default-features", "optional", "link", "load", "registry", "package"]
     for m in sortedMembers(t) {
@@ -344,7 +351,7 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
         if not isImportName(name) {
             return Err("$ctx: `$name` is not a package name")
         }
-        return Ok(Dep(key, Source.Registry(name, registry, null, r), features, defaultFeatures))
+        return Ok(Dep(key, Source.Registry(name, registry, null, r), features, defaultFeatures, optional))
     }
     if registry != null or package != null {
         return Err("$ctx: a registry dependency needs a `version`")
@@ -360,7 +367,7 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
                 return Err("$ctx: a `path` dependency is used as it is, without a version")
             }
         }
-        return Ok(Dep(key, Source.Path(joinPath(base, path)), features, defaultFeatures))
+        return Ok(Dep(key, Source.Path(joinPath(base, path)), features, defaultFeatures, optional))
     }
     if git == null {
         return Err("$ctx: give `git = \"...\"` or `path = \"...\"`")
@@ -400,7 +407,7 @@ internal fun parseDep(key: String, value: JsonValue, base: String): Result<Dep, 
     }
     let dir = trimSlashes(strField(t, "dir", ctx)? ?? "")
     let id = if dir == "" then pair.1 else "${pair.1}#$dir"
-    return Ok(Dep(key, Source.Git(pair.0, id, dir, pick), features, defaultFeatures))
+    return Ok(Dep(key, Source.Git(pair.0, id, dir, pick), features, defaultFeatures, optional))
 }
 
 // Whether `dir`'s manifest is a workspace without a package of its own
@@ -431,7 +438,7 @@ fun depsOf(table: List<JsonMember>, section: String, dir: String, registries: Li
                             index = r.1
                         }
                     }
-                    d = Dep(d.key, Source.Registry(package, registry, index, req), d.features, d.defaultFeatures)
+                    d = Dep(d.key, Source.Registry(package, registry, index, req), d.features, d.defaultFeatures, d.optional)
                 }
             }
             else -> {}
@@ -588,7 +595,11 @@ internal fun scriptManifest(name: String, lines: List<ScriptDep>, dir: String): 
         }
         match parseDep(key, entry[0].value, dir) {
             Err(e) -> return Err("line ${l.line}: $e")
-            else   -> {}
+            Ok(d)  -> {
+                if d.optional {
+                    return Err("line ${l.line}: the dependency `$key` is `optional`, which a script has no feature to enable; a project's dovy.toml declares optional dependencies")
+                }
+            }
         }
         keys.add(key)
         text = text + l.entry + "\n"
@@ -695,8 +706,14 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
             }
         }
     }
+    for d in m.devDependencies {
+        if d.optional {
+            return Err("dependency `${d.key}`: `optional` is for [dependencies]; a development dependency is already left out of what is not a test")
+        }
+    }
     // What a feature enables exists (12.7): a feature of this package,
-    // or `key/feature` of one of its dependencies.
+    // the key of an optional dependency, which is a feature by that
+    // name, or `key/feature` of one of its dependencies.
     for entry in m.features {
         for f in entry.1 {
             let slash = f.__find("/", 0)
@@ -709,7 +726,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                 if not m.dependencies.any({ d -> d.key == key }) and not m.devDependencies.any({ d -> d.key == key }) {
                     return Err("[features] ${entry.0}: `$f` names a feature of `$key`, which is not a dependency of this package")
                 }
-            } else if not m.features.any({ x -> x.0 == f }) {
+            } else if not m.features.any({ x -> x.0 == f }) and not m.dependencies.any({ d -> d.optional and d.key == f }) {
                 return Err("[features] ${entry.0}: `$f` is not a feature of this package; declare it with `$f = []`")
             }
         }

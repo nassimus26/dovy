@@ -123,10 +123,18 @@ fun featureEntry(manifest: Manifest, key: String): Dep? {
     return null
 }
 
-// The features of each package of `graph`, in the graph's order, when
-// the command line asks the root for `asked` and, unless `noDefault`,
-// its defaults.
-internal fun featuresOfGraph(graph: Graph, asked: List<String>, noDefault: Bool): Result<List<List<String>>, String> {
+// What a build takes of a graph: the features of each package, in the
+// graph's order, whether each is part of the build (the root, and what is
+// reached from it without passing an optional dependency left out), and
+// the keys of the optional dependencies each goes without.
+internal value BuiltFeatures(features: List<List<String>>, used: List<Bool>, off: List<List<String>>)
+
+// The features of each package of `graph` when the command line asks the
+// root for `asked` and, unless `noDefault`, its defaults, and which
+// packages the build leaves out. An optional dependency is a feature of
+// the package that declares it, by its key: enabled like any other, and
+// by `key/feature`.
+internal fun featuresOfGraph(graph: Graph, asked: List<String>, noDefault: Bool): Result<BuiltFeatures, String> {
     let count = graph.packages.count
     // Dependents before what they depend on: the graph has no cycle.
     var order: List<Int> = []
@@ -134,12 +142,16 @@ internal fun featuresOfGraph(graph: Graph, asked: List<String>, noDefault: Bool)
     var wantedNames: List<List<String>> = []
     var wantedDefaults: List<Bool> = []
     var out: List<List<String>> = []
+    var used: List<Bool> = []
+    var off: List<List<String>> = []
     var i = 0
     while i < count {
         seen.add(i == 0)
         wantedNames.add([])
         wantedDefaults.add(false)
         out.add([])
+        used.add(i == 0)
+        off.add([])
         i += 1
     }
     var stackAt: List<Int> = []
@@ -171,12 +183,43 @@ internal fun featuresOfGraph(graph: Graph, asked: List<String>, noDefault: Bool)
     while at >= 0 {
         let p = order[at]
         at -= 1
+        if not used[p] {
+            continue
+        }
         let package = graph.packages[p]
         let shown = if package.manifest.name == "" then package.name else package.manifest.name
         let who = if p == 0 then "" else "the package `$shown`"
-        let set = featureClosure(package.manifest.features, wantedNames[p], wantedDefaults[p], who)?
+        var table = package.manifest.features
+        for d in package.manifest.dependencies {
+            if d.optional and not table.any({ x -> x.0 == d.key }) {
+                table.add((d.key, []))
+            }
+        }
+        // `key/feature` of an optional dependency asks for the dependency
+        // too, which is the feature `key` of this package.
+        var asks = wantedNames[p]
+        var set = featureClosure(table, asks, wantedDefaults[p], who)?
+        while true {
+            var more: List<String> = []
+            for pair in set.theirs {
+                if not set.own.contains(pair.0) and not more.contains(pair.0) and package.manifest.dependencies.any({ d -> d.optional and d.key == pair.0 }) {
+                    more.add(pair.0)
+                }
+            }
+            if more.isEmpty {
+                break
+            }
+            asks.addAll(more)
+            set = featureClosure(table, asks, wantedDefaults[p], who)?
+        }
+        var without: List<String> = []
         for dep in package.deps {
             let entry = featureEntry(package.manifest, dep.0)
+            if entry != null and entry.optional and not set.own.contains(dep.0) {
+                without.add(dep.0)
+                continue
+            }
+            used[dep.1] = true
             var names = wantedNames[dep.1]
             if entry == null or entry.defaultFeatures {
                 wantedDefaults[dep.1] = true
@@ -196,6 +239,46 @@ internal fun featuresOfGraph(graph: Graph, asked: List<String>, noDefault: Bool)
             wantedNames[dep.1] = names
         }
         out[p] = set.own
+        off[p] = without
     }
-    return Ok(out)
+    return Ok(BuiltFeatures(out, used, off))
+}
+
+// What a build takes of a resolved graph: `graph` holds the packages that
+// are part of it, each with the dependencies it has in it, `features`
+// and `off` their features and the optional dependencies each goes
+// without. The lock file's entries stay whole in `graph.lock`, since the
+// file does not depend on the features of one build.
+internal value TakenGraph(graph: Graph, features: List<List<String>>, off: List<List<String>>)
+
+internal fun takenGraph(whole: Graph, asked: List<String>, noDefault: Bool): Result<TakenGraph, String> {
+    let built = featuresOfGraph(whole, asked, noDefault)?
+    var place: List<Int> = []
+    var kept = 0
+    for u in built.used {
+        place.add(if u then kept else -1)
+        if u {
+            kept += 1
+        }
+    }
+    var packages: List<Package> = []
+    var features: List<List<String>> = []
+    var off: List<List<String>> = []
+    var old = 0
+    for p in whole.packages {
+        if built.used[old] {
+            let package = Package(p.name, p.root, p.manifest)
+            package.locked = p.locked
+            for d in p.deps {
+                if not built.off[old].contains(d.0) and place[d.1] >= 0 {
+                    package.deps.add((d.0, place[d.1]))
+                }
+            }
+            packages.add(package)
+            features.add(built.features[old])
+            off.add(built.off[old])
+        }
+        old += 1
+    }
+    return Ok(TakenGraph(Graph(packages, whole.lock, whole.warnings), features, off))
 }

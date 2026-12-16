@@ -4255,10 +4255,79 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     set(&usual);
     assert!(refused("app", &["build"]).contains("the package `lib` has no feature `quick`"));
 
+    // An optional dependency is a feature by its key: left out, with what
+    // only it brings, until something enables it, and locked either way.
+    let optional = "[package]\nname = \"app\"\n\n[features]\nall = [\"opt\", \"web\"]\nweb = [\"lib/tls\"]\n\
+                    far = [\"opt/far\"]\n\n[dependencies]\nlib = { path = \"../lib\" }\nmid = { path = \"../mid\" }\n\
+                    opt = { path = \"../opt\", optional = true }\n";
+    let main = "import lib.summary\n\n@When(feature = \"opt\")\nimport opt.hello\n\n\
+                const OPT: Bool = Feature.enabled(\"opt\")\n\n@When(feature = \"opt\")\nfun extra(): String = hello()\n\n\
+                @When(not feature(\"opt\"))\nfun extra(): String = \"without\"\n\nfun main() {\n    \
+                print(\"${summary().contains(\"tls\")} $OPT ${extra()}\")\n}\n";
+    for who in ["rust", "dovyc"] {
+        let work = base.join(format!("by-{who}"));
+        write(&work, "mid/dovy.toml", "[package]\nname = \"mid\"\n\n[dependencies]\nlib = { path = \"../lib\" }\n");
+        write(&work, "app/src/main.dovy", main);
+        write(
+            &work,
+            "opt/dovy.toml",
+            "[package]\nname = \"opt\"\n\n[features]\nfar = [\"deep/far\"]\n\n[dependencies]\ndeep = { path = \"../deep\" }\n",
+        );
+        write(&work, "opt/src/lib.dovy", "import deep.depth\n\npub fun hello(): String = \"opt over ${depth()}\"\n");
+        write(&work, "deep/dovy.toml", "[package]\nname = \"deep\"\n\n[features]\nfar = []\n");
+        write(
+            &work,
+            "deep/src/lib.dovy",
+            "const FAR: Bool = Feature.enabled(\"far\")\n\npub fun depth(): String = \"deep far=$FAR\"\n",
+        );
+    }
+    set(optional);
+    assert_eq!(said("app", &["run"]), "false false without\n");
+    let lock = std::fs::read_to_string(base.join("by-dovyc/app/dovy.lock")).unwrap();
+    assert!(lock.contains("name     = \"opt\"") && lock.contains("name     = \"deep\""), "{lock}");
+    assert_eq!(said("app", &["run", "--features", "opt"]), "false true opt over deep far=false\n");
+    assert_eq!(said("app", &["run", "--features", "all"]), "true true opt over deep far=false\n");
+    assert_eq!(said("app", &["run", "--features", "far"]), "false true opt over deep far=true\n");
+    assert_eq!(said("app", &["run"]), "false false without\n");
+    for who in ["rust", "dovyc"] {
+        assert_eq!(std::fs::read_to_string(base.join(format!("by-{who}/app/dovy.lock"))).unwrap(), lock, "{who}");
+        write(
+            &base.join(format!("by-{who}")),
+            "app/src/main.dovy",
+            &main.replacen("@When(feature = \"opt\")\nimport", "import", 1),
+        );
+    }
+    assert_eq!(
+        refused("app", &["build"]),
+        "error: `opt` is an optional dependency, and this build leaves it out\n --> src/main.dovy:3:8\n  |\n\
+         3 | import opt.hello\n  |        ^^^^^^^^^\n  |\n\
+         help: enable it with the feature `opt`, and put what uses it under `@When(feature = \"opt\")`\n\
+         error: could not compile `app`: 1 error\n"
+    );
+    said("app", &["build", "--features", "opt"]);
+    set(&optional.replace("mid = { path = \"../mid\" }", "mid = { path = \"../mid\", optional = 1 }"));
+    assert_eq!(refused("app", &["build"]), "error: dependency `mid`: `optional` is `true` or `false`\n");
+    set(&optional
+        .replace("[dependencies]", "[dev-dependencies]\nmid = { path = \"../mid\", optional = true }\n\n[dependencies]")
+        .replace("mid = { path = \"../mid\" }\n", ""));
+    assert!(refused("app", &["build"]).contains("dependency `mid`: `optional` is for [dependencies]"));
+    for who in ["rust", "dovyc"] {
+        write(
+            &base.join(format!("by-{who}")),
+            "script.dovy",
+            "//! dep: lib = { path = \"lib\", optional = true }\nprint(1)\n",
+        );
+    }
+    assert!(
+        refused("", &["run", "script.dovy"])
+            .contains("line 1: the dependency `lib` is `optional`, which a script has no feature to enable")
+    );
+
     // `dovy add` writes the features asked of what it adds, wherever
     // `--features` stands on the line.
     same("fresh", &["add", "--path", "../lib", "--features", "tls,fast"]);
     same("fresh", &["--features", "slow", "add", "--path", "../mid", "--name", "middle"]);
+    same("fresh", &["add", "--path", "../deep", "--optional"]);
     let manifests: Vec<String> = ["rust", "dovyc"]
         .iter()
         .map(|who| std::fs::read_to_string(base.join(format!("by-{who}/fresh/dovy.toml"))).unwrap())
@@ -4267,7 +4336,7 @@ fn dovyc_gives_dependencies_their_features_as_dovy_does() {
     assert_eq!(
         manifests[0],
         "[package]\nname = \"fresh\"\n\n[dependencies]\nlib = { path = \"../lib\", features = [\"tls\", \"fast\"] }\n\
-         middle = { path = \"../mid\", features = [\"slow\"] }\n"
+         middle = { path = \"../mid\", features = [\"slow\"] }\ndeep = { path = \"../deep\", optional = true }\n"
     );
 }
 

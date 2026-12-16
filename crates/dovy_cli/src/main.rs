@@ -927,13 +927,14 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     for s in &unit.scopes {
         let deps: Vec<String> = s.deps.iter().map(|(k, v)| format!("{k}={v}")).collect();
         layout.push_str(&format!(
-            "scope {}\t{}\t{}\t{}\t{}\t{}\n",
+            "scope {}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             s.prefix,
             s.name,
             u8::from(s.migrated),
             u8::from(s.python_module),
             deps.join(","),
-            s.features.join(",")
+            s.features.join(","),
+            s.off.join(",")
         ));
     }
     for (i, f) in unit.files.iter().enumerate() {

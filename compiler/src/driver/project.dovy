@@ -33,6 +33,8 @@ pub class Scope(pub prefix: String, pub name: String) {
     // The features enabled in the package (12.7); the first scope's are
     // the build's.
     pub var features: List<String> = []
+    // The keys of its optional dependencies that the build leaves out.
+    pub var off: List<String> = []
     // What the bill of materials lists of a package (chapter 18.12): its
     // name as its manifest writes it, its version and license, and its
     // entry of the lock file. `listed` is false for the scopes that are no
@@ -318,7 +320,8 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     unit.sizeBudget = top.sizeBudget
     loadMigrations(unit)?
     let asked = askedFeatures()
-    let features = featuresOfGraph(graph, asked.names, asked.noDefault)?
+    let taken = takenGraph(graph, asked.names, asked.noDefault)?
+    let features = taken.features
     unit.features = features[0]
     let src = joinPath(root, "src")
     let libType = top.libType
@@ -338,7 +341,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         return Err("$root has no src/main.dovy, where an application starts at `fun main`, and no other source to check as a package")
     }
     var i = 0
-    for p in graph.packages {
+    for p in taken.graph.packages {
         var found = sourcesIn(joinPath(p.root, "src"), p.name, i == 0 and dev)?
         // Integration tests: every file under `tests/`, in the root
         // package (chapter 19.1).
@@ -353,8 +356,9 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         }
         let scope = Scope(p.name, packageName(p.manifest.name))
         scope.features = features[i]
+        scope.off = taken.off[i]
         for d in p.deps {
-            scope.deps.add((d.0, graph.packages[d.1].name))
+            scope.deps.add((d.0, taken.graph.packages[d.1].name))
         }
         scope.migrated = p.manifest.migrated
         scope.pythonModule = i == 0 and (p.manifest.libType ?? "") == "python"
@@ -369,6 +373,9 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         unit.scopes.add(scope)
         i += 1
     }
+    // The libraries of other languages are those of the whole graph: the
+    // lock file pins them, and it is the same for every choice of
+    // features.
     var cDeps: List<CDep> = []
     for p in graph.packages {
         for d in p.manifest.cDependencies {
@@ -423,15 +430,21 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
     }
     // The file itself has the features the command line names; its
     // dependencies those it asks of them.
-    let scriptFeatures = match featuresOfGraph(graph, [], false) {
-        Ok(f)  -> f
+    let taken = match takenGraph(graph, [], false) {
+        Ok(t)  -> t
         Err(e) -> return Err("$shown: $e")
     }
+    let scriptFeatures = taken.features
     unit.graph = graph
     unit.fileScope.add(0)
     var i = 0
     var cDeps: List<CDep> = []
     for p in graph.packages {
+        for d in p.manifest.cDependencies {
+            cDeps.add(d)
+        }
+    }
+    for p in taken.graph.packages {
         if i > 0 {
             for f in sourcesIn(joinPath(p.root, "src"), p.name, false)? {
                 unit.files.add(f)
@@ -440,8 +453,9 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
         }
         let scope = Scope(p.name, packageName(p.manifest.name))
         scope.features = scriptFeatures[i]
+        scope.off = taken.off[i]
         for d in p.deps {
-            scope.deps.add((d.0, graph.packages[d.1].name))
+            scope.deps.add((d.0, taken.graph.packages[d.1].name))
         }
         scope.migrated = p.manifest.migrated
         scope.listed = true
@@ -453,9 +467,6 @@ fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Res
         scope.checksum = locked?.checksum
         scope.license = p.manifest.license
         unit.scopes.add(scope)
-        for d in p.manifest.cDependencies {
-            cDeps.add(d)
-        }
         i += 1
     }
     unit.cLibs = cLibrariesLocked("", lockPath, cDeps, how)?

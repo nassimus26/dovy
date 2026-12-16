@@ -171,6 +171,8 @@ pub class AddRequest {
     // For tests only: `[dev-dependencies]`.
     pub var dev: Bool = false
     pub var features: List<String> = []
+    // Part of a build only when a feature enables it (12.7).
+    pub var optional: Bool = false
 }
 
 // The default key of a repository: its last path segment, as an
@@ -353,7 +355,7 @@ fun registryEntry(root: String, a: AddRequest, spec: String, offline: Bool): Res
     }
     let key = a.name ?? package
     let registry = a.registry
-    if registry == null and key == package and a.features.count == 0 {
+    if registry == null and key == package and a.features.count == 0 and not a.optional {
         return Ok((key, tomlString(req)))
     }
     var members = [("version", tomlString(req))]
@@ -365,6 +367,9 @@ fun registryEntry(root: String, a: AddRequest, spec: String, offline: Bool): Res
     }
     if a.features.count > 0 {
         members.add(("features", stringArray(a.features)))
+    }
+    if a.optional {
+        members.add(("optional", "true"))
     }
     return Ok((key, inlineTable(members)))
 }
@@ -416,7 +421,7 @@ fun repositoryEntry(a: AddRequest, repo: String, offline: Bool): Result<(String,
     }
     let dir = a.dir
     let wanted = req
-    if dir == null and pick == null and a.features.count == 0 {
+    if dir == null and pick == null and a.features.count == 0 and not a.optional {
         return Ok((key, tomlString("$url@${wanted ?? ""}")))
     }
     var members = [("git", tomlString(url))]
@@ -432,6 +437,9 @@ fun repositoryEntry(a: AddRequest, repo: String, offline: Bool): Result<(String,
     }
     if a.features.count > 0 {
         members.add(("features", stringArray(a.features)))
+    }
+    if a.optional {
+        members.add(("optional", "true"))
     }
     return Ok((key, inlineTable(members)))
 }
@@ -458,6 +466,9 @@ pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<Strin
         var members = [("path", tomlString(path))]
         if a.features.count > 0 {
             members.add(("features", stringArray(a.features)))
+        }
+        if a.optional {
+            members.add(("optional", "true"))
         }
         entry = (a.name ?? defaultKey(path), inlineTable(members))
     } else if repo != null and not repo.contains("/") and not repo.contains(":") {

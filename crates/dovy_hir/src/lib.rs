@@ -1706,6 +1706,9 @@ pub struct ProjectScope {
     /// ask for. The first project's are those of the build
     /// ([`facts::features`]).
     pub features: Vec<String>,
+    /// The keys of its optional dependencies that the build leaves out
+    /// (12.7), so that an import of one says what to enable.
+    pub off: Vec<String>,
 }
 
 /// Check a project with its dependencies: `packages` gives each file's

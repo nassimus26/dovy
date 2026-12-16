@@ -410,5 +410,9 @@ test "a feature enables what it lists, as features.rs has it" {
     assert isFeatureName("pool-2") and not isFeatureName("2x") and not isFeatureName("") and not isFeatureName("a b")
     let asks = parseManifest("[package]\nname = \"a\"\n[features]\nfast = [\"pg/tls\"]\n[dependencies]\npg = { path = \"../pg\", features = [\"pool\"], default-features = false }\n", "/p").orFail("features")
     assert asks.dependencies[0].features == ["pool"] and not asks.dependencies[0].defaultFeatures
+    assert not asks.dependencies[0].optional
+    let optional = parseManifest("[package]\nname = \"a\"\n[features]\nsql = [\"pg\"]\n[dependencies]\npg = { path = \"../pg\", optional = true }\n", "/p").orFail("features")
+    assert optional.dependencies[0].optional
+    assert parseManifest("[package]\nname = \"a\"\n[dev-dependencies]\npg = { path = \"../pg\", optional = true }\n", "/p").ok() == null
     assert parseManifest("[package]\nname = \"a\"\n[features]\nfast = [\"db/tls\"]\n", "/p").ok() == null
 }

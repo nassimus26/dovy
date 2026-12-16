@@ -48,6 +48,9 @@ pub value ProjectScope(
     // ask for. The first project's are those of the build
     // (`Layout.features`).
     features: List<String>,
+    // The keys of its optional dependencies that the build leaves out, so
+    // that an import of one says what to enable.
+    off: List<String>,
 )
 
 // The system and processor this compiler was built for.
@@ -200,6 +203,17 @@ internal class Packages {
     fun scopeOf(pkg: Int): Int {
         let f = firstFile(pkg)
         return if f >= 0 and f < fileScope.count then fileScope[f] else -1
+    }
+
+    // The key `name` starts with, when it is that of an optional dependency
+    // that the build of `file`'s project leaves out (12.7).
+    internal fun leftOut(file: Int, name: String): String? {
+        let s = scopeOfFile(file)
+        if s < 0 {
+            return null
+        }
+        let first = name.split(".")[0]
+        return if scopes[s].off.contains(first) then first else null
     }
 
     // The package names `file` can import, for suggestions.
@@ -648,7 +662,12 @@ extend Collector {
     fun package(file: Int, tree: Tree, at: Int, name: String): Int {
         let p = pkgs.findFrom(file, name)
         if p < 0 {
-            problem(file, tree, at, "there is no package `$name`", unknownPackageHelp(file, name))
+            let key = pkgs.leftOut(file, name)
+            if key != null {
+                problem(file, tree, at, "`$key` is an optional dependency, and this build leaves it out", "enable it with the feature `$key`, and put what uses it under `@When(feature = \"$key\")`")
+            } else {
+                problem(file, tree, at, "there is no package `$name`", unknownPackageHelp(file, name))
+            }
         }
         return p
     }
