@@ -381,6 +381,57 @@ pub fn parse_dep(key: &str, value: &toml::Value, base: &Path) -> Result<Dep, Str
 
 /// Parse a manifest; `dir` is its directory, which `path` entries are
 /// relative to.
+/// The dependencies a script declares (chapter 18.7): the lines `//! dep:
+/// KEY = VALUE` among the comments at its top, each with its line number
+/// and what follows `dep:`. The top of a script is its `#!` line, blank
+/// lines and comments, up to the first line of code; a `//! dep:` line
+/// further down is an error, since it would silently declare nothing.
+pub fn script_dependencies(text: &str) -> Result<Vec<(usize, String)>, String> {
+    let mut out = Vec::new();
+    let mut top = true;
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        let dep = line.strip_prefix("//!").map(str::trim_start).and_then(|l| l.strip_prefix("dep:"));
+        match dep {
+            Some(rest) if top => out.push((i + 1, rest.trim().to_string())),
+            Some(_) => {
+                return Err(format!(
+                    "line {}: a script declares its dependencies in the comments at its top, before its first line of code",
+                    i + 1
+                ));
+            }
+            None if line.is_empty() || line.starts_with("//") || (i == 0 && line.starts_with("#!")) => {}
+            None => top = false,
+        }
+    }
+    Ok(out)
+}
+
+/// The manifest of a script named `name` with the dependency lines
+/// [`script_dependencies`] found, whose paths start at `dir`. Each line
+/// is one entry of a manifest's `[dependencies]`.
+pub fn script_manifest(name: &str, lines: &[(usize, String)], dir: &Path) -> Result<Manifest, String> {
+    let mut text = format!("[package]\nname = \"{name}\"\n\n[dependencies]\n");
+    let mut keys: Vec<String> = Vec::new();
+    for (at, line) in lines {
+        let entry: Option<toml::Table> = line.parse().ok().filter(|t: &toml::Table| t.len() == 1);
+        let Some(entry) = entry else {
+            return Err(format!(
+                "line {at}: `//! dep:` takes one dependency as dovy.toml writes it, such as `//! dep: http = \"2.1\"`, not `{line}`"
+            ));
+        };
+        let (key, value) = entry.iter().next().expect("one entry");
+        if keys.contains(key) {
+            return Err(format!("line {at}: the dependency `{key}` is declared twice"));
+        }
+        parse_dep(key, value, dir).map_err(|e| format!("line {at}: {e}"))?;
+        keys.push(key.clone());
+        text.push_str(line);
+        text.push('\n');
+    }
+    parse(&text, dir)
+}
+
 pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
     let table: toml::Table = text.parse().map_err(|e| format!("dovy.toml is not valid TOML: {e}"))?;
     let package = table.get("package").and_then(|p| p.as_table()).ok_or("dovy.toml has no [package] table")?;
@@ -961,6 +1012,34 @@ mod tests {
         assert_eq!(m("[profile.release]\nsize-budget = \"600 KB\"").unwrap().size_budget, Some(600 * 1024));
         assert_eq!(m("[profile.release]\nsize-budget = \"1.5 MB\"").unwrap().size_budget, Some(1572864));
         assert!(m("[profile.release]\nsize-budget = \"big\"").unwrap_err().contains("size-budget"));
+    }
+
+    #[test]
+    fn script_dependencies_are_read_from_the_top() {
+        let text = "#!/usr/bin/env dovy run\n// A tool.\n\n//! dep: http = \"2.1\"\n  //!dep: utils = { path = \"../utils\" }\n//! other\nprint(1)\n";
+        let lines = script_dependencies(text).unwrap();
+        assert_eq!(lines, [(4, "http = \"2.1\"".to_string()), (5, "utils = { path = \"../utils\" }".to_string())]);
+        let manifest = script_manifest("tool", &lines, Path::new("/work")).unwrap();
+        assert_eq!(manifest.name, "tool");
+        let keys: Vec<&str> = manifest.dependencies.iter().map(|d| d.key.as_str()).collect();
+        assert_eq!(keys, ["http", "utils"]);
+        assert!(script_dependencies("print(1)\n").unwrap().is_empty());
+        assert!(script_dependencies("print(1)\n#!x\n").unwrap().is_empty());
+        let late = script_dependencies("let x = 1\n//! dep: http = \"2.1\"\n").unwrap_err();
+        assert!(late.starts_with("line 2: a script declares its dependencies in the comments at its top"), "{late}");
+        for (line, problem) in [
+            ("http", "takes one dependency"),
+            ("a = \"1\"\nb = \"2\"", "takes one dependency"),
+            ("Http = \"1\"", "the key is the name"),
+        ] {
+            let e = script_manifest("tool", &[(3, line.to_string())], Path::new("/work")).unwrap_err();
+            assert!(e.starts_with("line 3: ") && e.contains(problem), "{e}");
+        }
+        let twice = [(1, "a = \"1\"".to_string()), (2, "a = \"2\"".to_string())];
+        assert_eq!(
+            script_manifest("tool", &twice, Path::new("/work")).unwrap_err(),
+            "line 2: the dependency `a` is declared twice"
+        );
     }
 
     #[test]

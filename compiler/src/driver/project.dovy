@@ -292,6 +292,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
         let file = SourceFile(absolute(path), text, "")
         file.script = true
         unit.files.add(file)
+        addScriptDependencies(unit, file, how)?
         foreignBindings(unit)?
         addStd(unit, std)?
         addPythonEnvironment(unit, null)
@@ -380,6 +381,70 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     addPythonEnvironment(unit, python)
     unit.pythonEnv = python
     return Ok(unit)
+}
+
+// The dependencies the single file of `unit` declares in the comments at
+// its top (`//! dep: http = "2.1"`, chapter 18.7): resolved as a
+// project's are, with paths starting at the file's directory, locked in
+// `FILE.dovy.lock` beside it, and their packages added to the unit under
+// the names the file imports (`add_script_dependencies` of project.rs).
+fun addScriptDependencies(unit: BuildUnit, file: SourceFile, how: Fetching): Result<Unit, String> {
+    let shown = shownOf(file)
+    let lines = match scriptDependencies(file.text) {
+        Ok(l)  -> l
+        Err(e) -> return Err("$shown: $e")
+    }
+    if lines.count == 0 {
+        return Ok(Unit)
+    }
+    let dir = parentOf(file.path) ?? "."
+    let manifest = match scriptManifest(unit.name, lines, dir) {
+        Ok(m)  -> m
+        Err(e) -> return Err("$shown: $e")
+    }
+    let lockPath = file.path + ".lock"
+    // A script is what runs: its dependencies' own tests are not built.
+    let graph = match graphOf(dir, manifest, lockPath, lockPath, false, how) {
+        Ok(g)  -> g
+        Err(e) -> return Err("$shown: $e")
+    }
+    for p in graph.packages {
+        if p.manifest.pythonDependencies.count > 0 {
+            return Err("$shown: the dependency `${p.manifest.name}` needs Python packages, which a project provides ([python-dependencies] in dovy.toml); make the script a project with `dovy new`")
+        }
+    }
+    unit.graph = graph
+    unit.fileScope.add(0)
+    var i = 0
+    var cDeps: List<CDep> = []
+    for p in graph.packages {
+        if i > 0 {
+            for f in sourcesIn(joinPath(p.root, "src"), p.name, false)? {
+                unit.files.add(f)
+                unit.fileScope.add(i)
+            }
+        }
+        let scope = Scope(p.name, packageName(p.manifest.name))
+        for d in p.deps {
+            scope.deps.add((d.0, graph.packages[d.1].name))
+        }
+        scope.migrated = p.manifest.migrated
+        scope.listed = true
+        scope.declared = p.manifest.name
+        let locked = p.locked
+        scope.version = locked?.version ?? p.manifest.version?.text()
+        scope.source = locked?.source
+        scope.commit = locked?.commit
+        scope.checksum = locked?.checksum
+        scope.license = p.manifest.license
+        unit.scopes.add(scope)
+        for d in p.manifest.cDependencies {
+            cDeps.add(d)
+        }
+        i += 1
+    }
+    unit.cLibs = cLibrariesLocked(lockPath, cDeps, how)?
+    return Ok(Unit)
 }
 
 // The bindings of the unit's imports from other languages, in the order

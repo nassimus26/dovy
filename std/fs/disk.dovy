@@ -131,6 +131,8 @@ internal shared class DiskState(faults: DiskFaults) {
     var data: Map<Int, Bytes> = [:]
     var synced: Map<Int, Bytes> = [:]
     var open: Map<Int, OpenFile> = [:]
+    // The advisory locks held, by descriptor: whether each is shared.
+    var locks: Map<Int, Bool> = [:]
     var lastInode = 0
     var lastFd = 2
     var random: u64 = u64(0x9e3779b97f4a7c15) ^ u64(faults.seed & 0x7fffffffffffffff)
@@ -159,6 +161,7 @@ internal shared class DiskState(faults: DiskFaults) {
         data = kept
         synced = kept
         open = [:]
+        locks = [:]
     }
 
     // `before` with some of the sectors of `now` written over it, and a
@@ -479,7 +482,25 @@ internal shared class DiskState(faults: DiskFaults) {
         return match op {
             11 -> {
                 let _ = open.remove(fd)
+                let _ = locks.remove(fd)
                 reply("")
+            }
+            55 -> {
+                if b != "x" and b != "s" {
+                    let _ = locks.remove(fd)
+                    return reply("1")
+                }
+                // A lock held the other way is given up first. Another
+                // open file of the same file holds it, unless both share.
+                let _ = locks.remove(fd)
+                for (other, shared) in locks {
+                    let theirs = open[other] ?? continue
+                    if other != fd and theirs.inode == f.inode and not (shared and b == "s") {
+                        return reply("0")
+                    }
+                }
+                locks[fd] = b == "s"
+                reply("1")
             }
             12 | 14 -> {
                 if not f.readable {

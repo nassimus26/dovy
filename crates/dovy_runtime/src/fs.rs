@@ -77,6 +77,11 @@ const CURRENT_DIR: i64 = 31;
 /// `a`, the arrivals of another signal (`os.signals`). Among the network's
 /// numbers, and answered before them.
 const SHUTDOWN_ASKED: i64 = 54;
+/// The advisory lock of the open file `a` (`File.tryLock`, `File.unlock`):
+/// `b` is `x` to take it alone, `s` to share it, `u` to give it back.
+/// Nothing waits: the result is "1", or "0" when another open file holds
+/// the lock.
+const LOCK: i64 = 55;
 /// A symbolic link at `a` to the path in `b` after its first byte, which is
 /// `d` when the link leads to a directory (Windows needs to be told).
 const SYMLINK: i64 = 32;
@@ -335,6 +340,9 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
             }
             job.push_int(sys::shutdown_asked());
         }
+    } else if op == LOCK {
+        // One call that never waits: on this fiber.
+        imp::lock(&mut job);
     } else if op == HUGE_PAGES {
         let advised = huge_pages(a);
         job.push(if advised { b"1" } else { b"0" });
@@ -439,6 +447,7 @@ mod imp {
         fn pread(fd: c_int, buf: *mut c_void, count: usize, offset: i64) -> isize;
         fn pwrite(fd: c_int, buf: *const c_void, count: usize, offset: i64) -> isize;
         fn fsync(fd: c_int) -> c_int;
+        fn flock(fd: c_int, how: c_int) -> c_int;
         fn ftruncate(fd: c_int, length: i64) -> c_int;
         #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
         fn posix_fallocate(fd: c_int, offset: i64, length: i64) -> c_int;
@@ -489,6 +498,7 @@ mod imp {
         pub const EXCL: i32 = 0o200;
         pub const CLOEXEC: i32 = 0o2000000;
         pub const ENOTEMPTY: i32 = 39;
+        pub const EWOULDBLOCK: i32 = 11;
         #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
         pub const DIRECT: i32 = 0o200000;
         #[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
@@ -507,6 +517,7 @@ mod imp {
         #[cfg(not(target_os = "freebsd"))]
         pub const CLOEXEC: i32 = 0x1000000;
         pub const ENOTEMPTY: i32 = 66;
+        pub const EWOULDBLOCK: i32 = 35;
         /// `O_DIRECT` on FreeBSD; macOS uses `F_NOCACHE` after opening.
         #[cfg(target_os = "freebsd")]
         pub const DIRECT: i32 = 0x10000;
@@ -967,6 +978,42 @@ mod imp {
         }
     }
 
+    /// `LOCK`: `flock`, whose lock belongs to the open file, so two opens
+    /// of one file exclude each other in one program as in two.
+    pub fn lock(job: &mut Job) {
+        let [fd, _] = numbers::<2>(job.a);
+        let Ok(fd) = c_int::try_from(fd) else {
+            job.status = OTHER * 10000 + 9;
+            return;
+        };
+        // SAFETY: `b` holds `b_len` bytes.
+        let how = if job.b_len == 0 { b'u' } else { unsafe { *job.b } };
+        // LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8.
+        let how = match how {
+            b'x' => 2 | 4,
+            b's' => 1 | 4,
+            _ => 8,
+        };
+        loop {
+            // SAFETY: `flock` takes any number as a descriptor.
+            if unsafe { flock(fd, how) } == 0 {
+                job.push(b"1");
+                return;
+            }
+            match errno() {
+                EINTR => {}
+                e if e == flags::EWOULDBLOCK => {
+                    job.push(b"0");
+                    return;
+                }
+                _ => {
+                    job.status = failed();
+                    return;
+                }
+            }
+        }
+    }
+
     /// The operations on an open file.
     unsafe fn on_fd(job: &mut Job) {
         let [fd, x] = numbers::<2>(job.a);
@@ -1173,6 +1220,8 @@ mod imp {
         fn SetFilePointerEx(h: Handle, distance: i64, new: *mut i64, method: u32) -> i32;
         fn SetEndOfFile(h: Handle) -> i32;
         fn FlushFileBuffers(h: Handle) -> i32;
+        fn LockFileEx(h: Handle, flags: u32, reserved: u32, low: u32, high: u32, at: *mut Overlapped) -> i32;
+        fn UnlockFileEx(h: Handle, reserved: u32, low: u32, high: u32, at: *mut Overlapped) -> i32;
         fn GetFileAttributesW(name: *const u16) -> u32;
         fn DeleteFileW(name: *const u16) -> i32;
         fn CreateDirectoryW(name: *const u16, security: *mut c_void) -> i32;
@@ -1933,6 +1982,46 @@ mod imp {
                 1 => GetStdHandle(STD_OUTPUT),
                 2 => GetStdHandle(STD_ERROR),
                 v => v as isize as Handle,
+            }
+        }
+    }
+
+    /// `LOCK`: one byte far past any file's end is locked, so the lock
+    /// stays advisory: a locked range itself cannot be read or written by
+    /// others on Windows.
+    pub fn lock(job: &mut Job) {
+        let [h, _] = numbers::<2>(job.a);
+        if h < 0 {
+            job.status = OTHER * 10000 + 6;
+            return;
+        }
+        let h = handle(h);
+        // SAFETY: `b` holds `b_len` bytes.
+        let how = if job.b_len == 0 { b'u' } else { unsafe { *job.b } };
+        let mut at = Overlapped::at(1 << 62);
+        // SAFETY: `h` is a handle the package opened and `at` lives
+        // through the call, which does not wait.
+        unsafe {
+            if how == b'x' || how == b's' {
+                // LOCKFILE_FAIL_IMMEDIATELY 1, LOCKFILE_EXCLUSIVE_LOCK 2.
+                let flags = if how == b'x' { 3 } else { 1 };
+                // A lock held the other way is given up first, as `flock`
+                // does: Windows would refuse the handle its own range.
+                UnlockFileEx(h, 0, 1, 0, &mut at);
+                let mut at = Overlapped::at(1 << 62);
+                if LockFileEx(h, flags, 0, 1, 0, &mut at) != 0 {
+                    job.push(b"1");
+                } else if matches!(GetLastError(), 33 | 997) {
+                    // ERROR_LOCK_VIOLATION, ERROR_IO_PENDING.
+                    job.push(b"0");
+                } else {
+                    job.status = failed();
+                }
+            } else if UnlockFileEx(h, 0, 1, 0, &mut at) != 0 || GetLastError() == 158 {
+                // 158: it was not locked.
+                job.push(b"1");
+            } else {
+                job.status = failed();
             }
         }
     }

@@ -369,14 +369,7 @@ fun sysrootOf(triple: String): Result<String?, String> {
         let lib = "/usr/lib/$arch-linux-musl"
         let include = "/usr/include/$arch-linux-musl"
         if isFile(joinPath(lib, "crt1.o")) and fs.isDirectory(include) {
-            let usr = joinPath(component, "usr")
-            match fs.createDir(usr, parents = true) {
-                Err(e) -> return Err("cannot create $usr: ${e.message}")
-                else   -> {}
-            }
-            linkDir(include, joinPath(usr, "include"))?
-            linkDir(lib, joinPath(usr, "lib"))?
-            return Ok(component)
+            return cacheLocked { muslSysroot(component, include, lib) }
         }
     } else if triple.endsWith("windows-gnu") {
         system = fs.isDirectory("/usr/$arch-w64-mingw32/lib")
@@ -385,6 +378,18 @@ fun sysrootOf(triple: String): Result<String?, String> {
         return Ok(null)
     }
     return Err("no sysroot for $name: put the target's C library and headers in $component, or point $variable at them${sysrootHint(triple)}")
+}
+
+// The sysroot of two links, at `component`.
+fun muslSysroot(component: String, include: String, lib: String): Result<String?, String> {
+    let usr = joinPath(component, "usr")
+    match fs.createDir(usr, parents = true) {
+        Err(e) -> return Err("cannot create $usr: ${e.message}")
+        else   -> {}
+    }
+    linkDir(include, joinPath(usr, "include"))?
+    linkDir(lib, joinPath(usr, "lib"))?
+    return Ok(component)
 }
 
 fun linkDir(to: String, at: String): Result<Unit, String> {

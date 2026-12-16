@@ -39,7 +39,14 @@ pub fn run(args: &FmtArgs) -> Result<ExitCode, Failure> {
     let mut errors = 0;
     for f in &files {
         let text = std::fs::read_to_string(f).map_err(|e| format!("cannot read {}: {e}", f.display()))?;
-        match dovy_syntax::format::format(&text) {
+        // A file outside every project may be a script, with statements
+        // at its top (18.7): it is formatted as one when it is not a file
+        // of declarations.
+        let mut formatted = dovy_syntax::format::format(&text);
+        if formatted.is_err() && crate::project::find_root(f).is_err() {
+            formatted = dovy_syntax::format::format_snippet(&text);
+        }
+        match formatted {
             Ok(out) if out == text => {}
             Ok(out) => {
                 unformatted.push(f.display().to_string());

@@ -6,7 +6,8 @@
 // after `--` going to the program; and a new project that prints a
 // greeting.
 
-import driver.{dependencyPaths, dependencyTree, packageName, removeAll, targetName, targetsReport, workspaceMembers}
+import codegen.{cacheKey}
+import driver.{dependencyPaths, dependencyTree, dovyHome, packageName, removeAll, targetName, targetsReport, workspaceMembers}
 import fs
 import os
 
@@ -91,15 +92,125 @@ internal fun runCommand(args: List<String>): Int {
     return status
 }
 
+// How long a kept build may go unused before it is removed, and how old
+// the record of its last use may get before a run writes it again, in
+// nanoseconds.
+const KEPT_UNUSED = 30 * 24 * 3600 * 1000000000
+const KEPT_USED = 24 * 3600 * 1000000000
+
+// Where the build of a script is kept between runs (chapter 18.7,
+// crates/dovy_cli/src/scripts.rs): the executable, the record of what it
+// was built from, and the key of the build asked for now.
+class KeptScript(all: String, dir: String, internal exe: String, key: String) {
+    let record = fs.join(dir, "fingerprint")
+
+    // The record of the executable as it is: the key, its size and time.
+    fun recorded(): String = "$key\n${fs.size(exe).ok() ?? -1} ${fs.modified(exe).ok() ?? -1}\n"
+
+    // Whether the build kept is the build asked for.
+    internal fun fresh(): Bool {
+        if not fs.exists(exe) or (fs.readText(record).ok() ?? "") != recorded() {
+            return false
+        }
+        // Say now and then that it is still used.
+        let used = fs.modified(record).ok() ?? 0
+        if __wallNanos() - used > KEPT_USED {
+            let _ = fs.writeText(record, recorded())
+        }
+        return true
+    }
+
+    // Keep the executable just built at `built`, put in place by a
+    // rename so that a run that starts meanwhile finds a whole one.
+    // Nothing is kept when the cache cannot be written.
+    internal fun keep(built: String) {
+        if fs.createDir(dir, parents = true).ok() == null {
+            return
+        }
+        let fresh = "$exe.${__wallNanos()}"
+        let bytes = fs.readBytes(built).ok() ?? return
+        if fs.writeBytes(fresh, bytes).ok() != null and fs.setMode(fresh, 0o755).ok() != null and fs.rename(fresh, exe).ok() != null {
+            let _ = fs.writeText(record, recorded())
+            keptSweep(all, dir)
+        } else {
+            let _ = fs.remove(fresh)
+        }
+    }
+}
+
+// Remove the builds under `all` not used for `KEPT_UNUSED`, except `keep`.
+fun keptSweep(all: String, keep: String) {
+    for name in fs.list(all).ok() ?? [] {
+        let dir = fs.join(all, name)
+        if dir != keep and __wallNanos() - (fs.modified(fs.join(dir, "fingerprint")).ok() ?? 0) > KEPT_UNUSED {
+            removeAll(dir)
+        }
+    }
+}
+
+// Where `dovyc run` keeps the build of the single file `request` names,
+// or null for a project and where builds are not told by a fingerprint
+// (`DOVY_FINGERPRINT=0`). The key covers this compiler, the options, the
+// `DOVY_*` settings that change a build, the runtime library, and the
+// text of every file of the unit: the script, its dependencies, the
+// standard packages and the prelude.
+fun keptScript(request: BuildRequest): KeptScript? {
+    if not request.path.endsWith(".dovy") or os.env("DOVY_FINGERPRINT") == "0" {
+        return null
+    }
+    let unit = watchedUnit(request, false).ok() ?? return null
+    let me = os.executablePath() ?? return null
+    var parts = ["dovyc script 1", me, "${fs.size(me).ok() ?? -1}", "${fs.modified(me).ok() ?? -1}", os.target(), "${request.release}", "cpu ${request.cpu}", request.prelude, request.runtime]
+    for name in ["DOVY_MIXED", "DOVY_NATIVE", "DOVY_MIR_TEXT", "DOVY_DIRECT_IR", "DOVY_UNITS", "DOVY_UNIT_MIN", "DOVY_LINKER", "DOVY_CLANG", "DOVY_LLVM"] {
+        parts.add("$name=${os.env(name) ?? "-"}")
+    }
+    for name in fs.list(request.runtime).ok() ?? [] {
+        let path = fs.join(request.runtime, name)
+        if not fs.isDirectory(path) {
+            parts.add("$name ${fs.size(path).ok() ?? -1} ${fs.modified(path).ok() ?? -1}")
+        }
+    }
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy"] {
+        parts.add(fs.readText(fs.join(request.prelude, name)).ok() ?? "")
+    }
+    var script = ""
+    for f in unit.files {
+        if f.script {
+            script = f.path
+        }
+        parts.add(f.path)
+        parts.add(f.text)
+    }
+    if script == "" {
+        return null
+    }
+    let all = fs.join(fs.join(dovyHome(), "cache"), "scripts")
+    let dir = fs.join(all, cacheKey([script]).__slice(0, 32))
+    let name = if os.target().contains("windows") then "${unit.name}.exe" else unit.name
+    return KeptScript(all, dir, fs.join(dir, name), cacheKey(parts))
+}
+
 fun built(request: BuildRequest, scratch: String, program: List<String>): Int {
-    let exe = match buildProgram(request, scratch) {
-        Ok(path) -> path
-        Err(e)   -> {
-            // "" for errors already reported.
-            if e != "" {
-                printError("error: $e")
+    // A single file is built where this run builds, and its build is
+    // kept for the next run (18.7).
+    let kept = keptScript(request)
+    var exe = ""
+    if kept != null and kept.fresh() {
+        exe = kept.exe
+    } else {
+        exe = match buildProgram(request, scratch) {
+            Ok(path) -> path
+            Err(e)   -> {
+                // "" for errors already reported.
+                if e != "" {
+                    printError("error: $e")
+                }
+                return 1
             }
-            return 1
+        }
+        // A build that gave warnings is not kept, so that they show again.
+        if kept != null and not request.warned {
+            kept.keep(exe)
         }
     }
     // `dovy run` runs in the `dev` profile unless one is chosen (24.3).

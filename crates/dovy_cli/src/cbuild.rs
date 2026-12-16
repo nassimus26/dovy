@@ -39,6 +39,9 @@ pub fn build(
     if deps.iter().all(|d| matches!(d.source, CSource::System(_))) {
         return Ok(out);
     }
+    // A library is built once in the cache, for every project that names
+    // it: one `dovy` at a time.
+    let _cache = crate::cachelock::hold();
     // Libraries are built for the target, with its toolchain (chapter 23.4).
     let tc = crate::toolchain::for_target(triple)?;
     for d in deps {

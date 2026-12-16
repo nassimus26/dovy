@@ -182,9 +182,16 @@ Status: implemented in `dovy test` (`crates/dovy_cli/src/docexamples.rs`) and in
   - A top-level `let` or `var` is a local of that body. Functions and types declared in the script cannot see it; they take what they need as parameters, or the script uses `const` and `lazy let` as any file does.
   - Declarations may come before or after the statements that use them.
   - A file with both a `main` and top-level statements is an error. A file of a project is never a script, so a package cannot depend on the order of its files.
-  - Dependencies are declared in a leading comment block, one per line in the form of the manifest: `//! dep: http = "2.1"`. They are locked next to the script in `file.dovy.lock` on first run.
-  - A script is compiled and cached like a dev build, so the second run starts at once.
-  - Status: implemented for `dovy run`, `build` and `check` on a single file, with the `#!` line read as a comment. Not yet: the dependency block, `dovy fmt` on a script, and reuse of the previous build.
+  - **Dependencies** are declared in the comments at the top of the file, one per line, each written as an entry of the manifest's `[dependencies]` ([12.3](12-modules-and-packages.md#123-the-manifest)): `//! dep: http = "2.1"`, `//! dep: utils = { path = "../utils" }`.
+    - The top of the file is its `#!` line, blank lines and comments, up to the first line of code. A `//! dep:` line further down is an error, since it would declare nothing.
+    - They are resolved as a project's are, with paths starting at the file's directory, and locked next to the script in `file.dovy.lock` on first run. Commit the lock file with the script.
+    - The script imports their packages under the key of each line. A file with a `main` run by itself may declare dependencies the same way.
+    - A line that is not one entry, a key declared twice and a key that is not an import name are errors, reported with the script's name and the line.
+    - Dependencies on Python packages are a project's: a script that reaches one through a dependency is told to become a project.
+    - `dovy build`, `dovy check`, `dovy run --watch` and the language server read the same lines.
+  - **The second run starts at once.** `dovy run file.dovy` keeps the executable it built, with the fingerprint of everything it was built from ([18.10](#1810-build-cache)): the next run of the file, unchanged, with the same options and the same compiler, starts that executable without checking or building. A change to the script, to a dependency or to an option builds again and replaces what was kept. A build that gave warnings is not kept, so they show again. The builds are in `~/.dovy/cache/scripts`, one per script; one not used for thirty days is removed, and `dovy cache clean` removes them all.
+  - `dovy fmt file.dovy` formats a script: a file outside every project that is not a file of declarations is formatted with its statements.
+  - Status: implemented for `dovy run`, `build`, `check` and `fmt` on a single file, in both compilers, with the `#!` line read as a comment; tested by the `selfhost_unit` test `dovyc_runs_scripts_with_dependencies_as_dovy_does` (a path dependency, its lock file, each mistake, the build kept and replaced, formatting). Each compiler keeps its own builds.
 - **Notebooks.** `dovy jupyter install` registers a Jupyter kernel. Each cell is compiled with Cranelift together with the cells before it: imports gathered once, declarations kept by name (a later one replaces an earlier one), each cell's statements inside the scope of the one before so a name may be bound again, and the value of a cell's last expression shown through `jupyter.show` (a type implementing `jupyter.Rich` shows itself as HTML, SVG or an image). A cell that fails is not kept. Status: implemented, with the cells before the new one run again with their output hidden; not yet: one process kept between cells through the REPL's JIT, so each cell runs once.
 - **`dovy run --watch`** builds and starts the program, and builds and starts it again whenever a file of it changes: the loop of working on a service.
   - What is watched: every source file of the program (the project's, its dependencies' and the standard library's), `dovy.toml`, and the files under `config/` and `migrations/`. They are read again four times a second, so no editor or file system has to say that it wrote.
@@ -220,6 +227,10 @@ Status: `import openapi` is implemented (`run/openapi_import.dovy`). Not read ye
 ## 18.10 Build cache
 
 Compilation results are cached by content hash, per function where possible. The cache is shared between projects on one machine and can be shared across a team through a remote store. A clean checkout of an already-built commit builds from cache.
+
+Several `dovy` may run at once, in two terminals or as the members of a workspace built together ([12.6](12-modules-and-packages.md#126-workspaces)). What they share, the downloaded packages, the C libraries built from source, the interpreters and the toolchains under `~/.dovy`, is changed by one at a time: each takes the lock of `~/.dovy/.lock` for the steps that may write there and gives it back before compiling. One that waits more than a second says so (`Waiting for another dovy that is using ...`). A project without dependencies shares nothing and never waits. Where the directory cannot be written or the file system has no locks, the build goes on without one.
+
+Reports are coloured when standard error is a terminal, never when `NO_COLOR` is set, and also when `CLICOLOR_FORCE` is set to anything but `0`, for output that goes through a pipe to something that shows colours.
 
 ## 18.11 Supply-chain safety
 

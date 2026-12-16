@@ -5,6 +5,7 @@
 
 mod api;
 mod bench;
+mod cachelock;
 mod cbom;
 mod cbuild;
 mod changed;
@@ -24,6 +25,7 @@ mod fmt;
 mod jupyter;
 mod link;
 mod lsp;
+mod members;
 mod migrate;
 mod mirmutant;
 mod mirtext;
@@ -34,6 +36,7 @@ mod publish;
 mod pystubs;
 mod python;
 mod sbom;
+mod scripts;
 mod sign;
 mod size;
 mod stdlib;
@@ -104,6 +107,21 @@ enum Command {
     Check {
         /// A `.dovy` file, or a directory inside a project.
         path: Option<PathBuf>,
+        /// Check the members of these groups of the workspace (chapter
+        /// 12.6): names separated by commas, or `all`.
+        #[arg(long, value_name = "GROUP[,GROUP]")]
+        group: Option<String>,
+        /// Check one member of the workspace, by its directory or name.
+        #[arg(short = 'p', long = "package", value_name = "MEMBER")]
+        package: Option<String>,
+        /// How many members of a workspace are worked on at once; the
+        /// default is one for each processor.
+        #[arg(short = 'j', long, value_name = "N")]
+        jobs: Option<usize>,
+        /// The member this `dovy` was started for by the `dovy` working on
+        /// the workspace.
+        #[arg(long, hide = true, value_name = "DIR")]
+        member: Option<PathBuf>,
         /// Check again whenever a file changes, re-checking only the
         /// function bodies the change affects.
         #[arg(long)]
@@ -426,6 +444,14 @@ struct BuildArgs {
     /// In a workspace, this one member, by its directory, path or name.
     #[arg(short = 'p', long = "package", value_name = "MEMBER")]
     package: Option<String>,
+    /// How many members of a workspace are worked on at once; the
+    /// default is one for each processor.
+    #[arg(short = 'j', long, value_name = "N")]
+    jobs: Option<usize>,
+    /// The member this `dovy` was started for by the `dovy` working on
+    /// the workspace.
+    #[arg(long, hide = true, value_name = "DIR")]
+    member: Option<PathBuf>,
 }
 
 /// What code generation does beyond the build mode.
@@ -480,22 +506,15 @@ fn command(cli: Cli) -> ExitCode {
         }),
         Command::Run { build: args, watch: true, args: program_args } => watchrun::run(&args, &program_args),
         Command::Run { build: args, args: program_args, .. } => {
+            KEEPS_SCRIPTS.store(true, std::sync::atomic::Ordering::Relaxed);
             let code = build(&args, true).and_then(|outputs| run(&outputs[0], &program_args));
             let _ = std::fs::remove_dir_all(run_dir());
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
-        Command::Check { path, watch: true, .. } => watch(path.as_deref()),
-        Command::Check { path, watch: false, json: true, .. } => fix::check_json(path.as_deref()),
-        Command::Check { path, watch: false, effects, json: false } => {
-            if let Some(name) = &effects {
-                dovy_hir::effects::request_report(name);
-            }
-            let checked = frontend(path.as_deref(), &std::env::temp_dir());
-            if let Some(text) = dovy_hir::effects::take_report() {
-                print!("{text}");
-            }
-            checked.map(|_| ExitCode::SUCCESS)
+        Command::Check { path, group, package, jobs, member, watch, effects, json } => {
+            let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
+            check(path.as_deref(), chosen, watch, effects.as_deref(), json)
         }
         Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
@@ -1320,32 +1339,112 @@ pub(crate) fn workspace_members(
     Ok(Some(members))
 }
 
+/// `dovy check`: one project or file, or the selected members of a
+/// workspace (12.6), each checked as if by `dovy check <member>` and
+/// named on standard error before its problems. `--watch` and `--json`
+/// follow one program: in a workspace they take one member.
+fn check(
+    path: Option<&Path>,
+    (group, package, jobs, member): (Option<&str>, Option<&str>, Option<usize>, Option<&Path>),
+    watching: bool,
+    effects: Option<&str>,
+    json: bool,
+) -> Result<ExitCode, Failure> {
+    let one = |path: Option<&Path>| -> Result<ExitCode, Failure> {
+        if watching {
+            return watch(path);
+        }
+        if json {
+            return fix::check_json(path);
+        }
+        if let Some(name) = effects {
+            dovy_hir::effects::request_report(name);
+        }
+        let checked = frontend(path, &std::env::temp_dir());
+        if let Some(text) = dovy_hir::effects::take_report() {
+            print!("{text}");
+        }
+        checked.map(|_| ExitCode::SUCCESS)
+    };
+    // One member, for the `dovy` checking the workspace.
+    let alone = |m: &Path| match one(Some(m)) {
+        Err(Failure::Message(e)) => {
+            eprintln!("error: {}: {e}", m.display());
+            Err(Failure::Reported)
+        }
+        other => other,
+    };
+    if let Some(m) = member {
+        return alone(m);
+    }
+    let Some(members) = workspace_members(path, group, package)? else {
+        return one(path);
+    };
+    if let [member] = members.as_slice() {
+        return one(Some(member));
+    }
+    if watching || json {
+        let option = if watching { "--watch" } else { "--json" };
+        return Err(
+            format!("`dovy check {option}` follows one program; choose a member of the workspace with `-p`").into()
+        );
+    }
+    let jobs = members::jobs(jobs, members.len());
+    let mut ok = true;
+    if jobs > 1 {
+        ok = members::each(&members, jobs, |m| Some(format!("Checking {}", m.display())))?;
+    } else {
+        for m in members {
+            eprintln!("Checking {}", m.display());
+            ok &= alone(&m).is_ok();
+        }
+    }
+    if ok { Ok(ExitCode::SUCCESS) } else { Err(Failure::Reported) }
+}
+
 /// `dovy build`: one project or file, or the selected members of a
 /// workspace, each built as if by `dovy build <member>`.
 fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
+    // One member, for the `dovy` building the workspace.
+    if let Some(m) = &args.member {
+        let mut one = args.clone();
+        one.path = Some(m.clone());
+        (one.group, one.package, one.member) = (None, None, None);
+        return match build_recorded(&one) {
+            Err(Failure::Message(e)) => {
+                eprintln!("error: {}: {e}", m.display());
+                Err(Failure::Reported)
+            }
+            other => other,
+        };
+    }
     let Some(members) = workspace_members(args.path.as_deref(), args.group.as_deref(), args.package.as_deref())? else {
         return build_recorded(args);
     };
     if args.output.is_some() && members.len() > 1 {
         return Err("`-o` names one output; build one member with `-p`".to_string().into());
     }
-    let mut outputs = Vec::new();
-    let mut failed = false;
+    let jobs = members::jobs(args.jobs, members.len());
+    if jobs > 1 {
+        // Each member says what it built.
+        return if members::each(&members, jobs, |_| None)? { Ok(Vec::new()) } else { Err(Failure::Reported) };
+    }
+    // Each member says what it built when it is done, so the output is
+    // the same however many are built at once.
+    let mut ok = true;
     for m in members {
         let mut one = args.clone();
-        one.path = Some(m.clone());
-        one.group = None;
-        one.package = None;
-        match build_recorded(&one) {
-            Ok(out) => outputs.extend(out),
-            Err(Failure::Reported) => failed = true,
-            Err(Failure::Message(e)) => {
-                eprintln!("error: {}: {e}", m.display());
-                failed = true;
+        one.member = Some(m);
+        match build_selected(&one) {
+            Ok(outputs) => {
+                for out in outputs {
+                    eprintln!("Built {}", out.display());
+                }
             }
+            Err(_) => ok = false,
         }
     }
-    if failed { Err(Failure::Reported) } else { Ok(outputs) }
+    if ok { Ok(Vec::new()) } else { Err(Failure::Reported) }
 }
 
 /// One build, with `--cluster-manifest` the manifest of the program just
@@ -1362,6 +1461,11 @@ fn build_recorded(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
     }
     Ok(outputs)
 }
+
+/// Whether the build of a single file is kept for the next run (18.7):
+/// for `dovy run`, not for what watches or debugs, which builds where
+/// it can rename and inspect what it built.
+static KEEPS_SCRIPTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Build the program, or the C library, and say what was written: the
 /// executable, or the library's files.
@@ -1433,6 +1537,15 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
     {
         return Ok(vec![planned]);
     }
+    // A single file `dovy run` runs is built where this process builds,
+    // and its build is kept for the next run (18.7).
+    let keeps = for_run && KEEPS_SCRIPTS.load(std::sync::atomic::Ordering::Relaxed);
+    let kept = if keeps { scripts::kept(args, &unit) } else { None };
+    if let Some(kept) = &kept
+        && kept.fresh()
+    {
+        return Ok(vec![kept.exe.clone()]);
+    }
     let program = check_and_lower(&unit, None)?;
     if args.cpu.as_deref() == Some("native") && targets::cross() {
         return Err("`--cpu native` is this machine's processor; name one for another target".to_string().into());
@@ -1489,6 +1602,11 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         && !WARNED.with(|w| w.get())
     {
         stamp.write(&exe);
+    }
+    if let Some(kept) = &kept
+        && !WARNED.with(|w| w.get())
+    {
+        kept.keep(&exe);
     }
     eprint!("{}", timings::report(&unit.name));
     if let Some(path) = &extra.explain {

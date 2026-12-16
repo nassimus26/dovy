@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Advisory file locks (chapter 17.10): `File.lock`, `File.tryLock` and
+// `File.unlock`. A lock belongs to an open file: one holder alone or
+// several sharing, a wait that parks and can be bounded, and a lock given
+// back by closing. The simulated disk keeps the same rules.
+
+import fs
+import os
+
+fun main(): Result<Unit, fs.IoError> {
+    let path = fs.join(os.tempDir(), "dovy-lock-${__wallNanos()}.lock")
+    locks(path)?
+    let _ = fs.remove(path)
+    print("simulated")
+    return fs.SimDisk().run { locks("/held.lock") }
+}
+
+fun locks(path: String): Result<Unit, fs.IoError> {
+    let a = fs.File.update(path)?
+    let b = fs.File.update(path)?
+    print("alone: ${a.tryLock()?} ${b.tryLock()?} ${b.tryLock(shared = true)?}")
+    a.unlock()?
+    print("shared: ${a.tryLock(shared = true)?} ${b.tryLock(shared = true)?} ${a.tryLock()?}")
+    b.unlock()?
+    print("upgrade: ${a.tryLock()?}")
+    // Waiting parks, and ends when the holder gives the lock back.
+    let waiter = async { waited(path) }
+    sleep(20ms)
+    print("holder lets go")
+    a.unlock()?
+    let _ = await waiter
+    // A wait can be bounded.
+    a.lock()?
+    let late = timeout(30ms) { b.lock() }
+    print("bounded: ${late == null}")
+    // Closing gives the lock back.
+    a.close()
+    print("after close: ${b.tryLock()?}")
+    b.close()
+    return Ok(Unit)
+}
+
+// A fiber with its own open file waits for the lock.
+fun waited(path: String): Result<Unit, fs.IoError> {
+    let mine = fs.File.update(path)?
+    mine.lock()?
+    print("waiter has it")
+    mine.close()
+    return Ok(Unit)
+}

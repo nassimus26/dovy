@@ -281,15 +281,18 @@ db = ["db/*"]
 default = ["drivers"]
 ```
 
-`dovy build --group drivers` builds and `dovy test --group kafka` tests the members of one group, `--group a,b` several, `--group all` every member, and `-p <member>` one member. A group lists members by path, and paths may end in `*`. Without `--group` or `-p`, a build covers `default` if it is declared, and every member otherwise. A member a group needs that is outside the group is built as its dependency, not as a target. Dovy's own repository uses this to build by module: the language (`core`, built by Cargo) never builds the database, the UI or the AI framework, each of which is a group (`db`, `ui`, `ai`) that `build.sh` builds only when named, and a module depends only on `core` and the modules it declares ([Building by module](../docs/03-building-by-module.md)).
+`dovy build --group drivers` builds, `dovy test --group kafka` tests and `dovy check --group db` checks the members of one group, `--group a,b` several, `--group all` every member, and `-p <member>` one member. A group lists members by path, and paths may end in `*`. Without `--group` or `-p`, a build covers `default` if it is declared, and every member otherwise. `dovy check` names each member (`Checking <member>`) before its problems, checks every one even after one fails, and fails if any did; `--watch` and `--json` follow one program, so in a workspace they take one member (`-p`).
+
+Members are built and checked several at once, one for each processor unless `--jobs N` (`-j N`) says otherwise. Each member is still built as if alone, and what it prints is held until the members before it have printed theirs, so the output and the result are the same whatever the number of jobs and whichever member finishes first. A failing member does not stop the others. What the members share on the machine, the downloads and the C libraries built in `~/.dovy`, is changed by one of them at a time ([18.10](18-tooling.md#1810-build-cache)). A member a group needs that is outside the group is built as its dependency, not as a target. Dovy's own repository uses this to build by module: the language (`core`, built by Cargo) never builds the database, the UI or the AI framework, each of which is a group (`db`, `ui`, `ai`) that `build.sh` builds only when named, and a module depends only on `core` and the modules it declares ([Building by module](../docs/03-building-by-module.md)).
 
 - Status:
   - Done:
     - `[workspace] members` and `[workspace.groups]`, with paths ending in `*` and groups that name other groups.
-    - `dovy build`, `dovy test` and `dovy run` take `--group a,b`, `--group all` and `-p <member>` (by directory, path or package name). In a workspace without a package of its own, a build covers `default`, or every member.
+    - `dovy build`, `dovy test`, `dovy check` and `dovy run` take `--group a,b`, `--group all` and `-p <member>` (by directory, path or package name). In a workspace without a package of its own, a build covers `default`, or every member.
+    - Members build and check in parallel (`--jobs N`, by default one for each processor), with the same output in the same order as one at a time; each says what it built when it is done.
     - Each member builds as if built alone, so a member outside the group is built as a dependency. A package without `src/main.dovy` is checked rather than linked.
     - This repository's `dovy.toml` declares one group per module (`drivers`, `kafka`, `keystores`, `db`, `ui`, `ai`), and `build.sh` builds the compiler (`core`) and then the modules named, tests them with `--test`, and lists them with `--list`. `DOVY_MODULES` limits which modules `cargo test` covers, and a test checks that each module's packages depend only on `core` and the modules it declares.
-  - Not yet: one lock file and one build cache for the whole workspace (each member keeps its own), `dovy check --group`, and members building in parallel.
+  - Not yet: one lock file and one build cache for the whole workspace (each member keeps its own), and `dovy test` over several members at once (its members are tested one after the other, each with its own `--jobs`).
 
 ## 12.7 Features and conditional compilation
 

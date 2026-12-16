@@ -141,7 +141,6 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
         ));
     }
     let manifest = dovy_pkg::manifest::parse(&text, root)?;
-    check_toolchain(&manifest)?;
     for d in manifest.dependencies.iter().chain(&manifest.dev_dependencies) {
         if root.join("src").join(&d.key).is_dir() {
             return Err(format!(
@@ -150,8 +149,25 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
             ));
         }
     }
-    let lock_path = root.join("dovy.lock");
-    let old = std::fs::read_to_string(&lock_path).ok();
+    graph_of(root, &manifest, &root.join("dovy.lock"), opts)
+}
+
+/// The graph of `manifest`, whose paths start at `root`, resolved and
+/// locked in the file at `lock_path`: a project's `dovy.lock`, or the
+/// lock file beside a script that declares dependencies (18.7).
+fn graph_of(
+    root: &Path,
+    manifest: &dovy_pkg::manifest::Manifest,
+    lock_path: &Path,
+    opts: &DepOptions,
+) -> Result<dovy_pkg::resolve::Graph, String> {
+    let lock_name = lock_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    check_toolchain(manifest)?;
+    // Resolving dependencies may download into the cache every project
+    // shares; a project without any shares nothing and waits for no one.
+    let alone = manifest.dependencies.is_empty() && manifest.dev_dependencies.is_empty();
+    let _cache = (!alone).then(crate::cachelock::hold);
+    let old = std::fs::read_to_string(lock_path).ok();
     let locked = match &old {
         Some(t) => dovy_pkg::lock::parse(t)?,
         None => Vec::new(),
@@ -167,7 +183,7 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
         update: opts.update.clone(),
         dev: opts.dev,
     };
-    let g = dovy_pkg::resolve::resolve(root, &manifest, &locked, &ropts)?;
+    let g = dovy_pkg::resolve::resolve(root, manifest, &locked, &ropts)?;
     for w in &g.warnings {
         eprintln!("warning: {w}");
     }
@@ -179,7 +195,7 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
     let mut lock = g.lock.clone();
     let whole = if !opts.dev && !manifest.dev_dependencies.is_empty() {
         let with_dev = dovy_pkg::resolve::Options { dev: true, ..ropts.clone() };
-        dovy_pkg::resolve::resolve(root, &manifest, &locked, &with_dev).ok()
+        dovy_pkg::resolve::resolve(root, manifest, &locked, &with_dev).ok()
     } else {
         None
     };
@@ -197,7 +213,7 @@ pub fn graph(root: &Path, opts: &DepOptions) -> Result<dovy_pkg::resolve::Graph,
     let new = dovy_pkg::lock::write_all(&lock, &foreign);
     let wanted = if opts.dev { !lock.is_empty() } else { !manifest.dependencies.is_empty() || old.is_some() };
     if wanted && old.as_deref() != Some(new.as_str()) {
-        std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+        std::fs::write(lock_path, new).map_err(|e| format!("cannot write {lock_name}: {e}"))?;
     }
     Ok(g)
 }
@@ -290,6 +306,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             packages: Vec::new(),
             package_only: false,
         };
+        add_script_dependencies(&mut unit, &path, triple, deps)?;
         crate::cimport::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
         crate::proto::add_bindings(&mut unit)?;
@@ -410,6 +427,77 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     Ok(unit)
 }
 
+/// The lock file of the script at `path`: beside it, with `.lock` after
+/// its whole name (`tool.dovy.lock`).
+pub fn script_lock(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    path.with_file_name(name)
+}
+
+/// The dependencies the single file of `unit` declares in the comments
+/// at its top (`//! dep: http = "2.1"`, chapter 18.7): resolved as a
+/// project's are, with paths starting at the file's directory, locked in
+/// `FILE.dovy.lock` beside it, and their packages added to the unit under
+/// the names the file imports. Dependencies on Python packages are a
+/// project's.
+fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &DepOptions) -> Result<(), String> {
+    let shown = unit.files[0].display.clone();
+    let lines = dovy_pkg::manifest::script_dependencies(&unit.files[0].text).map_err(|e| format!("{shown}: {e}"))?;
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let script = absolute(path);
+    let dir = script.parent().map(Path::to_path_buf).unwrap_or_default();
+    let manifest =
+        dovy_pkg::manifest::script_manifest(&unit.name, &lines, &dir).map_err(|e| format!("{shown}: {e}"))?;
+    let lock_path = script_lock(&script);
+    // A script is what runs: its dependencies' own tests are not built.
+    let opts = DepOptions { dev: false, ..deps.clone() };
+    let graph = graph_of(&dir, &manifest, &lock_path, &opts).map_err(|e| format!("{shown}: {e}"))?;
+    if let Some(p) = graph.packages.iter().find(|p| !p.manifest.python_dependencies.is_empty()) {
+        return Err(format!(
+            "{shown}: the dependency `{}` needs Python packages, which a project provides ([python-dependencies] in dovy.toml); make the script a project with `dovy new`",
+            p.manifest.name
+        ));
+    }
+    unit.file_scope = vec![0];
+    for (i, p) in graph.packages.iter().enumerate() {
+        if i > 0 {
+            let found = sources_in(&p.root.join("src"), &p.name, false)?;
+            unit.file_scope.extend(std::iter::repeat_n(i, found.len()));
+            unit.files.extend(found);
+        }
+        let deps = p.deps.iter().map(|(k, d)| (k.clone(), graph.packages[*d].name.clone())).collect();
+        unit.scopes.push(dovy_hir::ProjectScope {
+            prefix: p.name.clone(),
+            deps,
+            name: package_name(&p.manifest.name),
+            migrated: p.manifest.migrated,
+            python_module: false,
+        });
+    }
+    unit.c_libs = c_libraries_locked(&lock_path, &graph, triple, &opts)?;
+    unit.packages = graph
+        .packages
+        .iter()
+        .map(|p| {
+            let locked = p.locked.as_ref();
+            crate::sbom::Package {
+                name: p.manifest.name.clone(),
+                version: locked
+                    .and_then(|l| l.version.clone())
+                    .or_else(|| p.manifest.version.as_ref().map(|v| v.to_string())),
+                source: locked.map(|l| l.source.clone()),
+                commit: locked.and_then(|l| l.commit.clone()),
+                checksum: locked.and_then(|l| l.checksum.clone()),
+                license: p.manifest.license.clone(),
+            }
+        })
+        .collect();
+    Ok(())
+}
+
 /// Whether `dir` holds a `.dovy` file, at any depth.
 fn has_sources(dir: &Path) -> bool {
     std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| {
@@ -449,13 +537,22 @@ pub fn c_libraries(
     triple: &str,
     deps: &DepOptions,
 ) -> Result<crate::cimport::CLibs, String> {
+    c_libraries_locked(&root.join("dovy.lock"), graph, triple, deps)
+}
+
+/// `c_libraries`, with the lock file named: a script's is beside it.
+fn c_libraries_locked(
+    lock_path: &Path,
+    graph: &dovy_pkg::resolve::Graph,
+    triple: &str,
+    deps: &DepOptions,
+) -> Result<crate::cimport::CLibs, String> {
     let c_deps: Vec<_> = graph.packages.iter().flat_map(|p| p.manifest.c_dependencies.iter().cloned()).collect();
     let mut c_libs = crate::cimport::system_libs(&c_deps)?;
     if c_deps.iter().all(|d| matches!(d.source, dovy_pkg::manifest::CSource::System(_))) {
         return Ok(c_libs);
     }
-    let lock_path = root.join("dovy.lock");
-    let old = std::fs::read_to_string(&lock_path).unwrap_or_default();
+    let old = std::fs::read_to_string(lock_path).unwrap_or_default();
     let built = crate::cbuild::build(
         &c_deps,
         &dovy_pkg::lock::parse_foreign(&old)?,
@@ -470,7 +567,7 @@ pub fn c_libraries(
     foreign.extend(dovy_pkg::lock::parse_foreign(&old)?.into_iter().filter(|f| f.kind != "c"));
     let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);
     if new != old {
-        std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+        std::fs::write(lock_path, new).map_err(|e| format!("cannot write {}: {e}", lock_path.display()))?;
     }
     Ok(c_libs)
 }

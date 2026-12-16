@@ -1,0 +1,95 @@
+// The members of a workspace built or checked at once (12.6), as
+// crates/dovy_cli/src/members.rs does it.
+//
+// Each member is given to another `dovyc` of the same command line, so a
+// member is built exactly as `dovyc build MEMBER` builds it and nothing
+// of one build reaches another. What a member prints is held until the
+// members before it have printed theirs: the output reads the same
+// whatever finished first, and the same as with `--jobs 1`.
+
+import driver.colored
+import fs
+import os
+
+// How many members to work on at once: what `--jobs` says (`asked`, below
+// zero when it was not given), or one for each processor, and never more
+// than there are members.
+internal fun memberJobs(asked: Int, members: Int): Int {
+    let processors = if os.cpuCount() > 0 then os.cpuCount() else 4
+    let wanted = if asked >= 0 then asked else processors
+    let most = if members > 0 then members else 1
+    return if wanted < 1 then 1 else if wanted > most then most else wanted
+}
+
+// What one member said and how it ended, once one of the `slots` was
+// free for it.
+fun memberRun(
+    exe: String,
+    args: List<String>,
+    env: Map<String, String?>,
+    slots: Channel<Int>,
+): Result<os.Output, String> {
+    let slot = slots.receive() ?? 0
+    let ran = os.run(exe, args, env = env)
+    slots.send(slot)
+    return match ran {
+        Ok(out) -> Ok(out)
+        Err(e)  -> Err(e.message)
+    }
+}
+
+// Run the command `args` once for each of `members`, `jobs` at a time,
+// naming each with `--member`; `header`, when not empty, goes before the
+// member's path on a line before what the member said. Whether every
+// member succeeded.
+internal fun membersEach(
+    members: List<String>,
+    jobs: Int,
+    args: List<String>,
+    header: String,
+): Result<Bool, String> {
+    let exe = os.executablePath() ?? return Err("cannot find the running `dovyc`")
+    // The members write to a pipe: they colour what this process would.
+    var env: Map<String, String?> = [:]
+    if colored() {
+        env["CLICOLOR_FORCE"] = "1"
+    }
+    let slots = Channel<Int>(jobs)
+    var slot = 0
+    while slot < jobs {
+        slots.send(slot)
+        slot += 1
+    }
+    var tasks: List<Task<Result<os.Output, String>>> = []
+    for m in members {
+        var named = args
+        named.add("--member")
+        named.add(m)
+        let argv = named
+        let given = env
+        tasks.add(async { memberRun(exe, argv, given, slots) })
+    }
+    var ok = true
+    var i = 0
+    while i < members.count {
+        let ran = await tasks[i]
+        if header != "" {
+            printError("$header ${members[i]}")
+        }
+        match ran {
+            Ok(out) -> {
+                let _ = fs.stdout().write(out.stdout)
+                let _ = fs.stderr().write(out.stderr)
+                if not out.success {
+                    ok = false
+                }
+            }
+            Err(e)  -> {
+                printError("error: ${members[i]}: cannot start `dovyc`: $e")
+                ok = false
+            }
+        }
+        i += 1
+    }
+    return Ok(ok)
+}

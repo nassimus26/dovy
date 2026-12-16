@@ -1,0 +1,49 @@
+// One compiler at a time changes what every project shares: the
+// downloads and built C libraries of `~/.dovy/cache`, the toolchains and
+// the tools (18.10). Several run at once when the members of a workspace
+// are built together, or in two terminals; each takes the lock of
+// `~/.dovy/.lock` around the steps that may write there and gives it back
+// before compiling, which shares nothing (crates/dovy_cli/src/cachelock.rs).
+
+import fs
+
+// Set around a step that holds the lock, so that a step it calls, here
+// or in a task it starts, does not wait for it again.
+lazy let cacheHeld = ContextKey<Bool>()
+
+// `body` with the lock held. Where the directory cannot be written, or
+// the system has no file locks, the step goes on without one, as it did
+// before there was a lock.
+internal fun cacheLocked<R>(body: () -> R): R {
+    if cacheHeld.get() != null {
+        return body()
+    }
+    let file = cacheLockTaken()
+    let result = cacheHeld.with(true, body)
+    if file != null {
+        file.close()
+    }
+    return result
+}
+
+fun cacheLockTaken(): fs.File? {
+    let home = dovyHome()
+    if not fs.isDirectory(home) and fs.createDir(home, parents = true).ok() == null {
+        return null
+    }
+    let file = fs.File.append(joinPath(home, ".lock")).ok() ?? return null
+    // Most holders are done in a moment, as when the members of a
+    // workspace start together: only a longer wait is worth a line.
+    let quiet = timeout(1s) { file.lock().ok() != null }
+    if quiet == true {
+        return file
+    }
+    if quiet == null {
+        let _ = fs.stderr().writeLine("Waiting for another dovy that is using $home")
+        if file.lock().ok() != null {
+            return file
+        }
+    }
+    file.close()
+    return null
+}
