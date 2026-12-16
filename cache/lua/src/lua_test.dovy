@@ -54,3 +54,28 @@ test "tables, strings and the standard library" {
     assert runLua("return tonumber('0x10'), tonumber('  12  '), tonumber('z', 36), tonumber('abc'), tostring(12.0)") == "16 12 35 nil 12"
     assert runLua("return math.floor(3.7), math.max(1, 5, 3), math.min(2, -1), math.abs(-2)") == "3 5 -1 2"
 }
+
+fun runScript(src: String): String {
+    let i = Interp()
+    openScriptLibs(i)
+    return match i.run(src.bytes()) {
+        Ok(r) -> r.map { text(toLuaString(it)) }.join(" ")
+        Err(e) -> "error: ${e.message}"
+    }
+}
+
+test "the libraries Redis adds: bit, cjson, cmsgpack, SHA1" {
+    assert sha1Hex("fake-script".bytes()) == "505e4245f0866b60552741b3cce9a0c3d3b66a87"
+    assert sha1Hex(Bytes.empty()) == "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+    assert sha1Hex("a".repeat(1000).bytes()) == "291e9a6c66994949b57ba5e650361e98fc36b1ba"
+    assert runScript("return bit.band(0xff, 0x0f), bit.bor(1, 2, 4), bit.bxor(5, 3), bit.bnot(0)") == "15 7 6 -1"
+    assert runScript("return bit.lshift(1, 31), bit.rshift(-1, 28), bit.arshift(-256, 4), bit.tohex(255), bit.tohex(-1, -4)") == "-2147483648 15 -16 000000ff FFFF"
+    assert runScript("return bit.tobit(4294967297), bit.rol(1, 33), bit.ror(1, 1), bit.bswap(0x12345678)") == "1 2 -2147483648 2018915346"
+    assert runScript("return cjson.encode({1, 2, 'a/b', {x = true}})") == "[1,2,\"a\\/b\",{\"x\":true}]"
+    assert runScript("local t = cjson.decode('{\"a\":[1,2.5,null,\"\\\\u00e9\"],\"b\":false}') return t.a[1], t.a[2], t.a[3] == cjson.null, t.a[4], t.b") == "1 2.5 true é false"
+    assert runScript("return cjson.encode(cjson.decode('[]')), cjson.encode({})") == "{} {}"
+    assert runScript("local ok, e = pcall(cjson.decode, '{') return ok") == "false"
+    assert runScript("local m = cmsgpack.unpack('\\129\\164name\\163Joe') return m.name") == "Joe"
+    assert runScript("local a, b, c = cmsgpack.unpack(cmsgpack.pack({1, 2, 3}, 'x', -300)) return a[3], b, c") == "3 x -300"
+    assert runScript("local t = cmsgpack.unpack(cmsgpack.pack({k = 1.5, n = 70000})) return t.k, t.n") == "1.5 70000"
+}

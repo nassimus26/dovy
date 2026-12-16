@@ -9,6 +9,7 @@
 // `INFO` shows.
 
 import sync.{Atomic}
+import dovylua.{sha1Hex}
 
 // The version this server reports to clients that check Redis's.
 pub const REDIS_VERSION: String = "7.4.0"
@@ -179,6 +180,7 @@ pub shared class Store(databases: Int = 16) {
     var versions: Map<WatchKey, Int> = Map()
     var watchers: Map<WatchKey, Int> = Map()
     var scripts: Map<String, CacheScript> = Map()
+    var luaState: ScriptState = ScriptState()
     var config: Map<String, String> = defaultConfig()
     var evicted = 0
     var commands = 0
@@ -385,10 +387,10 @@ pub shared class Store(databases: Int = 16) {
     // connection's own and never reach here.
     // `client` is the connection asking (for NOLOOP tracking); when
     // `remember`, the keys a read names are tracked for it.
-    pub fun run(db: Int, a: List<Bytes>, proto: Int, client: Int = 0, remember: Bool = false): Reply {
+    pub fun run(db: Int, a: List<Bytes>, proto: Int, client: Int = 0, remember: Bool = false, engine: LuaEngine? = null): Reply {
         let now = nowMillis()
         caller = client
-        let r = runOne(db, a, proto, now)
+        let r = runOne(db, a, proto, now, engine = engine)
         if remember {
             rememberRead(client, a, r)
         }
@@ -502,7 +504,7 @@ pub shared class Store(databases: Int = 16) {
     // what one read brought; a bug in one answers that one with an error.
     // The batch shares one reading of the clock, as Redis's commands share
     // the time cached for one turn of its event loop.
-    pub fun runBatch(db: Int, batch: List<List<Bytes>>, proto: Int, specs: List<CommandSpec> = [], client: Int = 0): List<Reply> {
+    pub fun runBatch(db: Int, batch: List<List<Bytes>>, proto: Int, specs: List<CommandSpec> = [], client: Int = 0, engine: LuaEngine? = null): List<Reply> {
         var out: List<Reply> = []
         let now = nowMillis()
         caller = client
@@ -510,7 +512,7 @@ pub shared class Store(databases: Int = 16) {
         while i < batch.count {
             let ran = catchFailure({
                 while i < batch.count {
-                    out.add(runOne(db, batch[i], proto, now, known = if i < specs.count { specs[i] } else { null }))
+                    out.add(runOne(db, batch[i], proto, now, known = if i < specs.count { specs[i] } else { null }, engine = engine))
                     i += 1
                 }
             })
@@ -593,7 +595,7 @@ pub shared class Store(databases: Int = 16) {
 
     // Runs one command and keeps its statistics; `rerun` is a blocked
     // command run again, which Redis counts as one call.
-    fun runOne(db: Int, a: List<Bytes>, proto: Int, now: Int, rerun: Bool = false, known: CommandSpec? = null): Reply {
+    fun runOne(db: Int, a: List<Bytes>, proto: Int, now: Int, rerun: Bool = false, known: CommandSpec? = null, engine: LuaEngine? = null): Reply {
         let spec = known ?? lookupCommand(a[0])
         if spec == null {
             let r = unknownCommand(a)
@@ -617,7 +619,7 @@ pub shared class Store(databases: Int = 16) {
             return r
         }
         let t0 = __monotonicNanos()
-        let reply = execute(db, a, proto, now, name, spec)
+        let reply = execute(db, a, proto, now, name, spec, engine)
         let waiting = spec.blocking and keepsWaiting(reply)
         let failed = isError(reply)
         if failed {
@@ -629,9 +631,9 @@ pub shared class Store(databases: Int = 16) {
         return reply
     }
 
-    fun execute(db: Int, a: List<Bytes>, proto: Int, now: Int, name: String, spec: CommandSpec): Reply {
+    fun execute(db: Int, a: List<Bytes>, proto: Int, now: Int, name: String, spec: CommandSpec, engine: LuaEngine?): Reply {
         let cx = Cx(dbs[db], now, proto, limits)
-        let reply = runKeyed(cx, a, name) ?? runServer(db, a, name, proto, now)
+        let reply = runKeyed(cx, a, name) ?? runServer(db, a, name, proto, now, engine)
         if spec.isWrite {
             let keys = keysOf(spec, a)
             let d = dbs[db]
@@ -810,7 +812,7 @@ pub shared class Store(databases: Int = 16) {
 
     // `EXEC`: runs the queued commands as one step, unless a watched key
     // changed (the null array). The database `SELECT`s inside leave.
-    pub fun exec(db: Int, queued: List<List<Bytes>>, proto: Int, watched: List<Watched>, client: Int = 0): (Reply, Int) {
+    pub fun exec(db: Int, queued: List<List<Bytes>>, proto: Int, watched: List<Watched>, client: Int = 0, engine: LuaEngine? = null): (Reply, Int) {
         let now = nowMillis()
         caller = client
         if not stillWatched(watched, now) {
@@ -830,7 +832,7 @@ pub shared class Store(databases: Int = 16) {
                 }
                 continue
             }
-            out.add(runOne(current, a, proto, now))
+            out.add(runOne(current, a, proto, now, engine = engine))
         }
         return (Reply.Array(out), current)
     }
@@ -838,18 +840,18 @@ pub shared class Store(databases: Int = 16) {
     // Runs an entry of a replicated group: the same commands at the same
     // time `now`, with random draws started from `seed`, so every replica
     // ends in the same state.
-    pub fun applyEntry(db: Int, now: Int, proto: Int, seed: Int, commands: List<List<Bytes>>, multi: Bool): Reply {
+    pub fun applyEntry(db: Int, now: Int, proto: Int, seed: Int, commands: List<List<Bytes>>, multi: Bool, engine: LuaEngine? = null): Reply {
         for d in dbs {
             d.reseed(seed)
         }
         // One command, or pipelined ones that share an entry (each
         // answered on its own) or a transaction.
         if not multi and commands.count == 1 {
-            return runOne(db, commands[0], proto, now)
+            return runOne(db, commands[0], proto, now, engine = engine)
         }
         var out: List<Reply> = []
         for a in commands {
-            out.add(runOne(db, a, proto, now))
+            out.add(runOne(db, a, proto, now, engine = engine))
         }
         return Reply.Array(out)
     }
@@ -965,7 +967,7 @@ pub shared class Store(databases: Int = 16) {
     }
 
     // The commands that are not on the keys of one database.
-    fun runServer(db: Int, a: List<Bytes>, name: String, proto: Int, now: Int): Reply = match name {
+    fun runServer(db: Int, a: List<Bytes>, name: String, proto: Int, now: Int, engine: LuaEngine?): Reply = match name {
         "dbsize" -> Reply.Integer(dbs[db].count)
         "flushdb" -> {
             dbs[db].clear()
@@ -1014,9 +1016,10 @@ pub shared class Store(databases: Int = 16) {
         }
         "lolwut" -> Reply.Verbatim("txt", "Dovy-Cache ver. $DOVY_CACHE_VERSION\n")
         "wait" -> Reply.Integer(0)
-        "function" -> functionCommand(a)
-        "fcall" | "fcall_ro" -> fcall(db, a, name == "fcall_ro", proto, now)
-        "eval" | "evalsha" | "eval_ro" | "evalsha_ro" | "script" -> err("Lua scripts are not supported: Dovy-Cache runs scripts as Dovy functions, loaded into the server and called with FCALL (see FUNCTION LIST)")
+        "function" -> functionCommand(a, engine)
+        "fcall" | "fcall_ro" -> fcall(db, a, name == "fcall_ro", proto, now, engine)
+        "eval" | "evalsha" | "eval_ro" | "evalsha_ro" -> evalCommand(db, a, name, now, engine)
+        "script" -> scriptCommand(a, engine)
         "cluster" -> err("This instance has cluster support disabled")
         "readonly" | "readwrite" | "asking" -> err("This instance has cluster support disabled")
         else -> unknownCommand(a)
@@ -1217,34 +1220,65 @@ pub shared class Store(databases: Int = 16) {
     // scripts are Dovy functions compiled into the server, so `LOAD`
     // with source text is refused and the others act on the scripts the
     // server was built with.
-    fun functionCommand(a: List<Bytes>): Reply {
+    fun dovyLibrary(name: String, fns: List<CacheScript>): Reply = Reply.MapReply([
+        (bulkText("library_name"), bulkText(name)),
+        (bulkText("engine"), bulkText("DOVY")),
+        (bulkText("functions"), Reply.Array(fns.map { s ->
+            Reply.MapReply([
+                (bulkText("name"), bulkText(s.name)),
+                (bulkText("description"), Reply.Nil),
+                (bulkText("flags"), Reply.SetReply(if s.readOnly { [bulkText("no-writes")] } else { [] })),
+            ])
+        })),
+    ])
+
+    fun functionCommand(a: List<Bytes>, engine: LuaEngine?): Reply {
         match word(a[1]) {
             "LIST" -> {
+                var withCode = false
+                var pattern: Bytes? = null
+                var i = 2
+                while i < a.count {
+                    match word(a[i]) {
+                        "WITHCODE" -> {
+                            withCode = true
+                        }
+                        "LIBRARYNAME" -> {
+                            if i + 1 >= a.count {
+                                return err("library name argument was not given")
+                            }
+                            pattern = a[i + 1]
+                            i += 1
+                        }
+                        else -> return err("Unknown argument ${text(a[i])}")
+                    }
+                    i += 1
+                }
                 var libraries: Map<String, List<CacheScript>> = Map()
                 for (_, s) in scripts {
                     var l = libraries[s.library] ?? []
                     l.add(s)
                     libraries[s.library] = l
                 }
-                return Reply.Array(libraries.entries.map { entry ->
-                    Reply.MapReply([
-                        (bulkText("library_name"), bulkText(entry.0)),
-                        (bulkText("engine"), bulkText("DOVY")),
-                        (bulkText("functions"), Reply.Array(entry.1.map { s ->
-                            Reply.MapReply([
-                                (bulkText("name"), bulkText(s.name)),
-                                (bulkText("description"), Reply.Nil),
-                                (bulkText("flags"), Reply.SetReply(if s.readOnly { [bulkText("no-writes")] } else { [] })),
-                            ])
-                        })),
-                    ])
-                })
+                var out: List<Reply> = []
+                for (lname, fns) in libraries {
+                    if pattern != null and not globMatch(pattern ?? Bytes.empty(), lname.bytes()) {
+                        continue
+                    }
+                    out.add(dovyLibrary(lname, fns))
+                }
+                out.addAll(listLibraries(luaState, withCode, pattern))
+                return Reply.Array(out)
             }
             "DELETE" -> {
                 if a.count != 3 {
                     return wrongArity("function|delete")
                 }
                 let lib = text(a[2])
+                if luaState.library(lib) != null {
+                    luaState = luaState.without(lib)
+                    return OK
+                }
                 let before = scripts.count
                 var kept: Map<String, CacheScript> = Map()
                 for (n, s) in scripts {
@@ -1259,23 +1293,167 @@ pub shared class Store(databases: Int = 16) {
                 return OK
             }
             "FLUSH" -> {
+                if a.count > 3 or (a.count == 3 and word(a[2]) != "ASYNC" and word(a[2]) != "SYNC") {
+                    return err("FUNCTION FLUSH only supports SYNC|ASYNC option")
+                }
                 scripts = Map()
+                luaState = ScriptState(luaState.bodies, [], luaState.version + 1)
                 return OK
             }
-            "STATS" -> return Reply.MapReply([(bulkText("running_script"), Reply.Nil), (bulkText("engines"), Reply.MapReply([(bulkText("DOVY"), Reply.MapReply([(bulkText("libraries_count"), Reply.Integer(Set<String>().also(scripts.values.map { it.library }).count)), (bulkText("functions_count"), Reply.Integer(scripts.count))]))]))])
-            "LOAD" | "RESTORE" -> return err("Dovy-Cache scripts are Dovy functions compiled into the server (CacheServer.start(scripts = ...)); FUNCTION LOAD with Lua source is not supported")
-            "DUMP" -> return Reply.Bulk(Bytes.empty())
+            "STATS" -> {
+                var engines: List<(Reply, Reply)> = [(bulkText("LUA"), Reply.MapReply([(bulkText("libraries_count"), Reply.Integer(luaState.libraries.count)), (bulkText("functions_count"), Reply.Integer(luaState.functionCount()))]))]
+                if scripts.count > 0 {
+                    engines.add((bulkText("DOVY"), Reply.MapReply([(bulkText("libraries_count"), Reply.Integer(Set<String>().also(scripts.values.map { it.library }).count)), (bulkText("functions_count"), Reply.Integer(scripts.count))])))
+                }
+                return Reply.MapReply([(bulkText("running_script"), Reply.Nil), (bulkText("engines"), Reply.MapReply(engines))])
+            }
+            "LOAD" -> {
+                if a.count < 3 {
+                    return wrongArity("function|load")
+                }
+                let e = engine ?? return err("Lua libraries load on a client connection")
+                var replace = false
+                for i in 2..<(a.count - 1) {
+                    if word(a[i]) == "REPLACE" {
+                        replace = true
+                    } else {
+                        return err("Unknown option given: ${text(a[i])}")
+                    }
+                }
+                return match e.check(a[a.count - 1], replace, luaState, Set<String>().also(scripts.keys)) {
+                    Ok(lib) -> {
+                        luaState = luaState.adding(lib)
+                        bulkText(lib.name)
+                    }
+                    Err(r) -> r
+                }
+            }
+            "RESTORE" -> {
+                if a.count < 3 or a.count > 4 {
+                    return wrongArity("function|restore")
+                }
+                let e = engine ?? return err("Lua libraries load on a client connection")
+                let policy = if a.count > 3 { word(a[3]) } else { "APPEND" }
+                if not ["FLUSH", "APPEND", "REPLACE"].contains(policy) {
+                    return err("Wrong restore policy given, value should be either FLUSH, APPEND or REPLACE.")
+                }
+                let codes = dumpedCodes(a[2]) ?? return err("payload version or checksum are wrong")
+                var next = if policy == "FLUSH" { ScriptState(luaState.bodies, [], luaState.version + 1) } else { luaState }
+                for code in codes {
+                    match e.check(code, policy != "APPEND", next, Set<String>().also(scripts.keys)) {
+                        Ok(lib) -> {
+                            next = next.adding(lib)
+                        }
+                        Err(r) -> return r
+                    }
+                }
+                luaState = next
+                return OK
+            }
+            "DUMP" -> return Reply.Bulk(dumpLibraries(luaState))
             "KILL" -> return Reply.Error("NOTBUSY No scripts in execution right now.")
-            "HELP" -> return bulks(["FUNCTION <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "LIST", "DELETE <library-name>", "FLUSH", "STATS", "HELP"].map { it.bytes() })
+            "HELP" -> return bulks(["FUNCTION <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "LOAD [REPLACE] <FUNCTION CODE>", "DELETE <library-name>", "LIST [LIBRARYNAME <pattern>] [WITHCODE]", "FLUSH [ASYNC|SYNC]", "STATS", "DUMP", "RESTORE <payload> [FLUSH|APPEND|REPLACE]", "KILL", "HELP"].map { it.bytes() })
             else -> return err("unknown subcommand '${text(a[1])}'. Try FUNCTION HELP.")
         }
     }
 
+    // The keys the last Lua script wrote, as written ones.
+    fun touchWritten(e: LuaEngine) {
+        let w = e.written
+        if w.isEmpty {
+            return
+        }
+        e.written = []
+        var byDb: Map<Int, List<Bytes>> = [:]
+        for (d, k) in w {
+            var l = byDb[d] ?? []
+            l.add(k)
+            byDb[d] = l
+        }
+        for (d, keys) in byDb {
+            touchedKeys(d, keys)
+        }
+    }
+
+    // `SCRIPT LOAD | EXISTS | FLUSH | KILL | HELP`
+    // EVAL, EVALSHA, EVAL_RO and EVALSHA_RO; EVAL keeps the script in the
+    // cache, as Redis does.
+    fun evalCommand(db: Int, a: List<Bytes>, name: String, now: Int, engine: LuaEngine?): Reply {
+        let e = engine ?? return err("Lua scripts run on a client connection")
+        let bySha = name == "evalsha" or name == "evalsha_ro"
+        var sha = text(a[1]).lower()
+        var body = a[1]
+        if bySha {
+            body = luaState.bodies[sha] ?? return Reply.Error("NOSCRIPT No matching script. Please use EVAL.")
+        } else {
+            sha = sha1Hex(body)
+            if not luaState.bodies.containsKey(sha) {
+                match e.compile(sha, body) {
+                    Ok(_) -> {}
+                    Err(r) -> return r
+                }
+                var bodies = luaState.bodies
+                bodies[sha] = body
+                luaState = ScriptState(bodies, luaState.libraries, luaState.version)
+            }
+        }
+        let r = e.eval(dbs, db, a, name == "eval_ro" or name == "evalsha_ro", sha, body, now, limits)
+        touchWritten(e)
+        return r
+    }
+
+    fun scriptCommand(a: List<Bytes>, engine: LuaEngine?): Reply {
+        match word(a[1]) {
+            "LOAD" -> {
+                if a.count != 3 {
+                    return wrongArity("script|load")
+                }
+                let sha = sha1Hex(a[2])
+                if engine != null {
+                    match engine.compile(sha, a[2]) {
+                        Ok(_) -> {}
+                        Err(r) -> return r
+                    }
+                }
+                var bodies = luaState.bodies
+                bodies[sha] = a[2]
+                luaState = ScriptState(bodies, luaState.libraries, luaState.version)
+                return bulkText(sha)
+            }
+            "EXISTS" -> {
+                if a.count < 3 {
+                    return wrongArity("script|exists")
+                }
+                return Reply.Array(a.drop(2).map { Reply.Integer(if luaState.bodies.containsKey(text(it).lower()) { 1 } else { 0 }) })
+            }
+            "FLUSH" -> {
+                if a.count > 3 or (a.count == 3 and word(a[2]) != "ASYNC" and word(a[2]) != "SYNC") {
+                    return err("SCRIPT FLUSH only supports SYNC|ASYNC option")
+                }
+                luaState = ScriptState([:], luaState.libraries, luaState.version)
+                return OK
+            }
+            "KILL" -> return Reply.Error("NOTBUSY No scripts in execution right now.")
+            "DEBUG" -> return err("SCRIPT DEBUG is not supported by Dovy-Cache")
+            "HELP" -> return bulks(["SCRIPT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "EXISTS <sha1> [<sha1> ...]", "FLUSH [ASYNC|SYNC]", "KILL", "LOAD <script>", "HELP"].map { it.bytes() })
+            else -> return err("unknown subcommand '${text(a[1])}'. Try SCRIPT HELP.")
+        }
+    }
+
+    // The body of a cached script, for EVALSHA in a cluster.
+    pub fun scriptBody(sha: String): Bytes? = luaState.bodies[sha.lower()]
+
     // `FCALL name numkeys key... arg...`: runs the script under the
     // store's lock; when it returns `Err`, the keys it was given get back
     // the values they had before it ran.
-    fun fcall(db: Int, a: List<Bytes>, readOnly: Bool, proto: Int, now: Int): Reply {
-        let s = scripts[text(a[1]).lower()] ?? return err("Function not found")
+    fun fcall(db: Int, a: List<Bytes>, readOnly: Bool, proto: Int, now: Int, engine: LuaEngine?): Reply {
+        let s = scripts[text(a[1]).lower()]
+        if s == null {
+            let e = engine ?? return err("Function not found")
+            let r = e.fcall(luaState, dbs, db, a, readOnly, now, limits) ?? return err("Function not found")
+            touchWritten(e)
+            return r
+        }
         let n = parseInt(a[2]) ?? return err("Bad number of keys provided")
         if n < 0 or 3 + n > a.count {
             return err("Number of keys can't be greater than number of args")

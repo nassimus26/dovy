@@ -532,6 +532,8 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     // Every write of replies and invalidation messages goes through it, so
     // they reach the client in the order they happened.
     let sink = Sink(tcp)
+    // The Lua scripts this connection runs, compiled for its own fiber.
+    let lua = LuaEngine()
 
     internal fun serve() {
         clients.setSink(id, sink)
@@ -566,7 +568,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                             }
                         }
                         if batch.count > 1 {
-                            for r in store.runBatch(db, batch, proto, specs, id) {
+                            for r in store.runBatch(db, batch, proto, specs, id, lua) {
                                 reply(r)
                             }
                             continue
@@ -918,7 +920,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             endMulti()
             return r
         }
-        let (r, newDb) = store.exec(db, forStore, proto, watched, id)
+        let (r, newDb) = store.exec(db, forStore, proto, watched, id, lua)
         endMulti()
         let results = match r {
             Array(items) -> items
@@ -1511,7 +1513,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if spec != null and spec.has("blocking") and arityOk(spec, a.count) {
             return block(a, cmd)
         }
-        return store.run(db, a, proto, id, remember)
+        return store.run(db, a, proto, id, remember, lua)
     }
 
     // The time a blocking command may wait, in ms (0 for ever), or the
@@ -1567,7 +1569,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if l != null {
             return clusterBlock(l, a, cmd, limit)
         }
-        let r0 = store.run(db, a, proto, id, remember)
+        let r0 = store.run(db, a, proto, id, remember, lua)
         let ms = limit ?? return r0
         let empty = if cmd == "blmove" or cmd == "brpoplpush" { Reply.Nil } else { Reply.NilArray }
         if not isEmptyReply(r0) {
@@ -1623,9 +1625,9 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     }
 
     fun clusterRun(l: CacheLink, a: List<Bytes>, cmd: String): Reply {
-        let spec = commandSpec(cmd) ?? return store.run(db, a, proto, id, remember)
+        let spec = commandSpec(cmd) ?? return store.run(db, a, proto, id, remember, lua)
         if not arityOk(spec, a.count) {
-            return store.run(db, a, proto, id, remember)
+            return store.run(db, a, proto, id, remember, lua)
         }
         if cmd == "flushall" or cmd == "flushdb" {
             return clusterFlush(l, a)
@@ -1633,7 +1635,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if readOnly and not spec.isWrite {
             let g = replicaRead(l, keysOf(spec, a))
             if g != 0 {
-                return store.run(l.spaces.dbOf(g), a, proto, id, remember)
+                return store.run(l.spaces.dbOf(g), a, proto, id, remember, lua)
             }
         }
         let group = match route(l, keysOf(spec, a)) {
@@ -1643,10 +1645,19 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if group == 0 {
             return keyless(l, a, cmd)
         }
-        if not spec.isWrite {
-            return store.run(l.spaces.dbOf(group), a, proto, id, remember)
+        if not spec.isWrite and not spec.has("may_replicate") {
+            return store.run(l.spaces.dbOf(group), a, proto, id, remember, lua)
         }
-        return settled(l, keysOf(spec, a), l.write(group, db, proto, [a], false)) { g -> l.write(g, db, proto, [a], false) }
+        // A script runs on every replica of the group from its log: the
+        // log carries its body, which a replica's script cache may lack.
+        var entry = a
+        if cmd == "evalsha" {
+            let body = store.scriptBody(text(a[1])) ?? return Reply.Error("NOSCRIPT No matching script. Please use EVAL.")
+            entry = ["EVAL".bytes(), body]
+            entry.addAll(a.drop(2))
+        }
+        let w = entry
+        return settled(l, keysOf(spec, a), l.write(group, db, proto, [w], false)) { g -> l.write(g, db, proto, [w], false) }
     }
 
     // A command on no key in a cluster: the keys commands see every group
@@ -1673,7 +1684,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             "dbsize" -> {
                 var n = 0
                 for d in dbs {
-                    match store.run(d, a, proto, id, remember) {
+                    match store.run(d, a, proto, id, remember, lua) {
                         Integer(k) -> {
                             n += k
                         }
@@ -1685,7 +1696,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             "keys" -> {
                 var out: List<Reply> = []
                 for d in dbs {
-                    match store.run(d, a, proto, id, remember) {
+                    match store.run(d, a, proto, id, remember, lua) {
                         Array(items) -> out.addAll(items)
                         else -> {}
                     }
@@ -1694,7 +1705,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             }
             "randomkey" -> {
                 for d in dbs {
-                    let r = store.run(d, a, proto, id, remember)
+                    let r = store.run(d, a, proto, id, remember, lua)
                     if not isEmptyReply(r) {
                         return r
                     }
@@ -1704,7 +1715,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             // The cursor keeps which group's database the scan is in, in
             // its low twelve bits.
             "scan" -> {
-                let cursor = parseInt(a[1]) ?? return store.run(db, a, proto, id, remember)
+                let cursor = parseInt(a[1]) ?? return store.run(db, a, proto, id, remember, lua)
                 var pos = cursor % 4096
                 var inner = cursor / 4096
                 var keys: List<Reply> = []
@@ -1719,7 +1730,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 while pos < dbs.count {
                     var args = a
                     args[1] = "$inner".bytes()
-                    match store.run(dbs[pos], args, proto, id, remember) {
+                    match store.run(dbs[pos], args, proto, id, remember, lua) {
                         Array(parts) -> {
                             if parts.count == 2 {
                                 match parts[1] {
@@ -1748,7 +1759,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 }
                 return Reply.Array([bulkText("0"), Reply.Array(keys)])
             }
-            else -> return store.run(db, a, proto, id, remember)
+            else -> return store.run(db, a, proto, id, remember, lua)
         }
     }
 
@@ -1804,7 +1815,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             return Reply.NilArray
         }
         if group == 0 or not writes {
-            let (r, _) = store.exec(if group == 0 { db } else { l.spaces.dbOf(group) }, commands, proto, [])
+            let (r, _) = store.exec(if group == 0 { db } else { l.spaces.dbOf(group) }, commands, proto, [], 0, lua)
             return r
         }
         return settled(l, keys, l.write(group, db, proto, commands, true)) { g -> l.write(g, db, proto, commands, true) }
@@ -1814,7 +1825,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     // and again after each change of the store until it takes something
     // or its time runs out.
     fun clusterBlock(l: CacheLink, a: List<Bytes>, cmd: String, limit: Int?): Reply {
-        let spec = commandSpec(cmd) ?? return store.run(db, a, proto, id, remember)
+        let spec = commandSpec(cmd) ?? return store.run(db, a, proto, id, remember, lua)
         let keys = keysOf(spec, a)
         let group = match route(l, keys) {
             Ok(g) -> g
