@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a mapper refuses at compile time (chapter 24.11): a field of the
+// result nothing gives, a path to a field the source lacks, a type no
+// method converts, `@Ignore` on a field without a default, and a source
+// field a strict mapper does not read.
+
+value User(id: Int, name: String, password: String, age: Int)
+
+value UserDto(id: Int, fullName: String)
+
+value AgeDto(id: Int, age: String)
+
+value NameDto(id: Int, name: String, tag: String)
+
+@Mapper
+trait UserMapper {
+    fun toDto(u: User): UserDto
+
+    @Map("fullName = nmae")
+    fun named(u: User): UserDto
+
+    fun ages(u: User): AgeDto
+
+    @Ignore("tag")
+    fun tagged(u: User): NameDto
+}
+
+value Plain(id: Int, name: String)
+
+@Mapper(strict = true)
+trait StrictMapper {
+    fun plain(u: User): Plain
+
+    @IgnoreSource("password", "age")
+    fun allowed(u: User): Plain
+}
+
+fun main() {
+}

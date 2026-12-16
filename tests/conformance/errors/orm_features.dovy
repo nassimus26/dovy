@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the object mapping refuses at compile time (chapter 24.6): two
+// `@Version` fields, a version that is not an `Int`, `@SoftDelete` without
+// `@DeletedAt`, `@DeletedAt` without `@SoftDelete`, and stamps of the
+// wrong type.
+
+import sql
+import sql.{Crud}
+import time.{Instant}
+
+@Table("a")
+value TwoVersions(@Id id: Int, @Version v1: Int, @Version v2: Int)
+
+@Repository
+trait TwoVersionsRepo : Crud<TwoVersions, Int> {
+}
+
+@Table("b")
+value TextVersion(@Id id: Int, @Version v: String)
+
+@Repository
+trait TextVersionRepo : Crud<TextVersion, Int> {
+}
+
+@Table("c")
+@SoftDelete
+value NoMark(@Id id: Int, name: String)
+
+@Repository
+trait NoMarkRepo : Crud<NoMark, Int> {
+}
+
+@Table("d")
+value Unmarked(@Id id: Int, @DeletedAt deletedAt: Instant? = null)
+
+@Repository
+trait UnmarkedRepo : Crud<Unmarked, Int> {
+}
+
+@Table("e")
+value BadStamp(@Id id: Int, @CreatedAt createdAt: Int)
+
+@Repository
+trait BadStampRepo : Crud<BadStamp, Int> {
+}
+
+fun main() {
+}
