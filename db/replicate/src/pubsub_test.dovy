@@ -56,3 +56,38 @@ test "a subscription keeps a select over another database's publication" {
     src.close()
     dst.close()
 }
+
+test "a subscription joins several publications of one source" {
+    let src = openDb("join-pub-src")
+    let dst = openDb("join-sub-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table people (id int primary key, name text)")
+    ok(s, "create table deals (id int primary key, person int, amount int)")
+    ok(s, "insert into people values (1, 'Ada'), (2, 'Bob')")
+    ok(s, "insert into deals values (10, 1, 100), (11, 1, 50), (12, 2, 70)")
+    ok(s, "create publication customers version 1 (key id) as select id, name from people")
+    ok(s, "create publication contracts version 2 (key id) as select id, person as customer_id, amount from deals")
+    ok(s, "grant subscribe on publication customers to sales")
+    ok(s, "grant subscribe on publication contracts to sales")
+    let server = match PgServer.start(src, replication = { Publisher() }) {
+        Ok(v) -> v
+        Err(e) -> fail(e.detail)
+    }
+    let url = "postgresql://sales@127.0.0.1:${server.port}/accounts?sslmode=disable"
+    assert q(d, "create subscription bad from '$url' publication customers version 1, contracts version 2 into t (key id) as select c.id from customers c join other o on o.id = c.id")[0].startsWith("error 0A000")
+    ok(d, "create subscription totals from '$url' publication customers version 1, contracts version 2 into totals (key id) as select c.id, c.name, sum(k.amount) as total from customers c join contracts k on k.customer_id = c.id group by c.id, c.name")
+    let running = startAll(dst, Map())
+    let wanted = "select p.id, p.name, sum(d.amount) from people p join deals d on d.person = p.id group by p.id, p.name order by p.id"
+    converges(s, wanted, d, "select * from totals order by id")
+    ok(s, "insert into deals values (13, 2, 5)")
+    ok(s, "update people set name = 'Ada L.' where id = 1")
+    ok(s, "delete from deals where id = 10")
+    ok(s, "insert into people values (3, 'Cy')")
+    ok(s, "insert into deals values (14, 3, 1)")
+    converges(s, wanted, d, "select * from totals order by id")
+    running.close()
+    server.close()
+    src.close()
+    dst.close()
+}
