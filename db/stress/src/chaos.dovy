@@ -834,7 +834,7 @@ internal fun verify(db: ClusterDatabase, accounts: Int, opening: Int, sent: Map<
             Ok(x) -> (x?.decodeUtf8() ?? "").toInt() ?? -1
             Err(e) -> {
                 t.rollback()
-                return "account $i: ${e.message}"
+                return "account $i: ${e.message} (groups: ${db.describeGroups()}; layout: ${db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" ")})"
             }
         }
         balances.add(v)

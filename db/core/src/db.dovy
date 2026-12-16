@@ -73,7 +73,9 @@ internal fun locked(e: LockError): DbError = match e.kind {
     LockErrorKind.Timeout -> DbError(DbErrorKind.LockTimeout, e.detail)
 }
 
-internal fun io(e: IoError): DbError = DbError(DbErrorKind.Io, e.message)
+// A full disk (or quota) is PostgreSQL's disk_full, 53100; any other
+// failure of the device its io_error, 58030.
+internal fun io(e: IoError): DbError = DbError(DbErrorKind.Io, e.message, if e.code == 28 or e.code == 122 { "53100" } else { "" })
 
 internal fun failed(e: any Error): DbError = DbError(DbErrorKind.Corruption, e.message)
 
