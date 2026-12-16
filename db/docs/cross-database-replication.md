@@ -96,9 +96,35 @@ Changing a replication's query (`alter replication ... as select ...`) is handle
 
 The target table is the replication's: when the replication creates it (`create_target = true`, the default when it does not exist), its columns are those of the query's result and its primary key the replication's key. When it already exists, its columns must have the result's names and compatible types, and the key columns must be its primary key or a unique constraint, which the replication checks at creation and after each schema change.
 
-### Failures
+## When things fail
 
-A target that cannot be reached, refuses a login or fails a transaction is tried again with exponential backoff (from 100 ms up to `retry_max`, default 1 minute), and the state shows `retrying` with the last error. Nothing is skipped: the replication stays at the commit it could not apply. An error that retrying cannot fix (a key given twice by the query, a type the target refuses, a constraint of the target violated) stops it with state `failed`, the source commit token and the error; `alter replication r resume` tries again once the cause is fixed.
+Nothing is ever skipped silently. Every failure either waits and tries again on its own, or stops the replication at the exact source commit it could not apply, says why, and goes on from that commit once the cause is fixed. The table below is each case, what the replication does, and what an operator does.
+
+| What fails | What happens | What to do |
+|---|---|---|
+| **The program running the replication crashes** (or the source's server, or the target's) | Nothing is half applied: each batch and its token commit together on the target. At restart the replication reads the target's token and goes on from the next source commit; the source's slot kept them | Nothing |
+| **The target is down or unreachable** (a network partition, a restart, a full disk) | State `retrying`, with the error; tried again with exponential backoff, from 100 ms up to `retry_max` (1 minute). The source keeps the commits after the target's token in the slot, and `lag_ms` and `retained_bytes` grow | Nothing, if it comes back. Alert on `lag_ms` or `retained_bytes` |
+| **The target stays down past the retention limits** (`max_retention`, 7 days, or `max_retained_size`) | The source releases the slot so that it does not fill its disk; state `lost`. The target keeps its last consistent state, at its token, read-only for the replication | `refresh replication r` once the target is back: a new backfill, then streaming |
+| **The source is down** | The target keeps its rows, at its token. The replication waits for the source (it runs where the source is, and a subscriber tries again with backoff) | Nothing |
+| **A partition between subscriber and source** | The subscriber shows `retrying` and its lag; when the link comes back it asks for the batches after its token. A batch the source sent but the subscriber did not commit is sent again and written once, since the token moves with the rows | Nothing |
+| **A row the target refuses** (a constraint of the target, a value too long, a type it cannot hold) or **a row the query or transform cannot compute** (a division by zero, a failed conversion, a transform that fails) or **a key given twice** | With `on_row_error = 'stop'` (the default): the whole batch is undone and the replication stops at that commit with state `failed`, naming the key, the commit and the error. With `on_row_error = 'quarantine'`: the batch is applied without the rows that failed, and each one is written, in the same target transaction, to the table `dovy_replication_rejects` (replication, key, source token, the row as computed when it could be, the error, when); the other keys go on. A later change of a quarantined key tries it again, and a success removes its reject row | `stop`: fix the cause (the target's constraint, the query with `alter replication ... as`, the source's data), then `alter replication r resume`. `quarantine`: read `dovy_replication_rejects`, fix, then `alter replication r retry rejects` recomputes those keys at the current commit |
+| **The source's schema changes under a replication** (a column or table its query reads is dropped or renamed) | The replication stops at that commit with state `failed` and the error; the slot keeps everything after it | `alter replication r as select ...` with a query that runs: the target is resynced at that commit and it goes on |
+| **The owner changes a publication** | A new query with the same columns and types: subscribers see nothing. A change of columns or types is refused for that version: the owner must publish a new version, so no subscriber is broken by a change it did not ask for. Dropping a version that has subscribers needs `drop publication p version n force`, after which those subscriptions are `failed` with a message naming the version | Subscribers move to the new version (`alter subscription s publication p version 2`, or the version in `@Replicated`), which resyncs their copy |
+| **The subscriber's own schema drifts** (someone alters or drops the target table by hand) | The next batch fails on the target; state `failed` | `refresh` refills it, `alter ... set (create_target = true)` makes it again |
+| **A slow target** | Batches grow up to `batch_commits` and `batch_rows`, so a slow target takes fewer, larger transactions and catches up; the source is never slowed, since the replication reads its log and never holds its locks | Alert on `lag_ms` |
+
+The states, and how each is left:
+
+| State | Means | Leaves it |
+|---|---|---|
+| `backfilling` | Writing the first copy, resumable by batch | By itself |
+| `streaming` | Following commits | |
+| `retrying` | An error that may pass; tried again with backoff | By itself, when the cause passes |
+| `paused` | `alter replication r pause` | `alter replication r resume` |
+| `failed` | An error that trying again cannot fix; stopped at one commit, slot kept | `alter ... resume`, `alter ... as select`, `refresh` |
+| `lost` | The source released the slot (retention limits) | `refresh` |
+
+Every change of state, and every row quarantined, is also an event on the source's log stream and in the program's metrics (`dovy_replication_state`, `dovy_replication_lag_ms`, `dovy_replication_rejects`), so an alert can follow it without polling the view.
 
 ## Watching lag
 
@@ -133,7 +159,7 @@ create replication [if not exists] name
 
 alter replication name as select ...
 alter replication name set (option = value, ...)
-alter replication name pause | resume
+alter replication name pause | resume | retry rejects
 refresh replication name
 drop replication name [keep slot]
 
@@ -168,6 +194,7 @@ select * from dovy_subscriptions
 | `max_delay` | `0 ms` | How long to wait for more commits before writing a batch; a longer delay makes fewer, larger target transactions |
 | `max_retention`, `max_retained_size` | `7 days`, 10 % of the database | How far behind the slot may hold the source |
 | `retry_max` | `1 min` | The longest wait between two attempts |
+| `on_row_error` | `stop` | `stop` (the batch is undone and the replication stops at its commit) or `quarantine` (rows that fail go to `dovy_replication_rejects`, the others go on) |
 | `password_from` | none | Where the target's password comes from |
 
 What the query may hold: one or more tables of the source (row or column storage), each with a primary key; inner and left joins on equalities; any expression; a filter; `group by` with `count`, `sum`, `avg`, `min` and `max`; `distinct`. It may not use `order by`, `limit`, `offset`, locking clauses or table functions (a vector search's result is not a set of rows a change can be traced to). The key must be columns of the result, and the query must give each key once; a query that gives a key twice stops the replication at that commit.
