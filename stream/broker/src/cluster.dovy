@@ -567,6 +567,7 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
                 _ = b.db.applyWrites([applied])
                 return code(ERR_UNKNOWN_TOPIC_OR_PARTITION)
             }
+            releaseLogBytes(b, t)
             for p in t.partitions {
                 p.closeAll()
                 if p.replicaList().contains(link.id) {

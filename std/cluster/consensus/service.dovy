@@ -202,6 +202,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                             } else {
                                 _ = host.open(group, MemoryLog.bootstrap(voters, []))
                             }
+                            // The first voter of a group just made stands
+                            // at once, as Kafka's controller names the first
+                            // replica leader: no election timeout to wait.
+                            if voters.first == id {
+                                host.group(group)?.hurry()
+                            }
                         }
                     }
                     ServiceCommand.Propose(group, data, term, reply) -> {

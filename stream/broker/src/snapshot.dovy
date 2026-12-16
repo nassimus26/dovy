@@ -18,6 +18,7 @@
 
 import encoding.binary
 import dovydb.{Change}
+import sync.{add, sub}
 import cluster.consensus.{Committed}
 
 internal value SnapProducer(internal id: Int, internal state: Bytes)
@@ -42,7 +43,11 @@ internal fun maybeSnapshot(b: Broker, link: Replication, c: Committed) {
         Tier(_) -> true
         else -> false
     }
-    if not part.noteApplied(c.data.count, if tiered { 1 } else { b.options.snapshotEvery }) {
+    // Every partition's log is in memory until its snapshot: past the
+    // node's budget, a partition that grows snapshots at once.
+    let held = b.raftLogBytes.add(c.data.count)
+    let every = if tiered or held > b.options.raftLogBudget { 1 } else { b.options.snapshotEvery }
+    if not part.noteApplied(c.data.count, every, b.options.snapshotBytes) {
         return
     }
     let view = part.snapshotView()
@@ -60,7 +65,7 @@ internal fun maybeSnapshot(b: Broker, link: Replication, c: Committed) {
         return
     }
     link.service.compact(c.group, c.index, binary.encode(snap))
-    part.snapshotTaken()
+    _ = b.raftLogBytes.sub(part.snapshotTaken())
 }
 
 // Replace this node's copy of a partition by the snapshot `c` carries.
@@ -116,7 +121,7 @@ internal fun installSnapshot(b: Broker, c: Committed) {
     writes.add(applied)
     _ = b.db.applyWrites(writes)
     part.restore(entries, (start, snap.next), producers, snap.aborted, snap.segments)
-    part.snapshotTaken()
+    _ = b.raftLogBytes.sub(part.snapshotTaken())
     part.closeAll()
 }
 

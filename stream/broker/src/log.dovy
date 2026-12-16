@@ -598,15 +598,23 @@ internal shared class Partition(internal db: Database, internal topic: String, i
     internal fun tieredList(): List<Segment> = tiered
 
     // Count an applied entry of `bytes`: whether a snapshot is due.
-    internal fun noteApplied(bytes: Int, every: Int): Bool {
+    // Counts an applied entry; whether a snapshot is due after `every`
+    // entries or `maxBytes` of them.
+    internal fun noteApplied(bytes: Int, every: Int, maxBytes: Int): Bool {
         sinceSnapshot += 1
         sinceSnapshotBytes += bytes
-        return sinceSnapshot >= every or sinceSnapshotBytes >= 33554432
+        return sinceSnapshot >= every or sinceSnapshotBytes >= maxBytes
     }
 
-    internal fun snapshotTaken() {
+    // The bytes of Raft log entries held since the last snapshot.
+    internal get heldLogBytes: Int = sinceSnapshotBytes
+
+    // A snapshot replaced the log: gives back the bytes it held.
+    internal fun snapshotTaken(): Int {
+        let held = sinceSnapshotBytes
         sinceSnapshot = 0
         sinceSnapshotBytes = 0
+        return held
     }
 
     // What a snapshot of the partition holds, but its batches: the bounds,
