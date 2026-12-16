@@ -373,6 +373,9 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     var libVersion = ""
     var authenticated = false
     var inMulti = false
+    // READONLY: in a cluster, reads of a slot whose group this node keeps a
+    // replica of are answered here, as a Redis replica answers them.
+    var readOnly = false
     var multiFailed = false
     var queued: List<List<Bytes>> = []
     var watched: List<Watched> = []
@@ -631,6 +634,11 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 if link == null {
                     return err("This instance has cluster support disabled")
                 }
+                if cmd == "readonly" {
+                    readOnly = true
+                } else if cmd == "readwrite" {
+                    readOnly = false
+                }
                 OK
             }
             "auth" -> auth(a)
@@ -746,6 +754,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if inMulti or watched.count > 0 {
             endMulti()
         }
+        readOnly = false
         for kind in 0..<3 {
             for ch in hub.subscriptions(id, kind) {
                 _ = hub.unsubscribe(id, kind, ch)
@@ -1091,6 +1100,22 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         return Err(Reply.Error("MOVED $slot $host:$port"))
     }
 
+    // The group whose replica on this node answers a read after READONLY:
+    // the keys share a slot and this node keeps that slot's group; else 0.
+    fun replicaRead(l: CacheLink, keys: List<Bytes>): Int {
+        if keys.count == 0 {
+            return 0
+        }
+        let slot = keySlot(keys[0])
+        for k in keys {
+            if keySlot(k) != slot {
+                return 0
+            }
+        }
+        let g = l.slots.groupOf(slot)
+        return if g != 0 and l.local.runs(g) { g } else { 0 }
+    }
+
     fun clusterRun(l: CacheLink, a: List<Bytes>, cmd: String): Reply {
         let spec = commandSpec(cmd) ?? return store.run(db, a, proto)
         if not arityOk(spec, a.count) {
@@ -1098,6 +1123,12 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         }
         if cmd == "flushall" or cmd == "flushdb" {
             return clusterFlush(l, a)
+        }
+        if readOnly and not spec.isWrite {
+            let g = replicaRead(l, keysOf(spec, a))
+            if g != 0 {
+                return store.run(l.spaces.dbOf(g), a, proto)
+            }
         }
         let group = match route(l, keysOf(spec, a)) {
             Ok(g) -> g

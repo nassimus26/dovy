@@ -69,9 +69,10 @@ The metadata group's leader watches the nodes that carry the cache's label and k
 
 `CLUSTER SLOTS`, `CLUSTER SHARDS`, `CLUSTER NODES`, `CLUSTER INFO`, `CLUSTER KEYSLOT`, `CLUSTER COUNTKEYSINSLOT`, `CLUSTER GETKEYSINSLOT`, `CLUSTER MYID`, `MOVED`, `CROSSSLOT`, `TRYAGAIN`, `CLUSTERDOWN`, `ASKING`, `READONLY` and `READWRITE` behave as in Redis Cluster, so cluster-aware clients route by slot as they do with Redis. `DBSIZE`, `KEYS`, `SCAN` and `RANDOMKEY` see the keys of every group a node keeps.
 
+After `READONLY`, a node answers reads of every slot whose group it keeps a replica of, as a Redis replica does, so clients that read from replicas (redis-py's `read_from_replicas`, Lettuce's `ReadFrom.REPLICA`) spread their reads over the nodes. A replica may be a moment behind its leader; writes still get `MOVED` to the leader, and `READWRITE` sends reads back there too.
+
 ## Not yet
 
-- Reads from followers: `READONLY` is accepted, but reads still go to the leader.
 - Deterministic simulations of the cluster replayable from a seed, and Redis clients' own cluster test suites.
 
 ---
