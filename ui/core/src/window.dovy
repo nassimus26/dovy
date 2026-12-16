@@ -36,6 +36,8 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     pub var width: f32 = 800
     pub var height: f32 = 600
     pub var rtl: Bool = false
+    // The element a pointer pressed and still holds, or 0.
+    internal var pressed: u32 = 0
     pub var density: f32 = 1
     // Property pools, one per kind.
     internal let texts: Slab<TextProps> = Slab<TextProps>()

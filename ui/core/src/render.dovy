@@ -155,6 +155,23 @@ pub class Image(pub width: Int, pub height: Int) {
         px = filledBytes(u8(255), width * height * 4)
     }
 
+    /// The pixels, row by row, four bytes each: red, green, blue, alpha.
+    pub fun rgba(): List<u8> = px
+
+    /// The pixels as most window systems take them: blue, green, red,
+    /// alpha.
+    pub fun bgra(): List<u8> {
+        var out = px
+        var i = 0
+        while i < out.count {
+            let r = out[i]
+            out[i] = out[i + 2]
+            out[i + 2] = r
+            i += 4
+        }
+        return out
+    }
+
     /// The colour of a pixel.
     pub fun at(x: Int, y: Int): Color {
         let i = (y * width + x) * 4

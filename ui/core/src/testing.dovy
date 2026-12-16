@@ -54,6 +54,24 @@ pub class Screen(pub window: Window) : Expectable {
         }, false)
     }
 
+    /// Hands one event of input to the window, as a shell does.
+    pub fun dispatch(event: InputEvent) {
+        idle()
+        window.dispatch(event)
+    }
+
+    /// Presses and releases the pointer at the middle of the one element
+    /// `q` finds, through the same path as a person's click.
+    pub fun tap(q: Query) {
+        idle()
+        let h = q.first() ?? fail("`tap` found nothing")
+        let b = h.bounds
+        let x = b.x + b.w / 2
+        let y = b.y + b.h / 2
+        window.dispatch(InputEvent.PointerDown(x, y))
+        window.dispatch(InputEvent.PointerUp(x, y))
+    }
+
     /// Presses a key, as the keyboard does: the focused element's own
     /// keys, then commands, then default and cancel buttons.
     pub fun press(k: Key) {
