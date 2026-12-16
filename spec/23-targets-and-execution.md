@@ -86,6 +86,7 @@ dovy build --release --target all            # every target listed in dovy.toml
 - A target that links C or C++ libraries needs them built for it. `dovy` builds vcpkg, Conan and source dependencies for each target, and reports before compiling any foreign dependency that cannot exist on a target ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)).
 - Target-specific code uses `@When(os = ..., arch = ...)` ([chapter 12](12-modules-and-packages.md#127-features-and-conditional-compilation)).
 - `--cpu` selects the instruction-set baseline. `--cpu native` uses everything the build machine has. Functions marked `@MultiVersion` are compiled for several instruction sets and chosen at startup, so one binary uses AVX-512 or SVE where present.
+- Compile-time code reads the baseline with `Target.cpuHas(name)`: whether optimized code may use the feature `name` (`"fma"`, `"avx2"`, `"avx512f"`, `"neon"`, `"sve"`, and the others clang names with a macro), from `--cpu` or the target's baseline without it. Dev builds, whose code is not optimized, have none. A kernel picks its vector width and its use of fused multiply-adds with it, in a `const`, and the path not taken is not compiled: the matrix products of `tensor` use 16-lane vectors with AVX-512 and fused multiply-adds with FMA.
 
 Builds are reproducible: the same sources (including embedded files and declared environment inputs), lock file, compiler version, target, CPU baseline and build options produce the same bytes.
 

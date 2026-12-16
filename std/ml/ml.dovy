@@ -150,25 +150,12 @@ pub class GELU() : Layer {
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         input = x
-        return x.map { geluOf(it) }
+        return x.gelu()
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad.zip(input, { g, x -> g * geluSlope(x) })
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad.geluBackward(input)
 
     pub fun named(): List<(String, Parameter)> = []
-}
-
-fun geluOf(x: f32): f32 {
-    let v = f64(x)
-    return f32(0.5 * v * (1.0 + tanhOf(0.7978845608028654 * (v + 0.044715 * v * v * v))))
-}
-
-fun geluSlope(x: f32): f32 {
-    let v = f64(x)
-    let u = 0.7978845608028654 * (v + 0.044715 * v * v * v)
-    let t = tanhOf(u)
-    let du = 0.7978845608028654 * (1.0 + 3.0 * 0.044715 * v * v)
-    return f32(0.5 * (1.0 + t) + 0.5 * v * (1.0 - t * t) * du)
 }
 
 // Layers one after the other.

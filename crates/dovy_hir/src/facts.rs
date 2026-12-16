@@ -43,6 +43,21 @@ pub fn set_target(target: Option<String>) {
     *TARGET.lock().unwrap_or_else(|e| e.into_inner()) = target;
 }
 
+/// The instruction-set features of optimized code (`--cpu`), as
+/// `Target.cpuHas(name)` reads them: empty in dev builds.
+static CPU_FEATURES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Record the features of the instruction-set baseline of the builds that
+/// follow: `fma`, `avx2`, `avx512f`, `neon`...
+pub fn set_cpu_features(features: Vec<String>) {
+    *CPU_FEATURES.lock().unwrap_or_else(|e| e.into_inner()) = features;
+}
+
+/// Whether optimized code may use the instruction-set feature `name`.
+pub fn cpu_has(name: &str) -> bool {
+    CPU_FEATURES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| f == name)
+}
+
 /// Whether builds are optimized (`--release`): `@When(profile = "release")`
 /// (chapter 12.7).
 static RELEASE: Mutex<bool> = Mutex::new(false);

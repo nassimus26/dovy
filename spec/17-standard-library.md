@@ -56,6 +56,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `tensor` | N-dimensional arrays on CPU and GPU, fusion, linear algebra; [27.6](27-performance.md#276-tensors) |
 | `gpu` | Devices, `@Kernel`, memory, streams, collectives, bindings to vendor GPU libraries; [27.7](27-performance.md#277-gpu-programming) |
 | `ml` | Layers, losses, optimizers, data loading, mixed precision, distributed training, safetensors and ONNX; [27.8](27-performance.md#278-automatic-differentiation) |
+| `learn` | Classical machine learning for scikit-learn users, written in Dovy over `tensor`: `Estimator` and `Transformer`, `Pipeline`, linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, train/test splits and cross-validation; [15.10](15-interop.md#1510-native-dovy-libraries-first) |
 | `ffi`, `python` | `Ptr`, C types; `python`, CPython embedded (15.3) |
 | `compat.java`, `compat.py`, `compat.php` | Types for migrated code |
 
