@@ -68,7 +68,7 @@ pub class ClusterTransaction(internal node: ClusterDatabase, pub txn: String) : 
         var out = List<KeyValue>()
         // Every range is asked at once, each at its leader.
         var asks = List<ScanRequest>()
-        for r in node.layout().ranges {
+        for r in node.rangesCovering(start, end)? {
             if overlaps(r, start, end) {
                 asks.add(ScanRequest(r.id, if compareKeys(start, r.start) > 0 { start } else { r.start }, upper(end, r.end)))
             }

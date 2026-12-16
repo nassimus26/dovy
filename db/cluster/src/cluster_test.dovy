@@ -12,6 +12,7 @@ import dovydb.*
 import dovydb_documents
 import json
 import encoding.binary
+import sync.*
 
 internal fun ck(s: String): Bytes = s.bytes()
 
@@ -1265,4 +1266,53 @@ test "a node that missed a split and caught up from a copy of the parent still v
     nodes[0].close()
     dbs[2].close()
     nodes[2].close()
+}
+
+test "a hot pair of rows on two ranges, written in opposite orders from every node, makes progress and keeps the total" {
+    let r = ring("hotpair", factor = 3)
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        t.put(ck("ant"), ck("1000"))
+        t.put(ck("zoo"), ck("1000"))
+        Ok(Unit)
+    }.must()
+    let committed = Atomic<Int>(0)
+    let gaveUp = Atomic<Int>(0)
+    let deadline = __monotonicNanos() + 3000000000
+    let scope = TaskScope()
+    for f in 0..<12 {
+        let db = r.dbs[f % 3]
+        // Half the writers take ant then zoo, half zoo then ant.
+        let (first, second) = if f % 2 == 0 { ("ant", "zoo") } else { ("zoo", "ant") }
+        scope.spawn {
+            while __monotonicNanos() < deadline {
+                let done = db.transact<Unit>(attempts = 20) { t ->
+                    let a = cnum(t.get(ck(first))?)
+                    t.put(ck(first), ck("${a - 1}"))
+                    let b = cnum(t.get(ck(second))?)
+                    t.put(ck(second), ck("${b + 1}"))
+                    Ok(Unit)
+                }
+                match done {
+                    Ok(_) -> {
+                        _ = committed.add(1)
+                    }
+                    Err(_) -> {
+                        _ = gaveUp.add(1)
+                    }
+                }
+            }
+        }
+    }
+    // Every writer ends: no transaction waits for ever on another.
+    let ended = timeout<Bool>(60s) {
+        scope.join()
+        true
+    }
+    assert ended == true
+    scope.close()
+    print("hot pair: ${committed.load()} committed, ${gaveUp.load()} gave up after 20 conflicts")
+    assert committed.load() > 20
+    assert soon { totalOf(r.dbs[2], ["ant", "zoo"]) == 2000 }
+    stop(r)
 }

@@ -47,14 +47,25 @@ pub value RangeDef(pub id: Int, pub start: Bytes, pub end: Bytes?, pub replicas:
 }
 
 pub value Layout(pub ranges: List<RangeDef>) {
-    // The range that holds `key`.
+    // The range that holds `key`. A view merged from what different nodes
+    // said can lack a range for a moment (it heard of a split's new range
+    // before the old one's new bounds, or the other way round): the key
+    // then goes to the range that starts closest before it, whose leader
+    // answers that the range moved, and the view is refreshed.
     pub fun rangeOf(key: Bytes): RangeDef {
+        var before: RangeDef? = null
         for r in ranges {
             if r.holds(key) {
                 return r
             }
+            if compareKeys(r.start, key) <= 0 {
+                let b = before
+                if b == null or compareKeys(b.start, r.start) < 0 {
+                    before = r
+                }
+            }
         }
-        fail("no range holds the key")
+        return before ?? ranges.first ?? fail("a layout with no range")
     }
 
     pub fun range(id: Int): RangeDef? = ranges.find { it.id == id }
