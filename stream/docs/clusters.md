@@ -50,7 +50,7 @@ Every node watches the cluster's members (SWIM). The coordinating node, the live
 - **A node is lost** for longer than a grace period (`--reassign-after`, 30 seconds by default). Each partition it held gets a new replica on the live node keeping the fewest, and the lost one is removed, so the replication factor comes back. A restart or a short cut within the grace moves nothing; a node that comes back later catches up the metadata, drops what it no longer keeps, and gets replicas again from the rebalancing.
 - **A partition with no leader does not move.** Changing a Raft group's voters needs its leader, so a partition that lost a majority of its replicas keeps them until enough are back. With two replicas, losing either one stops the partition; three replicas keep serving through the loss of one, which is why 3 is the default.
 - **Clients follow.** Producers and consumers learn the new leaders from metadata, as they do in Kafka; a request sent to a node that no longer leads a partition gets `NOT_LEADER_OR_FOLLOWER` and is retried at the new leader.
-- **Clients follow.** Producers and consumers learn the new leaders from metadata, as they do in Kafka; a request sent to a node that no longer leads a partition gets `NOT_LEADER_OR_FOLLOWER` and is retried at the new leader.
+- **A move that stops halfway is finished later.** A move changes the metadata and the group's voters one after the other, and a node can be lost or a call time out between the two. Every topic records its replication factor, and every 5 seconds the coordinating node takes out the replicas a partition has beyond it (a lost node's first) and drains the lost nodes again, while each partition's leader brings its group's voters in line with the replicas the metadata gives it. A live replica never goes while another replica of the partition is on a lost node, and a node taken out keeps its copy until the group's final configuration has committed, so a group is never left without a majority of live voters.
 
 Committed offsets live in the metadata, so consumer groups keep them when the partitions they read move.
 
@@ -65,7 +65,16 @@ Committed offsets live in the metadata, so consumer groups keep them when the pa
 
 ## Tested like the database
 
-Today the cluster is tested by `stream/broker/src/cluster_test.dovy` (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four `dovy-stream` processes driven by Kafka 4.4's tools: one killed with `kill -9` under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again. *Planned:* deterministic simulations replayable from a seed, with lost, delayed and reordered messages, partitions, crashes, restarts and disk faults, and Kafka clients' own test suites against a three-node cluster that loses a node and keeps serving, then gains one and rebalances onto it.
+Today the cluster is tested by `stream/broker/src/cluster_test.dovy` (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four `dovy-stream` processes driven by Kafka 4.4's tools: one killed with `kill -9` under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again.
+
+It is also tested by deterministic simulations replayable from a seed (`stream/broker/src/sim_test.dovy`). Three brokers run in one process on `cluster.simulate`: a network that loses 2% of messages and delays and reorders the rest, and a simulated disk per node that tears unsynced writes on a crash. Under `deterministic(seed)` they share a virtual clock, so a minute of cluster time passes in about a second. Two producers write 120 numbered values into three partitions. Meanwhile one node is cut off and healed, then crashed, and a new node joins in its place. The test then checks that the replicas moved to the new node, that every replica ends with the same log, and that every acknowledged value is read back once, at the offset its producer was told. A value whose produce failed may be there or not, but only once. The same seed replays the same run to the millisecond in the same process. Across processes it does too, given the same `DOVY_HASH_SEED`, which fixes the order of hashed collections. The test runs six seeds, and a sweep of 36 more runs passed. The seeds found four bugs before this was written, all fixed:
+
+- a move left halfway by a timeout;
+- a live replica taken out while another replica was on a lost node;
+- a voter change reported done before its final configuration committed;
+- a Raft leader probing a returning node from what that node held before it left.
+
+*Planned:* Kafka clients' own test suites against a three-node cluster that loses a node and keeps serving, then gains one and rebalances onto it.
 
 ---
 
