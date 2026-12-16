@@ -1,0 +1,213 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Debezium's PostgreSQL connector against a Dovy-DB publication: the
+// runner in `db/stress/debezium` (embedded Debezium, built with Maven)
+// takes the publication's initial snapshot and then its change events
+// while random inserts, updates and deletes run, and is killed and
+// restarted between rounds, going on from its stored offsets. The copy
+// rebuilt from its events (by key) must end equal to the publication.
+// Needs java 17 or later and the runner built (db/docs/testing.md).
+
+import os
+import os.{Process}
+import json
+import json.{JsonValue}
+import sync.{Atomic}
+import dovydb.{Database}
+import dovydb_sql.{Session}
+import dovydb_server.{PgServer, PgUser}
+import dovydb_replicate.{Publisher}
+
+pub value DebeziumConfig(
+    pub runner: String = "db/stress/debezium",
+    pub rows: Int = 200,
+    pub changes: Int = 3000,
+    pub rounds: Int = 3,
+    pub seed: Int = 1,
+)
+
+pub fun debeziumCapture(dir: String, c: DebeziumConfig): Report {
+    let stats = Stats()
+    let settings = "${c.rows} rows, ${c.changes} changes, ${c.rounds} rounds (Debezium killed between them), seed ${c.seed}"
+    let start = now()
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("cannot open the database: ${e.message}")
+            return reportOf("debezium", settings, stats, start)
+        }
+    }
+    let s = Session(db)
+    match publishItems(s, c.rows, Rng.seeded(c.seed)) {
+        Ok(_) -> {}
+        Err(e) -> {
+            stats.failure(e)
+            return reportOf("debezium", settings, stats, start)
+        }
+    }
+    let server = match PgServer.start(db, port = 0, users = [PgUser("mirror", "m1rror!")], replication = { Publisher() }) {
+        Ok(v) -> v
+        Err(e) -> {
+            stats.failure("cannot start the server: ${e.message}")
+            return reportOf("debezium", settings, stats, start)
+        }
+    }
+    let classpath = "${c.runner}/target/debezium-runner-1.jar:${c.runner}/target/lib/*"
+    let args = ["-Dorg.slf4j.simpleLogger.defaultLogLevel=warn", "-cp", classpath, "dovy.stress.DebeziumRunner",
+        "127.0.0.1", "${server.port}", "mirror", "m1rror!", "items_v1", "items_v1", "dovy_stress_debezium", "$dir/offsets.dat"]
+    var copy = Map<Int, String>()
+    let perRound = max(1, c.changes / c.rounds)
+    let rng = Rng.seeded(c.seed + 7)
+    var converged = false
+    var last = ""
+    for round in 0..<c.rounds {
+        let p = match os.start("java", args, stderr = os.Stdio.Null) {
+            Ok(v) -> v
+            Err(e) -> {
+                stats.failure("cannot start the Debezium runner (java): ${e.message}")
+                break
+            }
+        }
+        // The changes of this round run beside the reader.
+        let done = Atomic<Bool>(false)
+        let seed = c.seed * 31 + round
+        let base = c.rows + round * perRound
+        let scope = TaskScope()
+        scope.spawn {
+            let mine = Session(db)
+            var next = base
+            randomChanges(mine, Rng.seeded(seed), perRound, &next, stats)
+            done.store(true)
+        }
+        let lastRound = round == c.rounds - 1
+        var buffer = ""
+        var doneAt = 0
+        // Killed this long after the round's changes, unless the last.
+        let extra = rng.next(1500) * 1000000
+        var reading = true
+        while reading {
+            let got = p.stdout.read(65536).ok() ?? ""
+            if got == "" {
+                stats.failure("the Debezium runner ended: ${buffer.take(300)}")
+                break
+            }
+            buffer = buffer + got
+            while true {
+                let nl = buffer.indexOf("\n")?.byte ?? break
+                let line = buffer.__slice(0, nl)
+                buffer = buffer.__slice(nl + 1, buffer.byteCount)
+                if line.startsWith("EVENT\t") {
+                    stats.count("events")
+                    if line.contains("\"snapshot\":\"first\"") {
+                        // A snapshot taken again (Debezium was stopped
+                        // before it stored the last one's end): it is the
+                        // whole publication, so the copy starts over from it.
+                        copy = Map()
+                        stats.count("snapshots")
+                    }
+                    applyEvent(line, &copy, stats)
+                } else if line.startsWith("DONE\tfalse") {
+                    stats.failure("Debezium stopped: $line")
+                    reading = false
+                }
+            }
+            if done.load() and doneAt == 0 {
+                doneAt = now()
+            }
+            if doneAt > 0 {
+                if not lastRound and now() - doneAt > extra {
+                    reading = false
+                } else if lastRound {
+                    let want = publishedRows(s, stats)
+                    var held = List<String>()
+                    for k in copy.keys.sorted() {
+                        held.add(copy[k] ?? "")
+                    }
+                    if held == want {
+                        converged = true
+                        stats.count("rows equal in the copy", want.count)
+                        reading = false
+                    } else {
+                        last = "${want.count} rows published, ${held.count} in the copy; missing ${want.filter { not held.contains(it) }.take(3)}, extra ${held.filter { not want.contains(it) }.take(3)}"
+                        if now() - doneAt > 90000000000 {
+                            reading = false
+                        }
+                    }
+                }
+            }
+        }
+        // Killed, as a crash: it goes on from its offsets next round. What
+        // it printed before is delivered (it may have stored the offsets
+        // of those events), so it is read to the end, as a consumer reads
+        // a topic.
+        _ = p.kill()
+        buffer = buffer + restOf(p)
+        for line in buffer.split("\n") {
+            if line.startsWith("EVENT\t") {
+                stats.count("events")
+                if line.contains("\"snapshot\":\"first\"") {
+                    copy = Map()
+                    stats.count("snapshots")
+                }
+                applyEvent(line, &copy, stats)
+            }
+        }
+        _ = p.wait()
+        p.close()
+        scope.join()
+        scope.close()
+        if not lastRound {
+            stats.count("Debezium restarts")
+        }
+    }
+    if not converged {
+        stats.failure("the copy rebuilt from Debezium's events differs: $last")
+    }
+    server.close()
+    db.close()
+    return reportOf("debezium", settings, stats, start)
+}
+
+// One change event: the row after it, or the deletion of its key.
+internal fun applyEvent(line: String, copy: inout Map<Int, String>, stats: Stats) {
+    let parts = line.split("\t")
+    if parts.count < 3 or parts[2] == "null" {
+        return
+    }
+    let value = match json.parse(parts[2]) {
+        Ok(v) -> v
+        Err(_) -> {
+            stats.failure("an event that is not JSON: ${line.take(200)}")
+            return
+        }
+    }
+    let after = value.get("after")
+    if after == null or after == JsonValue.Null {
+        let key = json.parse(parts[1]).ok()?.get("id")
+        match key {
+            JsonValue.Integer(id) -> copy.remove(id)
+            else -> stats.failure("a deletion without its key: ${line.take(200)}")
+        }
+        return
+    }
+    let a = after
+    let id = match a.get("id") {
+        JsonValue.Integer(v) -> v
+        else -> {
+            stats.failure("a row without its id: ${line.take(200)}")
+            return
+        }
+    }
+    copy[id] = ["id", "name", "price_twice", "stock", "active"].map { k -> shownJson(a.get(k)) }.join("|")
+}
+
+internal fun shownJson(v: JsonValue?): String = match v {
+    null -> "null"
+    JsonValue.Null -> "null"
+    JsonValue.Bool(b) -> if b { "t" } else { "f" }
+    JsonValue.Integer(n) -> "$n"
+    JsonValue.Number(x) -> "${Int(x)}"
+    JsonValue.Str(t) -> t
+    else -> "?"
+}

@@ -37,23 +37,11 @@ pub fun pgSubscriber(dir: String, c: PgSubConfig): Report {
     }
     let s = Session(db)
     let rng = Rng.seeded(c.seed)
-    var setup = [
-        "create table items (id int primary key, name text, price float, stock int, active boolean)",
-    ]
-    var values = List<String>()
-    for i in 0..<c.rows {
-        values.add("($i, 'item $i', ${rng.next(1000)}, ${rng.next(50)}, ${if rng.next(2) == 0 { "true" } else { "false" }})")
-    }
-    setup.add("insert into items values ${values.join(", ")}")
-    setup.add("create publication items version 1 (key id) as select id, name, price * 2 as price_twice, stock, active from items where stock > 0 or active")
-    setup.add("grant subscribe on publication items to mirror")
-    for text in setup {
-        match s.execute(text) {
-            Ok(_) -> {}
-            Err(e) -> {
-                stats.failure("$text: ${e.message}")
-                return reportOf("postgresql subscriber", settings, stats, start)
-            }
+    match publishItems(s, c.rows, rng) {
+        Ok(_) -> {}
+        Err(e) -> {
+            stats.failure(e)
+            return reportOf("postgresql subscriber", settings, stats, start)
         }
     }
     let server = match PgServer.start(db, port = 0, users = [PgUser("mirror", "m1rror!")], replication = { Publisher() }) {
@@ -74,8 +62,8 @@ pub fun pgSubscriber(dir: String, c: PgSubConfig): Report {
     let sub = "dovy_stress_${c.seed}"
     dropSubscription(pg, sub)
     for text in [
-        "drop table if exists items",
-        "create table items (id bigint primary key, name text, price_twice float8, stock bigint, active boolean)",
+        "drop table if exists items_v1",
+        "create table items_v1 (id bigint primary key, name text, price_twice float8, stock bigint, active boolean)",
         "create subscription $sub connection 'host=127.0.0.1 port=${server.port} user=mirror password=m1rror! dbname=app' publication items_v1",
     ] {
         match pg.execute(text) {
@@ -90,38 +78,14 @@ pub fun pgSubscriber(dir: String, c: PgSubConfig): Report {
     // Random changes while PostgreSQL copies and streams: some rows leave
     // the publication's filter and come back.
     var next = c.rows
-    for _ in 0..<c.changes {
-        let t0 = now()
-        let id = rng.next(next)
-        let text = match rng.next(6) {
-            0 -> {
-                next += 1
-                "insert into items values (${next - 1}, 'new ${next - 1}', ${rng.next(1000)}, ${rng.next(5)}, ${if rng.next(2) == 0 { "true" } else { "false" }})"
-            }
-            1 -> "delete from items where id = $id"
-            2 -> "update items set stock = 0, active = false where id = $id"
-            3 -> "update items set name = 'renamed ${rng.next(100)}' where id = $id"
-            4 -> "update items set price = price + 1, stock = stock + 1 where id = $id"
-            else -> "update items set active = not active where id = $id"
-        }
-        match s.execute(text) {
-            Ok(_) -> stats.latency(now() - t0)
-            Err(e) -> stats.failure("$text: ${e.message}")
-        }
-    }
+    randomChanges(s, rng, c.changes, &next, stats)
     // PostgreSQL's copy must reach the publication's rows.
-    let want = match s.execute("select id, name, price * 2, stock, active from items where stock > 0 or active order by id") {
-        Ok(rs) -> rs.rows.map { r -> r.map(shownDatum).join("|") }
-        Err(e) -> {
-            stats.failure("reading the publication: ${e.message}")
-            []
-        }
-    }
+    let want = publishedRows(s, stats)
     var last = ""
     let waited = now()
     var same = false
     while now() - waited < 60000000000 and not same {
-        let got = match pg.query("select id, name, price_twice, stock, active from items order by id") {
+        let got = match pg.query("select id, name, price_twice, stock, active from items_v1 order by id") {
             Ok(rows) -> rows.rows.map { r -> r.map(shownValue).join("|") }
             Err(e) -> ["error ${e.detail}"]
         }
@@ -151,5 +115,60 @@ internal fun dropSubscription(pg: sql.Database, name: String) {
         _ = pg.execute("alter subscription $name disable")
         _ = pg.execute("alter subscription $name set (slot_name = none)")
         _ = pg.execute("drop subscription $name")
+    }
+}
+
+// The table `items` and its publication `items` version 1 (a filter and a
+// computed column), granted to `mirror`, with `rows` rows.
+internal fun publishItems(s: Session, rows: Int, rng: Rng): Result<Unit, String> {
+    var setup = [
+        "create table items (id int primary key, name text, price float, stock int, active boolean)",
+    ]
+    var values = List<String>()
+    for i in 0..<rows {
+        values.add("($i, 'item $i', ${rng.next(1000)}, ${rng.next(50)}, ${if rng.next(2) == 0 { "true" } else { "false" }})")
+    }
+    setup.add("insert into items values ${values.join(", ")}")
+    setup.add("create publication items version 1 (key id) as select id, name, price * 2 as price_twice, stock, active from items where stock > 0 or active")
+    setup.add("grant subscribe on publication items to mirror")
+    for text in setup {
+        match s.execute(text) {
+            Ok(_) -> {}
+            Err(e) -> return Err("$text: ${e.message}")
+        }
+    }
+    return Ok(())
+}
+
+// `count` random inserts, updates and deletes of `items`; `next` is the
+// next new id.
+internal fun randomChanges(s: Session, rng: Rng, count: Int, next: inout Int, stats: Stats) {
+    for _ in 0..<count {
+        let t0 = now()
+        let id = rng.next(next)
+        let text = match rng.next(6) {
+            0 -> {
+                next += 1
+                "insert into items values (${next - 1}, 'new ${next - 1}', ${rng.next(1000)}, ${rng.next(5)}, ${if rng.next(2) == 0 { "true" } else { "false" }})"
+            }
+            1 -> "delete from items where id = $id"
+            2 -> "update items set stock = 0, active = false where id = $id"
+            3 -> "update items set name = 'renamed ${rng.next(100)}' where id = $id"
+            4 -> "update items set price = price + 1, stock = stock + 1 where id = $id"
+            else -> "update items set active = not active where id = $id"
+        }
+        match s.execute(text) {
+            Ok(_) -> stats.latency(now() - t0)
+            Err(e) -> stats.failure("$text: ${e.message}")
+        }
+    }
+}
+
+// The rows of the publication, as `id|name|price_twice|stock|active`.
+internal fun publishedRows(s: Session, stats: Stats): List<String> = match s.execute("select id, name, price * 2, stock, active from items where stock > 0 or active order by id") {
+    Ok(rs) -> rs.rows.map { r -> r.map(shownDatum).join("|") }
+    Err(e) -> {
+        stats.failure("reading the publication: ${e.message}")
+        []
     }
 }
