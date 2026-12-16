@@ -2,7 +2,7 @@
 
 The `ui` package as it is specified in [chapter 30 of the specification](../../spec/30-user-interfaces.md) and used in the [user interfaces guide](../../docs/19-user-interfaces.md). Names may still change while it is built, and the full set of components is settled as the toolkit is.
 
-> **Planned.** Dovy-UI is specified ([chapter 30 of the specification](../../spec/30-user-interfaces.md)) and not built yet. This reference lists the API as designed.
+> **Being built.** The core of Dovy-UI runs headless today: components, state, layout, focus, finding and acting on elements, and component tests ([Status](status.md)). Windows, drawing and the GPU come next. Examples on this page that use parts not built yet are marked in [Status](status.md).
 
 ## Running
 
@@ -22,6 +22,18 @@ The `ui` package as it is specified in [chapter 30 of the specification](../../s
 | `onAppear { }`, `onChange(of) { }` | Effects |
 | `task { }` | A fiber tied to the component |
 | `navigate(route)` | Moves to another screen |
+
+## Focus and direct access
+
+| Declaration | What it does |
+|---|---|
+| `FocusGroup { }`, `Modifier.focusOrder(n)`, `Modifier.autofocus()`, `Modifier.focusable()` | Focus order and groups |
+| `focused()` | Whether this component has focus, as state |
+| `commands { }`, `Command(name, keys, enabled) { }`, `Key`, `Mod` | Keyboard shortcuts and menu commands |
+| `ref<T>()`, `.current` | A typed handle to a component on screen |
+| `ui.find(byId, byRole, byLabel, byText, byType<T>())`, `and`, `inside`, `near`, `handle.find(...)`, `Modifier.id(name)` | Any element on screen, from any package |
+| `focus()`, `scrollIntoView()`, `show()`, `hide()`, `enable()`, `disable()`, `click()`, `bounds`, `style { }`; typed actions per element (`text`, `insert`, `value`, `scrollTo`, `open`, `play`); `item(index)`, `item(key)`, `cell(row, column)`; `override { }`, `clearOverrides()` | Acting on any element directly |
+| `Modifier.onLayout { bounds -> }`, `measure`, `place` | Sizes after layout and custom layouts |
 
 ## Components
 
@@ -43,7 +55,7 @@ The `ui` package as it is specified in [chapter 30 of the specification](../../s
 
 ## Testing
 
-`ui.test`: `render { }`, `byRole`, `byLabel`, `click`, `type`, `scroll`, `matchesGolden`, `Role`.
+`ui.test`: component tests with `render { }` and `@Variants`; application tests with `launch()`, `app.device`, `app.keyboard`, `app.pointer`, `app.touch`, `measureFrames`, `screenshot`; finders (`byText`, `byId`, `byType<T>()`, `byIcon`, `byTooltip`, `byLabel`, `byRole`, `byPredicate`, `inside`, `containing`, `near`, `app("label")`); actions (`click`, `longPress`, `type`, `drag`, `fling`, `scrollIntoView`); expectations (`toFindOne`, `toFindNone`, `toFind(n)`, `toHaveText`, `toBeDisabled`, `toHaveSemantics`, `toMatchGolden`, `toMeet(Guideline...)`, `toBeAccessible`); focus (`tabOrder()`, `pressTab()`, `pressArrow(dir)`, `focused()`); `advance(d)`, `frame()`.
 
 
 ---

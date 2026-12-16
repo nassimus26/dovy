@@ -1,0 +1,330 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc db`, as `dovy db` (chapter 24.6; crates/dovy_cli/src/db.rs): the
+// migrations of `migrations/` and the SQL of the project's repositories,
+// from the command line.
+//
+// Until a driver reaches a database outside the program, the database
+// these commands keep is the project's development ledger,
+// `target/db/applied`: each migration applied, with a hash of its text,
+// so that `status` shows what is pending and a migration changed after it
+// was applied. A program applies the same files with `db.migrate`.
+
+import driver.{findRoot, loadUnit, unitLayout}
+import fs
+import hir.{repositoryQueries, schemaDiff, schemaTables, Migration, SchemaTable}
+import os
+import syntax.Tree
+
+// `dovyc db ARGS`: the exit status.
+internal fun dbCommand(args: List<String>): Int {
+    let usage = "usage: dovyc db new NAME | migrate | status | queries | diff [NAME]"
+    let action = if args.count >= 2 then args[1] else ""
+    let known = (action == "new" and args.count == 3) or (
+        ["migrate", "status", "queries"].contains(action) and args.count == 2
+    ) or (action == "diff" and args.count <= 3)
+    if not known {
+        printError("error: $usage")
+        return 2
+    }
+    match dbAction(action, args) {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $e")
+            }
+            return 1
+        }
+    }
+}
+
+fun dbAction(action: String, args: List<String>): Result<Unit, String> {
+    let root = findRoot(".")?
+    return match action {
+        "new"     -> newMigration(root, args[2])
+        "migrate" -> applyMigrations(root)
+        "status"  -> migrationStatus(root)
+        "queries" -> repositorySql(root)
+        else      -> schemaDifference(root, if args.count == 3 then args[2] else "update schema")
+    }
+}
+
+fun ledgerOf(root: String): String = fs.join(fs.join(fs.join(root, "target"), "db"), "applied")
+
+// FNV-1a over the text: enough to see that a file changed.
+fun textHash(text: String): String {
+    var h = u64(0xcbf29ce484222325)
+    var i = 0
+    while i < text.byteCount {
+        h = (h ^ u64(text.__byte(i))).wrappingMul(u64(0x100000001b3))
+        i += 1
+    }
+    return "${h:016x}"
+}
+
+// The `.sql` files of `migrations/` under `root`, sorted by name
+// (`migrations` of project.rs).
+fun migrationsOf(root: String): Result<List<Migration>, String> {
+    let dir = fs.join(root, "migrations")
+    var out: List<Migration> = []
+    if not fs.isDirectory(dir) {
+        return Ok(out)
+    }
+    let names = match fs.list(dir) {
+        Ok(n)  -> n
+        Err(e) -> return Err("cannot read $dir: ${e.message}")
+    }
+    for name in names.sorted() {
+        let p = fs.join(dir, name)
+        if not name.endsWith(".sql") or fs.isDirectory(p) {
+            continue
+        }
+        let text = match fs.readText(p) {
+            Ok(t)  -> t
+            Err(e) -> return Err("cannot read $p: ${e.message}")
+        }
+        out.add(Migration("migrations/$name", text))
+    }
+    return Ok(out)
+}
+
+// A line of the ledger: a migration applied, and the hash of its text
+// then.
+value Applied(name: String, hash: String)
+
+fun appliedOf(root: String): List<Applied> {
+    var out: List<Applied> = []
+    for l in (fs.readText(ledgerOf(root)).ok() ?? "").split("\n") {
+        let parts = l.split(" ")
+        if parts.count >= 2 {
+            out.add(Applied(parts[0], parts.drop(1).join(" ")))
+        }
+    }
+    return out
+}
+
+fun newMigration(root: String, name: String): Result<Unit, String> {
+    var mapped = StringBuilder()
+    var i = 0
+    while i < name.byteCount {
+        let b = name.__byte(i)
+        if b >= 65 and b <= 90 {
+            mapped.append("abcdefghijklmnopqrstuvwxyz".__slice(b - 65, b - 64))
+        } else if (b >= 97 and b <= 122) or (b >= 48 and b <= 57) {
+            mapped.append(name.__slice(i, i + 1))
+        } else if b < 128 or b >= 192 {
+            // One `_` for a character, whatever its bytes.
+            mapped.append("_")
+        }
+        i += 1
+    }
+    var clean = mapped.build()
+    while clean.startsWith("_") {
+        clean = clean.__slice(1, clean.byteCount)
+    }
+    while clean.endsWith("_") {
+        clean = clean.__slice(0, clean.byteCount - 1)
+    }
+    if clean == "" {
+        return Err("`$name` is not a migration name: use letters, digits and `_`")
+    }
+    let dir = fs.join(root, "migrations")
+    match fs.createDir(dir, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+    }
+    var next = 0
+    for m in migrationsOf(root)? {
+        let number = m.name.__slice(11, m.name.byteCount).split("_")[0]
+        var digits = number != ""
+        var d = 0
+        while d < number.byteCount {
+            if number.__byte(d) < 48 or number.__byte(d) > 57 {
+                digits = false
+            }
+            d += 1
+        }
+        let n = if digits then number.toInt(10) ?? 0 else 0
+        if n > next {
+            next = n
+        }
+    }
+    let file = "${"${next + 1}".padStart(4, '0')}_$clean.sql"
+    let path = fs.join(dir, file)
+    match fs.writeText(path, "-- $name\n") {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot write $path: ${e.message}")
+    }
+    print("created migrations/$file")
+    return Ok(Unit)
+}
+
+// The schema the migrations build, or the first error in them.
+fun builtSchema(migrations: List<Migration>): Result<List<SchemaTable>, String> {
+    match schemaTables(migrations) {
+        Ok(tables) -> return Ok(tables)
+        Err(e)     -> return Err("the migrations do not build a schema: $e")
+    }
+}
+
+fun migrationNamed(all: List<Migration>, name: String): Migration? {
+    for m in all {
+        if m.name == name {
+            return m
+        }
+    }
+    return null
+}
+
+fun appliedNamed(done: List<Applied>, name: String): Applied? {
+    for a in done {
+        if a.name == name {
+            return a
+        }
+    }
+    return null
+}
+
+fun applyMigrations(root: String): Result<Unit, String> {
+    let all = migrationsOf(root)?
+    builtSchema(all)?
+    let done = appliedOf(root)
+    var lines = StringBuilder()
+    for a in done {
+        let m = migrationNamed(all, a.name) ?? return Err(
+            "${a.name} was applied and is gone from migrations/",
+        )
+        if textHash(m.text) != a.hash {
+            return Err("${a.name} changed after it was applied: write a new migration instead")
+        }
+        lines.append("${a.name} ${a.hash}\n")
+    }
+    var count = 0
+    var said = StringBuilder()
+    for m in all {
+        if appliedNamed(done, m.name) != null {
+            continue
+        }
+        lines.append("${m.name} ${textHash(m.text)}\n")
+        said.append("applied ${m.name}\n")
+        count += 1
+    }
+    let _ = fs.stdout().write(said.build())
+    let file = ledgerOf(root)
+    let dir = fs.join(fs.join(root, "target"), "db")
+    match fs.createDir(dir, parents = true) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot create $file: ${e.message}")
+    }
+    match fs.writeText(file, lines.build()) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot write $file: ${e.message}")
+    }
+    if count == 0 {
+        print("nothing to apply: ${all.count} migration(s), all applied")
+    }
+    return Ok(Unit)
+}
+
+fun migrationStatus(root: String): Result<Unit, String> {
+    let all = migrationsOf(root)?
+    if all.isEmpty {
+        print("no migrations: create one with `dovy db new <name>`")
+        return Ok(Unit)
+    }
+    let done = appliedOf(root)
+    for m in all {
+        let a = appliedNamed(done, m.name)
+        let state =
+            if a == null then "pending" else if a.hash == textHash(m.text) then "applied" else "changed since applied"
+        print("${state.padStart(8)}  ${m.name}")
+    }
+    for a in done {
+        if migrationNamed(all, a.name) == null {
+            print(" missing  ${a.name} (applied, and gone from migrations/)")
+        }
+    }
+    let tables = builtSchema(all)?
+    print("")
+    for t in tables {
+        print("table ${t.name} (${t.columns.join(", ")})")
+    }
+    return Ok(Unit)
+}
+
+// The project's files parsed, without the prelude, and its migrations.
+class ProjectTrees(internal files: List<Tree>, internal generated: List<Bool>, internal migrations: List<Migration>)
+
+fun projectTrees(root: String): Result<ProjectTrees, String> {
+    let request = buildRequest(["build", root])?
+    let how = fetching(false)
+    how.singleOut = os.tempDir()
+    let unit = loadUnit(root, request.std, false, how)?
+    var texts: List<String> = []
+    var generated: List<Bool> = []
+    for f in unit.files {
+        texts.add(f.text)
+        generated.add(f.generated)
+    }
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
+    var files = saved.files
+    files.removeLast()
+    return Ok(ProjectTrees(files, generated, saved.layout.migrations))
+}
+
+fun schemaDifference(root: String, name: String): Result<Unit, String> {
+    let project = projectTrees(root)?
+    let statements = match schemaDiff(project.files, project.migrations) {
+        Ok(s)  -> s
+        Err(e) -> return Err("the migrations do not build a schema: $e")
+    }
+    if statements.isEmpty {
+        print("the migrations match the mapped types")
+        return Ok(Unit)
+    }
+    newMigration(root, name)?
+    let all = migrationsOf(root)?
+    let latest = if all.isEmpty then "" else all[all.count - 1].name
+    let file = fs.join(root, latest)
+    var text = StringBuilder()
+    text.append(fs.readText(file).ok() ?? "")
+    for s in statements {
+        text.append("$s\n")
+    }
+    match fs.writeText(file, text.build()) {
+        Ok(_)  -> {}
+        Err(e) -> return Err("cannot write $file: ${e.message}")
+    }
+    for s in statements {
+        print("  $s")
+    }
+    return Ok(Unit)
+}
+
+fun repositorySql(root: String): Result<Unit, String> {
+    let project = projectTrees(root)?
+    var own: List<Tree> = []
+    var i = 0
+    while i < project.files.count {
+        if i >= project.generated.count or not project.generated[i] {
+            own.add(project.files[i])
+        }
+        i += 1
+    }
+    let found = repositoryQueries(own, project.migrations)
+    if found.isEmpty {
+        print("no repositories")
+    }
+    for repo in found {
+        print(repo.name)
+        for m in repo.methods {
+            print("  ${m.name}")
+            for q in m.sql {
+                print("    $q")
+            }
+        }
+    }
+    return Ok(Unit)
+}

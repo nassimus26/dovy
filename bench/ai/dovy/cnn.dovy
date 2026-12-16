@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// AI suite (27.9): the convolutional image classifier, two 3x3
+// convolutions (8 and 16 filters) with ReLU and 2x2 max pooling, then a
+// linear layer, trained with Adam on batches of 64 in a fixed order, as
+// torch/cnn.py.
+// Prints the time of the first step, the median step, the last loss and
+// the accuracy on the held-out set.
+
+import tensor.{Tensor, loadNpy}
+import ml.{Sequential, Linear, ReLU, Conv2d, MaxPool2d, Flatten, Adam, crossEntropy}
+import os
+import time.{Instant}
+
+fun labels(y: Tensor<f32>): List<Int> = y.toList().map { Int(it) }
+
+fun median(xs: List<f64>): f64 {
+    let s = xs.sortedBy { it }
+    return s[s.count / 2]
+}
+
+fun main(): Result<Unit> {
+    let dir = os.env("AI_DATA") ?? "target/ai-data"
+    let steps = (os.env("AI_STEPS") ?? "128").toInt() ?? 128
+    let x: Tensor<f32> = loadNpy("${dir}/cnn-x.npy")?
+    let y: Tensor<f32> = loadNpy("${dir}/cnn-y.npy")?
+    let tx: Tensor<f32> = loadNpy("${dir}/cnn-tx.npy")?
+    let ty: Tensor<f32> = loadNpy("${dir}/cnn-ty.npy")?
+    let batch = 64
+    let rows = x.shape[0]
+    let model = Sequential([
+        Conv2d(1, 8, 3, padding = 1, seed = 1), ReLU(), MaxPool2d(2),
+        Conv2d(8, 16, 3, padding = 1, seed = 2), ReLU(), MaxPool2d(2),
+        Flatten(), Linear(16 * 7 * 7, 10, seed = 3),
+    ])
+    let optimizer = Adam(model.parameters(), rate = f32(0.001))
+    var times: List<f64> = []
+    var loss = f32(0)
+    for step in 0..<steps {
+        let from = (step * batch) % rows
+        let started = Instant.now()
+        let xb = x.slice(0, from, from + batch)
+        let l = crossEntropy(model.forward(xb), labels(y.slice(0, from, from + batch)))
+        model.backward(l.grad)
+        optimizer.step()
+        times.add(started.elapsed().toSeconds() * 1000.0)
+        loss = l.value
+    }
+    let predicted = model.forward(tx).argmax(1).toList()
+    let truth = labels(ty)
+    var right = 0
+    for i in 0..<truth.count {
+        if predicted[i] == truth[i] {
+            right += 1
+        }
+    }
+    print("first_step_ms ${times[0]}")
+    print("step_ms ${median(times.drop(1))}")
+    print("items_per_step ${batch}")
+    print("loss ${loss}")
+    print("accuracy ${f64(right) / f64(truth.count)}")
+    return Ok(Unit)
+}

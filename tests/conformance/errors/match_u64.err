@@ -1,0 +1,27 @@
+error: `match` does not handle every case: `18446744073709551615` is missing
+  --> match_u64.dovy:12:32
+   |
+12 | fun short(n: u64): Int = match n {
+   |                                ^
+   |
+help: add an arm for it, or end with `else -> ...`
+error: `match` does not handle every case: `9223372036854775809` is missing
+  --> match_u64.dovy:17:31
+   |
+17 | fun half(n: u64): Int = match n {
+   |                               ^
+   |
+help: add an arm for it, or end with `else -> ...`
+error: this arm never matches: the arms above it cover every value it would
+  --> match_u64.dovy:24:5
+   |
+24 |     5 -> 3
+   |     ^
+   |
+help: remove it, or move it above the arm that covers it
+error: this range is empty, so the arm never matches
+  --> match_u64.dovy:28:5
+   |
+28 |     18446744073709551615..10 -> 0
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^
+error: could not compile `match_u64`: 4 errors

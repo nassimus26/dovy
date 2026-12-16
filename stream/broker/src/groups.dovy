@@ -1,0 +1,343 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Consumer groups: Kafka's group membership protocol, as its coordinator
+// runs it. Members join; when the group changes, every member must join
+// again (a rebalance); the coordinator then picks the protocol all
+// members support, names a leader and gives it the members' metadata; the
+// leader computes the assignment on the client side and sends it with
+// `SyncGroup`, and the coordinator hands each member its part. Heartbeats
+// keep a member in; a member that misses its session timeout is removed
+// and the group rebalances.
+//
+// The waits (a join until the rebalance completes, a sync until the
+// leader sends the assignment) happen outside the group's lock: the
+// group answers through a channel the request's fiber waits on.
+
+internal value JoinAnswer(
+    internal error: Int,
+    internal generation: Int = -1,
+    internal protocol: String = "",
+    internal leader: String = "",
+    internal memberId: String = "",
+    // For the leader only: each member and its metadata for the protocol.
+    internal members: List<(String, Bytes)> = [],
+)
+
+internal value SyncAnswer(internal error: Int, internal assignment: Bytes = Bytes.empty())
+
+internal value Member(
+    internal id: String,
+    internal clientId: String,
+    internal clientHost: String,
+    internal sessionMs: Int,
+    internal rebalanceMs: Int,
+    internal protocols: List<(String, Bytes)>,
+    internal lastSeen: Int,
+    internal assignment: Bytes = Bytes.empty(),
+    internal joinReply: Channel<JoinAnswer>? = null,
+    internal syncReply: Channel<SyncAnswer>? = null,
+)
+
+internal enum GroupState { Empty, PreparingRebalance, CompletingRebalance, Stable }
+
+internal fun stateName(s: GroupState): String = match s {
+    GroupState.Empty -> "Empty"
+    GroupState.PreparingRebalance -> "PreparingRebalance"
+    GroupState.CompletingRebalance -> "CompletingRebalance"
+    GroupState.Stable -> "Stable"
+}
+
+// A member as `DescribeGroups` shows it.
+internal value MemberView(internal id: String, internal clientId: String, internal clientHost: String, internal metadata: Bytes, internal assignment: Bytes)
+
+internal value GroupView(internal name: String, internal state: String, internal protocolType: String, internal protocol: String, internal members: List<MemberView>)
+
+internal fun monotonicMs(): Int = __monotonicNanos() / 1000000
+
+internal shared class Group(internal name: String) {
+    var state = GroupState.Empty
+    var members: Map<String, Member> = Map()
+    var generation = 0
+    var protocolType = ""
+    var protocol = ""
+    var leader = ""
+    var deadline = 0
+    var counter = 0
+
+    internal get currentGeneration: Int = generation
+    internal get isEmpty: Bool = members.isEmpty
+
+    // A member joins, or joins again; the answer comes on the channel.
+    internal fun join(memberId: String, clientId: String, clientHost: String, sessionMs: Int, rebalanceMs: Int, type: String, protocols: List<(String, Bytes)>, now: Int): Channel<JoinAnswer> {
+        let reply = Channel<JoinAnswer>(capacity = 1)
+        if protocols.isEmpty or (not members.isEmpty and type != protocolType) {
+            _ = reply.trySend(JoinAnswer(ERR_INCONSISTENT_GROUP_PROTOCOL))
+            return reply
+        }
+        // Every member must support at least one protocol the others do.
+        if not members.isEmpty {
+            var shared = false
+            for (p, _) in protocols {
+                var all = true
+                for (id, m) in members {
+                    if id != memberId and not m.protocols.any({ it.0 == p }) {
+                        all = false
+                    }
+                }
+                if all {
+                    shared = true
+                }
+            }
+            if not shared {
+                _ = reply.trySend(JoinAnswer(ERR_INCONSISTENT_GROUP_PROTOCOL))
+                return reply
+            }
+        }
+        var id = memberId
+        if id.isEmpty {
+            counter += 1
+            id = "$clientId-$name-${generation + 1}-$counter-${__monotonicNanos() % 1000000007}"
+        } else if members[id] == null {
+            _ = reply.trySend(JoinAnswer(ERR_UNKNOWN_MEMBER_ID, memberId = memberId))
+            return reply
+        }
+        let old = members[id]
+        if old != null {
+            // A member that joins again while its sync waits gives that up.
+            _ = old.syncReply?.trySend(SyncAnswer(ERR_REBALANCE_IN_PROGRESS))
+            _ = old.joinReply?.trySend(JoinAnswer(ERR_UNKNOWN_MEMBER_ID, memberId = id))
+        }
+        members[id] = Member(id, clientId, clientHost, sessionMs, rebalanceMs, protocols, now, old?.assignment ?? Bytes.empty(), reply, null)
+        if members.count == 1 {
+            protocolType = type
+        }
+        if state != GroupState.PreparingRebalance {
+            prepare(now)
+        }
+        complete(now)
+        return reply
+    }
+
+    // Start a rebalance: every member must join again.
+    fun prepare(now: Int) {
+        for (id, m) in members {
+            if m.syncReply != null {
+                _ = m.syncReply?.trySend(SyncAnswer(ERR_REBALANCE_IN_PROGRESS))
+                members[id] = m.copy(syncReply = null)
+            }
+        }
+        state = GroupState.PreparingRebalance
+        var longest = 0
+        for (_, m) in members {
+            longest = max(longest, m.rebalanceMs)
+        }
+        deadline = now + longest
+    }
+
+    // Finish the rebalance once every member joined again, or the time
+    // for it ran out.
+    fun complete(now: Int) {
+        if state != GroupState.PreparingRebalance {
+            return
+        }
+        var all = true
+        for (_, m) in members {
+            if m.joinReply == null {
+                all = false
+            }
+        }
+        if not all and now < deadline {
+            return
+        }
+        // Those that did not join again are out.
+        var kept: Map<String, Member> = Map()
+        for (id, m) in members {
+            if m.joinReply != null {
+                kept[id] = m
+            }
+        }
+        members = kept
+        generation += 1
+        if members.isEmpty {
+            state = GroupState.Empty
+            protocol = ""
+            leader = ""
+            return
+        }
+        // The first protocol of the leader's list that every member has.
+        if members[leader] == null {
+            leader = members.keys.first ?? ""
+        }
+        let lead = members[leader] ?? return
+        protocol = ""
+        for (p, _) in lead.protocols {
+            var everyone = true
+            for (_, m) in members {
+                if not m.protocols.any({ it.0 == p }) {
+                    everyone = false
+                }
+            }
+            if everyone and protocol.isEmpty {
+                protocol = p
+            }
+        }
+        var list = List<(String, Bytes)>()
+        for (id, m) in members {
+            var meta = Bytes.empty()
+            for (p, b) in m.protocols {
+                if p == protocol {
+                    meta = b
+                }
+            }
+            list.add((id, meta))
+        }
+        state = GroupState.CompletingRebalance
+        for (id, m) in members {
+            let answer = JoinAnswer(ERR_NONE, generation, protocol, leader, id, if id == leader { list } else { [] })
+            _ = m.joinReply?.trySend(answer)
+            members[id] = m.copy(joinReply = null, lastSeen = now)
+        }
+    }
+
+    internal fun sync(memberId: String, gen: Int, assignments: List<(String, Bytes)>, now: Int): Channel<SyncAnswer> {
+        let reply = Channel<SyncAnswer>(capacity = 1)
+        let m = members[memberId]
+        if m == null {
+            _ = reply.trySend(SyncAnswer(ERR_UNKNOWN_MEMBER_ID))
+            return reply
+        }
+        if gen != generation {
+            _ = reply.trySend(SyncAnswer(ERR_ILLEGAL_GENERATION))
+            return reply
+        }
+        members[memberId] = m.copy(lastSeen = now)
+        match state {
+            GroupState.Empty | GroupState.PreparingRebalance -> { _ = reply.trySend(SyncAnswer(ERR_REBALANCE_IN_PROGRESS)) }
+            GroupState.Stable -> { _ = reply.trySend(SyncAnswer(ERR_NONE, m.assignment)) }
+            GroupState.CompletingRebalance -> {
+                members[memberId] = m.copy(lastSeen = now, syncReply = reply)
+                if memberId == leader {
+                    var given: Map<String, Bytes> = Map()
+                    for (id, a) in assignments {
+                        given[id] = a
+                    }
+                    state = GroupState.Stable
+                    for (id, x) in members {
+                        let a = given[id] ?? Bytes.empty()
+                        _ = x.syncReply?.trySend(SyncAnswer(ERR_NONE, a))
+                        members[id] = x.copy(assignment = a, syncReply = null)
+                    }
+                }
+            }
+        }
+        return reply
+    }
+
+    internal fun heartbeat(memberId: String, gen: Int, now: Int): Int {
+        let m = members[memberId] ?? return ERR_UNKNOWN_MEMBER_ID
+        if gen != generation {
+            return ERR_ILLEGAL_GENERATION
+        }
+        members[memberId] = m.copy(lastSeen = now)
+        if state == GroupState.PreparingRebalance {
+            return ERR_REBALANCE_IN_PROGRESS
+        }
+        return ERR_NONE
+    }
+
+    internal fun leave(memberId: String, now: Int): Int {
+        let m = members[memberId] ?? return ERR_UNKNOWN_MEMBER_ID
+        _ = m.joinReply?.trySend(JoinAnswer(ERR_UNKNOWN_MEMBER_ID, memberId = memberId))
+        _ = m.syncReply?.trySend(SyncAnswer(ERR_UNKNOWN_MEMBER_ID))
+        members.remove(memberId)
+        rebalanceAfterLoss(now)
+        return ERR_NONE
+    }
+
+    fun rebalanceAfterLoss(now: Int) {
+        if members.isEmpty {
+            state = GroupState.Empty
+            generation += 1
+            leader = ""
+            protocol = ""
+            return
+        }
+        if state != GroupState.PreparingRebalance {
+            prepare(now)
+        }
+        complete(now)
+    }
+
+    // Whether an offset commit from `memberId` in `gen` is accepted.
+    internal fun commitAllowed(memberId: String, gen: Int, now: Int): Int {
+        if gen < 0 {
+            // A commit outside group management (generation -1).
+            return if members.isEmpty or memberId.isEmpty { ERR_NONE } else { ERR_ILLEGAL_GENERATION }
+        }
+        let m = members[memberId] ?? return ERR_UNKNOWN_MEMBER_ID
+        if gen != generation {
+            return ERR_ILLEGAL_GENERATION
+        }
+        members[memberId] = m.copy(lastSeen = now)
+        if state == GroupState.PreparingRebalance {
+            return ERR_REBALANCE_IN_PROGRESS
+        }
+        return ERR_NONE
+    }
+
+    // Remove the members whose session ran out, and finish a rebalance
+    // whose time is up.
+    internal fun tick(now: Int) {
+        var lost = false
+        var kept: Map<String, Member> = Map()
+        for (id, m) in members {
+            if m.joinReply == null and now - m.lastSeen > m.sessionMs {
+                _ = m.syncReply?.trySend(SyncAnswer(ERR_UNKNOWN_MEMBER_ID))
+                lost = true
+            } else {
+                kept[id] = m
+            }
+        }
+        if lost {
+            members = kept
+            rebalanceAfterLoss(now)
+            return
+        }
+        complete(now)
+    }
+
+    internal fun view(): GroupView {
+        var list = List<MemberView>()
+        for (id, m) in members {
+            var meta = Bytes.empty()
+            for (p, b) in m.protocols {
+                if p == protocol {
+                    meta = b
+                }
+            }
+            list.add(MemberView(id, m.clientId, m.clientHost, meta, m.assignment))
+        }
+        let s = if members.isEmpty { "Empty" } else { stateName(state) }
+        return GroupView(name, s, protocolType, protocol, list)
+    }
+}
+
+// Every group the broker coordinates.
+internal shared class Groups() {
+    var all: Map<String, Group> = Map()
+
+    internal fun get(name: String): Group {
+        let g = all[name]
+        if g != null {
+            return g
+        }
+        let made = Group(name)
+        all[name] = made
+        return made
+    }
+
+    internal fun find(name: String): Group? = all[name]
+
+    internal fun list(): List<Group> = all.values
+}

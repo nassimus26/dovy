@@ -1093,16 +1093,20 @@ pub class Collected(c: Collector) {
 
     // The type written at `node`, with the type parameters of `scope`
     // in reach and `selfAdt` (or -1) as `Self`.
-    pub fun resolveType(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int): Type {
+    // `meta` names the types reflection gives in an expansion.
+    pub fun resolveType(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int, meta: ((Tree, Int) -> Type?)? = null): Type {
         let outer = c.scope
+        let outerMeta = c.metaHook
         c.scope = scope
+        c.metaHook = meta
         let ty = c.resolveType(file, tree, node, selfAdt)
         c.scope = outer
+        c.metaHook = outerMeta
         return ty
     }
 
     // A type argument written at `node`: a type or a size.
-    pub fun resolveTarg(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int): Type {
+    pub fun resolveTarg(file: Int, tree: Tree, node: Int, scope: List<Int>, selfAdt: Int, meta: ((Tree, Int) -> Type?)? = null): Type {
         if tree.kinds[node] == Kind.CONST_ARG {
             let inside = tree.nodes(node)
             if inside.count == 1 and tree.kinds[inside[0]] == Kind.LITERAL {
@@ -1125,8 +1129,11 @@ pub class Collected(c: Collector) {
                 return paramType(p)
             }
         }
+        let outerMeta = c.metaHook
+        c.metaHook = meta
         let ty = c.resolveType(file, tree, node, selfAdt)
         c.scope = outer
+        c.metaHook = outerMeta
         return ty
     }
 
@@ -1405,6 +1412,8 @@ pub class Collected(c: Collector) {
     // The operating system and architecture the build is for.
     pub get targetOs: String = c.layout.targetOs
     pub get targetArch: String = c.layout.targetArch
+    // Whether optimized code may use the instruction-set feature `name`.
+    pub fun cpuHas(name: String): Bool = c.layout.cpuFeatures.contains(name)
     // What `file` embeds as `path`: `+` and its bytes in hex, `-` and why
     // it could not be read, or null when nothing read it.
     pub fun embedded(file: Int, path: String): String? = c.layout.embeds["$file\t$path"]

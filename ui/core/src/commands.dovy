@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Commands and shortcuts (30.9): a command has a name, keys, an `enabled`
+// state and an action. A key press goes to the focused element's own keys
+// first, then to the commands from the focused element up to the window,
+// then to the default and cancel buttons. A disabled command stops the
+// search, as a greyed menu item does, unless it passes through.
+
+/// Modifier keys. `Mod` is Command on Apple systems and Control elsewhere.
+pub value KeyMods(
+    primary: Bool = false,
+    shift: Bool = false,
+    alt: Bool = false,
+) : Add<Key, Shortcut> {
+    pub fun add(other: Key): Shortcut = Shortcut(other, self)
+}
+
+pub const Mod: KeyMods = KeyMods(primary = true)
+pub const ModShift: KeyMods = KeyMods(primary = true, shift = true)
+pub const Shift: KeyMods = KeyMods(shift = true)
+pub const Alt: KeyMods = KeyMods(alt = true)
+pub const NoMods: KeyMods = KeyMods()
+
+/// A key with its modifiers: `Mod + Key.S`.
+pub value Shortcut(key: Key, mods: KeyMods) {}
+
+/// A key with no modifier, as a shortcut.
+pub fun Key.alone(): Shortcut = Shortcut(self, NoMods)
+
+/// A named action with keys, which menus and the keyboard share.
+pub class Command(
+    pub name: String,
+    pub keys: List<Shortcut> = [],
+    pub enabled: Bool = true,
+    pub passThrough: Bool = false,
+    pub action: () -> Unit,
+) {}
+
+internal class CommandSet(internal let scope: u32, internal var list: List<Command>) {}
+
+/// Declares the commands of the element being built: a key press is
+/// resolved from the focused element up to the window, and the first
+/// command bound to it handles it.
+pub fun commands(list: List<Command>) {
+    let w = currentWindow.get() ?? fail("`commands` is called outside a component")
+    let at = w.cursorParent
+    var sets = w.commandSets[at] ?? []
+    sets.add(CommandSet(w.composing, list))
+    w.commandSets[at] = sets
+    // Two commands on the same keys at one level are reported (30.9).
+    var seen: List<Shortcut> = []
+    for s in sets {
+        for c in s.list {
+            for k in c.keys {
+                if seen.contains(k) {
+                    w.problems.add(
+                        "two commands are bound to the same keys at one level: ${c.name}",
+                    )
+                }
+                seen.add(k)
+            }
+        }
+    }
+}
+
+extend Window {
+    // Forgets the commands a scope declared, before it runs again.
+    internal fun dropCommands(scope: u32) {
+        if commandSets.isEmpty {
+            return
+        }
+        var empty: List<u32> = []
+        for (e, sets) in commandSets {
+            let kept = sets.filter { it.scope != scope }
+            if kept.count != sets.count {
+                if kept.isEmpty {
+                    empty.add(e)
+                } else {
+                    commandSets[e] = kept
+                }
+            }
+        }
+        for e in empty {
+            commandSets.remove(e)
+        }
+    }
+
+    // Resolves a shortcut from the focused element up. Returns whether a
+    // command took it, or a disabled one stopped it.
+    internal fun runCommand(s: Shortcut): Bool {
+        var e = if focusedEl == 0 then root else focusedEl
+        while e != 0 {
+            let sets = commandSets[e]
+            if sets != null {
+                for set in sets {
+                    for c in set.list {
+                        if c.keys.contains(s) {
+                            if c.enabled {
+                                inWindow(c.action)
+                                return true
+                            }
+                            if not c.passThrough {
+                                return true
+                            }
+                        }
+                    }
+                }
+            }
+            e = arena.parent[Int(e)]
+        }
+        return false
+    }
+
+    /// The commands reachable from the focused element, nearest first: what
+    /// the macOS menu bar and context menus are built from.
+    internal fun reachableCommands(): List<Command> {
+        var out: List<Command> = []
+        var e = if focusedEl == 0 then root else focusedEl
+        while e != 0 {
+            for set in commandSets[e] ?? [] {
+                for c in set.list {
+                    out.add(c)
+                }
+            }
+            e = arena.parent[Int(e)]
+        }
+        return out
+    }
+}

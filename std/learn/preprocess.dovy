@@ -1,0 +1,215 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Preprocessing, as scikit-learn's `StandardScaler`, `MinMaxScaler`,
+// `LabelEncoder` and `OneHotEncoder` define it.
+
+import tensor.{Tensor, tensor}
+
+// Removes each feature's mean and divides by its standard deviation
+// (the population one, as scikit-learn). A constant feature keeps a
+// scale of 1.
+pub class StandardScaler(pub withMean: Bool = true, pub withStd: Bool = true) : Transformer {
+    pub var mean: List<f64> = []
+    pub var scale: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "StandardScaler")
+        let means = columnMeans(v, n, d)
+        var spread = repeatedF(0.0, d)
+        for i in 0..<n {
+            for j in 0..<d {
+                let e = v[i * d + j] - means[j]
+                spread[j] += e * e
+            }
+        }
+        var s = repeatedF(1.0, d)
+        if withStd {
+            for j in 0..<d {
+                let sd = (spread[j] / f64(n)).sqrt()
+                s[j] = if sd > 0.0 { sd } else { 1.0 }
+            }
+        }
+        mean = if withMean { means } else { repeatedF(0.0, d) }
+        scale = s
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "StandardScaler")
+        checkFitted(scale.count, d, "StandardScaler")
+        var out = repeatedF(0.0, n * d)
+        for i in 0..<n {
+            for j in 0..<d {
+                out[i * d + j] = (v[i * d + j] - mean[j]) / scale[j]
+            }
+        }
+        return tensor(out, [n, d])
+    }
+
+    // `transform` undone.
+    pub fun inverseTransform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "StandardScaler")
+        checkFitted(scale.count, d, "StandardScaler")
+        var out = repeatedF(0.0, n * d)
+        for i in 0..<n {
+            for j in 0..<d {
+                out[i * d + j] = v[i * d + j] * scale[j] + mean[j]
+            }
+        }
+        return tensor(out, [n, d])
+    }
+}
+
+// Maps each feature linearly onto `low..high` (0 to 1 by default), from
+// the smallest and largest values seen by `fit`.
+pub class MinMaxScaler(pub low: f64 = 0.0, pub high: f64 = 1.0) : Transformer {
+    pub var dataMin: List<f64> = []
+    pub var dataMax: List<f64> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "MinMaxScaler")
+        if n == 0 {
+            fail("MinMaxScaler needs at least one sample")
+        }
+        var lo = repeatedF(0.0, d)
+        var hi = repeatedF(0.0, d)
+        for j in 0..<d {
+            lo[j] = v[j]
+            hi[j] = v[j]
+        }
+        for i in 1..<n {
+            for j in 0..<d {
+                let e = v[i * d + j]
+                if e < lo[j] {
+                    lo[j] = e
+                }
+                if e > hi[j] {
+                    hi[j] = e
+                }
+            }
+        }
+        dataMin = lo
+        dataMax = hi
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "MinMaxScaler")
+        checkFitted(dataMin.count, d, "MinMaxScaler")
+        var out = repeatedF(0.0, n * d)
+        for j in 0..<d {
+            let range = dataMax[j] - dataMin[j]
+            let factor = (high - low) / (if range > 0.0 { range } else { 1.0 })
+            for i in 0..<n {
+                out[i * d + j] = (v[i * d + j] - dataMin[j]) * factor + low
+            }
+        }
+        return tensor(out, [n, d])
+    }
+}
+
+// Class labels of any kind to 0..<classes, in increasing order of label.
+pub class LabelEncoder<T: Ord + Hash> {
+    pub var classes: List<T> = []
+
+    pub fun fit(labels: List<T>) {
+        var seen: Set<T> = []
+        for l in labels {
+            seen.add(l)
+        }
+        var out: List<T> = []
+        for l in seen {
+            out.add(l)
+        }
+        out.sort()
+        classes = out
+    }
+
+    pub fun transform(labels: List<T>): Tensor<f64> {
+        var index: Map<T, Int> = [:]
+        for (i, c) in classes.indexed() {
+            index[c] = i
+        }
+        var out: List<f64> = []
+        for l in labels {
+            let i = index[l] ?? fail("LabelEncoder: ${l} was not seen by fit")
+            out.add(f64(i))
+        }
+        return tensor(out, [out.count])
+    }
+
+    pub fun fitTransform(labels: List<T>): Tensor<f64> {
+        fit(labels)
+        return transform(labels)
+    }
+
+    pub fun inverseTransform(codes: Tensor<f64>): List<T> {
+        var out: List<T> = []
+        for c in codes.toList() {
+            out.add(classes[Int(c)])
+        }
+        return out
+    }
+}
+
+// Each feature, a whole-numbered category, as one column of 0 or 1 per
+// category seen by `fit`, in increasing order. An unseen category is an
+// error, as scikit-learn's default `handle_unknown="error"`.
+pub class OneHotEncoder : Transformer {
+    pub var categories: List<List<Int>> = []
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "OneHotEncoder")
+        var out: List<List<Int>> = []
+        for j in 0..<d {
+            var labels: List<Int> = []
+            for i in 0..<n {
+                labels.add(wholeNumber(v[i * d + j], "OneHotEncoder"))
+            }
+            out.add(classesOf(labels))
+        }
+        categories = out
+    }
+
+    pub fun transform(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "OneHotEncoder")
+        checkFitted(categories.count, d, "OneHotEncoder")
+        var offsets: List<Int> = []
+        var width = 0
+        var index: List<Map<Int, Int>> = []
+        for j in 0..<d {
+            offsets.add(width)
+            width += categories[j].count
+            var m: Map<Int, Int> = [:]
+            for (k, c) in categories[j].indexed() {
+                m[c] = k
+            }
+            index.add(m)
+        }
+        var out = repeatedF(0.0, n * width)
+        for i in 0..<n {
+            for j in 0..<d {
+                let c = wholeNumber(v[i * d + j], "OneHotEncoder")
+                let k = index[j][c] ?? fail("OneHotEncoder: category ${c} of feature ${j} was not seen by fit")
+                out[i * width + offsets[j] + k] = 1.0
+            }
+        }
+        return tensor(out, [n, width])
+    }
+}
+
+internal fun wholeNumber(v: f64, what: String): Int {
+    let i = Int(v.round())
+    if f64(i) != v {
+        fail("${what}: categories are whole numbers, not ${v}")
+    }
+    return i
+}
+
+internal fun checkFitted(seen: Int, d: Int, what: String) {
+    if seen == 0 {
+        fail("${what} is used before fit")
+    }
+    if seen != d {
+        fail("${what} was fitted on ${seen} features, not ${d}")
+    }
+}

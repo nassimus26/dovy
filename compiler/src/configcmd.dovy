@@ -26,7 +26,7 @@ fun projectMeta(request: BuildRequest): Result<ProjectMeta, String> {
     for f in unit.files {
         texts.add(f.text)
     }
-    let saved = savedUnit(request.prelude, unitLayout(unit), texts)
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
     let checked = checkUnitProgram(saved.files, saved.layout, saved.displays, unit.name, false)
     if not checked.errors.isEmpty {
         return Err("the program has ${checked.errors.count} error(s): `dovy check` shows them")

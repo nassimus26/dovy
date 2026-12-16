@@ -1,0 +1,901 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The commands on keys in general (`DEL`, `EXPIRE`, `SCAN`...) and on
+// strings and their bits (`SET`, `INCR`, `SETBIT`...).
+
+// The largest string a command may build, as Redis's default
+// `proto-max-bulk-len`.
+pub const MAX_STRING: Int = 536870912
+
+fun stringAt(c: Cx, k: Bytes): Result<Bytes?, Reply> {
+    let o = c.db.get(k, c.now) ?? return Ok(null)
+    let s = asString(o) ?? return Err(wrongType())
+    return Ok(s)
+}
+
+// ---- Keys ----
+
+pub fun cmdDel(c: Cx, a: List<Bytes>): Reply {
+    var n = 0
+    for k in a.drop(1) {
+        if c.db.delete(k, c.now) {
+            n += 1
+        }
+    }
+    return Reply.Integer(n)
+}
+
+pub fun cmdExists(c: Cx, a: List<Bytes>): Reply {
+    var n = 0
+    for k in a.drop(1) {
+        if c.db.exists(k, c.now) {
+            n += 1
+        }
+    }
+    return Reply.Integer(n)
+}
+
+pub fun cmdType(c: Cx, a: List<Bytes>): Reply {
+    let o = c.db.peek(a[1], c.now) ?? return Reply.Simple("none")
+    return Reply.Simple(typeName(o))
+}
+
+pub fun cmdTouch(c: Cx, a: List<Bytes>): Reply {
+    var n = 0
+    for k in a.drop(1) {
+        if c.db.get(k, c.now) != null {
+            n += 1
+        }
+    }
+    return Reply.Integer(n)
+}
+
+pub fun cmdRename(c: Cx, a: List<Bytes>, nx: Bool): Reply {
+    let from = a[1]
+    let to = a[2]
+    let entry = c.db.entry(from, c.now) ?? return err("no such key")
+    if from == to {
+        return if nx { Reply.Integer(0) } else { OK }
+    }
+    if nx and c.db.exists(to, c.now) {
+        return Reply.Integer(0)
+    }
+    _ = c.db.take(from, c.now)
+    _ = c.db.delete(to, c.now)
+    c.db.restore(to, entry.0, entry.1, c.now)
+    return if nx { Reply.Integer(1) } else { OK }
+}
+
+// A copy of a value that changes independently of the original.
+pub fun copyObj(o: Obj): Obj = match o {
+    Str(b) -> Obj.Str(b)
+    Hash(h) -> Obj.Hash(copyHash(h))
+    Lst(l) -> Obj.Lst(copyList(l))
+    St(s) -> Obj.St(copySet(s))
+    Z(z) -> Obj.Z(copyZSet(z))
+    Strm(x) -> Obj.Strm(copyStream(x))
+}
+
+pub fun cmdRandomKey(c: Cx): Reply = bulkOrNil(c.db.randomKey(c.now))
+
+pub fun cmdKeys(c: Cx, a: List<Bytes>): Reply {
+    let pattern = a[1]
+    let all = pattern.count == 1 and pattern[0] == 0x2A
+    return bulks(c.db.keys(c.now).filter { all or globMatch(pattern, it) })
+}
+
+pub fun cmdScan(c: Cx, a: List<Bytes>): Reply {
+    let cursor = parseCursor(a[1]) ?? return err("invalid cursor")
+    var count = 10
+    var pattern: Bytes? = null
+    var typeFilter: String? = null
+    let r = Args(a, 2)
+    while r.more {
+        let opt = r.peekWord()
+        r.at += 1
+        match opt {
+            "COUNT" -> {
+                count = r.nextInt() ?? return notInteger()
+                if count < 1 {
+                    return syntaxError()
+                }
+            }
+            "MATCH" -> {
+                pattern = r.next() ?? return syntaxError()
+            }
+            "TYPE" -> {
+                typeFilter = text(r.next() ?? return syntaxError()).lower()
+            }
+            else -> return syntaxError()
+        }
+    }
+    let (next, keys) = c.db.scan(cursor, count, c.now, typeFilter)
+    let p = pattern
+    let shown = if p == null { keys } else { keys.filter { globMatch(p, it) } }
+    return Reply.Array([bulkText("$next"), bulks(shown)])
+}
+
+// A cursor: an unsigned decimal number.
+pub fun parseCursor(b: Bytes): Int? {
+    let n = parseInt(b) ?? return null
+    return if n < 0 { null } else { n }
+}
+
+pub fun cmdObject(c: Cx, a: List<Bytes>): Reply {
+    let sub = word(a[1])
+    if sub == "HELP" {
+        return bulks(["OBJECT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "ENCODING <key>", "FREQ <key>", "IDLETIME <key>", "REFCOUNT <key>", "HELP"].map { it.bytes() })
+    }
+    if a.count != 3 {
+        return err("unknown subcommand or wrong number of arguments for '${text(a[1])}'. Try OBJECT HELP.")
+    }
+    let k = a[2]
+    let o = c.db.peek(k, c.now) ?? return Reply.Nil
+    return match sub {
+        "ENCODING" -> bulkText(if c.db.isRaw(k) { "raw" } else { encodingOf(o) })
+        "FREQ" -> Reply.Integer(c.db.frequency(k, c.now) ?? 0)
+        "IDLETIME" -> Reply.Integer((c.db.idle(k, c.now) ?? 0) / 1000)
+        "REFCOUNT" -> Reply.Integer(1)
+        else -> err("unknown subcommand '${text(a[1])}'. Try OBJECT HELP.")
+    }
+}
+
+// The encoding Redis would report for a value of this size.
+pub fun encodingOf(o: Obj): String = match o {
+    Str(b) -> if b.count <= 20 and parseInt(b) != null { "int" } else if b.count <= 44 { "embstr" } else { "raw" }
+    Hash(h) -> if h.encodingLevel == 0 { "listpack" } else { "hashtable" }
+    Lst(l) -> if l.encodingLevel == 0 { "listpack" } else { "quicklist" }
+    St(s) -> match s.encodingLevel {
+        0 -> "intset"
+        1 -> "listpack"
+        else -> "hashtable"
+    }
+    Z(z) -> if z.encodingLevel == 0 { "listpack" } else { "skiplist" }
+    Strm(_) -> "stream"
+}
+
+// The limits of Redis's small encodings, from the configuration.
+pub value EncodingLimits(
+    pub hashEntries: Int = 128,
+    pub hashValue: Int = 64,
+    pub listBytes: Int = 8192,
+    pub listEntries: Int = 0,
+    pub setIntEntries: Int = 512,
+    pub setEntries: Int = 128,
+    pub setValue: Int = 64,
+    pub zsetEntries: Int = 128,
+    pub zsetValue: Int = 64,
+    pub streamNodeEntries: Int = 100,
+    pub streamNodeBytes: Int = 4096,
+)
+
+// Moves a value to the encoding Redis would have moved it to; only
+// lists move back, as in Redis 7.2.
+pub fun promote(o: Obj, l: EncodingLimits) {
+    match o {
+        Hash(h) -> {
+            if h.count > l.hashEntries or h.longestElement > l.hashValue {
+                h.promote(1)
+            }
+        }
+        Lst(x) -> {
+            // Redis 7.2 also turns a quicklist back into a listpack once
+            // it is under half the limits.
+            let over = if l.listEntries > 0 { x.count > l.listEntries } else { x.packedBytes > l.listBytes }
+            if over {
+                x.promote(1)
+            } else if x.encodingLevel == 1 {
+                let under = if l.listEntries > 0 { x.count <= l.listEntries / 2 } else { x.packedBytes <= l.listBytes / 2 }
+                if under {
+                    x.demote()
+                }
+            }
+        }
+        St(s) -> {
+            if s.onlyIntegers and s.count <= l.setIntEntries {
+                s.promote(0)
+            } else if s.count <= l.setEntries and s.longestElement <= l.setValue {
+                s.promote(1)
+            } else {
+                s.promote(2)
+            }
+        }
+        Z(z) -> {
+            if z.count > l.zsetEntries or z.longestElement > l.zsetValue {
+                z.promote(1)
+            }
+        }
+        Str(_) -> {}
+        Strm(_) -> {}
+    }
+}
+
+// `EXPIRE`, `PEXPIRE`, `EXPIREAT` and `PEXPIREAT`, with `NX`, `XX`, `GT`
+// and `LT`.
+pub fun cmdExpire(c: Cx, a: List<Bytes>, unitMs: Int, absolute: Bool): Reply {
+    let name = text(a[0]).lower()
+    let n = parseInt(a[2]) ?? return notInteger()
+    var nx = false
+    var xx = false
+    var gt = false
+    var lt = false
+    for opt in a.drop(3) {
+        match word(opt) {
+            "NX" -> {
+                nx = true
+            }
+            "XX" -> {
+                xx = true
+            }
+            "GT" -> {
+                gt = true
+            }
+            "LT" -> {
+                lt = true
+            }
+            else -> return err("Unsupported option ${text(opt)}")
+        }
+    }
+    if nx and (xx or gt or lt) {
+        return err("NX and XX, GT or LT options at the same time are not compatible")
+    }
+    if gt and lt {
+        return err("GT and LT options at the same time are not compatible")
+    }
+    let ms = n.checkedMul(unitMs) ?? return err("invalid expire time in '$name' command")
+    let at = if absolute { ms } else { ms.checkedAdd(c.now) ?? return err("invalid expire time in '$name' command") }
+    let current = c.db.expiryOf(a[1], c.now)
+    if current == -2 {
+        return Reply.Integer(0)
+    }
+    if nx and current >= 0 {
+        return Reply.Integer(0)
+    }
+    if xx and current < 0 {
+        return Reply.Integer(0)
+    }
+    // No expiry counts as an infinite time to live.
+    if gt and (current < 0 or at <= current) {
+        return Reply.Integer(0)
+    }
+    if lt and current >= 0 and at >= current {
+        return Reply.Integer(0)
+    }
+    _ = c.db.expireAt(a[1], if at <= c.now { 0 } else { at }, c.now)
+    return Reply.Integer(1)
+}
+
+// `TTL` and friends: the remaining time (or the expiry time when
+// `absolute`) in seconds or milliseconds; -2 without the key, -1
+// without an expiry.
+pub fun cmdTtl(c: Cx, a: List<Bytes>, unitMs: Int, absolute: Bool): Reply {
+    let e = c.db.expiryOf(a[1], c.now)
+    if e < 0 {
+        return Reply.Integer(e)
+    }
+    if absolute {
+        return Reply.Integer(if unitMs == 1 { e } else { (e + 500) / 1000 })
+    }
+    let left = max(0, e - c.now)
+    return Reply.Integer(if unitMs == 1 { left } else { (left + 500) / 1000 })
+}
+
+pub fun cmdPersist(c: Cx, a: List<Bytes>): Reply {
+    if c.db.expiryOf(a[1], c.now) < 0 {
+        return Reply.Integer(0)
+    }
+    _ = c.db.expireAt(a[1], -1, c.now)
+    return Reply.Integer(1)
+}
+
+// ---- Strings ----
+
+pub fun cmdGet(c: Cx, a: List<Bytes>): Reply = match stringAt(c, a[1]) {
+    Ok(v) -> bulkOrNil(v)
+    Err(e) -> e
+}
+
+// `SET key value [NX | XX] [GET] [EX s | PX ms | EXAT s | PXAT ms | KEEPTTL]`
+pub fun cmdSet(c: Cx, a: List<Bytes>): Reply {
+    let k = a[1]
+    let v = a[2]
+    var nx = false
+    var xx = false
+    var get = false
+    var keepTtl = false
+    var at = -1
+    var expirySet = false
+    let r = Args(a, 3)
+    while r.more {
+        let opt = r.peekWord()
+        r.at += 1
+        match opt {
+            "NX" -> {
+                if xx {
+                    return syntaxError()
+                }
+                nx = true
+            }
+            "XX" -> {
+                if nx {
+                    return syntaxError()
+                }
+                xx = true
+            }
+            "GET" -> {
+                get = true
+            }
+            "KEEPTTL" -> {
+                if expirySet {
+                    return syntaxError()
+                }
+                keepTtl = true
+            }
+            "EX" | "PX" | "EXAT" | "PXAT" -> {
+                if expirySet or keepTtl {
+                    return syntaxError()
+                }
+                let n = r.nextInt() ?? {
+                    if r.at > a.count {
+                        return syntaxError()
+                    }
+                    return notInteger()
+                }
+                if n <= 0 {
+                    return err("invalid expire time in 'set' command")
+                }
+                let ms = if opt == "EX" or opt == "EXAT" { n.checkedMul(1000) ?? return err("invalid expire time in 'set' command") } else { n }
+                at = if opt == "EX" or opt == "PX" { ms.checkedAdd(c.now) ?? return err("invalid expire time in 'set' command") } else { ms }
+                expirySet = true
+            }
+            else -> return syntaxError()
+        }
+    }
+    var old: Reply = Reply.Nil
+    if get {
+        match stringAt(c, k) {
+            Ok(v) -> {
+                old = bulkOrNil(v)
+            }
+            Err(e) -> return e
+        }
+    }
+    let exists = c.db.exists(k, c.now)
+    if (nx and exists) or (xx and not exists) {
+        return if get { old } else { Reply.Nil }
+    }
+    c.db.put(k, Obj.Str(v), c.now, keepTtl)
+    if expirySet {
+        _ = c.db.expireAt(k, at, c.now)
+    }
+    return if get { old } else { OK }
+}
+
+pub fun cmdSetNx(c: Cx, a: List<Bytes>): Reply {
+    if c.db.exists(a[1], c.now) {
+        return Reply.Integer(0)
+    }
+    c.db.put(a[1], Obj.Str(a[2]), c.now)
+    return Reply.Integer(1)
+}
+
+// `SETEX key seconds value` and `PSETEX key ms value`.
+pub fun cmdSetEx(c: Cx, a: List<Bytes>, unitMs: Int): Reply {
+    let name = text(a[0]).lower()
+    let n = parseInt(a[2]) ?? return notInteger()
+    if n <= 0 {
+        return err("invalid expire time in '$name' command")
+    }
+    let ms = n.checkedMul(unitMs) ?? return err("invalid expire time in '$name' command")
+    let at = ms.checkedAdd(c.now) ?? return err("invalid expire time in '$name' command")
+    c.db.put(a[1], Obj.Str(a[3]), c.now)
+    _ = c.db.expireAt(a[1], at, c.now)
+    return OK
+}
+
+pub fun cmdGetSet(c: Cx, a: List<Bytes>): Reply {
+    let old = match stringAt(c, a[1]) {
+        Ok(v) -> v
+        Err(e) -> return e
+    }
+    c.db.put(a[1], Obj.Str(a[2]), c.now)
+    return bulkOrNil(old)
+}
+
+pub fun cmdGetDel(c: Cx, a: List<Bytes>): Reply {
+    let old = match stringAt(c, a[1]) {
+        Ok(v) -> v
+        Err(e) -> return e
+    }
+    if old != null {
+        _ = c.db.delete(a[1], c.now)
+    }
+    return bulkOrNil(old)
+}
+
+// `GETEX key [EX s | PX ms | EXAT s | PXAT ms | PERSIST]`
+pub fun cmdGetEx(c: Cx, a: List<Bytes>): Reply {
+    let old = match stringAt(c, a[1]) {
+        Ok(v) -> v
+        Err(e) -> return e
+    }
+    var at = -2
+    let r = Args(a, 2)
+    while r.more {
+        let opt = r.peekWord()
+        r.at += 1
+        match opt {
+            "PERSIST" -> {
+                if at != -2 {
+                    return syntaxError()
+                }
+                at = -1
+            }
+            "EX" | "PX" | "EXAT" | "PXAT" -> {
+                if at != -2 {
+                    return syntaxError()
+                }
+                let n = r.nextInt() ?? return notInteger()
+                if n <= 0 {
+                    return err("invalid expire time in 'getex' command")
+                }
+                let ms = if opt == "EX" or opt == "EXAT" { n.checkedMul(1000) ?? return err("invalid expire time in 'getex' command") } else { n }
+                at = if opt == "EX" or opt == "PX" { ms.checkedAdd(c.now) ?? return err("invalid expire time in 'getex' command") } else { ms }
+            }
+            else -> return syntaxError()
+        }
+    }
+    if old != null and at != -2 {
+        _ = c.db.expireAt(a[1], at, c.now)
+    }
+    return bulkOrNil(old)
+}
+
+pub fun cmdMGet(c: Cx, a: List<Bytes>): Reply {
+    var out: List<Reply> = []
+    for k in a.drop(1) {
+        let o = c.db.get(k, c.now)
+        out.add(if o != null { bulkOrNil(asString(o)) } else { Reply.Nil })
+    }
+    return Reply.Array(out)
+}
+
+pub fun cmdMSet(c: Cx, a: List<Bytes>, nx: Bool): Reply {
+    if a.count % 2 == 0 {
+        return wrongArity(text(a[0]))
+    }
+    if nx {
+        var i = 1
+        while i < a.count {
+            if c.db.exists(a[i], c.now) {
+                return Reply.Integer(0)
+            }
+            i += 2
+        }
+    }
+    var i = 1
+    while i < a.count {
+        c.db.put(a[i], Obj.Str(a[i + 1]), c.now)
+        i += 2
+    }
+    return if nx { Reply.Integer(1) } else { OK }
+}
+
+pub fun cmdAppend(c: Cx, a: List<Bytes>): Reply {
+    let old = match stringAt(c, a[1]) {
+        Ok(v) -> v ?? Bytes.empty()
+        Err(e) -> return e
+    }
+    if old.count + a[2].count > MAX_STRING {
+        return err("string exceeds maximum allowed size (proto-max-bulk-len)")
+    }
+    let v = old + a[2]
+    c.db.put(a[1], Obj.Str(v), c.now, keepTtl = true)
+    c.db.markRaw(a[1])
+    return Reply.Integer(v.count)
+}
+
+pub fun cmdStrLen(c: Cx, a: List<Bytes>): Reply = match stringAt(c, a[1]) {
+    Ok(v) -> Reply.Integer(v?.count ?? 0)
+    Err(e) -> e
+}
+
+pub fun cmdGetRange(c: Cx, a: List<Bytes>): Reply {
+    let start = parseInt(a[2]) ?? return notInteger()
+    let stop = parseInt(a[3]) ?? return notInteger()
+    let v = match stringAt(c, a[1]) {
+        Ok(v) -> v ?? return bulkText("")
+        Err(e) -> return e
+    }
+    if start < 0 and stop < 0 and start > stop {
+        return bulkText("")
+    }
+    let (s, e) = clampRange(start, stop, v.count) ?? return bulkText("")
+    return Reply.Bulk(v.slice(s, e + 1))
+}
+
+pub fun cmdSetRange(c: Cx, a: List<Bytes>): Reply {
+    let offset = parseInt(a[2]) ?? return notInteger()
+    if offset < 0 {
+        return err("offset is out of range")
+    }
+    let v = a[3]
+    let old = match stringAt(c, a[1]) {
+        Ok(o) -> o
+        Err(e) -> return e
+    }
+    if old == null and v.count == 0 {
+        return Reply.Integer(0)
+    }
+    let base = old ?? Bytes.empty()
+    if v.count == 0 {
+        return Reply.Integer(base.count)
+    }
+    if offset > MAX_STRING - v.count {
+        return err("string exceeds maximum allowed size (proto-max-bulk-len)")
+    }
+    let out = ByteBuffer()
+    out.addBytes(base.take(offset))
+    while out.count < offset {
+        out.add(0)
+    }
+    out.addBytes(v)
+    if base.count > offset + v.count {
+        out.addBytes(base.drop(offset + v.count))
+    }
+    let result = out.toBytes()
+    c.db.put(a[1], Obj.Str(result), c.now, keepTtl = true)
+    c.db.markRaw(a[1])
+    return Reply.Integer(result.count)
+}
+
+pub fun cmdIncrBy(c: Cx, k: Bytes, by: Int): Reply {
+    let old = match stringAt(c, k) {
+        Ok(v) -> v
+        Err(e) -> return e
+    }
+    var n = 0
+    if old != null {
+        n = parseInt(old) ?? return notInteger()
+    }
+    let v = n.checkedAdd(by) ?? return err("increment or decrement would overflow")
+    c.db.put(k, Obj.Str(intBytes(v)), c.now, keepTtl = true)
+    return Reply.Integer(v)
+}
+
+pub fun cmdIncrByFloat(c: Cx, a: List<Bytes>): Reply {
+    let by = parseDouble(a[2]) ?? return notFloat()
+    let old = match stringAt(c, a[1]) {
+        Ok(v) -> v
+        Err(e) -> return e
+    }
+    var n = 0.0
+    if old != null {
+        n = parseDouble(old) ?? return notFloat()
+    }
+    let v = n + by
+    if v != v or v == 1.0 / 0.0 or v == -1.0 / 0.0 {
+        return err("increment would produce NaN or Infinity")
+    }
+    let shown = formatDouble(v).bytes()
+    c.db.put(a[1], Obj.Str(shown), c.now, keepTtl = true)
+    return Reply.Bulk(shown)
+}
+
+// `LCS key1 key2 [LEN] [IDX] [MINMATCHLEN n] [WITHMATCHLEN]`: the
+// longest common subsequence of two strings, by dynamic programming.
+pub fun cmdLcs(c: Cx, a: List<Bytes>): Reply {
+    let x = match stringAt(c, a[1]) {
+        Ok(v) -> v ?? Bytes.empty()
+        Err(e) -> return e
+    }
+    let y = match stringAt(c, a[2]) {
+        Ok(v) -> v ?? Bytes.empty()
+        Err(e) -> return e
+    }
+    var lenOnly = false
+    var idx = false
+    var minLen = 0
+    var withLen = false
+    let r = Args(a, 3)
+    while r.more {
+        let opt = r.peekWord()
+        r.at += 1
+        match opt {
+            "LEN" -> {
+                lenOnly = true
+            }
+            "IDX" -> {
+                idx = true
+            }
+            "WITHMATCHLEN" -> {
+                withLen = true
+            }
+            "MINMATCHLEN" -> {
+                minLen = r.nextInt() ?? return notInteger()
+                if minLen < 0 {
+                    minLen = 0
+                }
+            }
+            else -> return syntaxError()
+        }
+    }
+    if lenOnly and idx {
+        return err("If you want both the length and indexes, please just use IDX.")
+    }
+    let n = x.count
+    let m = y.count
+    if n.checkedMul(m) == null or (n + 1) * (m + 1) > 400000000 {
+        return err("Insufficient memory, transient memory for LCS exceeds proto-max-bulk-len")
+    }
+    var t: List<i32> = []
+    for _ in 0..<((n + 1) * (m + 1)) {
+        t.add(0)
+    }
+    for i in 1..n {
+        for j in 1..m {
+            let at = i * (m + 1) + j
+            if x[i - 1] == y[j - 1] {
+                t[at] = t[(i - 1) * (m + 1) + j - 1] + 1
+            } else {
+                let up = t[(i - 1) * (m + 1) + j]
+                let left = t[i * (m + 1) + j - 1]
+                t[at] = if up > left { up } else { left }
+            }
+        }
+    }
+    let total = Int(t[n * (m + 1) + m])
+    if lenOnly {
+        return Reply.Integer(total)
+    }
+    // Walk back from the end, collecting the subsequence and its ranges.
+    let common = ByteBuffer()
+    var matches: List<Reply> = []
+    var i = n
+    var j = m
+    var rangeA = (-1, -1)
+    var rangeB = (-1, -1)
+    var picked: List<u8> = []
+    while i > 0 and j > 0 {
+        if x[i - 1] == y[j - 1] {
+            picked.add(x[i - 1])
+            if rangeA.0 == -1 {
+                rangeA = (i - 1, i - 1)
+                rangeB = (j - 1, j - 1)
+            } else if rangeA.0 == i and rangeB.0 == j {
+                rangeA = (i - 1, rangeA.1)
+                rangeB = (j - 1, rangeB.1)
+            } else {
+                addMatch(&matches, rangeA, rangeB, minLen, withLen)
+                rangeA = (i - 1, i - 1)
+                rangeB = (j - 1, j - 1)
+            }
+            i -= 1
+            j -= 1
+        } else if t[(i - 1) * (m + 1) + j] > t[i * (m + 1) + j - 1] {
+            i -= 1
+        } else {
+            j -= 1
+        }
+    }
+    if rangeA.0 != -1 {
+        addMatch(&matches, rangeA, rangeB, minLen, withLen)
+    }
+    if not idx {
+        var k = picked.count - 1
+        while k >= 0 {
+            common.add(picked[k])
+            k -= 1
+        }
+        return Reply.Bulk(common.toBytes())
+    }
+    return Reply.MapReply([(bulkText("matches"), Reply.Array(matches)), (bulkText("len"), Reply.Integer(total))])
+}
+
+fun addMatch(out: inout List<Reply>, ra: (Int, Int), rb: (Int, Int), minLen: Int, withLen: Bool) {
+    let len = ra.1 - ra.0 + 1
+    if len < minLen {
+        return
+    }
+    var item = [Reply.Array([Reply.Integer(ra.0), Reply.Integer(ra.1)]), Reply.Array([Reply.Integer(rb.0), Reply.Integer(rb.1)])]
+    if withLen {
+        item.add(Reply.Integer(len))
+    }
+    out.add(Reply.Array(item))
+}
+
+// ---- Bits ----
+
+pub fun cmdSetBit(c: Cx, a: List<Bytes>): Reply {
+    let offset = parseInt(a[2]) ?? return err("bit offset is not an integer or out of range")
+    if offset < 0 or offset >= MAX_STRING * 8 {
+        return err("bit offset is not an integer or out of range")
+    }
+    let bit = parseInt(a[3]) ?? return err("bit is not an integer or out of range")
+    if bit != 0 and bit != 1 {
+        return err("bit is not an integer or out of range")
+    }
+    let old = match stringAt(c, a[1]) {
+        Ok(v) -> v ?? Bytes.empty()
+        Err(e) -> return e
+    }
+    let byte = offset / 8
+    let shift = 7 - offset % 8
+    var bytes = old.toList()
+    while bytes.count <= byte {
+        bytes.add(0)
+    }
+    let was = (Int(bytes[byte]) >> shift) & 1
+    let mask = 1 << shift
+    bytes[byte] = u8(if bit == 1 { Int(bytes[byte]) | mask } else { Int(bytes[byte]) & (255 - mask) })
+    c.db.put(a[1], Obj.Str(Bytes.of(bytes)), c.now, keepTtl = true)
+    c.db.markRaw(a[1])
+    return Reply.Integer(was)
+}
+
+pub fun cmdGetBit(c: Cx, a: List<Bytes>): Reply {
+    let offset = parseInt(a[2]) ?? return err("bit offset is not an integer or out of range")
+    if offset < 0 or offset >= MAX_STRING * 8 {
+        return err("bit offset is not an integer or out of range")
+    }
+    let v = match stringAt(c, a[1]) {
+        Ok(v) -> v ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    let byte = offset / 8
+    if byte >= v.count {
+        return Reply.Integer(0)
+    }
+    return Reply.Integer((Int(v[byte]) >> (7 - offset % 8)) & 1)
+}
+
+fun popCount(b: u8): Int {
+    var x = Int(b)
+    var n = 0
+    while x != 0 {
+        n += x & 1
+        x = x >> 1
+    }
+    return n
+}
+
+// `BITCOUNT key [start end [BYTE | BIT]]`
+pub fun cmdBitCount(c: Cx, a: List<Bytes>): Reply {
+    if a.count == 3 or a.count > 5 {
+        return syntaxError()
+    }
+    var start = 0
+    var stop = -1
+    var bits = false
+    if a.count >= 4 {
+        start = parseInt(a[2]) ?? return notInteger()
+        stop = parseInt(a[3]) ?? return notInteger()
+        if a.count == 5 {
+            match word(a[4]) {
+                "BIT" -> {
+                    bits = true
+                }
+                "BYTE" -> {
+                    bits = false
+                }
+                else -> return syntaxError()
+            }
+        }
+    }
+    let v = match stringAt(c, a[1]) {
+        Ok(v) -> v ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    if bits {
+        let (s, e) = clampRange(start, stop, v.count * 8) ?? return Reply.Integer(0)
+        var n = 0
+        for i in s..e {
+            n += (Int(v[i / 8]) >> (7 - i % 8)) & 1
+        }
+        return Reply.Integer(n)
+    }
+    let (s, e) = clampRange(start, stop, v.count) ?? return Reply.Integer(0)
+    var n = 0
+    for i in s..e {
+        n += popCount(v[i])
+    }
+    return Reply.Integer(n)
+}
+
+// `BITPOS key bit [start [end [BYTE | BIT]]]`
+pub fun cmdBitPos(c: Cx, a: List<Bytes>): Reply {
+    let bit = parseInt(a[2]) ?? return notInteger()
+    if bit != 0 and bit != 1 {
+        return err("The bit argument must be 1 or 0.")
+    }
+    if a.count > 6 {
+        return syntaxError()
+    }
+    var start = 0
+    var stop = -1
+    var endGiven = false
+    var bits = false
+    if a.count >= 4 {
+        start = parseInt(a[3]) ?? return notInteger()
+    }
+    if a.count >= 5 {
+        stop = parseInt(a[4]) ?? return notInteger()
+        endGiven = true
+    }
+    if a.count == 6 {
+        match word(a[5]) {
+            "BIT" -> {
+                bits = true
+            }
+            "BYTE" -> {
+                bits = false
+            }
+            else -> return syntaxError()
+        }
+    }
+    let v = match stringAt(c, a[1]) {
+        Ok(v) -> v ?? return Reply.Integer(if bit == 0 { 0 } else { -1 })
+        Err(e) -> return e
+    }
+    let total = if bits { v.count * 8 } else { v.count }
+    let (s, e) = clampRange(start, stop, total) ?? return Reply.Integer(-1)
+    let first = if bits { s } else { s * 8 }
+    let last = if bits { e } else { e * 8 + 7 }
+    for i in first..last {
+        if ((Int(v[i / 8]) >> (7 - i % 8)) & 1) == bit {
+            return Reply.Integer(i)
+        }
+    }
+    // Looking for a clear bit with no end given: the first bit past the
+    // string counts as clear.
+    if bit == 0 and not endGiven and not bits {
+        return Reply.Integer(last + 1)
+    }
+    return Reply.Integer(-1)
+}
+
+// `BITOP AND | OR | XOR | NOT | DIFF | DIFF1 | ANDOR | ONE dest key...`
+pub fun cmdBitOp(c: Cx, a: List<Bytes>): Reply {
+    let op = word(a[1])
+    let dest = a[2]
+    var sources: List<Bytes> = []
+    for k in a.drop(3) {
+        match stringAt(c, k) {
+            Ok(v) -> sources.add(v ?? Bytes.empty())
+            Err(e) -> return e
+        }
+    }
+    if op == "NOT" and sources.count != 1 {
+        return err("BITOP NOT must be called with a single source key.")
+    }
+    if not ["AND", "OR", "XOR", "NOT"].contains(op) {
+        return syntaxError()
+    }
+    var longest = 0
+    for s in sources {
+        longest = max(longest, s.count)
+    }
+    if longest == 0 {
+        _ = c.db.delete(dest, c.now)
+        return Reply.Integer(0)
+    }
+    var out: List<u8> = []
+    for i in 0..<longest {
+        var acc = if sources[0].count > i { Int(sources[0][i]) } else { 0 }
+        if op == "NOT" {
+            acc = 255 - acc
+        }
+        for s in sources.drop(1) {
+            let b = if s.count > i { Int(s[i]) } else { 0 }
+            acc = match op {
+                "AND" -> acc & b
+                "OR" -> acc | b
+                else -> acc ^ b
+            }
+        }
+        out.add(u8(acc))
+    }
+    c.db.put(dest, Obj.Str(Bytes.of(out)), c.now)
+    return Reply.Integer(longest)
+}

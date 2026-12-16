@@ -2,7 +2,7 @@
 
 Dovy-Cache runs several commands as one step in two ways: Redis's transactions, `MULTI` and `EXEC` with optimistic `WATCH`, and scripts, which are Dovy functions instead of Lua.
 
-> **Planned.** Both are specified for the server and not built yet.
+> **Works on one node today** (`cache/core`): `MULTI`, `EXEC`, `DISCARD`, `WATCH` and scripts called with `FCALL`. Slots and the cluster rules below come with the cluster.
 
 ## MULTI, EXEC and WATCH
 
@@ -17,6 +17,35 @@ In a cluster, every key of a transaction must hash to the same slot, as in Redis
 ## Scripts as Dovy functions
 
 Redis runs Lua scripts with `EVAL` and functions with `FCALL`. Dovy-Cache runs Dovy functions: compiled, type-checked, and loaded into the server as a library.
+
+Today a script is a Dovy function given to the server when a program starts it. It runs the server's own commands through `call` and returns a reply; an `Err` undoes every write it made:
+
+```kotlin dovy preview
+import dovycache.*
+
+// Moves `amount` between two counters, refusing to go below zero.
+fun transfer(call: ScriptCall): Result<Reply, ScriptError> {
+    let amount = parseInt(call.arg(0)) ?? return Err(ScriptError("amount is not an integer"))
+    _ = call.call(["DECRBY".bytes(), call.key(0), call.arg(0)])
+    let left = match call.call(["GET".bytes(), call.key(0)]) {
+        Bulk(b) -> parseInt(b) ?? 0
+        else -> 0
+    }
+    if left < 0 {
+        return Err(ScriptError("insufficient"))
+    }
+    _ = call.call(["INCRBY".bytes(), call.key(1), "$amount".bytes()])
+    return Ok(Reply.Integer(left))
+}
+
+fun main() {
+    let server = CacheServer.start(CacheOptions(port = 6379, scripts = [CacheScript("transfer", "bank", false, transfer)])).ok() ?? fail("cannot start")
+    print("listening on ${server.port}")
+    sleep(1h)
+}
+```
+
+`FUNCTION LIST` shows the scripts; `redis-cli fcall transfer 2 a b 30` runs one. The typed form below, loaded from a file with `FUNCTION LOAD`, comes next:
 
 ```kotlin dovy preview
 import cachescript.*

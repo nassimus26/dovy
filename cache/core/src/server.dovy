@@ -1,0 +1,1269 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-Cache as a server: Redis clients connect over TCP and speak RESP2
+// or RESP3. One fiber per connection reads every request a client sent,
+// answers them in order, and writes the answers in one write, so
+// pipelined requests cost one round trip. A connection keeps its own
+// state: its database, its protocol, its queued `MULTI` commands, its
+// watched keys and its subscriptions. Blocking commands (`BLPOP`,
+// `XREAD BLOCK`...) park the connection's fiber until a write could
+// serve them or their time runs out.
+
+import net.{TcpListener, TcpStream, NetError}
+import cluster.{Cluster}
+import cluster.consensus.{RaftPeer, RaftConfig}
+
+// What a server is started with.
+pub value CacheOptions(
+    pub host: String = "127.0.0.1",
+    pub port: Int = 6379,
+    pub databases: Int = 16,
+    pub maxMemory: Int = 0,
+    pub policy: String = "noeviction",
+    @Hidden pub password: String? = null,
+    pub scripts: List<CacheScript> = [],
+    // In a cluster: how many groups the slots are spread over (0: one per
+    // node), and on how many nodes each group is kept.
+    pub groups: Int = 0,
+    pub replicas: Int = 3,
+    // In a cluster: where the Raft logs are kept, so a node that restarts
+    // gets its data back; null keeps them in memory.
+    pub logs: String? = null,
+)
+
+// Where the cluster's state is, once the node has joined it.
+internal shared class LinkCell() {
+    var link: CacheLink? = null
+
+    internal fun get(): CacheLink? = link
+
+    internal fun set(l: CacheLink) {
+        link = l
+    }
+}
+
+// Why a cluster node could not start.
+pub value CacheError(pub detail: String) : Error {
+    pub get message: String = detail
+}
+
+// A running server.
+pub shared class CacheServer(internal listener: TcpListener, pub store: Store, internal hub: Hub, internal host: String, internal password: String?) : Closeable {
+    let scope = TaskScope()
+    let open = Clients()
+    let cell = LinkCell()
+
+    // This node's part of the cluster, when it runs in one.
+    pub get link: CacheLink? = cell.get()
+
+    // The port it listens on.
+    pub get port: Int = (listener.localAddress().ok()?.port) ?? 0
+
+    // Starts a server (port 0 picks a free port).
+    pub static fun start(options: CacheOptions = CacheOptions()): Result<CacheServer, NetError> {
+        let listener = TcpListener.bind(options.host, options.port)?
+        let store = Store(options.databases)
+        if options.maxMemory > 0 {
+            _ = store.configure("maxmemory", "${options.maxMemory}")
+        }
+        _ = store.configure("maxmemory-policy", options.policy)
+        store.addScripts(options.scripts)
+        let server = CacheServer(listener, store, Hub(), options.host, options.password)
+        let s = server.scope
+        s.spawn { server.acceptAll() }
+        let st = store
+        s.every(100ms) { st.expireCycle() }
+        return Ok(server)
+    }
+
+    // Starts node `id` of a cluster on `on`, whose nodes are `peers`: the
+    // slots are spread over groups kept on `options.replicas` nodes each,
+    // and clients are sent to each slot's leader with `MOVED`.
+    pub static fun startCluster(on: Cluster, id: Int, peers: List<RaftPeer>, options: CacheOptions = CacheOptions(), config: RaftConfig = RaftConfig()): Result<CacheServer, CacheError> {
+        let listener = match TcpListener.bind(options.host, options.port) {
+            Ok(l) -> l
+            Err(e) -> return Err(CacheError(e.message))
+        }
+        let store = Store(1)
+        store.clusterMode()
+        if options.maxMemory > 0 {
+            _ = store.configure("maxmemory", "${options.maxMemory}")
+        }
+        _ = store.configure("maxmemory-policy", options.policy)
+        store.addScripts(options.scripts)
+        let server = CacheServer(listener, store, Hub(), options.host, options.password)
+        let groups = if options.groups > 0 { options.groups } else { peers.count }
+        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs) {
+            Ok(l) -> l
+            Err(e) -> {
+                listener.close()
+                return Err(CacheError(e))
+            }
+        }
+        server.setLink(link)
+        let s = server.scope
+        s.spawn { server.acceptAll() }
+        let host = options.host
+        let port = server.port
+        // Tell the cluster where clients reach this node.
+        s.spawn {
+            while true {
+                match link.meta(MetaCommand.Address(id, host, port)) {
+                    Ok(_) -> return
+                    Err(_) -> sleep(200ms)
+                }
+            }
+        }
+        return Ok(server)
+    }
+
+    internal fun setLink(l: CacheLink) {
+        cell.set(l)
+    }
+
+    internal fun acceptAll() {
+        while true {
+            match listener.accept() {
+                Ok(tcp) -> {
+                    let id = store.clientConnected()
+                    if not open.add(id, tcp, addressOf(tcp)) {
+                        tcp.close()
+                        return
+                    }
+                    _ = tcp.setNoDelay(true)
+                    let clients = open
+                    let st = store
+                    let h = hub
+                    let pass = password
+                    let l = cell.get()
+                    scope.spawn {
+                        let conn = Connection(id, tcp, st, h, clients, pass, l)
+                        conn.serve()
+                        h.dropClient(id)
+                        clients.remove(id)
+                        st.clientGone()
+                        tcp.close()
+                    }
+                }
+                Err(_) -> return
+            }
+        }
+    }
+
+    // Stops accepting, closes the connections, and waits for their fibers.
+    pub fun close() {
+        if not open.close() {
+            return
+        }
+        let local = if host == "0.0.0.0" or host == "::" { "127.0.0.1" } else { host }
+        match TcpStream.connect(local, port) {
+            Ok(t) -> t.close()
+            Err(_) -> {}
+        }
+        listener.close()
+        for c in open.all() {
+            _ = c.shutdownWrite()
+        }
+        scope.close()
+    }
+}
+
+// What `CLIENT LIST` shows of a connection.
+pub value ClientInfo(pub id: Int, pub addr: String, pub name: String, pub db: Int, pub lastCommand: String, pub libName: String, pub libVersion: String)
+
+// The open connections, and whether the server is closing.
+internal shared class Clients() {
+    var streams: Map<Int, TcpStream> = Map()
+    var infos: Map<Int, ClientInfo> = Map()
+    var closed = false
+
+    internal fun add(id: Int, t: TcpStream, addr: String): Bool {
+        if closed {
+            return false
+        }
+        streams[id] = t
+        infos[id] = ClientInfo(id, addr, "", 0, "", "", "")
+        return true
+    }
+
+    internal fun remove(id: Int) {
+        _ = streams.remove(id)
+        _ = infos.remove(id)
+    }
+
+    internal fun update(info: ClientInfo) {
+        if infos.containsKey(info.id) {
+            infos[info.id] = info
+        }
+    }
+
+    internal fun list(): List<ClientInfo> = infos.values
+
+    internal fun stream(id: Int): TcpStream? = streams[id]
+
+    internal fun all(): List<TcpStream> = streams.values
+
+    internal fun close(): Bool {
+        if closed {
+            return false
+        }
+        closed = true
+        return true
+    }
+}
+
+// A subscriber: its socket and protocol.
+internal value Subscriber(internal tcp: TcpStream, internal proto: Int)
+
+// The channels and patterns of pub/sub, and who listens to each.
+pub shared class Hub() {
+    var channels: Map<Bytes, List<Int>> = Map()
+    var patterns: Map<Bytes, List<Int>> = Map()
+    var shards: Map<Bytes, List<Int>> = Map()
+    var subscribers: Map<Int, Subscriber> = Map()
+    // What each client listens to: kind 0 channel, 1 pattern, 2 shard.
+    var byClient: Map<Int, List<(Int, Bytes)>> = Map()
+
+    fun table(kind: Int): Map<Bytes, List<Int>> = match kind {
+        0 -> channels
+        1 -> patterns
+        else -> shards
+    }
+
+    fun setTable(kind: Int, t: Map<Bytes, List<Int>>) {
+        match kind {
+            0 -> {
+                channels = t
+            }
+            1 -> {
+                patterns = t
+            }
+            else -> {
+                shards = t
+            }
+        }
+    }
+
+    // Subscribes a client; how many subscriptions of that family it has.
+    internal fun subscribe(id: Int, tcp: TcpStream, proto: Int, kind: Int, name: Bytes): Int {
+        subscribers[id] = Subscriber(tcp, proto)
+        var mine = byClient[id] ?? []
+        let already = mine.any { it.0 == kind and it.1 == name }
+        if not already {
+            mine.add((kind, name))
+            byClient[id] = mine
+            var t = table(kind)
+            var ids = t[name] ?? []
+            ids.add(id)
+            t[name] = ids
+            setTable(kind, t)
+        }
+        return countOf(id, kind)
+    }
+
+    fun countOf(id: Int, kind: Int): Int {
+        let mine = byClient[id] ?? []
+        return if kind == 2 { mine.countWhere { it.0 == 2 } } else { mine.countWhere { it.0 != 2 } }
+    }
+
+    // Unsubscribes a client; how many it has left of that family.
+    internal fun unsubscribe(id: Int, kind: Int, name: Bytes): Int {
+        var mine = byClient[id] ?? []
+        mine = mine.filter { not (it.0 == kind and it.1 == name) }
+        byClient[id] = mine
+        var t = table(kind)
+        let ids = (t[name] ?? []).filter { it != id }
+        if ids.count == 0 {
+            _ = t.remove(name)
+        } else {
+            t[name] = ids
+        }
+        setTable(kind, t)
+        return countOf(id, kind)
+    }
+
+    // The channels (or patterns) a client listens to, of one kind.
+    internal fun subscriptions(id: Int, kind: Int): List<Bytes> = (byClient[id] ?? []).filter { it.0 == kind }.map { it.1 }
+
+    internal fun total(id: Int): Int = (byClient[id] ?? []).count
+
+    internal fun dropClient(id: Int) {
+        for (kind, name) in byClient[id] ?? [] {
+            _ = unsubscribe(id, kind, name)
+        }
+        _ = byClient.remove(id)
+        _ = subscribers.remove(id)
+    }
+
+    // Who receives a message published on `channel`: the socket, the
+    // protocol, and the pattern it matched, if any.
+    internal fun targets(channel: Bytes, shard: Bool): List<(Subscriber, Bytes?)> {
+        var out: List<(Subscriber, Bytes?)> = []
+        if shard {
+            for id in shards[channel] ?? [] {
+                let s = subscribers[id] ?? continue
+                out.add((s, null))
+            }
+            return out
+        }
+        for id in channels[channel] ?? [] {
+            let s = subscribers[id] ?? continue
+            out.add((s, null))
+        }
+        for (p, ids) in patterns {
+            if globMatch(p, channel) {
+                for id in ids {
+                    let s = subscribers[id] ?? continue
+                    out.add((s, p))
+                }
+            }
+        }
+        return out
+    }
+
+    internal fun channelNames(kind: Int, pattern: Bytes?): List<Bytes> {
+        let names = table(kind).keys
+        return if pattern == null { names } else { names.filter { globMatch(pattern, it) } }
+    }
+
+    internal fun listeners(kind: Int, name: Bytes): Int = (table(kind)[name] ?? []).count
+
+    internal get patternCount: Int = patterns.count
+}
+
+// Publishes a message; how many clients received it.
+pub fun publish(hub: Hub, channel: Bytes, message: Bytes, shard: Bool): Int {
+    let targets = hub.targets(channel, shard)
+    var sent = 0
+    for (s, p) in targets {
+        let items = if shard {
+            [bulkText("smessage"), Reply.Bulk(channel), Reply.Bulk(message)]
+        } else if p != null {
+            [bulkText("pmessage"), Reply.Bulk(p), Reply.Bulk(channel), Reply.Bulk(message)]
+        } else {
+            [bulkText("message"), Reply.Bulk(channel), Reply.Bulk(message)]
+        }
+        if s.tcp.write(encoded(Reply.Push(items), s.proto)).ok() != null {
+            sent += 1
+        }
+    }
+    return sent
+}
+
+// One client's connection, owned by its fiber.
+internal class Connection(internal id: Int, internal tcp: TcpStream, internal store: Store, internal hub: Hub, internal clients: Clients, internal password: String?, internal link: CacheLink? = null) {
+    var db = 0
+    var proto = 2
+    var name = ""
+    var libName = ""
+    var libVersion = ""
+    var authenticated = false
+    var inMulti = false
+    var multiFailed = false
+    var queued: List<List<Bytes>> = []
+    var watched: List<Watched> = []
+    var quitting = false
+    var replyMode = 0
+    // Bytes the client sent while a blocking command waited.
+    var early = Bytes.empty()
+    let out = ByteBuffer()
+    let address = addressOf(tcp)
+
+    internal fun serve() {
+        authenticated = password == null
+        var buf = Bytes.empty()
+        var at = 0
+        while not quitting {
+            match parseRequest(buf, at) {
+                Command(args, next) -> {
+                    at = next
+                    if args.count == 0 {
+                        continue
+                    }
+                    // A bug in a command answers that command with an
+                    // error and keeps the connection, as Redis would not
+                    // crash on a client's request.
+                    let r = match catchFailure({ handle(args) }) {
+                        Ok(x) -> x
+                        Err(f) -> err("internal error in '${text(args[0])}': ${f.message}")
+                    }
+                    reply(r)
+                }
+                Incomplete -> {
+                    if not flush() {
+                        break
+                    }
+                    var got = early
+                    early = Bytes.empty()
+                    if got.count == 0 {
+                        got = match tcp.read(65536) {
+                            Ok(b) -> b
+                            Err(_) -> break
+                        }
+                    }
+                    if got.count == 0 {
+                        break
+                    }
+                    buf = if at >= buf.count { got } else { buf.drop(at) + got }
+                    at = 0
+                }
+                Malformed(why) -> {
+                    reply(err(why))
+                    _ = flush()
+                    break
+                }
+            }
+        }
+        _ = flush()
+        store.unwatch(watched)
+    }
+
+    fun reply(r: Reply) {
+        // `CLIENT REPLY OFF` and `SKIP` drop replies.
+        if replyMode == 1 {
+            return
+        }
+        if replyMode == 2 {
+            replyMode = 0
+            return
+        }
+        encode(out, r, proto)
+    }
+
+    fun flush(): Bool {
+        if out.count == 0 {
+            return true
+        }
+        let b = out.toBytes()
+        out.clear()
+        return tcp.write(b).ok() != null
+    }
+
+    fun info(lastCommand: String): ClientInfo = ClientInfo(id, address, name, db, lastCommand, libName, libVersion)
+
+    internal fun handle(a: List<Bytes>): Reply {
+        let cmd = text(a[0]).lower()
+        if not authenticated and cmd != "auth" and cmd != "hello" and cmd != "quit" and cmd != "reset" {
+            return Reply.Error("NOAUTH Authentication required.")
+        }
+        // In RESP2, a subscribed connection only subscribes, unsubscribes,
+        // pings and quits.
+        if proto == 2 and hub.total(id) > 0 and not ["subscribe", "unsubscribe", "psubscribe", "punsubscribe", "ssubscribe", "sunsubscribe", "ping", "quit", "reset"].contains(cmd) {
+            return err("Can't execute '$cmd': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context")
+        }
+        if inMulti and not ["exec", "discard", "multi", "watch", "quit", "reset"].contains(cmd) {
+            let spec = commandSpec(cmd)
+            if spec == null {
+                multiFailed = true
+                return unknownCommand(a)
+            }
+            if not arityOk(spec, a.count) {
+                multiFailed = true
+                return wrongArity(cmd)
+            }
+            if spec.has("pubsub") and cmd != "publish" and cmd != "spublish" {
+                multiFailed = true
+                return err("Command not allowed inside a transaction")
+            }
+            queued.add(a)
+            return QUEUED
+        }
+        return match cmd {
+            "ping" -> {
+                if a.count > 2 {
+                    return wrongArity("ping")
+                }
+                if proto == 2 and hub.total(id) > 0 {
+                    return Reply.Array([bulkText("pong"), Reply.Bulk(if a.count == 2 { a[1] } else { Bytes.empty() })])
+                }
+                if a.count == 2 { Reply.Bulk(a[1]) } else { Reply.Simple("PONG") }
+            }
+            "quit" -> {
+                quitting = true
+                OK
+            }
+            "reset" -> reset()
+            "select" -> {
+                if a.count != 2 {
+                    return wrongArity("select")
+                }
+                let n = parseInt(a[1]) ?? return notInteger()
+                if link != null and n != 0 {
+                    return err("SELECT is not allowed in cluster mode")
+                }
+                if n < 0 or n >= store.databaseCount {
+                    return err("DB index is out of range")
+                }
+                db = n
+                OK
+            }
+            "hello" -> hello(a)
+            "cluster" -> clusterCommand(a)
+            "readonly" | "readwrite" | "asking" -> {
+                if link == null {
+                    return err("This instance has cluster support disabled")
+                }
+                OK
+            }
+            "auth" -> auth(a)
+            "client" -> client(a)
+            "multi" -> {
+                if inMulti {
+                    return err("MULTI calls can not be nested")
+                }
+                inMulti = true
+                multiFailed = false
+                queued = []
+                OK
+            }
+            "discard" -> {
+                if not inMulti {
+                    return err("DISCARD without MULTI")
+                }
+                endMulti()
+                OK
+            }
+            "exec" -> exec()
+            "watch" -> {
+                if inMulti {
+                    return err("WATCH inside MULTI is not allowed")
+                }
+                if a.count < 2 {
+                    return wrongArity("watch")
+                }
+                watched.addAll(store.watch(db, a.drop(1)))
+                OK
+            }
+            "unwatch" -> {
+                store.unwatch(watched)
+                watched = []
+                OK
+            }
+            "subscribe" -> subscribeAll(a, 0)
+            "psubscribe" -> subscribeAll(a, 1)
+            "ssubscribe" -> subscribeAll(a, 2)
+            "unsubscribe" -> unsubscribeAll(a, 0)
+            "punsubscribe" -> unsubscribeAll(a, 1)
+            "sunsubscribe" -> unsubscribeAll(a, 2)
+            "publish" | "spublish" -> {
+                if a.count != 3 {
+                    return wrongArity(cmd)
+                }
+                Reply.Integer(publish(hub, a[1], a[2], cmd == "spublish"))
+            }
+            "pubsub" -> pubsub(a)
+            else -> run(a, cmd)
+        }
+    }
+
+    fun endMulti() {
+        inMulti = false
+        multiFailed = false
+        queued = []
+        store.unwatch(watched)
+        watched = []
+    }
+
+    fun exec(): Reply {
+        if not inMulti {
+            return err("EXEC without MULTI")
+        }
+        if multiFailed {
+            endMulti()
+            return Reply.Error("EXECABORT Transaction discarded because of previous errors.")
+        }
+        let commands = queued
+        // Publishing inside a transaction goes out after it.
+        var publishes: List<List<Bytes>> = []
+        var forStore: List<List<Bytes>> = []
+        var places: List<Int> = []
+        for i in 0..<commands.count {
+            let n = text(commands[i][0]).lower()
+            if n == "publish" or n == "spublish" {
+                publishes.add(commands[i])
+                places.add(-1)
+            } else {
+                places.add(forStore.count)
+                forStore.add(commands[i])
+            }
+        }
+        let l = link
+        if l != null {
+            let r = clusterExec(l, forStore)
+            endMulti()
+            return r
+        }
+        let (r, newDb) = store.exec(db, forStore, proto, watched)
+        endMulti()
+        let results = match r {
+            Array(items) -> items
+            else -> return r
+        }
+        db = newDb
+        var out: List<Reply> = []
+        var p = 0
+        for i in 0..<commands.count {
+            if places[i] >= 0 {
+                out.add(results[places[i]])
+            } else {
+                let c = publishes[p]
+                p += 1
+                out.add(Reply.Integer(publish(hub, c[1], c[2], text(c[0]).lower() == "spublish")))
+            }
+        }
+        return Reply.Array(out)
+    }
+
+    fun reset(): Reply {
+        if inMulti or watched.count > 0 {
+            endMulti()
+        }
+        for kind in 0..<3 {
+            for ch in hub.subscriptions(id, kind) {
+                _ = hub.unsubscribe(id, kind, ch)
+            }
+        }
+        db = 0
+        proto = 2
+        name = ""
+        replyMode = 0
+        authenticated = password == null
+        return Reply.Simple("RESET")
+    }
+
+    fun subscribeAll(a: List<Bytes>, kind: Int): Reply {
+        if a.count < 2 {
+            return wrongArity(text(a[0]).lower())
+        }
+        let verb = match kind {
+            0 -> "subscribe"
+            1 -> "psubscribe"
+            else -> "ssubscribe"
+        }
+        for ch in a.drop(1) {
+            let n = hub.subscribe(id, tcp, proto, kind, ch)
+            encode(out, Reply.Push([bulkText(verb), Reply.Bulk(ch), Reply.Integer(n)]), proto)
+        }
+        return Reply.Raw(Bytes.empty())
+    }
+
+    fun unsubscribeAll(a: List<Bytes>, kind: Int): Reply {
+        let verb = match kind {
+            0 -> "unsubscribe"
+            1 -> "punsubscribe"
+            else -> "sunsubscribe"
+        }
+        let names = if a.count > 1 { a.drop(1) } else { hub.subscriptions(id, kind) }
+        if names.count == 0 {
+            encode(out, Reply.Push([bulkText(verb), Reply.Nil, Reply.Integer(hub.total(id))]), proto)
+        }
+        for ch in names {
+            let n = hub.unsubscribe(id, kind, ch)
+            encode(out, Reply.Push([bulkText(verb), Reply.Bulk(ch), Reply.Integer(n)]), proto)
+        }
+        return Reply.Raw(Bytes.empty())
+    }
+
+    fun pubsub(a: List<Bytes>): Reply {
+        if a.count < 2 {
+            return wrongArity("pubsub")
+        }
+        match word(a[1]) {
+            "CHANNELS" -> return bulks(hub.channelNames(0, if a.count > 2 { a[2] } else { null }))
+            "SHARDCHANNELS" -> return bulks(hub.channelNames(2, if a.count > 2 { a[2] } else { null }))
+            "NUMPAT" -> return Reply.Integer(hub.patternCount)
+            "NUMSUB" | "SHARDNUMSUB" -> {
+                let kind = if word(a[1]) == "NUMSUB" { 0 } else { 2 }
+                var pairs: List<(Reply, Reply)> = []
+                for ch in a.drop(2) {
+                    pairs.add((Reply.Bulk(ch), Reply.Integer(hub.listeners(kind, ch))))
+                }
+                return Reply.MapReply(pairs)
+            }
+            "HELP" -> return bulks(["PUBSUB <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "CHANNELS [<pattern>]", "NUMPAT", "NUMSUB [<channel> ...]", "SHARDCHANNELS [<pattern>]", "SHARDNUMSUB [<shardchannel> ...]", "HELP"].map { it.bytes() })
+            else -> return err("unknown subcommand '${text(a[1])}'. Try PUBSUB HELP.")
+        }
+    }
+
+    // `HELLO [protover [AUTH user pass] [SETNAME name]]`
+    fun hello(a: List<Bytes>): Reply {
+        var version = proto
+        if a.count >= 2 {
+            let v = parseInt(a[1]) ?? return err("Protocol version is not an integer or out of range")
+            if v < 2 or v > 3 {
+                return Reply.Error("NOPROTO unsupported protocol version")
+            }
+            version = v
+        }
+        let r = Args(a, 2)
+        var newName: String? = null
+        while r.more {
+            let w = r.peekWord()
+            r.at += 1
+            match w {
+                "AUTH" -> {
+                    let user = r.next() ?? return syntaxError()
+                    let pass = r.next() ?? return syntaxError()
+                    if not checkPassword(text(user), text(pass)) {
+                        return Reply.Error("WRONGPASS invalid username-password pair or user is disabled.")
+                    }
+                }
+                "SETNAME" -> {
+                    newName = text(r.next() ?? return syntaxError())
+                }
+                else -> return syntaxError()
+            }
+        }
+        if not authenticated {
+            return Reply.Error("NOAUTH HELLO must be called with the client already authenticated, otherwise the HELLO <proto> AUTH <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time")
+        }
+        proto = version
+        let n = newName
+        if n != null {
+            name = n
+        }
+        return Reply.MapReply([
+            (bulkText("server"), bulkText("redis")),
+            (bulkText("version"), bulkText(REDIS_VERSION)),
+            (bulkText("proto"), Reply.Integer(proto)),
+            (bulkText("id"), Reply.Integer(id)),
+            (bulkText("mode"), bulkText("standalone")),
+            (bulkText("role"), bulkText("master")),
+            (bulkText("modules"), Reply.Array([])),
+        ])
+    }
+
+    fun checkPassword(user: String, pass: String): Bool {
+        let p = password
+        if p == null {
+            return user == "default"
+        }
+        if (user == "default" or user == "") and pass == p {
+            authenticated = true
+            return true
+        }
+        return false
+    }
+
+    fun auth(a: List<Bytes>): Reply {
+        if a.count < 2 or a.count > 3 {
+            return wrongArity("auth")
+        }
+        if password == null {
+            return err("AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?")
+        }
+        let user = if a.count == 3 { text(a[1]) } else { "default" }
+        let pass = text(a[a.count - 1])
+        if not checkPassword(user, pass) {
+            return Reply.Error("WRONGPASS invalid username-password pair or user is disabled.")
+        }
+        return OK
+    }
+
+    fun client(a: List<Bytes>): Reply {
+        if a.count < 2 {
+            return wrongArity("client")
+        }
+        match word(a[1]) {
+            "ID" -> return Reply.Integer(id)
+            "SETNAME" -> {
+                if a.count != 3 {
+                    return wrongArity("client|setname")
+                }
+                let n = text(a[2])
+                if n.contains(" ") or n.contains("\n") {
+                    return err("Client names cannot contain spaces, newlines or special characters.")
+                }
+                name = n
+                clients.update(info("client|setname"))
+                return OK
+            }
+            "GETNAME" -> return if name.isEmpty { Reply.Nil } else { bulkText(name) }
+            "SETINFO" -> {
+                if a.count != 4 {
+                    return wrongArity("client|setinfo")
+                }
+                match word(a[2]) {
+                    "LIB-NAME" -> {
+                        libName = text(a[3])
+                    }
+                    "LIB-VER" -> {
+                        libVersion = text(a[3])
+                    }
+                    else -> return err("Unrecognized option '${text(a[2])}'")
+                }
+                clients.update(info("client|setinfo"))
+                return OK
+            }
+            "INFO" -> return Reply.Verbatim("txt", clientLine(info("client|info")))
+            "LIST" -> return Reply.Verbatim("txt", clients.list().map { clientLine(it) }.join(""))
+            "REPLY" -> {
+                if a.count != 3 {
+                    return wrongArity("client|reply")
+                }
+                match word(a[2]) {
+                    "ON" -> {
+                        replyMode = 0
+                        return OK
+                    }
+                    "OFF" -> {
+                        replyMode = 1
+                        return OK
+                    }
+                    "SKIP" -> {
+                        replyMode = 2
+                        return OK
+                    }
+                    else -> return syntaxError()
+                }
+            }
+            "UNBLOCK" -> {
+                if a.count < 3 or a.count > 4 {
+                    return wrongArity("client|unblock")
+                }
+                let who = parseInt(a[2]) ?? return notInteger()
+                var mode = 1
+                if a.count == 4 {
+                    match word(a[3]) {
+                        "TIMEOUT" -> {
+                            mode = 1
+                        }
+                        "ERROR" -> {
+                            mode = 2
+                        }
+                        else -> return err("CLIENT UNBLOCK reason should be TIMEOUT or ERROR")
+                    }
+                }
+                return Reply.Integer(if store.unblock(who, mode) { 1 } else { 0 })
+            }
+            "KILL" -> {
+                if a.count == 3 {
+                    return OK
+                }
+                return Reply.Integer(0)
+            }
+            "PAUSE" | "UNPAUSE" | "NO-EVICT" | "NO-TOUCH" -> return OK
+            "TRACKING" -> {
+                if a.count >= 3 and word(a[2]) == "OFF" {
+                    return OK
+                }
+                return err("CLIENT TRACKING is not supported by Dovy-Cache yet")
+            }
+            "TRACKINGINFO" -> return Reply.MapReply([(bulkText("flags"), Reply.SetReply([bulkText("off")])), (bulkText("redirect"), Reply.Integer(-1)), (bulkText("prefixes"), Reply.Array([]))])
+            "GETREDIR" -> return Reply.Integer(-1)
+            "HELP" -> return bulks(["CLIENT <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "ID", "INFO", "LIST", "GETNAME", "SETNAME <name>", "SETINFO <option> <value>", "REPLY (ON|OFF|SKIP)", "HELP"].map { it.bytes() })
+            else -> return err("unknown subcommand '${text(a[1])}'. Try CLIENT HELP.")
+        }
+    }
+
+    fun clientLine(c: ClientInfo): String = "id=${c.id} addr=${c.addr} laddr=? fd=0 name=${c.name} age=0 idle=0 flags=N db=${c.db} sub=0 psub=0 ssub=0 multi=-1 watch=0 qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 rbs=0 rbp=0 obl=0 oll=0 omem=0 events=r cmd=${c.lastCommand} user=default redir=-1 resp=$proto lib-name=${c.libName} lib-ver=${c.libVersion}\n"
+
+    // A store command, waiting for blocking ones.
+    fun run(a: List<Bytes>, cmd: String): Reply {
+        let l = link
+        if l != null {
+            return clusterRun(l, a, cmd)
+        }
+        let spec = commandSpec(cmd)
+        if spec != null and spec.has("blocking") and arityOk(spec, a.count) {
+            return block(a, cmd)
+        }
+        return store.run(db, a, proto)
+    }
+
+    // The time a blocking command may wait, in ms (0 for ever), or the
+    // error of its timeout argument.
+    fun blockTimeout(a: List<Bytes>, cmd: String): Result<Int?, Reply> {
+        if cmd == "xread" or cmd == "xreadgroup" {
+            let o = match readOptions(a, if cmd == "xread" { 1 } else { 4 }, cmd == "xreadgroup") {
+                Ok(o) -> o
+                Err(e) -> return Err(e)
+            }
+            return Ok(if o.block < 0 { null } else { o.block })
+        }
+        let at = match cmd {
+            "blmpop" | "bzmpop" -> 1
+            else -> a.count - 1
+        }
+        let given = text(a[at])
+        var secs = parseDouble(a[at]) ?? -1.0
+        if given.lower().startsWith("0x") {
+            // strtold reads hexadecimal too.
+            var v = 0.0
+            let digits = a[at].drop(2)
+            for b in digits {
+                let d = if b >= 0x30 and b <= 0x39 { Int(b) - 0x30 } else if b >= 0x61 and b <= 0x66 { Int(b) - 0x57 } else if b >= 0x41 and b <= 0x46 { Int(b) - 0x37 } else { -1 }
+                if d < 0 {
+                    return Err(err("timeout is not a float or out of range"))
+                }
+                v = v * 16.0 + f64(d)
+            }
+            secs = v
+        } else if parseDouble(a[at]) == null {
+            return Err(err("timeout is not a float or out of range"))
+        }
+        if secs < 0.0 {
+            return Err(err("timeout is negative"))
+        }
+        if secs * 1000.0 + f64(nowMillis()) > 9.2e18 {
+            return Err(err("timeout is out of range"))
+        }
+        return Ok(Int(secs * 1000.0))
+    }
+
+    fun block(a0: List<Bytes>, cmd: String): Reply {
+        let limit = match blockTimeout(a0, cmd) {
+            Ok(t) -> t
+            Err(e) -> return e
+        }
+        var a = a0
+        if cmd == "xread" and limit != null {
+            a = store.resolveStreamIds(db, a)
+        }
+        let l = link
+        if l != null {
+            return clusterBlock(l, a, cmd, limit)
+        }
+        let r0 = store.run(db, a, proto)
+        let ms = limit ?? return r0
+        let empty = if cmd == "blmove" or cmd == "brpoplpush" { Reply.Nil } else { Reply.NilArray }
+        if not isEmptyReply(r0) {
+            return r0
+        }
+        _ = flush()
+        let spec = commandSpec(cmd)
+        let keys = if spec == null { [] } else { keysOf(spec, a) }
+        store.blocking(1, db, keys, cmd == "xreadgroup")
+        let r = waitFor(a, ms, empty)
+        store.blocking(-1, db, keys, cmd == "xreadgroup")
+        return r
+    }
+
+    // Where a command goes in a cluster: an error (`MOVED`, `CROSSSLOT`,
+    // `CLUSTERDOWN`), or the group this node leads that owns its keys'
+    // slot (0 for a command on no key).
+    fun route(l: CacheLink, keys: List<Bytes>): Result<Int, Reply> {
+        if keys.count == 0 {
+            return Ok(0)
+        }
+        let slot = keySlot(keys[0])
+        for k in keys {
+            if keySlot(k) != slot {
+                return Err(Reply.Error("CROSSSLOT Keys in request don't hash to the same slot"))
+            }
+        }
+        let group = l.slots.groupOf(slot)
+        if group == 0 {
+            return Err(Reply.Error("CLUSTERDOWN Hash slot not served"))
+        }
+        if l.leads(group) {
+            return Ok(group)
+        }
+        let (_, host, port) = l.leaderAddress(group) ?? return Err(Reply.Error("TRYAGAIN the slot's group has no leader yet"))
+        return Err(Reply.Error("MOVED $slot $host:$port"))
+    }
+
+    fun clusterRun(l: CacheLink, a: List<Bytes>, cmd: String): Reply {
+        let spec = commandSpec(cmd) ?? return store.run(db, a, proto)
+        if not arityOk(spec, a.count) {
+            return store.run(db, a, proto)
+        }
+        if cmd == "flushall" or cmd == "flushdb" {
+            return clusterFlush(l, a)
+        }
+        let group = match route(l, keysOf(spec, a)) {
+            Ok(g) -> g
+            Err(e) -> return e
+        }
+        if group == 0 or not spec.isWrite {
+            return store.run(db, a, proto)
+        }
+        return l.write(group, db, proto, [a], false)
+    }
+
+    // FLUSHALL and FLUSHDB empty every group this node leads, each through
+    // its log, so their replicas empty the same slots.
+    fun clusterFlush(l: CacheLink, a: List<Bytes>): Reply {
+        for g in l.slots.groups() {
+            if l.leads(g) {
+                let r = l.write(g, db, proto, [["FLUSHSLOTS".bytes(), "$g".bytes()]], false)
+                if isError(r) {
+                    return r
+                }
+            }
+        }
+        return OK
+    }
+
+    fun clusterExec(l: CacheLink, commands: List<List<Bytes>>): Reply {
+        var keys: List<Bytes> = []
+        var writes = false
+        for c in commands {
+            let spec = commandSpec(text(c[0]).lower()) ?? continue
+            keys.addAll(keysOf(spec, c))
+            if spec.isWrite {
+                writes = true
+            }
+        }
+        let group = match route(l, keys) {
+            Ok(g) -> g
+            Err(e) -> return e
+        }
+        if not store.stillWatched(watched, nowMillis()) {
+            return Reply.NilArray
+        }
+        if group == 0 or not writes {
+            let (r, _) = store.exec(db, commands, proto, [])
+            return r
+        }
+        return l.write(group, db, proto, commands, true)
+    }
+
+    // A blocking command in a cluster: it runs through its group's log,
+    // and again after each change of the store until it takes something
+    // or its time runs out.
+    fun clusterBlock(l: CacheLink, a: List<Bytes>, cmd: String, limit: Int?): Reply {
+        let spec = commandSpec(cmd) ?? return store.run(db, a, proto)
+        let keys = keysOf(spec, a)
+        let group = match route(l, keys) {
+            Ok(g) -> g
+            Err(e) -> return e
+        }
+        let empty = if cmd == "blmove" or cmd == "brpoplpush" { Reply.Nil } else { Reply.NilArray }
+        let ms = limit ?? 0
+        let deadline = nowMillis() + ms
+        var blocked = false
+        var result = empty
+        while true {
+            let seen = store.changeCount
+            let r = l.write(group, db, proto, [a], false)
+            if not keepsWaiting(r) or limit == null {
+                result = r
+                break
+            }
+            if not l.leads(group) {
+                result = Reply.Error("TRYAGAIN the slot's leader changed")
+                break
+            }
+            if not blocked {
+                blocked = true
+                _ = flush()
+                store.blocking(1, db, keys, cmd == "xreadgroup")
+            }
+            let left = if ms == 0 { 3600000 } else { deadline - nowMillis() }
+            if left <= 0 {
+                break
+            }
+            let st = store
+            _ = timeout(Duration(min(left, 1000) * 1000000)) { st.waitChange(seen) }
+        }
+        if blocked {
+            store.blocking(-1, db, keys, cmd == "xreadgroup")
+        }
+        return result
+    }
+
+    fun clusterCommand(a: List<Bytes>): Reply {
+        let l = link ?? return err("This instance has cluster support disabled")
+        if a.count < 2 {
+            return wrongArity("cluster")
+        }
+        let sub = word(a[1])
+        match sub {
+            "KEYSLOT" -> {
+                if a.count != 3 {
+                    return wrongArity("cluster|keyslot")
+                }
+                return Reply.Integer(keySlot(a[2]))
+            }
+            "MYID" -> return bulkText(nodeName(l.id))
+            "MYSHARDID" -> return bulkText(nodeName(l.id))
+            "INFO" -> {
+                let ready = l.slots.ready()
+                let state = if ready { "ok" } else { "fail" }
+                let assigned = if ready { SLOTS } else { 0 }
+                return Reply.Verbatim("txt", "cluster_state:$state\r\ncluster_slots_assigned:$assigned\r\ncluster_slots_ok:$assigned\r\ncluster_slots_pfail:0\r\ncluster_slots_fail:0\r\ncluster_known_nodes:${l.slots.nodes().count}\r\ncluster_size:${l.slots.groups().count}\r\ncluster_current_epoch:1\r\ncluster_my_epoch:1\r\n")
+            }
+            "COUNTKEYSINSLOT" -> {
+                let slot = parseInt(a[2]) ?? return notInteger()
+                if slot < 0 or slot >= SLOTS {
+                    return err("Invalid slot")
+                }
+                return Reply.Integer(store.keysInSlot(0, slot, 0).count)
+            }
+            "GETKEYSINSLOT" -> {
+                if a.count != 4 {
+                    return wrongArity("cluster|getkeysinslot")
+                }
+                let slot = parseInt(a[2]) ?? return notInteger()
+                let n = parseInt(a[3]) ?? return notInteger()
+                if slot < 0 or slot >= SLOTS or n < 0 {
+                    return err("Invalid slot or number of keys")
+                }
+                return bulks(store.keysInSlot(0, slot, n))
+            }
+            "SLOTS" -> {
+                var out: List<Reply> = []
+                for (first, last, g) in l.slots.ranges() {
+                    var entry = [Reply.Integer(first), Reply.Integer(last)]
+                    let leader = l.leaderOf(g)
+                    for n in nodesOf(l, g, leader) {
+                        let (host, port) = l.slots.addressOf(n) ?? continue
+                        entry.add(Reply.Array([bulkText(host), Reply.Integer(port), bulkText(nodeName(n)), Reply.Array([])]))
+                    }
+                    out.add(Reply.Array(entry))
+                }
+                return Reply.Array(out)
+            }
+            "SHARDS" -> {
+                var out: List<Reply> = []
+                for g in l.slots.groups() {
+                    var slots: List<Reply> = []
+                    for (first, last, owner) in l.slots.ranges() {
+                        if owner == g {
+                            slots.add(Reply.Integer(first))
+                            slots.add(Reply.Integer(last))
+                        }
+                    }
+                    let leader = l.leaderOf(g)
+                    var nodes: List<Reply> = []
+                    for n in nodesOf(l, g, leader) {
+                        let (host, port) = l.slots.addressOf(n) ?? continue
+                        nodes.add(Reply.MapReply([
+                            (bulkText("id"), bulkText(nodeName(n))),
+                            (bulkText("port"), Reply.Integer(port)),
+                            (bulkText("ip"), bulkText(host)),
+                            (bulkText("endpoint"), bulkText(host)),
+                            (bulkText("role"), bulkText(if n == leader { "master" } else { "replica" })),
+                            (bulkText("replication-offset"), Reply.Integer(0)),
+                            (bulkText("health"), bulkText("online")),
+                        ]))
+                    }
+                    out.add(Reply.MapReply([(bulkText("slots"), Reply.Array(slots)), (bulkText("nodes"), Reply.Array(nodes))]))
+                }
+                return Reply.Array(out)
+            }
+            "NODES" -> {
+                let text = StringBuilder()
+                for n in l.slots.nodes() {
+                    let (host, port) = l.slots.addressOf(n) ?? continue
+                    var ranges: List<String> = []
+                    for (first, last, g) in l.slots.ranges() {
+                        if l.leaderOf(g) == n {
+                            ranges.add(if first == last { "$first" } else { "$first-$last" })
+                        }
+                    }
+                    let me = if n == l.id { "myself," } else { "" }
+                    text.append("${nodeName(n)} $host:$port@0 ${me}master - 0 0 1 connected ${ranges.join(" ")}".trim() + "\n")
+                }
+                return Reply.Verbatim("txt", text.build())
+            }
+            "HELP" -> return bulks(["CLUSTER <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "COUNTKEYSINSLOT <slot>", "GETKEYSINSLOT <slot> <count>", "INFO", "KEYSLOT <key>", "MYID", "NODES", "SHARDS", "SLOTS", "HELP"].map { it.bytes() })
+            else -> return err("unknown subcommand '${text(a[1])}'. Try CLUSTER HELP.")
+        }
+    }
+
+    fun waitFor(a: List<Bytes>, ms: Int, empty: Reply): Reply {
+        let deadline = nowMillis() + ms
+        let signal = Channel<Bool>(capacity = 1)
+        let ticket = store.ticket()
+        store.blockedAs(id, signal)
+        // The socket is watched while the command waits: a client that
+        // leaves ends the wait, and what it sends meanwhile is kept.
+        let arrived = Channel<Bytes>(capacity = 1)
+        let stream = tcp
+        let watcher = async {
+            let got = stream.read(65536).ok() ?? Bytes.empty()
+            _ = arrived.trySend(got)
+            _ = signal.trySend(true)
+        }
+        var watching = true
+        var result = empty
+        while true {
+            let r = store.runOrWait(db, a, proto, signal, ticket)
+            if not keepsWaiting(r) {
+                result = r
+                break
+            }
+            if watching {
+                let got = arrived.tryReceive()
+                if got != null {
+                    watching = false
+                    if got.count == 0 {
+                        store.removeWaiter(signal)
+                        quitting = true
+                        break
+                    }
+                    early = early + got
+                }
+            }
+            let how = store.unblockedHow(id)
+            if how != 0 {
+                store.removeWaiter(signal)
+                if how == 2 {
+                    result = Reply.Error("UNBLOCKED client unblocked via CLIENT UNBLOCK")
+                }
+                break
+            }
+            let left = if ms == 0 { 3600000 } else { deadline - nowMillis() }
+            if left <= 0 {
+                store.removeWaiter(signal)
+                break
+            }
+            _ = timeout(Duration(left * 1000000)) { signal.receive() }
+        }
+        store.blockedAs(id, null)
+        if watching {
+            watcher.cancel()
+            let got = arrived.tryReceive()
+            if got != null {
+                early = early + got
+            }
+        }
+        return result
+    }
+}
+
+fun isEmptyReply(r: Reply): Bool = match r {
+    Nil -> true
+    NilArray -> true
+    else -> false
+}
+
+fun addressOf(tcp: TcpStream): String {
+    let a = tcp.peerAddress().ok() ?? return "?"
+    return "${a.host}:${a.port}"
+}
+
+
+// A node's name as Redis Cluster shows it: forty hexadecimal digits.
+fun nodeName(id: Int): String {
+    let hex = "0123456789abcdef".bytes()
+    var digits: List<u8> = []
+    var n = id
+    while n > 0 {
+        digits.insert(0, hex[n % 16])
+        n = n / 16
+    }
+    var out: List<u8> = []
+    for _ in 0..<(40 - digits.count) {
+        out.add(0x30)
+    }
+    out.addAll(digits)
+    return Bytes(out).decodeUtf8() ?? ""
+}
+
+// The nodes of group `g`, its leader first.
+fun nodesOf(l: CacheLink, g: Int, leader: Int): List<Int> {
+    var out: List<Int> = []
+    if leader != 0 {
+        out.add(leader)
+    }
+    for n in l.slots.replicasOf(g) {
+        if n != leader {
+            out.add(n)
+        }
+    }
+    return out
+}

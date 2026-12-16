@@ -1,0 +1,465 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-Cache as a cluster. Keys are spread over Redis's 16384 hash slots;
+// the slots are spread over groups, and each group is a Raft group on its
+// replicas (`cluster.consensus`). A write is an entry of its slot's group:
+// the group's leader proposes it, and every replica applies it to its own
+// store, at the time the leader gave it and with the same random draws,
+// so the replicas stay identical and a new leader takes over with every
+// acknowledged write. Reads are served by the leader. A client that asks
+// a node that does not lead the key's slot is sent there with `MOVED`, as
+// Redis Cluster does, and `CLUSTER SLOTS` / `CLUSTER SHARDS` tell it where
+// every slot is.
+//
+// A metadata group, on every node, holds which group owns each slot and
+// where each node takes clients; every node applies it to its `SlotMap`.
+
+import cluster
+import cluster.{Cluster, Node, Request}
+import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
+import encoding.binary
+
+pub const SLOTS: Int = 16384
+internal const META_GROUP: Int = 1
+internal const FIRST_GROUP: Int = 100
+
+// CRC16-CCITT (XMODEM), the hash of Redis Cluster's key slots.
+pub fun crc16(b: Bytes, from: Int = 0, to: Int = -1): Int {
+    let end = if to < 0 { b.count } else { to }
+    var crc = 0
+    for i in from..<end {
+        crc = crc ^ (Int(b[i]) << 8)
+        for _ in 0..<8 {
+            crc = if crc & 0x8000 != 0 { ((crc << 1) ^ 0x1021) & 0xFFFF } else { (crc << 1) & 0xFFFF }
+        }
+    }
+    return crc
+}
+
+// The slot of a key: only the part between the first `{` and the next
+// `}` counts when it is not empty (a hash tag), so related keys share
+// a slot.
+pub fun keySlot(key: Bytes): Int {
+    var open = -1
+    for i in 0..<key.count {
+        if key[i] == 0x7B {
+            open = i
+            break
+        }
+    }
+    if open >= 0 {
+        var close = -1
+        var j = open + 1
+        while j < key.count {
+            if key[j] == 0x7D {
+                close = j
+                break
+            }
+            j += 1
+        }
+        if close > open + 1 {
+            return crc16(key, open + 1, close) & (SLOTS - 1)
+        }
+    }
+    return crc16(key) & (SLOTS - 1)
+}
+
+// What the metadata group's entries say.
+internal enum MetaCommand {
+    // Where node `node` takes clients.
+    Address(node: Int, host: String, port: Int)
+    // The groups, their replicas, and the first slot of each group's range
+    // (group i owns slots from starts[i] to starts[i + 1] - 1).
+    Layout(groups: List<Int>, replicas: List<List<Int>>, starts: List<Int>)
+    // Slot `slot` now belongs to group `group`.
+    Move(slot: Int, group: Int)
+}
+
+// A data group's entry: commands run as one step, at time `now`.
+internal value CacheEntry(db: Int, now: Int, proto: Int, commands: List<List<Bytes>>, multi: Bool)
+
+// The cluster as the metadata says: the owner of every slot, the replicas
+// of every group and where every node takes clients.
+pub shared class SlotMap() {
+    var owner: List<Int> = []
+    var replicaMap: Map<Int, List<Int>> = Map()
+    var addresses: Map<Int, (String, Int)> = Map()
+
+    pub fun groupOf(slot: Int): Int = if owner.count == SLOTS { owner[slot] } else { 0 }
+
+    pub fun replicasOf(group: Int): List<Int> = replicaMap[group] ?? []
+
+    pub fun groups(): List<Int> = replicaMap.keys.sorted()
+
+    pub fun addressOf(node: Int): (String, Int)? = addresses[node]
+
+    pub fun nodes(): List<Int> = addresses.keys.sorted()
+
+    pub fun ready(): Bool = owner.count == SLOTS
+
+    internal fun apply(c: MetaCommand) {
+        match c {
+            Address(node, host, port) -> {
+                addresses[node] = (host, port)
+            }
+            Layout(groups, replicas, starts) -> {
+                var o: List<Int> = []
+                for i in 0..<groups.count {
+                    let end = if i + 1 < starts.count { starts[i + 1] } else { SLOTS }
+                    for _ in starts[i]..<end {
+                        o.add(groups[i])
+                    }
+                }
+                owner = o
+                for i in 0..<groups.count {
+                    replicaMap[groups[i]] = replicas[i]
+                }
+            }
+            Move(slot, group) -> {
+                if owner.count == SLOTS {
+                    owner[slot] = group
+                }
+            }
+        }
+    }
+
+    // The slots as ranges of one owner each: (first, last, group).
+    pub fun ranges(): List<(Int, Int, Int)> {
+        var out: List<(Int, Int, Int)> = []
+        if owner.count != SLOTS {
+            return out
+        }
+        var start = 0
+        for s in 1..SLOTS {
+            if s == SLOTS or owner[s] != owner[start] {
+                out.add((start, s - 1, owner[start]))
+                start = s
+            }
+        }
+        return out
+    }
+}
+
+// What an applied entry answered, until the fiber that proposed it takes it.
+internal value Outcome(internal group: Int, internal index: Int)
+
+internal shared class Outcomes() {
+    var done: Map<Outcome, Bytes> = Map()
+    var order = List<Outcome>()
+    var waiting: Map<Outcome, Channel<Bytes>> = Map()
+
+    internal fun put(group: Int, index: Int, result: Bytes) {
+        let k = Outcome(group, index)
+        let w = waiting[k]
+        if w != null {
+            _ = w.trySend(result)
+            waiting.remove(k)
+            return
+        }
+        done[k] = result
+        order.add(k)
+        if order.count > 20000 {
+            for i in 0..<10000 {
+                done.remove(order[i])
+            }
+            order = order.drop(10000)
+        }
+    }
+
+    internal fun expect(group: Int, index: Int): Channel<Bytes> {
+        let ch = Channel<Bytes>(capacity = 1)
+        let k = Outcome(group, index)
+        let r = done[k]
+        if r != null {
+            _ = ch.trySend(r)
+            done.remove(k)
+            return ch
+        }
+        waiting[k] = ch
+        return ch
+    }
+
+    internal fun forget(group: Int, index: Int) {
+        waiting.remove(Outcome(group, index))
+    }
+}
+
+internal value SubmitRequest(group: Int, data: Bytes)
+
+internal value LeaderNotice(node: Int, groups: List<Int>)
+
+internal value Heard(internal node: Int, internal at: Int)
+
+// Who leads the groups this node is not a replica of, as their leaders
+// said; forgotten after three seconds without word.
+internal shared class LeaderBoard() {
+    var heard: Map<Int, Heard> = Map()
+
+    internal fun note(node: Int, groups: List<Int>, now: Int) {
+        for g in groups {
+            heard[g] = Heard(node, now)
+        }
+    }
+
+    internal fun leaderOf(group: Int, now: Int): Int {
+        let h = heard[group] ?? return 0
+        return if now - h.at > 3000 { 0 } else { h.node }
+    }
+}
+
+// The last index each group applied.
+internal shared class Applied() {
+    var applied: Map<Int, Int> = Map()
+
+    internal fun of(group: Int): Int = applied[group] ?? 0
+
+    internal fun reached(group: Int, index: Int) {
+        applied[group] = index
+    }
+}
+
+internal fun monotonicMs(): Int = __monotonicNanos() / 1000000
+
+// How this node takes part in the cluster.
+pub shared class CacheLink(
+    internal on: Cluster,
+    pub id: Int,
+    internal service: RaftService,
+    internal peers: List<RaftPeer>,
+    internal outcomes: Outcomes,
+    pub slots: SlotMap,
+    internal applied: Applied,
+    internal board: LeaderBoard = LeaderBoard(),
+) {
+    pub fun leads(group: Int): Bool = service.leader(group) == id
+
+    // The group's leader: as Raft knows it on a replica, as the leaders
+    // said elsewhere; 0 when unknown.
+    pub fun leaderOf(group: Int): Int {
+        let l = service.leader(group)
+        if l != 0 {
+            return l
+        }
+        return board.leaderOf(group, monotonicMs())
+    }
+
+    internal fun nodeOf(raft: Int): Node? {
+        for p in peers {
+            if p.id == raft {
+                return p.node
+            }
+        }
+        return null
+    }
+
+    internal fun announce(scope: TaskScope) {
+        let mine = slots.groups().filter { leads(it) }
+        let notice = binary.encode(LeaderNotice(id, mine))
+        for p in peers {
+            if p.id != id {
+                let target = p.node
+                let mesh = on
+                scope.spawn {
+                    _ = mesh.call(target, "cache.leaders", notice, 500ms)
+                }
+            }
+        }
+    }
+
+    internal fun serveLeaders(r: Request): Result<Bytes, String> {
+        let n = binary.decode<LeaderNotice>(r.payload).ok() ?? return Err("not a leader notice")
+        board.note(n.node, n.groups, monotonicMs())
+        return Ok(Bytes.empty())
+    }
+
+    // Propose `data` to `group`, which this node leads, and wait for what
+    // its application answered.
+    internal fun proposeHere(group: Int, data: Bytes, limit: Duration): Result<Bytes, String> {
+        let p = service.propose(group, data, limit = limit)
+        let e = p.error
+        if e != null {
+            return Err(e)
+        }
+        let ch = outcomes.expect(group, p.index)
+        let got = select {
+            b from ch -> b
+            after limit -> Bytes.empty()
+        }
+        if got.isEmpty {
+            outcomes.forget(group, p.index)
+            return Err("no outcome within $limit")
+        }
+        return Ok(got)
+    }
+
+    // Propose `data` to `group` wherever its leader is.
+    internal fun submit(group: Int, data: Bytes, limit: Duration = 10s): Result<Bytes, String> {
+        let started = __monotonicNanos()
+        var turn = 0
+        while __monotonicNanos() - started < limit.nanos {
+            if leads(group) {
+                return proposeHere(group, data, limit)
+            }
+            var target = leaderOf(group)
+            if target == 0 or target == id {
+                target = peers[turn % peers.count].id
+                turn += 1
+            }
+            if target != id {
+                let node = nodeOf(target)
+                if node != null {
+                    match on.call(node, "cache.submit", binary.encode(SubmitRequest(group, data)), limit) {
+                        Ok(b) -> {
+                            if not b.isEmpty {
+                                return Ok(b)
+                            }
+                        }
+                        Err(_) -> {}
+                    }
+                }
+            }
+            sleep(50ms)
+        }
+        return Err("group $group has no reachable leader")
+    }
+
+    internal fun serveSubmit(r: Request): Result<Bytes, String> {
+        let req = binary.decode<SubmitRequest>(r.payload).ok() ?? return Err("not a submit request")
+        if not leads(req.group) {
+            return Ok(Bytes.empty())
+        }
+        return proposeHere(req.group, req.data, 10s)
+    }
+
+    internal fun meta(cmd: MetaCommand): Result<Bytes, String> = submit(META_GROUP, binary.encode(cmd))
+
+    // Where clients reach the leader of `group`, if known.
+    pub fun leaderAddress(group: Int): (Int, String, Int)? {
+        let l = leaderOf(group)
+        if l == 0 {
+            return null
+        }
+        let (host, port) = slots.addressOf(l) ?? return null
+        return (l, host, port)
+    }
+
+    // Runs commands as one entry of the group that owns their slot, on its
+    // leader; the reply decoded from what the replicas applied.
+    pub fun write(group: Int, db: Int, proto: Int, commands: List<List<Bytes>>, multi: Bool): Reply {
+        let entry = binary.encode(CacheEntry(db, nowMillis(), proto, commands, multi))
+        let got = match submit(group, entry) {
+            Ok(b) -> b
+            Err(e) -> return Reply.Error("TRYAGAIN $e")
+        }
+        let (r, _) = parseReply(got, 0) ?? return Reply.Error("ERR the replicas answered something unreadable")
+        return r
+    }
+}
+
+// The layout a new cluster starts with: `groups` groups, each on
+// `replicas` of the nodes in turn, and the slots split evenly.
+internal fun firstLayout(nodes: List<Int>, groups: Int, replicas: Int): MetaCommand {
+    var ids: List<Int> = []
+    var reps: List<List<Int>> = []
+    var starts: List<Int> = []
+    let n = max(1, groups)
+    let r = min(max(1, replicas), nodes.count)
+    for g in 0..<n {
+        ids.add(FIRST_GROUP + g)
+        var on: List<Int> = []
+        for k in 0..<r {
+            on.add(nodes[(g + k) % nodes.count])
+        }
+        reps.add(on)
+        starts.add(g * SLOTS / n)
+    }
+    return MetaCommand.Layout(ids, reps, starts)
+}
+
+// Start this node's part of a cluster on `on`: the metadata group and the
+// data groups, on every peer, applying what commits to `store`.
+internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, groups: Int, replicas: Int, config: RaftConfig, logs: String?): Result<CacheLink, String> {
+    let nodes = peers.map { it.id }.sorted()
+    let first = firstLayout(nodes, groups, replicas)
+    var groupIds = [META_GROUP]
+    var layout: Map<Int, List<Int>> = Map()
+    layout[META_GROUP] = nodes
+    match first {
+        Layout(ids, reps, _) -> {
+            for i in 0..<ids.count {
+                layout[ids[i]] = reps[i]
+                if reps[i].contains(id) {
+                    groupIds.add(ids[i])
+                }
+            }
+        }
+        else -> {}
+    }
+    let feed = Channel<Committed>(capacity = 1024)
+    let service = match RaftService.start(on, id, peers, groupIds, feed, config, logs = logs, layout = layout, entry = "cache.raft") {
+        Ok(s) -> s
+        Err(e) -> return Err("the node's Raft logs: ${e.message}")
+    }
+    let link = CacheLink(on, id, service, peers, Outcomes(), SlotMap(), Applied())
+    on.handle("cache.submit") { r -> link.serveSubmit(r) }
+    on.handle("cache.leaders") { r -> link.serveLeaders(r) }
+    scope.spawn {
+        while true {
+            let c = feed.receive() ?? break
+            if c.snapshot or c.index <= link.applied.of(c.group) {
+                continue
+            }
+            let result = if c.group == META_GROUP { applyMeta(link, c) } else { applyData(store, link.slots, c) }
+            link.applied.reached(c.group, c.index)
+            link.outcomes.put(c.group, c.index, result)
+        }
+    }
+    // The first metadata leader writes the first layout; a cluster that
+    // restarts from its logs has it already.
+    scope.spawn {
+        while not link.slots.ready() {
+            if link.leads(META_GROUP) {
+                _ = link.meta(first)
+            }
+            sleep(100ms)
+        }
+    }
+    scope.every(1s) { link.announce(scope) }
+    return Ok(link)
+}
+
+internal fun applyMeta(link: CacheLink, c: Committed): Bytes {
+    if c.data.isEmpty {
+        return encoded(OK, 3)
+    }
+    let cmd = binary.decode<MetaCommand>(c.data).ok() ?? return encoded(err("unreadable metadata entry"), 3)
+    match cmd {
+        // Only the first layout counts.
+        Layout(_, _, _) -> {
+            if link.slots.ready() {
+                return encoded(OK, 3)
+            }
+        }
+        else -> {}
+    }
+    link.slots.apply(cmd)
+    return encoded(OK, 3)
+}
+
+internal fun applyData(store: Store, slots: SlotMap, c: Committed): Bytes {
+    if c.data.isEmpty {
+        return encoded(OK, 3)
+    }
+    let e = binary.decode<CacheEntry>(c.data).ok() ?? return encoded(err("unreadable entry"), 3)
+    if e.commands.count == 1 and text(e.commands[0][0]) == "FLUSHSLOTS" {
+        var owned: List<Bool> = []
+        for slot in 0..<SLOTS {
+            owned.add(slots.groupOf(slot) == c.group)
+        }
+        _ = store.flushSlots(e.db, owned)
+        return encoded(OK, 3)
+    }
+    let r = store.applyEntry(e.db, e.now, e.proto, c.group * 1000003 + c.index, e.commands, e.multi)
+    return encoded(r, 3)
+}

@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coming from Flutter · Dovy-UI documentation</title>
+<meta name="description" content="Dovy-UI was designed against what makes Flutter hard: a framework with many layers to learn before anything works, focus that moves on its own, no way to reach a widget and change it, and a long list of objects to create and dispose by hand. This page maps what a Flutter developer knows to Dovy-U…">
+<link rel="canonical" href="https://dovy.cc/dovy-ui/coming-from-flutter.html">
+<link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ui/coming-from-flutter.md">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-UI documentation, Coming from Flutter">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Coming from Flutter · Dovy-UI documentation">
+<meta property="og:description" content="Dovy-UI was designed against what makes Flutter hard: a framework with many layers to learn before anything works, focus that moves on its own, no way to reach a widget and change it, and a long list of objects to create and dispose by hand. This page maps what a Flutter developer knows to Dovy-U…">
+<meta property="og:url" content="https://dovy.cc/dovy-ui/coming-from-flutter.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Coming from Flutter",
+  "description": "Dovy-UI was designed against what makes Flutter hard: a framework with many layers to learn before anything works, focus that moves on its own, no way to reach a widget and change it, and a long list of objects to create and dispose by hand. This page maps what a Flutter developer knows to Dovy-U…",
+  "url": "https://dovy.cc/dovy-ui/coming-from-flutter.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-UI", "url": "https://dovy.cc/dovy-ui/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-UI documentation", "item": "https://dovy.cc/dovy-ui/index.html"}, {"@type": "ListItem", "position": 3, "name": "Coming from Flutter", "item": "https://dovy.cc/dovy-ui/coming-from-flutter.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-UI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-UI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="components-and-state.html">Components and state</a></li>
+<li><a href="focus-and-keyboard.html">Focus and the keyboard</a></li>
+<li><a href="layout.html">Layout</a></li>
+<li><a href="styling-and-animation.html">Styling and animation</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="coming-from-flutter.html" aria-current="page">Coming from Flutter</a></li>
+<li><a href="rendering.html">Rendering</a></li>
+<li><a href="platforms.html">Platforms</a></li>
+<li><a href="the-web.html">The web</a></li>
+<li><a href="testing-and-tools.html">Testing and tools</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ai/index.html">Dovy-AI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-UI documentation</a></p>
+<h1>Coming from Flutter</h1>
+<p class="hero-lead">Dovy-UI was designed against what makes Flutter hard: a framework with many layers to learn before anything works, focus that moves on its own, no way to reach a widget and change it, and a long list of objects to create and dispose by hand. This page maps what a Flutter developer knows to Dovy-UI, and lists what is simply gone. The full list of rules, with the check that keeps each one, is <a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md#3011-what-dovy-ui-rules-out">30.11 of the specification</a>.</p>
+</header>
+<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a>) and not built yet. The examples on this page show the toolkit as it is designed; they do not compile yet.</div>
+<h2 id="what-you-no-longer-need">What you no longer need</h2>
+<div class="table"><table>
+<tr><th>In Flutter</th><th>In Dovy-UI</th></tr>
+<tr><td><code>StatelessWidget</code>, <code>StatefulWidget</code> and its <code>State</code> class</td><td>A function marked <code>@View</code></td></tr>
+<tr><td><code>setState</code></td><td>Assign to a <code>state(...)</code>; only what reads it is redrawn</td></tr>
+<tr><td><code>BuildContext</code>, <code>Theme.of(context)</code>, <code>Provider.of(context)</code></td><td><code>ambient&lt;T&gt;()</code>, checked by the compiler</td></tr>
+<tr><td><code>dispose()</code> for controllers, focus nodes, subscriptions</td><td>Nothing: what a component creates is released when it leaves the tree</td></tr>
+<tr><td><code>FocusNode</code>, <code>FocusScope</code>, traversal policies</td><td>Source order, <code>FocusGroup</code>, <code>focusOrder</code>, and <code>focus()</code> on any handle (<a href="focus-and-keyboard.html">Focus and the keyboard</a>)</td></tr>
+<tr><td><code>GlobalKey</code> to reach a widget</td><td><code>ref&lt;T&gt;()</code> or <code>ui.find(...)</code>, into any package</td></tr>
+<tr><td><code>Padding</code>, <code>Center</code>, <code>SizedBox</code>, <code>Container</code> wrappers</td><td>Modifiers and parameters on the component itself</td></tr>
+<tr><td>Provider, Riverpod, Bloc, GetX</td><td><code>state</code>, <code>derived</code>, <code>shared class</code> models, signals</td></tr>
+<tr><td><code>FutureBuilder</code>, <code>StreamBuilder</code></td><td><code>load(key) { }</code> and signals read as state</td></tr>
+<tr><td>Navigator 1.0, Router 2.0, go_router</td><td>One typed router; routes are an <code>enum</code> or data classes</td></tr>
+<tr><td><code>Form</code>, <code>GlobalKey&lt;FormState&gt;</code></td><td>A form bound to a data class with <code>@Range</code>, <code>@Length</code>, <code>@Pattern</code></td></tr>
+<tr><td>Slivers and <code>NestedScrollView</code></td><td><code>Scroll</code> with nested scrolls handing over by default and collapsing headers as a parameter</td></tr>
+<tr><td><code>AnimationController</code>, <code>Tween</code>, <code>Ticker</code> mixins</td><td><code>animate(value, spec)</code> and <code>Timeline</code></td></tr>
+<tr><td>Method channels and Pigeon</td><td>Typed direct calls to C, Swift, Objective-C, Java and Kotlin</td></tr>
+<tr><td><code>build_runner</code>, <code>json_serializable</code>, <code>freezed</code></td><td>Compile-time annotations of the language</td></tr>
+<tr><td>Isolates and <code>compute()</code> copying data</td><td><code>task { }</code> fibers sharing memory, checked for races</td></tr>
+</table></div>
+<h2 id="acting-on-any-element">Acting on any element</h2>
+<p>Flutter makes you plan, before building a widget, every way the program will ever act on it, and a widget from a package can only be changed by changing the package. In Dovy-UI any element on screen can be found and acted on in one line, from anywhere in the window, whoever wrote it (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md#3010-direct-manipulation-of-any-element">30.10 of the specification</a>):</p>
+<div class="table"><table>
+<tr><th>Task</th><th>In Flutter</th><th>In Dovy-UI</th></tr>
+<tr><td>Focus a field from a button</td><td>A <code>FocusNode</code> kept and disposed in a <code>State</code></td><td><code>ui.find(byLabel("Title")).first()?.focus()</code></td></tr>
+<tr><td>Put text into a field</td><td>A <code>TextEditingController</code> kept and disposed</td><td><code>field.current?.insert("…")</code></td></tr>
+<tr><td>Scroll a list to an item</td><td>A <code>ScrollController</code> and an offset computed by hand</td><td><code>list.current?.item(key = order.id)?.scrollIntoView()</code></td></tr>
+<tr><td>Disable every input of a form</td><td>A flag passed through every constructor</td><td><code>for f in form.find(byRole(Role.Input)) { f.disable() }</code></td></tr>
+<tr><td>Change how a package's widget looks</td><td>Fork or copy the package</td><td><code>ui.find(byType&lt;DatePicker&gt;()).first()?.override { cornerRadius = 0.dp }</code></td></tr>
+<tr><td>Know an element's size</td><td>A <code>GlobalKey</code>, a post-frame callback and a second build</td><td><code>handle.bounds</code>, or <code>onLayout</code> before the frame is drawn</td></tr>
+<tr><td>Open a menu or play an animation</td><td>Its controller, if its author exposed one</td><td><code>handle.open()</code>, <code>handle.play()</code></td></tr>
+</table></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ui.*
+
+@View
+fun Editor(doc: Document) {
+    let title = ref&lt;TextField&gt;()
+    Column(gap = 8.dp) {
+        TextField(doc.title, label = "Title", ref = title)
+        Button("Rename") {
+            title.current?.focus()
+            title.current?.selectAll()
+        }
+        Button("Lock") {
+            for field in ui.find(byRole(Role.Input)) { field.disable() }
+        }
+    }
+}</code></pre></div>
+<p>Every handle has the same core (<code>focus</code>, <code>scrollIntoView</code>, <code>show</code>, <code>hide</code>, <code>enable</code>, <code>disable</code>, <code>click</code>, <code>bounds</code>, <code>style</code>), and each kind of element adds its own typed actions. Writing through a handle to a value bound to state writes the state, so code and screen never disagree. A handle is <code>null</code> once its element is gone, so a stale handle never crashes, and nothing needs disposing. <code>Modifier.onLayout { bounds -&gt; }</code> lets you measure, then adjust, before the frame is drawn.</p>
+<h2 id="layout-errors-become-compile-errors">Layout errors become compile errors</h2>
+<p>Flutter reports "RenderFlex overflowed", "Vertical viewport was given unbounded height" and "Incorrect use of ParentDataWidget" at run time. In Dovy-UI a child's layout modifiers are typed by its parent, so <code>weight</code> outside a <code>Row</code> or <code>Column</code> does not compile, and an unbounded child in a scroll is a compile error where the types show it. What only shows at run time is a diagnostic naming your component and the fix, while the frame still draws.</p>
+<h2 id="things-that-stay-the-same-everywhere">Things that stay the same everywhere</h2>
+<ul>
+<li>Golden images are identical on every machine: one CPU rasterizer and bundled fonts.</li>
+<li>An upgrade of Dovy-UI never changes your application's look: the design system is versioned and moved by choice.</li>
+<li>No shader is compiled while the application runs, so there is no first-run jank.</li>
+<li>The web build is accessible, searchable with the browser's find, and selectable, by default.</li>
+</ul>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+</aside>
+<nav class="pager"><a class="prev" href="styling-and-animation.html"><small>Previous</small>Styling and animation</a><a class="next" href="rendering.html"><small>Next</small>Rendering</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#what-you-no-longer-need">What you no longer need</a></li>
+<li><a href="#acting-on-any-element">Acting on any element</a></li>
+<li><a href="#layout-errors-become-compile-errors">Layout errors become compile errors</a></li>
+<li><a href="#things-that-stay-the-same-everywhere">Things that stay the same everywhere</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+</body>
+</html>

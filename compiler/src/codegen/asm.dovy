@@ -36,6 +36,8 @@ pub class BuildOptions(pub moduleName: String) {
     pub var profileRecord: String? = null
     pub var profileUse: String? = null
     pub var explain: String? = null
+    // Run clang, not LLVM's C API: `dovyc object` gives clang's own bytes.
+    pub var viaClang = false
 
     pub get primary: Bool = not split or partIndex == 0
 }
@@ -116,6 +118,73 @@ pub fun dotFeatures(cpu: String?, triple: String): DotFeatures {
     return DotFeatures(vnni, (vnni and defined.contains("__AVX512VL__")) or defined.contains("__AVXVNNI__"), defined.contains("__ARM_FEATURE_DOTPROD"))
 }
 
+// The instruction-set features of code built for `triple` and `cpu`, as
+// `Target.cpuHas` names them, from what clang defines; the target's
+// baseline if clang cannot be asked (`cpu_features` of asm.rs).
+pub fun cpuFeatures(cpu: String?, triple: String): List<String> {
+    let arm = triple.startsWith("aarch64") or triple.startsWith("arm64")
+    let baseline = if arm then ["neon", "fma"] else ["sse", "sse2"]
+    let clang = findClang().ok()
+    if clang == null {
+        return baseline
+    }
+    let windows = (os.env("OS") ?? "") == "Windows_NT"
+    var args = ["-target", triple, "-E", "-dM", "-x", "c"]
+    args.addAll(cpuFlag(cpu, triple))
+    args.add(if windows then "NUL" else "/dev/null")
+    let text = os.run(clang, args).ok()?.stdout ?? ""
+    var defined: Set<String> = []
+    for line in text.lines() {
+        let words = line.split(" ").filter { it != "" }
+        if words.count > 1 {
+            defined.add(words[1])
+        }
+    }
+    if defined.isEmpty {
+        return baseline
+    }
+    var out: List<String> = []
+    for (macro, name) in CPU_MACROS {
+        if defined.contains(macro) {
+            out.add(name)
+        }
+    }
+    return out
+}
+
+// clang's macro for each feature `Target.cpuHas` knows.
+const CPU_MACROS: List<(String, String)> = [
+    ("__SSE__", "sse"),
+    ("__SSE2__", "sse2"),
+    ("__SSE3__", "sse3"),
+    ("__SSSE3__", "ssse3"),
+    ("__SSE4_1__", "sse4.1"),
+    ("__SSE4_2__", "sse4.2"),
+    ("__POPCNT__", "popcnt"),
+    ("__AVX__", "avx"),
+    ("__AVX2__", "avx2"),
+    ("__FMA__", "fma"),
+    ("__F16C__", "f16c"),
+    ("__BMI2__", "bmi2"),
+    ("__AVX512F__", "avx512f"),
+    ("__AVX512BW__", "avx512bw"),
+    ("__AVX512VL__", "avx512vl"),
+    ("__AVX512VNNI__", "avx512vnni"),
+    ("__AVX512BF16__", "avx512bf16"),
+    ("__AVX512FP16__", "avx512fp16"),
+    ("__AVXVNNI__", "avxvnni"),
+    ("__AMX_TILE__", "amx"),
+    ("__ARM_NEON", "neon"),
+    ("__ARM_FEATURE_FMA", "fma"),
+    ("__ARM_FEATURE_DOTPROD", "dotprod"),
+    ("__ARM_FEATURE_FP16_VECTOR_ARITHMETIC", "fp16"),
+    ("__ARM_FEATURE_BF16", "bf16"),
+    ("__ARM_FEATURE_MATMUL_INT8", "i8mm"),
+    ("__ARM_FEATURE_SVE", "sve"),
+    ("__ARM_FEATURE_SVE2", "sve2"),
+    ("__ARM_FEATURE_SME", "sme"),
+]
+
 // Run a tool of the toolchain: its warnings (standard error) when it
 // succeeds.
 internal fun runTool(program: String, args: List<String>): Result<String, String> {
@@ -184,7 +253,7 @@ fun buildIn(program: Program, irText: String, triple: String, options: BuildOpti
     let record = file("remarks.yaml")
     // LLVM's C API when it is at hand, for what needs no optimization
     // record and no processor of its own (chapter 21.8).
-    if options.explain == null and options.profileRecord == null and options.profileUse == null and options.cpu == null {
+    if not options.viaClang and options.explain == null and options.profileRecord == null and options.profileUse == null and options.cpu == null {
         let llvm = llvmC(clang)
         if llvm != null {
             return buildWithC(llvm, program, triple, options, ll, file)

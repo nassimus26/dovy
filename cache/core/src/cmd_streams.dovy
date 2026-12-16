@@ -1,0 +1,877 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The commands on streams. `XREAD` and `XREADGROUP` with `BLOCK` are
+// answered here as if they could not wait; the connection waits and
+// tries again, after turning `$` into the stream's last ID.
+
+fun streamAt(c: Cx, k: Bytes, create: Bool): Result<StreamObj?, Reply> {
+    let o = c.db.get(k, c.now)
+    if o == null {
+        if not create {
+            return Ok(null)
+        }
+        let x = StreamObj()
+        c.db.put(k, Obj.Strm(x), c.now)
+        return Ok(x)
+    }
+    let x = asStream(o) ?? return Err(wrongType())
+    return Ok(x)
+}
+
+// Keys with their entries: a map in RESP3, an array of pairs in RESP2.
+fun keyedReply(c: Cx, pairs: List<(Reply, Reply)>): Reply {
+    if c.proto >= 3 {
+        return Reply.MapReply(pairs)
+    }
+    return Reply.Array(pairs.map { Reply.Array([it.0, it.1]) })
+}
+
+fun invalidId(): Reply = err("Invalid stream ID specified as stream command argument")
+
+fun entryReply(e: (StreamId, List<Bytes>)): Reply = Reply.Array([Reply.Bulk(idText(e.0)), bulks(e.1)])
+
+fun entriesReply(items: List<(StreamId, List<Bytes>)>): Reply = Reply.Array(items.map { entryReply(it) })
+
+// A range bound: an ID, `-`, `+`, or `(id` for an excluded one. Null
+// when it is not one, or when an excluded bound leaves nothing.
+fun rangeBound(b: Bytes, start: Bool): Result<StreamId?, Reply> {
+    if b.count > 0 and b[0] == 0x28 {
+        let rest = b.drop(1)
+        if rest.count == 1 and (rest[0] == 0x2D or rest[0] == 0x2B) {
+            return Err(invalidId())
+        }
+        let id = parseStreamId(rest, if start { 0 } else { U64_MAX }) ?? return Err(invalidId())
+        let moved = if start { nextId(id) } else { previousId(id) }
+        if moved == null {
+            return Err(err(if start { "invalid start ID for the interval" } else { "invalid end ID for the interval" }))
+        }
+        return Ok(moved)
+    }
+    let id = parseStreamId(b, if start { 0 } else { U64_MAX }) ?? return Err(invalidId())
+    return Ok(id)
+}
+
+// How to trim: by length or by smallest ID, from `MAXLEN` / `MINID`.
+value Trim(maxLen: Int, minId: StreamId?, limit: Int, approx: Bool)
+
+// Reads `MAXLEN|MINID [=|~] threshold [LIMIT n]` at `r`.
+fun parseTrim(r: Args, kind: String): Result<Trim, Reply> {
+    var approx = false
+    let w = r.peekWord()
+    if w == "=" or w == "~" {
+        approx = w == "~"
+        r.at += 1
+    }
+    let th = r.next() ?? return Err(syntaxError())
+    var limit = 0
+    if r.peekWord() == "LIMIT" {
+        r.at += 1
+        limit = r.nextInt() ?? return Err(notInteger())
+        if limit < 0 {
+            return Err(err("The LIMIT argument must be >= 0."))
+        }
+        if not approx {
+            return Err(err("syntax error, LIMIT cannot be used without the special ~ option"))
+        }
+    }
+    if kind == "MAXLEN" {
+        let n = parseInt(th) ?? return Err(notInteger())
+        if n < 0 {
+            return Err(err("The MAXLEN argument must be >= 0."))
+        }
+        // An approximate trim removes as an exact one does here.
+        return Ok(Trim(n, null, limit, approx))
+    }
+    let id = parseStreamId(th, 0) ?? return Err(invalidId())
+    return Ok(Trim(-1, id, limit, approx))
+}
+
+fun applyTrim(x: StreamObj, t: Trim, nodeEntries: Int): Int {
+    if t.approx {
+        // Whole nodes only, as Redis's radix tree does, and by default
+        // no more than a hundred nodes' worth at a time.
+        let limit = if t.limit == 0 { 100 * nodeEntries } else { t.limit }
+        return x.trimNodes(t.maxLen, t.minId, limit)
+    }
+    let minId = t.minId
+    if minId != null {
+        return x.trimToMinId(minId, t.limit)
+    }
+    return x.trimToLength(t.maxLen, t.limit)
+}
+
+// `XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] n [LIMIT c]] *|id field value...`
+pub fun cmdXAdd(c: Cx, a: List<Bytes>): Reply {
+    var noMake = false
+    var trim: Trim? = null
+    let r = Args(a, 2)
+    while r.more {
+        let w = r.peekWord()
+        if w == "NOMKSTREAM" {
+            noMake = true
+            r.at += 1
+        } else if w == "MAXLEN" or w == "MINID" {
+            r.at += 1
+            match parseTrim(r, w) {
+                Ok(t) -> {
+                    trim = t
+                }
+                Err(e) -> return e
+            }
+        } else {
+            break
+        }
+    }
+    let idArg = r.next() ?? return wrongArity("xadd")
+    let fields = a.drop(r.at)
+    if fields.count == 0 or fields.count % 2 != 0 {
+        return wrongArity("xadd")
+    }
+    var id: StreamId? = null
+    var autoSeq = false
+    let idWord = text(idArg)
+    if idWord != "*" {
+        if idWord.endsWith("-*") {
+            let ms = parseStreamId(idArg.take(idArg.count - 2), 0) ?? return invalidId()
+            id = ms
+            autoSeq = true
+        } else {
+            id = parseStreamId(idArg, 0) ?? return invalidId()
+            if not idWord.contains("-") {
+                id = parseStreamId(idArg, 0)
+            }
+        }
+    }
+    let explicit = id
+    if explicit != null and not autoSeq and explicit.ms == 0 and explicit.seq == 0 {
+        return err("The ID specified in XADD must be greater than 0-0")
+    }
+    let x = match streamAt(c, a[1], not noMake) {
+        Ok(x) -> x ?? return Reply.Nil
+        Err(e) -> return e
+    }
+    let added = match x.add(id, autoSeq, fields, c.now, c.limits.streamNodeEntries, c.limits.streamNodeBytes) {
+        Ok(i) -> i
+        Err(text) -> return Reply.Error(text)
+    }
+    let t = trim
+    if t != null {
+        _ = applyTrim(x, t, c.limits.streamNodeEntries)
+    }
+    return Reply.Bulk(idText(added))
+}
+
+pub fun cmdXLen(c: Cx, a: List<Bytes>): Reply = match streamAt(c, a[1], false) {
+    Ok(x) -> Reply.Integer(x?.count ?? 0)
+    Err(e) -> e
+}
+
+// `XRANGE key start end [COUNT n]` and `XREVRANGE key end start ...`.
+pub fun cmdXRange(c: Cx, a: List<Bytes>, reverse: Bool): Reply {
+    let startArg = if reverse { a[3] } else { a[2] }
+    let endArg = if reverse { a[2] } else { a[3] }
+    let start = match rangeBound(startArg, true) {
+        Ok(s) -> s
+        Err(e) -> return e
+    }
+    let end = match rangeBound(endArg, false) {
+        Ok(s) -> s
+        Err(e) -> return e
+    }
+    var count = 0
+    if a.count > 4 {
+        if a.count != 6 or word(a[4]) != "COUNT" {
+            return syntaxError()
+        }
+        count = parseInt(a[5]) ?? return notInteger()
+        if count <= 0 {
+            return Reply.Array([])
+        }
+    }
+    let x = match streamAt(c, a[1], false) {
+        Ok(x) -> x ?? return Reply.Array([])
+        Err(e) -> return e
+    }
+    if start == null or end == null {
+        return Reply.Array([])
+    }
+    return entriesReply(x.range(start, end, count, reverse))
+}
+
+pub fun cmdXDel(c: Cx, a: List<Bytes>): Reply {
+    var ids: List<StreamId> = []
+    for b in a.drop(2) {
+        ids.add(parseStreamId(b, 0) ?? return invalidId())
+    }
+    let x = match streamAt(c, a[1], false) {
+        Ok(x) -> x ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    var n = 0
+    for id in ids {
+        if x.delete(id) {
+            x.tombstone(id)
+            n += 1
+        }
+    }
+    return Reply.Integer(n)
+}
+
+pub fun cmdXTrim(c: Cx, a: List<Bytes>): Reply {
+    let r = Args(a, 2)
+    let kind = r.peekWord()
+    if kind != "MAXLEN" and kind != "MINID" {
+        return syntaxError()
+    }
+    r.at += 1
+    let t = match parseTrim(r, kind) {
+        Ok(t) -> t
+        Err(e) -> return e
+    }
+    if r.more {
+        return syntaxError()
+    }
+    let x = match streamAt(c, a[1], false) {
+        Ok(x) -> x ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    return Reply.Integer(applyTrim(x, t, c.limits.streamNodeEntries))
+}
+
+// Where `STREAMS` is in an `XREAD`, `COUNT`, `BLOCK` and `NOACK` read
+// before it, from `from`.
+pub value ReadOptions(pub count: Int, pub block: Int, pub noAck: Bool, pub streamsAt: Int)
+
+pub fun readOptions(a: List<Bytes>, from: Int, group: Bool): Result<ReadOptions, Reply> {
+    var count = 0
+    var block = -1
+    var noAck = false
+    let r = Args(a, from)
+    while r.more {
+        let w = r.peekWord()
+        r.at += 1
+        match w {
+            "COUNT" -> {
+                count = r.nextInt() ?? return Err(notInteger())
+                if count < 0 {
+                    count = 0
+                }
+            }
+            "BLOCK" -> {
+                block = r.nextInt() ?? return Err(err("timeout is not an integer or out of range"))
+                if block < 0 {
+                    return Err(err("timeout is negative"))
+                }
+            }
+            "NOACK" -> {
+                if not group {
+                    return Err(syntaxError())
+                }
+                noAck = true
+            }
+            "STREAMS" -> {
+                let rest = a.count - r.at
+                if rest == 0 or rest % 2 != 0 {
+                    return Err(err("Unbalanced '${if group { "xreadgroup" } else { "xread" }}' list of streams: for each stream key an ID or '${if group { ">" } else { "\$" }}' must be specified."))
+                }
+                return Ok(ReadOptions(count, block, noAck, r.at))
+            }
+            else -> return Err(syntaxError())
+        }
+    }
+    return Err(syntaxError())
+}
+
+// `XREAD [COUNT n] [BLOCK ms] STREAMS key... id...` tried once; the null
+// array when nothing is there. `$` reads nothing (the connection turns
+// it into the last ID before waiting).
+pub fun cmdXRead(c: Cx, a: List<Bytes>): Reply {
+    let o = match readOptions(a, 1, false) {
+        Ok(o) -> o
+        Err(e) -> return e
+    }
+    let n = (a.count - o.streamsAt) / 2
+    var out: List<(Reply, Reply)> = []
+    for i in 0..<n {
+        let k = a[o.streamsAt + i]
+        let idArg = a[o.streamsAt + n + i]
+        let x = match streamAt(c, k, false) {
+            Ok(x) -> x
+            Err(e) -> return e
+        }
+        let t = text(idArg)
+        if t == "\$" {
+            continue
+        }
+        if t == "+" {
+            let last = x?.lastEntry ?? continue
+            out.add((Reply.Bulk(k), entriesReply([last])))
+            continue
+        }
+        let after = parseStreamId(idArg, 0) ?? return invalidId()
+        let stream = x ?? continue
+        let from = nextId(after) ?? continue
+        let items = stream.range(from, MAX_ID, o.count, false)
+        if items.count > 0 {
+            out.add((Reply.Bulk(k), entriesReply(items)))
+        }
+    }
+    if out.count == 0 {
+        return Reply.NilArray
+    }
+    return keyedReply(c, out)
+}
+
+value ReadTarget(key: Bytes, stream: StreamObj, group: GroupObj, id: Bytes)
+
+fun noGroup(k: Bytes, g: Bytes): Reply = Reply.Error("NOGROUP No such key '${text(k)}' or consumer group '${text(g)}' in XREADGROUP with GROUP option")
+
+// `XREADGROUP GROUP g consumer [COUNT n] [BLOCK ms] [NOACK] STREAMS
+// key... id...` tried once. `>` delivers new entries and makes them
+// pending; an ID reads the consumer's own pending entries after it.
+pub fun cmdXReadGroup(c: Cx, a: List<Bytes>): Reply {
+    if word(a[1]) != "GROUP" {
+        return syntaxError()
+    }
+    let groupName = a[2]
+    let consumer = a[3]
+    let o = match readOptions(a, 4, true) {
+        Ok(o) -> o
+        Err(e) -> return e
+    }
+    let n = (a.count - o.streamsAt) / 2
+    // Every stream and group is checked before anything is delivered.
+    var targets: List<ReadTarget> = []
+    for i in 0..<n {
+        let k = a[o.streamsAt + i]
+        let idArg = a[o.streamsAt + n + i]
+        let x = match streamAt(c, k, false) {
+            Ok(x) -> x ?? return noGroup(k, groupName)
+            Err(e) -> return e
+        }
+        let g = x.group(groupName) ?? return noGroup(k, groupName)
+        if text(idArg) != ">" and parseStreamId(idArg, 0) == null {
+            return invalidId()
+        }
+        targets.add(ReadTarget(k, x, g, idArg))
+    }
+    var out: List<(Reply, Reply)> = []
+    for t in targets {
+        let k = t.key
+        let x = t.stream
+        let g = t.group
+        let idArg = t.id
+        _ = g.ensureConsumer(consumer, c.now)
+        if text(idArg) == ">" {
+            let from = nextId(g.last) ?? continue
+            let items = x.range(from, MAX_ID, o.count, false)
+            if items.count == 0 {
+                continue
+            }
+            for (id, _) in items {
+                if not o.noAck {
+                    g.deliver(id, consumer, c.now)
+                }
+            }
+            g.setLast(items[items.count - 1].0, g.read + items.count)
+            g.active(consumer, c.now)
+            out.add((Reply.Bulk(k), entriesReply(items)))
+        } else {
+            let after = parseStreamId(idArg, 0) ?? return invalidId()
+            let ids = g.pendingOfConsumer(consumer, nextId(after) ?? MAX_ID, o.count)
+            var items: List<Reply> = []
+            for id in ids {
+                let fields = x.get(id)
+                items.add(if fields != null { entryReply((id, fields)) } else { Reply.Array([Reply.Bulk(idText(id)), Reply.NilArray]) })
+            }
+            out.add((Reply.Bulk(k), Reply.Array(items)))
+        }
+    }
+    if out.count == 0 {
+        return Reply.NilArray
+    }
+    return keyedReply(c, out)
+}
+
+// `XGROUP CREATE | SETID | DESTROY | CREATECONSUMER | DELCONSUMER | HELP`
+pub fun cmdXGroup(c: Cx, a: List<Bytes>): Reply {
+    let sub = word(a[1])
+    if sub == "HELP" {
+        if a.count > 2 {
+            return err("wrong number of arguments for 'xgroup|help' command")
+        }
+        return bulks(["XGROUP <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "CREATE <key> <groupname> <id|\$> [option]", "CREATECONSUMER <key> <groupname> <consumer>", "DELCONSUMER <key> <groupname> <consumername>", "DESTROY <key> <groupname>", "SETID <key> <groupname> <id|\$> [ENTRIESREAD entries-read]", "HELP"].map { it.bytes() })
+    }
+    if a.count < 4 {
+        return err("unknown subcommand or wrong number of arguments for '${text(a[1])}'. Try XGROUP HELP.")
+    }
+    let k = a[2]
+    let name = a[3]
+    match sub {
+        "CREATE" -> {
+            if a.count < 5 {
+                return wrongArity("xgroup|create")
+            }
+            var make = false
+            var read = -1
+            let r = Args(a, 5)
+            while r.more {
+                let w = r.peekWord()
+                r.at += 1
+                match w {
+                    "MKSTREAM" -> {
+                        make = true
+                    }
+                    "ENTRIESREAD" -> {
+                        read = r.nextInt() ?? return notInteger()
+                        if read < -1 {
+                            return err("value for ENTRIESREAD must be positive or -1")
+                        }
+                    }
+                    else -> return syntaxError()
+                }
+            }
+            let x = match streamAt(c, k, make) {
+                Ok(x) -> x ?? return err("The XGROUP subcommand requires the key to exist. Note that for CREATE you may want to use the MKSTREAM option to create an empty stream automatically.")
+                Err(e) -> return e
+            }
+            let id = if text(a[4]) == "\$" { x.lastId } else { parseStreamId(a[4], 0) ?? return invalidId() }
+            if not x.addGroup(name, GroupObj(id, if read >= 0 { read } else { 0 })) {
+                return Reply.Error("BUSYGROUP Consumer Group name already exists")
+            }
+            return OK
+        }
+        "SETID" -> {
+            if a.count < 5 {
+                return wrongArity("xgroup|setid")
+            }
+            let x = match streamAt(c, k, false) {
+                Ok(x) -> x ?? return err("The XGROUP subcommand requires the key to exist.")
+                Err(e) -> return e
+            }
+            let g = x.group(name) ?? return Reply.Error("NOGROUP No such consumer group '${text(name)}' for key name '${text(k)}'")
+            let id = if text(a[4]) == "\$" { x.lastId } else { parseStreamId(a[4], 0) ?? return invalidId() }
+            var read = g.read
+            if a.count == 7 and word(a[5]) == "ENTRIESREAD" {
+                read = parseInt(a[6]) ?? return notInteger()
+            } else if a.count != 5 {
+                return syntaxError()
+            }
+            g.setLast(id, read)
+            return OK
+        }
+        "DESTROY" -> {
+            let x = match streamAt(c, k, false) {
+                Ok(x) -> x ?? return err("The XGROUP subcommand requires the key to exist.")
+                Err(e) -> return e
+            }
+            return Reply.Integer(if x.removeGroup(name) { 1 } else { 0 })
+        }
+        "CREATECONSUMER" | "DELCONSUMER" -> {
+            if a.count != 5 {
+                return wrongArity("xgroup|${sub.lower()}")
+            }
+            let x = match streamAt(c, k, false) {
+                Ok(x) -> x ?? return err("The XGROUP subcommand requires the key to exist.")
+                Err(e) -> return e
+            }
+            let g = x.group(name) ?? return Reply.Error("NOGROUP No such consumer group '${text(name)}' for key name '${text(k)}'")
+            if sub == "CREATECONSUMER" {
+                return Reply.Integer(if g.ensureConsumer(a[4], c.now) { 1 } else { 0 })
+            }
+            return Reply.Integer(g.deleteConsumer(a[4]))
+        }
+        else -> return err("unknown subcommand '${text(a[1])}'. Try XGROUP HELP.")
+    }
+}
+
+pub fun cmdXAck(c: Cx, a: List<Bytes>): Reply {
+    var ids: List<StreamId> = []
+    for b in a.drop(3) {
+        ids.add(parseStreamId(b, 0) ?? return invalidId())
+    }
+    let x = match streamAt(c, a[1], false) {
+        Ok(x) -> x ?? return Reply.Integer(0)
+        Err(e) -> return e
+    }
+    let g = x.group(a[2]) ?? return Reply.Integer(0)
+    var n = 0
+    for id in ids {
+        if g.ack(id) {
+            n += 1
+        }
+    }
+    return Reply.Integer(n)
+}
+
+// `XPENDING key group [[IDLE ms] start end count [consumer]]`
+pub fun cmdXPending(c: Cx, a: List<Bytes>): Reply {
+    let x = match streamAt(c, a[1], false) {
+        Ok(x) -> x ?? return Reply.Error("NOGROUP No such key '${text(a[1])}' or consumer group '${text(a[2])}'")
+        Err(e) -> return e
+    }
+    let g = x.group(a[2]) ?? return Reply.Error("NOGROUP No such key '${text(a[1])}' or consumer group '${text(a[2])}'")
+    if a.count == 3 {
+        let s = g.summary()
+        let first = s.smallest
+        let last = s.largest
+        return Reply.Array([
+            Reply.Integer(s.count),
+            if first != null { Reply.Bulk(idText(first)) } else { Reply.Nil },
+            if last != null { Reply.Bulk(idText(last)) } else { Reply.Nil },
+            if s.count == 0 { Reply.NilArray } else { Reply.Array(s.perConsumer.map { Reply.Array([Reply.Bulk(it.0), bulkText("${it.1}")]) }) },
+        ])
+    }
+    var at = 3
+    var minIdle = 0
+    if word(a[3]) == "IDLE" {
+        if a.count < 5 {
+            return syntaxError()
+        }
+        minIdle = parseInt(a[4]) ?? return notInteger()
+        at = 5
+    }
+    if a.count < at + 3 or a.count > at + 4 {
+        return syntaxError()
+    }
+    let start = match rangeBound(a[at], true) {
+        Ok(s) -> s ?? return Reply.Array([])
+        Err(e) -> return e
+    }
+    let end = match rangeBound(a[at + 1], false) {
+        Ok(s) -> s ?? return Reply.Array([])
+        Err(e) -> return e
+    }
+    let count = parseInt(a[at + 2]) ?? return notInteger()
+    if count < 0 {
+        return Reply.Array([])
+    }
+    let consumer = if a.count == at + 4 { a[at + 3] } else { null }
+    let items = g.pendingRange(start, end, count, consumer, minIdle, c.now)
+    return Reply.Array(items.map { Reply.Array([Reply.Bulk(idText(it.0)), Reply.Bulk(it.1.consumer), Reply.Integer(c.now - it.1.delivered), Reply.Integer(it.1.deliveries)]) })
+}
+
+// `XCLAIM key group consumer min-idle id... [IDLE ms] [TIME ms]
+// [RETRYCOUNT n] [FORCE] [JUSTID] [LASTID id]`
+pub fun cmdXClaim(c: Cx, a: List<Bytes>): Reply {
+    let minIdle = parseInt(a[4]) ?? return err("Invalid min-idle-time argument for XCLAIM")
+    var ids: List<StreamId> = []
+    var i = 5
+    while i < a.count {
+        let id = parseStreamId(a[i], 0) ?? break
+        ids.add(id)
+        i += 1
+    }
+    var deliveredAt = c.now
+    var retry: Int? = null
+    var force = false
+    var justId = false
+    let r = Args(a, i)
+    while r.more {
+        let w = r.peekWord()
+        r.at += 1
+        match w {
+            "IDLE" -> {
+                deliveredAt = c.now - (r.nextInt() ?? return notInteger())
+            }
+            "TIME" -> {
+                deliveredAt = r.nextInt() ?? return notInteger()
+            }
+            "RETRYCOUNT" -> {
+                retry = r.nextInt() ?? return notInteger()
+            }
+            "FORCE" -> {
+                force = true
+            }
+            "JUSTID" -> {
+                justId = true
+            }
+            "LASTID" -> {
+                _ = r.next() ?? return syntaxError()
+            }
+            else -> return err("Unrecognized XCLAIM option '${text(a[r.at - 1])}'")
+        }
+    }
+    let x = match streamAt(c, a[1], false) {
+        Ok(x) -> x ?? return Reply.Error("NOGROUP No such key '${text(a[1])}' or consumer group '${text(a[2])}'")
+        Err(e) -> return e
+    }
+    let g = x.group(a[2]) ?? return Reply.Error("NOGROUP No such key '${text(a[1])}' or consumer group '${text(a[2])}'")
+    _ = g.ensureConsumer(a[3], c.now)
+    var out: List<Reply> = []
+    for id in ids {
+        let fields = x.get(id)
+        let p = g.pendingOf(id)
+        if p == null {
+            if not force or fields == null {
+                continue
+            }
+        } else if c.now - p.delivered < minIdle {
+            continue
+        }
+        if fields == null {
+            // The entry was deleted: it leaves the pending list.
+            _ = g.ack(id)
+            continue
+        }
+        let count = retry ?? ((p?.deliveries ?? 0) + (if justId { 0 } else { 1 }))
+        _ = g.ack(id)
+        g.deliver(id, a[3], deliveredAt)
+        // `deliver` counted one delivery; set the count asked for.
+        let now = g.pendingOf(id) ?? continue
+        if now.deliveries != count {
+            _ = g.ack(id)
+            for _ in 0..<max(1, count) {
+                g.deliver(id, a[3], deliveredAt)
+            }
+        }
+        g.active(a[3], c.now)
+        out.add(if justId { Reply.Bulk(idText(id)) } else { entryReply((id, fields)) })
+    }
+    return Reply.Array(out)
+}
+
+// `XAUTOCLAIM key group consumer min-idle start [COUNT n] [JUSTID]`
+pub fun cmdXAutoClaim(c: Cx, a: List<Bytes>): Reply {
+    let minIdle = parseInt(a[4]) ?? return err("Invalid min-idle-time argument for XAUTOCLAIM")
+    let start = match rangeBound(a[5], true) {
+        Ok(s) -> s ?? MAX_ID
+        Err(e) -> return e
+    }
+    var count = 100
+    var justId = false
+    let r = Args(a, 6)
+    while r.more {
+        let w = r.peekWord()
+        r.at += 1
+        match w {
+            "COUNT" -> {
+                count = r.nextInt() ?? return notInteger()
+                if count < 1 or count > 9223372036854775807 / 10 {
+                    return err("COUNT must be > 0")
+                }
+            }
+            "JUSTID" -> {
+                justId = true
+            }
+            else -> return syntaxError()
+        }
+    }
+    let x = match streamAt(c, a[1], false) {
+        Ok(x) -> x ?? return Reply.Error("NOGROUP No such key '${text(a[1])}' or consumer group '${text(a[2])}'")
+        Err(e) -> return e
+    }
+    let g = x.group(a[2]) ?? return Reply.Error("NOGROUP No such key '${text(a[1])}' or consumer group '${text(a[2])}'")
+    _ = g.ensureConsumer(a[3], c.now)
+    let candidates = g.pendingRange(start, MAX_ID, count + 1, null, minIdle, c.now)
+    var claimed: List<Reply> = []
+    var deleted: List<Reply> = []
+    var next = ZERO_ID
+    var taken = 0
+    for (id, p) in candidates {
+        if taken == count {
+            next = id
+            break
+        }
+        taken += 1
+        let fields = x.get(id)
+        _ = g.ack(id)
+        if fields == null {
+            deleted.add(Reply.Bulk(idText(id)))
+            continue
+        }
+        for _ in 0..<(if justId { p.deliveries } else { p.deliveries + 1 }) {
+            g.deliver(id, a[3], c.now)
+        }
+        claimed.add(if justId { Reply.Bulk(idText(id)) } else { entryReply((id, fields)) })
+    }
+    if claimed.count > 0 {
+        g.active(a[3], c.now)
+    }
+    return Reply.Array([Reply.Bulk(idText(next)), Reply.Array(claimed), Reply.Array(deleted)])
+}
+
+// `XINFO STREAM key [FULL] | GROUPS key | CONSUMERS key group | HELP`
+pub fun cmdXInfo(c: Cx, a: List<Bytes>): Reply {
+    let sub = word(a[1])
+    if sub == "HELP" {
+        if a.count > 2 {
+            return err("wrong number of arguments for 'xinfo|help' command")
+        }
+        return bulks(["XINFO <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "CONSUMERS <key> <groupname>", "GROUPS <key>", "STREAM <key> [FULL [COUNT <count>]]", "HELP"].map { it.bytes() })
+    }
+    if a.count < 3 {
+        return err("unknown subcommand or wrong number of arguments for '${text(a[1])}'. Try XINFO HELP.")
+    }
+    let x = match streamAt(c, a[2], false) {
+        Ok(x) -> x ?? return err("no such key")
+        Err(e) -> return e
+    }
+    match sub {
+        "STREAM" -> {
+            let first = x.firstEntry
+            let last = x.lastEntry
+            if a.count > 3 {
+                if word(a[3]) != "FULL" {
+                    return syntaxError()
+                }
+                var count = 10
+                if a.count == 6 and word(a[4]) == "COUNT" {
+                    count = parseInt(a[5]) ?? return notInteger()
+                    if count < 0 {
+                        count = 10
+                    }
+                } else if a.count != 4 {
+                    return syntaxError()
+                }
+                return streamFull(c, x, count)
+            }
+            return Reply.MapReply([
+                (bulkText("length"), Reply.Integer(x.count)),
+                (bulkText("radix-tree-keys"), Reply.Integer(x.nodeCount)),
+                (bulkText("radix-tree-nodes"), Reply.Integer(max(2, x.nodeCount * 2))),
+                (bulkText("last-generated-id"), Reply.Bulk(idText(x.lastId))),
+                (bulkText("max-deleted-entry-id"), Reply.Bulk(idText(x.maxDeletedId))),
+                (bulkText("entries-added"), Reply.Integer(x.entriesAdded)),
+                (bulkText("recorded-first-entry-id"), Reply.Bulk(idText(first?.0 ?? ZERO_ID))),
+                (bulkText("groups"), Reply.Integer(x.groups().count)),
+                (bulkText("first-entry"), if first != null { entryReply(first) } else { Reply.Nil }),
+                (bulkText("last-entry"), if last != null { entryReply(last) } else { Reply.Nil }),
+            ])
+        }
+        "GROUPS" -> {
+            return Reply.Array(x.groups().map { pair ->
+                let (name, g) = pair
+                Reply.MapReply([
+                    (bulkText("name"), Reply.Bulk(name)),
+                    (bulkText("consumers"), Reply.Integer(g.consumerCount)),
+                    (bulkText("pending"), Reply.Integer(g.pendingCount)),
+                    (bulkText("last-delivered-id"), Reply.Bulk(idText(g.last))),
+                    (bulkText("entries-read"), Reply.Integer(g.read)),
+                    (bulkText("lag"), Reply.Integer(max(0, x.entriesAdded - g.read))),
+                ])
+            })
+        }
+        "CONSUMERS" -> {
+            if a.count != 4 {
+                return wrongArity("xinfo|consumers")
+            }
+            let g = x.group(a[3]) ?? return Reply.Error("NOGROUP No such consumer group '${text(a[3])}' for key name '${text(a[2])}'")
+            return Reply.Array(g.consumerList().map { item ->
+                let (name, info, pending) = item
+                Reply.MapReply([
+                    (bulkText("name"), Reply.Bulk(name)),
+                    (bulkText("pending"), Reply.Integer(pending)),
+                    (bulkText("idle"), Reply.Integer(c.now - info.seen)),
+                    (bulkText("inactive"), Reply.Integer(if info.active < 0 { -1 } else { c.now - info.active })),
+                ])
+            })
+        }
+        else -> return err("unknown subcommand '${text(a[1])}'. Try XINFO HELP.")
+    }
+}
+
+// `XSETID key last-id [ENTRIESADDED n] [MAXDELETEDID id]`
+pub fun cmdXSetId(c: Cx, a: List<Bytes>): Reply {
+    let id = parseStreamId(a[2], 0) ?? return invalidId()
+    var added: Int? = null
+    var maxDeleted: StreamId? = null
+    let r = Args(a, 3)
+    while r.more {
+        let w = r.peekWord()
+        r.at += 1
+        match w {
+            "ENTRIESADDED" -> {
+                let n = r.nextInt() ?? return notInteger()
+                if n < 0 {
+                    return err("entries_added must be positive")
+                }
+                added = n
+            }
+            "MAXDELETEDID" -> {
+                maxDeleted = parseStreamId(r.next() ?? return syntaxError(), 0) ?? return invalidId()
+            }
+            else -> return syntaxError()
+        }
+    }
+    let x = match streamAt(c, a[1], false) {
+        Ok(x) -> x ?? return err("no such key")
+        Err(e) -> return e
+    }
+    let top = x.lastEntry
+    if top != null and idOrder(id, top.0) < 0 {
+        return err("The ID specified in XSETID is smaller than the target stream top item")
+    }
+    let md = maxDeleted
+    if md != null and idOrder(id, md) < 0 {
+        return err("The ID specified in XSETID is smaller than the provided max_deleted_entry_id")
+    }
+    if idOrder(id, x.maxDeletedId) < 0 {
+        return err("The ID specified in XSETID is smaller than current max_deleted_entry_id")
+    }
+    let n = added
+    if n != null and n < x.count {
+        return err("The entries_added specified in XSETID is smaller than the target stream length")
+    }
+    x.setLast(id, added, maxDeleted)
+    return OK
+}
+
+// The last ID of a stream, for `$` in a blocking `XREAD`.
+pub fun lastIdOf(c: Cx, k: Bytes): StreamId {
+    let o = c.db.peek(k, c.now) ?? return ZERO_ID
+    let x = asStream(o) ?? return ZERO_ID
+    return x.lastId
+}
+
+// `XINFO STREAM key FULL [COUNT n]`: the stream with its entries, groups,
+// pending entries and consumers, at most `count` of each list (0 for all).
+fun streamFull(c: Cx, x: StreamObj, count: Int): Reply {
+    let first = x.firstEntry
+    let entries = x.range(ZERO_ID, MAX_ID, count, false)
+    var groups: List<Reply> = []
+    for (name, g) in x.groups() {
+        var pel = g.allPending()
+        let pelCount = pel.count
+        if count > 0 and pel.count > count {
+            pel = pel.slice(0, count)
+        }
+        var consumers: List<Reply> = []
+        for (cname, info, n) in g.consumerList() {
+            var own: List<Reply> = []
+            for (id, p) in g.allPending() {
+                if p.consumer == cname and (count == 0 or own.count < count) {
+                    own.add(Reply.Array([Reply.Bulk(idText(id)), Reply.Integer(p.delivered), Reply.Integer(p.deliveries)]))
+                }
+            }
+            consumers.add(Reply.MapReply([
+                (bulkText("name"), Reply.Bulk(cname)),
+                (bulkText("seen-time"), Reply.Integer(info.seen)),
+                (bulkText("active-time"), Reply.Integer(info.active)),
+                (bulkText("pel-count"), Reply.Integer(n)),
+                (bulkText("pending"), Reply.Array(own)),
+            ]))
+        }
+        groups.add(Reply.MapReply([
+            (bulkText("name"), Reply.Bulk(name)),
+            (bulkText("last-delivered-id"), Reply.Bulk(idText(g.last))),
+            (bulkText("entries-read"), Reply.Integer(g.read)),
+            (bulkText("lag"), Reply.Integer(max(0, x.entriesAdded - g.read))),
+            (bulkText("pel-count"), Reply.Integer(pelCount)),
+            (bulkText("pending"), Reply.Array(pel.map { e -> Reply.Array([Reply.Bulk(idText(e.0)), Reply.Bulk(e.1.consumer), Reply.Integer(e.1.delivered), Reply.Integer(e.1.deliveries)]) })),
+            (bulkText("consumers"), Reply.Array(consumers)),
+        ]))
+    }
+    return Reply.MapReply([
+        (bulkText("length"), Reply.Integer(x.count)),
+        (bulkText("radix-tree-keys"), Reply.Integer(x.nodeCount)),
+        (bulkText("radix-tree-nodes"), Reply.Integer(max(2, x.nodeCount * 2))),
+        (bulkText("last-generated-id"), Reply.Bulk(idText(x.lastId))),
+        (bulkText("max-deleted-entry-id"), Reply.Bulk(idText(x.maxDeletedId))),
+        (bulkText("entries-added"), Reply.Integer(x.entriesAdded)),
+        (bulkText("recorded-first-entry-id"), Reply.Bulk(idText(first?.0 ?? ZERO_ID))),
+        (bulkText("entries"), entriesReply(entries)),
+        (bulkText("groups"), Reply.Array(groups)),
+    ])
+}

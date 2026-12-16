@@ -1,0 +1,1549 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-Stream's broker: Kafka's wire protocol over partitions stored in
+// Dovy-DB, so Kafka's clients and tools work against it unchanged.
+//
+// One fiber per connection reads a request, answers it, and reads the
+// next, as Kafka serves a connection: answers go out in the order the
+// requests came. A fetch with nothing to read parks its fiber until a
+// produce wakes it or its wait runs out; a join parks until the group's
+// rebalance completes.
+//
+// Alone (`StreamServer.start`), the broker leads every partition and
+// coordinates every group. In a cluster (`StreamServer.startCluster`),
+// each partition is a Raft group and the handlers ask `Replication`
+// where things are (cluster.dovy).
+
+import dovydb.{Database}
+import net.{TcpListener, TcpStream}
+import cluster.{Cluster}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import encoding.binary
+
+// How the broker runs.
+pub value StreamOptions(
+    // This broker's node id, as clients see it.
+    pub nodeId: Int = 0,
+    pub host: String = "127.0.0.1",
+    // 0 picks a free port.
+    pub port: Int = 0,
+    // The host clients are told to connect to; the listening host when
+    // null (127.0.0.1 when listening on every interface).
+    pub advertisedHost: String? = null,
+    pub clusterId: String = "dovy-stream",
+    // Create a topic a client asks the metadata of, as Kafka's
+    // `auto.create.topics.enable` does.
+    pub autoCreateTopics: Bool = true,
+    pub defaultPartitions: Int = 1,
+    // Sync the database's log before a produce is acknowledged.
+    pub syncWrites: Bool = true,
+    // How often retention runs.
+    pub retentionCheck: Duration = 30s,
+    // The largest request read, in bytes.
+    pub maxRequestBytes: Int = 104857600,
+    // In a cluster: the replicas of a topic made with replication factor
+    // -1 (Kafka's `default.replication.factor`), at most the nodes there are.
+    pub defaultReplicas: Int = 3,
+    // In a cluster: how long a node may be lost before its replicas move
+    // to the others.
+    pub reassignAfter: Duration = 30s,
+    // In a cluster: this node joins one already running, as a new node;
+    // the cluster makes it a voter of the metadata and gives it replicas.
+    pub join: Bool = false,
+)
+
+// Where the cluster's state is, once the node has joined it.
+internal shared class LinkCell() {
+    var link: Replication? = null
+
+    internal fun get(): Replication? = link
+
+    internal fun set(r: Replication) {
+        link = r
+    }
+}
+
+pub value StreamError(pub detail: String) : Error {
+    pub get message: String = detail
+}
+
+// What every connection's fiber shares: no `var`, so no lock.
+internal shared class Broker(
+    internal db: Database,
+    internal topics: Topics,
+    internal groups: Groups,
+    internal offsets: Offsets,
+    internal producerIds: ProducerIds,
+    internal txns: Transactions,
+    internal options: StreamOptions,
+    internal host: String,
+    internal port: Int,
+    internal links: LinkCell = LinkCell(),
+    internal sessions: FetchSessions = FetchSessions(),
+) {
+    internal fun link(): Replication? = links.get()
+
+    internal fun nodeId(): Int = link()?.id ?? options.nodeId
+
+    // Whether this node is the group coordinator: always alone, the
+    // metadata group's leader in a cluster.
+    internal fun coordinates(): Bool {
+        let l = link() ?? return true
+        return l.leads(META_GROUP)
+    }
+
+    // Whether this node may serve `p`'s produce and fetch.
+    internal fun leads(p: Partition): Bool {
+        let l = link() ?? return true
+        return l.leads(p.group)
+    }
+}
+
+// A running broker.
+pub shared class StreamServer(internal listener: TcpListener, internal broker: Broker) : Closeable {
+    let scope = TaskScope()
+    let open = Connections()
+    let stop = Channel<Int>(capacity = 1)
+
+    // The port it listens on.
+    pub get port: Int = broker.port
+
+    // Where clients connect: `host:port`, for `bootstrap.servers`.
+    pub get bootstrap: String = "${broker.host}:${broker.port}"
+
+    // Serve the topics of `db`, loading what it holds.
+    pub static fun start(db: Database, options: StreamOptions = StreamOptions()): Result<StreamServer, StreamError> {
+        let server = prepare(db, options)?
+        server.run()
+        return Ok(server)
+    }
+
+    // Serve as node `id` of a cluster on `on`, with `peers` (this node
+    // among them) as the cluster's nodes: the metadata replicated on all,
+    // each partition by its own Raft group. `dir` keeps the Raft logs
+    // (the database is usually in it too).
+    pub static fun startCluster(db: Database, on: Cluster, id: Int, peers: List<RaftPeer>, dir: String, options: StreamOptions = StreamOptions(), config: RaftConfig = RaftConfig()): Result<StreamServer, StreamError> {
+        let server = prepare(db, options.copy(nodeId = id))?
+        let link = match startReplication(server.broker, server.scope, on, id, peers, dir, config, options.defaultReplicas, options.join) {
+            Ok(l) -> l
+            Err(e) -> {
+                server.listener.close()
+                return Err(e)
+            }
+        }
+        server.broker.links.set(link)
+        let watched = server.broker
+        server.scope.spawn { watchMembers(watched, link, options.reassignAfter) }
+        server.run()
+        let me = BrokerAddress(id, server.broker.host, server.broker.port)
+        // Tell the cluster where clients reach this node, once the metadata
+        // group has a leader.
+        let owner = server
+        server.scope.spawn {
+            while true {
+                match link.meta(MetaCommand.Broker(me.node, me.host, me.port)) {
+                    Ok(_) -> return
+                    Err(_) -> {
+                        if owner.stopped() {
+                            return
+                        }
+                        sleep(200ms)
+                    }
+                }
+            }
+        }
+        return Ok(server)
+    }
+
+    // Whether `close` was called.
+    internal fun stopped(): Bool = open.isClosed
+
+    // This node's id in the cluster, or the options' node id alone.
+    pub get nodeId: Int = broker.nodeId()
+
+    // Whether this node leads the Raft group of `topic`'s `partition`
+    // (always, alone).
+    pub fun leads(topic: String, partition: Int): Bool {
+        let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return false
+        return broker.leads(p)
+    }
+
+    // The nodes keeping `topic`'s `partition`, as this node knows them.
+    pub fun replicas(topic: String, partition: Int): List<Int> {
+        let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return []
+        return p.replicaList()
+    }
+
+    // The end of this node's copy of `topic`'s `partition`.
+    pub fun logEnd(topic: String, partition: Int): Int {
+        let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return -1
+        return p.logEnd
+    }
+
+    // Move `topic`'s `partition`'s replica from node `from` to node `to`.
+    pub fun moveReplica(topic: String, partition: Int, from: Int, to: Int): Result<Bool, StreamError> {
+        let link = broker.link() ?? return Err(StreamError("not in a cluster"))
+        let p = broker.topics.get(topic)?.partitions?.getOrNull(partition) ?? return Err(StreamError("no partition $topic-$partition"))
+        return match relocate(link, topic, p, from, to) {
+            Ok(m) -> Ok(m)
+            Err(e) -> Err(StreamError(e))
+        }
+    }
+
+    // Whether this node coordinates the consumer groups.
+    pub get coordinates: Bool = broker.coordinates()
+
+    internal fun run() {
+        let me = self
+        scope.spawn { me.acceptAll() }
+        scope.spawn { me.housekeeping() }
+        scope.spawn { me.keepTransactions() }
+        scope.spawn { me.keepCompacted() }
+    }
+
+    // The log cleaner, as often as retention runs.
+    internal fun keepCompacted() {
+        while not stopped() {
+            sleep(broker.options.retentionCheck)
+            _ = compactAll(broker)
+        }
+    }
+
+    // Make topic `name` with `partitions` partitions and Kafka's topic
+    // settings `configs` (`cleanup.policy`, `retention.ms`...).
+    pub fun createTopic(name: String, partitions: Int = 1, configs: Map<String, String> = Map()): Result<Unit, StreamError> {
+        let code = makeTopic(broker, name, partitions, configs)
+        if code != ERR_NONE {
+            return Err(StreamError("topic $name not made: error $code"))
+        }
+        return Ok(())
+    }
+
+    // Clean the compacted topics now, however dirty: the batches rewritten
+    // and the records removed.
+    pub fun compactNow(): (Int, Int) {
+        let c = compactAll(broker, force = true)
+        return (c.batches, c.removed)
+    }
+
+    // The transaction coordinator's round, every second: transactions
+    // past their timeout are aborted, prepared ones finished.
+    internal fun keepTransactions() {
+        while not stopped() {
+            sleep(1s)
+            if broker.coordinates() {
+                expireTransactions(broker)
+            }
+        }
+    }
+
+    internal static fun prepare(db: Database, options: StreamOptions): Result<StreamServer, StreamError> {
+        let listener = match TcpListener.bind(options.host, options.port) {
+            Ok(l) -> l
+            Err(e) -> return Err(StreamError("could not listen on ${options.host}:${options.port}: ${e.message}"))
+        }
+        let port = (listener.localAddress().ok()?.port) ?? options.port
+        let host = options.advertisedHost ?? (if options.host == "0.0.0.0" or options.host == "::" { "127.0.0.1" } else { options.host })
+        let topics = Topics(db)
+        let loaded = match loadTopics(db) {
+            Ok(ts) -> ts
+            Err(e) -> return Err(StreamError("could not load the topics: ${e.message}"))
+        }
+        for t in loaded {
+            _ = topics.put(t)
+        }
+        let offsets = Offsets(db)
+        if loadOffsets(db, offsets).ok() == null {
+            return Err(StreamError("could not load the committed offsets"))
+        }
+        let ids = ProducerIds(db)
+        if loadProducerIds(db, ids).ok() == null {
+            return Err(StreamError("could not load the producer ids"))
+        }
+        let txns = Transactions(db)
+        if loadTransactions(db, txns).ok() == null {
+            return Err(StreamError("could not load the transactions"))
+        }
+        let broker = Broker(db, topics, Groups(), offsets, ids, txns, options, host, port)
+        return Ok(StreamServer(listener, broker))
+    }
+
+    internal fun acceptAll() {
+        while true {
+            match listener.accept() {
+                Ok(tcp) -> {
+                    if not open.add(tcp) {
+                        tcp.close()
+                        return
+                    }
+                    _ = tcp.setNoDelay(true)
+                    let connections = open
+                    let b = broker
+                    scope.spawn {
+                        serveClient(b, tcp)
+                        connections.remove(tcp)
+                        tcp.close()
+                    }
+                }
+                Err(_) -> return
+            }
+        }
+    }
+
+    // Group sessions and rebalance deadlines every 100 ms; retention as
+    // often as the options say.
+    internal fun housekeeping() {
+        var lastRetention = monotonicMs()
+        var lastAnnounce = 0
+        while true {
+            let quit = select {
+                _ from stop -> true
+                after 100ms -> false
+            }
+            if quit {
+                return
+            }
+            let now = monotonicMs()
+            for g in broker.groups.list() {
+                g.tick(now)
+            }
+            let link = broker.link()
+            if link != null and now - lastAnnounce >= 500 {
+                lastAnnounce = now
+                var groups = [META_GROUP]
+                for t in broker.topics.list() {
+                    for p in t.partitions {
+                        if p.replicaList().contains(link.id) {
+                            groups.add(p.group)
+                        }
+                    }
+                }
+                link.announce(groups, scope)
+            }
+            if now - lastRetention >= broker.options.retentionCheck.nanos / 1000000 {
+                lastRetention = now
+                applyRetention(broker)
+            }
+        }
+    }
+
+    // Run retention now, as the periodic check does.
+    pub fun enforceRetention() {
+        applyRetention(broker)
+    }
+
+    // Stop accepting, close the connections, and wait for their fibers.
+    pub fun close() {
+        if not open.close() {
+            return
+        }
+        _ = stop.trySend(1)
+        let local = if broker.options.host == "0.0.0.0" or broker.options.host == "::" { "127.0.0.1" } else { broker.options.host }
+        match TcpStream.connect(local, broker.port) {
+            Ok(t) -> t.close()
+            Err(_) -> {}
+        }
+        listener.close()
+        for c in open.all() {
+            _ = c.shutdownWrite()
+        }
+        for t in broker.topics.list() {
+            for p in t.partitions {
+                p.closeAll()
+            }
+        }
+        let link = broker.link()
+        if link != null {
+            link.service.close()
+        }
+        scope.close()
+    }
+}
+
+internal shared class Connections() {
+    var list = List<TcpStream>()
+    var closed = false
+
+    internal fun add(t: TcpStream): Bool {
+        if closed {
+            return false
+        }
+        list.add(t)
+        return true
+    }
+
+    internal fun remove(t: TcpStream) {
+        list = list.filter { it !== t }
+    }
+
+    internal fun all(): List<TcpStream> = list
+
+    internal fun close(): Bool {
+        if closed {
+            return false
+        }
+        closed = true
+        return true
+    }
+
+    internal get isClosed: Bool = closed
+}
+
+internal fun applyRetention(b: Broker) {
+    let now = __clockWallNanos() / 1000000
+    let link = b.link()
+    for t in b.topics.list() {
+        if not t.deletes {
+            continue
+        }
+        for p in t.partitions {
+            if link == null {
+                let writes = p.trim(t.retentionMs, t.retentionBytes, -1, now)
+                if not writes.isEmpty {
+                    _ = b.db.applyWrites(writes)
+                }
+            } else if link.leads(p.group) {
+                // The leader decides the new start; every replica applies it.
+                let target = p.retentionTarget(t.retentionMs, t.retentionBytes, now)
+                if target > p.logStart {
+                    _ = link.proposeHere(p.group, binary.encode(PartCommand.Trim(target)), 10s)
+                }
+            }
+        }
+    }
+}
+
+// The bytes of one connection, read a request at a time.
+internal class Conn(internal tcp: TcpStream) {
+    var buffer: Bytes = Bytes.empty()
+    var at = 0
+
+    fun fill(count: Int): Bool {
+        while buffer.count - at < count {
+            let got = match tcp.read(65536) {
+                Ok(b) -> b
+                Err(_) -> return false
+            }
+            if got.count == 0 {
+                return false
+            }
+            if at > 0 {
+                buffer = buffer.drop(at)
+                at = 0
+            }
+            buffer = buffer.add(got)
+        }
+        return true
+    }
+
+    // The next request, without its size; null when the client has gone
+    // or sent more than `max` bytes.
+    internal fun request(max: Int): Bytes? {
+        if not fill(4) {
+            return null
+        }
+        let size = buffer.readI32(at, true)
+        if size < 8 or size > max or not fill(4 + size) {
+            return null
+        }
+        let body = buffer.slice(at + 4, at + 4 + size)
+        at += 4 + size
+        return body
+    }
+
+    internal fun send(correlation: Int, flexibleHeader: Bool, body: Bytes): Bool {
+        let w = Writer()
+        w.int32(body.count + 4 + (if flexibleHeader { 1 } else { 0 }))
+        w.int32(correlation)
+        if flexibleHeader {
+            w.noTags()
+        }
+        w.raw(body)
+        return tcp.write(w.toBytes()).ok() != null
+    }
+}
+
+// The header of a request.
+internal value Header(internal api: Int, internal version: Int, internal correlation: Int, internal clientId: String, internal flexible: Bool)
+
+internal fun serveClient(b: Broker, tcp: TcpStream) {
+    let conn = Conn(tcp)
+    let peer = (tcp.peerAddress().ok()?.host) ?? "unknown"
+    while true {
+        let req = conn.request(b.options.maxRequestBytes) ?? return
+        let r = Reader(req)
+        let api = r.int16()
+        let version = r.int16()
+        let correlation = r.int32()
+        let clientId = r.nullableString() ?? ""
+        let known = apiOf(api)
+        if known == null or version < known.min or version > known.max {
+            if api == API_API_VERSIONS {
+                // An ApiVersions the broker cannot read is answered in
+                // version 0, so the client can pick a version it has.
+                if not conn.send(correlation, false, apiVersionsBody(0, ERR_UNSUPPORTED_VERSION)) {
+                    return
+                }
+                continue
+            }
+            return
+        }
+        let flexible = version >= known.flexibleFrom
+        if flexible {
+            r.taggedFields()
+        }
+        let h = Header(api, version, correlation, clientId, flexible)
+        let answer = handle(b, h, r, peer)
+        if r.bad {
+            return
+        }
+        let body = answer ?? continue
+        // ApiVersions answers with header version 0 in every version.
+        if not conn.send(correlation, flexible and api != API_API_VERSIONS, body) {
+            return
+        }
+    }
+}
+
+// The answer's body, or null for none (a produce with `acks = 0`).
+internal fun handle(b: Broker, h: Header, r: Reader, peer: String): Bytes? = match h.api {
+    API_API_VERSIONS -> apiVersions(h, r)
+    API_METADATA -> metadata(b, h, r)
+    API_PRODUCE -> produce(b, h, r)
+    API_FETCH -> fetch(b, h, r)
+    API_LIST_OFFSETS -> listOffsets(b, h, r)
+    API_CREATE_TOPICS -> createTopics(b, h, r)
+    API_DELETE_TOPICS -> deleteTopics(b, h, r)
+    API_DELETE_RECORDS -> deleteRecords(b, h, r)
+    API_FIND_COORDINATOR -> findCoordinator(b, h, r)
+    API_JOIN_GROUP -> joinGroup(b, h, r, peer)
+    API_SYNC_GROUP -> syncGroup(b, h, r)
+    API_HEARTBEAT -> heartbeat(b, h, r)
+    API_LEAVE_GROUP -> leaveGroup(b, h, r)
+    API_OFFSET_COMMIT -> offsetCommit(b, h, r)
+    API_OFFSET_FETCH -> offsetFetch(b, h, r)
+    API_DESCRIBE_GROUPS -> describeGroups(b, h, r)
+    API_LIST_GROUPS -> listGroups(b, h, r)
+    API_INIT_PRODUCER_ID -> initProducerId(b, h, r)
+    API_DESCRIBE_CONFIGS -> describeConfigs(b, h, r)
+    API_ADD_PARTITIONS_TO_TXN -> addPartitionsToTxn(b, h, r)
+    API_ADD_OFFSETS_TO_TXN -> addOffsetsToTxn(b, h, r)
+    API_END_TXN -> endTxn(b, h, r)
+    API_TXN_OFFSET_COMMIT -> txnOffsetCommit(b, h, r)
+    API_DESCRIBE_CLUSTER -> describeCluster(b, h, r)
+    API_DESCRIBE_PRODUCERS -> describeProducers(b, h, r)
+    API_DESCRIBE_TRANSACTIONS -> describeTransactions(b, h, r)
+    API_LIST_TRANSACTIONS -> listTransactions(b, h, r)
+    else -> null
+}
+
+// ApiVersions (18): the APIs and versions this broker serves.
+internal fun apiVersions(h: Header, r: Reader): Bytes {
+    if h.flexible {
+        _ = r.compactString()
+        _ = r.compactString()
+        r.taggedFields()
+    }
+    return apiVersionsBody(h.version, ERR_NONE)
+}
+
+internal fun apiVersionsBody(version: Int, error: Int): Bytes {
+    let flex = version >= 3
+    let w = Writer()
+    w.int16(error)
+    let list = apis()
+    w.arrayCount(list.count, flex)
+    for a in list {
+        w.int16(a.key)
+        w.int16(a.min)
+        w.int16(a.max)
+        if flex {
+            w.noTags()
+        }
+    }
+    if version >= 1 {
+        w.int32(0)
+    }
+    if flex {
+        w.noTags()
+    }
+    return w.toBytes()
+}
+
+// Make a topic: stored, then added; an error code on failure. In a
+// cluster it is proposed to the metadata group, and this node waits until
+// it has applied it too.
+internal fun createTopic(b: Broker, name: String, partitions: Int, configs: Map<String, String>, replication: Int = -1): Int {
+    if not validTopicName(name) {
+        return ERR_INVALID_TOPIC_EXCEPTION
+    }
+    if partitions < 1 or partitions > 100000 {
+        return ERR_INVALID_PARTITIONS
+    }
+    if b.topics.get(name) != null {
+        return ERR_TOPIC_ALREADY_EXISTS
+    }
+    let link = b.link()
+    if link != null {
+        let nodes = link.nodeIds()
+        let factor = if replication == -1 { min(b.options.defaultReplicas, nodes.count) } else { replication }
+        if factor < 1 or factor > nodes.count {
+            return ERR_INVALID_REPLICATION_FACTOR
+        }
+        let answer = match link.meta(MetaCommand.CreateTopic(name, partitions, configs, assignReplicas(name, partitions, factor, nodes))) {
+            Ok(a) -> a
+            Err(_) -> return ERR_REQUEST_TIMED_OUT
+        }
+        let made = codeOf(answer)
+        if made == ERR_NONE or made == ERR_TOPIC_ALREADY_EXISTS {
+            var waited = 0
+            while b.topics.get(name) == null and waited < 200 {
+                sleep(10ms)
+                waited += 1
+            }
+        }
+        return made
+    }
+    if replication != -1 and replication != 1 {
+        return ERR_INVALID_REPLICATION_FACTOR
+    }
+    let t = match storeTopic(b.db, name, partitions, configs) {
+        Ok(t) -> t
+        Err(_) -> return ERR_KAFKA_STORAGE_ERROR
+    }
+    if not b.topics.put(t) {
+        return ERR_TOPIC_ALREADY_EXISTS
+    }
+    return ERR_NONE
+}
+
+// Metadata (3): this broker, and the topics asked for (all when none
+// are named).
+internal fun metadata(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readMetadataRequest(r, v)
+    var asked: List<String>? = null
+    let wanted = req.topics
+    if wanted != null and not (v == 0 and wanted.isEmpty) {
+        var names = List<String>()
+        for t in wanted {
+            // Topic IDs are not given out yet, so a topic named only by
+            // its ID is unknown.
+            names.add(t.name ?? "")
+        }
+        asked = names
+    }
+    let autoCreate = v < 4 or req.allowAutoTopicCreation
+    let link = b.link()
+    let me = BrokerAddress(b.nodeId(), b.host, b.port)
+    var brokers = link?.state?.brokerList() ?? [me]
+    if not brokers.any({ it.node == me.node }) {
+        brokers.add(me)
+    }
+    let controller = if link != null { link.leaderOf(META_GROUP) } else { me.node }
+    var topics = List<MetadataResponseMetadataResponseTopic>()
+    for name in asked ?? b.topics.names() {
+        var t = b.topics.get(name)
+        var error = ERR_NONE
+        if t == null {
+            error = ERR_UNKNOWN_TOPIC_OR_PARTITION
+            if not validTopicName(name) {
+                error = ERR_INVALID_TOPIC_EXCEPTION
+            } else if autoCreate and b.options.autoCreateTopics {
+                let made = createTopic(b, name, b.options.defaultPartitions, Map())
+                if made == ERR_NONE or made == ERR_TOPIC_ALREADY_EXISTS {
+                    t = b.topics.get(name)
+                    // Being made, but not applied on this node yet.
+                    error = if t == null { ERR_LEADER_NOT_AVAILABLE } else { ERR_NONE }
+                }
+            }
+        }
+        var parts = List<MetadataResponseMetadataResponsePartition>()
+        for p in t?.partitions ?? [] {
+            var leader = me.node
+            let replicas = if p.replicaList().isEmpty { [me.node] } else { p.replicaList() }
+            if link != null {
+                leader = link.leaderOf(p.group)
+                if leader == 0 {
+                    leader = -1
+                }
+            }
+            parts.add(MetadataResponseMetadataResponsePartition(
+                errorCode = if leader < 0 { ERR_LEADER_NOT_AVAILABLE } else { ERR_NONE },
+                partitionIndex = p.index,
+                leaderId = leader,
+                leaderEpoch = 0,
+                replicaNodes = replicas,
+                isrNodes = replicas,
+            ))
+        }
+        topics.add(MetadataResponseMetadataResponseTopic(
+            errorCode = if t == null { error } else { ERR_NONE },
+            name = name,
+            partitions = parts,
+        ))
+    }
+    let w = Writer()
+    writeMetadataResponse(w, v, MetadataResponse(
+        brokers = brokers.map { MetadataResponseMetadataResponseBroker(it.node, it.host, it.port) },
+        clusterId = b.options.clusterId,
+        controllerId = if controller == 0 and link != null { -1 } else { controller },
+        topics = topics,
+    ))
+    return w.toBytes()
+}
+
+internal fun problemCode(p: BatchProblem): Int = match p {
+    BatchProblem.Truncated -> ERR_CORRUPT_MESSAGE
+    BatchProblem.Corrupt -> ERR_CORRUPT_MESSAGE
+    BatchProblem.OldFormat -> ERR_UNSUPPORTED_FOR_MESSAGE_FORMAT
+    BatchProblem.Invalid -> ERR_INVALID_RECORD
+}
+
+// Produce (0): store each partition's batches and answer with the offset
+// of the first.
+internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
+    let v = h.version
+    let req = readProduceRequest(r, v)
+    let transactionalId = req.transactionalId
+    let acks = req.acks
+    let now = __clockWallNanos() / 1000000
+    var answers = List<(String, List<Produced>)>()
+    for td in req.topicData {
+        let name = td.name
+        let topic = b.topics.get(name)
+        var parts = List<Produced>()
+        for pd in td.partitionData {
+            let index = pd.index
+            let records = pd.records ?? Bytes.empty()
+            if acks != 0 and acks != 1 and acks != -1 {
+                parts.add(Produced(index, ERR_INVALID_REQUIRED_ACKS, -1, -1))
+                continue
+            }
+            let part = if topic != null and index >= 0 and index < topic.partitions.count { topic.partitions[index] } else { null }
+            if part == null {
+                parts.add(Produced(index, ERR_UNKNOWN_TOPIC_OR_PARTITION, -1, -1))
+                continue
+            }
+            let batches = match splitBatches(records) {
+                Ok(bs) -> bs
+                Err(p) -> {
+                    parts.add(Produced(index, problemCode(p), -1, -1))
+                    continue
+                }
+            }
+            if batches.isEmpty {
+                parts.add(Produced(index, ERR_CORRUPT_MESSAGE, -1, -1))
+                continue
+            }
+            // Markers come from the coordinator only; a transactional
+            // producer sends transactional batches, others none.
+            if batches.any({ it.0.control or it.0.transactional != (transactionalId != null) }) {
+                parts.add(Produced(index, ERR_INVALID_RECORD, -1, -1))
+                continue
+            }
+            if not b.leads(part) {
+                parts.add(Produced(index, ERR_NOT_LEADER_OR_FOLLOWER, -1, -1))
+                continue
+            }
+            let link = b.link()
+            var done = List<Appended>()
+            if link == null {
+                done = part.append(batches, now, b.options.syncWrites)
+            } else {
+                let cmd = PartCommand.Append(batches.map { it.1 }, now)
+                done = match link.proposeHere(part.group, binary.encode(cmd), 10s) {
+                    Ok(answer) -> decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)]
+                    Err(_) -> [Appended(ERR_NOT_LEADER_OR_FOLLOWER)]
+                }
+            }
+            var error = ERR_NONE
+            for a in done {
+                if a.error != ERR_NONE and error == ERR_NONE {
+                    error = a.error
+                }
+            }
+            parts.add(Produced(index, error, if error == ERR_NONE { done[0].baseOffset } else { -1 }, part.logStart))
+        }
+        answers.add((name, parts))
+    }
+    if acks == 0 {
+        return null
+    }
+    let w = Writer()
+    writeProduceResponse(w, v, ProduceResponse(responses = answers.map { a ->
+        ProduceResponseTopicProduceResponse(name = a.0, partitionResponses = a.1.map { pp ->
+            ProduceResponsePartitionProduceResponse(index = pp.index, errorCode = pp.error, baseOffset = pp.base, logStartOffset = pp.start)
+        })
+    }))
+    return w.toBytes()
+}
+
+// What a produce did with one partition.
+internal value Produced(internal index: Int, internal error: Int, internal base: Int, internal start: Int)
+
+// ListOffsets (2): the earliest or latest offset of a partition, or the
+// first at a time.
+internal fun listOffsets(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readListOffsetsRequest(r, v)
+    let committed = req.isolationLevel == 1
+    var topics = List<ListOffsetsResponseListOffsetsTopicResponse>()
+    for lt in req.topics {
+        let topic = b.topics.get(lt.name)
+        var parts = List<ListOffsetsResponseListOffsetsPartitionResponse>()
+        for lp in lt.partitions {
+            let index = lp.partitionIndex
+            let part = topic?.partitions?.getOrNull(index)
+            if part == null {
+                parts.add(ListOffsetsResponseListOffsetsPartitionResponse(partitionIndex = index, errorCode = ERR_UNKNOWN_TOPIC_OR_PARTITION))
+                continue
+            }
+            if not b.leads(part) {
+                parts.add(ListOffsetsResponseListOffsetsPartitionResponse(partitionIndex = index, errorCode = ERR_NOT_LEADER_OR_FOLLOWER))
+                continue
+            }
+            // -4 is the earliest offset kept locally, -5 the latest
+            // offset in tiered storage: with nothing tiered yet, the
+            // log's start and the offset before it.
+            let (offset, stamp) = match lp.timestamp {
+                -1 -> (if committed { part.lastStable() } else { part.logEnd }, -1)
+                -2 -> (part.logStart, -1)
+                -3 -> part.maxTimestamp()
+                -4 -> (part.logStart, -1)
+                -5 -> (part.logStart - 1, -1)
+                else -> part.offsetForTime(lp.timestamp)
+            }
+            parts.add(ListOffsetsResponseListOffsetsPartitionResponse(partitionIndex = index, timestamp = stamp, offset = offset, leaderEpoch = 0))
+        }
+        topics.add(ListOffsetsResponseListOffsetsTopicResponse(name = lt.name, partitions = parts))
+    }
+    let w = Writer()
+    writeListOffsetsResponse(w, v, ListOffsetsResponse(topics = topics))
+    return w.toBytes()
+}
+
+
+// CreateTopics (19).
+internal fun createTopics(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readCreateTopicsRequest(r, v)
+    var results = List<CreateTopicsResponseCreatableTopicResult>()
+    for ct in req.topics {
+        let name = ct.name
+        let replication = ct.replicationFactor
+        var configs: Map<String, String> = Map()
+        for c in ct.configs {
+            let value = c.valueField
+            if value != null {
+                configs[c.name] = value
+            }
+        }
+        let assigned = ct.assignments.count
+        let count = if ct.numPartitions == -1 { if assigned > 0 { assigned } else { b.options.defaultPartitions } } else { ct.numPartitions }
+        var error = ERR_NONE
+        var detail: String? = null
+        let nodeCount = b.link()?.nodeIds()?.count ?? 1
+        if replication != -1 and (replication < 1 or replication > nodeCount) {
+            error = ERR_INVALID_REPLICATION_FACTOR
+            detail = "Replication factor: $replication larger than available brokers: $nodeCount."
+        } else if not validTopicName(name) {
+            error = ERR_INVALID_TOPIC_EXCEPTION
+        } else if count < 1 {
+            error = ERR_INVALID_PARTITIONS
+        } else if b.topics.get(name) != null {
+            error = ERR_TOPIC_ALREADY_EXISTS
+            detail = "Topic '$name' already exists."
+        } else if not req.validateOnly {
+            error = createTopic(b, name, count, configs, replication)
+        }
+        let factor = if replication == -1 { min(b.options.defaultReplicas, nodeCount) } else { replication }
+        results.add(CreateTopicsResponseCreatableTopicResult(
+            name = name,
+            errorCode = error,
+            errorMessage = detail,
+            numPartitions = if error == ERR_NONE { count } else { -1 },
+            replicationFactor = if error == ERR_NONE { if b.link() == null { 1 } else { factor } } else { -1 },
+            configs = if error == ERR_NONE { configs.keys.map { CreateTopicsResponseCreatableTopicConfigs(it, configs[it], configSource = 1) } } else { null },
+        ))
+    }
+    let w = Writer()
+    writeCreateTopicsResponse(w, v, CreateTopicsResponse(topics = results))
+    return w.toBytes()
+}
+
+// DeleteTopics (20).
+internal fun deleteTopics(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDeleteTopicsRequest(r, v)
+    // From version 6 topics are named by name or ID; topic IDs are not
+    // given out yet, so only names are found.
+    let names = if v >= 6 { req.topics.map { it.name ?? "" } } else { req.topicNames }
+    var results = List<DeleteTopicsResponseDeletableTopicResult>()
+    for name in names {
+        results.add(DeleteTopicsResponseDeletableTopicResult(name = name, errorCode = deleteTopic(b, name)))
+    }
+    let w = Writer()
+    writeDeleteTopicsResponse(w, v, DeleteTopicsResponse(responses = results))
+    return w.toBytes()
+}
+
+internal fun deleteTopic(b: Broker, name: String): Int {
+    let link = b.link()
+    if link != null {
+        let error = match link.meta(MetaCommand.DeleteTopic(name)) {
+            Ok(a) -> codeOf(a)
+            Err(_) -> ERR_REQUEST_TIMED_OUT
+        }
+        var waited = 0
+        while error == ERR_NONE and b.topics.get(name) != null and waited < 200 {
+            sleep(10ms)
+            waited += 1
+        }
+        return error
+    }
+    let t = b.topics.remove(name) ?? return ERR_UNKNOWN_TOPIC_OR_PARTITION
+    for p in t.partitions {
+        p.closeAll()
+    }
+    b.offsets.forgetTopic(name)
+    if dropTopic(b.db, name).ok() == null {
+        return ERR_KAFKA_STORAGE_ERROR
+    }
+    return ERR_NONE
+}
+
+// DeleteRecords (21): move a partition's start offset forward.
+internal fun deleteRecords(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDeleteRecordsRequest(r, v)
+    let now = __clockWallNanos() / 1000000
+    var topics = List<DeleteRecordsResponseDeleteRecordsTopicResult>()
+    for dt in req.topics {
+        let topic = b.topics.get(dt.name)
+        var parts = List<DeleteRecordsResponseDeleteRecordsPartitionResult>()
+        for dp in dt.partitions {
+            parts.add(deleteRecordsIn(b, topic?.partitions?.getOrNull(dp.partitionIndex), dp.partitionIndex, dp.offset, now))
+        }
+        topics.add(DeleteRecordsResponseDeleteRecordsTopicResult(dt.name, parts))
+    }
+    let w = Writer()
+    writeDeleteRecordsResponse(w, v, DeleteRecordsResponse(topics = topics))
+    return w.toBytes()
+}
+
+internal fun deleteRecordsIn(b: Broker, part: Partition?, index: Int, offset: Int, now: Int): DeleteRecordsResponseDeleteRecordsPartitionResult {
+    if part == null {
+        return DeleteRecordsResponseDeleteRecordsPartitionResult(index, -1, ERR_UNKNOWN_TOPIC_OR_PARTITION)
+    }
+    let target = if offset == -1 { part.logEnd } else { offset }
+    if target > part.logEnd or target < 0 {
+        return DeleteRecordsResponseDeleteRecordsPartitionResult(index, part.logStart, ERR_OFFSET_OUT_OF_RANGE)
+    }
+    let link = b.link()
+    if link != null {
+        if not link.leads(part.group) {
+            return DeleteRecordsResponseDeleteRecordsPartitionResult(index, -1, ERR_NOT_LEADER_OR_FOLLOWER)
+        }
+        let ok = link.proposeHere(part.group, binary.encode(PartCommand.Trim(target)), 10s).ok() != null
+        return DeleteRecordsResponseDeleteRecordsPartitionResult(index, part.logStart, if ok { ERR_NONE } else { ERR_REQUEST_TIMED_OUT })
+    }
+    let writes = part.trim(-1, -1, target, now)
+    if not writes.isEmpty {
+        _ = b.db.applyWrites(writes)
+    }
+    return DeleteRecordsResponseDeleteRecordsPartitionResult(index, part.logStart, ERR_NONE)
+}
+
+// FindCoordinator (10): this broker coordinates every group.
+internal fun findCoordinator(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readFindCoordinatorRequest(r, v)
+    let keys = if v >= 4 { req.coordinatorKeys } else { [req.key] }
+    var found: BrokerAddress? = null
+    var error = ERR_NONE
+    var message: String? = null
+    if req.keyType != 0 and req.keyType != 1 {
+        // Share groups (2) have no coordinator here.
+        error = ERR_INVALID_REQUEST
+        message = "unknown coordinator type ${req.keyType}"
+    } else {
+        // Groups and transactions have the same coordinator.
+        found = BrokerAddress(b.nodeId(), b.host, b.port)
+        let link = b.link()
+        if link != null {
+            let leader = link.leaderOf(META_GROUP)
+            found = if leader == link.id { found } else { link.state.broker(leader) }
+            if found == null {
+                error = ERR_COORDINATOR_NOT_AVAILABLE
+            }
+        }
+    }
+    let node = found?.node ?? -1
+    let host = found?.host ?? ""
+    let port = found?.port ?? -1
+    let w = Writer()
+    if v >= 4 {
+        writeFindCoordinatorResponse(w, v, FindCoordinatorResponse(coordinators = keys.map {
+            FindCoordinatorResponseCoordinator(key = it, nodeId = node, host = host, port = port, errorCode = error, errorMessage = message)
+        }))
+    } else {
+        writeFindCoordinatorResponse(w, v, FindCoordinatorResponse(errorCode = error, errorMessage = message, nodeId = node, host = host, port = port))
+    }
+    return w.toBytes()
+}
+
+// JoinGroup (11): wait for the group's rebalance to complete.
+internal fun joinGroup(b: Broker, h: Header, r: Reader, peer: String): Bytes {
+    let v = h.version
+    let req = readJoinGroupRequest(r, v)
+    let group = req.groupId
+    let sessionMs = req.sessionTimeoutMs
+    let rebalanceMs = if v >= 1 { req.rebalanceTimeoutMs } else { sessionMs }
+    let protocols = req.protocols.map { (it.name, it.metadata) }
+    var answer = JoinAnswer(ERR_INVALID_GROUP_ID)
+    if not b.coordinates() {
+        answer = JoinAnswer(ERR_NOT_COORDINATOR)
+    } else if not group.isEmpty and not r.bad {
+        if sessionMs < 1000 or sessionMs > 1800000 {
+            answer = JoinAnswer(ERR_INVALID_SESSION_TIMEOUT)
+        } else {
+            let reply = b.groups.get(group).join(req.memberId, h.clientId, "/$peer", sessionMs, rebalanceMs, req.protocolType, protocols, monotonicMs())
+            answer = select {
+                a from reply -> a
+                after Duration(nanos = (rebalanceMs + 5000) * 1000000) -> JoinAnswer(ERR_REBALANCE_IN_PROGRESS)
+            }
+        }
+    }
+    let w = Writer()
+    writeJoinGroupResponse(w, v, JoinGroupResponse(
+        errorCode = answer.error,
+        generationId = answer.generation,
+        protocolType = if answer.error == ERR_NONE { req.protocolType } else { null },
+        protocolName = answer.protocol,
+        leader = answer.leader,
+        memberId = answer.memberId,
+        members = answer.members.map { JoinGroupResponseJoinGroupResponseMember(memberId = it.0, metadata = it.1) },
+    ))
+    return w.toBytes()
+}
+
+// SyncGroup (14): the leader's assignment, handed to each member.
+internal fun syncGroup(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readSyncGroupRequest(r, v)
+    let assignments = req.assignments.map { (it.memberId, it.assignment) }
+    var answer = SyncAnswer(if b.coordinates() { ERR_UNKNOWN_MEMBER_ID } else { ERR_NOT_COORDINATOR })
+    let g = if b.coordinates() { b.groups.find(req.groupId) } else { null }
+    var protocolType: String? = null
+    var protocol: String? = null
+    if g != null {
+        let reply = g.sync(req.memberId, req.generationId, assignments, monotonicMs())
+        answer = select {
+            a from reply -> a
+            after 300s -> SyncAnswer(ERR_REBALANCE_IN_PROGRESS)
+        }
+        if answer.error == ERR_NONE {
+            let view = g.view()
+            protocolType = view.protocolType
+            protocol = view.protocol
+        }
+    }
+    let w = Writer()
+    writeSyncGroupResponse(w, v, SyncGroupResponse(errorCode = answer.error, protocolType = protocolType, protocolName = protocol, assignment = answer.assignment))
+    return w.toBytes()
+}
+
+// Heartbeat (12).
+internal fun heartbeat(b: Broker, h: Header, r: Reader): Bytes {
+    let req = readHeartbeatRequest(r, h.version)
+    let g = b.groups.find(req.groupId)
+    let error = if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.heartbeat(req.memberId, req.generationId, monotonicMs()) }
+    let w = Writer()
+    writeHeartbeatResponse(w, h.version, HeartbeatResponse(errorCode = error))
+    return w.toBytes()
+}
+
+// LeaveGroup (13).
+internal fun leaveGroup(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readLeaveGroupRequest(r, v)
+    let ids = if v >= 3 { req.members.map { it.memberId } } else { [req.memberId] }
+    let g = b.groups.find(req.groupId)
+    var members = List<LeaveGroupResponseMemberResponse>()
+    for id in ids {
+        let error = if not b.coordinates() { ERR_NOT_COORDINATOR } else if g == null { ERR_UNKNOWN_MEMBER_ID } else { g.leave(id, monotonicMs()) }
+        members.add(LeaveGroupResponseMemberResponse(memberId = id, groupInstanceId = null, errorCode = error))
+    }
+    let w = Writer()
+    if v >= 3 {
+        writeLeaveGroupResponse(w, v, LeaveGroupResponse(members = members))
+    } else {
+        writeLeaveGroupResponse(w, v, LeaveGroupResponse(errorCode = members.first?.errorCode ?? ERR_NONE))
+    }
+    return w.toBytes()
+}
+
+// OffsetCommit (8).
+internal fun offsetCommit(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readOffsetCommitRequest(r, v)
+    let group = req.groupId
+    let generation = req.generationIdOrMemberEpoch
+    var error = ERR_NONE
+    if group.isEmpty {
+        error = ERR_INVALID_GROUP_ID
+    } else if not b.coordinates() {
+        error = ERR_NOT_COORDINATOR
+    } else {
+        let g = b.groups.find(group)
+        if g != null {
+            error = g.commitAllowed(req.memberId, generation, monotonicMs())
+        } else if generation >= 0 {
+            error = ERR_ILLEGAL_GENERATION
+        }
+    }
+    var commits = List<(String, Int, CommittedOffset)>()
+    var codes: Map<String, Int> = Map()
+    for t in req.topics {
+        let topic = b.topics.get(t.name)
+        for p in t.partitions {
+            let index = p.partitionIndex
+            let key = "${t.name}/$index"
+            if error != ERR_NONE {
+                codes[key] = error
+            } else if topic == null or index < 0 or index >= topic.partitions.count {
+                codes[key] = ERR_UNKNOWN_TOPIC_OR_PARTITION
+            } else {
+                codes[key] = ERR_NONE
+                commits.add((t.name, index, CommittedOffset(p.committedOffset, p.committedMetadata)))
+            }
+        }
+    }
+    var stored = true
+    if not commits.isEmpty {
+        let link = b.link()
+        if link != null {
+            var entries = List<CommitEntry>()
+            for (t, p, c) in commits {
+                entries.add(CommitEntry(t, p, c.offset, c.metadata))
+            }
+            stored = match link.meta(MetaCommand.Commit(group, entries)) {
+                Ok(a) -> codeOf(a) == ERR_NONE
+                Err(_) -> false
+            }
+        } else {
+            stored = commitOffsets(b.offsets, group, commits).ok() != null
+        }
+    }
+    if not stored {
+        for (name, index, _) in commits {
+            codes["$name/$index"] = ERR_COORDINATOR_NOT_AVAILABLE
+        }
+    }
+    let w = Writer()
+    writeOffsetCommitResponse(w, v, OffsetCommitResponse(topics = req.topics.map { t ->
+        OffsetCommitResponseOffsetCommitResponseTopic(name = t.name, partitions = t.partitions.map { p ->
+            OffsetCommitResponseOffsetCommitResponsePartition(p.partitionIndex, codes["${t.name}/${p.partitionIndex}"] ?? ERR_NONE)
+        })
+    }))
+    return w.toBytes()
+}
+
+// OffsetFetch (9): from version 8, several groups in one request.
+internal fun offsetFetch(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readOffsetFetchRequest(r, v)
+    let w = Writer()
+    if v >= 8 {
+        var groups = List<OffsetFetchResponseOffsetFetchResponseGroup>()
+        for g in req.groups {
+            let asked = g.topics?.map { (it.name, it.partitionIndexes) }
+            if not b.coordinates() {
+                groups.add(OffsetFetchResponseOffsetFetchResponseGroup(groupId = g.groupId, errorCode = ERR_NOT_COORDINATOR))
+                continue
+            }
+            let topics = fetchedOffsets(b, g.groupId, asked).map { t ->
+                OffsetFetchResponseOffsetFetchResponseTopics(name = t.0, partitions = t.1.map { p ->
+                    OffsetFetchResponseOffsetFetchResponsePartitions(partitionIndex = p.0, committedOffset = p.1, metadata = p.2)
+                })
+            }
+            groups.add(OffsetFetchResponseOffsetFetchResponseGroup(groupId = g.groupId, topics = topics))
+        }
+        writeOffsetFetchResponse(w, v, OffsetFetchResponse(groups = groups))
+        return w.toBytes()
+    }
+    if not b.coordinates() {
+        writeOffsetFetchResponse(w, v, OffsetFetchResponse(errorCode = ERR_NOT_COORDINATOR))
+        return w.toBytes()
+    }
+    let asked = req.topics?.map { (it.name, it.partitionIndexes) }
+    let topics = fetchedOffsets(b, req.groupId, asked).map { t ->
+        OffsetFetchResponseOffsetFetchResponseTopic(name = t.0, partitions = t.1.map { p ->
+            OffsetFetchResponseOffsetFetchResponsePartition(partitionIndex = p.0, committedOffset = p.1, metadata = p.2)
+        })
+    }
+    writeOffsetFetchResponse(w, v, OffsetFetchResponse(topics = topics))
+    return w.toBytes()
+}
+
+// A group's committed offsets for the partitions asked for (all it has
+// when `asked` is null): per topic, the partition, offset and metadata.
+internal fun fetchedOffsets(b: Broker, group: String, asked: List<(String, List<Int>)>?): List<(String, List<(Int, Int, String?)>)> {
+    var wanted = List<(String, List<Int>)>()
+    if asked != null {
+        wanted = asked
+    } else {
+        var byTopic: Map<String, List<Int>> = Map()
+        for (t, p, _) in b.offsets.ofGroup(group) {
+            var l = byTopic[t] ?? []
+            l.add(p)
+            byTopic[t] = l
+        }
+        for (t, l) in byTopic {
+            wanted.add((t, l))
+        }
+    }
+    var out = List<(String, List<(Int, Int, String?)>)>()
+    for (name, parts) in wanted {
+        var found = List<(Int, Int, String?)>()
+        for index in parts {
+            let c = b.offsets.get(group, name, index)
+            found.add((index, c?.offset ?? -1, c?.metadata ?? ""))
+        }
+        out.add((name, found))
+    }
+    return out
+}
+
+// DescribeGroups (15).
+internal fun describeGroups(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDescribeGroupsRequest(r, v)
+    var groups = List<DescribeGroupsResponseDescribedGroup>()
+    for name in req.groups {
+        let g = b.groups.find(name)
+        let view = g?.view() ?? GroupView(name, "Dead", "", "", [])
+        groups.add(DescribeGroupsResponseDescribedGroup(
+            groupId = name,
+            groupState = view.state,
+            protocolType = view.protocolType,
+            protocolData = view.protocol,
+            members = view.members.map { m ->
+                DescribeGroupsResponseDescribedGroupMember(memberId = m.id, clientId = m.clientId, clientHost = m.clientHost, memberMetadata = m.metadata, memberAssignment = m.assignment)
+            },
+        ))
+    }
+    let w = Writer()
+    writeDescribeGroupsResponse(w, v, DescribeGroupsResponse(groups = groups))
+    return w.toBytes()
+}
+
+// ListGroups (16): the groups with members, and those with offsets;
+// filtered by state (v4) and type (v5; every group here is "classic").
+internal fun listGroups(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readListGroupsRequest(r, v)
+    var seen: Map<String, (String, String)> = Map()
+    for g in b.groups.list() {
+        let view = g.view()
+        if not view.members.isEmpty {
+            seen[view.name] = (view.protocolType, view.state)
+        }
+    }
+    for name in b.offsets.groupNames() {
+        if seen[name] == null {
+            seen[name] = ("consumer", "Empty")
+        }
+    }
+    let states = req.statesFilter.map { it.lower() }
+    let types = req.typesFilter.map { it.lower() }
+    var groups = List<ListGroupsResponseListedGroup>()
+    for (name, (type, state)) in seen {
+        if not states.isEmpty and not states.contains(state.lower()) {
+            continue
+        }
+        if not types.isEmpty and not types.contains("classic") {
+            continue
+        }
+        groups.add(ListGroupsResponseListedGroup(groupId = name, protocolType = type, groupState = state, groupType = "classic"))
+    }
+    let w = Writer()
+    writeListGroupsResponse(w, v, ListGroupsResponse(groups = groups))
+    return w.toBytes()
+}
+
+// InitProducerId (22): an id for an idempotent or transactional
+// producer.
+internal fun initProducerId(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readInitProducerIdRequest(r, v)
+    let w = Writer()
+    let transactionalId = req.transactionalId
+    if transactionalId != null {
+        // From version 3 a producer recovering from an error names the id
+        // and epoch it had; another producer has taken them since if they
+        // are not the current ones.
+        let s = b.txns.get(transactionalId)
+        if req.producerId != -1 and (s == null or s.producerId != req.producerId or s.epoch != req.producerEpoch) {
+            writeInitProducerIdResponse(w, v, InitProducerIdResponse(errorCode = if v >= 4 { ERR_PRODUCER_FENCED } else { ERR_INVALID_PRODUCER_EPOCH }, producerEpoch = -1))
+            return w.toBytes()
+        }
+        let answer = initTransactional(b, transactionalId, req.transactionTimeoutMs)
+        let ok = answer.error == ERR_NONE
+        writeInitProducerIdResponse(w, v, InitProducerIdResponse(errorCode = answer.error, producerId = if ok { answer.producerId } else { -1 }, producerEpoch = if ok { answer.epoch } else { -1 }))
+        return w.toBytes()
+    }
+    // An idempotent producer gets a new id, also when it asks for its
+    // epoch to be bumped (version 3): its sequences start again either way.
+    var id = -1
+    var error = ERR_NONE
+    let link = b.link()
+    if link != null {
+        id = match link.meta(MetaCommand.ProducerId) {
+            Ok(a) -> bytesInt(a)
+            Err(_) -> -1
+        }
+        if id < 0 {
+            error = ERR_COORDINATOR_NOT_AVAILABLE
+        }
+    } else {
+        match b.producerIds.take() {
+            Ok(n) -> {
+                id = n
+            }
+            Err(_) -> {
+                error = ERR_KAFKA_STORAGE_ERROR
+            }
+        }
+    }
+    writeInitProducerIdResponse(w, v, InitProducerIdResponse(errorCode = error, producerId = id, producerEpoch = if error == ERR_NONE { 0 } else { -1 }))
+    return w.toBytes()
+}
+
+// The settings a topic shows when it does not set them, as Kafka's
+// defaults.
+internal fun topicDefaults(): List<(String, String)> = [
+    ("cleanup.policy", "delete"),
+    ("retention.ms", "$DEFAULT_RETENTION_MS"),
+    ("retention.bytes", "-1"),
+    ("segment.bytes", "1073741824"),
+    ("segment.ms", "604800000"),
+    ("max.message.bytes", "1048588"),
+    ("min.insync.replicas", "1"),
+    ("message.timestamp.type", "CreateTime"),
+    ("compression.type", "producer"),
+]
+
+// DescribeConfigs (32): a topic's settings, or a broker's.
+internal fun describeConfigs(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDescribeConfigsRequest(r, v)
+    var results = List<DescribeConfigsResponseDescribeConfigsResult>()
+    for res in req.resources {
+        let type = res.resourceType
+        let name = res.resourceName
+        var error = ERR_NONE
+        var entries = List<(String, String, Bool)>()
+        if type == 2 {
+            let t = b.topics.get(name)
+            if t == null {
+                error = ERR_UNKNOWN_TOPIC_OR_PARTITION
+            } else {
+                for (k, value) in t.configs {
+                    entries.add((k, value, false))
+                }
+                for (k, value) in topicDefaults() {
+                    if t.configs[k] == null {
+                        entries.add((k, value, true))
+                    }
+                }
+            }
+        } else if type == 4 {
+            entries.add(("broker.id", "${b.nodeId()}", true))
+            entries.add(("auto.create.topics.enable", "${b.options.autoCreateTopics}", true))
+            entries.add(("num.partitions", "${b.options.defaultPartitions}", true))
+            entries.add(("default.replication.factor", "${b.options.defaultReplicas}", true))
+        } else {
+            error = ERR_INVALID_REQUEST
+        }
+        let wanted = res.configurationKeys
+        if wanted != null {
+            entries = entries.filter { wanted.contains(it.0) }
+        }
+        results.add(DescribeConfigsResponseDescribeConfigsResult(
+            errorCode = error,
+            errorMessage = null,
+            resourceType = type,
+            resourceName = name,
+            configs = entries.map { e ->
+                // DYNAMIC_TOPIC_CONFIG (1), DEFAULT_CONFIG (5),
+                // STATIC_BROKER_CONFIG (4); version 0 had a flag instead.
+                DescribeConfigsResponseDescribeConfigsResourceResult(
+                    name = e.0,
+                    valueField = e.1,
+                    configSource = if e.2 { if type == 4 { 4 } else { 5 } } else { 1 },
+                    documentation = null,
+                )
+            },
+        ))
+    }
+    let w = Writer()
+    writeDescribeConfigsResponse(w, v, DescribeConfigsResponse(results = results))
+    return w.toBytes()
+}
+
+// --- transactions ---
+
+// InitProducerId with a transactional id: a transaction still open is
+// aborted first (its producer is fenced), then the id gets a new epoch.
+internal fun initTransactional(b: Broker, id: String, timeoutMs: Int): TxnAnswer {
+    if id.isEmpty {
+        return TxnAnswer(ERR_INVALID_REQUEST)
+    }
+    if timeoutMs <= 0 or timeoutMs > TXN_MAX_TIMEOUT_MS {
+        return TxnAnswer(ERR_INVALID_TRANSACTION_TIMEOUT)
+    }
+    if not b.coordinates() {
+        return TxnAnswer(ERR_NOT_COORDINATOR)
+    }
+    let s = b.txns.get(id)
+    if s != null and (s.phase == TXN_ONGOING or s.phase == TXN_PREPARE_COMMIT or s.phase == TXN_PREPARE_ABORT) {
+        let fenced = runTxn(b, TxnCommand.Fence(id))
+        if fenced.error != ERR_NONE {
+            return fenced
+        }
+        if finishTxn(b, id, fenced) != ERR_NONE {
+            return TxnAnswer(ERR_CONCURRENT_TRANSACTIONS)
+        }
+    }
+    return runTxn(b, TxnCommand.Init(id, timeoutMs))
+}
+
+// AddPartitionsToTxn (24).
+internal fun addPartitionsToTxn(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readAddPartitionsToTxnRequest(r, v)
+    let asked = req.v3AndBelowTopics.map { (it.name, it.partitions) }
+    // Every partition must exist, or none is added.
+    var missing = false
+    var parts = List<TxnPart>()
+    for (name, ps) in asked {
+        let t = b.topics.get(name)
+        for p in ps {
+            if t == null or p < 0 or p >= t.partitions.count {
+                missing = true
+            } else {
+                parts.add(TxnPart(name, p))
+            }
+        }
+    }
+    var error = ERR_NONE
+    if not b.coordinates() {
+        error = ERR_NOT_COORDINATOR
+    } else if not missing {
+        error = runTxn(b, TxnCommand.Add(req.v3AndBelowTransactionalId, req.v3AndBelowProducerId, req.v3AndBelowProducerEpoch, parts, [], __clockWallNanos() / 1000000)).error
+    }
+    var results = List<AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult>()
+    for (name, ps) in asked {
+        let t = b.topics.get(name)
+        results.add(AddPartitionsToTxnResponseAddPartitionsToTxnTopicResult(name, ps.map { p ->
+            let exists = t != null and p >= 0 and p < t.partitions.count
+            let code = if not missing { error } else if exists { ERR_OPERATION_NOT_ATTEMPTED } else { ERR_UNKNOWN_TOPIC_OR_PARTITION }
+            AddPartitionsToTxnResponseAddPartitionsToTxnPartitionResult(p, code)
+        }))
+    }
+    let w = Writer()
+    writeAddPartitionsToTxnResponse(w, v, AddPartitionsToTxnResponse(resultsByTopicV3AndBelow = results))
+    return w.toBytes()
+}
+
+// AddOffsetsToTxn (25).
+internal fun addOffsetsToTxn(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readAddOffsetsToTxnRequest(r, v)
+    var error = ERR_NONE
+    if not b.coordinates() {
+        error = ERR_NOT_COORDINATOR
+    } else if req.groupId.isEmpty {
+        error = ERR_INVALID_GROUP_ID
+    } else {
+        error = runTxn(b, TxnCommand.Add(req.transactionalId, req.producerId, req.producerEpoch, [], [req.groupId], __clockWallNanos() / 1000000)).error
+    }
+    let w = Writer()
+    writeAddOffsetsToTxnResponse(w, v, AddOffsetsToTxnResponse(errorCode = error))
+    return w.toBytes()
+}
+
+// EndTxn (26): the transaction is prepared, its markers written, and it
+// is completed before the answer.
+internal fun endTxn(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readEndTxnRequest(r, v)
+    var error = ERR_NONE
+    if not b.coordinates() {
+        error = ERR_NOT_COORDINATOR
+    } else {
+        let prepared = runTxn(b, TxnCommand.Prepare(req.transactionalId, req.producerId, req.producerEpoch, req.committed))
+        error = prepared.error
+        if error == ERR_NONE {
+            error = finishTxn(b, req.transactionalId, prepared)
+            if error != ERR_NONE and error != ERR_NOT_COORDINATOR {
+                // The coordinator's round finishes it; the producer asks
+                // again and is told it is done.
+                error = ERR_CONCURRENT_TRANSACTIONS
+            }
+        }
+    }
+    let w = Writer()
+    writeEndTxnResponse(w, v, EndTxnResponse(errorCode = error))
+    return w.toBytes()
+}
+
+// TxnOffsetCommit (28): offsets stored when the transaction commits.
+internal fun txnOffsetCommit(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readTxnOffsetCommitRequest(r, v)
+    let group = req.groupId
+    var entries = List<CommitEntry>()
+    var unknown = Set<String>()
+    for t in req.topics {
+        let topic = b.topics.get(t.name)
+        for p in t.partitions {
+            let index = p.partitionIndex
+            if topic == null or index < 0 or index >= topic.partitions.count {
+                unknown.add("${t.name}/$index")
+            } else {
+                entries.add(CommitEntry(t.name, index, p.committedOffset, p.committedMetadata))
+            }
+        }
+    }
+    var error = ERR_NONE
+    if not b.coordinates() {
+        error = ERR_NOT_COORDINATOR
+    } else if group.isEmpty {
+        error = ERR_INVALID_GROUP_ID
+    } else {
+        // From version 3 the producer says which group member it reads
+        // as (KIP-447): a member of an older generation is fenced.
+        let g = b.groups.find(group)
+        if v >= 3 and not req.memberId.isEmpty and g != null {
+            error = g.commitAllowed(req.memberId, req.generationIdOrMemberEpoch, monotonicMs())
+        }
+        if error == ERR_NONE and not entries.isEmpty {
+            error = runTxn(b, TxnCommand.Offsets(req.transactionalId, req.producerId, req.producerEpoch, group, entries)).error
+        }
+    }
+    let w = Writer()
+    writeTxnOffsetCommitResponse(w, v, TxnOffsetCommitResponse(topics = req.topics.map { t ->
+        TxnOffsetCommitResponseTxnOffsetCommitResponseTopic(name = t.name, partitions = t.partitions.map { p ->
+            let key = "${t.name}/${p.partitionIndex}"
+            TxnOffsetCommitResponseTxnOffsetCommitResponsePartition(p.partitionIndex, if unknown.contains(key) { ERR_UNKNOWN_TOPIC_OR_PARTITION } else { error })
+        })
+    }))
+    return w.toBytes()
+}
+
+// `createTopic`, under a name `StreamServer.createTopic` does not hide.
+internal fun makeTopic(b: Broker, name: String, partitions: Int, configs: Map<String, String>): Int = createTopic(b, name, partitions, configs)

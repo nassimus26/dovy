@@ -71,7 +71,9 @@ When a library exists only in Python, Dovy calls it with a pinned interpreter, a
 
 ## Planned
 
-> **Planned.** A native `learn` package for scikit-learn users (scalers, encoders, linear, ridge and logistic regression, k-means, trees and random forests, metrics, cross-validation, `Pipeline`), each model checked against scikit-learn's results, and a typed `python.sklearn` binding.
+scikit-learn code moves to the native `learn` package, with the same estimators and parameters ([Classical machine learning](classical-machine-learning.md)).
+
+> **Planned.** A typed `python.sklearn` binding for what `learn` does not cover.
 
 The complete program on this page is also in the [AI and numerical computing guide](../../docs/13-ai-and-numbers.md), where the compiler's test suite runs it and checks its output.
 
