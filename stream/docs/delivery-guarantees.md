@@ -45,7 +45,7 @@ The broker is its own transaction coordinator, on the same node as the group coo
 
 Checked by `stream/broker/src/txn_test.dovy` (commit and abort, an open transaction holding `read_committed` readers, fencing, a restart) and `cluster_test.dovy` (a transaction's coordinator lost between two transactions), and by `stream/tests/transactions.py`: a confluent-kafka consume-transform-produce copier that aborts every seventh transaction and is replaced each time; every one of 10,000 input records reaches the output exactly once on one node and on three nodes, and exactly once for 40,000 with the coordinator killed (`kill -9`) while the copier runs. Kafka 4.4's `kafka-producer-perf-test.sh --transactional-id` writes 50,000 records in transactions of 200 ms and a `read_committed` console consumer reads them all.
 
-*Planned:* `DescribeTransactions`, `ListTransactions` and `DescribeProducers` for `kafka-transactions.sh`, the partition checks of KIP-890, and the deterministic simulations with crashes and partitions.
+*Planned:* the partition checks of KIP-890 (transactions v2), and transactions inside the deterministic simulations, which today check idempotent producers through crashes and partitions ([Clusters](clusters.md)).
 
 ---
 

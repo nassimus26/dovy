@@ -31,7 +31,17 @@ Not supported: Lua (`EVAL` answers that scripts are Dovy functions), keyspace no
 |---|---|---|
 | The server: RESP2 and RESP3; strings, hashes, lists, sets, sorted sets and streams; expiry and eviction (LRU and LFU) under a memory budget; pub/sub; `MULTI`/`EXEC`; scripts as Dovy functions | 40% | 95% |
 | The cluster: hash slots resharded online, a Raft group per slot range with failover, rebalancing when a node joins or is lost with `MOVED` redirects, optional persistence on Dovy-DB's log, a `cache` store for `@Cached`. Left: compacting group logs into snapshots, reads from followers, `cache.invalidate(f)` | 40% | 85% |
-| Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis published with the cases Dovy loses; this documentation completed | 20% | 15% |
+| Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis published with the cases Dovy loses; this documentation completed. Done: Redis's suite on one node, the first benchmark (below). Left: the fault simulations, redis-py's own suite | 20% | 45% |
+
+## Against Redis
+
+The first benchmark, on 2026-12-16, ran Redis 8.12.2 (the latest release) and `dovy-cache` built by dovy 0.1.1 side by side on one 4-core x86-64 cloud machine, measured by Redis's own `redis-benchmark` with 50 clients and 200,000 requests (median of three runs on one node). Dovy loses every case today:
+
+- One node, one command at a time: 73 to 82% of Redis's throughput, MSET 56%.
+- One node, 16 commands pipelined: 20 to 26% for single-key commands, LRANGE 44%, MSET 35%. Redis runs one event loop on one thread; each Dovy connection is a fiber, and waking and parking fibers costs more than the commands themselves. Consecutive pipelined commands already run under one lock hold; cheaper fiber wake-ups in the runtime come next.
+- Three nodes: reads at 50% of Redis, writes at 6%. Dovy commits every write to three replicas through Raft before it answers, so a write survives the loss of a node; the Redis masters measured had no replicas and answer before replicating. Batching more writes into each Raft round is next.
+
+The chart is on the [ecosystem page](https://dovy.cc/ecosystem.html#cache); the figures, the raw output and the scripts are in `bench/cache` and `bench/results/2026-12-16-cache-vs-redis-linux-x64.json`.
 
 ## Done when
 

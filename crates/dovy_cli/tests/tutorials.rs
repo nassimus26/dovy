@@ -743,7 +743,7 @@ const PRODUCTS: &[Product] = &[
         groups: &[
             ("Start here", &["overview", "getting-started", "building"]),
             ("Concepts", &["data-models", "transactions", "storage-format"]),
-            ("Guides", &["reactive", "backup-and-restore", "security", "replication", "clusters", "operations"]),
+            ("Guides", &["reactive", "backup-and-restore", "security", "replication", "cross-database-replication", "clusters", "operations"]),
             ("Reference", &["sql-reference", "api-reference", "status"]),
         ],
     },

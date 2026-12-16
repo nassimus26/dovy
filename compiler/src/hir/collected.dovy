@@ -1407,6 +1407,8 @@ pub class Collected(c: Collector) {
 
     // Whether the project is a library, which has no `fun main`.
     pub get library: Bool = c.layout.library
+
+    pub get effectsOf: String = c.layout.effectsOf
     // Whether the build enables the feature `name` (chapter 12.7).
     pub fun featureEnabled(name: String): Bool = c.layout.features.contains(name)
     // The operating system and architecture the build is for.

@@ -50,7 +50,7 @@ Done on one node and on each replica: `Database.changes(since = token, capacity 
 
 ## Later, if needed
 
-Delayed replicas (a copy kept an hour behind to undo mistakes; point-in-time restore from backups covers this today), logical replication of chosen tables into another database (the change feed is its building block), and cascading replicas. They fall out of the same log and are left for when someone needs them.
+Delayed replicas (a copy kept an hour behind to undo mistakes; point-in-time restore from backups covers this today) and cascading replicas. Copying chosen tables, columns or a query's result into another database, such as the database of another service, is a feature of its own: [Replicating between databases](cross-database-replication.md). They fall out of the same log and are left for when someone needs them.
 
 ## What is guaranteed and tested
 
