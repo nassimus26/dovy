@@ -16,6 +16,8 @@ pub fun runKeyed(c: Cx, a: List<Bytes>, name: String): Reply? = match name {
     "renamenx" -> cmdRename(c, a, true)
     "randomkey" -> cmdRandomKey(c)
     "keys" -> cmdKeys(c, a)
+    "sort" -> cmdSort(c, a, false)
+    "sort_ro" -> cmdSort(c, a, true)
     "scan" -> cmdScan(c, a)
     "object" -> cmdObject(c, a)
     "expire" -> cmdExpire(c, a, 1000, false)

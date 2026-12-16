@@ -795,15 +795,18 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             return r0
         }
         _ = flush()
-        store.blocking(1)
+        let spec = commandSpec(cmd)
+        let keys = if spec == null { [] } else { keysOf(spec, a) }
+        store.blocking(1, db, keys, cmd == "xreadgroup")
         let r = waitFor(a, ms, empty)
-        store.blocking(-1)
+        store.blocking(-1, db, keys, cmd == "xreadgroup")
         return r
     }
 
     fun waitFor(a: List<Bytes>, ms: Int, empty: Reply): Reply {
         let deadline = nowMillis() + ms
         let signal = Channel<Bool>(capacity = 1)
+        let ticket = store.ticket()
         // The socket is watched while the command waits: a client that
         // leaves ends the wait, and what it sends meanwhile is kept.
         let arrived = Channel<Bytes>(capacity = 1)
@@ -816,7 +819,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         var watching = true
         var result = empty
         while true {
-            let r = store.runOrWait(db, a, proto, signal)
+            let r = store.runOrWait(db, a, proto, signal, ticket)
             if not keepsWaiting(r) {
                 result = r
                 break
@@ -839,7 +842,6 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 break
             }
             _ = timeout(Duration(left * 1000000)) { signal.receive() }
-            store.removeWaiter(signal)
         }
         if watching {
             watcher.cancel()

@@ -165,14 +165,59 @@ pub fun formatDouble(x: f64): String {
     if x == 0.0 {
         return "0"
     }
-    return "$x"
+    // The shortest digits that read back as `x`, then laid out as Redis's
+    // fpconv_dtoa lays them out: plain when short, else `d.ddde+N`.
+    let neg = x < 0.0
+    let shown = "${if neg { -x } else { x }}"
+    var mantissa = shown
+    var e = 0
+    let parts = shown.split("e")
+    if parts.count == 2 {
+        mantissa = parts[0]
+        e = parts[1].replace("+", "").toInt() ?? 0
+    }
+    let halves = mantissa.split(".")
+    let whole = halves[0]
+    let frac = if halves.count > 1 { halves[1] } else { "" }
+    var digits = (whole + frac).bytes()
+    var k = e - frac.byteCount
+    var first = 0
+    while first < digits.count - 1 and digits[first] == 0x30 {
+        first += 1
+    }
+    digits = digits.drop(first)
+    while digits.count > 1 and digits[digits.count - 1] == 0x30 {
+        digits = digits.slice(0, digits.count - 1)
+        k += 1
+    }
+    var nd = digits.count
+    let point = k + nd - 1
+    let exp = if point < 0 { -point } else { point }
+    let sign = if neg { "-" } else { "" }
+    let ds = digits.decodeUtf8() ?? ""
+    if k >= 0 and exp < nd + 7 {
+        return sign + ds + "0".repeat(k)
+    }
+    if k < 0 and (k > -7 or exp < 4) {
+        let offset = nd + k
+        if offset <= 0 {
+            return sign + "0." + "0".repeat(-offset) + ds
+        }
+        return sign + (digits.slice(0, offset).decodeUtf8() ?? "") + "." + (digits.drop(offset).decodeUtf8() ?? "")
+    }
+    nd = min(nd, 18 - (if neg { 1 } else { 0 }))
+    var out = sign + (digits.slice(0, 1).decodeUtf8() ?? "")
+    if nd > 1 {
+        out = out + "." + (digits.slice(1, nd).decodeUtf8() ?? "")
+    }
+    return out + "e" + (if point < 0 { "-" } else { "+" }) + "$exp"
 }
 
 // Reads a double as Redis does: a decimal or exponent form, or `inf`,
 // `+inf`, `-inf` in any case; null for anything else, NaN included.
 pub fun parseDouble(b: Bytes): f64? {
     let text = b.decodeUtf8() ?? return null
-    if text.isEmpty or text.byteCount > 300 {
+    if text.isEmpty or text.byteCount > 5120 {
         return null
     }
     let lowered = text.lower()
