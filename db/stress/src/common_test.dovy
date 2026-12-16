@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+test "the watchdog fails a run whose workers stop, says what they wait on, and ends it" {
+    let stats = Stats()
+    let workers = TaskScope()
+    let never = Channel<Int>(capacity = 1)
+    workers.spawn {
+        stats.latency(1000)
+        _ = never.receive()
+    }
+    let watch = watchdog(stats, 1s, workers, { "worker 0 waits on a channel" })
+    watch.join(workers)
+    watch.close()
+    never.close()
+    workers.close()
+    assert stats.get("failures") == 1
+    assert stats.failureList()[0].contains("worker 0 waits on a channel")
+}

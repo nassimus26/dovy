@@ -11,6 +11,7 @@ import fs
 import dovydb.*
 import dovydb_documents
 import json
+import encoding.binary
 
 internal fun ck(s: String): Bytes = s.bytes()
 
@@ -1070,5 +1071,72 @@ test "a transaction on a node that closes under it fails instead of waiting for 
     for i in 1..2 {
         r.dbs[i].close()
         r.nodes[i].close()
+    }
+}
+
+test "a node that restarts after missing a split does not run the new range on its old rows, and ends with the rows the others wrote" {
+    let a = cluster.join(ClusterConfig(name = "missed-a")).ok() ?? fail("a")
+    let seed = "127.0.0.1:${a.node.port}"
+    let b = cluster.join(ClusterConfig(name = "missed-b", seeds = [seed])).ok() ?? fail("b")
+    let c = cluster.join(ClusterConfig(name = "missed-c", seeds = [seed])).ok() ?? fail("c")
+    var nodes = [a, b, c]
+    assert soon { nodes.all({ it.nodes().count == 3 }) }
+    let peers = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, c.node)]
+    let layout = Layout.spread([ck("g"), ck("n"), ck("t")], [1, 2, 3], 3)
+    var dbs = List<ClusterDatabase>()
+    var dirs = List<String>()
+    for i in 0..2 {
+        let dir = ".dovy-build/cluster-test-missed-$i-${__wallNanos()}"
+        _ = fs.createDir(dir, parents = true)
+        dirs.add(dir)
+        dbs.add(ClusterDatabase.start(dir, nodes[i], i + 1, peers, layout, config = RaftConfig(seed = i + 1)).must())
+    }
+    for r in layout.ranges {
+        assert soon { dbs.any({ it.leads(r.id) }) }
+    }
+    _ = dbs[0].transact<Unit> { t ->
+        t.put(ck("lime"), ck("1"))
+        Ok(Unit)
+    }.must()
+    assert soon { (dbs[2].localValue(ck("lime"))?.decodeUtf8() ?? "") == "1" }
+    // The third node stops; the other two split range 2 (g..n) at k and
+    // change a row of the new half many times.
+    let port = c.node.port
+    dbs[2].close()
+    nodes[2].close()
+    let newId = dbs[0].split(2, ck("k")).must() ?? fail("the split was refused")
+    assert soon { dbs[0].leads(newId) or dbs[1].leads(newId) }
+    for n in 2..20 {
+        _ = dbs[0].transact<Unit> { t ->
+            t.put(ck("lime"), ck("$n"))
+            Ok(Unit)
+        }.must()
+    }
+    // It comes back with the layout of a node that saw the split.
+    let back = cluster.join(ClusterConfig(name = "missed-c2", port = port, seeds = [seed])).ok() ?? fail("rejoin")
+    assert soon { back.nodes().count == 3 }
+    let now = [RaftPeer(1, a.node), RaftPeer(2, b.node), RaftPeer(3, back.node)]
+    dbs[2] = ClusterDatabase.start(dirs[2], back, 3, now, dbs[0].layout(), config = RaftConfig(seed = 7)).must()
+    // Writes through every node, the restarted one too, land on one row.
+    for n in 21..30 {
+        _ = dbs[n % 3].transact<Unit> { t ->
+            let v = cnum(t.get(ck("lime"))?)
+            t.put(ck("lime"), ck("${v + 1}"))
+            Ok(Unit)
+        }.must()
+    }
+    // 20, then ten increments: every copy, the restarted node's too.
+    for db in dbs {
+        assert soon { (db.localValue(ck("lime"))?.decodeUtf8() ?? "") == "30" }
+        assert cv(db, "lime") == "30"
+    }
+    // The restarted node applied the split itself: its range 2 ends at k.
+    let t = dbs[2].local.begin(Isolation.ReadCommitted)
+    let bounds = binary.decode<RangeDef>(t.get(boundsKey(2)).must() ?? fail("no bounds")).ok() ?? fail("bounds")
+    t.rollback()
+    assert (bounds.end?.decodeUtf8() ?? "") == "k"
+    for i in 0..2 {
+        dbs[i].close()
+        nodes[i].close()
     }
 }

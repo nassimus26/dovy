@@ -89,6 +89,11 @@ pub value ClusterConfig(
     // that started it (29.4): past it the task stops where it runs, and
     // its caller counts it as stopped.
     pub leaseTtl: Duration = Duration(10000000000),
+    // When no seed answers, start anyway and keep asking the seeds until
+    // one answers or a member finds this node: how every node of a cluster
+    // comes back after they all stopped at once (a power cut), since none
+    // of them has a seed up to ask. Without it, `join` fails.
+    pub startAlone: Bool = false,
 )
 
 // A remote task this node started on `node` and has not seen settle: when
@@ -1061,6 +1066,19 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         return false
     }
 
+    // Asks the seeds again until one answers, or until another member has
+    // found this node by itself.
+    internal fun keepAskingSeeds() {
+        scope.spawn {
+            while not state.isClosed() and nodes().count <= 1 {
+                sleep(config.probeInterval)
+                if state.isClosed() or contactSeeds() {
+                    break
+                }
+            }
+        }
+    }
+
     // Leaves the cluster: the members hear that this node is lost, and its
     // work stops.
     pub fun close() {
@@ -1113,6 +1131,11 @@ pub fun join(config: ClusterConfig = ClusterConfig()): Result<Cluster, ClusterEr
     let c = Cluster(Node(id, config.host, address.port, config.labels), config, Port(listener, null, "${config.host}:${address.port}"))
     c.start()
     if not c.contactSeeds() {
+        if config.startAlone {
+            c.keepAskingSeeds()
+            joinedNode.offer(c)
+            return Ok(c)
+        }
         c.close()
         return Err(ClusterError("no seed answered: ${config.seeds.join(", ")}"))
     }

@@ -340,7 +340,16 @@ pub shared class ClusterDatabase(
         // A restarted node goes on from the layout it kept.
         let kept = storedLayout(db)?
         let layout = if kept != null { kept.merged(first) } else { first }
-        let mine = layout.rangesOf(id)
+        // A restarted node runs only the ranges whose state it holds: their
+        // bounds are stored here. A range it is listed in without them is
+        // either the new half of a split this node has not applied yet,
+        // which applying the split starts, or a copy that did not finish,
+        // which the leader sends again. Running such a range from an empty
+        // log on old rows would let this node lead it (every log of a new
+        // range starts empty) and serve, and write over, rows the others
+        // have since changed.
+        let restarted = holdsAnyBounds(db)
+        let mine = if not restarted { layout.rangesOf(id) } else { layout.rangesOf(id).filter({ r -> holdsBounds(db, r.id) }) }
         var voters = Map<Int, List<Int>>()
         for r in mine {
             voters[r.id] = r.replicas
@@ -1842,6 +1851,24 @@ internal const PENDING = "pending"
 internal fun baseOf(t: Transaction, range: Int): Result<Int, DbError> {
     let raw = t.get(baseKey(range))? ?? return Ok(0)
     return Ok(if raw.count == 8 { fixed8At(raw, 0) } else { 0 })
+}
+
+// Whether this node stores the bounds of range `range`: whether it holds
+// the range's state.
+internal fun holdsBounds(db: Database, range: Int): Bool {
+    let t = db.begin(Isolation.ReadCommitted)
+    let raw = t.get(boundsKey(range))
+    t.rollback()
+    return (raw.ok() ?? null) != null
+}
+
+// Whether this node stores the bounds of any range: whether it ran before.
+internal fun holdsAnyBounds(db: Database): Bool {
+    let t = db.begin(Isolation.ReadCommitted)
+    let prefix = "Q/g/".bytes()
+    let found = t.scan(prefix, upTo(prefix))
+    t.rollback()
+    return not (found.ok() ?? []).isEmpty
 }
 
 internal fun storedLayout(db: Database): Result<Layout?, DbError> {

@@ -92,6 +92,7 @@
 <ul>
 <li><a href="sql-reference.html">SQL reference</a></li>
 <li><a href="api-reference.html">API reference</a></li>
+<li><a href="testing.html">Testing</a></li>
 <li><a href="status.html" aria-current="page">Status</a></li>
 </ul>
 <p class="side-group">Ecosystem products</p>
@@ -122,7 +123,7 @@
 <tr><td>Backups</td><td>Hot, incremental and scheduled backups, point-in-time recovery, one object restored, backups in S3, cluster backups consistent at one point</td><td><a href="backup-and-restore.html">Backup and restore</a></td></tr>
 <tr><td>Encryption at rest</td><td>Per database, per table or collection, per column or field; key rotation, blind indexes, crypto-erase</td><td><a href="security.html">Security</a></td></tr>
 <tr><td>Reactive</td><td>Key, row, graph and vector watches; live SQL, live documents, live aggregates, live geo regions and time-series windows; <code>LISTEN</code>/<code>NOTIFY</code> and <code>SUBSCRIBE</code> over the wire protocol</td><td><a href="reactive.html">Reactive API</a></td></tr>
-<tr><td>Fault tests</td><td>Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters; deterministic simulations replayable from a seed</td><td><a href="replication.html">Replication</a></td></tr>
+<tr><td>Fault and stress tests</td><td>Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters; deterministic simulations replayable from a seed; the <code>db/stress</code> campaign: bank invariants, an isolation checker, lock storms, SQL and pgbench over the wire, a kill -9 loop, cluster chaos with node joins, crashes, losses, partitions, a power cut of every node and crashes during splits and moves, with an integrity pass and a progress watchdog on every run</td><td><a href="testing.html">Testing</a></td></tr>
 </table></div>
 <h2 id="left">Left</h2>
 <div class="table"><table>
@@ -138,7 +139,7 @@
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="api-reference.html"><small>Previous</small>API reference</a></nav>
+<nav class="pager"><a class="prev" href="testing.html"><small>Previous</small>Testing</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

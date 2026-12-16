@@ -16,7 +16,7 @@ Dovy-DB is about 98% done (step 5.1 of the [roadmap](../../spec/roadmap.md), che
 | Backups | Hot, incremental and scheduled backups, point-in-time recovery, one object restored, backups in S3, cluster backups consistent at one point | [Backup and restore](backup-and-restore.md) |
 | Encryption at rest | Per database, per table or collection, per column or field; key rotation, blind indexes, crypto-erase | [Security](security.md) |
 | Reactive | Key, row, graph and vector watches; live SQL, live documents, live aggregates, live geo regions and time-series windows; `LISTEN`/`NOTIFY` and `SUBSCRIBE` over the wire protocol | [Reactive API](reactive.md) |
-| Fault tests | Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters; deterministic simulations replayable from a seed | [Replication](replication.md) |
+| Fault and stress tests | Crash and disk-fault tests on one node; partitions, leader loss and restarts on replicated databases and clusters; deterministic simulations replayable from a seed; the `db/stress` campaign: bank invariants, an isolation checker, lock storms, SQL and pgbench over the wire, a kill -9 loop, cluster chaos with node joins, crashes, losses, partitions, a power cut of every node and crashes during splits and moves, with an integrity pass and a progress watchdog on every run | [Testing](testing.md) |
 
 ## Left
 

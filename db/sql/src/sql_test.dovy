@@ -697,3 +697,30 @@ test "two sessions that open a table at the same time share one sequence of row 
     assert x > 0 and y > 0 and x != y
     t.rollback()
 }
+
+test "the integrity pass finds nothing in sound tables, and finds a lost index entry and a stray unique key" {
+    let db = open("integrity")
+    let s = Session(db)
+    ok(s, "create table people (id int primary key, email text unique, age int not null, check (age >= 0))")
+    ok(s, "create index people_age on people (age)")
+    ok(s, "insert into people values (1, 'a@x', 30), (2, 'b@x', 40), (3, null, 50)")
+    ok(s, "update people set age = 31 where id = 1")
+    ok(s, "delete from people where id = 2")
+    assert (s.checkIntegrity().ok() ?? ["failed"]) == []
+    // Damage the index and the unique keys behind SQL's back.
+    let t = db.begin()
+    let entries = t.kvScan("I/".bytes(), "I0".bytes()).ok() ?? []
+    assert entries.count == 2
+    _ = t.kvDelete(entries[0].0)
+    _ = t.kvPut("U/stray".bytes(), Bytes.empty())
+    let uniques = t.kvScan("U/".bytes(), "U0".bytes()).ok() ?? []
+    var extra = uniques[0].0
+    extra = extra.add("zz".bytes())
+    _ = t.kvPut(extra, uniques[0].1)
+    _ = t.commit()
+    let problems = s.checkIntegrity().ok() ?? []
+    assert problems.any({ it.contains("index") and it.contains("1 entries for 2 rows") })
+    assert problems.any({ it.contains("no entry for row") })
+    assert problems.any({ it.contains("unique key") and it.contains("entries for") })
+    db.close()
+}
