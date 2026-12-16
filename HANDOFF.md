@@ -1180,9 +1180,10 @@ that compares their dumps.
    keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 958
    pass on three nodes, 956 on one. Keyspace notifications (notify.dovy),
    MONITOR and CLIENT KILL filters/CLIENT LIST TYPE|ID done since; their
-   redis-py tests pass. Left, in order: `cache.invalidate(f)`, SCRIPT KILL
-   (scripts run under the store lock, so it needs BUSY replies and a stop
-   flag the interpreter's step() checks), another client's suite,
+   redis-py tests pass. SCRIPT KILL too (ScriptWatch atomics read
+   without the store lock; Interp.step sleeps 0 ms every 65536 steps so
+   other fibers run, since the runtime does not preempt). Left, in
+   order: `cache.invalidate(f)`, another client's suite,
    a sync-once-a-second mode for `--dir`, faster writes (runtime
    wake-ups dominate; the Stream lane works on fiber switching).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
