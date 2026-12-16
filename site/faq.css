@@ -1,0 +1,13 @@
+/* faq.html: Dovy compared with other languages. Builds on interop.css. */
+.vs { list-style: none; margin: 22px 0 0; padding: 0; display: grid; gap: 8px; }
+.vs li { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; align-items: baseline;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; font-size: .95rem; }
+.vs li strong { color: var(--p); }
+.vs li span { color: var(--ink-2); }
+@media (max-width: 620px) { .vs li { grid-template-columns: 1fr; gap: 4px; } }
+.ix-sec .note a { white-space: nowrap; }
+.qas { display: grid; gap: 10px; margin-top: 22px; }
+.qa { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 0 16px; }
+.qa summary { cursor: pointer; padding: 14px 0; font-weight: 700; color: var(--ink); }
+.qa[open] summary { color: var(--p); }
+.qa p { margin: 0 0 14px; color: var(--ink-2); }
