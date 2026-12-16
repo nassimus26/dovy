@@ -310,6 +310,21 @@ pub shared class ClusterDatabase(
     let ids = TxnIds()
     let load = RangeLoad()
     internal let archiving = ArchiveDir()
+    // How far this node's wall clock is from the true time: what it
+    // stamps on intents and compares their age with (`setClockSkew`,
+    // for tests of clocks that disagree).
+    internal let clock = SkewedClock()
+
+    // This node's wall-clock time, in nanoseconds.
+    internal fun wall(): Int = __wallNanos() + clock.skew()
+
+    // Set this node's wall clock `by` ahead of the true time (behind when
+    // negative): the cluster must stay correct when its nodes' clocks
+    // disagree; only how soon a lost coordinator's intents are settled
+    // depends on them.
+    pub fun setClockSkew(by: Duration) {
+        clock.set(by.nanos)
+    }
 
     // Start node `id` of the cluster `peers` (every node of it, by Raft
     // id) with `layout`, keeping its copy in `dir`.
@@ -885,7 +900,7 @@ pub shared class ClusterDatabase(
         if state != "C" and state != "A" {
             return false
         }
-        let d = DecideEntry(i.txn, state == "C", range == i.anchor, [], [key], __wallNanos())
+        let d = DecideEntry(i.txn, state == "C", range == i.anchor, [], [key], wall())
         _ = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, RangeEntry(2, decide = d)))).ok() ?? return false
         return true
     }
@@ -917,7 +932,7 @@ pub shared class ClusterDatabase(
     // the outcome is the anchor's; a transaction still pending there is
     // aborted on the anchor first, so the outcome is decided once.
     internal fun resolve(age: Duration, keep: Duration = Duration(3600000000000)) {
-        let now = __wallNanos()
+        let now = wall()
         let t = local.begin(Isolation.ReadCommitted)
         var stale = Map<String, StaleTxn>()
         for (k, v) in t.scan("Q/i/".bytes(), upTo("Q/i/".bytes())).ok() ?? [] {
@@ -982,7 +997,7 @@ pub shared class ClusterDatabase(
         t.rollback()
         for (_, st) in stale {
             let outcome = outcomeOf(st.txn, st.anchor) ?? continue
-            let d = DecideEntry(st.txn, outcome, st.range == st.anchor, st.reads, st.writes, __wallNanos())
+            let d = DecideEntry(st.txn, outcome, st.range == st.anchor, st.reads, st.writes, wall())
             _ = callLeader(st.range, "dovydb.propose", binary.encode(ProposeRequest(st.range, RangeEntry(2, decide = d))))
         }
     }
@@ -991,7 +1006,7 @@ pub shared class ClusterDatabase(
     // decided more than `keep` ago, through its log so every replica
     // forgets the same ones.
     internal fun pruneRecords(keep: Duration) {
-        let before = __wallNanos() - keep.nanos
+        let before = wall() - keep.nanos
         for r in layout().rangesOf(id) {
             if leads(r.id) {
                 _ = callLeader(r.id, "dovydb.propose", binary.encode(ProposeRequest(r.id, RangeEntry(6, before = before))))
@@ -1009,7 +1024,7 @@ pub shared class ClusterDatabase(
         if state == "A" {
             return false
         }
-        let abort = DecideEntry(txn, false, true, [], [], __wallNanos())
+        let abort = DecideEntry(txn, false, true, [], [], wall())
         _ = callLeader(anchor, "dovydb.propose", binary.encode(ProposeRequest(anchor, RangeEntry(2, decide = abort)))).ok() ?? return null
         let after = statusOf(txn, anchor) ?? return null
         return after == "C"
@@ -2762,4 +2777,15 @@ internal fun userKeyOf(k: Bytes): Bytes? {
         return Bytes.fromHex(hex)
     }
     return null
+}
+
+// A node's wall-clock offset from the true time, in nanoseconds.
+internal shared class SkewedClock() {
+    var by = 0
+
+    internal fun set(n: Int) {
+        by = n
+    }
+
+    internal fun skew(): Int = by
 }

@@ -34,6 +34,8 @@ pub value DiskConfig(
     pub fullEvery: Int = 3,
     pub room: Int = 64 * 1024,
     pub torn: Bool = true,
+    // Each call of the disk takes this long: a slow device.
+    pub latency: Duration = Duration(0),
     pub seed: Int = 1,
 )
 
@@ -62,9 +64,9 @@ internal shared class DiskLedger() {
 
 pub fun diskFaults(c: DiskConfig): Report {
     let stats = Stats()
-    let settings = "${c.rounds} power losses, ${c.clients} clients, ${c.accounts} accounts, write errors ${c.writeError}, read errors ${c.readError}, a full disk every ${c.fullEvery} rounds, torn writes ${c.torn}, seed ${c.seed}"
+    let settings = "${c.rounds} power losses, ${c.clients} clients, ${c.accounts} accounts, write errors ${c.writeError}, read errors ${c.readError}, a full disk every ${c.fullEvery} rounds, torn writes ${c.torn}${if c.latency.nanos > 0 { ", ${c.latency.nanos / 1000} us a disk call" } else { "" }}, seed ${c.seed}"
     let start = now()
-    let disk = SimDisk(DiskFaults(tornWrites = c.torn, seed = c.seed))
+    let disk = SimDisk(DiskFaults(tornWrites = c.torn, latency = c.latency, seed = c.seed))
     let ledger = DiskLedger()
     let opening = 1000
     let rng = Rng.seeded(c.seed)
