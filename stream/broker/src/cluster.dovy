@@ -58,6 +58,7 @@ internal enum MetaCommand {
     ProducerId
     Broker(node: Int, host: String, port: Int)
     Reassign(topic: String, partition: Int, replicas: List<Int>)
+    Txn(cmd: TxnCommand)
 }
 
 // The label every node of a Dovy-Stream cluster carries, and the one
@@ -517,6 +518,16 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             _ = b.db.applyWrites([applied, Change(brokerKey(node), "$host:$port".bytes())])
             link.state.setBroker(BrokerAddress(node, host, port))
             return code(ERR_NONE)
+        }
+        Txn(cmd) -> {
+            var extra = [applied]
+            var nextId = -1
+            if cmd is TxnCommand.Init {
+                let n = counterAt(b.db, "mproducer-ids")
+                nextId = if n < 0 { 0 } else { n }
+                extra.add(Change("mproducer-ids".bytes(), intBytes(nextId + 1)))
+            }
+            return binary.encode(b.txns.apply(cmd, nextId, extra, b.offsets))
         }
         Reassign(topic, partition, replicas) -> {
             let t = b.topics.get(topic)

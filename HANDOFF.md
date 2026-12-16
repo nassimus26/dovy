@@ -51,7 +51,7 @@ These come from Nassim MOUALEK (GitHub `nassimus26`), and they hold for every se
 
 - `spec/roadmap.md`, "Implementation status": the source of truth. It has
   one row per step, with a percentage and what is left. Overall on
-  2026-12-15: about 50% (62.6 of 124.4 units). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
+  2026-12-15: about 51% (63.9 of 124.4 units). Phase 4 is done (100%); its quiet-machine gate run is in Phase 7's "Performance in depth" row.
   Since 2026-12-15, Phase 5 "Ecosystem" (named "Proofs of concept"
   until the rename that day) holds every product as a step (5.1 Dovy-DB, 5.2 Dovy-Cache, 5.3 Dovy-Stream,
   5.4 Dovy-AI, 5.5 Dovy-UI); the migration demo is Phase 6, Usable 0.x
@@ -843,8 +843,18 @@ that compares their dumps.
    majority, so rf=2 partitions stop when one replica is lost. Tests:
    `cd stream/broker && dovy test` (librdkafka; needs `librdkafka-dev`),
    `stream/tests/clients.py` against a running broker (kafka-python,
-   confluent-kafka), Kafka 4.4's tools by hand. Left, in order:
-   transactions and `read_committed`, compaction, the flexible versions
+   confluent-kafka), Kafka 4.4's tools by hand. Transactions (`txn.dovy`):
+   the broker is the transaction coordinator, each transactional id's
+   state one Dovy-DB key "x"+id changed by `TxnCommand`s (in a cluster,
+   `MetaCommand.Txn` entries of the metadata group); `EndTxn` writes the
+   markers and completes before answering; partitions track each
+   producer's open transaction (`ProducerState.txnFirst`) for the last
+   stable offset and keep aborted ranges under "A" keys.
+   `stream/tests/transactions.py` checks exactly once with confluent-kafka.
+   The `kafka` package's transaction calls are now resumed with a 1 ms
+   timeout so they never hold a carrier thread (blocking C calls
+   deadlocked tests that run the broker in the same process). Left, in
+   order: compaction, the flexible versions
    and fetch sessions, tiered storage, simulated fault runs, Kafka clients'
    own suites, benchmarks against Kafka (in the cloud).
 

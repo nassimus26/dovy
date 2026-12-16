@@ -2,7 +2,7 @@
 
 The documentation of Dovy-Stream, the event-streaming broker written in Dovy, step 5.3 of the [roadmap](../../spec/roadmap.md). The same pages are on the website at [dovy.cc/dovy-stream](https://dovy.cc/dovy-stream/index.html).
 
-Dovy-Stream is being built. Its broker runs today as one node or as a cluster: Kafka's wire protocol over partitions stored in Dovy-DB and replicated by Raft, with consumer groups, committed offsets, idempotent producers and retention, tested with librdkafka, kafka-python and Kafka's own Java client and tools. Moving replicas when nodes come and go, transactions, compaction and tiered storage are next. The Kafka client for Dovy programs, the `kafka` package, works too. Every page marks what is planned.
+Dovy-Stream is being built. Its broker runs today as one node or as a cluster: Kafka's wire protocol over partitions stored in Dovy-DB and replicated by Raft, with consumer groups, committed offsets, idempotent producers, transactions with exactly once, retention, and replicas that move by themselves when nodes come and go, tested with librdkafka, kafka-python, confluent-kafka and Kafka's own Java client and tools. Compaction and tiered storage are next. The Kafka client for Dovy programs, the `kafka` package, works too. Every page marks what is planned.
 
 | Part | Covers | Status |
 |---|---|---|

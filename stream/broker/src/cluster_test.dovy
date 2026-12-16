@@ -329,3 +329,64 @@ test "the replicas of a node lost for good move to the live nodes" {
         stopNode(r, i)
     }
 }
+
+test "transactions commit across the cluster and survive the loss of their coordinator" {
+    let r = ring("txn")
+    let admin = mustOk(Admin.open(base(r)))
+    mustOk(admin.createTopic("payments", 3, replication = 3))
+    admin.close()
+    for p in 0..<3 {
+        assert soon({ r.servers.any({ it.leads("payments", p) }) })
+    }
+    var settings = base(r)
+    settings["transactional.id"] = "payer"
+    let p1 = mustOk(Producer.open(settings))
+    mustOk(p1.transaction<Unit> {
+        for i in 0..<6 {
+            _ = p1.send("payments", "paid $i", partition = i % 3)?
+        }
+        Ok(())
+    })
+    _ = p1.transaction<Unit> {
+        _ = p1.send("payments", "refused", partition = 0)?
+        Err(KafkaError(-1, "TEST", "abort"))
+    }
+    p1.close()
+    var coordinator = 0
+    for i in 0..<3 {
+        if r.servers[i].coordinates {
+            coordinator = i
+        }
+    }
+    stopNode(r, coordinator)
+    assert soon({ (0..<3).toList().any({ it != coordinator and r.servers[it].coordinates }) }, tries = 1200)
+    var again = base(r, skip = coordinator)
+    again["transactional.id"] = "payer"
+    let p2 = mustOk(Producer.open(again))
+    mustOk(p2.transaction<Unit> {
+        _ = p2.send("payments", "paid 6", partition = 0)?
+        Ok(())
+    })
+    p2.close()
+    var cs = base(r, skip = coordinator)
+    cs["group.id"] = "auditor"
+    cs["auto.offset.reset"] = "earliest"
+    cs["isolation.level"] = "read_committed"
+    cs["session.timeout.ms"] = "6000"
+    cs["heartbeat.interval.ms"] = "300"
+    let c = mustOk(Consumer.open(cs))
+    mustOk(c.subscribe(["payments"]))
+    var seen = List<String>()
+    while seen.count < 8 {
+        let rec = mustOk(c.poll(5s)) ?? break
+        seen.add(rec.text ?? "")
+    }
+    c.close()
+    assert seen.count == 7
+    assert not seen.contains("refused")
+    for i in 0..<3 {
+        if i != coordinator {
+            stopNode(r, i)
+        }
+    }
+}
