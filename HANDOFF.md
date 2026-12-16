@@ -1184,13 +1184,18 @@ that compares their dumps.
    all test files but test_credentials.py (`ls tests/test_*.py`; the
    `tests` dir pulls test_multidb's conftest, which needs pybreaker), certs
    made with openssl in dockers/{standalone,cluster}/tls (CA with
-   keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 958
-   pass on three nodes, 956 on one. Keyspace notifications (notify.dovy),
+   keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 976
+   pass on three nodes, 983 on one (958 and 956 before). Keyspace notifications (notify.dovy),
    MONITOR and CLIENT KILL filters/CLIENT LIST TYPE|ID done since; their
    redis-py tests pass. SCRIPT KILL too (ScriptWatch atomics read
    without the store lock; Interp.step sleeps 0 ms every 65536 steps so
-   other fibers run, since the runtime does not preempt). Left, in
-   order: `cache.invalidate(f)`, another client's suite,
+   other fibers run, since the runtime does not preempt), SLOWLOG,
+   COMMAND key specs (src/key_specs.dovy, generated from Redis 7.4's
+   src/commands/*.json), GETKEYSANDFLAGS, ROLE. Left, in order:
+   `cache.invalidate(f)` (needs a registry from a @Cached function to
+   its cache, in std/cache and both compilers), another client's suite
+   (ioredis cloned in /tmp/ior; auto mode blocked running it, asked
+   Nassim),
    a sync-once-a-second mode for `--dir`, faster writes (runtime
    wake-ups dominate; the Stream lane works on fiber switching).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
