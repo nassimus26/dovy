@@ -1,6 +1,6 @@
 # Status
 
-Dovy-DB is about 98% done (step 5.1 of the [roadmap](../../spec/roadmap.md), checked on 2026-12-15). Everything marked done below is on `main` with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.
+Dovy-DB is about 97% done (step 5.1 of the [roadmap](../../spec/roadmap.md), checked on 2026-12-16). Everything marked done below is on `main` with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.
 
 ## Done
 
