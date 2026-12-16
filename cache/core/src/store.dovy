@@ -675,6 +675,57 @@ pub shared class Store(databases: Int = 16) {
         return gone.count
     }
 
+    // Every key of the given slots, in every database, as DUMP payloads
+    // with their expiry (a slot leaving its group).
+    pub fun exportSlots(slots: Set<Int>, now: Int): List<SlotKey> {
+        var out: List<SlotKey> = []
+        for d in 0..<dbs.count {
+            for k in dbs[d].keys(now) {
+                if slots.contains(keySlot(k)) {
+                    let (o, at) = dbs[d].entry(k, now) ?? continue
+                    out.add(SlotKey(d, k, serialize(o), at))
+                }
+            }
+        }
+        return out
+    }
+
+    // Puts keys exported from another group, replacing what is there; keys
+    // whose time ran out on the way are left out.
+    pub fun importKeys(keys: List<SlotKey>, now: Int): Int {
+        var n = 0
+        for sk in keys {
+            if sk.db >= dbs.count or (sk.at >= 0 and sk.at <= now) {
+                continue
+            }
+            let o = deserialize(sk.payload) ?? continue
+            dbs[sk.db].restore(sk.key, o, sk.at, now)
+            n += 1
+        }
+        touchAll(-1)
+        return n
+    }
+
+    // Deletes every key of the given slots (a slot that left this node).
+    pub fun dropSlots(slots: Set<Int>, now: Int): Int {
+        var n = 0
+        for d in 0..<dbs.count {
+            var gone: List<Bytes> = []
+            for k in dbs[d].keys(now) {
+                if slots.contains(keySlot(k)) {
+                    gone.add(k)
+                }
+            }
+            for k in gone {
+                if dbs[d].delete(k, now) {
+                    n += 1
+                }
+            }
+        }
+        touchAll(-1)
+        return n
+    }
+
     // The keys of `slot` in database `db`, at most `count` (0 for all).
     pub fun keysInSlot(db: Int, slot: Int, count: Int): List<Bytes> {
         var out: List<Bytes> = []
