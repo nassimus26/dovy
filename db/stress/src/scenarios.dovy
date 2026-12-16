@@ -1,0 +1,535 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The scenarios at the edges of the five properties (docs/testing.md):
+//
+// - drops: clients that vanish in the middle of a transaction, holding
+//   row locks, while the others go on. Nothing of theirs may commit, and
+//   every lock they held must come free (no freeze, no deadlock).
+// - ddl: indexes, constraints, tables and storage changed while the bank
+//   runs over the wire. The invariants and the integrity pass must hold.
+// - hot key: every client increments one row. The final value is the
+//   number of acknowledged increments, at every isolation level.
+// - long reader: one repeatable read transaction stays open for the whole
+//   run, reading every account again and again, while a tiny memtable
+//   makes flushes and compactions run all the time. Each of its reads
+//   gives the same balances, and they add up.
+// - backup: hot backups taken during the load restore to a database
+//   whose accounts add up and that holds every commit acknowledged before
+//   the backup began.
+
+import sql
+import sql.{SqlValue}
+import postgres
+import postgres.{Connection, PgDriver}
+import dovydb.*
+import dovydb_server.{PgServer}
+import os
+
+pub value EdgeConfig(
+    pub clients: Int = 16,
+    pub accounts: Int = 100,
+    pub duration: Duration = 3s,
+    pub level: Isolation = Isolation.ReadCommitted,
+    pub seed: Int = 1,
+)
+
+// The ids of transfers whose client vanished before its commit.
+shared class Dropped() {
+    var ids: Set<Int> = Set()
+
+    internal fun add(id: Int) {
+        ids.add(id)
+    }
+
+    internal fun all(): Set<Int> = ids
+}
+
+// A client that locks two accounts, writes the transfer, then closes its
+// connection instead of committing.
+internal fun dropOne(port: Int, c: EdgeConfig, rng: Rng, transfers: Transfers, dropped: Dropped, stats: Stats) {
+    let conn = match Connection.open(postgres.Config(host = "127.0.0.1", port = port, tls = postgres.TlsMode.Disable)) {
+        Ok(x) -> x
+        Err(_) -> {
+            stats.count("connections refused")
+            return
+        }
+    }
+    let db = sql.Database(PgDriver(conn))
+    let a = rng.next(c.accounts)
+    var b = rng.next(c.accounts - 1)
+    if b >= a {
+        b += 1
+    }
+    let tid = transfers.take(a, b, 1)
+    dropped.add(tid)
+    let steps = [
+        "begin",
+        "select balance from accounts where id = $a for update",
+        "select balance from accounts where id = $b for update",
+        "update accounts set balance = balance - 1 where id = $a",
+        "update accounts set balance = balance + 1 where id = $b",
+        "insert into transfers values ($tid, $a, $b, 1)",
+    ]
+    // Vanish after a random step: holding no lock, one, or both, with
+    // writes made or not.
+    let upTo = 1 + rng.next(steps.count)
+    for s in steps.take(upTo) {
+        match db.execute(s) {
+            Ok(_) -> {}
+            Err(e) -> {
+                stats.count(abortKind(e) ?? "dropper errors")
+                break
+            }
+        }
+    }
+    conn.close()
+    stats.count("clients vanished mid-transaction")
+}
+
+// Clients that vanish mid-transaction beside clients that do not.
+pub fun drops(dir: String, c: EdgeConfig): Report {
+    let stats = Stats()
+    let settings = "${isolationLabel(c.level)}, ${c.clients} clients and ${c.clients / 2} that vanish, ${c.accounts} accounts, seed ${c.seed}"
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("open: ${e.message}")
+            return reportOf("vanishing clients", settings, stats, now())
+        }
+    }
+    let server = match PgServer.start(db) {
+        Ok(s) -> s
+        Err(e) -> {
+            stats.failure("server: ${e.detail}")
+            return reportOf("vanishing clients", settings, stats, now())
+        }
+    }
+    let admin = connectTo(server.port).ok() ?? fail("connect")
+    match createBank(admin, c.accounts, 1000) {
+        Ok(_) -> {}
+        Err(e) -> stats.failure("create: ${e.detail}")
+    }
+    let transfers = Transfers()
+    let dropped = Dropped()
+    let start = now()
+    let deadline = start + c.duration.nanos
+    let side = TaskScope()
+    for d in 0..<(c.clients / 2) {
+        let seed = c.seed * 7727 + d
+        side.spawn {
+            let rng = Rng.seeded(seed)
+            while now() < deadline {
+                dropOne(server.port, c, rng, transfers, dropped, stats)
+            }
+        }
+    }
+    let wire = WireConfig(accounts = c.accounts, clients = c.clients, auditors = 2, duration = c.duration, level = c.level, seed = c.seed)
+    wireClients(server.port, wire, transfers, stats, deadline, { db.locks.describe() })
+    let watch = watchdog(stats, 30s, side, { db.locks.describe() })
+    watch.join(side)
+    watch.close()
+    let report = reportOf("vanishing clients", settings, stats, start)
+    // Nothing of a vanished client committed.
+    match admin.query("select id from transfers") {
+        Ok(r) -> {
+            let gone = dropped.all()
+            for row in r.rows {
+                let id = intOf(row[0])
+                if gone.contains(id) {
+                    stats.failure("transfer $id of a client that vanished before its commit is in the table")
+                }
+            }
+        }
+        Err(e) -> stats.failure("reading transfers: ${e.detail}")
+    }
+    checkBank(admin, c.accounts, 1000, transfers, stats, "at the end")
+    // Every lock a vanished client held is free: a new transaction takes
+    // them all without waiting.
+    let ok = admin.execute("begin").ok() != null and admin.query("select id from accounts for update nowait").ok() != null
+    _ = admin.execute("rollback")
+    if not ok {
+        stats.failure("rows are still locked once every client is gone: ${db.locks.describe()}")
+    }
+    integrityOf(db, stats, "at the end")
+    server.close()
+    db.close()
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}
+
+// The schema changes the ddl scenario cycles through, each with the
+// statement that undoes it.
+internal fun ddlSteps(n: Int): List<String> {
+    let only = os.env("DOVYDB_DDL_ONLY") ?? ""
+    let all = [
+        "create index transfers_src on transfers (src)",
+        "alter table accounts add constraint not_negative check (balance >= 0)",
+        "create table scratch_$n (id int primary key, note text unique)",
+        "insert into scratch_$n values (1, 'a'), (2, 'b')",
+        "drop index transfers_src",
+        "alter table transfers set storage = columns",
+        "alter table accounts drop constraint not_negative",
+        "drop table scratch_$n",
+        "alter table transfers set storage = rows",
+        "alter table accounts set storage = columns",
+        "alter table accounts set storage = rows",
+    ]
+    if only == "" {
+        return all
+    }
+    return all.filter { s -> only.split(",").any({ s.contains(it) }) }
+}
+
+// The bank over the wire while another connection changes the schema.
+pub fun ddl(dir: String, c: EdgeConfig): Report {
+    let stats = Stats()
+    let settings = "${isolationLabel(c.level)}, ${c.clients} connections, ${c.accounts} accounts, schema changes all along, seed ${c.seed}"
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("open: ${e.message}")
+            return reportOf("schema changes under load", settings, stats, now())
+        }
+    }
+    let server = match PgServer.start(db) {
+        Ok(s) -> s
+        Err(e) -> {
+            stats.failure("server: ${e.detail}")
+            return reportOf("schema changes under load", settings, stats, now())
+        }
+    }
+    let admin = connectTo(server.port).ok() ?? fail("connect")
+    match createBank(admin, c.accounts, 1000) {
+        Ok(_) -> {}
+        Err(e) -> stats.failure("create: ${e.detail}")
+    }
+    let transfers = Transfers()
+    let start = now()
+    let deadline = start + c.duration.nanos
+    let side = TaskScope()
+    side.spawn {
+        let conn = connectTo(server.port).ok() ?? fail("connect")
+        var n = 0
+        while now() < deadline {
+            for s in ddlSteps(n) {
+                // A change refused by a lock or a conflict is tried again;
+                // anything else is a failure.
+                var tries = 0
+                while tries < 50 {
+                    match conn.execute(s) {
+                        Ok(_) -> {
+                            stats.count("schema changes")
+                            break
+                        }
+                        Err(e) -> {
+                            let kind = abortKind(e) ?? {
+                                stats.failure("schema change `$s`: ${e.detail}")
+                                tries = 50
+                                "errors"
+                            }
+                            stats.count("schema changes retried ($kind)")
+                            tries += 1
+                            sleep(5ms)
+                        }
+                    }
+                }
+            }
+            n += 1
+        }
+    }
+    let wire = WireConfig(accounts = c.accounts, clients = c.clients, auditors = 2, duration = c.duration, level = c.level, seed = c.seed)
+    wireClients(server.port, wire, transfers, stats, deadline, { db.locks.describe() })
+    let watch = watchdog(stats, 60s, side, { db.locks.describe() })
+    watch.join(side)
+    watch.close()
+    let report = reportOf("schema changes under load", settings, stats, start)
+    checkBank(admin, c.accounts, 1000, transfers, stats, "at the end")
+    integrityOf(db, stats, "at the end")
+    server.close()
+    db.close()
+    // And after a restart, from the log and the files alone.
+    integrity(dir, stats, "after reopening")
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}
+
+// The acknowledged increments of the hot key.
+shared class Acks() {
+    var n = 0
+
+    internal fun add() {
+        n += 1
+    }
+
+    internal fun count(): Int = n
+}
+
+internal fun incrementOnce(t: Transaction, key: Bytes, level: Isolation): Result<Unit, DbError> {
+    if level == Isolation.ReadCommitted {
+        t.lockRow("hot", key, RowLock.NoKeyUpdate)?
+    }
+    let v = (t.get(key)?)?.decodeUtf8()?.toInt() ?? -1
+    t.put(key, "${v + 1}".bytes())?
+    return Ok(Unit)
+}
+
+internal fun sumOf(xs: List<Int>): Int {
+    var s = 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+// Every client increments one row.
+pub fun hotKey(dir: String, c: EdgeConfig): Report {
+    let stats = Stats()
+    let settings = "${isolationLabel(c.level)}, ${c.clients} clients, one row, seed ${c.seed}"
+    let db = match Database.open(dir) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("open: ${e.message}")
+            return reportOf("hot key", settings, stats, now())
+        }
+    }
+    let key = "hot".bytes()
+    _ = db.transact<Unit> { t ->
+        t.put(key, "0".bytes())?
+        Ok(Unit)
+    }
+    let acks = Acks()
+    let start = now()
+    let deadline = start + c.duration.nanos
+    let scope = TaskScope()
+    for _ in 0..<c.clients {
+        scope.spawn {
+            while now() < deadline {
+                let began = now()
+                let t = db.begin(c.level)
+                let step = incrementOnce(t, key, c.level)
+                let r = match step {
+                    Ok(_) -> t.commit()
+                    Err(e) -> {
+                        t.rollback()
+                        Err(e)
+                    }
+                }
+                match r {
+                    Ok(_) -> {
+                        acks.add()
+                        stats.latency(now() - began)
+                        stats.count("increments")
+                    }
+                    Err(e) -> stats.count(expected(e) ?? {
+                        stats.failure("increment: ${e.message}")
+                        "errors"
+                    })
+                }
+            }
+        }
+    }
+    let watch = watchdog(stats, 30s, scope, { db.locks.describe() })
+    watch.join(scope)
+    watch.close()
+    let report = reportOf("hot key", settings, stats, start)
+    let t = db.begin(Isolation.RepeatableRead)
+    let final = (t.get(key).ok() ?? null)?.decodeUtf8()?.toInt() ?? -1
+    t.rollback()
+    if final != acks.count() {
+        stats.failure("the row holds $final after ${acks.count()} acknowledged increments")
+    }
+    db.close()
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}
+
+// The accounts, opened at 1000 each.
+internal fun openAccounts(db: Database, accounts: Int) {
+    var i = 0
+    while i < accounts {
+        let t = db.begin()
+        let end = min(accounts, i + 1000)
+        for j in i..<end {
+            _ = t.put(numbered("acct/", j), "1000".bytes())
+        }
+        _ = t.commit()
+        i = end
+    }
+}
+
+// Every balance, read in `t`, or null after a failure.
+internal fun readAll(t: Transaction, accounts: Int, stats: Stats, what: String): List<Int>? {
+    let rows = match t.scan("acct/".bytes(), "acct0".bytes()) {
+        Ok(r) -> r
+        Err(e) -> {
+            stats.failure("$what: ${e.message}")
+            return null
+        }
+    }
+    if rows.count != accounts {
+        stats.failure("$what: ${rows.count} accounts, not $accounts")
+        return null
+    }
+    return rows.map({ (_, v) -> balanceOf(v) ?? -1 })
+}
+
+// One repeatable read transaction open for the whole run, beside writers,
+// with flushes and compactions all along.
+pub fun longReader(dir: String, c: EdgeConfig): Report {
+    let stats = Stats()
+    let settings = "${c.clients} writers, ${c.accounts} accounts, 16 KiB memtable, seed ${c.seed}"
+    let db = match Database.open(dir, Options(memtableBytes = 16384, maxTables = 2)) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("open: ${e.message}")
+            return reportOf("long reader", settings, stats, now())
+        }
+    }
+    openAccounts(db, c.accounts)
+    let total = c.accounts * 1000
+    let ledger = Ledger(c.accounts)
+    let bank = BankConfig(accounts = c.accounts, clients = c.clients, mode = BankMode.Serializable, seed = c.seed)
+    let start = now()
+    let deadline = start + c.duration.nanos
+    let scope = TaskScope()
+    for w in 0..<c.clients {
+        let seed = c.seed * 1000003 + w
+        scope.spawn {
+            let rng = Rng.seeded(seed)
+            while now() < deadline {
+                _ = transfer(db, bank, rng, stats, ledger)
+            }
+        }
+    }
+    scope.spawn {
+        let t = db.begin(Isolation.RepeatableRead)
+        let first = readAll(t, c.accounts, stats, "the long reader's first read") ?? return
+        if sumOf(first) != total {
+            stats.failure("the long reader's first read sums to ${sumOf(first)}, not $total")
+        }
+        while now() < deadline {
+            sleep(50ms)
+            let again = readAll(t, c.accounts, stats, "the long reader") ?? break
+            stats.count("long reads")
+            if again != first {
+                stats.failure("the long reader's snapshot changed under it")
+                break
+            }
+        }
+        t.rollback()
+    }
+    let watch = watchdog(stats, 30s, scope, { db.locks.describe() })
+    watch.join(scope)
+    watch.close()
+    let report = reportOf("long reader", settings, stats, start)
+    let t = db.begin(Isolation.RepeatableRead)
+    let now = readAll(t, c.accounts, stats, "at the end") ?? []
+    t.rollback()
+    let deltas = ledger.all()
+    for k in 0..<now.count {
+        if now[k] != 1000 + deltas[k] {
+            stats.failure("account $k holds ${now[k]}; the acknowledged transfers give ${1000 + deltas[k]}")
+            break
+        }
+    }
+    db.close()
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}
+
+// Hot backups during the load, each restored and checked.
+pub fun backups(dir: String, c: EdgeConfig): Report {
+    let stats = Stats()
+    let settings = "${c.clients} writers, ${c.accounts} accounts, 64 KiB memtable, seed ${c.seed}"
+    let db = match Database.open(dir, Options(memtableBytes = 65536, maxTables = 3)) {
+        Ok(d) -> d
+        Err(e) -> {
+            stats.failure("open: ${e.message}")
+            return reportOf("hot backups under load", settings, stats, now())
+        }
+    }
+    openAccounts(db, c.accounts)
+    let total = c.accounts * 1000
+    let ledger = Ledger(c.accounts)
+    let bank = BankConfig(accounts = c.accounts, clients = c.clients, mode = BankMode.Serializable, seed = c.seed)
+    let start = now()
+    let deadline = start + c.duration.nanos
+    let scope = TaskScope()
+    for w in 0..<c.clients {
+        let seed = c.seed * 1000003 + w
+        scope.spawn {
+            let rng = Rng.seeded(seed)
+            while now() < deadline {
+                _ = transfer(db, bank, rng, stats, ledger)
+            }
+        }
+    }
+    scope.spawn {
+        var n = 0
+        var base: String? = null
+        while now() < deadline {
+            sleep(Duration(c.duration.nanos / 5))
+            // A mark acknowledged before the backup begins must be in it.
+            let mark = numbered("mark/", n)
+            let marked = db.transact<Unit> { t ->
+                t.put(mark, "$n".bytes())?
+                Ok(Unit)
+            }
+            match marked {
+                Ok(_) -> {}
+                Err(e) -> {
+                    stats.failure("mark $n: ${e.message}")
+                    continue
+                }
+            }
+            let to = "$dir-backup-$n"
+            // Every other backup is incremental on the one before.
+            let made = db.backup(to, base = if n % 2 == 1 { base } else { null })
+            match made {
+                Ok(_) -> stats.count("backups")
+                Err(e) -> {
+                    stats.failure("backup $n: ${e.message}")
+                    n += 1
+                    continue
+                }
+            }
+            base = to
+            let into = "$dir-restored-$n"
+            match restoreBackup(to, into) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    stats.failure("restore of backup $n: ${e.message}")
+                    n += 1
+                    continue
+                }
+            }
+            match Database.open(into) {
+                Ok(r) -> {
+                    let t = r.begin(Isolation.RepeatableRead)
+                    let got = readAll(t, c.accounts, stats, "restored backup $n")
+                    let hasMark = (t.get(mark).ok() ?? null) != null
+                    t.rollback()
+                    r.close()
+                    if got != null {
+                        let sum = sumOf(got)
+                        if sum != total {
+                            stats.failure("restored backup $n sums to $sum, not $total")
+                        }
+                        if got.any({ it < 0 }) {
+                            stats.failure("restored backup $n holds a negative balance")
+                        }
+                    }
+                    if not hasMark {
+                        stats.failure("restored backup $n lacks the mark committed before it began")
+                    }
+                    stats.count("restores checked")
+                }
+                Err(e) -> stats.failure("the restore of backup $n does not open: ${e.message}")
+            }
+            n += 1
+        }
+    }
+    let watch = watchdog(stats, 60s, scope, { db.locks.describe() })
+    watch.join(scope)
+    watch.close()
+    let report = reportOf("hot backups under load", settings, stats, start)
+    db.close()
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}

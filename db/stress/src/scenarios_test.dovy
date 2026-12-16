@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovydb.*
+
+fun show(r: Report) {
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+}
+
+@Timeout(300s)
+test "clients that vanish mid-transaction commit nothing and leave no lock behind" {
+    let r = drops(freshDir("t-drops"), EdgeConfig(clients = 8, accounts = 30, duration = 3s))
+    show(r)
+    assert r.ok
+    assert r.counters["clients vanished mid-transaction"] ?? 0 > 10
+}
+
+@Timeout(300s)
+test "indexes, constraints, tables and storage changed under load keep the bank and the integrity pass" {
+    let r = ddl(freshDir("t-ddl"), EdgeConfig(clients = 8, accounts = 30, duration = 3s))
+    show(r)
+    assert r.ok
+    assert r.counters["schema changes"] ?? 0 > 9
+}
+
+@Timeout(300s)
+test "a hot row incremented by every client holds the number of acknowledged increments, at every level" {
+    for level in [Isolation.Serializable, Isolation.RepeatableRead, Isolation.ReadCommitted] {
+        let r = hotKey(freshDir("t-hot"), EdgeConfig(clients = 16, duration = 2s, level = level))
+        show(r)
+        assert r.ok
+        assert r.counters["increments"] ?? 0 > 10
+    }
+}
+
+@Timeout(300s)
+test "a long repeatable read keeps its snapshot through flushes and compactions" {
+    let r = longReader(freshDir("t-long"), EdgeConfig(clients = 8, accounts = 200, duration = 3s))
+    show(r)
+    assert r.ok
+    assert r.counters["long reads"] ?? 0 > 5
+}
+
+@Timeout(300s)
+test "hot backups taken under load restore to a consistent database holding every earlier commit" {
+    let r = backups(freshDir("t-backup"), EdgeConfig(clients = 8, accounts = 200, duration = 5s))
+    show(r)
+    assert r.ok
+    assert r.counters["restores checked"] ?? 0 >= 3
+}
