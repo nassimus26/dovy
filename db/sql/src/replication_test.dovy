@@ -86,6 +86,9 @@ test "publications are versioned contracts, granted to roles; subscriptions are 
     ok(s, "drop publication customers version 1")
     assert q(s, "select version from dovy_publications") == ["2"]
     ok(s, "create subscription billing_customers from 'postgresql://billing_sync@accounts:5432/accounts' publication customers version 2 into customers_copy (key id) as select id, upper(name) as name from customers with (on_row_error = 'quarantine')")
+    // What `@Replicated` types run at startup: created once.
+    ok(s, "create subscription if not exists billing_customers from 'x' publication customers version 2 into other_copy (key id) as select id from customers")
+    assert q(s, "select count(*) from dovy_replications where name = 'billing_customers'") == ["1"]
     assert code(s, "create subscription bad from 'x' publication customers version 2 into c2 as select c.id from customers c join other o on o.id = c.id") == "0A000"
     ok(s, "alter subscription billing_customers pause")
     ok(s, "refresh subscription billing_customers")

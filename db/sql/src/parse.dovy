@@ -1754,7 +1754,7 @@ internal fun guardOf(sql: String, toks: List<Tok>, starts: List<Int>): Statement
         let b = sql.bytes()
         let text = (b.slice(0, starts[i]).decodeUtf8() ?? "") + (b.slice(starts[nameAt], b.count).decodeUtf8() ?? "")
         let kind = wordAt(toks, 1)
-        return Statement.Guarded(if kind == "replication" { "replication:$name" } else { name }, create, text)
+        return Statement.Guarded(if kind == "replication" or kind == "subscription" { "$kind:$name" } else { name }, create, text)
     }
     return null
 }
@@ -1805,6 +1805,10 @@ internal fun createReplication(p: Parser): Result<Statement, SqlError> {
         }
     }
     p.expectWord("into")?
+    // A topic of Dovy-Stream (or any Kafka cluster): `into topic name`.
+    if not local and (target.startsWith("dovy-stream://") or target.startsWith("kafka://")) {
+        p.expectWord("topic")?
+    }
     let table = p.name()?
     var key = List<String>()
     if p.eatSym("(") {
