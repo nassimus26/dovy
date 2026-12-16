@@ -133,11 +133,12 @@ pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
         c_side(&path, &mut bytes);
     }
     if let Some(root) = &unit.root {
-        for name in ["dovy.toml", "dovy.lock"] {
-            let p = root.join(name);
-            bytes.extend_from_slice(format!("\n{name}\n").as_bytes());
-            bytes.extend_from_slice(&std::fs::read(&p).unwrap_or_default());
-        }
+        bytes.extend_from_slice(b"\ndovy.toml\n");
+        bytes.extend_from_slice(&std::fs::read(root.join("dovy.toml")).unwrap_or_default());
+        // The pins as this project sees them: in a workspace, another
+        // member's foreign artifacts change nothing here.
+        bytes.extend_from_slice(b"\ndovy.lock\n");
+        bytes.extend_from_slice(crate::lockfile::read(root).unwrap_or_default().as_bytes());
     }
     let digest = dovy_pkg::hex_digest(&bytes);
     let name = dovy_pkg::hex_digest(exe.display().to_string().as_bytes());

@@ -266,7 +266,19 @@ pdf     = { git = "github.com/acme/pdf", version = "1.0", link = "dynamic", load
 members = ["api", "worker", "shared"]
 ```
 
-A workspace builds several projects together with one lock file and one build cache. Each member's outputs stay in its own `target/`; what the compiler keeps to build faster next time, the machine code of each function by its content, is kept once in `target/` at the workspace's root, so code that several members have in common, their shared packages and what they use of the standard library, is compiled once.
+A workspace builds several projects together with one lock file and one build cache.
+
+**One lock file.** `dovy.lock` is at the workspace's root, beside the `dovy.toml` that declares the members, and pins what all of them depend on; a member has none of its own, and one found beside a member is not read. Whichever member a command is run for, and from whichever directory, the same file is read and kept:
+
+- **The members agree.** A package that several members depend on is locked at one version, the newest that every member's requirements accept, so a library is the same code in every program of the workspace. When no version satisfies them all (one member wants `=1.0.0`, another `=1.1.0`), each keeps a version of its own and the file holds both.
+- **It moves only when asked.** Adding a member, or a dependency to a member, keeps every version already locked and adds what is new. `dovy update` in a member moves what that member depends on, as far as the other members' requirements allow.
+- **It holds nothing unused.** A package that no member depends on any more leaves the file the next time a member is built.
+- **Local packages** are written by their path from the workspace's root (`path+db/core`), whichever member names them.
+- **Foreign libraries** (12.11) are locked for the member that declares them: their `[[foreign]]` entries carry `member = "apps/api"`, the member's path from the root, since two members may pin different interpreters or different versions of a C library.
+- **Moving to it.** The first build of a workspace whose members have lock files of their own starts from the versions those files pin, writes the workspace's file, and names the members' files, which can then be removed.
+- A member built on a machine where the root is absent (its directory alone was copied) is a project of its own again, with a lock file of its own.
+
+**One build cache.** Each member's outputs stay in its own `target/`; what the compiler keeps to build faster next time, the machine code of each function by its content, is kept once in `target/` at the workspace's root, so code that several members have in common, their shared packages and what they use of the standard library, is compiled once.
 
 Groups name sets of members, so one repository can hold a core and packages built only when asked for:
 
@@ -293,7 +305,8 @@ Members are built and checked several at once, one for each processor unless `--
     - Each member builds as if built alone, so a member outside the group is built as a dependency. A package without `src/main.dovy` is checked rather than linked.
     - This repository's `dovy.toml` declares one group per module (`drivers`, `kafka`, `keystores`, `db`, `ui`, `ai`), and `build.sh` builds the compiler (`core`) and then the modules named, tests them with `--test`, and lists them with `--list`. `DOVY_MODULES` limits which modules `cargo test` covers, and a test checks that each module's packages depend only on `core` and the modules it declares.
     - One build cache at the workspace's root, shared by the members and safe for members built at once (entries are named by their content and put in place by renaming). Two programs of this repository's database have 4,024 of their 13,769 compiled functions in common.
-  - Not yet: one lock file for the whole workspace (each member keeps its own), and `dovy test` over several members at once (its members are tested one after the other, each with its own `--jobs`).
+    - One lock file at the workspace's root for all members: one version of a shared package wherever the requirements allow, unused entries removed, foreign entries by member, members' older lock files taken as the starting point. This repository's 16 member lock files became one.
+  - Not yet: `dovy test` over several members at once (its members are tested one after the other, each with its own `--jobs`).
 
 ## 12.7 Features and conditional compilation
 

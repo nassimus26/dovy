@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{BillOptions, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, BuildUnit, Fetching}
+import driver.{BillOptions, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked}
@@ -370,6 +370,7 @@ fun buildSelected(request: BuildRequest, args: List<String>): Result<List<String
     if request.outputGiven and members.count > 1 {
         return Err("`-o` names one output; build one member with `-p`")
     }
+    settleWorkspace(members, fetching(request.offline, request.target))
     let jobs = memberJobs(request.jobs, members.count)
     if jobs > 1 {
         // Each member says what it built.
@@ -679,7 +680,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
         // The records name what the bill lists of each package, the lock
         // file, the command and the date given.
         if billed != "none" or provenance {
-            var recorded = [fingerprint, billed, "$provenance", request.command.join("\n"), os.env("SOURCE_DATE_EPOCH") ?? "-", fs.readText(fs.join(unit.root, "dovy.lock")).ok() ?? "-"]
+            var recorded = [fingerprint, billed, "$provenance", request.command.join("\n"), os.env("SOURCE_DATE_EPOCH") ?? "-", readLockOf(unit.root) ?? "-"]
             for scope in unit.scopes {
                 recorded.add("${scope.declared} ${scope.version} ${scope.source} ${scope.commit} ${scope.checksum} ${scope.license}")
             }
@@ -1290,6 +1291,7 @@ internal fun checkCommand(args: List<String>): Int {
             printError("error: `dovy check --watch` follows one program; choose a member of the workspace with `-p`")
             return 1
         } else {
+            settleWorkspace(all, fetching(request.offline, request.target))
             let jobs = memberJobs(request.jobs, all.count)
             if jobs > 1 {
                 match membersEach(all, jobs, args, "Checking") {
