@@ -35,3 +35,16 @@ test "the ORM's @Version save, bulk update, soft delete, tenants and audit stamp
     assert r.counters["notes soft-deleted"] ?? 0 > 0
     assert r.counters["tasks written"] ?? 0 > 0
 }
+
+@Timeout(300s)
+test "@History keeps one version per acknowledged write and none for a refused one, the cache reads back its own writes, and sealed fields stay sealed, under many clients" {
+    let r = ormHistory(freshDir("t-orm-history"), OrmConfig(clients = 8, accounts = 4, duration = 3s))
+    print(r.line())
+    for f in r.failures {
+        print("  $f")
+    }
+    assert r.ok
+    assert r.counters["history saves"] ?? 0 > 20
+    assert r.counters["stale saves refused and retried"] ?? 0 > 0
+    assert r.counters["asOf reads checked"] ?? 0 > 0
+}

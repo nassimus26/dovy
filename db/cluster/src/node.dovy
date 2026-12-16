@@ -1868,9 +1868,25 @@ pub shared class ClusterDatabase(
                 }
             }
         }
+        // Keys of the other ranges this node holds stay: a local bounds of
+        // this range from before a split it missed is wider than the range
+        // now, and its rows past the split belong to the new range, which
+        // this node may hold too.
+        var others = List<RangeDef>()
+        let g = "Q/g/".bytes()
+        for (_, v) in t.scan(g, upTo(g)).ok() ?? [] {
+            let o = binary.decode<RangeDef>(v).ok() ?? continue
+            if o.id != range {
+                others.add(o)
+            }
+        }
         for def in defs {
             for span in rangeSpans(def) {
                 for (k, _) in t.scan(span.0, span.1).ok() ?? [] {
+                    let user = userKeyOf(k)
+                    if user != null and others.any({ it.holds(user) }) {
+                        continue
+                    }
                     _ = t.delete(k)
                 }
             }
@@ -2325,8 +2341,12 @@ internal fun rangeSpans(def: RangeDef): List<(Bytes, Bytes)> {
     for prefix in ["Q/s/${def.id}/", "Q/t/${def.id}/"] {
         out.add((prefix.bytes(), upTo(prefix.bytes())))
     }
+    // These two keys alone: a scan up to `upTo(k)` would also take the
+    // keys of every range whose id starts with the same digits ("Q/g/1"
+    // up to "Q/g/1\xff" holds "Q/g/1009350453"), so a copy of range 1
+    // dropped or overwrote other ranges' bounds.
     for k in [boundsKey(def.id), baseKey(def.id)] {
-        out.add((k, upTo(k)))
+        out.add((k, k.add(Bytes.of([0]))))
     }
     return out
 }
@@ -2722,4 +2742,24 @@ internal fun idsOf(s: Set<Int>): List<Int> {
         out.add(x)
     }
     return out.sorted()
+}
+
+// The key of the rows a local key is about: a row (`U/<key>`), a write
+// intent (`Q/i/<hex key>`) or a read intent (`Q/r/<hex key>/<txn>`); null
+// for the keys of a range itself (its bounds, records, span intents).
+internal fun userKeyOf(k: Bytes): Bytes? {
+    let text = k.decodeUtf8()
+    if k.count >= 2 and Int(k[0]) == 85 and Int(k[1]) == 47 {
+        return k.slice(2, k.count)
+    }
+    let t = text ?? return null
+    if t.startsWith("Q/i/") {
+        return Bytes.fromHex(t.drop(4))
+    }
+    if t.startsWith("Q/r/") {
+        let rest = t.drop(4)
+        let hex = rest.split("/")[0]
+        return Bytes.fromHex(hex)
+    }
+    return null
 }

@@ -1316,3 +1316,13 @@ test "a hot pair of rows on two ranges, written in opposite orders from every no
     assert soon { totalOf(r.dbs[2], ["ant", "zoo"]) == 2000 }
     stop(r)
 }
+
+test "a range's local keys take its own bounds, not those of the ranges whose ids start with the same digits" {
+    let spans = rangeSpans(RangeDef(1, ck("a"), ck("m"), [1]))
+    let inside = { k: Bytes -> spans.any({ s -> compareKeys(k, s.0) >= 0 and compareKeys(k, s.1) < 0 }) }
+    assert inside(boundsKey(1))
+    assert inside(baseKey(1))
+    assert not inside(boundsKey(1009350453))
+    assert not inside(baseKey(135754741))
+    assert not inside(boundsKey(10))
+}

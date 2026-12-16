@@ -164,6 +164,9 @@ fun main(args: List<String>): Result<Unit> {
     if what == "orm-features" or what == "edges" or what == "all" {
         ok = emit(ormFeatures(freshDir("orm-features"), OrmConfig(clients = edge.clients, accounts = max(10, edge.accounts / 4), duration = edge.duration, seed = edge.seed)), json) and ok
     }
+    if what == "orm-history" or what == "edges" or what == "all" {
+        ok = emit(ormHistory(freshDir("orm-history"), OrmConfig(clients = edge.clients, accounts = 6, duration = edge.duration, seed = edge.seed)), json) and ok
+    }
     if what == "disk" or what == "all" {
         ok = emit(diskFaults(DiskConfig(rounds = a.int("rounds", 12), clients = a.int("clients", 6), accounts = a.int("accounts", 16), writeError = f64(a.int("write-errors-per-mille", 10)) / 1000.0, readError = f64(a.int("read-errors-per-mille", 2)) / 1000.0, fullEvery = a.int("full-every", 3), seed = seed)), json) and ok
     }
