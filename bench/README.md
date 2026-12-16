@@ -100,3 +100,14 @@ xychart-beta horizontal
 | inventory | 159.1 | 80.2 | 99.2 | 166.1 | 113.6 | 164.3 | 367.1 | 312.0 | 353.4 | 279.8 | 345.3 |
 
 </details>
+
+## Dovy-AI against PyTorch and scikit-learn
+
+The [AI suite](ai/README.md) trains a multilayer perceptron, a convolutional image classifier and a small transformer language model written with Dovy's `ml` package beside their PyTorch 2.15.0 originals, on the same data, on the same 4-core cloud machine (16 December 2026; full report in [`results/`](results/2026-12-16-ai-cpu-linux-x64.md)). **Dovy loses on speed today: PyTorch on one thread takes 0.34x of Dovy's step time on the perceptron, 0.19x on the image classifier and 0.18x on the language model, and less again on every core.** Dovy's peak memory is 14 to 20 times smaller (39 to 210 MB against about 800 MB), and its first step is ready without loading a Python runtime. Since the first run of 15 December, Dovy's own packed matrix products (AVX-512 kernels on every core) and vector `exp`, `tanh` and GELU took the perceptron's step from 12.9 to 6.3 ms and the language model's from 185 to 80 ms. What is left on the CPU: convolution's unfolding and pooling are still scalar loops, and nothing is fused yet (MLIR).
+
+<p align="center"><img alt="PyTorch's training step time relative to Dovy's" src="../assets/bench/ai-step-time.svg" width="760"></p>
+<p align="center"><img alt="PyTorch's peak memory relative to Dovy's" src="../assets/bench/ai-memory.svg" width="760"></p>
+
+The native [`learn`](../ai/docs/classical-machine-learning.md) package against scikit-learn 1.10.0, fitting the same models on the same data with the same parameters ([`ai/learn`](ai/README.md), [report](results/2026-12-16-learn-cpu-linux-x64.md)): the held-out scores agree, and the fit times are close, linear models and single trees within 0.8x to 1.6x, k-means 0.5x to 0.7x, and random forests at 0.5x to 0.75x of Dovy's time, where scikit-learn's Cython tree builder is still twice as fast.
+
+<p align="center"><img alt="scikit-learn's fit time relative to Dovy's learn" src="../assets/bench/learn-fit-time.svg" width="760"></p>

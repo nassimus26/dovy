@@ -1,0 +1,182 @@
+{
+  "date": "2026-12-16",
+  "machine": "Linux x86_64, 4 cores",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "dovy_cpu": "native",
+  "cores": 4,
+  "versions": {
+    "dovy": "dovy 0.1.1",
+    "scikit_learn": "1.10.0",
+    "python": "3.13.18"
+  },
+  "models": [
+    {
+      "title": "LinearRegression",
+      "results": {
+        "scikit-learn, 1 thread": {
+          "fit_ms": 2.95,
+          "score": 0.9995
+        },
+        "Dovy, 1 thread": {
+          "fit_ms": 2.6071929999999996,
+          "score": 0.9994579077182095
+        },
+        "scikit-learn, 4 threads": {
+          "fit_ms": 2.54,
+          "score": 0.9995
+        },
+        "Dovy, 4 threads": {
+          "fit_ms": 1.6143939999999999,
+          "score": 0.9994579077182095
+        }
+      }
+    },
+    {
+      "title": "Ridge",
+      "results": {
+        "scikit-learn, 1 thread": {
+          "fit_ms": 2.4,
+          "score": 0.9995
+        },
+        "Dovy, 1 thread": {
+          "fit_ms": 2.577533,
+          "score": 0.9994578868727358
+        },
+        "scikit-learn, 4 threads": {
+          "fit_ms": 1.36,
+          "score": 0.9995
+        },
+        "Dovy, 4 threads": {
+          "fit_ms": 1.5786229999999999,
+          "score": 0.9994578868727358
+        }
+      }
+    },
+    {
+      "title": "LogisticRegression",
+      "results": {
+        "scikit-learn, 1 thread": {
+          "fit_ms": 14.38,
+          "score": 0.7967
+        },
+        "Dovy, 1 thread": {
+          "fit_ms": 15.54394,
+          "score": 0.7966666666666666
+        },
+        "scikit-learn, 4 threads": {
+          "fit_ms": 10.01,
+          "score": 0.7967
+        },
+        "Dovy, 4 threads": {
+          "fit_ms": 10.255336999999999,
+          "score": 0.7966666666666666
+        }
+      }
+    },
+    {
+      "title": "DecisionTreeClassifier",
+      "results": {
+        "scikit-learn, 1 thread": {
+          "fit_ms": 88.69,
+          "score": 0.796
+        },
+        "Dovy, 1 thread": {
+          "fit_ms": 98.426773,
+          "score": 0.7946666666666666
+        },
+        "scikit-learn, 4 threads": {
+          "fit_ms": 85.84,
+          "score": 0.796
+        },
+        "Dovy, 4 threads": {
+          "fit_ms": 95.70269,
+          "score": 0.7946666666666666
+        }
+      }
+    },
+    {
+      "title": "DecisionTreeRegressor",
+      "results": {
+        "scikit-learn, 1 thread": {
+          "fit_ms": 70.84,
+          "score": 0.5758
+        },
+        "Dovy, 1 thread": {
+          "fit_ms": 76.221706,
+          "score": 0.5575886350414938
+        },
+        "scikit-learn, 4 threads": {
+          "fit_ms": 64.11,
+          "score": 0.5758
+        },
+        "Dovy, 4 threads": {
+          "fit_ms": 80.120055,
+          "score": 0.5575886350414938
+        }
+      }
+    },
+    {
+      "title": "RandomForestClassifier",
+      "results": {
+        "scikit-learn, 1 thread": {
+          "fit_ms": 1152.49,
+          "score": 0.9087
+        },
+        "Dovy, 1 thread": {
+          "fit_ms": 2056.6960440000003,
+          "score": 0.9093333333333333
+        },
+        "scikit-learn, 4 threads": {
+          "fit_ms": 372.2,
+          "score": 0.9087
+        },
+        "Dovy, 4 threads": {
+          "fit_ms": 499.523636,
+          "score": 0.9093333333333333
+        }
+      }
+    },
+    {
+      "title": "RandomForestRegressor",
+      "results": {
+        "scikit-learn, 1 thread": {
+          "fit_ms": 2118.95,
+          "score": 0.8435
+        },
+        "Dovy, 1 thread": {
+          "fit_ms": 4161.4720099999995,
+          "score": 0.841987531908319
+        },
+        "scikit-learn, 4 threads": {
+          "fit_ms": 513.6,
+          "score": 0.8435
+        },
+        "Dovy, 4 threads": {
+          "fit_ms": 1074.036482,
+          "score": 0.841987531908319
+        }
+      }
+    },
+    {
+      "title": "KMeans",
+      "results": {
+        "scikit-learn, 1 thread": {
+          "fit_ms": 7.67,
+          "score": 0.9999
+        },
+        "Dovy, 1 thread": {
+          "fit_ms": 10.320887,
+          "score": 0.9998800000018608
+        },
+        "scikit-learn, 4 threads": {
+          "fit_ms": 5.05,
+          "score": 0.9999
+        },
+        "Dovy, 4 threads": {
+          "fit_ms": 9.453497,
+          "score": 0.9998800000018608
+        }
+      }
+    }
+  ]
+}
