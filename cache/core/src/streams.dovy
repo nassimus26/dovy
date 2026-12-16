@@ -9,12 +9,13 @@
 import collections.{SortedTree}
 
 // An entry's ID: milliseconds and a sequence number in that millisecond.
-pub value StreamId(pub ms: Int, pub seq: Int) {
+pub value StreamId(pub ms: u64, pub seq: u64) {
     pub fun show(): String = "$ms-$seq"
 }
 
 pub const ZERO_ID: StreamId = StreamId(0, 0)
-pub const MAX_ID: StreamId = StreamId(9223372036854775807, 9223372036854775807)
+pub const U64_MAX: u64 = 18446744073709551615
+pub const MAX_ID: StreamId = StreamId(U64_MAX, U64_MAX)
 
 pub fun idOrder(a: StreamId, b: StreamId): Int {
     if a.ms != b.ms {
@@ -30,10 +31,10 @@ pub fun idText(id: StreamId): Bytes = "${id.ms}-${id.seq}".bytes()
 
 // The ID right after `id`, or null after the last possible one.
 pub fun nextId(id: StreamId): StreamId? {
-    if id.seq < 9223372036854775807 {
+    if id.seq < U64_MAX {
         return StreamId(id.ms, id.seq + 1)
     }
-    if id.ms < 9223372036854775807 {
+    if id.ms < U64_MAX {
         return StreamId(id.ms + 1, 0)
     }
     return null
@@ -45,14 +46,14 @@ pub fun previousId(id: StreamId): StreamId? {
         return StreamId(id.ms, id.seq - 1)
     }
     if id.ms > 0 {
-        return StreamId(id.ms - 1, 9223372036854775807)
+        return StreamId(id.ms - 1, U64_MAX)
     }
     return null
 }
 
 // Reads `ms-seq`, or `ms` with `seq` taken as `missingSeq`; `-` and `+`
 // are the smallest and largest IDs.
-pub fun parseStreamId(b: Bytes, missingSeq: Int): StreamId? {
+pub fun parseStreamId(b: Bytes, missingSeq: u64): StreamId? {
     let text = b.decodeUtf8() ?? return null
     if text == "-" {
         return ZERO_ID
@@ -73,21 +74,23 @@ pub fun parseStreamId(b: Bytes, missingSeq: Int): StreamId? {
     return StreamId(ms, seq)
 }
 
-fun parseUnsigned(text: String): Int? {
+// An unsigned 64-bit decimal number, as stream IDs are.
+fun parseUnsigned(text: String): u64? {
     if text.isEmpty or text.byteCount > 20 {
         return null
     }
-    for c in text.chars() {
-        if c < '0' or c > '9' {
+    var v: u64 = 0
+    let b = text.bytes()
+    for i in 0..<b.count {
+        let c = Int(b[i])
+        if c < 0x30 or c > 0x39 {
             return null
         }
+        let d = u64(c - 0x30)
+        v = v.checkedMul(10) ?? return null
+        v = v.checkedAdd(d) ?? return null
     }
-    // IDs are unsigned 64-bit in Redis; those past the signed range are
-    // kept at its top, the last ID this server gives.
-    if text.byteCount == 20 and text > "18446744073709551615" {
-        return null
-    }
-    return text.toInt() ?? 9223372036854775807
+    return v
 }
 
 // An entry delivered to a consumer and not acknowledged yet.
@@ -249,12 +252,12 @@ pub shared class StreamObj() {
     // last one.
     pub fun add(id: StreamId?, autoSeq: Bool, fields: List<Bytes>, now: Int): Result<StreamId, String> {
         let chosen = if id == null {
-            if now > lastGiven.ms { StreamId(now, 0) } else {
+            if u64(now) > lastGiven.ms { StreamId(u64(now), 0) } else {
                 nextId(lastGiven) ?? return Err("ERR The stream has exhausted the last possible ID, unable to add more items")
             }
         } else if autoSeq {
             if id.ms == lastGiven.ms and count + added > 0 {
-                if lastGiven.seq == 9223372036854775807 {
+                if lastGiven.seq == U64_MAX {
                     return Err("ERR The ID specified in XADD is equal or smaller than the target stream top item")
                 }
                 StreamId(id.ms, lastGiven.seq + 1)

@@ -290,6 +290,8 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     var watched: List<Watched> = []
     var quitting = false
     var replyMode = 0
+    // Bytes the client sent while a blocking command waited.
+    var early = Bytes.empty()
     let out = ByteBuffer()
     let address = addressOf(tcp)
 
@@ -317,9 +319,13 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                     if not flush() {
                         break
                     }
-                    let got = match tcp.read(65536) {
-                        Ok(b) -> b
-                        Err(_) -> break
+                    var got = early
+                    early = Bytes.empty()
+                    if got.count == 0 {
+                        got = match tcp.read(65536) {
+                            Ok(b) -> b
+                            Err(_) -> break
+                        }
                     }
                     if got.count == 0 {
                         break
@@ -797,24 +803,52 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     fun waitFor(a: List<Bytes>, ms: Int, empty: Reply): Reply {
         let deadline = nowMillis() + ms
+        let signal = Channel<Bool>(capacity = 1)
+        // The socket is watched while the command waits: a client that
+        // leaves ends the wait, and what it sends meanwhile is kept.
+        let arrived = Channel<Bytes>(capacity = 1)
+        let stream = tcp
+        let watcher = async {
+            let got = stream.read(65536).ok() ?? Bytes.empty()
+            _ = arrived.trySend(got)
+            _ = signal.trySend(true)
+        }
+        var watching = true
+        var result = empty
         while true {
-            let seen = store.changeCount
-            let r = store.run(db, a, proto)
-            if not isEmptyReply(r) {
-                return r
+            let r = store.runOrWait(db, a, proto, signal)
+            if not keepsWaiting(r) {
+                result = r
+                break
             }
-            if ms == 0 {
-                store.waitChange(seen)
-            } else {
-                let left = deadline - nowMillis()
-                if left <= 0 {
-                    return empty
+            if watching {
+                let got = arrived.tryReceive()
+                if got != null {
+                    watching = false
+                    if got.count == 0 {
+                        store.removeWaiter(signal)
+                        quitting = true
+                        break
+                    }
+                    early = early + got
                 }
-                let st = store
-                _ = timeout(Duration(left * 1000000)) { st.waitChange(seen) }
+            }
+            let left = if ms == 0 { 3600000 } else { deadline - nowMillis() }
+            if left <= 0 {
+                store.removeWaiter(signal)
+                break
+            }
+            _ = timeout(Duration(left * 1000000)) { signal.receive() }
+            store.removeWaiter(signal)
+        }
+        if watching {
+            watcher.cancel()
+            let got = arrived.tryReceive()
+            if got != null {
+                early = early + got
             }
         }
-        return empty
+        return result
     }
 }
 
@@ -828,3 +862,4 @@ fun addressOf(tcp: TcpStream): String {
     let a = tcp.peerAddress().ok() ?? return "?"
     return "${a.host}:${a.port}"
 }
+
