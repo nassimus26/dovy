@@ -1,0 +1,266 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import sync.{Atomic}
+
+// Lua's values: nil, booleans, numbers (doubles), strings (bytes),
+// tables and functions. Tables and functions are objects, compared by
+// identity: each has an id, which is how a table keys them.
+
+pub enum LuaValue {
+    Nil
+    Bool(b: Bool)
+    Num(n: f64)
+    Str(s: Bytes)
+    Table(t: LuaTable)
+    Func(f: LuaFunction)
+
+    pub get isNil: Bool = match self {
+        Nil -> true
+        else -> false
+    }
+
+    // Everything but nil and false is true.
+    pub get truthy: Bool = match self {
+        Nil -> false
+        Bool(b) -> b
+        else -> true
+    }
+
+    pub get typeName: String = match self {
+        Nil -> "nil"
+        Bool(_) -> "boolean"
+        Num(_) -> "number"
+        Str(_) -> "string"
+        Table(_) -> "table"
+        Func(_) -> "function"
+    }
+}
+
+pub const NIL: LuaValue = LuaValue.Nil
+
+pub fun luaStr(s: String): LuaValue = LuaValue.Str(s.bytes())
+
+pub fun luaNum(n: Int): LuaValue = LuaValue.Num(f64(n))
+
+// A table key: numbers that are whole are kept as integers, so 1 and 1.0
+// are the same key.
+pub value LuaKey(pub kind: Int, pub n: Int, pub s: Bytes)
+
+internal const EMPTY_BYTES: Bytes = Bytes.empty()
+
+// The key of a value, or null for nil and NaN, which cannot be keys.
+pub fun keyOf(v: LuaValue): LuaKey? = match v {
+    Nil -> null
+    Bool(b) -> LuaKey(0, if b { 1 } else { 0 }, EMPTY_BYTES)
+    Num(n) -> {
+        if n != n {
+            null
+        } else if n == n.floor() and n > -9.0e18 and n < 9.0e18 {
+            LuaKey(1, Int(n), EMPTY_BYTES)
+        } else {
+            LuaKey(2, __f64Bits(n), EMPTY_BYTES)
+        }
+    }
+    Str(s) -> LuaKey(3, 0, s)
+    Table(t) -> LuaKey(4, t.id, EMPTY_BYTES)
+    Func(f) -> LuaKey(5, f.id, EMPTY_BYTES)
+}
+
+// The ids of tables and functions.
+lazy let objectIds: Atomic<Int> = Atomic<Int>(0)
+
+fun nextId(): Int = objectIds.update { it + 1 }
+
+// A table: its array part holds the values at 1..n, the rest are hashed
+// with their keys, kept in the order they were added (for `next`).
+pub class LuaTable() {
+    pub let id: Int = nextId()
+    pub var arr: List<LuaValue> = []
+    pub var hash: Map<LuaKey, LuaValue> = [:]
+    pub var keys: Map<LuaKey, LuaValue> = [:]
+    pub var meta: LuaTable? = null
+
+    pub fun get(k: LuaValue): LuaValue {
+        match k {
+            Num(n) -> {
+                if n >= 1.0 and n <= f64(arr.count) and n == n.floor() {
+                    return arr[Int(n) - 1]
+                }
+            }
+            else -> {}
+        }
+        let key = keyOf(k) ?? return NIL
+        return hash[key] ?? NIL
+    }
+
+    pub fun getStr(s: String): LuaValue = hash[LuaKey(3, 0, s.bytes())] ?? NIL
+
+    pub fun getInt(i: Int): LuaValue {
+        if i >= 1 and i <= arr.count {
+            return arr[i - 1]
+        }
+        return hash[LuaKey(1, i, EMPTY_BYTES)] ?? NIL
+    }
+
+    // Sets `k` to `v`; false when `k` cannot be a key (nil or NaN).
+    pub fun set(k: LuaValue, v: LuaValue): Bool {
+        match k {
+            Num(n) -> {
+                if n >= 1.0 and n == n.floor() and n <= f64(arr.count + 1) {
+                    setInt(Int(n), v)
+                    return true
+                }
+            }
+            else -> {}
+        }
+        let key = keyOf(k) ?? return false
+        if v.isNil {
+            _ = hash.remove(key)
+            _ = keys.remove(key)
+        } else {
+            if not hash.containsKey(key) {
+                keys[key] = k
+            }
+            hash[key] = v
+        }
+        return true
+    }
+
+    pub fun setStr(s: String, v: LuaValue) {
+        _ = set(luaStr(s), v)
+    }
+
+    pub fun setInt(i: Int, v: LuaValue) {
+        if i >= 1 and i <= arr.count {
+            if v.isNil {
+                if i == arr.count {
+                    _ = arr.removeAt(i - 1)
+                    // Trailing nils leave the array part.
+                    while arr.count > 0 and arr[arr.count - 1].isNil {
+                        _ = arr.removeAt(arr.count - 1)
+                    }
+                } else {
+                    arr[i - 1] = v
+                }
+            } else {
+                arr[i - 1] = v
+            }
+            return
+        }
+        if i == arr.count + 1 and not v.isNil {
+            arr.add(v)
+            // Values that were hashed past the end move to the array.
+            let k1 = LuaKey(1, arr.count + 1, EMPTY_BYTES)
+            if hash.count > 0 and hash.containsKey(k1) {
+                var next = arr.count + 1
+                while true {
+                    let k = LuaKey(1, next, EMPTY_BYTES)
+                    let x = hash.remove(k) ?? break
+                    _ = keys.remove(k)
+                    arr.add(x)
+                    next += 1
+                }
+            }
+            return
+        }
+        let key = LuaKey(1, i, EMPTY_BYTES)
+        if v.isNil {
+            _ = hash.remove(key)
+            _ = keys.remove(key)
+        } else {
+            if not hash.containsKey(key) {
+                keys[key] = luaNum(i)
+            }
+            hash[key] = v
+        }
+    }
+
+    // `#t`: a border of the table.
+    pub fun length(): Int {
+        if arr.count > 0 {
+            return arr.count
+        }
+        var n = 0
+        while hash.containsKey(LuaKey(1, n + 1, EMPTY_BYTES)) {
+            n += 1
+        }
+        return n
+    }
+
+    pub fun append(v: LuaValue) {
+        setInt(length() + 1, v)
+    }
+
+    // The key after `k` in the table's order, with its value; null at
+    // the end. An error when `k` is not in the table.
+    pub fun next(k: LuaValue): Result<(LuaValue, LuaValue)?, String> {
+        var start = 0
+        match k {
+            Nil -> {}
+            Num(n) -> {
+                if n >= 1.0 and n <= f64(arr.count) and n == n.floor() {
+                    start = Int(n)
+                } else {
+                    return nextHashed(k)
+                }
+            }
+            else -> return nextHashed(k)
+        }
+        var i = start
+        while i < arr.count {
+            if not arr[i].isNil {
+                return Ok((luaNum(i + 1), arr[i]))
+            }
+            i += 1
+        }
+        return nextHashed(NIL)
+    }
+
+    internal fun nextHashed(k: LuaValue): Result<(LuaValue, LuaValue)?, String> {
+        let names = keys.keys
+        var at = 0
+        if not k.isNil {
+            let key = keyOf(k) ?? return Err("invalid key to 'next'")
+            var found = -1
+            for i in 0..<names.count {
+                if names[i] == key {
+                    found = i
+                    break
+                }
+            }
+            if found < 0 {
+                return Err("invalid key to 'next'")
+            }
+            at = found + 1
+        }
+        if at < names.count {
+            let key = names[at]
+            return Ok((keys[key] ?? NIL, hash[key] ?? NIL))
+        }
+        return Ok(null)
+    }
+}
+
+// A function: a Lua closure or one written in Dovy.
+pub class LuaFunction(pub name: String, pub proto: FuncProto?, pub upvals: List<Cell>, pub native: (Interp, List<LuaValue>) -> Result<List<LuaValue>, LuaError> = notNative, pub isNative: Bool = false) {
+    pub let id: Int = nextId()
+}
+
+fun notNative(i: Interp, a: List<LuaValue>): Result<List<LuaValue>, LuaError> = Ok([])
+
+// A variable a closure can capture.
+pub class Cell(pub var v: LuaValue)
+
+// An error raised in Lua: `error(value)` or a runtime error, with its value.
+pub value LuaError(pub value: LuaValue, pub positioned: Bool = false) : Error {
+    pub get message: String = match value {
+        Str(s) -> s.decodeUtf8() ?? "error"
+        Nil -> "nil"
+        else -> "(error object is a ${value.typeName} value)"
+    }
+}
+
+pub fun luaError(text: String): LuaError = LuaError(luaStr(text))
+
+pub fun native(name: String, f: (Interp, List<LuaValue>) -> Result<List<LuaValue>, LuaError>): LuaValue = LuaValue.Func(LuaFunction(name, null, [], f, true))

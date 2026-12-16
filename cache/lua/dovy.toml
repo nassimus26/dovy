@@ -1,0 +1,10 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A Lua 5.1 interpreter written in Dovy, for Dovy-Cache's EVAL scripts
+# and FUNCTION libraries: the language, its base, string, table and math
+# libraries, and the cjson, cmsgpack and bit libraries Redis gives scripts.
+[package]
+name = "dovylua"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"

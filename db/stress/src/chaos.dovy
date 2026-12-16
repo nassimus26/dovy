@@ -26,6 +26,7 @@ import cluster.{Cluster, ClusterConfig, Rebalancer}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import dovydb.{DbError, DbErrorKind, Isolation}
 import dovydb_cluster.*
+import dovydb_server.{PgServer}
 
 pub value ChaosConfig(
     pub nodes: Int = 3,
@@ -47,13 +48,35 @@ pub value ChaosConfig(
     // Also crash nodes in the middle of a range split and of a replica
     // move.
     pub midOperationCrashes: Bool = false,
+    // Clients of an ORM service (orm.dovy) over the PostgreSQL protocol,
+    // each connected to one node's server and moving to another when its
+    // node stops under it.
+    pub ormClients: Int = 0,
 )
 
 shared class Member(internal id: Int, internal dir: String, internal port: Int, internal node: Cluster, internal db: ClusterDatabase) {
     var stopped = false
+    var pg: PgServer? = null
+    var pgAt = 0
 
-    internal fun stop() {
+    // Stop, giving the SQL server to close (outside the lock).
+    internal fun stop(): PgServer? {
         stopped = true
+        let server = pg
+        pg = null
+        pgAt = 0
+        return server
+    }
+
+    internal fun serverPort(): Int = if stopped { 0 } else { pgAt }
+
+    internal fun keepServer(server: PgServer, port: Int): Bool {
+        if stopped or pgAt != 0 {
+            return false
+        }
+        pg = server
+        pgAt = port
+        return true
     }
 
     internal fun isStopped(): Bool = stopped
@@ -254,7 +277,10 @@ internal fun crashAndRestart(victim: Member, members: Members, watches: Watches,
 }
 
 internal fun stopMember(m: Member, watches: Watches) {
-    m.stop()
+    let server = m.stop()
+    if server != null {
+        server.close()
+    }
     watches.stop(m.id)
     m.db.close()
     m.node.close()
@@ -385,6 +411,7 @@ pub fun clusterChaos(c: ChaosConfig): Report {
                     if not member.isStopped() {
                         stats.failure("writer $w: a transaction on running node ${member.id} did not end in 90 s")
                     }
+                    notes.note(id, "abandoned on stopped node ${member.id} at ${(now() - start) / 1000000} ms")
                     stats.count("abandoned with a stopped node")
                     inflight.set(w, "")
                     turn += 1
@@ -399,10 +426,39 @@ pub fun clusterChaos(c: ChaosConfig): Report {
                         stats.count("transfers")
                     }
                     Err(e) -> {
+                        notes.note(id, "txn $txnName ${if e.sqlState == "08007" { "of unknown outcome" } else { "refused" }} by node ${member.id} at ${(now() - start) / 1000000} ms after ${(now() - began) / 1000000} ms: ${e.message} [${e.sqlState}]")
                         stats.count(if e.sqlState == "08007" { "unknown outcome" } else { "refused" })
                         turn += 1
                         sleep(20ms)
                     }
+                }
+            }
+        }
+    }
+    // The ORM service clients (orm.dovy) over the nodes' SQL servers.
+    let ormConfig = OrmConfig(clients = c.ormClients, accounts = 20, seed = c.seed)
+    let ormLedger = OrmLedger()
+    if c.ormClients > 0 {
+        let first = members.all()[0]
+        match connectTo(pgPortOf(first) ?? 0) {
+            Ok(admin) -> setupBank(admin, ormConfig, stats)
+            Err(e) -> stats.failure("ORM setup: ${e.detail}")
+        }
+    }
+    for o in 0..<c.ormClients {
+        let seed = c.seed * 4421 + o
+        load.spawn {
+            let rng = Rng.seeded(seed)
+            var turn = o
+            while running.get("stop") == 0 {
+                let member = members.pick(turn) ?? break
+                turn += 1
+                let port = pgPortOf(member) ?? continue
+                let conn = connectTo(port).ok() ?? continue
+                let service = serviceOn(conn)
+                var going = true
+                while going and running.get("stop") == 0 and not member.isStopped() {
+                    going = serviceCall(service, ormConfig, rng, ormLedger, stats)
                 }
             }
         }
@@ -520,7 +576,7 @@ pub fun clusterChaos(c: ChaosConfig): Report {
                 for m in rest {
                     let why = m.db.lastRepairError()
                     views.add("node ${m.id} groups: ${m.db.describeGroups()}")
-                    views.add("node ${m.id} sees " + m.db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" ") + (if why != "" { " (its last repair failed: $why)" } else { "" }))
+                    views.add("node ${m.id} sees " + m.db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" ") + (if why != "" { " (its last repair failed: $why)" } else { "" }) + " [repair: ${m.db.lastRepairTrace()}]")
                 }
                 stats.failure("round $round: the ranges of lost node ${victim.id} were not copied back to ${c.factor} replicas (${views.join("; ")})")
             }
@@ -621,6 +677,21 @@ pub fun clusterChaos(c: ChaosConfig): Report {
         }
         if not ok {
             stats.failure("node ${m.id}: $lastProblem")
+        }
+    }
+    if c.ormClients > 0 {
+        var checked = false
+        for m in members.all() {
+            if checked {
+                break
+            }
+            let port = pgPortOf(m) ?? continue
+            let admin = connectTo(port).ok() ?? continue
+            checkLedger(admin, ormConfig, ormLedger, stats)
+            checked = true
+        }
+        if not checked {
+            stats.failure("no live node served SQL for the ORM check")
         }
     }
     if c.appenders > 0 {
@@ -763,7 +834,7 @@ internal fun verify(db: ClusterDatabase, accounts: Int, opening: Int, sent: Map<
             Ok(x) -> (x?.decodeUtf8() ?? "").toInt() ?? -1
             Err(e) -> {
                 t.rollback()
-                return "account $i: ${e.message}"
+                return "account $i: ${e.message} (groups: ${db.describeGroups()}; layout: ${db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" ")})"
             }
         }
         balances.add(v)
@@ -796,10 +867,13 @@ internal fun verify(db: ClusterDatabase, accounts: Int, opening: Int, sent: Map<
             if gap == 0 {
                 continue
             }
-            for id in acked {
-                let (a, b, amount) = sent[id] ?? (0, 0, 0)
+            // Every transfer sent with that amount, whatever its client
+            // was told: a refused or unknown one may have half landed.
+            for (id, sentOne) in sent {
+                let (a, b, amount) = sentOne
                 if amount == gap and (a == i or b == i) {
-                    suspects.add("transfer $id ($a to $b, $amount): ${notes.of(id)}")
+                    let told = if acked.contains(id) { "acknowledged" } else { "not acknowledged" }
+                    suspects.add("transfer $id ($a to $b, $amount, $told): ${notes.of(id)}")
                 }
             }
         }
@@ -820,4 +894,24 @@ shared class Notes() {
     }
 
     internal fun of(id: Int): String = byId[id] ?? ""
+}
+
+// The port of member `m`'s PostgreSQL server, started on first use; null
+// once the node stopped.
+internal fun pgPortOf(m: Member): Int? {
+    let known = m.serverPort()
+    if known != 0 {
+        return known
+    }
+    if m.isStopped() {
+        return null
+    }
+    let server = PgServer.start(m.db).ok() ?? return null
+    let port = server.port
+    if not m.keepServer(server, port) {
+        server.close()
+        let other = m.serverPort()
+        return if other != 0 { other } else { null }
+    }
+    return port
 }

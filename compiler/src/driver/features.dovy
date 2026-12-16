@@ -1,0 +1,201 @@
+// The features each package of a build has (chapter 12.7), as
+// crates/dovy_pkg/src/features.rs works them out.
+//
+// A package's features are its own: `[features]` of its manifest says
+// which exist and what each enables. The build's root gets those the
+// command line asks for and its `default` list; a dependency gets those
+// its dependents ask for, in `features = [...]` of their dependency entry
+// and as `key/feature` in a feature of their own, with its `default` list
+// unless every dependent says `default-features = false`. A package is
+// compiled once, so what any dependent asks for is enabled for all.
+
+// What the command line asks of the build's root: `--features` and
+// `--no-default-features`.
+pub value FeaturesAsked(names: List<String>, noDefault: Bool)
+
+lazy let featuresAsked = ContextKey<FeaturesAsked>()
+
+// `body` for a command line that asks for `asked`.
+pub fun withFeaturesAsked<R>(asked: FeaturesAsked, body: () -> R): R =
+    featuresAsked.with(asked, body)
+
+// What the command line asks.
+pub fun askedFeatures(): FeaturesAsked = featuresAsked.get() ?? FeaturesAsked([], false)
+
+// A package's own features, sorted, and the `(key, feature)` pairs that
+// name a feature of a dependency.
+internal value FeatureSet(own: List<String>, theirs: List<(String, String)>)
+
+// What enabling `asked`, and `default` when `defaults` is set, enables in
+// `table`. `who` names a dependency in the error for a feature it does
+// not declare; it is empty for the root.
+internal fun featureClosure(
+    table: List<(String, List<String>)>,
+    asked: List<String>,
+    defaults: Bool,
+    who: String,
+): Result<FeatureSet, String> {
+    var todo = asked
+    if defaults {
+        for entry in table {
+            if entry.0 == "default" {
+                for d in entry.1 {
+                    todo.add(d)
+                }
+                break
+            }
+        }
+    }
+    var own: List<String> = []
+    var theirs: List<(String, String)> = []
+    while todo.count > 0 {
+        let f = todo.removeLast() ?? break
+        let slash = f.__find("/", 0)
+        if slash >= 0 {
+            let pair = (f.__slice(0, slash), f.__slice(slash + 1, f.byteCount))
+            if not theirs.contains(pair) {
+                theirs.add(pair)
+            }
+            continue
+        }
+        if own.contains(f) {
+            continue
+        }
+        var found = false
+        for entry in table {
+            if entry.0 == f {
+                found = true
+                for x in entry.1 {
+                    todo.add(x)
+                }
+                break
+            }
+        }
+        if not found {
+            var known: List<String> = []
+            for entry in table {
+                if entry.0 != "default" {
+                    known.add(entry.0)
+                }
+            }
+            if who == "" {
+                if known.count == 0 {
+                    return Err(
+                        "the feature `$f` is not declared: add it to [features] in dovy.toml",
+                    )
+                }
+                return Err(
+                    "the feature `$f` is not declared in [features]; the features are ${known.join(", ")}",
+                )
+            }
+            if known.count == 0 {
+                return Err("$who has no feature `$f`: it declares none")
+            }
+            return Err("$who has no feature `$f`; its features are ${known.join(", ")}")
+        }
+        own.add(f)
+    }
+    // In the order of their text, as `dovy` sorts the pairs.
+    var texts: List<String> = []
+    for pair in theirs {
+        texts.add("${pair.0}\u{0}${pair.1}")
+    }
+    var ordered: List<(String, String)> = []
+    for text in texts.sorted() {
+        let cut = text.__find("\u{0}", 0)
+        ordered.add((text.__slice(0, cut), text.__slice(cut + 1, text.byteCount)))
+    }
+    return Ok(FeatureSet(own.sorted(), ordered))
+}
+
+// The entry of `manifest` for the dependency it imports as `key`.
+fun featureEntry(manifest: Manifest, key: String): Dep? {
+    for d in manifest.dependencies {
+        if d.key == key {
+            return d
+        }
+    }
+    for d in manifest.devDependencies {
+        if d.key == key {
+            return d
+        }
+    }
+    return null
+}
+
+// The features of each package of `graph`, in the graph's order, when
+// the command line asks the root for `asked` and, unless `noDefault`,
+// its defaults.
+internal fun featuresOfGraph(graph: Graph, asked: List<String>, noDefault: Bool): Result<List<List<String>>, String> {
+    let count = graph.packages.count
+    // Dependents before what they depend on: the graph has no cycle.
+    var order: List<Int> = []
+    var seen: List<Bool> = []
+    var wantedNames: List<List<String>> = []
+    var wantedDefaults: List<Bool> = []
+    var out: List<List<String>> = []
+    var i = 0
+    while i < count {
+        seen.add(i == 0)
+        wantedNames.add([])
+        wantedDefaults.add(false)
+        out.add([])
+        i += 1
+    }
+    var stackAt: List<Int> = []
+    var stackNext: List<Int> = []
+    if count > 0 {
+        stackAt.add(0)
+        stackNext.add(0)
+        wantedNames[0] = asked
+        wantedDefaults[0] = not noDefault
+    }
+    while stackAt.count > 0 {
+        let p = stackAt.removeLast() ?? break
+        let next = stackNext.removeLast() ?? break
+        let deps = graph.packages[p].deps
+        if next < deps.count {
+            stackAt.add(p)
+            stackNext.add(next + 1)
+            let d = deps[next].1
+            if not seen[d] {
+                seen[d] = true
+                stackAt.add(d)
+                stackNext.add(0)
+            }
+        } else {
+            order.add(p)
+        }
+    }
+    var at = order.count - 1
+    while at >= 0 {
+        let p = order[at]
+        at -= 1
+        let package = graph.packages[p]
+        let shown = if package.manifest.name == "" then package.name else package.manifest.name
+        let who = if p == 0 then "" else "the package `$shown`"
+        let set = featureClosure(package.manifest.features, wantedNames[p], wantedDefaults[p], who)?
+        for dep in package.deps {
+            let entry = featureEntry(package.manifest, dep.0)
+            var names = wantedNames[dep.1]
+            if entry == null or entry.defaultFeatures {
+                wantedDefaults[dep.1] = true
+            }
+            if entry != null {
+                for f in entry.features {
+                    if not names.contains(f) {
+                        names.add(f)
+                    }
+                }
+            }
+            for pair in set.theirs {
+                if pair.0 == dep.0 and not names.contains(pair.1) {
+                    names.add(pair.1)
+                }
+            }
+            wantedNames[dep.1] = names
+        }
+        out[p] = set.own
+    }
+    return Ok(out)
+}

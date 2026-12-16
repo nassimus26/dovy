@@ -75,6 +75,13 @@ pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
         let key = args.name.clone().unwrap_or_else(|| default_key(p));
         let mut t = toml_edit::InlineTable::new();
         t.insert("path", p.as_str().into());
+        if !args.features.is_empty() {
+            let mut a = toml_edit::Array::new();
+            for f in &args.features {
+                a.push(f.as_str());
+            }
+            t.insert("features", a.into());
+        }
         (key, toml_edit::value(t))
     } else if let Some(name) = args.repo.as_deref().filter(|r| !r.contains('/') && !r.contains(':')) {
         registry_dep(args, name, offline)?

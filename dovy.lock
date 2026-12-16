@@ -45,6 +45,10 @@ name     = "dovydb_vectors"
 source   = "path+db/vectors"
 
 [[package]]
+name     = "dovylua"
+source   = "path+cache/lua"
+
+[[package]]
 name     = "dovystream"
 source   = "path+stream/broker"
 

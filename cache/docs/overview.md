@@ -2,7 +2,7 @@
 
 Dovy-Cache is an in-memory data store written in Dovy. It speaks Redis's protocol, so Redis clients and tools connect to it unchanged; it shards itself across a cluster and moves its slots online when a node joins or fails; and it can keep its data on Dovy-DB's write-ahead log when a cache must survive a restart.
 
-> **Status.** One node passes most of Redis 7.4's own test suite, redis-py's suite passes 857 tests against a three-node cluster, and the cluster moves slots online, fails over and grows by itself (step 5.2 of the [roadmap](../../spec/roadmap.md), about 90%). The cache inside one program, `cache.Cache` and `@Cached`, works and is tested. See [Status](status.md).
+> **Status.** One node passes most of Redis 7.4's own test suite, redis-py's suite passes 958 tests against a three-node cluster, Lua scripts, ACLs, client-side caching and TLS included, and the cluster moves slots online, fails over and grows by itself (step 5.2 of the [roadmap](../../spec/roadmap.md), about 95%). The cache inside one program, `cache.Cache` and `@Cached`, works and is tested. See [Status](status.md).
 
 ## Two forms, one cache
 
@@ -17,7 +17,7 @@ The two meet in services: `@Cached` keeps its entries in the program by default,
 
 - **Drop-in.** Existing Redis clients, in any language, run their own test suites against it. Nothing in an application changes but the address.
 - **The cluster runs itself.** Slots are owned by Raft groups on Dovy's cluster runtime. A node that joins takes its share, a node that is lost has its slots taken over, and clients follow `MOVED` redirects. There is no separate sentinel or manager to run.
-- **Scripts are typed code.** Server-side scripts are Dovy functions, compiled and type-checked, in place of Lua ([Transactions and scripts](transactions-and-scripts.md)).
+- **Scripts, old and typed.** Redis's Lua scripts and function libraries run unchanged, and server-side scripts can also be Dovy functions, compiled and type-checked ([Transactions and scripts](transactions-and-scripts.md)).
 - **Shared foundations.** Dovy-Cache reuses what Dovy-DB already proved: SWIM membership, Raft consensus (`cluster.consensus`), the write-ahead log, `cluster.rebalancing` and deterministic simulation of crashes and partitions.
 
 ## Competes with

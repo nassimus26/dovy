@@ -19,5 +19,7 @@ secp256r1 (quantum-safe false): echo: hi
 secp256r1 (quantum-safe false): echo: hi
 client: TLS alert from the peer: handshake_failure
 server: TLS: no key exchange group in common
+split: pushed; echo: ping
+split served
 1 block, 0 parsed
 Dovy

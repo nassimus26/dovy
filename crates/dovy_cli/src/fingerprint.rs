@@ -94,6 +94,11 @@ pub fn of(args: &BuildArgs, unit: &Unit, exe: &Path) -> Option<Stamp> {
         args.release,
         exe.display()
     );
+    // The features enabled (12.7): the build's, and each dependency's.
+    let _ = writeln!(text, "features {}", dovy_hir::facts::features().join(","));
+    for scope in unit.scopes.iter().filter(|s| !s.features.is_empty()) {
+        let _ = writeln!(text, "features of {} {}", scope.prefix, scope.features.join(","));
+    }
     let mut vars: Vec<(String, String)> = std::env::vars().filter(|(k, _)| k.starts_with("DOVY_")).collect();
     vars.sort();
     for (k, v) in vars {

@@ -1410,7 +1410,8 @@ pub class Collected(c: Collector) {
 
     pub get effectsOf: String = c.layout.effectsOf
     // Whether the build enables the feature `name` (chapter 12.7).
-    pub fun featureEnabled(name: String): Bool = c.layout.features.contains(name)
+    // in the package of `file`.
+    pub fun featureEnabled(file: Int, name: String): Bool = c.layout.featuresIn(file).contains(name)
     // The operating system and architecture the build is for.
     pub get targetOs: String = c.layout.targetOs
     pub get targetArch: String = c.layout.targetArch

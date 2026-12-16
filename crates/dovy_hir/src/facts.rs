@@ -33,6 +33,12 @@ pub fn use_manifest(table: &[(String, Vec<String>)]) -> Result<(), String> {
     Ok(())
 }
 
+/// What the command line asked: the features, and whether it left the
+/// defaults out.
+pub fn asked() -> (Vec<String>, bool) {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Enable `features` for the builds that follow.
 pub fn set_features(features: Vec<String>) {
     *FEATURES.lock().unwrap_or_else(|e| e.into_inner()) = features;
@@ -80,6 +86,36 @@ pub fn features() -> Vec<String> {
 /// Whether the feature `name` is enabled.
 pub fn feature(name: &str) -> bool {
     FEATURES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| f == name)
+}
+
+/// The features of the files being checked that are a dependency's, by
+/// file: a dependency has the features its dependents ask for, not the
+/// build's (12.7). Set by each check, from its projects.
+static FILE_FEATURES: Mutex<Vec<Option<Vec<String>>>> = Mutex::new(Vec::new());
+
+/// Record the projects of the files of the check that starts.
+pub(crate) fn set_projects(file_scope: &[usize], scopes: &[crate::ProjectScope]) {
+    let per_file = file_scope
+        .iter()
+        .map(|&s| if s == 0 { None } else { scopes.get(s).map(|scope| scope.features.clone()) })
+        .collect();
+    *FILE_FEATURES.lock().unwrap_or_else(|e| e.into_inner()) = per_file;
+}
+
+/// The features enabled in `file`: its package's.
+pub(crate) fn features_in(file: usize) -> Vec<String> {
+    match FILE_FEATURES.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
+        Some(Some(own)) => own.clone(),
+        _ => features(),
+    }
+}
+
+/// Whether the feature `name` is enabled in `file`: in its package.
+pub(crate) fn feature_in(file: usize, name: &str) -> bool {
+    match FILE_FEATURES.lock().unwrap_or_else(|e| e.into_inner()).get(file) {
+        Some(Some(own)) => own.iter().any(|f| f == name),
+        _ => feature(name),
+    }
 }
 
 /// The host as `dovy` names targets.

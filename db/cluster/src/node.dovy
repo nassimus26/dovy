@@ -232,6 +232,17 @@ shared class PeerList(first: List<RaftPeer>) {
 
     internal fun lastRepairError(): String = repairError
 
+    // What the last repair saw and did, for diagnostics.
+    var repairTrace = ""
+
+    internal fun noteTrace(t: String) {
+        repairTrace = t
+    }
+
+    internal fun lastRepairTrace(): String = repairTrace
+
+    internal fun leavingIds(): List<Int> = idsOf(leaving)
+
     internal fun due(now: Int, gap: Int): Bool {
         if now - repairedAt < gap {
             return false
@@ -441,11 +452,20 @@ pub shared class ClusterDatabase(
                         // The leader compacted the entries this node lacks:
                         // copy the range from it instead.
                         var tries = 0
-                        while c.index > state.appliedOf(c.group) and tries < 100 {
+                        while c.index > state.appliedOf(c.group) and tries < 20 {
                             if node.copyFromLeader(c.group) != "" {
                                 sleep(Duration(50000000))
                             }
                             tries += 1
+                        }
+                        if c.index > state.appliedOf(c.group) {
+                            // No copy yet (no leader, or it cannot be
+                            // reached): the range's state here is behind
+                            // the entries that follow. It stops serving and
+                            // holds them until a copy arrives; applied on
+                            // the stale state they would lose what the
+                            // compacted entries wrote.
+                            node.needCopy(c.group, c.index)
                         }
                         continue
                     }
@@ -1059,6 +1079,14 @@ pub shared class ClusterDatabase(
             // A member without the range's state fetches it from the leader,
             // whether or not entries wait for it; one that leads without it
             // hands the lead to another replica.
+            let behind = held.staleAt(r.id)
+            if behind != null and st.leader != id {
+                // A copy the applier could not get: tried again here.
+                if not held.groups().contains(r.id) and (state.appliedOf(r.id) >= behind or copyFromLeader(r.id) == "") and state.appliedOf(r.id) >= behind {
+                    held.copied(r.id)
+                }
+                continue
+            }
             if st.leader == id {
                 for other in r.replicas {
                     if other != id {
@@ -1076,6 +1104,10 @@ pub shared class ClusterDatabase(
 
     // Whether this node holds range `range`'s state.
     internal fun isReady(range: Int): Bool {
+        // A range whose state is behind a compacted log waits for its copy.
+        if held.staleAt(range) != null {
+            return false
+        }
         if held.ready(range) {
             return true
         }
@@ -1095,12 +1127,31 @@ pub shared class ClusterDatabase(
         held.add(c)
     }
 
+    // Range `group`'s state here is behind entry `index` of a log its
+    // leader compacted: it must be copied before anything more applies.
+    internal fun needCopy(group: Int, index: Int) {
+        printError("node $id: range $group is behind its leader's compacted log (entry $index); it holds later entries until a copy arrives")
+        held.needCopy(group, index)
+    }
+
     // Apply the entries held for ranges whose state has arrived: by the
     // split that makes the range, applied here, or by a copy from the
     // range's leader, taken once no range this node holds still covers
     // its keys (its parent has split here too).
     internal fun settleHeld() {
+        for group in held.staleGroups() {
+            let behind = held.staleAt(group) ?? continue
+            if state.appliedOf(group) < behind and copyFromLeader(group) != "" {
+                continue
+            }
+            if state.appliedOf(group) >= behind {
+                held.copied(group)
+            }
+        }
         for group in held.groups() {
+            if held.staleAt(group) != null {
+                continue
+            }
             if not isReady(group) {
                 let def = layout().range(group) ?? continue
                 if coveredHere(def) or copyFromLeader(group) != "" {
@@ -1254,6 +1305,15 @@ pub shared class ClusterDatabase(
     // did not, or it ran none.
     pub fun lastRepairError(): String = known.lastRepairError()
 
+    // What this node's last repair saw (live, leaving and placeable nodes,
+    // the nodes it drained) and how many moves it made.
+    pub fun lastRepairTrace(): String = known.lastRepairTrace()
+
+    // Notes the step a repair or move is at, for diagnostics.
+    internal fun step(what: String) {
+        known.noteTrace("$what (at ${__monotonicNanos() / 1000000} ms)")
+    }
+
     // The database ids of the members this node sees alive.
     internal fun liveIds(): Set<Int> {
         var live = Set<Int>()
@@ -1277,6 +1337,7 @@ pub shared class ClusterDatabase(
             }
         }
         var moves = 0
+        known.noteTrace("live=${idsOf(live)} leaving=${known.leavingIds()} placeable=${known.placeable()} gone=${idsOf(gone)} (draining)")
         for n in gone {
             moves += drain(n)?
         }
@@ -1318,6 +1379,7 @@ pub shared class ClusterDatabase(
         // message left behind (a node a range left, one that was down)
         // catches up within a repair.
         tell(layout())
+        known.noteTrace("live=${idsOf(live)} leaving=${known.leavingIds()} placeable=${known.placeable()} gone=${idsOf(gone)} moves=$moves at ${__monotonicNanos() / 1000000} ms")
         return Ok(moves)
     }
 
@@ -1543,6 +1605,7 @@ pub shared class ClusterDatabase(
         var copied = false
         var tries = 0
         while not copied and tries < 20 {
+            step("range $range: copying to node $to, try ${tries + 1}")
             let got = on.call(target, "dovydb.receive", binary.encode(SnapshotRequest(range)), limit)
             copied = (got.ok()?.decodeUtf8() ?? "") == "ok"
             if not copied {
@@ -1556,7 +1619,9 @@ pub shared class ClusterDatabase(
         var next = List<Int>()
         next.addAll(def.replicas)
         next.add(to)
+        step("range $range: adding node $to to the voters $next")
         changeVoters(range, next)?
+        step("range $range: recording the replicas $next")
         recordReplicas(range, next, leaving)?
         _ = refreshLayout(leaders.get(range))
         return Ok(true)
@@ -1569,7 +1634,9 @@ pub shared class ClusterDatabase(
             return Ok(false)
         }
         let next = def.replicas.filter({ it != from })
+        step("range $range: recording the replicas $next without node $from")
         recordReplicas(range, next)?
+        step("range $range: taking node $from out of the voters")
         match changeVoters(range, next) {
             Ok(_) -> {}
             Err(e) -> {
@@ -1615,6 +1682,15 @@ pub shared class ClusterDatabase(
                 return Ok(Unit)
             }
             tries += 1
+            // The first proposal may have been applied after all: then the
+            // layout already says so and there is nothing to propose again.
+            if reply.unknown {
+                _ = refreshLayout(leaders.get(range))
+                let now = layout().range(range)
+                if now != null and now.replicas == next and now.leaving == leaving {
+                    return Ok(Unit)
+                }
+            }
             if not reply.unknown or tries >= 5 {
                 return Err(DbError(DbErrorKind.Io, "range $range did not record its new replicas: ${reply.error}"))
             }
@@ -2345,7 +2421,13 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
         let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
         // `before` of a replicas entry is the replica a move takes out next.
         // Its `factor`, when not 0, is the range's new replication factor.
-        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before, if e.factor > 0 { e.factor } else { def.factor })))?
+        // An entry that changes nothing (a proposal made again because its
+        // outcome was not learned) leaves the range and its gen alone.
+        let factor = if e.factor > 0 { e.factor } else { def.factor }
+        if e.replicas == def.replicas and e.before == def.leaving and factor == def.factor {
+            return Ok(true)
+        }
+        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before, factor)))?
         return Ok(true)
     }
     if e.kind == 2 {
@@ -2560,5 +2642,31 @@ internal shared class HeldEntries() {
     internal fun forget(group: Int) {
         readySet.remove(group)
         byGroup.remove(group)
+        stale.remove(group)
     }
+
+    // Ranges whose state is behind a compacted log, with the index a copy
+    // must reach.
+    var stale: Map<Int, Int> = Map()
+
+    internal fun needCopy(group: Int, index: Int) {
+        stale[group] = max(stale[group] ?? 0, index)
+    }
+
+    internal fun staleAt(group: Int): Int? = stale[group]
+
+    internal fun staleGroups(): List<Int> = stale.keys
+
+    internal fun copied(group: Int) {
+        stale.remove(group)
+    }
+}
+
+// The ids of a set, in order, for diagnostics.
+internal fun idsOf(s: Set<Int>): List<Int> {
+    var out = List<Int>()
+    for x in s {
+        out.add(x)
+    }
+    return out.sorted()
 }

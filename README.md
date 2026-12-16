@@ -302,9 +302,9 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 2. Tools and plugins | Done | ✅ 100% | The language server and the IDE plugins for Android Studio, IntelliJ IDEA and VS Code |
 | 3. Services | Done | ✅ 100% | A real web service in one binary, with release builds, SIMD, conveniences and REST, gRPC and GraphQL APIs |
 | 4. A Dovy compiler written in Dovy | Done | ✅ 100% | The compiler rewritten in Dovy in place of today's Rust one: it compiles itself, passes the whole conformance suite and builds programs faster than the Rust-written compiler |
-| 5. Ecosystem | the sum of its steps | 🔄 66% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
+| 5. Ecosystem | the sum of its steps | 🔄 67% | Five products written in Dovy that prove it on real workloads, each a step of this phase |
 | 5.1 Database: Dovy-DB | 2 to 3 weeks | 🔄 98% | A multi-model transactional database written in Dovy, with row and column tables, isolation levels, row and table locks and deadlock detection, on one node and on a cluster |
-| 5.2 Distributed cache: Dovy-Cache | 2 to 3 weeks, after Phase 4 | 🔄 90% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
+| 5.2 Distributed cache: Dovy-Cache | 2 to 3 weeks, after Phase 4 | 🔄 95% | A distributed cache compatible with Redis clients, written in Dovy on the database's cluster runtime, rebalancing when a node joins or is lost, benchmarked against Redis |
 | 5.3 Message broker: Dovy-Stream | 2.5 to 4 weeks, after Phase 4 | 🔄 96% | A message broker compatible with Kafka clients, written in Dovy on the database's cluster runtime, rebalancing partitions when a node joins or is lost, benchmarked against Kafka |
 | 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 43% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | 🔄 19% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
@@ -332,6 +332,10 @@ Start with [SPEC.md](SPEC.md). It links to:
 - [Dovy for Python developers](docs/05-dovy-for-python-developers.md): the language from a Python developer's side, and the forms whose results differ (part of the porting kit)
 - [First projects](docs/first-projects/README.md): designs for a sharded multi-model database and the genta AI rewrite, the Dovy features each needs, and the gaps they found in the specification
 - [The roadmap](spec/roadmap.md) and [the decision log](spec/decisions.md)
+
+## Built with Dovy
+
+[Dovy CRM](https://github.com/nassimus26/dovy-crm) is the first real project written in Dovy: a sales CRM for several products, in one native executable, with its data in an embedded [Dovy-DB](db/) and email sent through Amazon SES (AWS request signing written in Dovy, MIME from the standard library). It is open source under MIT or Apache-2.0.
 
 ## Migration service
 

@@ -1,0 +1,806 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovylua.{Interp, LuaValue, LuaTable, LuaFunction, LuaError, openScriptLibs, sha1Hex, native, luaStr, luaNum, NIL, formatNumber, entries, toLuaString, checkStr, checkInt, luaError}
+
+// Lua scripts as Redis runs them: EVAL and EVALSHA with the script cache,
+// and libraries of functions (FUNCTION LOAD, FCALL). The scripts run on
+// Dovy-Cache's own Lua 5.1 interpreter (package dovylua), under the
+// store's lock, so a script is atomic as in Redis; its writes are not
+// undone when it fails, as in Redis.
+
+pub const REDIS_SCRIPT_VERSION: String = "7.4.0"
+
+// What a running script works on; the `redis.*` functions read it.
+internal class ScriptContext() {
+    internal var dbs: List<Db> = []
+    internal var db = 0
+    internal var now = 0
+    internal var resp = 2
+    internal var readOnly = false
+    internal var running = false
+    internal var limits = EncodingLimits()
+    internal var written: List<(Int, Bytes)> = []
+    // FUNCTION LOAD collects what the library registers here.
+    internal var loading = false
+    internal var registered: List<LuaScriptFn> = []
+}
+
+// A function of a Lua library.
+internal class LuaScriptFn(internal let name: String, internal let library: String, internal let callback: LuaValue, internal let flags: List<String>, internal let description: String?) {
+    internal get readOnly: Bool = flags.contains("no-writes")
+}
+
+// A library: its code, the interpreter its functions live in.
+internal class LuaLibrary(internal let name: String, internal let code: Bytes, internal let interp: Interp, internal let cx: ScriptContext, internal let fns: List<LuaScriptFn>)
+
+// A script of the cache, compiled, and whether its shebang says no-writes.
+internal value CachedScript(body: Bytes, fn: LuaFunction, readOnly: Bool)
+
+fun scriptErr(text: String): LuaError {
+    let t = LuaTable()
+    t.setStr("err", luaStr(text))
+    return LuaError(LuaValue.Table(t))
+}
+
+// A command a script runs with redis.call.
+internal fun scriptCommand(cx: ScriptContext, words: List<Bytes>): Reply {
+    if words.count == 0 {
+        return err("Please specify at least one argument for this redis lib call")
+    }
+    let name = text(words[0]).lower()
+    let spec = commandSpec(name) ?? return err("Unknown Redis command called from script")
+    if not arityOk(spec, words.count) {
+        return err("Wrong number of args calling Redis command from script")
+    }
+    if spec.has("noscript") or spec.has("pubsub") {
+        return err("This Redis command is not allowed from script")
+    }
+    if cx.readOnly and spec.isWrite {
+        return err("Write commands are not allowed from read-only scripts.")
+    }
+    match name {
+        "select" -> {
+            let n = parseInt(words[1]) ?? return err("value is not an integer or out of range")
+            if n < 0 or n >= cx.dbs.count {
+                return err("DB index is out of range")
+            }
+            cx.db = n
+            return OK
+        }
+        "time" -> {
+            let micros = __clockWallNanos() / 1000
+            return Reply.Array([bulkText("${micros / 1000000}"), bulkText("${micros % 1000000}")])
+        }
+        else -> {}
+    }
+    let d = cx.dbs[cx.db]
+    let r = runKeyed(Cx(d, cx.now, cx.resp, cx.limits), words, name) ?? return err("This Redis command is not allowed from script")
+    if spec.blocking and keepsWaiting(r) {
+        return if cx.resp >= 3 { Reply.Nil } else { Reply.NilArray }
+    }
+    if spec.isWrite and not isError(r) {
+        for k in keysOf(spec, words) {
+            let o = d.refreshed(k)
+            if o != null {
+                promote(o, cx.limits)
+            }
+            cx.written.add((cx.db, k))
+        }
+    }
+    return r
+}
+
+// A reply as a script sees it.
+internal fun replyToLua(r: Reply, resp: Int): LuaValue = match r {
+    Simple(t) -> {
+        let x = LuaTable()
+        x.setStr("ok", luaStr(t))
+        LuaValue.Table(x)
+    }
+    Error(t) -> {
+        let x = LuaTable()
+        x.setStr("err", luaStr(t))
+        LuaValue.Table(x)
+    }
+    Integer(n) -> luaNum(n)
+    Bulk(b) -> LuaValue.Str(b)
+    Nil | NilArray -> if resp >= 3 { NIL } else { LuaValue.Bool(false) }
+    Array(items) -> listToLua(items, resp)
+    Push(items) -> listToLua(items, resp)
+    SetReply(items) -> {
+        if resp >= 3 {
+            let s = LuaTable()
+            for it in items {
+                _ = s.set(replyToLua(it, resp), LuaValue.Bool(true))
+            }
+            let x = LuaTable()
+            x.setStr("set", LuaValue.Table(s))
+            LuaValue.Table(x)
+        } else {
+            listToLua(items, resp)
+        }
+    }
+    MapReply(pairs) -> {
+        if resp >= 3 {
+            let m = LuaTable()
+            for (k, v) in pairs {
+                _ = m.set(replyToLua(k, resp), replyToLua(v, resp))
+            }
+            let x = LuaTable()
+            x.setStr("map", LuaValue.Table(m))
+            LuaValue.Table(x)
+        } else {
+            var flat: List<Reply> = []
+            for (k, v) in pairs {
+                flat.add(k)
+                flat.add(v)
+            }
+            listToLua(flat, resp)
+        }
+    }
+    Double(x) -> {
+        if resp >= 3 {
+            let t = LuaTable()
+            t.setStr("double", LuaValue.Num(x))
+            LuaValue.Table(t)
+        } else {
+            luaStr(formatDouble(x))
+        }
+    }
+    Boolean(b) -> if resp >= 3 { LuaValue.Bool(b) } else { luaNum(if b { 1 } else { 0 }) }
+    Verbatim(format, body) -> {
+        if resp >= 3 {
+            let v = LuaTable()
+            v.setStr("format", luaStr(format))
+            v.setStr("string", luaStr(body))
+            let t = LuaTable()
+            t.setStr("verbatim_string", LuaValue.Table(v))
+            LuaValue.Table(t)
+        } else {
+            luaStr(body)
+        }
+    }
+    Raw(b) -> LuaValue.Str(b)
+}
+
+fun listToLua(items: List<Reply>, resp: Int): LuaValue {
+    let t = LuaTable()
+    for i in 0..<items.count {
+        _ = t.set(luaNum(i + 1), replyToLua(items[i], resp))
+    }
+    return LuaValue.Table(t)
+}
+
+// Text that is not UTF-8 with its bytes past ASCII written `\xHH`, as
+// Redis writes them in INFO's error statistics.
+fun lossy(b: Bytes): String {
+    let t = b.decodeUtf8()
+    if t != null {
+        return t
+    }
+    let digits = "0123456789abcdef"
+    let out = StringBuilder()
+    for x in b {
+        if x < 128 {
+            out.append(text(Bytes.of([x])))
+        } else {
+            let v = Int(x)
+            out.append("\\x${digits.drop(v >> 4).take(1)}${digits.drop(v & 15).take(1)}")
+        }
+    }
+    return out.build()
+}
+
+fun errorText(raw: Bytes): String {
+    let t = lossy(raw)
+    let s = if t.startsWith("-") { t.drop(1) } else { t }
+    return s.replace("\r", " ").replace("\n", " ")
+}
+
+fun numberReply(n: f64): Reply {
+    if not n.isFinite {
+        return Reply.Integer(0)
+    }
+    let x = n.trunc()
+    if x >= 9223372036854775807.0 {
+        return Reply.Integer(9223372036854775807)
+    }
+    if x <= -9223372036854775808.0 {
+        return Reply.Integer(-9223372036854775807 - 1)
+    }
+    return Reply.Integer(Int(x))
+}
+
+// What a script returns, as a reply.
+internal fun luaToReply(v: LuaValue, depth: Int = 0): Reply {
+    if depth > 100 {
+        return Reply.Error("ERR reached lua stack limit")
+    }
+    match v {
+        Nil -> return Reply.Nil
+        Bool(b) -> return if b { Reply.Integer(1) } else { Reply.Nil }
+        Num(n) -> return numberReply(n)
+        Str(s) -> return Reply.Bulk(s)
+        Func(_) -> return Reply.Nil
+        Table(t) -> {
+            match t.getStr("err") {
+                Str(s) -> return Reply.Error(errorText(s))
+                else -> {}
+            }
+            match t.getStr("ok") {
+                Str(s) -> return Reply.Simple(lossy(s).replace("\r", " ").replace("\n", " "))
+                else -> {}
+            }
+            match t.getStr("double") {
+                Num(n) -> return Reply.Double(n)
+                else -> {}
+            }
+            match t.getStr("big_number") {
+                Str(s) -> return Reply.Bulk(s)
+                else -> {}
+            }
+            match t.getStr("map") {
+                Table(m) -> {
+                    var pairs: List<(Reply, Reply)> = []
+                    for (k, x) in entries(m) {
+                        pairs.add((luaToReply(k, depth + 1), luaToReply(x, depth + 1)))
+                    }
+                    return Reply.MapReply(pairs)
+                }
+                else -> {}
+            }
+            match t.getStr("set") {
+                Table(m) -> {
+                    var items: List<Reply> = []
+                    for (k, _) in entries(m) {
+                        items.add(luaToReply(k, depth + 1))
+                    }
+                    return Reply.SetReply(items)
+                }
+                else -> {}
+            }
+            match t.getStr("verbatim_string") {
+                Table(m) -> return Reply.Verbatim(text(toLuaString(m.getStr("format"))), text(toLuaString(m.getStr("string"))))
+                else -> {}
+            }
+            // An array, up to the first nil.
+            var items: List<Reply> = []
+            var i = 1
+            while true {
+                let x = t.getInt(i)
+                if x.isNil {
+                    break
+                }
+                items.add(luaToReply(x, depth + 1))
+                i += 1
+            }
+            return Reply.Array(items)
+        }
+    }
+}
+
+// A failed script, as Redis words it: the error, then which script and
+// where.
+internal fun failureReply(e: LuaError, funcname: String, source: String, line: Int): Reply {
+    let suffix = " script: $funcname, on $source:$line."
+    match e.value {
+        Table(t) -> {
+            match t.getStr("err") {
+                Str(s) -> {
+                    let msg = errorText(s)
+                    return Reply.Error(msg + suffix)
+                }
+                else -> return Reply.Error("ERR Error running script $funcname, (error object is a table value)")
+            }
+        }
+        Str(s) -> return Reply.Error("ERR ${errorText(s)}$suffix")
+        else -> return Reply.Error("ERR Error running script $funcname, (error object is a ${e.value.typeName} value)")
+    }
+}
+
+fun redisCall(ip: Interp, cx: ScriptContext, a: List<LuaValue>, raise: Bool): Result<List<LuaValue>, LuaError> {
+    if not cx.running {
+        return Err(luaError("Please specify at least one argument for this redis lib call"))
+    }
+    if a.count == 0 {
+        return Err(scriptErr("ERR Please specify at least one argument for this redis lib call"))
+    }
+    var words: List<Bytes> = []
+    for v in a {
+        match v {
+            Str(s) -> words.add(s)
+            Num(n) -> words.add(formatNumber(n).bytes())
+            else -> return Err(scriptErr("ERR Lua redis lib command arguments must be strings or integers"))
+        }
+    }
+    let r = scriptCommand(cx, words)
+    match r {
+        Error(t) -> {
+            if raise {
+                return Err(scriptErr(t))
+            }
+            return Ok([replyToLua(r, cx.resp)])
+        }
+        else -> return Ok([replyToLua(r, cx.resp)])
+    }
+}
+
+fun validName(s: String): Bool {
+    if s.isEmpty {
+        return false
+    }
+    for b in s.bytes() {
+        let c = Int(b)
+        if not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95) {
+            return false
+        }
+    }
+    return true
+}
+
+fun register(cx: ScriptContext, a: List<LuaValue>): Result<List<LuaValue>, LuaError> {
+    if not cx.loading {
+        return Err(luaError("redis.register_function can only be called on FUNCTION LOAD command"))
+    }
+    var name: LuaValue = NIL
+    var callback: LuaValue = NIL
+    var flags: List<String> = []
+    var description: String? = null
+    if a.count == 1 {
+        let t = match a[0] {
+            Table(t) -> t
+            else -> return Err(luaError("calling redis.register_function with a single argument is only applicable to Lua table (representing named arguments)."))
+        }
+        for (k, v) in entries(t) {
+            let key = match k {
+                Str(s) -> text(s)
+                else -> return Err(luaError("named argument key given to redis.register_function is not a string"))
+            }
+            match key {
+                "function_name" -> {
+                    name = v
+                }
+                "callback" -> {
+                    callback = v
+                }
+                "description" -> {
+                    match v {
+                        Str(s) -> {
+                            description = text(s)
+                        }
+                        else -> return Err(luaError("description argument given to redis.register_function must be a string"))
+                    }
+                }
+                "flags" -> {
+                    let ft = match v {
+                        Table(x) -> x
+                        else -> return Err(luaError("flags argument to redis.register_function must be a table representing function flags"))
+                    }
+                    for (_, f) in entries(ft) {
+                        let flag = match f {
+                            Str(s) -> text(s)
+                            else -> return Err(luaError("unknown flag given"))
+                        }
+                        if not ["no-writes", "allow-oom", "allow-stale", "no-cluster", "allow-cross-slot-keys"].contains(flag) {
+                            return Err(luaError("unknown flag given"))
+                        }
+                        flags.add(flag)
+                    }
+                }
+                else -> return Err(luaError("unknown argument given to redis.register_function"))
+            }
+        }
+    } else if a.count == 2 {
+        name = a[0]
+        callback = a[1]
+    } else {
+        return Err(luaError("wrong number of arguments to redis.register_function"))
+    }
+    let fname = match name {
+        Str(s) -> text(s)
+        else -> return Err(luaError("redis.register_function must get a function name argument"))
+    }
+    match callback {
+        Func(_) -> {}
+        else -> return Err(luaError("redis.register_function must get a callback argument"))
+    }
+    if not validName(fname) {
+        return Err(luaError("Function names can only contain letters, numbers, or underscores(_) and must be at least one character long"))
+    }
+    if cx.registered.any({ it.name == fname }) {
+        return Err(luaError("Function already exists in the library"))
+    }
+    cx.registered.add(LuaScriptFn(fname, "", callback, flags, description))
+    return Ok([])
+}
+
+// An interpreter with Lua's libraries, Redis's and the `redis` table,
+// bound to `cx`.
+internal fun scriptInterp(cx: ScriptContext, chunk: String): Interp {
+    let i = Interp()
+    i.chunk = chunk
+    openScriptLibs(i)
+    let r = LuaTable()
+    i.globals.setStr("redis", LuaValue.Table(r))
+    r.setStr("call", native("call") { ip, a -> redisCall(ip, cx, a, true) })
+    r.setStr("pcall", native("pcall") { ip, a -> redisCall(ip, cx, a, false) })
+    r.setStr("error_reply", native("error_reply") { _, a ->
+        let t = LuaTable()
+        t.setStr("err", LuaValue.Str(checkStr(a, 0, "error_reply")?))
+        return Ok([LuaValue.Table(t)])
+    })
+    r.setStr("status_reply", native("status_reply") { _, a ->
+        let t = LuaTable()
+        t.setStr("ok", LuaValue.Str(checkStr(a, 0, "status_reply")?))
+        return Ok([LuaValue.Table(t)])
+    })
+    r.setStr("sha1hex", native("sha1hex") { _, a -> Ok([luaStr(sha1Hex(checkStr(a, 0, "sha1hex")?))]) })
+    r.setStr("log", native("log") { _, a ->
+        if a.count < 2 {
+            return Err(luaError("redis.log() requires two arguments or more."))
+        }
+        return Ok([])
+    })
+    r.setStr("LOG_DEBUG", luaNum(0))
+    r.setStr("LOG_VERBOSE", luaNum(1))
+    r.setStr("LOG_NOTICE", luaNum(2))
+    r.setStr("LOG_WARNING", luaNum(3))
+    r.setStr("setresp", native("setresp") { _, a ->
+        let n = checkInt(a, 0, "setresp")?
+        if n != 2 and n != 3 {
+            return Err(luaError("RESP version must be 2 or 3."))
+        }
+        cx.resp = n
+        return Ok([])
+    })
+    r.setStr("replicate_commands", native("replicate_commands") { _, _ -> Ok([LuaValue.Bool(true)]) })
+    r.setStr("set_repl", native("set_repl") { _, _ -> Ok([]) })
+    r.setStr("REPL_NONE", luaNum(0))
+    r.setStr("REPL_AOF", luaNum(1))
+    r.setStr("REPL_SLAVE", luaNum(2))
+    r.setStr("REPL_REPLICA", luaNum(2))
+    r.setStr("REPL_ALL", luaNum(3))
+    r.setStr("breakpoint", native("breakpoint") { _, _ -> Ok([LuaValue.Bool(false)]) })
+    r.setStr("debug", native("debug") { _, _ -> Ok([]) })
+    r.setStr("acl_check_cmd", native("acl_check_cmd") { _, _ -> Ok([LuaValue.Bool(true)]) })
+    r.setStr("REDIS_VERSION", luaStr(REDIS_SCRIPT_VERSION))
+    r.setStr("REDIS_VERSION_NUM", luaNum(0x070400))
+    r.setStr("register_function", native("register_function") { _, a -> register(cx, a) })
+    return i
+}
+
+// Makes the globals read-only, as Redis 7 does once a script is set up.
+internal fun protectGlobals(i: Interp) {
+    let meta = LuaTable()
+    meta.setStr("__index", native("__index") { _, a ->
+        let k = if a.count > 1 { text(toLuaString(a[1])) } else { "?" }
+        return Err(luaError("Script attempted to access nonexistent global variable '$k'"))
+    })
+    meta.setStr("__newindex", native("__newindex") { _, _ -> Err(luaError("Attempt to modify a readonly table")) })
+    i.globals.meta = meta
+}
+
+fun argsTable(list: List<Bytes>): LuaValue {
+    let t = LuaTable()
+    for i in 0..<list.count {
+        _ = t.set(luaNum(i + 1), LuaValue.Str(list[i]))
+    }
+    return LuaValue.Table(t)
+}
+
+// The shebang of a script or library, `#!lua name=x flags=a,b`: the
+// engine and its key=value words. Null when there is none.
+fun shebang(code: Bytes): (String, List<(String, String)>)? {
+    if not code.startsWith("#!".bytes()) {
+        return null
+    }
+    let end = code.indexOf(u8(10)) ?? code.count
+    let line = text(code.slice(2, end)).trim()
+    let words = line.split(" ").filter { not it.isEmpty }
+    if words.isEmpty {
+        return ("", [])
+    }
+    var pairs: List<(String, String)> = []
+    for w in words.drop(1) {
+        let parts = w.split("=")
+        pairs.add((parts[0], if parts.count > 1 { parts.drop(1).join("=") } else { "" }))
+    }
+    return (words[0], pairs)
+}
+
+// The code with its shebang line left blank, so lines keep their numbers.
+fun withoutShebang(code: Bytes): Bytes {
+    if not code.startsWith("#!".bytes()) {
+        return code
+    }
+    let end = code.indexOf(u8(10)) ?? return Bytes.empty()
+    return code.drop(end)
+}
+
+// A library as the store keeps it: its code and what it registered.
+pub value LibraryInfo(pub name: String, pub code: Bytes, pub fns: List<FunctionInfo>)
+
+pub value FunctionInfo(pub name: String, pub flags: List<String>, pub description: String?)
+
+// The scripts and libraries of a store: values, so the store can keep
+// them; each fiber that runs scripts compiles them into its own engine.
+pub value ScriptState(pub bodies: Map<String, Bytes> = [:], pub libraries: List<LibraryInfo> = [], pub version: Int = 0) {
+    pub fun library(name: String): LibraryInfo? {
+        for l in libraries {
+            if l.name == name {
+                return l
+            }
+        }
+        return null
+    }
+
+    pub fun libraryOf(function: String): LibraryInfo? {
+        for l in libraries {
+            if l.fns.any({ it.name == function }) {
+                return l
+            }
+        }
+        return null
+    }
+
+    pub fun functionCount(): Int = libraries.fold(0) { n, l -> n + l.fns.count }
+
+    pub fun without(name: String): ScriptState = ScriptState(bodies, libraries.filter { it.name != name }, version + 1)
+
+    pub fun adding(lib: LibraryInfo): ScriptState {
+        var list = libraries.filter { it.name != lib.name }
+        list.add(lib)
+        return ScriptState(bodies, list, version + 1)
+    }
+}
+
+// The Lua side of a fiber that runs scripts: scripts it compiled, and the
+// libraries built from the store's code. Its interpreters belong to the
+// fiber, as Lua's state belongs to Redis's one thread.
+pub class LuaEngine() {
+    internal var compiled: Map<String, CachedScript> = [:]
+    internal var version = -1
+    internal var libraries: Map<String, LuaLibrary> = [:]
+    internal var functions: Map<String, LuaScriptFn> = [:]
+    // The keys the last script wrote, by database.
+    internal var written: List<(Int, Bytes)> = []
+
+    internal fun compile(sha: String, body: Bytes): Result<CachedScript, Reply> {
+        let known = compiled[sha]
+        if known != null {
+            return Ok(known)
+        }
+        var readOnly = false
+        let sb = shebang(body)
+        if sb != null {
+            if sb.0 != "lua" {
+                return Err(err("Unexpected engine in script shebang: ${sb.0}"))
+            }
+            for (k, v) in sb.1 {
+                if k != "flags" {
+                    return Err(err("Unknown lua shebang option: $k"))
+                }
+                for f in v.split(",").filter({ not it.isEmpty }) {
+                    if not ["no-writes", "allow-oom", "allow-stale", "no-cluster", "allow-cross-slot-keys"].contains(f) {
+                        return Err(err("Unexpected flag in script shebang: $f"))
+                    }
+                }
+                readOnly = v.split(",").contains("no-writes")
+            }
+        }
+        let fn = match Interp().load(withoutShebang(body), "user_script") {
+            Ok(f) -> f
+            Err(e) -> return Err(err("Error compiling script (new function): ${errorText(toLuaString(e.value))}"))
+        }
+        let s = CachedScript(body, fn, readOnly)
+        if compiled.count > 10000 {
+            compiled = [:]
+        }
+        compiled[sha] = s
+        return Ok(s)
+    }
+
+    // EVAL and its kin, of the script `body` named `sha`.
+    internal fun eval(dbs: List<Db>, db: Int, a: List<Bytes>, readOnly: Bool, sha: String, body: Bytes, now: Int, limits: EncodingLimits): Reply {
+        let n = parseInt(a[2]) ?? return err("value is not an integer or out of range")
+        if n < 0 {
+            return err("Number of keys can't be negative")
+        }
+        if 3 + n > a.count {
+            return err("Number of keys can't be greater than number of args")
+        }
+        let script = match compile(sha, body) {
+            Ok(s) -> s
+            Err(r) -> return r
+        }
+        let cx = ScriptContext()
+        cx.dbs = dbs
+        cx.db = db
+        cx.now = now
+        cx.limits = limits
+        cx.readOnly = readOnly or script.readOnly
+        let ip = scriptInterp(cx, "user_script")
+        ip.globals.setStr("KEYS", argsTable(a.slice(3, 3 + n)))
+        ip.globals.setStr("ARGV", argsTable(a.drop(3 + n)))
+        protectGlobals(ip)
+        return run(ip, cx, LuaValue.Func(script.fn), [], "f_$sha", "@user_script")
+    }
+
+    fun run(ip: Interp, cx: ScriptContext, f: LuaValue, args: List<LuaValue>, funcname: String, source: String): Reply {
+        cx.running = true
+        cx.written = []
+        let r = ip.call(f, args)
+        cx.running = false
+        written = cx.written
+        cx.written = []
+        return match r {
+            Ok(values) -> luaToReply(if values.count > 0 { values[0] } else { NIL })
+            Err(e) -> failureReply(e, funcname, source, ip.line)
+        }
+    }
+
+    // Builds the store's libraries again when they changed.
+    internal fun sync(state: ScriptState) {
+        if version == state.version {
+            return
+        }
+        libraries = [:]
+        functions = [:]
+        for info in state.libraries {
+            let lib = match build(info.code) {
+                Ok(l) -> l
+                Err(_) -> continue
+            }
+            libraries[lib.name] = lib
+            for f in lib.fns {
+                functions[f.name] = f
+            }
+        }
+        version = state.version
+    }
+
+    // FCALL and FCALL_RO of a Lua function; null when there is none.
+    internal fun fcall(state: ScriptState, dbs: List<Db>, db: Int, a: List<Bytes>, readOnly: Bool, now: Int, limits: EncodingLimits): Reply? {
+        sync(state)
+        let f = functions[text(a[1])] ?? return null
+        let lib = libraries[f.library] ?? return null
+        let n = parseInt(a[2]) ?? return err("Bad number of keys provided")
+        if n < 0 or 3 + n > a.count {
+            return err("Number of keys can't be greater than number of args")
+        }
+        if readOnly and not f.readOnly {
+            return err("Can not execute a script with write flag using *_ro command.")
+        }
+        let cx = lib.cx
+        cx.dbs = dbs
+        cx.db = db
+        cx.now = now
+        cx.resp = 2
+        cx.limits = limits
+        cx.readOnly = readOnly or f.readOnly
+        return run(lib.interp, cx, f.callback, [argsTable(a.slice(3, 3 + n)), argsTable(a.drop(3 + n))], f.name, "@user_function")
+    }
+
+    // Builds a library from its code.
+    internal fun build(code: Bytes): Result<LuaLibrary, Reply> {
+        let sb = shebang(code) ?? return Err(err("Missing library metadata"))
+        if sb.0 != "lua" {
+            return Err(err("Engine '${sb.0}' not found"))
+        }
+        var name = ""
+        for (k, v) in sb.1 {
+            if k == "name" {
+                name = v
+            } else {
+                return Err(err("Invalid metadata value given: $k=$v"))
+            }
+        }
+        if name.isEmpty {
+            return Err(err("Library name was not given"))
+        }
+        if not validName(name) {
+            return Err(err("Library names can only contain letters, numbers, or underscores(_) and must be at least one character long"))
+        }
+        let cx = ScriptContext()
+        let ip = scriptInterp(cx, "user_function")
+        let fn = match ip.load(withoutShebang(code), "user_function") {
+            Ok(f) -> f
+            Err(e) -> return Err(err("Error compiling function: ${errorText(toLuaString(e.value))}"))
+        }
+        cx.loading = true
+        ip.budget = 100000000
+        let r = ip.call(LuaValue.Func(fn), [])
+        cx.loading = false
+        ip.budget = 0
+        match r {
+            Err(e) -> return Err(err("Error registering functions: ${errorText(toLuaString(e.value))}"))
+            Ok(_) -> {}
+        }
+        if cx.registered.isEmpty {
+            return Err(err("No functions registered"))
+        }
+        let fns = cx.registered.map { f -> LuaScriptFn(f.name, name, f.callback, f.flags, f.description) }
+        cx.registered = []
+        protectGlobals(ip)
+        return Ok(LuaLibrary(name, code, ip, cx, fns))
+    }
+
+    // Checks a library to load: what the store keeps of it, or the error.
+    // `taken` are the names of functions written in Dovy.
+    internal fun check(code: Bytes, replace: Bool, state: ScriptState, taken: Set<String>): Result<LibraryInfo, Reply> {
+        let lib = build(code)?
+        if state.library(lib.name) != null and not replace {
+            return Err(err("Library '${lib.name}' already exists"))
+        }
+        for f in lib.fns {
+            let other = state.libraryOf(f.name)
+            if taken.contains(f.name) or (other != null and other.name != lib.name) {
+                return Err(err("Function ${f.name} already exists"))
+            }
+        }
+        return Ok(LibraryInfo(lib.name, code, lib.fns.map { FunctionInfo(it.name, it.flags, it.description) }))
+    }
+}
+
+// FUNCTION LIST's entries for the Lua libraries.
+internal fun listLibraries(state: ScriptState, withCode: Bool, pattern: Bytes?): List<Reply> {
+    var out: List<Reply> = []
+    for lib in state.libraries {
+        if pattern != null and not globMatch(pattern, lib.name.bytes()) {
+            continue
+        }
+        var pairs: List<(Reply, Reply)> = [
+            (bulkText("library_name"), bulkText(lib.name)),
+            (bulkText("engine"), bulkText("LUA")),
+            (bulkText("functions"), Reply.Array(lib.fns.map { f ->
+                Reply.MapReply([
+                    (bulkText("name"), bulkText(f.name)),
+                    (bulkText("description"), if f.description != null { bulkText(f.description ?? "") } else { Reply.Nil }),
+                    (bulkText("flags"), Reply.SetReply(f.flags.map { bulkText(it) })),
+                ])
+            })),
+        ]
+        if withCode {
+            pairs.add((bulkText("library_code"), Reply.Bulk(lib.code)))
+        }
+        out.add(Reply.MapReply(pairs))
+    }
+    return out
+}
+
+// FUNCTION DUMP: the libraries' code, each after its length.
+internal fun dumpLibraries(state: ScriptState): Bytes {
+    var out = ByteBuffer()
+    _ = out.addText("DOVYFN1")
+    for lib in state.libraries {
+        _ = out.addU32(lib.code.count, true)
+        _ = out.addBytes(lib.code)
+    }
+    return out.toBytes()
+}
+
+// The codes of a FUNCTION DUMP payload; null when it is not one.
+internal fun dumpedCodes(payload: Bytes): List<Bytes>? {
+    if not payload.startsWith("DOVYFN1".bytes()) {
+        return null
+    }
+    var codes: List<Bytes> = []
+    var at = 7
+    while at < payload.count {
+        if at + 4 > payload.count {
+            return null
+        }
+        var n = 0
+        for k in 0..<4 {
+            n = n * 256 + Int(payload[at + k])
+        }
+        at += 4
+        if at + n > payload.count {
+            return null
+        }
+        codes.add(payload.slice(at, at + n))
+        at += n
+    }
+    return codes
+}

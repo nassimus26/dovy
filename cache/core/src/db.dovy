@@ -105,6 +105,9 @@ pub shared class Db(pub id: Int) {
     var fieldPlaces: Map<Bytes, Int> = Map()
     var used = 0
     var expired = 0
+    // Keys that expired, kept while connections track keys.
+    var noteGone = false
+    var gone: List<Bytes> = []
     var seed: u64 = 88172645463325252
 
     pub get count: Int = names.count
@@ -120,6 +123,9 @@ pub shared class Db(pub id: Int) {
         let p = places[k] ?? return -1
         let e = expiry[p]
         if e >= 0 and e <= now {
+            if noteGone {
+                gone.add(k)
+            }
             removeAt(p)
             expired += 1
             return -1
@@ -136,6 +142,20 @@ pub shared class Db(pub id: Int) {
             else -> {}
         }
         return p
+    }
+
+    pub fun setNoteGone(on: Bool) {
+        noteGone = on
+        if not on {
+            gone = []
+        }
+    }
+
+    // The keys that expired since the last call.
+    pub fun takeGone(): List<Bytes> {
+        let out = gone
+        gone = []
+        return out
     }
 
     // The value of a live key, marking it as used for LRU and LFU.
@@ -455,18 +475,21 @@ pub shared class Db(pub id: Int) {
     // expiry and removes those whose time has passed; the share expired.
     pub fun expireSample(sample: Int, now: Int): (Int, Int) {
         var looked = 0
-        var gone = 0
+        var removed = 0
         while looked < sample and volatileNames.count > 0 {
             let k = volatileNames[random() % volatileNames.count]
             looked += 1
             let p = places[k] ?? continue
             if expiry[p] >= 0 and expiry[p] <= now {
+                if noteGone {
+                    gone.add(k)
+                }
                 removeAt(p)
                 expired += 1
-                gone += 1
+                removed += 1
             }
         }
-        return (looked, gone)
+        return (looked, removed)
     }
 
     // A candidate for eviction among `sample` random keys (only keys
