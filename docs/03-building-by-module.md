@@ -40,6 +40,7 @@ This holds at two levels: when you build this repository, and when your own proj
 dovy build --group db       # every package of the database
 dovy test --group db,ui     # the tests of two modules
 dovy check --group ai       # the errors of a module, with nothing built
+dovy build --group all -j 2 # two packages at a time (the default is one for each processor)
 dovy build -p dovydb_sql    # one package, and the packages it depends on
 ```
 

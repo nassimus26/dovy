@@ -912,6 +912,15 @@ internal fun resolveGraph(root: String, dev: Bool, how: Fetching = Fetching()): 
 // `dovy.lock`, or the lock file beside a script that declares
 // dependencies (18.7).
 internal fun graphOf(root: String, manifest: Manifest, lockPath: String, lockName: String, dev: Bool, how: Fetching): Result<Graph, String> {
+    // Resolving dependencies may download into the cache every project
+    // shares; a project without any shares nothing and waits for no one.
+    if manifest.dependencies.isEmpty and manifest.devDependencies.isEmpty {
+        return graphOfHeld(root, manifest, lockPath, lockName, dev, how)
+    }
+    return cacheLocked { graphOfHeld(root, manifest, lockPath, lockName, dev, how) }
+}
+
+fun graphOfHeld(root: String, manifest: Manifest, lockPath: String, lockName: String, dev: Bool, how: Fetching): Result<Graph, String> {
     let old = fs.readText(lockPath).ok()
     let locked = if old != null then parseLock(old)? else []
     let foreign = if old != null then foreignPart(old) else ""

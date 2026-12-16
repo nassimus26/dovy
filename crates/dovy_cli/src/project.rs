@@ -163,6 +163,10 @@ fn graph_of(
 ) -> Result<dovy_pkg::resolve::Graph, String> {
     let lock_name = lock_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     check_toolchain(manifest)?;
+    // Resolving dependencies may download into the cache every project
+    // shares; a project without any shares nothing and waits for no one.
+    let alone = manifest.dependencies.is_empty() && manifest.dev_dependencies.is_empty();
+    let _cache = (!alone).then(crate::cachelock::hold);
     let old = std::fs::read_to_string(lock_path).ok();
     let locked = match &old {
         Some(t) => dovy_pkg::lock::parse(t)?,

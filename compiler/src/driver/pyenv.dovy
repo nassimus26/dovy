@@ -941,7 +941,11 @@ value LockedInterpreter(source: String, file: String, sha256: String, version: S
 // The interpreter `[python] version` pins for `target`, downloaded into
 // `dovy`'s cache and recorded in the lock file with one archive and its
 // hash per target, or null for "system" (`pinned`).
-internal fun pinnedPython(root: String, graph: Graph, offline: Bool, update: List<String>?, target: String): Result<Pinned?, String> {
+internal fun pinnedPython(root: String, graph: Graph, offline: Bool, update: List<String>?, target: String): Result<Pinned?, String> =
+    // The interpreter is downloaded and unpacked once, in the cache.
+    cacheLocked { pinnedPythonHeld(root, graph, offline, update, target) }
+
+fun pinnedPythonHeld(root: String, graph: Graph, offline: Bool, update: List<String>?, target: String): Result<Pinned?, String> {
     let version = graph.packages[0].manifest.pythonVersion ?? return Ok(null)
     let triple = standaloneTriple(target) ?? return Err("[python] version = \"$version\": dovy provides no interpreter for $target")
     var source = os.env("DOVY_PYTHON_SOURCE") ?? STANDALONE

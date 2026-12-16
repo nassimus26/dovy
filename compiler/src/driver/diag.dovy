@@ -17,9 +17,17 @@ pub value Diagnostic(pub path: String, pub text: String, pub start: Int, pub end
 // The longest source line shown whole, in characters.
 const WIDE: Int = 160
 
-// Whether diagnostics are painted: standard error is a terminal and
-// `NO_COLOR` is not set.
-pub fun colored(): Bool = isTerminal(Stream.Err) and os.env("NO_COLOR") == null
+// Whether diagnostics are painted: standard error is a terminal, or
+// `CLICOLOR_FORCE` asks for colours anyway (as the compiler asks of the
+// members of a workspace it builds at once, whose output it relays), and
+// never when `NO_COLOR` is set.
+pub fun colored(): Bool {
+    if os.env("NO_COLOR") != null {
+        return false
+    }
+    let forced = os.env("CLICOLOR_FORCE") ?? ""
+    return isTerminal(Stream.Err) or (forced != "" and forced != "0")
+}
 
 // `text` in the colour or style `code` when `on`.
 fun paint(on: Bool, code: String, text: String): String = if on then "\u{1b}[${code}m$text\u{1b}[0m" else text

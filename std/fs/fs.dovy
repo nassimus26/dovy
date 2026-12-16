@@ -68,6 +68,7 @@ const STAT: Int = 23
 const READ_LINK: Int = 20
 const SYMLINK: Int = 32
 const SET_MODE: Int = 33
+const LOCK: Int = 55
 
 // What offsets and counts of direct I/O are multiples of.
 pub const DIRECT_ALIGNMENT: Int = 4096
@@ -340,6 +341,34 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
     // Wait until the data is on stable storage.
     pub fun syncData(): Result<Unit, IoError> {
         call(SYNC_DATA)?
+        return Ok(Unit)
+    }
+
+    // Take the file's advisory lock, parking until it is free: alone, or
+    // `shared` with the others that share it. The lock belongs to this
+    // open file, so another `File` of the same path waits for it, in this
+    // program as in another; it is given back by `unlock()`, by closing
+    // the file, and by the system when the program ends however it ends.
+    // It is advice: it stops only those that ask for it (17.10). Waiting
+    // can be cancelled and bounded with `timeout`. Asking again in the
+    // other way gives up the lock held first.
+    pub fun lock(shared: Bool = false): Result<Unit, IoError> {
+        var pause = 1ms
+        while not tryLock(shared)? {
+            sleep(pause)
+            if pause < 32ms {
+                pause = pause * 2
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // Take the lock if it is free now; whether it was taken.
+    pub fun tryLock(shared: Bool = false): Result<Bool, IoError> = Ok(call(LOCK, if shared { "s" } else { "x" })? == "1")
+
+    // Give the lock back; nothing happens when it is not held.
+    pub fun unlock(): Result<Unit, IoError> {
+        call(LOCK, "u")?
         return Ok(Unit)
     }
 

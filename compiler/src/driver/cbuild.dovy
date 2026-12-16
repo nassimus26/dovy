@@ -62,6 +62,21 @@ internal fun buildCLibs(
     locked: List<Foreign>,
     how: Fetching,
 ): Result<BuiltLibs, String> {
+    // A library is built once in the cache, for every project that names
+    // it: one compiler at a time.
+    for d in deps {
+        if d.kind != "system" {
+            return cacheLocked { buildCLibsHeld(deps, locked, how) }
+        }
+    }
+    return Ok(BuiltLibs())
+}
+
+fun buildCLibsHeld(
+    deps: List<CDep>,
+    locked: List<Foreign>,
+    how: Fetching,
+): Result<BuiltLibs, String> {
     let out = BuiltLibs()
     let cache = joinPath(dovyHome(), "cache")
     var needed = false

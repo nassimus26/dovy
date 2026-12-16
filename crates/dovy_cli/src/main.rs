@@ -5,6 +5,7 @@
 
 mod api;
 mod bench;
+mod cachelock;
 mod cbom;
 mod cbuild;
 mod changed;
@@ -24,6 +25,7 @@ mod fmt;
 mod jupyter;
 mod link;
 mod lsp;
+mod members;
 mod migrate;
 mod mirmutant;
 mod mirtext;
@@ -112,6 +114,14 @@ enum Command {
         /// Check one member of the workspace, by its directory or name.
         #[arg(short = 'p', long = "package", value_name = "MEMBER")]
         package: Option<String>,
+        /// How many members of a workspace are worked on at once; the
+        /// default is one for each processor.
+        #[arg(short = 'j', long, value_name = "N")]
+        jobs: Option<usize>,
+        /// The member this `dovy` was started for by the `dovy` working on
+        /// the workspace.
+        #[arg(long, hide = true, value_name = "DIR")]
+        member: Option<PathBuf>,
         /// Check again whenever a file changes, re-checking only the
         /// function bodies the change affects.
         #[arg(long)]
@@ -434,6 +444,14 @@ struct BuildArgs {
     /// In a workspace, this one member, by its directory, path or name.
     #[arg(short = 'p', long = "package", value_name = "MEMBER")]
     package: Option<String>,
+    /// How many members of a workspace are worked on at once; the
+    /// default is one for each processor.
+    #[arg(short = 'j', long, value_name = "N")]
+    jobs: Option<usize>,
+    /// The member this `dovy` was started for by the `dovy` working on
+    /// the workspace.
+    #[arg(long, hide = true, value_name = "DIR")]
+    member: Option<PathBuf>,
 }
 
 /// What code generation does beyond the build mode.
@@ -494,8 +512,9 @@ fn command(cli: Cli) -> ExitCode {
             code
         }
         Command::Task { name, args } => task::run(name.as_deref(), &args).map_err(Failure::Message),
-        Command::Check { path, group, package, watch, effects, json } => {
-            check(path.as_deref(), group.as_deref(), package.as_deref(), watch, effects.as_deref(), json)
+        Command::Check { path, group, package, jobs, member, watch, effects, json } => {
+            let chosen = (group.as_deref(), package.as_deref(), jobs, member.as_deref());
+            check(path.as_deref(), chosen, watch, effects.as_deref(), json)
         }
         Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
@@ -1326,8 +1345,7 @@ pub(crate) fn workspace_members(
 /// follow one program: in a workspace they take one member.
 fn check(
     path: Option<&Path>,
-    group: Option<&str>,
-    package: Option<&str>,
+    (group, package, jobs, member): (Option<&str>, Option<&str>, Option<usize>, Option<&Path>),
     watching: bool,
     effects: Option<&str>,
     json: bool,
@@ -1348,6 +1366,17 @@ fn check(
         }
         checked.map(|_| ExitCode::SUCCESS)
     };
+    // One member, for the `dovy` checking the workspace.
+    let alone = |m: &Path| match one(Some(m)) {
+        Err(Failure::Message(e)) => {
+            eprintln!("error: {}: {e}", m.display());
+            Err(Failure::Reported)
+        }
+        other => other,
+    };
+    if let Some(m) = member {
+        return alone(m);
+    }
     let Some(members) = workspace_members(path, group, package)? else {
         return one(path);
     };
@@ -1360,47 +1389,62 @@ fn check(
             format!("`dovy check {option}` follows one program; choose a member of the workspace with `-p`").into()
         );
     }
-    let mut failed = false;
-    for m in members {
-        eprintln!("Checking {}", m.display());
-        match one(Some(&m)) {
-            Ok(_) => {}
-            Err(Failure::Reported) => failed = true,
-            Err(Failure::Message(e)) => {
-                eprintln!("error: {}: {e}", m.display());
-                failed = true;
-            }
+    let jobs = members::jobs(jobs, members.len());
+    let mut ok = true;
+    if jobs > 1 {
+        ok = members::each(&members, jobs, |m| Some(format!("Checking {}", m.display())))?;
+    } else {
+        for m in members {
+            eprintln!("Checking {}", m.display());
+            ok &= alone(&m).is_ok();
         }
     }
-    if failed { Err(Failure::Reported) } else { Ok(ExitCode::SUCCESS) }
+    if ok { Ok(ExitCode::SUCCESS) } else { Err(Failure::Reported) }
 }
 
 /// `dovy build`: one project or file, or the selected members of a
 /// workspace, each built as if by `dovy build <member>`.
 fn build_selected(args: &BuildArgs) -> Result<Vec<PathBuf>, Failure> {
+    // One member, for the `dovy` building the workspace.
+    if let Some(m) = &args.member {
+        let mut one = args.clone();
+        one.path = Some(m.clone());
+        (one.group, one.package, one.member) = (None, None, None);
+        return match build_recorded(&one) {
+            Err(Failure::Message(e)) => {
+                eprintln!("error: {}: {e}", m.display());
+                Err(Failure::Reported)
+            }
+            other => other,
+        };
+    }
     let Some(members) = workspace_members(args.path.as_deref(), args.group.as_deref(), args.package.as_deref())? else {
         return build_recorded(args);
     };
     if args.output.is_some() && members.len() > 1 {
         return Err("`-o` names one output; build one member with `-p`".to_string().into());
     }
-    let mut outputs = Vec::new();
-    let mut failed = false;
+    let jobs = members::jobs(args.jobs, members.len());
+    if jobs > 1 {
+        // Each member says what it built.
+        return if members::each(&members, jobs, |_| None)? { Ok(Vec::new()) } else { Err(Failure::Reported) };
+    }
+    // Each member says what it built when it is done, so the output is
+    // the same however many are built at once.
+    let mut ok = true;
     for m in members {
         let mut one = args.clone();
-        one.path = Some(m.clone());
-        one.group = None;
-        one.package = None;
-        match build_recorded(&one) {
-            Ok(out) => outputs.extend(out),
-            Err(Failure::Reported) => failed = true,
-            Err(Failure::Message(e)) => {
-                eprintln!("error: {}: {e}", m.display());
-                failed = true;
+        one.member = Some(m);
+        match build_selected(&one) {
+            Ok(outputs) => {
+                for out in outputs {
+                    eprintln!("Built {}", out.display());
+                }
             }
+            Err(_) => ok = false,
         }
     }
-    if failed { Err(Failure::Reported) } else { Ok(outputs) }
+    if ok { Ok(Vec::new()) } else { Err(Failure::Reported) }
 }
 
 /// One build, with `--cluster-manifest` the manifest of the program just
