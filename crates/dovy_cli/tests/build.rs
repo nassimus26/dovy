@@ -1470,7 +1470,11 @@ fn committed_lock_files_name_local_packages_by_relative_paths() {
     // a member.
     let whole = std::fs::read_to_string(root.join("dovy.lock")).unwrap();
     assert!(whole.matches("\"path+").count() > 10, "{whole}");
-    for member in ["db/server", "cache/server", "stream/broker"] {
-        assert!(!root.join(member).join("dovy.lock").exists(), "{member} keeps a lock file of its own");
+    for name in String::from_utf8_lossy(&listed.stdout).split('\0') {
+        let member = ["packages/", "db-drivers/", "db/", "cache/", "stream/", "ui/", "ai/"].iter().any(|m| name.starts_with(m));
+        assert!(
+            !(member && name.ends_with("/dovy.lock")),
+            "{name}: a member of the workspace has no lock file of its own (12.6); a `dovy` built before the workspace's lock file wrote it: build `dovy` again and remove it"
+        );
     }
 }
