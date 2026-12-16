@@ -11,6 +11,8 @@
 // parent closes is gone and is freed with its state.
 
 /// A window and its content.
+internal const RETAINED_BUDGET: Int = 100000
+
 pub class Window(pub title: String, pub content: () -> Unit) {
     internal let arena: Arena = Arena()
     internal let tracker: Tracker = Tracker()
@@ -47,6 +49,11 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal let groups: Slab<GroupProps> = Slab<GroupProps>()
     internal let adaptives: Slab<AdaptiveProps> = Slab<AdaptiveProps>()
     internal let dialogs: Slab<DialogProps> = Slab<DialogProps>()
+    internal let lazies: Slab<LazyProps> = Slab<LazyProps>()
+    // Lazy items being built, and the keyed slots made inside them, which
+    // outlive their item's recycling (30.10).
+    internal var lazyDepth: Int = 0
+    internal var retainable: Set<u64> = []
     // Sparse side tables, present only for the elements that need them.
     internal var mods: Map<u32, Mods> = [:]
     internal var layoutCallbacks: Map<u32, (Rect) -> Unit> = [:]
@@ -330,6 +337,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             K_ADAPTIVE -> {
                 adaptives.drop(p)
             }
+            K_LAZY     -> lazies.drop(p)
             K_DIALOG   -> {
                 dialogs.drop(p)
                 let opener = trapOpeners[e] ?? 0
@@ -474,6 +482,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             }
             for k in dropped {
                 sc.keyed.remove(k)
+                retainable.remove(k)
                 let ds = sc.keyedDisposers[k]
                 if ds != null {
                     sc.keyedDisposers.remove(k)
@@ -550,7 +559,15 @@ pub class Window(pub title: String, pub content: () -> Unit) {
 
     // Whether a keyed slot is kept while its item is not built (30.10):
     // lazy containers keep the state of items scrolled away.
-    internal fun retainedSlot(scope: u32, key: u64): Bool = false
+    // A keyed slot made inside a lazy item outlives the item's recycling
+    // when the program changed it, within a budget of entries (30.13).
+    internal fun retainedSlot(scope: u32, key: u64): Bool {
+        if not retainable.contains(key) or retainable.count > RETAINED_BUDGET {
+            return false
+        }
+        let s = scopeAt(scope).keyed[key] ?? return false
+        return s.changedByProgram()
+    }
 
     internal fun escalate(parent: u32) {
         if parent == 0 {
@@ -619,7 +636,8 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             rebuild()
             self.layoutWindow()
             pass += 1
-            if not self.runLayoutCallbacks() {
+            let called = self.runLayoutCallbacks()
+            if not called and dirty.isEmpty {
                 break
             }
             if pass >= 4 {

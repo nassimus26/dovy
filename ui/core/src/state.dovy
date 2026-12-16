@@ -6,7 +6,11 @@
 // and writing marks its subscribers dirty, so only they run again.
 
 /// Anything kept in a component's slots.
-pub trait Slot {}
+pub trait Slot {
+    // Whether the slot holds something worth keeping when its lazy item is
+    // recycled: a state the program changed (30.10).
+    fun changedByProgram(): Bool = false
+}
 
 // Something that reads state and is told when it changes: a component's
 // scope, or a `derived` value.
@@ -60,7 +64,10 @@ internal class Subscribers() {
 /// A value kept at one place in the tree across runs of its component.
 pub class State<T>(initial: T, tracker: Tracker, same: (T, T) -> Bool) : Slot {
     var stored: T = initial
+    var written: Bool = false
     let subs: Subscribers = Subscribers()
+
+    override fun changedByProgram(): Bool = written
 
     pub get value: T {
         tracker.read(subs)
@@ -70,6 +77,7 @@ pub class State<T>(initial: T, tracker: Tracker, same: (T, T) -> Bool) : Slot {
     pub set value(v) {
         if not same(stored, v) {
             stored = v
+            written = true
             changed()
         }
     }

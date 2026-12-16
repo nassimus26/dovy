@@ -113,6 +113,7 @@ extend Window {
         K_SPACER   -> Size(c.minW, c.minH)
         K_STACK    -> measureStack(e, c, lines.get(arena.props[Int(e)]).align)
         K_ADAPTIVE -> measureAdaptive(e, c)
+        K_LAZY     -> self.measureLazy(e, c)
         else       -> measureStack(e, c, Align.Start)
     }
 
@@ -128,7 +129,7 @@ extend Window {
             return Size(chars * adv, lineH)
         }
         // Wrap at spaces, greedily.
-        let perLine = max(1, Int(maxW / adv))
+        let perLine = max(1, Int((maxW / adv).floor()))
         var lines = 1
         var col = 0
         var widest = 0
