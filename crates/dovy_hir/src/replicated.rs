@@ -1,0 +1,342 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Replications declared on types (chapter 24.6): a `@Published` type
+//! describes a publication of this database, a `@Replicated` row type a
+//! copy of one kept by a subscription. The `@Replicated` type is checked
+//! here against the `@Published` type of its publication (from the source's
+//! contracts package), its repositories may only read, and each type gets a
+//! function writing its SQL: `<type>Subscription(url, options)` and
+//! `<type>Publication()`. The compiler written in Dovy writes the same
+//! (compiler/src/hir/replicated.dovy).
+
+use dovy_syntax::SyntaxKind::*;
+use dovy_syntax::{Parse, SyntaxNode, TextRange};
+
+use crate::repo::{literal, lower_first, name_of, parent_of, unescape};
+use crate::schema::{Tok, tokens};
+use crate::web::{annotation_named, annotation_string};
+
+/// The string given to an annotation's argument `name`, only when it is
+/// written with that name.
+fn named_string(a: &SyntaxNode, name: &str) -> Option<String> {
+    named_arg(a, name).and_then(|arg| {
+        arg.descendants().find(|n| n.kind() == STRING_LIT).map(|l| unescape(l.text().to_string().trim_matches('"')))
+    })
+}
+
+fn named_arg(a: &SyntaxNode, name: &str) -> Option<SyntaxNode> {
+    let list = a.children().find(|n| n.kind() == ARG_LIST)?;
+    list.children()
+        .filter(|n| n.kind() == ARG)
+        .find(|arg| arg.children().find(|n| n.kind() == NAME).is_some_and(|n| n.text() == name))
+}
+
+/// The whole number given to `name`, or `otherwise`.
+fn named_int(a: &SyntaxNode, name: &str, otherwise: i64) -> i64 {
+    let Some(arg) = named_arg(a, name) else { return otherwise };
+    let text = arg.text().to_string();
+    let value = text.split_once('=').map(|(_, v)| v.trim().to_string()).unwrap_or_default();
+    value.parse().unwrap_or(otherwise)
+}
+
+/// A field of a type, as the replication reads it.
+struct Col {
+    name: String,
+    ty: String,
+    id: bool,
+    computed: Option<String>,
+}
+
+fn columns_of(decl: &SyntaxNode) -> Vec<Col> {
+    let mut out = Vec::new();
+    let header = decl.children().find(|n| n.kind() == HEADER);
+    for f in header.iter().flat_map(|h| h.children()).filter(|n| matches!(n.kind(), FIELD | PARAM)) {
+        let Some(name) = name_of(&f) else { continue };
+        let ty = f.children().find(crate::repo::is_type).map(|t| t.text().to_string()).unwrap_or_default();
+        out.push(Col {
+            name,
+            ty: ty.replace(' ', ""),
+            id: annotation_named(&f, "Id").is_some(),
+            computed: annotation_named(&f, "Computed").and_then(|a| annotation_string(&a)).map(|s| unescape(&s)),
+        });
+    }
+    out
+}
+
+/// Words of SQL that are not columns.
+const SQL_WORDS: &[&str] = &[
+    "and", "or", "not", "null", "true", "false", "is", "in", "like", "ilike", "between", "case", "when", "then", "else",
+    "end", "as", "cast", "distinct", "interval", "int", "integer", "bigint", "text", "boolean", "float", "double",
+    "precision", "real", "numeric", "varchar", "date", "timestamp", "escape", "similar", "to", "asc", "desc",
+];
+
+/// The columns an SQL expression reads: its words that are not SQL's own
+/// and not called.
+fn columns_read(sql: &str) -> Vec<String> {
+    let toks = tokens(sql);
+    let mut out = Vec::new();
+    for (i, t) in toks.iter().enumerate() {
+        let Tok::Word(w) = t else { continue };
+        if SQL_WORDS.contains(&w.as_str()) {
+            continue;
+        }
+        if matches!(toks.get(i + 1), Some(Tok::Punct('('))) {
+            continue;
+        }
+        if i > 0 && matches!(toks.get(i - 1), Some(Tok::Punct('.')) | Some(Tok::Punct(':'))) {
+            continue;
+        }
+        if !out.contains(w) {
+            out.push(w.clone());
+        }
+    }
+    out
+}
+
+/// A column's name as compared: `order_id`, `orderId` and `ORDERID` are
+/// the same column.
+fn column_word(name: &str) -> String {
+    name.to_lowercase().replace('_', "")
+}
+
+fn same_column(a: &str, b: &str) -> bool {
+    column_word(a) == column_word(b)
+}
+
+fn name_range(decl: &SyntaxNode) -> TextRange {
+    decl.children().find(|n| n.kind() == NAME).map(|n| n.text_range()).unwrap_or(decl.text_range())
+}
+
+/// The `@Published` type of `publication` at `version` among `files`.
+fn published(files: &[Parse], publication: &str, version: i64) -> Option<(SyntaxNode, String)> {
+    for parse in files {
+        for decl in parse.tree().decls() {
+            if !matches!(decl.kind(), VALUE_DECL | CLASS_DECL) {
+                continue;
+            }
+            let Some(a) = annotation_named(&decl, "Published") else { continue };
+            let name = named_string(&a, "name").or_else(|| annotation_string(&a)).unwrap_or_default();
+            if name == publication && named_int(&a, "version", 1) == version {
+                let ty = name_of(&decl).unwrap_or_default();
+                return Some((decl, ty));
+            }
+        }
+    }
+    None
+}
+
+/// Whether the row type `row` is `@Replicated`.
+pub(crate) fn is_replicated(files: &[Parse], row: &str) -> bool {
+    files.iter().any(|p| {
+        p.tree().decls().any(|d| {
+            matches!(d.kind(), VALUE_DECL | CLASS_DECL)
+                && name_of(&d).as_deref() == Some(row)
+                && annotation_named(&d, "Replicated").is_some()
+        })
+    })
+}
+
+/// The functions of the `@Replicated` and `@Published` types of `parse`,
+/// and the errors found in them and in repositories that would write
+/// replicated rows.
+pub(crate) fn replication_functions(parse: &Parse, files: &[Parse], errors: &mut Vec<(TextRange, String)>) -> String {
+    let mut out = String::new();
+    for decl in parse.tree().decls() {
+        if decl.kind() == TRAIT_DECL && annotation_named(&decl, "Repository").is_some() {
+            check_repository(&decl, files, errors);
+            continue;
+        }
+        if !matches!(decl.kind(), VALUE_DECL | CLASS_DECL) {
+            continue;
+        }
+        if let Some(a) = annotation_named(&decl, "Replicated") {
+            match subscription(&decl, &a, files) {
+                Ok(text) => out.push_str(&text),
+                Err(m) => errors.push((name_range(&decl), m)),
+            }
+        }
+        if let Some(a) = annotation_named(&decl, "Published") {
+            match publication(&decl, &a) {
+                Ok(text) => out.push_str(&text),
+                Err(m) => errors.push((name_range(&decl), m)),
+            }
+        }
+    }
+    out
+}
+
+/// A repository of replicated rows reads only.
+fn check_repository(decl: &SyntaxNode, files: &[Parse], errors: &mut Vec<(TextRange, String)>) {
+    let Some((crud, row, key)) = parent_of(decl) else { return };
+    if !is_replicated(files, &row) {
+        return;
+    }
+    let name = name_of(decl).unwrap_or_default();
+    if crud {
+        errors.push((
+            name_range(decl),
+            format!(
+                "the rows of `{row}` are written by its subscription (`@Replicated`) only: the repository `{name}` extends `sql.Repository<{row}, {key}>`, which reads, not `Crud`"
+            ),
+        ));
+    }
+    for fun in decl.descendants().filter(|n| n.kind() == FUN_DECL) {
+        let Some(q) = annotation_named(&fun, "Query") else { continue };
+        let sql = annotation_string(&q).unwrap_or_default();
+        let first = match tokens(&sql).first() {
+            Some(Tok::Word(w)) => w.clone(),
+            _ => String::new(),
+        };
+        if ["insert", "update", "delete", "merge", "truncate"].contains(&first.as_str()) {
+            let fname = name_of(&fun).unwrap_or_default();
+            errors.push((
+                name_range(&fun),
+                format!("`{fname}` writes rows of `{row}`, which its subscription (`@Replicated`) writes alone"),
+            ));
+        }
+    }
+}
+
+fn subscription(decl: &SyntaxNode, a: &SyntaxNode, files: &[Parse]) -> Result<String, String> {
+    let ty = name_of(decl).unwrap_or_default();
+    let from = named_string(a, "from").ok_or_else(|| format!("`@Replicated` of `{ty}` needs `from`, the database it copies"))?;
+    let publication = named_string(a, "publication")
+        .ok_or_else(|| format!("`@Replicated` of `{ty}` needs `publication`, the publication it copies"))?;
+    let version = named_int(a, "version", 1);
+    let filter = named_string(a, "filter").unwrap_or_default();
+    let table = annotation_named(decl, "Table")
+        .and_then(|t| annotation_string(&t))
+        .ok_or_else(|| format!("`{ty}` has no `@Table(\"name\")`, the table its subscription keeps"))?;
+    let Some((pdecl, pty)) = published(files, &publication, version) else {
+        return Err(format!(
+            "`{ty}` copies the publication `{publication}` version {version} of `{from}`, which no `@Published(\"{publication}\", version = {version})` type of this program declares: depend on the package of `{from}`'s contracts"
+        ));
+    };
+    let offered = columns_of(&pdecl);
+    let names: Vec<String> = offered.iter().map(|c| c.name.clone()).collect();
+    let listed = names.join(", ");
+    let find = |n: &str| offered.iter().find(|c| same_column(&c.name, n));
+    let unknown = |what: &str, word: &str| {
+        let hint = match crate::check::closest(word, names.iter().map(|s| s.as_str())) {
+            Some(c) => format!("; did you mean `{c}`?"),
+            None => String::new(),
+        };
+        format!("{what} reads `{word}`, which is not a column of the publication `{publication}` (`{pty}`: {listed}){hint}")
+    };
+    let fields = columns_of(decl);
+    let mut items = Vec::new();
+    for f in &fields {
+        if let Some(sql) = &f.computed {
+            for w in columns_read(sql) {
+                if find(&w).is_none() {
+                    return Err(unknown(&format!("`@Computed` of `{ty}.{}`", f.name), &w));
+                }
+            }
+            items.push(format!("{sql} as {}", f.name));
+            continue;
+        }
+        let Some(c) = find(&f.name) else {
+            return Err(unknown(&format!("`{ty}.{}`", f.name), &f.name));
+        };
+        let mine = f.ty.trim_end_matches('?');
+        let theirs = c.ty.trim_end_matches('?');
+        if mine != theirs {
+            return Err(format!(
+                "`{ty}.{}` has the type `{}`, but the column `{}` of the publication `{publication}` has the type `{}`",
+                f.name, f.ty, c.name, c.ty
+            ));
+        }
+        if c.ty.ends_with('?') && !f.ty.ends_with('?') {
+            return Err(format!(
+                "the column `{}` of the publication `{publication}` may be null: make `{ty}.{}` a `{}`",
+                c.name, f.name, c.ty
+            ));
+        }
+        items.push(if c.name == f.name { f.name.clone() } else { format!("{} as {}", c.name, f.name) });
+    }
+    for w in columns_read(&filter) {
+        if find(&w).is_none() {
+            return Err(unknown(&format!("the `filter` of `{ty}`"), &w));
+        }
+    }
+    let key: Vec<String> = fields.iter().filter(|f| f.id).map(|f| f.name.clone()).collect();
+    let their_key: Vec<String> = offered.iter().filter(|c| c.id).map(|c| column_word(&c.name)).collect();
+    if key.is_empty() {
+        return Err(format!("`{ty}` needs a key: mark the publication's key `@Id`"));
+    }
+    if !their_key.is_empty() {
+        let mut mine: Vec<String> = key.iter().map(|k| column_word(k)).collect();
+        let mut theirs = their_key.clone();
+        mine.sort();
+        theirs.sort();
+        if mine != theirs {
+            return Err(format!(
+                "the key of `{ty}` ({}) is not the key of the publication `{publication}` ({}): each row of the copy is one row of the publication",
+                key.join(", "),
+                offered.iter().filter(|c| c.id).map(|c| c.name.clone()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+    }
+    let head = format!("create subscription if not exists {table}_from_{from} from '");
+    let mut tail = format!(
+        "' publication {publication} version {version} into {table} (key {}) as select {} from {publication}",
+        key.join(", "),
+        items.join(", ")
+    );
+    if !filter.is_empty() {
+        tail.push_str(&format!(" where {filter}"));
+    }
+    let f = lower_first(&ty);
+    Ok(format!(
+        "\n/// The SQL that creates the subscription keeping the table of `{ty}`\n/// (`@Replicated`), from the database at `url`, with `options`.\npub fun {f}Subscription(url: String, options: String = \"\"): String = \"{}\" + url.replace(\"'\", \"''\") + \"{}\" + (if options == \"\" then \"\" else \" with (\" + options + \")\")\n",
+        literal(&head),
+        literal(&tail)
+    ))
+}
+
+fn publication(decl: &SyntaxNode, a: &SyntaxNode) -> Result<String, String> {
+    let ty = name_of(decl).unwrap_or_default();
+    let name = named_string(a, "name")
+        .or_else(|| annotation_string(a))
+        .ok_or_else(|| format!("`@Published` of `{ty}` needs the publication's name"))?;
+    let version = named_int(a, "version", 1);
+    let query = named_string(a, "query").unwrap_or_default();
+    let fields = columns_of(decl);
+    if fields.is_empty() {
+        return Err(format!("`{ty}` has no fields: they are the columns of the publication `{name}`"));
+    }
+    let cols: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+    let select = if query.is_empty() {
+        let table = annotation_named(decl, "Table").and_then(|t| annotation_string(&t)).ok_or_else(|| {
+            format!("`{ty}` has no `query` and no `@Table(\"name\")`: say which rows the publication `{name}` offers")
+        })?;
+        if let Some(Ok(s)) = crate::schema::current() {
+            let Some(t) = s.table(&table) else {
+                return Err(format!("`{ty}` publishes the table `{table}`, which no migration creates"));
+            };
+            for c in &cols {
+                if !t.columns.iter().any(|x| x.eq_ignore_ascii_case(c)) {
+                    return Err(format!(
+                        "`{ty}` has a field `{c}`, which the table `{table}` has not (its columns, from {}: {})",
+                        t.from,
+                        t.columns.join(", ")
+                    ));
+                }
+            }
+        }
+        format!("select {} from {table}", cols.join(", "))
+    } else {
+        query
+    };
+    let key: Vec<String> = fields.iter().filter(|f| f.id).map(|f| f.name.clone()).collect();
+    if key.is_empty() {
+        return Err(format!("`{ty}` needs the publication's key: mark it `@Id`"));
+    }
+    let sql = format!("create publication {name} version {version} (key {}) as {select}", key.join(", "));
+    let f = lower_first(&ty);
+    Ok(format!(
+        "\n/// The SQL that creates the publication `{name}` version {version} (`@Published` on `{ty}`).\npub fun {f}Publication(): String = \"{}\"\n",
+        literal(&sql)
+    ))
+}

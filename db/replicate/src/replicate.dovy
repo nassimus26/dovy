@@ -1171,13 +1171,23 @@ pub class Replication(
 
 // The target a definition names: a database of this program, or a
 // server reached by URL with the password from `password_from`.
-pub fun targetOf(d: ReplicationDef, locals: Map<String, Database>): Result<any ReplicationTarget, ReplicateError> {
+pub fun targetOf(d: ReplicationDef, locals: Map<String, Database>, kinds: List<TargetKind> = []): Result<any ReplicationTarget, ReplicateError> {
+    for k in kinds {
+        if not d.local and d.target.startsWith("${k.scheme}://") {
+            return k.open(d)
+        }
+    }
     if d.local {
         let db = locals[d.target] ?? return Err(ReplicateError("no database named \"${d.target}\" was given to this program's replications", "42704"))
         return Ok(SqlTarget(LocalLink(d.target, db)))
     }
     return Ok(SqlTarget(PgLink.url(d.target, passwordOf(d)?)?))
 }
+
+// A kind of target that another package provides, such as Dovy-Stream
+// topics (package `dovydb_replicate_stream`): the targets whose URL starts
+// with `scheme://` are opened by `open`.
+pub value TargetKind(pub scheme: String, pub open: shared (ReplicationDef) -> Result<any ReplicationTarget, ReplicateError>)
 
 // The password `password_from` names: `env:NAME` or `file:PATH`.
 pub fun passwordOf(d: ReplicationDef): Result<String, ReplicateError> {
@@ -1198,12 +1208,13 @@ pub fun passwordOf(d: ReplicationDef): Result<String, ReplicateError> {
 // of its own, started and stopped as they are created and dropped.
 pub class Replications(internal source: Database, internal stop: StopFlag, internal scope: TaskScope) : Closeable {
     // Run the replications of `source`; `locals` names the databases of
-    // this program that `to local name` targets.
-    pub static fun start(source: Database, locals: Map<String, Database> = Map()): Result<Replications, ReplicateError> {
+    // this program that `to local name` targets, and `kinds` the other
+    // kinds of target it can write to.
+    pub static fun start(source: Database, locals: Map<String, Database> = Map(), kinds: List<TargetKind> = []): Result<Replications, ReplicateError> {
         let stop = StopFlag()
         let scope = TaskScope()
         scope.spawn {
-            watchReplications(source, locals, stop)
+            watchReplications(source, locals, stop, kinds)
         }
         return Ok(Replications(source, stop, scope))
     }
@@ -1222,8 +1233,8 @@ pub class Replications(internal source: Database, internal stop: StopFlag, inter
 }
 
 // Run one replication of the catalog until it stops.
-internal fun runOne(d: ReplicationDef, source: Database, locals: Map<String, Database>, stop: StopFlag, running: RunningSet) {
-    match targetOf(d, locals) {
+internal fun runOne(d: ReplicationDef, source: Database, locals: Map<String, Database>, stop: StopFlag, running: RunningSet, kinds: List<TargetKind>) {
+    match targetOf(d, locals, kinds) {
         Ok(target) -> {
             let one = Replication(d, source, target, fromCatalog = true, stop = stop)
             one.run()
@@ -1234,7 +1245,7 @@ internal fun runOne(d: ReplicationDef, source: Database, locals: Map<String, Dat
     running.remove(d.name)
 }
 
-internal fun watchReplications(source: Database, locals: Map<String, Database>, stop: StopFlag) {
+internal fun watchReplications(source: Database, locals: Map<String, Database>, stop: StopFlag, kinds: List<TargetKind> = []) {
     let running = RunningSet()
     let scope = TaskScope()
     var started = Set<String>()
@@ -1278,7 +1289,7 @@ internal fun watchReplications(source: Database, locals: Map<String, Database>, 
             running.add(d.name, flag)
             started.add(d.name)
             scope.spawn {
-                runOne(d, source, locals, flag, running)
+                runOne(d, source, locals, flag, running, kinds)
             }
         }
         // Dropped: stop them and release their slots.

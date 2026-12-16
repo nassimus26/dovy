@@ -1,6 +1,6 @@
 # Status
 
-Dovy-DB is about 97% done (step 5.1 of the [roadmap](../../spec/roadmap.md), checked on 2026-12-16). Everything marked done below is on `main` with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.
+Dovy-DB is about 98% done (step 5.1 of the [roadmap](../../spec/roadmap.md), checked on 2026-12-16). Everything marked done below is on `main` with its tests passing; everything else is marked planned, and no page of this documentation describes a planned feature as if it worked.
 
 ## Done
 
@@ -22,7 +22,7 @@ Dovy-DB is about 97% done (step 5.1 of the [roadmap](../../spec/roadmap.md), che
 
 | Item | Status |
 |---|---|
-| Replicating between databases: tables, columns, computed columns, joins and groups kept equal in another database, exactly once ([page](cross-database-replication.md)) | `create replication` runs, to Dovy-DB and PostgreSQL targets, through crashes and restores of either side; publications and subscriptions run between Dovy-DB databases over `pgoutput`; PostgreSQL's own subscribers, `@Replicated` and the Dovy-Stream target are being built |
+| Replicating between databases: tables, columns, computed columns, joins and groups kept equal in another database, exactly once ([page](cross-database-replication.md)) | `create replication` runs, to Dovy-DB and PostgreSQL targets, through crashes and restores of either side; publications and subscriptions run between Dovy-DB databases over `pgoutput`; Dovy-Stream (and Kafka) topics as targets, written transactionally; `@Replicated` and `@Published` checked at compile time. PostgreSQL's own subscribers, joins of publications and retention limits are being built |
 | Live top-n queries and live queries over a cluster | Planned, the last part of the reactive API |
 | The remaining long simulated fault runs and the full published benchmark set | In progress |
 | A prebuilt server binary that chooses its data models with `--features` | Planned ([Building](building.md)) |

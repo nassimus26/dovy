@@ -144,7 +144,7 @@ internal class Generated {
 internal fun isTypeKind(kind: Kind): Bool = isTypeNode(kind) or kind == Kind.RET_TYPE
 
 // The first type node directly under `node`, as text, or "".
-fun typeText(tree: Tree, node: Int): String {
+internal fun typeText(tree: Tree, node: Int): String {
     for n in tree.nodes(node) {
         if isTypeKind(tree.kinds[n]) {
             return tree.textOf(n)
@@ -160,7 +160,7 @@ internal fun nameOf(tree: Tree, node: Int): String? {
 
 internal fun upperFirst(s: String): String = if s.byteCount == 0 then "" else s.take(1).upper() + s.drop(1)
 
-fun lowerFirst(s: String): String = if s.byteCount == 0 then "" else s.take(1).lower() + s.drop(1)
+internal fun lowerFirst(s: String): String = if s.byteCount == 0 then "" else s.take(1).lower() + s.drop(1)
 
 // The string given to an annotation for `name`, or its first string when
 // the argument is not named.
@@ -215,7 +215,7 @@ fun argStrings(tree: Tree, a: Int): List<String> {
     return out
 }
 
-fun noSpaces(text: String): String = text.replace(" ", "")
+internal fun noSpaces(text: String): String = text.replace(" ", "")
 
 // The value or class named `name` in any of `files`, with its table and
 // fields.
@@ -795,7 +795,7 @@ fun documentSignatures(row: String, key: String): String =
 // arguments.
 internal value ParentOf(last: String, row: String, key: String)
 
-fun parentNamed(tree: Tree, decl: Int, names: List<String>): ParentOf? {
+internal fun parentNamed(tree: Tree, decl: Int, names: List<String>): ParentOf? {
     var found: ParentOf? = null
     for parents in tree.nodes(decl) {
         if tree.kinds[parents] != Kind.PARENTS {
@@ -917,7 +917,7 @@ internal fun repositoryClasses(tree: Tree, files: List<Tree>, schema: Schema): G
 // A generated class, or why it could not be written.
 internal value RepoText(text: String, error: String)
 
-fun repoError(m: String): RepoText = RepoText("", m)
+internal fun repoError(m: String): RepoText = RepoText("", m)
 
 // Why the row type `row`, mapped to `table`, does not fit the tables the
 // migrations make, or "".
@@ -2388,7 +2388,7 @@ fun documentFilter(text: String, fields: List<DocField>, params: List<MethodPara
 }
 
 // A problem at the name of a `@Repository` trait.
-fun traitError(tree: Tree, decl: Int, message: String): GenError {
+internal fun traitError(tree: Tree, decl: Int, message: String): GenError {
     let n = tree.child(decl, Kind.NAME)
     let place = if n >= 0 then n else decl
     return GenError(tree.starts[place], tree.ends[place], message)
