@@ -16,6 +16,7 @@ pub class Conv2d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padd
         scaledNormal([filters, channels, kernel, kernel], (2.0 / f64(channels * kernel * kernel)).sqrt(), seed),
     )
     pub let bias: Parameter = Parameter(zeros([filters]))
+    // The input unfolded, one row per weight of a filter (`unfoldRows`).
     var columns: Tensor<f32> = zeros([0])
     var shape: List<Int> = []
     var precision: Precision = Precision.F32
@@ -25,21 +26,20 @@ pub class Conv2d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padd
             fail("Conv2d takes [batch, ${channels}, height, width], not ${x.shape}")
         }
         shape = x.shape
-        let n = shape[0]
         let rows = outputSize(shape[2])
         let cols = outputSize(shape[3])
-        columns = unfold(x, kernel, stride, padding, rows, cols)
-        let y = product(columns, weight.value.reshaped([filters, -1]).t, precision) + bias.value
-        // [n * rows * cols, filters] to [n, filters, rows, cols].
-        return y.reshaped([n, rows, cols, filters]).transposed(1, 3).transposed(2, 3).contiguous()
+        columns = unfoldRows(x, kernel, stride, padding, rows, cols)
+        // [filters, n * rows * cols]: each filter's outputs in one row.
+        let y = product(weight.value.reshaped([filters, -1]), columns, precision)
+        return toImages(y, bias.value.toList(), shape[0], rows * cols, [shape[0], filters, rows, cols])
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let g = grad.transposed(2, 3).transposed(1, 3).reshaped([-1, filters])
-        weight.accumulate(product(g.t, columns, precision).reshaped(weight.value.shape))
-        bias.accumulate(g.sum(0))
-        let dcolumns = product(g, weight.value.reshaped([filters, -1]), precision)
-        return fold(dcolumns, shape, kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
+        let g = fromImages(grad)
+        weight.accumulate(product(g, columns.t, precision).reshaped(weight.value.shape))
+        bias.accumulate(g.sum(1))
+        let dcolumns = product(weight.value.reshaped([filters, -1]).t, g, precision)
+        return foldRows(dcolumns, shape, kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
     }
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
@@ -74,28 +74,69 @@ pub class MaxPool2d(kernel: Int, stride: Int = 0) : Layer {
         let w = shape[3]
         let rows = (h - kernel) / step + 1
         let cols = (w - kernel) / step + 1
-        let data = x.toList()
+        let data = x.contiguous().toList()
+        let total = planes * rows * cols
         var out: List<f32> = []
-        out.reserve(planes * rows * cols)
-        picked = []
-        picked.reserve(planes * rows * cols)
+        out.__addCopies(f32(0), total)
+        var chosen: List<Int> = []
+        chosen.__addCopies(0, total)
+        var o = 0
+        if kernel == 2 and step == 2 {
+            // The common case, unrolled: the first of equal maxima wins,
+            // in the order of the general loop below.
+            for p in 0..<planes {
+                for r in 0..<rows {
+                    let top = p * h * w + r * 2 * w
+                    for c in 0..<cols {
+                        let a = top + c * 2
+                        let b = a + w
+                        var best = a
+                        var value = data[a]
+                        if data[a + 1] > value {
+                            value = data[a + 1]
+                            best = a + 1
+                        }
+                        if data[b] > value {
+                            value = data[b]
+                            best = b
+                        }
+                        if data[b + 1] > value {
+                            value = data[b + 1]
+                            best = b + 1
+                        }
+                        out[o] = value
+                        chosen[o] = best
+                        o += 1
+                    }
+                }
+            }
+            picked = chosen
+            return tensor(out, [shape[0], shape[1], rows, cols])
+        }
         for p in 0..<planes {
             for r in 0..<rows {
+                let top = p * h * w + r * step * w
                 for c in 0..<cols {
-                    var best = p * h * w + r * step * w + c * step
+                    let corner = top + c * step
+                    var best = corner
+                    var value = data[corner]
                     for ky in 0..<kernel {
+                        let line = corner + ky * w
                         for kx in 0..<kernel {
-                            let at = p * h * w + (r * step + ky) * w + c * step + kx
-                            if data[at] > data[best] {
-                                best = at
+                            let v = data[line + kx]
+                            if v > value {
+                                value = v
+                                best = line + kx
                             }
                         }
                     }
-                    out.add(data[best])
-                    picked.add(best)
+                    out[o] = value
+                    chosen[o] = best
+                    o += 1
                 }
             }
         }
+        picked = chosen
         return tensor(out, [shape[0], shape[1], rows, cols])
     }
 
@@ -104,14 +145,11 @@ pub class MaxPool2d(kernel: Int, stride: Int = 0) : Layer {
 
     // Each gradient goes to the element that was the largest.
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let g = grad.toList()
+        let g = grad.contiguous().toList()
         var out: List<f32> = []
-        let total = shape[0] * shape[1] * shape[2] * shape[3]
-        out.reserve(total)
-        for i in 0..<total {
-            out.add(f32(0))
-        }
-        for (i, at) in picked.indexed() {
+        out.__addCopies(f32(0), shape[0] * shape[1] * shape[2] * shape[3])
+        for i in 0..<picked.count {
+            let at = picked[i]
             out[at] = out[at] + g[i]
         }
         return tensor(out, shape)
@@ -287,31 +325,38 @@ pub class Flatten() : Layer {
     pub fun named(): List<(String, Parameter)> = []
 }
 
-// `[n, c, h, w]` to `[n * rows * cols, c * kernel * kernel]`: row `(i, r,
-// q)` holds the window under output `(r, q)` of image `i`, zero outside.
-fun unfold(x: Tensor<f32>, kernel: Int, stride: Int, padding: Int, rows: Int, cols: Int): Tensor<f32> {
+// `[n, c, h, w]` to `[c * kernel * kernel, n * rows * cols]` (im2col with
+// the columns as rows): row `(ch, ky, kx)` holds, for each output `(i, r, q)`, the
+// input element under that weight, zero outside. Each output row of an
+// image reads one run of an input row, copied in lanes when `stride` is 1.
+fun unfoldRows(x: Tensor<f32>, kernel: Int, stride: Int, padding: Int, rows: Int, cols: Int): Tensor<f32> {
     let s = x.shape
     let n = s[0]
     let c = s[1]
     let h = s[2]
     let w = s[3]
-    let data = x.toList()
-    let width = c * kernel * kernel
+    let data = x.contiguous().toList()
+    let positions = n * rows * cols
     var out: List<f32> = []
-    out.reserve(n * rows * cols * width)
-    let zero = f32(0)
-    for i in 0..<n {
-        for r in 0..<rows {
-            for q in 0..<cols {
-                for ch in 0..<c {
-                    for ky in 0..<kernel {
+    out.__addCopies(f32(0), c * kernel * kernel * positions)
+    for ch in 0..<c {
+        for ky in 0..<kernel {
+            for kx in 0..<kernel {
+                let j = (ch * kernel + ky) * kernel + kx
+                let (lo, hi) = inside(kx, stride, padding, w, cols)
+                for i in 0..<n {
+                    for r in 0..<rows {
                         let y = r * stride - padding + ky
-                        for kx in 0..<kernel {
-                            let xx = q * stride - padding + kx
-                            if y < 0 or y >= h or xx < 0 or xx >= w {
-                                out.add(zero)
-                            } else {
-                                out.add(data[((i * c + ch) * h + y) * w + xx])
+                        if y < 0 or y >= h or lo >= hi {
+                            continue
+                        }
+                        let from = ((i * c + ch) * h + y) * w - padding + kx
+                        let to = j * positions + (i * rows + r) * cols
+                        if stride == 1 {
+                            copyLanes(&out, to + lo, data, from + lo, hi - lo)
+                        } else {
+                            for q in lo..<hi {
+                                out[to + q] = data[from + q * stride]
                             }
                         }
                     }
@@ -319,36 +364,39 @@ fun unfold(x: Tensor<f32>, kernel: Int, stride: Int, padding: Int, rows: Int, co
             }
         }
     }
-    return tensor(out, [n * rows * cols, width])
+    return tensor(out, [c * kernel * kernel, positions])
 }
 
-// The adjoint of `unfold`: each column entry is added back to the input
+// The adjoint of `unfoldRows`: each entry is added back to the input
 // element it was read from.
-fun fold(columns: Tensor<f32>, shape: List<Int>, kernel: Int, stride: Int, padding: Int, rows: Int, cols: Int): Tensor<f32> {
+fun foldRows(columns: Tensor<f32>, shape: List<Int>, kernel: Int, stride: Int, padding: Int, rows: Int, cols: Int): Tensor<f32> {
     let n = shape[0]
     let c = shape[1]
     let h = shape[2]
     let w = shape[3]
-    let data = columns.toList()
+    let data = columns.contiguous().toList()
+    let positions = n * rows * cols
     var out: List<f32> = []
-    out.reserve(n * c * h * w)
-    for i in 0..<(n * c * h * w) {
-        out.add(f32(0))
-    }
-    var at = 0
-    for i in 0..<n {
-        for r in 0..<rows {
-            for q in 0..<cols {
-                for ch in 0..<c {
-                    for ky in 0..<kernel {
+    out.__addCopies(f32(0), n * c * h * w)
+    for ch in 0..<c {
+        for ky in 0..<kernel {
+            for kx in 0..<kernel {
+                let j = (ch * kernel + ky) * kernel + kx
+                let (lo, hi) = inside(kx, stride, padding, w, cols)
+                for i in 0..<n {
+                    for r in 0..<rows {
                         let y = r * stride - padding + ky
-                        for kx in 0..<kernel {
-                            let xx = q * stride - padding + kx
-                            if y >= 0 and y < h and xx >= 0 and xx < w {
-                                let to = ((i * c + ch) * h + y) * w + xx
-                                out[to] = out[to] + data[at]
+                        if y < 0 or y >= h or lo >= hi {
+                            continue
+                        }
+                        let to = ((i * c + ch) * h + y) * w - padding + kx
+                        let from = j * positions + (i * rows + r) * cols
+                        if stride == 1 {
+                            addLanes(&out, to + lo, data, from + lo, hi - lo)
+                        } else {
+                            for q in lo..<hi {
+                                out[to + q * stride] = out[to + q * stride] + data[from + q]
                             }
-                            at += 1
                         }
                     }
                 }
@@ -356,6 +404,93 @@ fun fold(columns: Tensor<f32>, shape: List<Int>, kernel: Int, stride: Int, paddi
         }
     }
     return tensor(out, shape)
+}
+
+// The outputs `lo..<hi` of a row whose window column `kx` falls inside an
+// input row of `w`: `0 <= q * stride - padding + kx < w`.
+fun inside(kx: Int, stride: Int, padding: Int, w: Int, cols: Int): (Int, Int) {
+    let first = padding - kx
+    let lo = if first <= 0 { 0 } else { (first + stride - 1) / stride }
+    let last = w - 1 + padding - kx
+    if last < 0 {
+        return (0, 0)
+    }
+    let hi = last / stride + 1
+    return (lo, if hi < cols { hi } else { cols })
+}
+
+// `out[o ..< o + n] = src[from ..< from + n]`, in lanes.
+fun copyLanes(out: inout List<f32>, o: Int, src: List<f32>, from: Int, n: Int) {
+    var i = 0
+    while i + 8 <= n {
+        let v: Simd<f32, 8> = Simd.load(src, from + i)
+        out.store(o + i, v)
+        i += 8
+    }
+    while i < n {
+        out[o + i] = src[from + i]
+        i += 1
+    }
+}
+
+// `out[o ..< o + n] += src[from ..< from + n]`, in lanes.
+fun addLanes(out: inout List<f32>, o: Int, src: List<f32>, from: Int, n: Int) {
+    var i = 0
+    while i + 8 <= n {
+        let a: Simd<f32, 8> = Simd.load(out, o + i)
+        let b: Simd<f32, 8> = Simd.load(src, from + i)
+        out.store(o + i, a + b)
+        i += 8
+    }
+    while i < n {
+        out[o + i] = out[o + i] + src[from + i]
+        i += 1
+    }
+}
+
+// `[filters, n * size]` (each filter's outputs in one row) to `[n,
+// filters, ...]`, plus each filter's bias: one run per image and filter.
+fun toImages(y: Tensor<f32>, bias: List<f32>, n: Int, size: Int, shape: List<Int>): Tensor<f32> {
+    let data = y.contiguous().toList()
+    let filters = bias.count
+    var out: List<f32> = []
+    out.__addCopies(f32(0), n * filters * size)
+    for f in 0..<filters {
+        let b: Simd<f32, 8> = Simd.splat(bias[f])
+        for i in 0..<n {
+            let from = (f * n + i) * size
+            let to = (i * filters + f) * size
+            var q = 0
+            while q + 8 <= size {
+                let v: Simd<f32, 8> = Simd.load(data, from + q)
+                out.store(to + q, v + b)
+                q += 8
+            }
+            while q < size {
+                out[to + q] = data[from + q] + bias[f]
+                q += 1
+            }
+        }
+    }
+    return tensor(out, shape)
+}
+
+// `[n, filters, rows, cols]` to `[filters, n * rows * cols]`, the inverse
+// of `toImages` without the bias.
+fun fromImages(grad: Tensor<f32>): Tensor<f32> {
+    let s = grad.shape
+    let n = s[0]
+    let filters = s[1]
+    let size = s[2] * s[3]
+    let data = grad.contiguous().toList()
+    var out: List<f32> = []
+    out.__addCopies(f32(0), n * filters * size)
+    for f in 0..<filters {
+        for i in 0..<n {
+            copyLanes(&out, (f * n + i) * size, data, (i * filters + f) * size, size)
+        }
+    }
+    return tensor(out, [filters, n * size])
 }
 
 // `x` (`[batch, channels, height, width]`) convolved with `weight`
@@ -383,14 +518,13 @@ pub fun conv2dVjp(
     }
     let rows = (shape[2] + 2 * padding - kernel) / stride + 1
     let cols = (shape[3] + 2 * padding - kernel) / stride + 1
-    let columns = unfold(x, kernel, stride, padding, rows, cols)
+    let columns = unfoldRows(x, kernel, stride, padding, rows, cols)
     let flat = weight.reshaped([filters, -1])
-    let y = (columns @ flat.t + bias).reshaped([shape[0], rows, cols, filters])
-    let out = y.transposed(1, 3).transposed(2, 3).contiguous()
+    let out = toImages(flat @ columns, bias.toList(), shape[0], rows * cols, [shape[0], filters, rows, cols])
     let wshape = weight.shape
     return (out, { g ->
-        let d = g.transposed(2, 3).transposed(1, 3).reshaped([-1, filters])
-        (fold(d @ flat, shape, kernel, stride, padding, rows, cols), (d.t @ columns).reshaped(wshape), d.sum(0))
+        let d = fromImages(g)
+        (foldRows(flat.t @ d, shape, kernel, stride, padding, rows, cols), (d @ columns.t).reshaped(wshape), d.sum(1))
     })
 }
 
@@ -407,13 +541,11 @@ pub fun maxPool2dVjp(x: Tensor<f32>, kernel: Int, stride: Int): (Tensor<f32>, (T
     let total = shape[0] * shape[1] * shape[2] * shape[3]
     let picked = pool.chosen()
     return (out, { g ->
-        let flat = g.toList()
+        let flat = g.contiguous().toList()
         var back: List<f32> = []
-        back.reserve(total)
-        for _ in 0..<total {
-            back.add(f32(0))
-        }
-        for (i, at) in picked.indexed() {
+        back.__addCopies(f32(0), total)
+        for i in 0..<picked.count {
+            let at = picked[i]
             back[at] = back[at] + flat[i]
         }
         tensor(back, shape)

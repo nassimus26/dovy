@@ -1,0 +1,99 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Snapshots of partitions' Raft logs. Without them a partition's Raft log
+// keeps every batch ever written, and a new replica replays all of it.
+// A snapshot is the partition as applied up to an index: its bounds, its
+// producers and aborted transactions, its segments in tiered storage, and
+// the local batches after them. Taken in the apply loop right after an
+// entry, it is that entry's state; Raft then drops the log up to it, and
+// sends it to any replica that needs older entries.
+
+import encoding.binary
+import dovydb.{Change}
+import cluster.consensus.{Committed}
+
+internal value SnapProducer(internal id: Int, internal state: Bytes)
+
+internal value PartSnapshot(
+    internal start: Int,
+    internal next: Int,
+    internal producers: List<SnapProducer>,
+    internal aborted: List<AbortedTxn>,
+    internal segments: List<Segment>,
+    internal entries: List<Entry>,
+    internal batches: List<Bytes>,
+)
+
+// After entry `c` of a partition's group: a snapshot when one is due and
+// small enough.
+internal fun maybeSnapshot(b: Broker, link: Replication, c: Committed) {
+    let part = b.topics.ofGroup(c.group) ?? return
+    // Right after a segment is recorded the snapshot is small, and the
+    // Raft log gives back what the segment copied.
+    let tiered = match binary.decode<PartCommand>(c.data).ok() {
+        Tier(_) -> true
+        else -> false
+    }
+    if not part.noteApplied(c.data.count, if tiered { 1 } else { b.options.snapshotEvery }) {
+        return
+    }
+    let view = part.snapshotView()
+    if view.bytes > b.options.snapshotMaxBytes {
+        return
+    }
+    var batches = List<Bytes>()
+    for e in view.entries {
+        let v = readKey(b.db, batchKey(part.topic, part.index, e.base)).ok() ?? return
+        batches.add(v ?? return)
+    }
+    let snap = PartSnapshot(view.start, view.next, view.producers.map { SnapProducer(it.0, it.1) }, view.aborted, view.segments, view.entries, batches)
+    link.service.compact(c.group, c.index, binary.encode(snap))
+    part.snapshotTaken()
+}
+
+// Replace this node's copy of a partition by the snapshot `c` carries.
+internal fun installSnapshot(b: Broker, c: Committed) {
+    let applied = appliedWrite(c.group, c.index)
+    let part = b.topics.ofGroup(c.group)
+    let snap = binary.decode<PartSnapshot>(c.data).ok()
+    if part == null or snap == null or snap.entries.count != snap.batches.count {
+        _ = b.db.applyWrites([applied])
+        return
+    }
+    let topic = part.topic
+    let index = part.index
+    // What the node kept goes first; if it stops in between, the applied
+    // index has not moved and the snapshot comes again.
+    let old = keysOf(b.db, topic, index)
+    if not old.isEmpty {
+        _ = b.db.applyWrites(old, false)
+    }
+    var writes = List<Change>()
+    for i in 0..<snap.entries.count {
+        let e = snap.entries[i]
+        writes.add(Change(batchKey(topic, index, e.base), snap.batches[i]))
+        writes.add(Change(indexKey(topic, index, e.base), encodeEntry(e)))
+    }
+    let w = Writer()
+    w.int64(snap.start)
+    w.int64(snap.next)
+    writes.add(Change(boundsKey(topic, index), w.toBytes()))
+    var producers: Map<Int, ProducerState> = Map()
+    for sp in snap.producers {
+        let s = decodeProducer(sp.state) ?? continue
+        producers[sp.id] = s
+        writes.add(Change(producerKey(topic, index, sp.id), sp.state))
+    }
+    for a in snap.aborted {
+        writes.add(Change(abortedKey(topic, index, a.last), encodeAborted(a)))
+    }
+    for s in snap.segments {
+        writes.add(Change(segmentKey(topic, index, s.base), encodeSegment(s)))
+    }
+    writes.add(applied)
+    _ = b.db.applyWrites(writes)
+    part.restore(snap.entries, (snap.start, snap.next), producers, snap.aborted, snap.segments)
+    part.snapshotTaken()
+    part.closeAll()
+}

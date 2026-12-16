@@ -146,7 +146,7 @@
           <p class="pitch">An in-memory data store that speaks Redis's protocol, shards itself across a cluster, moves slots online when a node joins or fails, and can persist to the database's log. Scripts are typed Dovy functions instead of Lua.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:40%"></i></span>About 40%</div></dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:67%"></i></span>About 67%</div></dd></div>
           <div><dt>Competes with</dt><dd>Redis, Valkey</dd></div>
           <div><dt>Speaks</dt><dd>RESP2 and RESP3</dd></div>
         </dl>
@@ -182,7 +182,7 @@
           <p class="pitch">An event-streaming broker that Kafka producers and consumers connect to unchanged. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:66%"></i></span>About 66%</div></dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:80%"></i></span>About 80%</div></dd></div>
           <div><dt>Competes with</dt><dd>Apache Kafka, Redpanda</dd></div>
           <div><dt>Speaks</dt><dd>The Kafka wire protocol</dd></div>
         </dl>
@@ -218,18 +218,18 @@
           <p class="pitch">Tensors, kernels and automatic differentiation written in Dovy and compiled ahead of time, so a model trains and ships as one native binary with no Python behind it. Typed bindings bring the Python data-science ecosystem along for everything else.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:35%"></i></span>About 35%</div></dd></div>
-          <div><dt>Competes with</dt><dd>PyTorch, JAX</dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:43%"></i></span>About 43%</div></dd></div>
+          <div><dt>Competes with</dt><dd>PyTorch, JAX, scikit-learn</dd></div>
           <div><dt>Runs on</dt><dd>CPU today; CUDA and Metal next</dd></div>
         </dl>
       </div>
       <ul class="caps">
-        <li class="wip"><strong>Native tensors</strong><span>Views, broadcasting, reductions and <code>@</code> on Dovy's SIMD lanes; MLIR fusion and BLAS-class kernels next.</span></li>
+        <li class="wip"><strong>Native tensors</strong><span>Views, broadcasting, reductions; packed matrix products on every core with AVX-512 or AVX2 chosen at build time, vector <code>exp</code>, <code>tanh</code> and GELU. MLIR fusion next.</span></li>
         <li class="done"><strong>Layers, losses, optimizers</strong><span>Linear, Conv2d, attention, normalization, GELU, Adam and AdamW, schedules and clipping, checkpoints in safetensors under PyTorch's names.</span></li>
         <li class="wip"><strong>Compiled autodiff</strong><span>Pullbacks keep only what the backward pass reads, <code>@Checkpoint</code> recomputation and the optimizer applied inside the backward pass.</span></li>
         <li class="plan"><strong>GPU kernels</strong><span><code>@Kernel</code> for CUDA and Metal through MLIR, with fused matrix-product, attention and normalization kernels.</span></li>
         <li class="done"><strong>Migration from Python</strong><span>A PyTorch-to-Dovy mapping, <code>compat.py</code> checked against CPython, and type profiling of running Python code.</span></li>
-        <li class="plan"><strong>Classical ML</strong><span>A native <code>learn</code> package for scikit-learn users, each model checked against scikit-learn's results.</span></li>
+        <li class="done"><strong>Classical ML</strong><span>The native <code>learn</code> package for scikit-learn users: linear models, trees, forests, k-means, pipelines and metrics, each checked against scikit-learn's results.</span></li>
       </ul>
       <div class="bench-callout">
         <div class="big">vs PyTorch</div>
@@ -248,7 +248,7 @@
         <li class="wip" style="--l:#d4a017"><span><b class="lib-name">XGBoost</b> <code>python.xgboost</code></span><span class="st">Partly</span></li>
         <li class="wip" style="--l:#22a55a"><span><b class="lib-name">LightGBM</b> <code>python.lightgbm</code></span><span class="st">Partly</span></li>
         <li class="wip" style="--l:#c04fd8"><span><b class="lib-name">Hugging Face</b> <code>python.huggingface</code></span><span class="st">Partly</span></li>
-        <li class="plan" style="--l:#ff6b4a"><span><b class="lib-name">scikit-learn</b>, native port</span><span class="st">Planned</span></li>
+        <li class="done" style="--l:#ff6b4a"><span><b class="lib-name">scikit-learn</b>, native port <code>learn</code></span><span class="st">Native</span></li>
       </ul>
       <div class="product-links">
         <a class="btn" href="dovy-ai/index.html">Documentation</a>
@@ -270,7 +270,7 @@
           <p class="pitch">A reactive UI toolkit that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with the platform's accessibility on each.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:12%"></i></span>About 12%</div> desktop and web first, then mobile</dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:15%"></i></span>About 15%</div> desktop and web first, then mobile</dd></div>
           <div><dt>Competes with</dt><dd>Flutter, Compose Multiplatform, SwiftUI</dd></div>
           <div><dt>Targets</dt><dd>macOS, Windows, Linux, web, iOS, Android</dd></div>
         </dl>
