@@ -162,7 +162,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         var peers = first
         // Nodes cut off by `partition`, for fault-injection tests.
         var cut = List<Int>()
-        var waiting = List<(Int, Int, Channel<Proposed>)>()
+        // Proposals waiting for their entry, by group and index: looked up
+        // once per committed entry, not walked.
+        var waiting = Map<(Int, Int), List<Channel<Proposed>>>()
         var stopping = false
         // Linearizable reads waiting for their index, by read id.
         var reading = Map<Int, Channel<Int>>()
@@ -250,7 +252,11 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                             reply.send(Proposed(0, "the term is no longer $term"))
                         } else {
                             match raft.propose(data) {
-                                Ok(index) -> waiting.add((group, index, reply))
+                                Ok(index) -> {
+                                    var ws = waiting[(group, index)] ?? []
+                                    ws.add(reply)
+                                    waiting[(group, index)] = ws
+                                }
                                 Err(e) -> reply.send(Proposed(0, match e {
                                     RaftError.NotLeader(leader) -> "not the leader; the leader is $leader"
                                     RaftError.Busy(d) -> d
@@ -290,7 +296,11 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                             reply.send(Proposed(0, "no group $group on node $id"))
                         } else {
                             match raft.changeMembership(voters, learners) {
-                                Ok(index) -> waiting.add((group, index, reply))
+                                Ok(index) -> {
+                                    var ws = waiting[(group, index)] ?? []
+                                    ws.add(reply)
+                                    waiting[(group, index)] = ws
+                                }
                                 Err(e) -> reply.send(Proposed(0, match e {
                                     RaftError.NotLeader(leader) -> "not the leader; the leader is $leader"
                                     RaftError.Busy(d) -> d
@@ -371,15 +381,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         }
                     }
                     // A proposal is answered once it is committed and applied.
-                    var still = List<(Int, Int, Channel<Proposed>)>()
-                    for w in waiting {
-                        if w.0 == g.group and w.1 == e.index {
-                            w.2.send(Proposed(e.index))
-                        } else {
-                            still.add(w)
+                    let ws = waiting.remove((g.group, e.index))
+                    if ws != null {
+                        for w in ws {
+                            w.send(Proposed(e.index))
                         }
                     }
-                    waiting = still
                 }
                 // Every command up to a read's index was handed over above.
                 for rs in g.ready.reads {
@@ -406,8 +413,10 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 else -> {}
             }
         }
-        for (_, _, reply) in waiting {
-            reply.close()
+        for ws in waiting.values {
+            for reply in ws {
+                reply.close()
+            }
         }
         for reply in reading.values {
             reply.close()
