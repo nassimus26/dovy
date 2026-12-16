@@ -150,7 +150,7 @@ fun main(args: List<String>): Result<Unit> {
         ok = emit(pgSubscriber(freshDir("pgsub"), c), json) and ok
     }
     if what == "chaos" or what == "all" {
-        let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed, appenders = a.int("appenders", 0), powerCut = a.has("power-cut"), midOperationCrashes = a.has("mid-op-crashes"))
+        let c = ChaosConfig(nodes = a.int("nodes", 3), maxNodes = a.int("max-nodes", 6), writers = a.int("writers", 8), accounts = a.int("accounts", 26), rounds = a.int("rounds", 12), seed = seed, appenders = a.int("appenders", 0), powerCut = a.has("power-cut"), midOperationCrashes = a.has("mid-op-crashes"), ormClients = a.int("orm-clients", 0))
         ok = emit(clusterChaos(c), json) and ok
     }
     if what == "locks" or what == "all" {
