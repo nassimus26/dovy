@@ -163,3 +163,13 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .interop-langs .st { flex: none; font-size: .75rem; font-weight: 700; }
 .interop-langs .st.done { color: var(--done); }
 .interop-langs .st.plan { color: var(--plan); }
+/* Dovy-Cache vs Redis chart (drawn by bench/cache/chart.py) */
+.bench-chart { margin: 18px 0 6px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow-x: auto; }
+.bench-chart p { margin: 8px 0 0; color: var(--ink-2); font-size: .88rem; }
+.cache-chart { width: 100%; min-width: 760px; height: auto; font: 12px var(--font); }
+.cache-chart .cc-title { fill: var(--ink); font-weight: 700; font-size: 13px; }
+.cache-chart .cc-label { fill: var(--ink-2); }
+.cache-chart .cc-value { fill: var(--ink); font-size: 11px; }
+.cache-chart .cc-fill { fill: var(--cyan); }
+.cache-chart .cc-bar:hover .cc-fill { fill: var(--cyan-deep); }
+.cache-chart .cc-redis { stroke: var(--ink-2); stroke-dasharray: 4 3; stroke-width: 1.5; }
