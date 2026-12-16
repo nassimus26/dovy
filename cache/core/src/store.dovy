@@ -193,6 +193,12 @@ pub shared class Store(databases: Int = 16) {
     var connected = 0
     var blockedClients = 0
     var inCluster = false
+    // Keyspace notifications: the classes asked for, whether this node
+    // stays quiet (a cluster replica applying its leader's entries), and
+    // the messages waiting to go out.
+    var notifyFlags = 0
+    var quiet = false
+    pub let notices: Notices = Notices()
 
     pub fun clusterMode() {
         inCluster = true
@@ -372,6 +378,13 @@ pub shared class Store(databases: Int = 16) {
                 }
                 samples = n
             }
+            "notify-keyspace-events" -> {
+                let flags = parseNotifyFlags(value) ?? return err("CONFIG SET failed (possibly related to argument 'notify-keyspace-events') - Invalid event class character. Use 'Ag\$lshzxeKEtmdn'.")
+                notifyFlags = flags
+                config[key] = notifyFlagsText(flags)
+                trackingChanged()
+                return OK
+            }
             "databases" | "port" | "bind" | "cluster-enabled" -> return err("CONFIG SET failed (possibly related to argument '$key') - can't set immutable config")
             // Tuning parameters of Redis's own encodings and the like are
             // kept and shown by CONFIG GET; they change nothing here.
@@ -394,7 +407,7 @@ pub shared class Store(databases: Int = 16) {
         if remember {
             rememberRead(client, a, r)
         }
-        if tracking {
+        if tracking or notifyFlags != 0 {
             invalidateExpired()
         }
         caller = 0
@@ -426,7 +439,7 @@ pub shared class Store(databases: Int = 16) {
         tracking = trackers.count > 0
         outbox.trackers.store(trackers.count)
         for d in dbs {
-            d.setNoteGone(tracking)
+            d.setNoteGone(tracking or notifyFlags & NOTIFY_EXPIRED != 0)
         }
         if not tracking {
             trackedKeys = [:]
@@ -495,7 +508,59 @@ pub shared class Store(databases: Int = 16) {
         for d in dbs {
             let gone = d.takeGone()
             if gone.count > 0 {
-                invalidate(gone)
+                if tracking {
+                    invalidate(gone)
+                }
+                for k in gone {
+                    notify(d.id, NOTIFY_EXPIRED, "expired", k)
+                }
+            }
+        }
+    }
+
+    // Queues the keyspace and keyevent messages of one event, when the
+    // configuration asks for its class.
+    fun notify(db: Int, cls: Int, event: String, key: Bytes) {
+        if notifyFlags & cls == 0 or quiet {
+            return
+        }
+        let n = if inCluster { 0 } else { db }
+        if notifyFlags & NOTIFY_KEYSPACE != 0 {
+            notices.add(Notice("__keyspace@${n}__:".bytes() + key, event.bytes()))
+        }
+        if notifyFlags & NOTIFY_KEYEVENT != 0 {
+            notices.add(Notice("__keyevent@${n}__:$event".bytes(), key))
+        }
+    }
+
+    // The events of a write that ran: those it names, `new` for the keys
+    // it made and `del` for those it emptied.
+    fun notifyWrite(db: Int, name: String, a: List<Bytes>, keys: List<Bytes>, before: List<Bool>, reply: Reply, now: Int) {
+        if isError(reply) {
+            return
+        }
+        let d = dbs[db]
+        let events = eventsOf(name, a, keys, reply)
+        var made: Set<Bytes> = Set()
+        for i in 0..<keys.count {
+            let k = keys[i]
+            if not before[i] and d.find(k, now) >= 0 and not made.contains(k) {
+                made.add(k)
+                notify(db, NOTIFY_NEW, "new", k)
+            }
+        }
+        for (k, event, cls) in events {
+            notify(db, cls, event, k)
+        }
+        if ["del", "unlink", "getdel", "rename", "renamenx", "move", "restore"].contains(name) {
+            return
+        }
+        var emptied: Set<Bytes> = Set()
+        for i in 0..<keys.count {
+            let k = keys[i]
+            if before[i] and d.find(k, now) < 0 and not emptied.contains(k) {
+                emptied.add(k)
+                notify(db, NOTIFY_GENERIC, "del", k)
             }
         }
     }
@@ -633,7 +698,21 @@ pub shared class Store(databases: Int = 16) {
 
     fun execute(db: Int, a: List<Bytes>, proto: Int, now: Int, name: String, spec: CommandSpec, engine: LuaEngine?): Reply {
         let cx = Cx(dbs[db], now, proto, limits)
+        let watching = notifyFlags != 0 and not quiet and (spec.isWrite or notifyFlags & NOTIFY_KEY_MISS != 0)
+        let named = if watching { keysOf(spec, a) } else { [] }
+        let before = named.map { dbs[db].find(it, now) >= 0 }
         let reply = runKeyed(cx, a, name) ?? runServer(db, a, name, proto, now, engine)
+        if watching {
+            if spec.isWrite {
+                notifyWrite(db, name, a, named, before, reply, now)
+            } else if not isError(reply) {
+                for i in 0..<named.count {
+                    if not before[i] {
+                        notify(db, NOTIFY_KEY_MISS, "keymiss", named[i])
+                    }
+                }
+            }
+        }
         if spec.isWrite {
             let keys = keysOf(spec, a)
             let d = dbs[db]
@@ -718,6 +797,7 @@ pub shared class Store(databases: Int = 16) {
             }
             let (db, k, _) = best ?? return false
             _ = dbs[db].evict(k)
+            notify(db, NOTIFY_EVICTED, "evicted", k)
             touchedKeys(db, [k])
             evicted += 1
             guard += 1
@@ -748,7 +828,7 @@ pub shared class Store(databases: Int = 16) {
                 }
             }
         }
-        if tracking {
+        if tracking or notifyFlags != 0 {
             invalidateExpired()
         }
     }
@@ -840,7 +920,17 @@ pub shared class Store(databases: Int = 16) {
     // Runs an entry of a replicated group: the same commands at the same
     // time `now`, with random draws started from `seed`, so every replica
     // ends in the same state.
-    pub fun applyEntry(db: Int, now: Int, proto: Int, seed: Int, commands: List<List<Bytes>>, multi: Bool, engine: LuaEngine? = null): Reply {
+    pub fun applyEntry(db: Int, now: Int, proto: Int, seed: Int, commands: List<List<Bytes>>, multi: Bool, engine: LuaEngine? = null, notify: Bool = true): Reply {
+        quiet = not notify
+        let r = applyCommands(db, now, proto, seed, commands, multi, engine)
+        if notifyFlags != 0 {
+            invalidateExpired()
+        }
+        quiet = false
+        return r
+    }
+
+    fun applyCommands(db: Int, now: Int, proto: Int, seed: Int, commands: List<List<Bytes>>, multi: Bool, engine: LuaEngine?): Reply {
         for d in dbs {
             d.reseed(seed)
         }

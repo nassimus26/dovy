@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Input from a platform shell (30.6, design 9): each shell turns its
+// platform's events into `InputEvent` values and hands them to
+// `Window.dispatch`, the one entry point for input. Tests make the same
+// values, so a test and a person go through the same path.
+
+/// One event of input, in window coordinates (dp).
+pub enum InputEvent {
+    PointerDown(x: f32, y: f32)
+    PointerMove(x: f32, y: f32)
+    PointerUp(x: f32, y: f32)
+    Wheel(x: f32, y: f32, dy: f32)
+    KeyDown(key: Key, mods: KeyMods)
+    TextInput(text: String)
+    Resize(width: f32, height: f32)
+}
+
+extend Window {
+    /// Handles one event of input as a person's action, then runs the
+    /// window to idle.
+    pub fun dispatch(event: InputEvent) {
+        currentWindow.with(self) {
+            self.dispatchInside(event)
+        }
+        settle()
+    }
+
+    internal fun dispatchInside(event: InputEvent) {
+        match event {
+            PointerDown(x, y)  -> {
+                let t = self.targetAt(x, y)
+                pressed = t
+                if t != 0 {
+                    if isFocusable(t) {
+                        focusElement(t, false)
+                    }
+                    self.dragTo(t, x)
+                }
+            }
+            PointerMove(x, _)  -> {
+                if pressed != 0 {
+                    self.dragTo(pressed, x)
+                }
+            }
+            PointerUp(x, y)    -> {
+                let t = self.targetAt(x, y)
+                let was = pressed
+                pressed = 0
+                if was != 0 and t == was and not self.isSlider(t) {
+                    activate(t)
+                }
+            }
+            Wheel(x, y, dy)    -> {
+                var c = self.hitAt(root, x, y)
+                while c != 0 {
+                    let k = arena.kind[Int(c)]
+                    if k == K_LAZY or k == K_SCROLL {
+                        scrollElementBy(c, dy)
+                        buildNow()
+                        return
+                    }
+                    c = arena.parent[Int(c)]
+                }
+            }
+            KeyDown(key, mods) -> pressShortcut(Shortcut(key, mods))
+            TextInput(text)    -> {
+                let e = focusedEl
+                if e != 0 and arena.kind[Int(e)] == K_FIELD and isEnabled(e) {
+                    let p = fields.get(arena.props[Int(e)])
+                    p.value.value = p.value.peek() + text
+                }
+            }
+            Resize(w, h)       -> {
+                width = w
+                height = h
+                needsLayout = true
+            }
+        }
+    }
+
+    internal fun isSlider(e: u32): Bool =
+        arena.kind[Int(e)] == K_CONTROL and controls.get(arena.props[Int(e)]).style == C_SLIDER
+
+    // A slider follows the pointer while pressed.
+    internal fun dragTo(e: u32, x: f32) {
+        if not self.isSlider(e) or not isEnabled(e) {
+            return
+        }
+        let p = controls.get(arena.props[Int(e)])
+        let b = boundsOf(e)
+        let usable = max(b.w - 16, 1)
+        var t = f64(clamp((x - b.x - 8) / usable, 0, 1))
+        if rtl {
+            t = 1 - t
+        }
+        setControlValue(e, p.low + (p.high - p.low) * t)
+    }
+
+    /// The element a pointer at (x, y) acts on: the innermost element
+    /// there that takes focus or presses, or 0.
+    pub fun targetAt(x: f32, y: f32): u32 {
+        var c = self.hitAt(root, x, y)
+        while c != 0 {
+            let k = arena.kind[Int(c)]
+            if isFocusable(c) or k == K_BUTTON or k == K_CHECK or k == K_CONTROL {
+                return if reachable(c) then c else 0
+            }
+            c = arena.parent[Int(c)]
+        }
+        return 0
+    }
+
+    // The innermost shown element under (x, y) at or below `e`: later
+    // children are drawn on top, so they are asked first.
+    internal fun hitAt(e: u32, x: f32, y: f32): u32 {
+        if e == 0 or isHidden(e) {
+            return 0
+        }
+        let b = boundsOf(e)
+        if e != root and (x < b.x or y < b.y or x >= b.x + b.w or y >= b.y + b.h) {
+            return 0
+        }
+        var kids: List<u32> = []
+        var c = arena.first[Int(e)]
+        while c != 0 {
+            kids.add(c)
+            c = arena.next[Int(c)]
+        }
+        var i = kids.count - 1
+        while i >= 0 {
+            let hit = self.hitAt(kids[i], x, y)
+            if hit != 0 {
+                return hit
+            }
+            i -= 1
+        }
+        return e
+    }
+}

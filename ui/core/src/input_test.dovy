@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Input through `dispatch`, the path every shell takes (30.6).
+
+test "a pointer press and release on a button clicks it, without a focus ring" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    screen.tap(screen.find(byText("Help 0")))
+    expect(screen.find(byText("Help 1"))).toFindOne()
+    screen.tap(screen.find(byLabel("Wi-Fi")))
+    assert(screen.find(byLabel("Wi-Fi")).first()?.checked == false)
+    assert(not screen.window.keyboardModality)
+}
+
+test "a press that leaves the element before release does nothing" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    let b = screen.find(byText("Help 0")).first()?.bounds ?? fail("no link")
+    screen.dispatch(InputEvent.PointerDown(b.x + 2, b.y + 2))
+    screen.dispatch(InputEvent.PointerUp(300, 400))
+    expect(screen.find(byText("Help 0"))).toFindOne()
+}
+
+test "a slider follows the pointer while pressed" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    let b = screen.find(byLabel("Volume")).first()?.bounds ?? fail("no slider")
+    screen.dispatch(InputEvent.PointerDown(b.x + 8, b.y + 10))
+    assert(screen.find(byLabel("Volume")).first()?.value == 0.0)
+    screen.dispatch(InputEvent.PointerMove(b.x + b.w, b.y + 10))
+    screen.dispatch(InputEvent.PointerUp(b.x + b.w, b.y + 10))
+    assert(screen.find(byLabel("Volume")).first()?.value == 1.0)
+}
+
+test "keys and typed text go to the focused element" {
+    let screen = render { Login() }
+    screen.dispatch(InputEvent.TextInput("ada"))
+    expect(screen.find(byLabel("User"))).toHaveText("ada")
+    screen.dispatch(InputEvent.KeyDown(Key.Tab, KeyMods()))
+    screen.dispatch(InputEvent.TextInput("pw"))
+    expect(screen.find(byLabel("User"))).toHaveText("ada")
+    expect(screen.find(byLabel("Password"))).toBeFocused()
+}
+
+test "a resize lays the window out again" {
+    let screen = render(width = 360, height = 420) { Settings() }
+    screen.dispatch(InputEvent.Resize(900, 700))
+    assert(screen.window.width == 900)
+}

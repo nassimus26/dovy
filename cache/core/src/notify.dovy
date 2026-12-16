@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import sync.{Atomic}
+
+// Keyspace notifications, as Redis sends them when
+// `notify-keyspace-events` asks: for each change to a key, a message on
+// `__keyspace@DB__:KEY` naming the event, and one on
+// `__keyevent@DB__:EVENT` naming the key.
+
+pub const NOTIFY_KEYSPACE: Int = 1
+pub const NOTIFY_KEYEVENT: Int = 2
+pub const NOTIFY_GENERIC: Int = 4
+pub const NOTIFY_STRING: Int = 8
+pub const NOTIFY_LIST: Int = 16
+pub const NOTIFY_SET: Int = 32
+pub const NOTIFY_HASH: Int = 64
+pub const NOTIFY_ZSET: Int = 128
+pub const NOTIFY_EXPIRED: Int = 256
+pub const NOTIFY_EVICTED: Int = 512
+pub const NOTIFY_STREAM: Int = 1024
+pub const NOTIFY_KEY_MISS: Int = 2048
+pub const NOTIFY_MODULE: Int = 4096
+pub const NOTIFY_NEW: Int = 8192
+// `A`: every class but key misses and new keys.
+pub const NOTIFY_ALL: Int = 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 + 4096
+
+// The classes a `notify-keyspace-events` value names; null when it has a
+// letter Redis does not know.
+pub fun parseNotifyFlags(text: String): Int? {
+    var flags = 0
+    for c in text.chars() {
+        let bit = match c {
+            'A' -> NOTIFY_ALL
+            'g' -> NOTIFY_GENERIC
+            '$' -> NOTIFY_STRING
+            'l' -> NOTIFY_LIST
+            's' -> NOTIFY_SET
+            'h' -> NOTIFY_HASH
+            'z' -> NOTIFY_ZSET
+            'x' -> NOTIFY_EXPIRED
+            'e' -> NOTIFY_EVICTED
+            'K' -> NOTIFY_KEYSPACE
+            'E' -> NOTIFY_KEYEVENT
+            't' -> NOTIFY_STREAM
+            'm' -> NOTIFY_KEY_MISS
+            'd' -> NOTIFY_MODULE
+            'n' -> NOTIFY_NEW
+            else -> return null
+        }
+        flags = flags | bit
+    }
+    return flags
+}
+
+// The flags written back as Redis writes them in `CONFIG GET`.
+pub fun notifyFlagsText(flags: Int): String {
+    let out = StringBuilder()
+    if flags & NOTIFY_ALL == NOTIFY_ALL {
+        out.append("A")
+    } else {
+        for (bit, letter) in [(NOTIFY_GENERIC, "g"), (NOTIFY_STRING, "\$"), (NOTIFY_LIST, "l"), (NOTIFY_SET, "s"), (NOTIFY_HASH, "h"), (NOTIFY_ZSET, "z"), (NOTIFY_EXPIRED, "x"), (NOTIFY_EVICTED, "e"), (NOTIFY_STREAM, "t"), (NOTIFY_MODULE, "d")] {
+            if flags & bit != 0 {
+                out.append(letter)
+            }
+        }
+    }
+    for (bit, letter) in [(NOTIFY_KEYSPACE, "K"), (NOTIFY_KEYEVENT, "E"), (NOTIFY_KEY_MISS, "m"), (NOTIFY_NEW, "n")] {
+        if flags & bit != 0 {
+            out.append(letter)
+        }
+    }
+    return out.build()
+}
+
+// A message waiting to be published.
+pub value Notice(pub channel: Bytes, pub message: Bytes)
+
+// The notices commands made, until a connection or the expiry cycle
+// publishes them outside the store's lock.
+pub shared class Notices() {
+    pub let waiting: Atomic<Int> = Atomic(0)
+    var items: List<Notice> = []
+
+    pub fun add(n: Notice) {
+        items.add(n)
+        waiting.store(items.count)
+    }
+
+    pub fun take(): List<Notice> {
+        let out = items
+        items = []
+        waiting.store(0)
+        return out
+    }
+}
+
+// The class of a command's events, from its ACL categories.
+fun classOf(name: String): Int {
+    let c = aclCatalog.byName[name] ?? return NOTIFY_GENERIC
+    let bits = c.categories
+    if bits & (1 << 5) != 0 {
+        return NOTIFY_LIST
+    }
+    if bits & (1 << 3) != 0 {
+        return NOTIFY_SET
+    }
+    if bits & ((1 << 4) | (1 << 10)) != 0 {
+        return NOTIFY_ZSET
+    }
+    if bits & (1 << 6) != 0 {
+        return NOTIFY_HASH
+    }
+    if bits & (1 << 11) != 0 {
+        return NOTIFY_STREAM
+    }
+    if bits & ((1 << 7) | (1 << 8) | (1 << 9)) != 0 {
+        return NOTIFY_STRING
+    }
+    return NOTIFY_GENERIC
+}
+
+// What a write tells: the event and class for each of its keys, in order.
+// Empty when it changed nothing.
+internal fun eventsOf(name: String, a: List<Bytes>, keys: List<Bytes>, reply: Reply): List<(Bytes, String, Int)> {
+    match reply {
+        Integer(n) -> {
+            if n == 0 and ["del", "unlink", "sadd", "srem", "hdel", "zrem", "lrem", "expire", "pexpire", "expireat", "pexpireat", "persist", "hsetnx", "setnx", "msetnx", "renamenx", "lpushx", "rpushx", "smove", "copy", "move", "zremrangebyscore", "zremrangebyrank", "zremrangebylex", "xdel", "xtrim"].contains(name) {
+                return []
+            }
+        }
+        Nil | NilArray -> return []
+        else -> {}
+    }
+    if keys.isEmpty {
+        return []
+    }
+    let cls = classOf(name)
+    fun all(event: String, c: Int): List<(Bytes, String, Int)> = keys.map { (it, event, c) }
+    fun side(arg: Bytes): String = if word(arg) == "LEFT" { "l" } else { "r" }
+    match name {
+        "set" | "setex" | "psetex" | "setnx" | "getset" | "mset" | "msetnx" -> return all("set", NOTIFY_STRING)
+        "incr" | "decr" | "incrby" | "decrby" -> return all("incrby", NOTIFY_STRING)
+        "del" | "unlink" | "getdel" -> return all("del", NOTIFY_GENERIC)
+        "expire" | "pexpire" | "expireat" | "pexpireat" -> return all("expire", NOTIFY_GENERIC)
+        "getex" -> {
+            let persist = a.any({ word(it) == "PERSIST" })
+            let expires = a.drop(2).any({ ["EX", "PX", "EXAT", "PXAT"].contains(word(it)) })
+            if persist {
+                return all("persist", NOTIFY_GENERIC)
+            }
+            return if expires { all("expire", NOTIFY_GENERIC) } else { [] }
+        }
+        "persist" -> return all("persist", NOTIFY_GENERIC)
+        "rename" | "renamenx" -> return [(keys[0], "rename_from", NOTIFY_GENERIC), (keys[keys.count - 1], "rename_to", NOTIFY_GENERIC)]
+        "copy" -> return [(keys[keys.count - 1], "copy_to", NOTIFY_GENERIC)]
+        "lpush" | "lpushx" -> return all("lpush", NOTIFY_LIST)
+        "rpush" | "rpushx" -> return all("rpush", NOTIFY_LIST)
+        "lpop" | "blpop" -> return [(keys[0], "lpop", NOTIFY_LIST)]
+        "rpop" | "brpop" -> return [(keys[0], "rpop", NOTIFY_LIST)]
+        "rpoplpush" | "brpoplpush" -> return [(keys[0], "rpop", NOTIFY_LIST), (keys[keys.count - 1], "lpush", NOTIFY_LIST)]
+        "lmove" | "blmove" -> return [(keys[0], "${side(a[3])}pop", NOTIFY_LIST), (keys[keys.count - 1], "${side(a[4])}push", NOTIFY_LIST)]
+        "hset" | "hmset" | "hsetnx" -> return all("hset", NOTIFY_HASH)
+        "zincrby" -> return all("zincr", NOTIFY_ZSET)
+        "zadd" -> return all(if a.any({ word(it) == "INCR" }) { "zincr" } else { "zadd" }, NOTIFY_ZSET)
+        "zremrangebyscore" -> return all("zrembyscore", NOTIFY_ZSET)
+        "zremrangebyrank" -> return all("zrembyrank", NOTIFY_ZSET)
+        "zremrangebylex" -> return all("zrembylex", NOTIFY_ZSET)
+        "bzpopmin" -> return all("zpopmin", NOTIFY_ZSET)
+        "bzpopmax" -> return all("zpopmax", NOTIFY_ZSET)
+        "smove" -> return [(keys[0], "srem", NOTIFY_SET), (keys[keys.count - 1], "sadd", NOTIFY_SET)]
+        "sort" -> return if keys.count > 1 { [(keys[keys.count - 1], "sortstore", NOTIFY_LIST)] } else { [] }
+        "pfmerge" -> return [(keys[0], "pfadd", NOTIFY_STRING)]
+        "xgroup" -> return all("xgroup-${text(a[1]).lower()}", NOTIFY_STREAM)
+        "sinterstore" | "sunionstore" | "sdiffstore" | "zunionstore" | "zinterstore" | "zdiffstore" | "zrangestore" | "georadius" | "georadiusbymember" | "geosearchstore" -> return [(keys[0], name, cls)]
+        else -> return all(name, cls)
+    }
+}

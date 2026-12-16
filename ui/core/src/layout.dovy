@@ -104,6 +104,7 @@ extend Window {
         K_BUTTON   -> measureButton(e, c)
         K_FIELD    -> Size(c.clampW(200), c.clampH(40))
         K_CHECK    -> measureCheck(e, c)
+        K_CONTROL  -> self.measureControl(e, c)
         K_ROW      -> measureLine(e, c, true)
         K_COLUMN   -> measureLine(e, c, false)
         K_FLOW     -> measureFlow(e, c)
