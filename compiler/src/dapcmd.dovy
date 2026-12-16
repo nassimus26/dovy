@@ -1,0 +1,407 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovyc dap`, as `dovy dap` (chapter 20.2; crates/dovy_cli/src/dap.rs):
+// the Debug Adapter Protocol for editors.
+//
+// Dovy binaries carry DWARF, so LLVM's `lldb-dap` already knows how to
+// run them, stop on lines, step and read variables. `dovyc dap` stands in
+// front of it: it builds the program named in the `launch` request,
+// points the request at the executable, teaches lldb to show Dovy values
+// (strings as text), shows parked fibers as threads through an lldb
+// plugin (`dap_fibers.py`, the same file as the one of
+// crates/dovy_cli/src), and passes every other message through unchanged.
+//
+// Two fibers carry the messages, one in each direction. Both write to
+// the editor and both write to lldb-dap, so each of the two outputs is a
+// `shared class`, whose lock keeps a message whole.
+
+import driver.removeAll
+import fs
+import json
+import json.{JsonMember, JsonValue}
+import os
+
+// lldb commands run before the program starts: readable Dovy values. A
+// string is UTF-8 bytes and a length, not terminated by zero.
+const INIT_COMMANDS: List<String> = [
+    "type summary add --category dovy -x \"^String\$\" --python-script \"p = valobj.GetChildMemberWithName('ptr').GetValueAsUnsigned(); n = valobj.GetChildMemberWithName('len').GetValueAsUnsigned(); e = lldb.SBError(); b = valobj.GetProcess().ReadMemory(p, n, e) if n else b''; return chr(34) + (b or b'').decode('utf-8', 'replace') + chr(34)\"",
+    "type category enable dovy",
+]
+
+// The lldb plugin that lists parked fibers as threads (chapter 20.3).
+const FIBERS_PLUGIN: String = embed("dap_fibers.py")
+
+// The sequence numbers of the adapter's own requests to lldb-dap, far
+// above an editor's.
+const OWN_SEQ: Int = 1099511627776
+
+fun dapFramed(body: String): String = "Content-Length: ${body.byteCount}\r\n\r\n$body"
+
+// The editor's side: standard output, one message at a time.
+shared class EditorLink {
+    var sent = 0
+
+    // Write one message; false when the editor is gone. The lock is held
+    // while it is written: that is what keeps a message whole.
+    @ParksLocked
+    internal fun send(body: String): Bool {
+        sent += 1
+        return dapDone(fs.stdout().write(dapFramed(body)))
+    }
+}
+
+// lldb-dap's side: its input, and what the two directions tell each
+// other about the `threads` requests.
+//
+// lldb-dap answers the first `threads` request after `configurationDone`
+// with the threads it saw at launch, so that an editor can pause a
+// running program; an editor that asks only once the program stops would
+// see that stale list, without its carriers and parked fibers. When the
+// program stops before the editor asked, the adapter asks first, and its
+// answer is dropped.
+shared class AdapterLink(process: os.Process) {
+    var askFirst = false
+    var own: List<Int> = []
+
+    // Pass one message on; false when lldb-dap is gone.
+    @ParksLocked
+    internal fun forward(body: String): Bool = dapDone(process.stdin.write(dapFramed(body)))
+
+    // What a request of the editor changes.
+    internal fun asked(command: String) {
+        if command == "configurationDone" {
+            askFirst = true
+        } else if command == "threads" {
+            askFirst = false
+        }
+    }
+
+    // Whether the answer to request `seq` answers a request of the
+    // adapter's own, which is then forgotten.
+    internal fun answersOwn(seq: Int): Bool {
+        if not own.contains(seq) {
+            return false
+        }
+        own = own.filter { it != seq }
+        return true
+    }
+
+    // The program stopped: ask for the threads if the editor has not.
+    @ParksLocked
+    internal fun stopped() {
+        if not askFirst {
+            return
+        }
+        askFirst = false
+        let seq = OWN_SEQ + own.count
+        if forward("{\"seq\":$seq,\"type\":\"request\",\"command\":\"threads\",\"arguments\":{}}") {
+            own.add(seq)
+        }
+    }
+}
+
+// The messages of a stream: `Content-Length` headers, a blank line, the
+// body.
+class Messages(read: () -> String) {
+    var buffer = ""
+    var ended = false
+
+    // The next message's body, or null at the end of the stream.
+    internal fun next(): String? {
+        while true {
+            let headerEnd = buffer.__find("\r\n\r\n", 0)
+            if headerEnd >= 0 {
+                var length = -1
+                for line in buffer.__slice(0, headerEnd).split("\r\n") {
+                    if line.startsWith("Content-Length:") {
+                        length = line.drop(15).trim().toInt() ?? -1
+                    }
+                }
+                if length < 0 {
+                    // Headers without a length: skip them.
+                    buffer = buffer.__slice(headerEnd + 4, buffer.byteCount)
+                    continue
+                }
+                if buffer.byteCount >= headerEnd + 4 + length {
+                    let body = buffer.__slice(headerEnd + 4, headerEnd + 4 + length)
+                    buffer = buffer.__slice(headerEnd + 4 + length, buffer.byteCount)
+                    return body
+                }
+            }
+            if ended {
+                return null
+            }
+            let chunk = read()
+            if chunk == "" {
+                ended = true
+            } else {
+                buffer = buffer + chunk
+            }
+        }
+        return null
+    }
+}
+
+fun dapText(v: JsonValue?): String = match v {
+    JsonValue.Str(s) -> s
+    else             -> ""
+}
+
+fun dapNumber(v: JsonValue?): Int? = match v {
+    JsonValue.Integer(n) -> n
+    else                 -> null
+}
+
+// `dovyc dap`: the exit status.
+internal fun dapCommand(args: List<String>): Int {
+    if args.count != 1 {
+        printError("error: usage: dovyc dap")
+        return 2
+    }
+    match adapt() {
+        Ok(_)  -> return 0
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+}
+
+// Run the adapter on standard input and output.
+fun adapt(): Result<Unit, String> {
+    let adapter = findLldbDap() ?? return Err("lldb-dap was not found; install LLVM's lldb (it ships lldb-dap), or set DOVY_LLDB_DAP to its path")
+    let child = match os.start(adapter, [], stdin = os.Stdio.Pipe, stdout = os.Stdio.Pipe, stderr = os.Stdio.Inherit) {
+        Ok(p)  -> p
+        Err(e) -> return Err("cannot start $adapter: ${e.message}")
+    }
+    let editor = EditorLink()
+    let link = AdapterLink(child)
+    // Messages from lldb-dap go to the editor unchanged, but for the
+    // answers to the adapter's own requests.
+    let pump = async { fromAdapter(child, link, editor) }
+    // A single file builds in a directory of this adapter, removed at
+    // its end.
+    let scratch = fs.join(fs.join(os.tempDir(), "dovy-run"), "${__monotonicNanos()}")
+    let done = fromEditor(link, editor, scratch)
+    // Closing lldb-dap's input ends it. Some versions (LLVM 18) now and
+    // then never leave after a `disconnect`, waiting for a thread of their
+    // own: past a few seconds it is ended, so that the editor's session
+    // closes and no debugger stays behind.
+    child.stdin.close()
+    if (child.waitFor(5s).ok() ?? null) == null {
+        let _ = child.kill()
+        let _ = child.wait()
+    }
+    await pump
+    child.close()
+    removeAll(scratch)
+    return done
+}
+
+fun fromAdapter(child: os.Process, link: AdapterLink, editor: EditorLink) {
+    let messages = Messages({ child.stdout.read().ok() ?? "" })
+    while true {
+        let body = messages.next() ?? break
+        match json.parse(body) {
+            Ok(m)  -> {
+                let kind = dapText(m.get("type"))
+                if kind == "response" {
+                    let seq = dapNumber(m.get("request_seq"))
+                    if seq != null and link.answersOwn(seq) {
+                        continue
+                    }
+                }
+                if kind == "event" and dapText(m.get("event")) == "stopped" {
+                    link.stopped()
+                }
+            }
+            Err(_) -> {}
+        }
+        if not editor.send(body) {
+            break
+        }
+    }
+}
+
+fun fromEditor(link: AdapterLink, editor: EditorLink, scratch: String): Result<Unit, String> {
+    let input = fs.stdin()
+    let messages = Messages({ input.read(65536).ok() ?? "" })
+    while true {
+        let body = messages.next() ?? break
+        var passed = body
+        match json.parse(body) {
+            Ok(m)  -> {
+                if dapText(m.get("type")) == "request" {
+                    let command = dapText(m.get("command"))
+                    link.asked(command)
+                    if command == "launch" {
+                        match preparedLaunch(m, scratch) {
+                            Ok(ready) -> {
+                                passed = ready.show()
+                            }
+                            Err(e)    -> {
+                                editor.send(dapErrorReply(m, e))
+                                continue
+                            }
+                        }
+                    }
+                }
+            }
+            Err(_) -> {}
+        }
+        if not link.forward(passed) {
+            return Err("lldb-dap stopped: its input is closed")
+        }
+    }
+    return Ok(Unit)
+}
+
+fun dapErrorReply(request: JsonValue, message: String): String {
+    let text = JsonValue.Str(message)
+    let error = JsonValue.Object([
+        JsonMember("id", JsonValue.Integer(1)),
+        JsonMember("format", text),
+        JsonMember("showUser", JsonValue.Bool(true)),
+    ])
+    return JsonValue.Object([
+        JsonMember("seq", JsonValue.Integer(0)),
+        JsonMember("type", JsonValue.Str("response")),
+        JsonMember("request_seq", request.get("seq") ?? JsonValue.Null),
+        JsonMember("command", request.get("command") ?? JsonValue.Null),
+        JsonMember("success", JsonValue.Bool(false)),
+        JsonMember("message", text),
+        JsonMember("body", JsonValue.Object([JsonMember("error", error)])),
+    ]).show()
+}
+
+// The object `of` with its member `key` set to `value`.
+fun dapWith(of: JsonValue, key: String, value: JsonValue): JsonValue {
+    var members: List<JsonMember> = []
+    var found = false
+    match of {
+        JsonValue.Object(old) -> {
+            for m in old {
+                if m.key == key {
+                    members.add(JsonMember(key, value))
+                    found = true
+                } else {
+                    members.add(m)
+                }
+            }
+        }
+        else                  -> {}
+    }
+    if not found {
+        members.add(JsonMember(key, value))
+    }
+    return JsonValue.Object(members)
+}
+
+fun dapAbsolute(path: String): Bool = path.startsWith("/") or path.startsWith("\\") or (path.byteCount > 1 and path.__byte(1) == 0x3A)
+
+// Build the program a `launch` request names (a `.dovy` file, a project
+// directory, or the working directory) and point the request at the
+// executable.
+fun preparedLaunch(message: JsonValue, scratch: String): Result<JsonValue, String> {
+    var arguments = message.get("arguments") ?? JsonValue.Null
+    let cwd = dapText(arguments.get("cwd"))
+    let program = dapText(arguments.get("program"))
+    let isExecutable = program != "" and fs.exists(program) and not fs.isDirectory(program) and not program.endsWith(".dovy")
+    if not isExecutable {
+        var path = cwd
+        if program != "" {
+            path = if cwd != "" and not dapAbsolute(program) then fs.join(cwd, program) else program
+        }
+        let exe = builtForDebugging(if path == "" then "." else path, scratch)?
+        arguments = dapWith(arguments, "program", JsonValue.Str(exe))
+    }
+    var commands: List<JsonValue> = []
+    for c in INIT_COMMANDS {
+        commands.add(JsonValue.Str(c))
+    }
+    for c in fiberCommands() {
+        commands.add(JsonValue.Str(c))
+    }
+    match arguments.get("initCommands") {
+        JsonValue.Array(existing) -> commands.addAll(existing)
+        else                      -> {}
+    }
+    arguments = dapWith(arguments, "initCommands", JsonValue.Array(commands))
+    return Ok(dapWith(message, "arguments", arguments))
+}
+
+// The commands that load the fibers plugin: written to a file of
+// `dovyc`'s own, since lldb loads such plugins from a path. Threads the
+// plugin does not list are lldb's own, so the carriers stay.
+internal fun fiberCommands(): List<String> {
+    let home = os.env("DOVY_HOME") ?? fs.join(os.env("HOME") ?? os.env("USERPROFILE") ?? "", ".dovy")
+    let dir = fs.join(home, "debug")
+    let file = fs.join(dir, "dovyc_fibers.py")
+    let fresh = (fs.readText(file).ok() ?? "") == FIBERS_PLUGIN
+    if not fresh and not (dapDone(fs.createDir(dir, parents = true)) and dapDone(fs.writeText(file, FIBERS_PLUGIN))) {
+        return []
+    }
+    return [
+        "settings set target.experimental.os-plugin-reports-all-threads false",
+        "settings set target.process.python-os-plugin-path \"$file\"",
+    ]
+}
+
+fun builtForDebugging(path: String, scratch: String): Result<String, String> {
+    let request = buildRequest(["build", path])?
+    return match buildProgram(request, scratch) {
+        Ok(exe) -> Ok(exe)
+        Err(e)  -> Err(if e == "" then "the program does not compile; see the errors in the output" else e)
+    }
+}
+
+// `DOVY_LLDB_DAP`, then `lldb-dap` (or its older name `lldb-vscode`) on
+// the `PATH`, then a versioned `lldb-dap-N`, then the one Xcode ships.
+fun findLldbDap(): String? {
+    let given = os.env("DOVY_LLDB_DAP")
+    if given != null {
+        return given
+    }
+    let windows = os.target().contains("windows")
+    let suffix = if windows then ".exe" else ""
+    let dirs = (os.env("PATH") ?? "").split(if windows then ";" else ":").filter { it != "" }
+    for name in ["lldb-dap", "lldb-vscode"] {
+        for d in dirs {
+            let p = fs.join(d, name + suffix)
+            if fs.exists(p) and not fs.isDirectory(p) {
+                return p
+            }
+        }
+    }
+    var best = -1
+    var found: String? = null
+    for d in dirs {
+        for name in fs.list(d).ok() ?? [] {
+            let stem = if suffix != "" and name.endsWith(suffix) then name.__slice(0, name.byteCount - suffix.byteCount) else name
+            if stem.startsWith("lldb-dap-") {
+                let v = stem.__slice(9, stem.byteCount).toInt() ?? -1
+                if v > best {
+                    best = v
+                    found = fs.join(d, name)
+                }
+            }
+        }
+    }
+    if found != null {
+        return found
+    }
+    if os.target().contains("macos") or os.target().contains("darwin") or os.target().contains("apple") {
+        let out = os.run("xcrun", ["-f", "lldb-dap"]).ok() ?? return null
+        let p = out.stdout.trim()
+        if out.success and fs.exists(p) and not fs.isDirectory(p) {
+            return p
+        }
+    }
+    return null
+}
+
+fun dapDone(result: Result<Unit, fs.IoError>): Bool = match result {
+    Ok(_)  -> true
+    Err(_) -> false
+}

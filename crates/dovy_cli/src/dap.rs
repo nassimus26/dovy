@@ -112,12 +112,29 @@ pub fn run() -> Result<(), String> {
             forward(to_adapter.lock().unwrap().as_mut().unwrap(), &body)?;
         }
     }
-    // Closing lldb-dap's input ends it.
+    // Closing lldb-dap's input ends it. Some versions (LLVM 18) now and
+    // then never leave after a `disconnect`, waiting for a thread of their
+    // own: past a few seconds it is ended, so that the editor's session
+    // closes and no debugger stays behind.
     to_adapter.lock().unwrap().take();
-    let _ = child.wait();
+    let since = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(None) if since.elapsed() < ADAPTER_EXIT => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            _ => break,
+        }
+    }
     let _ = pump.join();
     Ok(())
 }
+
+/// How long lldb-dap has to leave once its input is closed.
+const ADAPTER_EXIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The sequence numbers of the adapter's own requests to lldb-dap, far
 /// above an editor's.
