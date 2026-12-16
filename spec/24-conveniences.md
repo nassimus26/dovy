@@ -787,7 +787,9 @@ create replication customers_for_billing
 - **Lag** is a view, `dovy_replications` (state, applied and newest source tokens, commits behind, `lag_ms`, rows written, the slot's retained bytes, the last error), and `Replications.status()` in a program.
 - **In a program**, `dovydb_replicate.Replications.start(db)` runs the replications defined in a database's catalog; `Replication(...)` runs one without SQL and takes a `transform` function from each result row to the row written. Targets implement the trait `ReplicationTarget` (read the token held for a replication; write rows, deletions and the token at once): `DatabaseTarget` for a Dovy-DB database in the same program, `SqlTarget` for a Dovy-DB or PostgreSQL server through the `postgres` driver (24.6).
 
-Status: specified on 2026-12-16; being built in `db/replicate`.
+- **Declared on a row type.** `@Replicated(from = "accounts", table = "customers c", joins = [...], where = "...", maxLag = 5s)` on a `@Table` type makes its fields the copied columns, `@Id` the key and `@Computed("expr")` a computed column, or takes `query = "select ..."`. The compiler checks the query against the source's schema (its migrations, or a schema file `dovy db schema` writes), the fields against the result's columns and types, and refuses writes to the type's table (`insert`, `update`, `save`, `delete`, writing `@Query`), since only the replication writes it. At startup the program creates or alters the replication on the source, and its health check reports it down past `maxLag`.
+
+Status: specified on 2026-12-16; the SQL statements, the slots and the replications themselves are being built in `db/replicate`; `@Replicated` comes after them.
 
 ## 24.7 Caching, scheduling and resilience
 
