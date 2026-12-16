@@ -952,9 +952,20 @@ that compares their dumps.
    (`RaftService.transferLeader`, added to std). `dovy-cache --node-id N
    --cluster HOST:PORT --seeds ... [--join]` runs a node; redis-cli -c and
    redis-py's `RedisCluster` kept every key through a join and a kill -9
-   (replicas must be 3: a group of 2 stops when one is lost). Left, in
-   order: persistence (compacting group logs into snapshots, a restart
-   test), the `cache` backend for `@Cached`, follower reads, keyspace
+   (replicas must be 3: a group of 2 stops when one is lost).
+   Persistence: `--dir` / `CacheOptions.logs` keeps the groups' FileLogs;
+   a restarting node opens the groups it has `group-N` dirs of (`Local`),
+   applies metadata side effects only after it replayed to the META
+   leader's commit (`settleLocal`); whole-cluster restart tested.
+   `client.dovy`: `CacheClient` (shared class, follows MOVED, keeps
+   connections; I/O outside its lock) and `cacheStore(client)`, the
+   `cache.CacheStore` (a value of three shared functions, in std/cache)
+   behind `@Cached(store = "name")` registered with `cache.useStore`.
+   `cluster_test.dovy` writes `@cache.Cached` (not `import cache.{Cached}`):
+   in the library view dovyc reports an annotation import used only in a
+   test file as unused and the Rust compiler does not (selfhost warnings).
+   Left, in order: compacting group logs into snapshots, follower reads,
+   `cache.invalidate(f)`, keyspace
    notifications and CLIENT TRACKING, redis-py's own suite, benchmarks
    against the latest Redis (in the cloud), simulated fault runs from a
    seed.
