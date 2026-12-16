@@ -7,7 +7,6 @@
 // libraries built from source and the Python environment move with them,
 // and what changed in the lock file is said on standard error.
 
-import fs
 
 // The version or commit a lock entry names.
 fun lockedAt(l: Locked): String = l.version ?? l.commit ?? ""
