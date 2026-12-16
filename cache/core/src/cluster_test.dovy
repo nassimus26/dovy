@@ -24,7 +24,7 @@ internal fun soon(ready: () -> Bool, tries: Int = 400): Bool {
 
 internal value Ring(nodes: List<Cluster>, servers: List<CacheServer>)
 
-internal fun ring(name: String, count: Int = 3) : Ring {
+internal fun ring(name: String, count: Int = 3, replicas: Int = 3) : Ring {
     let first = cluster.join(ClusterConfig(name = "$name-1")).ok() ?? fail("node 1")
     let seed = "127.0.0.1:${first.node.port}"
     var nodes = [first]
@@ -39,7 +39,7 @@ internal fun ring(name: String, count: Int = 3) : Ring {
     }
     var servers = List<CacheServer>()
     for i in 0..<count {
-        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0), RaftConfig(seed = i + 1)) {
+        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas), RaftConfig(seed = i + 1)) {
             Ok(s) -> s
             Err(e) -> fail(e.detail)
         }
@@ -131,4 +131,77 @@ test "a cluster sends clients to each slot's leader, and keeps the data of a los
     for n in rest.nodes {
         n.close()
     }
+}
+
+internal fun closeRing(r: Ring) {
+    for s in r.servers {
+        s.close()
+    }
+    for n in r.nodes {
+        n.close()
+    }
+}
+
+internal fun settledEverywhere(r: Ring): Bool = r.servers.all({ s ->
+    let l = s.link ?? return false
+    l.slots.movingCount() == 0
+})
+
+test "slots move between groups while a client keeps writing to them" {
+    // Two replicas per group: node 1 keeps groups 100 and 102, node 2
+    // keeps 100 and 101, node 3 keeps 101 and 102.
+    let r = ring("cache-move", replicas = 2)
+    let c = Follower(r)
+    for i in 0..<100 {
+        assert c.call(["SET", "key$i", "v$i"]) == "OK"
+    }
+    assert c.call(["RPUSH", "{c}list", "a", "b"]) == "(integer) 2"
+    let l1 = r.servers[0].link ?? fail("link")
+    let hot = keySlot("c".bytes())
+    let from = l1.slots.groupOf(hot)
+    // A client keeps incrementing a counter in the slot that moves.
+    let ring0 = r
+    let writer = async {
+        let w = Follower(ring0)
+        var ok = 0
+        for _ in 0..<200 {
+            if w.call(["INCR", "{c}n"]) == "(integer) ${ok + 1}" {
+                ok += 1
+            }
+        }
+        ok
+    }
+    sleep(100ms)
+    let to = if from == 101 { 102 } else { 101 }
+    let direct = Client(TcpStream.connect("127.0.0.1", r.servers[0].port).ok() ?? fail("connect"))
+    assert direct.call(["CLUSTER", "MOVESLOTS", "$to", "$hot"]) == "OK"
+    let ok = await writer
+    assert ok == 200
+    assert soon({ settledEverywhere(ring0) })
+    assert l1.slots.groupOf(hot) == to
+    assert c.call(["GET", "{c}n"]) == "\"200\""
+    assert c.call(["LRANGE", "{c}list", "0", "-1"]) == "[\"a\", \"b\"]"
+    // Every node keeps the slot's keys only if it keeps the new group.
+    let ss = r.servers
+    assert soon({ ss.all({ s ->
+        let l = s.link ?? return false
+        let n = s.store.keysInSlot(0, hot, 0).count
+        if l.slots.replicasOf(to).contains(l.id) { n == 2 } else { n == 0 }
+    }) })
+    // A whole group's slots leave, then REBALANCE splits the slots evenly.
+    assert direct.call(["CLUSTER", "MOVESLOTSRANGE", "101", "0", "5460"]) == "OK"
+    assert soon({ settledEverywhere(ring0) }, tries = 1200)
+    assert direct.call(["CLUSTER", "GROUPS"]).contains("100, (integer) 0")
+    for i in 0..<100 {
+        assert c.call(["GET", "key$i"]) == "\"v$i\""
+    }
+    assert direct.call(["CLUSTER", "REBALANCE"]) == "OK"
+    assert soon({ settledEverywhere(ring0) }, tries = 1200)
+    let counts = l1.slots.groups().map { g -> l1.slots.ranges().filter({ it.2 == g }).fold(0) { a, x -> a + x.1 - x.0 + 1 } }
+    assert counts.all({ it == 5461 or it == 5462 })
+    for i in 0..<100 {
+        assert c.call(["GET", "key$i"]) == "\"v$i\""
+    }
+    assert c.call(["GET", "{c}n"]) == "\"200\""
+    closeRing(r)
 }

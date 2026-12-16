@@ -72,9 +72,19 @@ internal enum MetaCommand {
     // The groups, their replicas, and the first slot of each group's range
     // (group i owns slots from starts[i] to starts[i + 1] - 1).
     Layout(groups: List<Int>, replicas: List<List<Int>>, starts: List<Int>)
-    // Slot `slot` now belongs to group `group`.
-    Move(slot: Int, group: Int)
+    // The slots start moving from group `from` to group `to`.
+    Migrate(slots: List<Int>, from: Int, to: Int)
+    // The slots now belong to group `group`.
+    Move(slots: List<Int>, group: Int)
+    // The slots' old group has let go of their keys: the move is over.
+    Settled(slots: List<Int>)
 }
+
+// A key on its way to another group: its database, name, DUMP payload and
+// expiry (-1 for none).
+internal value SlotKey(db: Int, key: Bytes, payload: Bytes, at: Int)
+
+internal value SlotDump(keys: List<SlotKey>)
 
 // A data group's entry: commands run as one step, at time `now`.
 internal value CacheEntry(db: Int, now: Int, proto: Int, commands: List<List<Bytes>>, multi: Bool)
@@ -85,6 +95,11 @@ pub shared class SlotMap() {
     var owner: List<Int> = []
     var replicaMap: Map<Int, List<Int>> = Map()
     var addresses: Map<Int, (String, Int)> = Map()
+    // Slots on the move: slot -> (from, to).
+    var moving: Map<Int, (Int, Int)> = Map()
+    // Slots a data group no longer writes, as group * SLOTS + slot: set by
+    // the group's own log when the slot's keys leave.
+    var frozen: Set<Int> = Set()
 
     pub fun groupOf(slot: Int): Int = if owner.count == SLOTS { owner[slot] } else { 0 }
 
@@ -116,12 +131,118 @@ pub shared class SlotMap() {
                     replicaMap[groups[i]] = replicas[i]
                 }
             }
-            Move(slot, group) -> {
+            Migrate(slots, from, to) -> {
+                if owner.count == SLOTS and from != to and replicaMap[to] != null {
+                    for slot in slots {
+                        if slot >= 0 and slot < SLOTS and owner[slot] == from and moving[slot] == null {
+                            moving[slot] = (from, to)
+                        }
+                    }
+                }
+            }
+            Move(slots, group) -> {
                 if owner.count == SLOTS {
-                    owner[slot] = group
+                    for slot in slots {
+                        owner[slot] = group
+                    }
+                }
+            }
+            Settled(slots) -> {
+                for slot in slots {
+                    moving.remove(slot)
                 }
             }
         }
+    }
+
+    // The moves under way, as (from, to, slots), at most `limit` slots each.
+    pub fun moves(limit: Int): List<(Int, Int, List<Int>)> {
+        var out: List<(Int, Int, List<Int>)> = []
+        for (slot, (from, to)) in moving {
+            var placed = false
+            for i in 0..<out.count {
+                let (f, t, list) = out[i]
+                if f == from and t == to and list.count < limit {
+                    var more = list
+                    more.add(slot)
+                    out[i] = (f, t, more)
+                    placed = true
+                    break
+                }
+            }
+            if not placed {
+                out.add((from, to, [slot]))
+            }
+        }
+        return out
+    }
+
+    pub fun movingCount(): Int = moving.count
+
+    pub fun isMoving(slot: Int): Bool = moving[slot] != null
+
+    internal fun freeze(group: Int, slots: List<Int>) {
+        for slot in slots {
+            frozen.add(group * SLOTS + slot)
+        }
+    }
+
+    internal fun thaw(group: Int, slots: List<Int>) {
+        for slot in slots {
+            frozen.remove(group * SLOTS + slot)
+        }
+    }
+
+    internal fun isFrozen(group: Int, slot: Int): Bool = frozen.contains(group * SLOTS + slot)
+
+    // How the slots would be split evenly over the groups: the moves, as
+    // (slots, from, to), that take each group to its share.
+    pub fun evenMoves(): List<(List<Int>, Int, Int)> {
+        var out: List<(List<Int>, Int, Int)> = []
+        let gs = replicaMap.keys.sorted()
+        if owner.count != SLOTS or gs.count == 0 {
+            return out
+        }
+        var counts: Map<Int, Int> = Map()
+        for g in gs {
+            counts[g] = 0
+        }
+        for slot in 0..<SLOTS {
+            counts[owner[slot]] = (counts[owner[slot]] ?? 0) + 1
+        }
+        var want: Map<Int, Int> = Map()
+        for i in 0..<gs.count {
+            want[gs[i]] = SLOTS / gs.count + (if i < SLOTS % gs.count { 1 } else { 0 })
+        }
+        // Slots given up by groups over their share, highest first.
+        var spare: List<(Int, Int)> = []
+        for slot in 0..<SLOTS {
+            let g = owner[slot]
+            if moving[slot] != null {
+                continue
+            }
+            if (counts[g] ?? 0) > (want[g] ?? 0) {
+                counts[g] = (counts[g] ?? 0) - 1
+                spare.add((slot, g))
+            }
+        }
+        var at = 0
+        for g in gs {
+            var need = (want[g] ?? 0) - (counts[g] ?? 0)
+            var bySource: Map<Int, List<Int>> = Map()
+            while need > 0 and at < spare.count {
+                let (slot, from) = spare[at]
+                at += 1
+                need -= 1
+                var list = bySource[from] ?? []
+                list.add(slot)
+                bySource[from] = list
+            }
+            for (from, list) in bySource {
+                out.add((list, from, g))
+            }
+        }
+        return out
     }
 
     // The slots as ranges of one owner each: (first, last, group).
@@ -334,6 +455,54 @@ pub shared class CacheLink(
 
     internal fun meta(cmd: MetaCommand): Result<Bytes, String> = submit(META_GROUP, binary.encode(cmd))
 
+    // Moves slots from group `from` to group `to`: the keys leave `from`
+    // through its log (which stops writing them), enter `to` through its
+    // log, the metadata hands the slots over, and `from` drops them. Every
+    // step can run again, so a new metadata leader finishes a move its
+    // predecessor started.
+    internal fun migrate(from: Int, to: Int, list: List<Int>): Result<Unit, String> {
+        var still: List<Int> = []
+        var handed: List<Int> = []
+        for slot in list {
+            let g = slots.groupOf(slot)
+            if g == from {
+                still.add(slot)
+            } else if g == to {
+                handed.add(slot)
+            }
+        }
+        if still.count > 0 {
+            let args = still.map { "$it".bytes() }
+            var export = ["EXPORTSLOTS".bytes()]
+            export.addAll(args)
+            let dumped = submit(from, entryOf(export))?
+            let dump = binary.decode<SlotDump>(dumped).ok() ?? return Err("group $from answered an unreadable slot dump")
+            var at = 0
+            while true {
+                var part: List<SlotKey> = []
+                while at < dump.keys.count and part.count < 256 {
+                    part.add(dump.keys[at])
+                    at += 1
+                }
+                var imp = ["IMPORTSLOTS".bytes(), binary.encode(SlotDump(part))]
+                imp.addAll(args)
+                _ = submit(to, entryOf(imp))?
+                if at >= dump.keys.count {
+                    break
+                }
+            }
+            _ = meta(MetaCommand.Move(still, to))?
+            handed.addAll(still)
+        }
+        if handed.count > 0 {
+            var drop = ["DROPSLOTS".bytes(), "$to".bytes()]
+            drop.addAll(handed.map { "$it".bytes() })
+            _ = submit(from, entryOf(drop))?
+        }
+        _ = meta(MetaCommand.Settled(list))?
+        return Ok(())
+    }
+
     // Where clients reach the leader of `group`, if known.
     pub fun leaderAddress(group: Int): (Int, String, Int)? {
         let l = leaderOf(group)
@@ -355,6 +524,20 @@ pub shared class CacheLink(
         let (r, _) = parseReply(got, 0) ?? return Reply.Error("ERR the replicas answered something unreadable")
         return r
     }
+}
+
+internal fun entryOf(command: List<Bytes>): Bytes = binary.encode(CacheEntry(0, nowMillis(), 3, [command], false))
+
+// The slot numbers that follow the first `skip` words of a command.
+internal fun slotArgs(a: List<Bytes>, skip: Int): List<Int> {
+    var out: List<Int> = []
+    for i in skip..<a.count {
+        let n = parseInt(a[i]) ?? continue
+        if n >= 0 and n < SLOTS {
+            out.add(n)
+        }
+    }
+    return out
 }
 
 // The layout a new cluster starts with: `groups` groups, each on
@@ -410,7 +593,7 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
             if c.snapshot or c.index <= link.applied.of(c.group) {
                 continue
             }
-            let result = if c.group == META_GROUP { applyMeta(link, c) } else { applyData(store, link.slots, c) }
+            let result = if c.group == META_GROUP { applyMeta(link, c) } else { applyData(store, link, c) }
             link.applied.reached(c.group, c.index)
             link.outcomes.put(c.group, c.index, result)
         }
@@ -423,6 +606,18 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
                 _ = link.meta(first)
             }
             sleep(100ms)
+        }
+    }
+    // The metadata leader carries out the slot moves under way.
+    scope.spawn {
+        while true {
+            sleep(100ms)
+            if not link.leads(META_GROUP) or link.slots.movingCount() == 0 {
+                continue
+            }
+            for (from, to, list) in link.slots.moves(1024) {
+                _ = link.migrate(from, to, list)
+            }
         }
     }
     scope.every(1s) { link.announce(scope) }
@@ -447,18 +642,52 @@ internal fun applyMeta(link: CacheLink, c: Committed): Bytes {
     return encoded(OK, 3)
 }
 
-internal fun applyData(store: Store, slots: SlotMap, c: Committed): Bytes {
+internal fun applyData(store: Store, link: CacheLink, c: Committed): Bytes {
     if c.data.isEmpty {
         return encoded(OK, 3)
     }
+    let slots = link.slots
     let e = binary.decode<CacheEntry>(c.data).ok() ?? return encoded(err("unreadable entry"), 3)
-    if e.commands.count == 1 and text(e.commands[0][0]) == "FLUSHSLOTS" {
-        var owned: List<Bool> = []
-        for slot in 0..<SLOTS {
-            owned.add(slots.groupOf(slot) == c.group)
+    let first = e.commands[0]
+    match text(first[0]) {
+        "FLUSHSLOTS" -> {
+            var owned: List<Bool> = []
+            for slot in 0..<SLOTS {
+                owned.add(slots.groupOf(slot) == c.group and not slots.isFrozen(c.group, slot))
+            }
+            _ = store.flushSlots(e.db, owned)
+            return encoded(OK, 3)
         }
-        _ = store.flushSlots(e.db, owned)
-        return encoded(OK, 3)
+        // The slots leave this group: it writes them no more, and the
+        // proposer gets their keys.
+        "EXPORTSLOTS" -> {
+            let list = slotArgs(first, 1)
+            slots.freeze(c.group, list)
+            return binary.encode(SlotDump(store.exportSlots(Set.of(list), e.now)))
+        }
+        "IMPORTSLOTS" -> {
+            let list = slotArgs(first, 2)
+            slots.thaw(c.group, list)
+            let dump = binary.decode<SlotDump>(first[1]).ok() ?? return encoded(err("unreadable slot dump"), 3)
+            _ = store.importKeys(dump.keys, e.now)
+            return encoded(OK, 3)
+        }
+        // A node that also keeps the new group keeps the keys.
+        "DROPSLOTS" -> {
+            let to = parseInt(first[1]) ?? 0
+            if not slots.replicasOf(to).contains(link.id) {
+                _ = store.dropSlots(Set.of(slotArgs(first, 2)), e.now)
+            }
+            return encoded(OK, 3)
+        }
+        else -> {}
+    }
+    for a in e.commands {
+        let spec = commandSpec(text(a[0]).lower()) ?? continue
+        let keys = keysOf(spec, a)
+        if keys.count > 0 and slots.isFrozen(c.group, keySlot(keys[0])) {
+            return encoded(Reply.Error("TRYAGAIN the slot is moving to another group"), 3)
+        }
     }
     let r = store.applyEntry(e.db, e.now, e.proto, c.group * 1000003 + c.index, e.commands, e.multi)
     return encoded(r, 3)

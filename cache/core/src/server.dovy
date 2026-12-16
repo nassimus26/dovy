@@ -979,7 +979,27 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         if group == 0 or not spec.isWrite {
             return store.run(db, a, proto)
         }
-        return l.write(group, db, proto, [a], false)
+        return settled(l, keysOf(spec, a), l.write(group, db, proto, [a], false)) { g -> l.write(g, db, proto, [a], false) }
+    }
+
+    // A write that met its slot on the move waits for the move to end, then
+    // goes to the slot's new leader (`MOVED` when that is another node).
+    fun settled(l: CacheLink, keys: List<Bytes>, first: Reply, again: (Int) -> Reply): Reply {
+        var r = first
+        var tries = 0
+        while isMovingReply(r) and tries < 100 {
+            sleep(20ms)
+            tries += 1
+            if l.slots.isMoving(keySlot(keys[0])) {
+                continue
+            }
+            let group = match route(l, keys) {
+                Ok(g) -> g
+                Err(e) -> return e
+            }
+            r = again(group)
+        }
+        return r
     }
 
     // FLUSHALL and FLUSHDB empty every group this node leads, each through
@@ -1017,7 +1037,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             let (r, _) = store.exec(db, commands, proto, [])
             return r
         }
-        return l.write(group, db, proto, commands, true)
+        return settled(l, keys, l.write(group, db, proto, commands, true)) { g -> l.write(g, db, proto, commands, true) }
     }
 
     // A blocking command in a cluster: it runs through its group's log,
@@ -1038,6 +1058,12 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         while true {
             let seen = store.changeCount
             let r = l.write(group, db, proto, [a], false)
+            if isMovingReply(r) {
+                result = settled(l, keys, r) { g -> l.write(g, db, proto, [a], false) }
+                if not keepsWaiting(result) or limit == null {
+                    break
+                }
+            }
             if not keepsWaiting(r) or limit == null {
                 result = r
                 break
@@ -1083,7 +1109,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 let ready = l.slots.ready()
                 let state = if ready { "ok" } else { "fail" }
                 let assigned = if ready { SLOTS } else { 0 }
-                return Reply.Verbatim("txt", "cluster_state:$state\r\ncluster_slots_assigned:$assigned\r\ncluster_slots_ok:$assigned\r\ncluster_slots_pfail:0\r\ncluster_slots_fail:0\r\ncluster_known_nodes:${l.slots.nodes().count}\r\ncluster_size:${l.slots.groups().count}\r\ncluster_current_epoch:1\r\ncluster_my_epoch:1\r\n")
+                return Reply.Verbatim("txt", "cluster_state:$state\r\ncluster_slots_migrating:${l.slots.movingCount()}\r\ncluster_slots_assigned:$assigned\r\ncluster_slots_ok:$assigned\r\ncluster_slots_pfail:0\r\ncluster_slots_fail:0\r\ncluster_known_nodes:${l.slots.nodes().count}\r\ncluster_size:${l.slots.groups().count}\r\ncluster_current_epoch:1\r\ncluster_my_epoch:1\r\n")
             }
             "COUNTKEYSINSLOT" -> {
                 let slot = parseInt(a[2]) ?? return notInteger()
@@ -1159,7 +1185,61 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 }
                 return Reply.Verbatim("txt", text.build())
             }
-            "HELP" -> return bulks(["CLUSTER <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "COUNTKEYSINSLOT <slot>", "GETKEYSINSLOT <slot> <count>", "INFO", "KEYSLOT <key>", "MYID", "NODES", "SHARDS", "SLOTS", "HELP"].map { it.bytes() })
+            // Dovy-Cache's own: move slots to a group while clients keep
+            // using them.
+            "MOVESLOTS" | "MOVESLOTSRANGE" -> {
+                if a.count < 4 or (sub == "MOVESLOTSRANGE" and a.count % 2 != 1) {
+                    return wrongArity("cluster|${sub.lower()}")
+                }
+                let to = groupArg(l, a[2]) ?? return err("Unknown group ${text(a[2])}")
+                var list: List<Int> = []
+                if sub == "MOVESLOTS" {
+                    for i in 3..<a.count {
+                        let n = parseInt(a[i]) ?? return notInteger()
+                        if n < 0 or n >= SLOTS {
+                            return err("Invalid or out of range slot")
+                        }
+                        list.add(n)
+                    }
+                } else {
+                    var i = 3
+                    while i + 1 < a.count {
+                        let start = parseInt(a[i]) ?? return notInteger()
+                        let end = parseInt(a[i + 1]) ?? return notInteger()
+                        if start < 0 or end >= SLOTS or start > end {
+                            return err("Invalid or out of range slot")
+                        }
+                        for n in start..end {
+                            list.add(n)
+                        }
+                        i += 2
+                    }
+                }
+                return moveSlots(l, list, to)
+            }
+            "REBALANCE" -> {
+                for (list, from, to) in l.slots.evenMoves() {
+                    let r = proposeMove(l, list, from, to)
+                    if isError(r) {
+                        return r
+                    }
+                }
+                return OK
+            }
+            "GROUPS" -> {
+                var out: List<Reply> = []
+                for g in l.slots.groups() {
+                    var count = 0
+                    for (first, last, owner) in l.slots.ranges() {
+                        if owner == g {
+                            count += last - first + 1
+                        }
+                    }
+                    out.add(Reply.Array([Reply.Integer(g), Reply.Integer(count), bulkText(nodeName(l.leaderOf(g)))]))
+                }
+                return Reply.Array(out)
+            }
+            "HELP" -> return bulks(["CLUSTER <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "COUNTKEYSINSLOT <slot>", "GETKEYSINSLOT <slot> <count>", "GROUPS", "INFO", "KEYSLOT <key>", "MOVESLOTS <group> <slot> [<slot> ...]", "MOVESLOTSRANGE <group> <start> <end> [<start> <end> ...]", "MYID", "NODES", "REBALANCE", "SHARDS", "SLOTS", "HELP"].map { it.bytes() })
             else -> return err("unknown subcommand '${text(a[1])}'. Try CLUSTER HELP.")
         }
     }
@@ -1252,6 +1332,52 @@ fun nodeName(id: Int): String {
     }
     out.addAll(digits)
     return Bytes(out).decodeUtf8() ?? ""
+}
+
+// A group named by its number or by its shard name (as `nodeName`).
+fun groupArg(l: CacheLink, b: Bytes): Int? {
+    let t = text(b)
+    var n = parseInt(b)
+    if n == null and t.byteCount == 40 {
+        var v = 0
+        for c in t.bytes() {
+            let d = if c >= 0x30 and c <= 0x39 { Int(c) - 0x30 } else if c >= 0x61 and c <= 0x66 { Int(c) - 0x61 + 10 } else { return null }
+            v = v * 16 + d
+        }
+        n = v
+    }
+    let g = n ?? return null
+    return if l.slots.groups().contains(g) { g } else { null }
+}
+
+// Starts moving `list` to group `to`, grouped by the slots' owners now.
+fun moveSlots(l: CacheLink, list: List<Int>, to: Int): Reply {
+    var byOwner: Map<Int, List<Int>> = Map()
+    for slot in list {
+        let g = l.slots.groupOf(slot)
+        if g != to and g != 0 {
+            var ls = byOwner[g] ?? []
+            ls.add(slot)
+            byOwner[g] = ls
+        }
+    }
+    for (from, ls) in byOwner {
+        let r = proposeMove(l, ls, from, to)
+        if isError(r) {
+            return r
+        }
+    }
+    return OK
+}
+
+fun proposeMove(l: CacheLink, list: List<Int>, from: Int, to: Int): Reply = match l.meta(MetaCommand.Migrate(list, from, to)) {
+    Ok(_) -> OK
+    Err(e) -> Reply.Error("TRYAGAIN $e")
+}
+
+fun isMovingReply(r: Reply): Bool = match r {
+    Error(m) -> m.startsWith("TRYAGAIN the slot is moving")
+    else -> false
 }
 
 // The nodes of group `g`, its leader first.
