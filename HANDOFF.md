@@ -563,14 +563,11 @@ that compares their dumps.
    which now keeps the errors of its last check (`Session.errors`).
    Test `dovyc_explains_effects_and_watches_as_dovy_does`
    (selfhost_unit). Every command and option of `dovy` is now in
-   `dovyc`. Known difference, open: the Dovy session reuses fewer
-   bodies than the Rust one, because `bodyKey` of
-   compiler/src/check/incremental.dovy keys five kinds of bodies and
-   `key` of incremental.rs all of them (lazy globals and their getters,
-   generated members, field getters, parent initializers, setters):
-   after an edit of one body `dovy check --watch` checks 1 body and
-   `dovyc check --watch` about 134, all of the prelude and small. The
-   results are the same.
+   `dovyc`. The Dovy session reuses the bodies the Rust one reuses
+   (16 Dec): `bodyKey` of compiler/src/check/incremental.dovy also
+   keys the code written for a type (with where the type is, as `key`
+   of incremental.rs) and `lazy let`s; before, about 130 small bodies
+   of the prelude were checked again after every edit.
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
