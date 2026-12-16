@@ -6,7 +6,7 @@
 
 import dovydb.{Database, DbError, Change}
 
-internal value CommittedOffset(internal offset: Int, internal metadata: String?)
+internal value CommittedOffset(internal offset: Int, internal metadata: String?, internal leaderEpoch: Int = -1)
 
 internal fun offsetKey(group: String, topic: String, partition: Int): Bytes {
     let b = ByteBuffer()
@@ -23,10 +23,14 @@ internal fun encodeCommitted(c: CommittedOffset): Bytes {
     let w = Writer()
     w.int64(c.offset)
     w.nullableString(c.metadata)
+    w.int32(c.leaderEpoch)
     return w.toBytes()
 }
 
 internal value OffsetKey(internal group: String, internal topic: String, internal partition: Int)
+
+// A partition of a topic whose committed offset a group loses.
+internal value OffsetRef(topic: String, partition: Int)
 
 internal shared class Offsets(internal db: Database) {
     var all: Map<OffsetKey, CommittedOffset> = Map()
@@ -54,6 +58,10 @@ internal shared class Offsets(internal db: Database) {
 
     internal fun remember(group: String, topic: String, partition: Int, c: CommittedOffset) {
         all[OffsetKey(group, topic, partition)] = c
+    }
+
+    internal fun forget(group: String, topic: String, partition: Int) {
+        _ = all.remove(OffsetKey(group, topic, partition))
     }
 
     internal fun forgetTopic(topic: String) {
@@ -93,7 +101,9 @@ internal fun loadOffsets(db: Database, into: Offsets): Result<Unit, DbError> {
         let r = Reader(v)
         let offset = r.int64()
         let meta = r.nullableString()
-        into.remember(group, topic, rest.readU32(t + 1, true), CommittedOffset(offset, meta))
+        // Offsets stored before the leader epoch was kept have none.
+        let epoch = if r.left >= 4 { r.int32() } else { -1 }
+        into.remember(group, topic, rest.readU32(t + 1, true), CommittedOffset(offset, meta, epoch))
     }
     return Ok(())
 }

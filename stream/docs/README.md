@@ -2,7 +2,7 @@
 
 The documentation of Dovy-Stream, the event-streaming broker written in Dovy, step 5.3 of the [roadmap](../../spec/roadmap.md). The same pages are on the website at [dovy.cc/dovy-stream](https://dovy.cc/dovy-stream/index.html).
 
-Dovy-Stream is being built. Its broker runs today as one node or as a cluster: Kafka's wire protocol over partitions stored in Dovy-DB and replicated by Raft, with consumer groups, committed offsets, idempotent producers, transactions with exactly once, retention and log compaction, and replicas that move by themselves when nodes come and go, tested with librdkafka, kafka-python, confluent-kafka and Kafka's own Java client and tools. Fetch sessions, the flexible versions and tiered storage are next. The Kafka client for Dovy programs, the `kafka` package, works too. Every page marks what is planned.
+Dovy-Stream is being built. Its broker runs today as one node or as a cluster: Kafka's wire protocol over partitions stored in Dovy-DB and replicated by Raft, with consumer groups, committed offsets, idempotent producers, transactions with exactly once, retention and log compaction, and replicas that move by themselves when nodes come and go, fetch sessions, every API in Kafka's flexible versions, tiered storage to a directory or S3, ACLs and the admin APIs of Kafka's tools. It is tested with librdkafka's own test suite, kafka-python, confluent-kafka and Kafka's own Java client and tools, and by simulated fault runs replayable from a seed. The Kafka client for Dovy programs, the `kafka` package, works too. Every page marks what is planned.
 
 | Part | Covers | Status |
 |---|---|---|
@@ -12,8 +12,8 @@ Dovy-Stream is being built. Its broker runs today as one node or as a cluster: K
 | [Consumer groups](consumer-groups.md) | Membership, rebalancing, committed offsets | Written |
 | [Delivery guarantees](delivery-guarantees.md) | At least once, idempotent producers, transactions, exactly once | Written |
 | [Clusters](clusters.md) | Running a cluster, Raft per partition, reassignment when nodes come and go | Written |
-| [Retention and tiered storage](retention-and-tiered-storage.md) | Retention by time and size, compaction, object storage | Written (tiered storage planned) |
-| [Operations](operations.md) | Configuration, monitoring, upgrades | Written (planned feature) |
+| [Retention and tiered storage](retention-and-tiered-storage.md) | Retention by time and size, compaction, object storage | Written |
+| [Operations](operations.md) | Configuration, security, monitoring, upgrades | Written (monitoring and upgrades planned) |
 | [Compatibility](compatibility.md) | The Kafka protocol APIs it answers, and the clients checked | Written |
 | [API reference](api-reference.md) | The `kafka` package | Written |
 | [Status](status.md) | What is done and what is left | Written |

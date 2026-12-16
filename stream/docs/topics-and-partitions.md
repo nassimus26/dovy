@@ -16,14 +16,13 @@ A record has a key, a value, a timestamp and headers. In the `kafka` package, an
 
 An offset is a record's position in its partition, starting at 0. A producer's `send` returns the offset where its record was stored (`Delivered(topic, partition, offset)`); a consumer remembers how far it has read by committing offsets. A consumer with no committed offset starts at the beginning or the end of the partition, as `auto.offset.reset` says (`earliest` or `latest`).
 
-## Replication (broker, planned)
+## Replication (works today)
 
-> **Planned.** This describes the Dovy-Stream broker, which is not built yet.
-
-Each partition has a replication factor, three by default, and is one Raft group on the cluster runtime:
+Each partition has a replication factor, up to the number of nodes, and is one Raft group on the cluster runtime ([Clusters](clusters.md)):
 
 - The group's leader takes the partition's writes and appends them to its log; a write is acknowledged with `acks=all` once a majority of the replicas has it on disk, so an acknowledged record survives the loss of any minority of replicas.
-- Followers copy the log in order. Kafka's in-sync replica set maps to the replicas that are caught up with the Raft log, and is reported as such in metadata, so tools that read it keep working.
+- Followers copy the log in order. Metadata reports every replica as in sync, as the Raft group holds the acknowledged records on a majority; tools that read the in-sync set keep working.
+- `CreatePartitions` adds partitions to a topic (each a new Raft group, placed like the first ones), and `ElectLeaders` is accepted: Raft elects leaders by itself, so the answer reports each partition's leader as it is.
 - When a leader's node is lost, the replicas elect a new one; no acknowledged record is lost and none is exposed that was not acknowledged.
 - `acks=1` is accepted, and treated as `acks=all`: Raft has no weaker acknowledgement, and the latency cost is one round trip to the nearest majority, which group commit amortises.
 

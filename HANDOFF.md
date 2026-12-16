@@ -957,8 +957,28 @@ that compares their dumps.
    seed per process (a test has a 60 s real-time limit). Topics now store
    their replication factor (`Topic.replication`); `watchMembers` runs
    `rebalanceReplicas` (with `trimSurplus`) and `syncVoters` every 5 s.
-   Left, in order: Kafka clients' own suites, benchmarks against Kafka (in
-   the cloud).
+   Client suites (16 Dec): librdkafka 2.16's `tests/` passes 85 of 85
+   against three `dovy-stream` processes (82 with a node killed partway),
+   franz-go's `pkg/kgo` passes with `KGO_TEST_RECORDS=50000` (its own
+   `TestOptValuesCoversEveryOption` needs its source tree). What they
+   drove: consumer groups stored through the metadata (`StoredGroup`, key
+   "G"+name, `MetaCommand.StoreGroup`/`DropGroup`; `Groups.reset` on a new
+   metadata term), `RaftService.leader`/`term` read a `LeaderBook` instead
+   of a round through the service loop, `streamRaft()` uses KRaft timings
+   (electionTicks 50, heartbeatTicks 5 at 20 ms ticks) and a new group's
+   first voter stands at once (`Raft.hurry`), partition applies are not
+   synced (Raft log keeps them; the DB is synced before a snapshot) and run
+   in their own lane beside the metadata's, transaction markers carry the
+   transaction's serial (`TxnState.ended`, `PartCommand.Marker`,
+   `ProducerState.markers`) so a retried proposal cannot abort the next
+   transaction, placement and `Metadata` skip nodes missing from the
+   members, `__consumer_offsets` is listed (internal). Dovy-DB compaction
+   streams (`mergeNewest`, size-tiered `compactTiers`) and large partitions'
+   snapshots list their batches for replicas to pull (`stream.batches`).
+   How to run the suites: memory note dovy-stream.md. Left: throughput
+   (franz-go's default 500,000 records per chain is CPU-bound on a 4-core
+   box; ~40% of broker CPU is the runtime's carrier spinning), benchmarks
+   against Kafka (in the cloud).
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files

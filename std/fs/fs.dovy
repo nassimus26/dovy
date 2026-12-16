@@ -115,6 +115,19 @@ fun answer(op: Int, a: String, b: String, path: String): Result<String, IoError>
 // A file from `File.create` is written beside its target and put in place
 // only by `finish()` (9.7): closing it without `finish()` abandons it, so a
 // failed write never leaves a half-written file at the path.
+// Syncs an open file's data (`File.dataSync`): a value, so it can be
+// handed to other fibers.
+pub value DataSync(internal fd: Int, pub path: String) {
+    // Wait until the file's data is on stable storage.
+    pub fun run(): Result<Unit, IoError> {
+        if fd < 0 {
+            return Err(IoError(IoErrorKind.Closed, path))
+        }
+        _ = answer(SYNC_DATA, "$fd", "", path)?
+        return Ok(Unit)
+    }
+}
+
 pub class File(internal var fd: Int, pub path: String, internal staging: String, pub direct: Bool = false) : Closeable {
     // Text read past the last line `readLine` gave.
     var pending = ""
@@ -337,6 +350,10 @@ pub class File(internal var fd: Int, pub path: String, internal staging: String,
         call(SYNC)?
         return Ok(Unit)
     }
+
+    // A handle that syncs this file's data from any fiber, so several
+    // files can be synced side by side; valid while the file is open.
+    pub fun dataSync(): DataSync = DataSync(fd, path)
 
     // Wait until the data is on stable storage.
     pub fun syncData(): Result<Unit, IoError> {

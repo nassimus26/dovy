@@ -25,7 +25,7 @@ fun tierPlace(name: String): String {
 
 fun tierServer(dir: String): (Database, StreamServer) {
     let db = Database.open("$dir/db").ok() ?? fail("db")
-    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h, tier = TierStore.directory("$dir/store"))) {
+    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, tier = TierStore.directory("$dir/store"))) {
         Ok(s) -> s
         Err(e) -> fail(e.detail)
     }
@@ -154,7 +154,7 @@ test "a topic asks for tiered storage only where the broker has a store" {
     let dir = ".dovy-build/stream-tier-none-${__wallNanos()}"
     _ = fs.createDir(dir, parents = true)
     let db = Database.open(dir).ok() ?? fail("db")
-    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h)) {
+    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h)) {
         Ok(s) -> s
         Err(e) -> fail(e.detail)
     }
@@ -226,7 +226,7 @@ test "segments go to an S3 bucket, signed, and come back from it" {
     let dir = tierPlace("s3")
     let db = Database.open("$dir/db").ok() ?? fail("db")
     let store = TierStore.s3(StoreAt("http://127.0.0.1:$port", "tier", "us-east-1", Credentials("TIERKEY", "tier/secret")), prefix = "east/")
-    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h, tier = store)) {
+    let server = match StreamServer.start(db, StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h, tier = store)) {
         Ok(s) -> s
         Err(e) -> fail(e.detail)
     }
