@@ -9,7 +9,9 @@
 //   --data DIR             where the broker keeps its log (required)
 //   --partitions N         partitions of a topic made on first use (1)
 //   --no-auto-create       refuse topics no one created
-//   --no-sync              acknowledge before the log is synced
+//   --no-sync              acknowledge before the log is synced (in a cluster:
+//                          Raft logs synced only on term changes, durability
+//                          from the replicas, as with Kafka)
 //   --tier-dir DIR         keep tiered segments in DIR (a shared disk)
 //   --tier-s3 URL          keep them in S3: s3://BUCKET/PREFIX, with the
 //                          credentials and endpoint of the AWS_* variables

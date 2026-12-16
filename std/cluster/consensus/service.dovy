@@ -89,7 +89,7 @@ pub shared class LeaderBook() {
     }
 }
 
-pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int, internal logs: String? = null, internal entry: String = "raft") : Closeable {
+pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: Int, internal logs: String? = null, internal entry: String = "raft", internal syncEntries: Bool = true) : Closeable {
     let scope = TaskScope()
     let book = LeaderBook()
     // Closed when the serving loop has stopped and answered every caller.
@@ -119,9 +119,15 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // The node's entry point the groups' messages arrive on; services
         // that share a node take different ones.
         entry: String = "raft",
+        // false: a group's log is synced only when its term changed (its
+        // votes), not for every entry. Durability then comes from the
+        // replicas, as with Kafka's default: an entry a majority holds in
+        // memory survives any minority of crashes, but a whole-cluster
+        // power cut may lose the last acknowledged entries.
+        syncEntries: Bool = true,
     ): Result<RaftService, IoError> {
         let inbox = Channel<ServiceCommand>(capacity = 1024)
-        let service = RaftService(inbox, id, logs, entry)
+        let service = RaftService(inbox, id, logs, entry, syncEntries)
         on.handle(entry) { r ->
             let b = decodeBatch(r.payload) ?? return Err("not a Raft batch")
             _ = post(inbox, ServiceCommand.Step(b))
@@ -165,6 +171,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // Proposals waiting for their entry, by group and index: looked up
         // once per committed entry, not walked.
         var waiting = Map<(Int, Int), List<Channel<Proposed>>>()
+        // Without `syncEntries`: the term each group's log was last synced in.
+        var syncedTerm = Map<Int, Int>()
         var stopping = false
         // Linearizable reads waiting for their index, by read id.
         var reading = Map<Int, Channel<Int>>()
@@ -344,6 +352,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             for g in ready.groups {
                 if g.ready.mustSync {
                     let raft = host.group(g.group) ?? continue
+                    if not syncEntries {
+                        if syncedTerm[g.group] == raft.currentTerm {
+                            continue
+                        }
+                        syncedTerm[g.group] = raft.currentTerm
+                    }
                     let h = raft.store.dataSync()
                     if h == null {
                         raft.store.sync()

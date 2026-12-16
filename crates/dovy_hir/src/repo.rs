@@ -1814,6 +1814,13 @@ impl Loaders {
         let table = t.table.clone().unwrap_or_default();
         let cols = t.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join(", ");
         let deeper = if subs.is_empty() { None } else { Some(self.node(&target, subs, files)?) };
+        // A relation to many or to one child skips the soft-deleted ones;
+        // a parent (`@BelongsTo`) is the row it names, deleted or not.
+        let live = t
+            .role("DeletedAt")
+            .filter(|_| t.soft && r.kind != "BelongsTo")
+            .map(|d| format!(" and {} is null", d.name))
+            .unwrap_or_default();
         if r.kind == "ManyToMany" {
             let id = rt.id().map(|f| f.path.clone()).unwrap_or_default();
             let tid = t.id().map(|f| f.name.clone()).unwrap_or_default();
@@ -1841,7 +1848,7 @@ impl Loaders {
         }}
         var found: List<{target}> = []
         if others.count > 0 {{
-            found = sql.list<{target}>(db, "select {cols} from {table} where {tid} in (?)", [sql.SqlValue.Many(others)])?
+            found = sql.list<{target}>(db, "select {cols} from {table} where {tid} in (?){live}", [sql.SqlValue.Many(others)])?
         }}
 {deeper}        var out: List<{row}> = []
         for x in xs {{
@@ -1907,7 +1914,7 @@ impl Loaders {
         for x in xs {{
             keys.add(sql.toValue(x.{key_of_row}))
         }}
-        var found = sql.list<{target}>(db, "select {cols} from {table} where {column} in (?)", [sql.SqlValue.Many(keys)])?
+        var found = sql.list<{target}>(db, "select {cols} from {table} where {column} in (?){live}", [sql.SqlValue.Many(keys)])?
 {deeper}        var out: List<{row}> = []
         for x in xs {{
             {init}

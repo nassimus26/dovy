@@ -2011,6 +2011,10 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
     }
     let rk = rowKey(rt)
     let tk = rowKey(t)
+    // A relation to many or to one child skips the soft-deleted ones;
+    // a parent (`@BelongsTo`) is the row it names, deleted or not.
+    let dead = if r.kind != "BelongsTo" then softField(t) else null
+    let live = if dead != null then " and ${dead.name} is null" else ""
     if r.kind == "ManyToMany" {
         let id = if rk >= 0 then rt.fields[rk].path else ""
         let tid = if tk >= 0 then t.fields[tk].name else ""
@@ -2020,7 +2024,7 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
             args.add(if f == r.field then "$f = sql.loaded(mine)" else "$f = x.$f")
         }
         let name = "__load${l.functions.count}"
-        l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$id))\n        }\n        let links = db.query(\"select ${r.by}, ${r.to} from ${r.through} where ${r.by} in (?)\", [sql.SqlValue.Many(keys)])?\n        var others: List<sql.SqlValue> = []\n        for link in links.rows {\n            others.add(link[1])\n        }\n        var found: List<$target> = []\n        if others.count > 0 {\n            found = sql.list<$target>(db, \"select $cols from $table where $tid in (?)\", [sql.SqlValue.Many(others)])?\n        }\n$deeper        var out: List<$row> = []\n        for x in xs {\n            let mineKey = sql.toValue(x.$id)\n            var mine: List<$target> = []\n            for link in links.rows {\n                if link[0] == mineKey {\n                    for c in found {\n                        if sql.toValue(c.$tpath) == link[1] {\n                            mine.add(c)\n                        }\n                    }\n                }\n            }\n            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+        l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$id))\n        }\n        let links = db.query(\"select ${r.by}, ${r.to} from ${r.through} where ${r.by} in (?)\", [sql.SqlValue.Many(keys)])?\n        var others: List<sql.SqlValue> = []\n        for link in links.rows {\n            others.add(link[1])\n        }\n        var found: List<$target> = []\n        if others.count > 0 {\n            found = sql.list<$target>(db, \"select $cols from $table where $tid in (?)$live\", [sql.SqlValue.Many(others)])?\n        }\n$deeper        var out: List<$row> = []\n        for x in xs {\n            let mineKey = sql.toValue(x.$id)\n            var mine: List<$target> = []\n            for link in links.rows {\n                if link[0] == mineKey {\n                    for c in found {\n                        if sql.toValue(c.$tpath) == link[1] {\n                            mine.add(c)\n                        }\n                    }\n                }\n            }\n            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
         return RepoText(name, "")
     }
     var keyOfRow = ""
@@ -2052,7 +2056,7 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
         args.add(if f == r.field then "$f = sql.loaded($value)" else "$f = x.$f")
     }
     let name = "__load${l.functions.count}"
-    l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$keyOfRow))\n        }\n        var found = sql.list<$target>(db, \"select $cols from $table where $column in (?)\", [sql.SqlValue.Many(keys)])?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initText\n            for c in found {\n                if c.$keyOfFound == x.$keyOfRow {\n                    $add\n                }\n            }\n$foundCheck            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+    l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$keyOfRow))\n        }\n        var found = sql.list<$target>(db, \"select $cols from $table where $column in (?)$live\", [sql.SqlValue.Many(keys)])?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initText\n            for c in found {\n                if c.$keyOfFound == x.$keyOfRow {\n                    $add\n                }\n            }\n$foundCheck            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
     return RepoText(name, "")
 }
 

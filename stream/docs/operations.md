@@ -13,7 +13,7 @@ A node takes its settings from the command line of `dovy-stream`:
 | `--data DIR` | | The directory of the node's Dovy-DB database (required) |
 | `--partitions N` | 1 | Partitions of a topic made on first use |
 | `--no-auto-create` | | Refuse topics no one created |
-| `--no-sync` | | Acknowledge before the log is synced to disk |
+| `--no-sync` | | Acknowledge before the log is synced to disk. In a cluster, each partition's Raft log is then synced only when its term changes (votes), not for every entry: an acknowledged record is in the memory of a majority of replicas, as with Kafka's default, so it survives the loss of any minority of nodes, but a power cut of the whole cluster may lose the last records acknowledged |
 | `--tier-dir DIR`, `--tier-s3 s3://BUCKET/PREFIX` | | The store of [tiered storage](retention-and-tiered-storage.md) |
 | `--node-id N`, `--cluster HOST:PORT`, `--seeds HOST:PORT,...`, `--nodes K` | | A cluster node: its id, where it talks to the others, the nodes to join through, how many nodes the cluster starts with |
 | `--join` | | Join a running cluster as a new node, taking replicas from the busiest nodes |

@@ -1020,7 +1020,12 @@ that compares their dumps.
    documented as such) and group commit across Raft groups. Also
    RaftService.serve (std/cluster/consensus/service.dovy) walks the whole
    `waiting` list for every committed entry (quadratic under load): key it
-   by (group, index). Quick 3-node check script: two runs of p100-all and
+   by (group, index). DONE that evening: waiting keyed by (group, index)
+   (b1b2106a, 216k -> 277k rec/s 100 B on 3 nodes) and `--no-sync` in a
+   cluster = `RaftService.start(syncEntries = false)`: logs synced only on
+   a term change (362k rec/s 100 B, 41k 1 KiB; Kafka 495k / 100k). Not in
+   the published chart yet: rerun bench (add a dovy-3-nosync config to
+   bench-all like dovy-1-nosync) and republish. Quick 3-node check script: two runs of p100-all and
    p1k-all on 8-partition RF 3 topics with Kafka's perf tools against
    bench/stream/dovy.sh 3 (DOVY_STREAM picks the binary).
 
@@ -1160,8 +1165,11 @@ that compares their dumps.
    `tests` dir pulls test_multidb's conftest, which needs pybreaker), certs
    made with openssl in dockers/{standalone,cluster}/tls (CA with
    keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 958
-   pass on three nodes, 956 on one. Left, in order: `cache.invalidate(f)`,
-   keyspace notifications, MONITOR, SCRIPT KILL, another client's suite,
+   pass on three nodes, 956 on one. Keyspace notifications (notify.dovy),
+   MONITOR and CLIENT KILL filters/CLIENT LIST TYPE|ID done since; their
+   redis-py tests pass. Left, in order: `cache.invalidate(f)`, SCRIPT KILL
+   (scripts run under the store lock, so it needs BUSY replies and a stop
+   flag the interpreter's step() checks), another client's suite,
    a sync-once-a-second mode for `--dir`, faster writes (runtime
    wake-ups dominate; the Stream lane works on fiber switching).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
