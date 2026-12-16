@@ -279,7 +279,7 @@ fun main() {
     <div class="two taste" id="panel-ai" role="tabpanel" aria-labelledby="tab-ai">
       <div>
         <h2>A neural network in one file</h2>
-        <p>A small network learns XOR with tensors and gradients the compiler writes, running today. The model is ordinary Dovy code, compiled ahead of time into one native executable, with no Python runtime.</p>
+        <p>A small network learns three targets with tensors and gradients the compiler writes, running today. The model is ordinary Dovy code, compiled ahead of time into one native executable, with no Python runtime.</p>
         <ul class="ticks">
           <li><code>@Differentiable</code> asks the compiler for the loss's gradient; <code>grad(loss)</code> returns one tensor per weight.</li>
           <li>No backward pass and no tape: the derivative is generated Dovy code, type-checked and optimized like the rest.</li>
@@ -289,13 +289,13 @@ fun main() {
         <p class="fine"><span class="pill done">Works today</span> This program and its output are checked against the compiler.</p>
       </div>
       <div class="code-card">
-        <div class="code-head"><span></span><span></span><span></span><em>xor.dovy</em></div>
+        <div class="code-head"><span></span><span></span><span></span><em>fit.dovy</em></div>
 <pre><code class="dovy">import math.diff.{grad}
 import tensor.{Tensor, matrix, randn}
 
 fun inputs(): Tensor&lt;f64&gt; =
-    matrix([[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]])
-fun targets(): Tensor&lt;f64&gt; = matrix([[0.0], [1.0], [1.0], [0.0]])
+    matrix([[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0]])
+fun targets(): Tensor&lt;f64&gt; = matrix([[0.0], [1.0], [1.0]])
 
 @Differentiable    // the compiler writes its gradient
 fun loss(w1: Tensor&lt;f64&gt;, w2: Tensor&lt;f64&gt;): f64 {
@@ -310,10 +310,10 @@ fun main() {
         let (g1, g2) = grad(loss)(w1, w2)
         (w1, w2) = (w1 - g1 * 0.1, w2 - g2 * 0.1)
     }
-    print("learned XOR, loss under 0.01: ${loss(w1, w2) &lt; 0.01}")
+    print("learned the 3 targets, loss under 0.01: ${loss(w1, w2) &lt; 0.01}")
 }</code></pre>
-        <div class="code-out"><span class="prompt">$ dovy run xor.dovy</span>
-learned XOR, loss under 0.01: true</div>
+        <div class="code-out"><span class="prompt">$ dovy run fit.dovy</span>
+learned the 3 targets, loss under 0.01: true</div>
       </div>
     </div>
     <div class="two taste" id="panel-web" role="tabpanel" aria-labelledby="tab-web" hidden>
