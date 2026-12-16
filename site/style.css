@@ -477,3 +477,11 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
   .home-nav { padding-inline: 16px; gap: 12px; }
   .home-nav .links { gap: 8px 11px; font-size: .88rem; }
 }
+
+/* Home hero: hints on async, await and parMap (hero-hints.js). */
+.hint { text-decoration: underline dotted rgba(0, 168, 240, .7); text-underline-offset: 3px; cursor: help; outline: none; }
+.hint:focus-visible { box-shadow: 0 0 0 2px #00a8f0; border-radius: 3px; }
+.hint-tip { position: absolute; z-index: 50; max-width: 320px; padding: 10px 12px; border-radius: 10px; font: 13px/1.5 var(--font);
+  color: #e6ecff; background: #16204a; border: 1px solid rgba(0, 168, 240, .45); box-shadow: 0 14px 34px -12px rgba(0, 0, 0, .6); }
+.hint-tip b { color: #7fd8ff; font-family: var(--mono); font-weight: 600; }
+.hint-tip a { display: inline-block; margin-top: 6px; color: #00c8ff; font-weight: 600; }

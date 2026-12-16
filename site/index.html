@@ -47,7 +47,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261215ix">
+<link rel="stylesheet" href="style.css?v=20261216run">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -117,7 +117,7 @@ fun load(name: String): Shape {     // may block: no `async fun` needed
 }
 
 fun main() {
-    let wheel = async { load("wheel") }   // both loads run at once
+    let wheel = async { load("wheel") }   // wheel and door load at once
     let door  = async { load("door") }
     let shapes = [await wheel, await door]
     let total = shapes.parMap { area(it) }.sum()
@@ -663,5 +663,6 @@ dovy run</code></pre></div>
 </footer>
 <script src="common.js?v=20261215nav" defer></script>
 <script src="app.js?v=20261214v" defer></script>
+<script src="hero-hints.js?v=20261216a" defer></script>
 </body>
 </html>
