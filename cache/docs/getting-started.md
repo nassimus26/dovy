@@ -56,10 +56,20 @@ dovy build --release cache/server -o dovy-cache
 ./dovy-cache --port 6379
 ```
 
-A cluster of three comes with the cluster step (planned):
+TLS takes Redis's options, with the certificate chain and a PKCS#8 key in PEM files (TLS 1.3):
 
 ```sh
-dovy-cache --port 6379 --cluster --join node1:7000,node2:7000,node3:7000
+./dovy-cache --port 6379 --tls-port 6380 --tls-cert-file redis.crt --tls-key-file redis.key
+redis-cli -p 6380 --tls --cacert ca.crt ping
+```
+
+A cluster of three: each node gets an id, the address its nodes talk on, and a seed to join through ([Clusters](clusters.md)):
+
+```sh
+dovy-cache --port 7001 --node-id 1 --cluster 10.0.0.1:17001 --seeds 10.0.0.1:17001 --nodes 3
+dovy-cache --port 7001 --node-id 2 --cluster 10.0.0.2:17001 --seeds 10.0.0.1:17001 --nodes 3
+dovy-cache --port 7001 --node-id 3 --cluster 10.0.0.3:17001 --seeds 10.0.0.1:17001 --nodes 3
+redis-cli -c -p 7001 set greeting hello
 ```
 
 Any Redis client connects:
@@ -69,7 +79,7 @@ redis-cli -p 6379 set greeting hello
 redis-cli -p 6379 get greeting
 ```
 
-A Redis client for Dovy programs comes with the server, as the `@Cached` store of [Caching in services](caching-in-services.md); a Dovy program will also be able to run a node in-process for its tests.
+A Redis client for Dovy programs comes with the server, as the `@Cached` store of [Caching in services](caching-in-services.md); a Dovy program can also run a node in-process for its tests (`CacheServer.start`).
 
 ---
 

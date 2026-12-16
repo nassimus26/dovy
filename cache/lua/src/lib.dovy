@@ -1,0 +1,956 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lua's base, string, table and math libraries, as Redis's scripts have
+// them (no io, os, debug, require or loadstring).
+
+pub fun arg(args: List<LuaValue>, i: Int): LuaValue = if i < args.count { args[i] } else { NIL }
+
+fun badArg(i: Int, fname: String, want: String, got: LuaValue): LuaError = luaError("bad argument #${i + 1} to '$fname' ($want expected, got ${if got.isNil { "no value" } else { got.typeName }})")
+
+pub fun checkNum(args: List<LuaValue>, i: Int, fname: String): Result<f64, LuaError> {
+    let v = arg(args, i)
+    let n = toNumber(v) ?? return Err(badArg(i, fname, "number", v))
+    return Ok(n)
+}
+
+pub fun checkInt(args: List<LuaValue>, i: Int, fname: String): Result<Int, LuaError> {
+    let n = checkNum(args, i, fname)?
+    if n != n or n > 9.0e18 or n < -9.0e18 {
+        return Ok(0)
+    }
+    return Ok(Int(n.trunc()))
+}
+
+pub fun optInt(args: List<LuaValue>, i: Int, fname: String, d: Int): Result<Int, LuaError> {
+    if arg(args, i).isNil {
+        return Ok(d)
+    }
+    return checkInt(args, i, fname)
+}
+
+pub fun checkStr(args: List<LuaValue>, i: Int, fname: String): Result<Bytes, LuaError> {
+    let v = arg(args, i)
+    return match v {
+        Str(s) -> Ok(s)
+        Num(n) -> Ok(formatNumber(n).bytes())
+        else -> Err(badArg(i, fname, "string", v))
+    }
+}
+
+pub fun checkTable(args: List<LuaValue>, i: Int, fname: String): Result<LuaTable, LuaError> {
+    let v = arg(args, i)
+    return match v {
+        Table(t) -> Ok(t)
+        else -> Err(badArg(i, fname, "table", v))
+    }
+}
+
+fun one(v: LuaValue): Result<List<LuaValue>, LuaError> = Ok([v])
+
+fun hexId(id: Int): String = "0x${intText(id * 64 + 0x55a4c0e0, 16, false)}"
+
+// `tostring`
+pub fun toLuaString(v: LuaValue): Bytes = match v {
+    Nil -> "nil".bytes()
+    Bool(b) -> (if b { "true" } else { "false" }).bytes()
+    Num(n) -> formatNumber(n).bytes()
+    Str(s) -> s
+    Table(t) -> "table: ${hexId(t.id)}".bytes()
+    Func(f) -> (if f.isNative { "builtin: ${hexId(f.id)}" } else { "function: ${hexId(f.id)}" }).bytes()
+}
+
+// Opens the libraries in `interp`.
+pub fun openLibs(interp: Interp) {
+    let g = interp.globals
+    g.setStr("_G", LuaValue.Table(g))
+    g.setStr("_VERSION", luaStr("Lua 5.1"))
+    g.setStr("type", native("type") { _, a -> one(luaStr(if a.count == 0 { "no value" } else { a[0].typeName })) })
+    g.setStr("tostring", native("tostring") { _, a -> one(LuaValue.Str(toLuaString(arg(a, 0)))) })
+    g.setStr("tonumber", native("tonumber") { _, a ->
+        let v = arg(a, 0)
+        let base = optInt(a, 1, "tonumber", 10)?
+        if base == 10 {
+            let n = toNumber(v)
+            return one(if n != null { LuaValue.Num(n) } else { NIL })
+        }
+        let s = text(checkStr(a, 0, "tonumber")?).trim().lower()
+        var acc = 0.0
+        if s.isEmpty {
+            return one(NIL)
+        }
+        for b in s.bytes() {
+            let c = Int(b)
+            let d = if c >= 48 and c <= 57 { c - 48 } else if c >= 97 and c <= 122 { c - 87 } else { 99 }
+            if d >= base {
+                return one(NIL)
+            }
+            acc = acc * f64(base) + f64(d)
+        }
+        return one(LuaValue.Num(acc))
+    })
+    g.setStr("ipairs", native("ipairs") { _, a ->
+        let t = checkTable(a, 0, "ipairs")?
+        let iter = native("ipairs_iterator") { it2, b ->
+            let i = Int(toNumber(arg(b, 1)) ?? 0.0) + 1
+            let v = it2.index(arg(b, 0), luaNum(i))?
+            if v.isNil {
+                return Ok([NIL])
+            }
+            return Ok([luaNum(i), v])
+        }
+        return Ok([iter, LuaValue.Table(t), luaNum(0)])
+    })
+    let nextFn = native("next") { _, a ->
+        let t = checkTable(a, 0, "next")?
+        let r = match t.next(arg(a, 1)) {
+            Ok(x) -> x
+            Err(m) -> return Err(luaError(m))
+        }
+        if r == null {
+            return Ok([NIL])
+        }
+        let (k, v) = r
+        return Ok([k, v])
+    }
+    g.setStr("next", nextFn)
+    g.setStr("pairs", native("pairs") { _, a ->
+        let t = checkTable(a, 0, "pairs")?
+        return Ok([nextFn, LuaValue.Table(t), NIL])
+    })
+    g.setStr("rawget", native("rawget") { _, a -> one((checkTable(a, 0, "rawget")?).get(arg(a, 1))) })
+    g.setStr("rawset", native("rawset") { _, a ->
+        let t = checkTable(a, 0, "rawset")?
+        _ = t.set(arg(a, 1), arg(a, 2))
+        return one(LuaValue.Table(t))
+    })
+    g.setStr("rawequal", native("rawequal") { _, a -> one(LuaValue.Bool(rawEquals(arg(a, 0), arg(a, 1)))) })
+    g.setStr("setmetatable", native("setmetatable") { _, a ->
+        let t = checkTable(a, 0, "setmetatable")?
+        match arg(a, 1) {
+            Table(m) -> {
+                t.meta = m
+            }
+            Nil -> {
+                t.meta = null
+            }
+            else -> return Err(badArg(1, "setmetatable", "nil or table", arg(a, 1)))
+        }
+        return one(LuaValue.Table(t))
+    })
+    g.setStr("getmetatable", native("getmetatable") { _, a ->
+        return match arg(a, 0) {
+            Table(t) -> {
+                let m = t.meta
+                if m == null {
+                    one(NIL)
+                } else {
+                    let guard = m.getStr("__metatable")
+                    one(if guard.isNil { LuaValue.Table(m) } else { guard })
+                }
+            }
+            else -> one(NIL)
+        }
+    })
+    g.setStr("assert", native("assert") { _, a ->
+        if not arg(a, 0).truthy {
+            let m = arg(a, 1)
+            return Err(if m.isNil { luaError("assertion failed!") } else { LuaError(m) })
+        }
+        return Ok(a)
+    })
+    g.setStr("error", native("error") { it2, a ->
+        let v = arg(a, 0)
+        let level = optInt(a, 1, "error", 1)?
+        match v {
+            Str(s) -> {
+                if level > 0 {
+                    return Err(LuaError(LuaValue.Str("${it2.chunk}:${it2.line}: ".bytes() + s), true))
+                }
+                return Err(LuaError(v, true))
+            }
+            else -> return Err(LuaError(v, true))
+        }
+    })
+    g.setStr("pcall", native("pcall") { it2, a ->
+        if a.count == 0 {
+            return Err(badArg(0, "pcall", "value", NIL))
+        }
+        return match it2.call(a[0], a.drop(1)) {
+            Ok(r) -> {
+                var out = [LuaValue.Bool(true)]
+                out.addAll(r)
+                Ok(out)
+            }
+            Err(e) -> {
+                if it2.stopped != null {
+                    Err(e)
+                } else {
+                    Ok([LuaValue.Bool(false), e.value])
+                }
+            }
+        }
+    })
+    g.setStr("xpcall", native("xpcall") { it2, a ->
+        return match it2.call(arg(a, 0), []) {
+            Ok(r) -> {
+                var out = [LuaValue.Bool(true)]
+                out.addAll(r)
+                Ok(out)
+            }
+            Err(e) -> {
+                let h = it2.call(arg(a, 1), [e.value])?
+                var out = [LuaValue.Bool(false)]
+                out.addAll(h)
+                Ok(out)
+            }
+        }
+    })
+    g.setStr("select", native("select") { _, a ->
+        match arg(a, 0) {
+            Str(s) -> {
+                if s == "#".bytes() {
+                    return one(luaNum(a.count - 1))
+                }
+            }
+            else -> {}
+        }
+        let n = checkInt(a, 0, "select")?
+        if n < 0 {
+            if -n > a.count - 1 {
+                return Err(luaError("bad argument #1 to 'select' (index out of range)"))
+            }
+            return Ok(a.drop(a.count + n))
+        }
+        if n == 0 {
+            return Err(luaError("bad argument #1 to 'select' (index out of range)"))
+        }
+        return Ok(a.drop(n))
+    })
+    let unpackFn = native("unpack") { _, a ->
+        let t = checkTable(a, 0, "unpack")?
+        let i = optInt(a, 1, "unpack", 1)?
+        let j = if arg(a, 2).isNil { t.length() } else { checkInt(a, 2, "unpack")? }
+        if j - i >= 8000 {
+            return Err(luaError("too many results to unpack"))
+        }
+        var out: List<LuaValue> = []
+        var k = i
+        while k <= j {
+            out.add(t.getInt(k))
+            k += 1
+        }
+        return Ok(out)
+    }
+    g.setStr("unpack", unpackFn)
+    openString(interp)
+    openTable(interp, unpackFn)
+    openMath(interp)
+}
+
+fun openString(interp: Interp) {
+    let s = LuaTable()
+    interp.globals.setStr("string", LuaValue.Table(s))
+    interp.strings = s
+    s.setStr("len", native("len") { _, a -> one(luaNum((checkStr(a, 0, "len")?).count)) })
+    s.setStr("sub", native("sub") { _, a ->
+        let str = checkStr(a, 0, "sub")?
+        let n = str.count
+        var i = optInt(a, 1, "sub", 1)?
+        var j = optInt(a, 2, "sub", -1)?
+        if i < 0 {
+            i = max(n + i + 1, 1)
+        } else if i == 0 {
+            i = 1
+        }
+        if j < 0 {
+            j = n + j + 1
+        } else if j > n {
+            j = n
+        }
+        if i > j {
+            return one(LuaValue.Str(EMPTY_BYTES))
+        }
+        return one(LuaValue.Str(str.slice(i - 1, j)))
+    })
+    s.setStr("upper", native("upper") { _, a ->
+        var out = ByteBuffer()
+        for b in checkStr(a, 0, "upper")? {
+            _ = out.add(if b >= 97 and b <= 122 { b - 32 } else { b })
+        }
+        return one(LuaValue.Str(out.toBytes()))
+    })
+    s.setStr("lower", native("lower") { _, a ->
+        var out = ByteBuffer()
+        for b in checkStr(a, 0, "lower")? {
+            _ = out.add(if b >= 65 and b <= 90 { b + 32 } else { b })
+        }
+        return one(LuaValue.Str(out.toBytes()))
+    })
+    s.setStr("rep", native("rep") { _, a ->
+        let str = checkStr(a, 0, "rep")?
+        let n = checkInt(a, 1, "rep")?
+        if n <= 0 {
+            return one(LuaValue.Str(EMPTY_BYTES))
+        }
+        if str.count * n > 512 * 1024 * 1024 {
+            return Err(luaError("resulting string too large"))
+        }
+        var out = ByteBuffer()
+        for _ in 0..<n {
+            _ = out.addBytes(str)
+        }
+        return one(LuaValue.Str(out.toBytes()))
+    })
+    s.setStr("reverse", native("reverse") { _, a ->
+        let str = checkStr(a, 0, "reverse")?
+        var out = ByteBuffer()
+        var i = str.count - 1
+        while i >= 0 {
+            _ = out.add(str[i])
+            i -= 1
+        }
+        return one(LuaValue.Str(out.toBytes()))
+    })
+    s.setStr("byte", native("byte") { _, a ->
+        let str = checkStr(a, 0, "byte")?
+        let n = str.count
+        var i = optInt(a, 1, "byte", 1)?
+        if i < 0 {
+            i = n + i + 1
+        }
+        var j = optInt(a, 2, "byte", i)?
+        if j < 0 {
+            j = n + j + 1
+        }
+        if i < 1 {
+            i = 1
+        }
+        if j > n {
+            j = n
+        }
+        var out: List<LuaValue> = []
+        var k = i
+        while k <= j {
+            out.add(luaNum(Int(str[k - 1])))
+            k += 1
+        }
+        return Ok(out)
+    })
+    s.setStr("char", native("char") { _, a ->
+        var out = ByteBuffer()
+        for i in 0..<a.count {
+            let c = checkInt(a, i, "char")?
+            if c < 0 or c > 255 {
+                return Err(luaError("bad argument #${i + 1} to 'char' (invalid value)"))
+            }
+            _ = out.add(u8(c))
+        }
+        return one(LuaValue.Str(out.toBytes()))
+    })
+    s.setStr("format", native("format") { it2, a -> one(LuaValue.Str(format(it2, a)?)) })
+    s.setStr("find", native("find") { _, a -> find(a, true) })
+    s.setStr("match", native("match") { _, a -> find(a, false) })
+    s.setStr("gmatch", native("gmatch") { _, a ->
+        let str = checkStr(a, 0, "gmatch")?
+        let pat = checkStr(a, 1, "gmatch")?
+        let ms = MatchState(str, pat)
+        var at = 0
+        let iter = native("gmatch_iterator") { _, _ ->
+            while at <= str.count {
+                ms.reset()
+                let e = ms.doMatch(at, 0)?
+                if e >= 0 {
+                    let start = at
+                    at = if e == start { e + 1 } else { e }
+                    return Ok(ms.captures(start, e, true))
+                }
+                at += 1
+            }
+            return Ok([NIL])
+        }
+        return one(iter)
+    })
+    s.setStr("gsub", native("gsub") { it2, a -> gsub(it2, a) })
+}
+
+fun specials(pat: Bytes): Bool {
+    for b in pat {
+        if b == 94 or b == 36 or b == 42 or b == 43 or b == 63 or b == 46 or b == 40 or b == 41 or b == 91 or b == 93 or b == 37 or b == 45 {
+            return true
+        }
+    }
+    return false
+}
+
+fun find(a: List<LuaValue>, isFind: Bool): Result<List<LuaValue>, LuaError> {
+    let fname = if isFind { "find" } else { "match" }
+    let str = checkStr(a, 0, fname)?
+    let pat = checkStr(a, 1, fname)?
+    var init = optInt(a, 2, fname, 1)?
+    if init < 0 {
+        init = max(str.count + init + 1, 1)
+    } else if init == 0 {
+        init = 1
+    }
+    if init > str.count + 1 {
+        return Ok([NIL])
+    }
+    if isFind and (arg(a, 3).truthy or not specials(pat)) {
+        // A plain search.
+        var i = init - 1
+        while i + pat.count <= str.count {
+            var same = true
+            for k in 0..<pat.count {
+                if str[i + k] != pat[k] {
+                    same = false
+                    break
+                }
+            }
+            if same {
+                return Ok([luaNum(i + 1), luaNum(i + pat.count)])
+            }
+            i += 1
+        }
+        return Ok([NIL])
+    }
+    let anchored = pat.count > 0 and pat[0] == 94
+    let ms = MatchState(str, if anchored { pat.drop(1) } else { pat })
+    var s = init - 1
+    while true {
+        ms.reset()
+        let e = ms.doMatch(s, 0)?
+        if e >= 0 {
+            if isFind {
+                var out = [luaNum(s + 1), luaNum(e)]
+                out.addAll(ms.captures(s, e, false))
+                return Ok(out)
+            }
+            return Ok(ms.captures(s, e, true))
+        }
+        s += 1
+        if anchored or s > str.count {
+            break
+        }
+    }
+    return Ok([NIL])
+}
+
+fun gsub(interp: Interp, a: List<LuaValue>): Result<List<LuaValue>, LuaError> {
+    let src = checkStr(a, 0, "gsub")?
+    let pat0 = checkStr(a, 1, "gsub")?
+    let repl = arg(a, 2)
+    match repl {
+        Num(_) | Str(_) | Table(_) | Func(_) -> {}
+        else -> return Err(badArg(2, "gsub", "string/function/table", repl))
+    }
+    let maxN = if arg(a, 3).isNil { src.count + 1 } else { checkInt(a, 3, "gsub")? }
+    let anchored = pat0.count > 0 and pat0[0] == 94
+    let ms = MatchState(src, if anchored { pat0.drop(1) } else { pat0 })
+    var out = ByteBuffer()
+    var s = 0
+    var n = 0
+    while n < maxN {
+        ms.reset()
+        let e = ms.doMatch(s, 0)?
+        if e >= 0 {
+            n += 1
+            let whole = src.slice(s, e)
+            var value: LuaValue = NIL
+            match repl {
+                Str(r) -> {
+                    var i = 0
+                    while i < r.count {
+                        let c = r[i]
+                        if c == 37 and i + 1 < r.count {
+                            i += 1
+                            let d = r[i]
+                            if d == 48 {
+                                _ = out.addBytes(whole)
+                            } else if d >= 49 and d <= 57 {
+                                let cap = ms.capture(Int(d) - 49, s, e)
+                                _ = out.addBytes(toLuaString(cap))
+                            } else {
+                                _ = out.add(d)
+                            }
+                        } else {
+                            _ = out.add(c)
+                        }
+                        i += 1
+                    }
+                }
+                Num(x) -> {
+                    _ = out.addText(formatNumber(x))
+                }
+                Table(t) -> {
+                    value = t.get(ms.capture(0, s, e))
+                }
+                else -> {
+                    let r = interp.call(repl, ms.captures(s, e, true))?
+                    value = if r.count > 0 { r[0] } else { NIL }
+                }
+            }
+            match repl {
+                Table(_) | Func(_) -> {
+                    match value {
+                        Nil -> {
+                            _ = out.addBytes(whole)
+                        }
+                        Bool(b) -> {
+                            if b {
+                                return Err(luaError("invalid replacement value (a boolean)"))
+                            }
+                            _ = out.addBytes(whole)
+                        }
+                        Str(x) -> {
+                            _ = out.addBytes(x)
+                        }
+                        Num(x) -> {
+                            _ = out.addText(formatNumber(x))
+                        }
+                        else -> return Err(luaError("invalid replacement value (a ${value.typeName})"))
+                    }
+                }
+                else -> {}
+            }
+        }
+        if e >= 0 and e > s {
+            s = e
+        } else {
+            if s < src.count {
+                _ = out.add(src[s])
+            }
+            s += 1
+        }
+        if s > src.count or anchored {
+            break
+        }
+    }
+    if s < src.count {
+        _ = out.addBytes(src.drop(s))
+    }
+    return Ok([LuaValue.Str(out.toBytes()), luaNum(n)])
+}
+
+fun pad(body: String, width: Int, left: Bool, zero: Bool): String {
+    let n = body.byteCount
+    if n >= width {
+        return body
+    }
+    if left {
+        return body + " ".repeat(width - n)
+    }
+    if zero {
+        let neg = body.startsWith("-") or body.startsWith("+")
+        if neg {
+            return body.take(1) + "0".repeat(width - n) + body.drop(1)
+        }
+        return "0".repeat(width - n) + body
+    }
+    return " ".repeat(width - n) + body
+}
+
+internal fun intText(v: Int, radix: Int, upper: Bool): String {
+    if radix == 10 {
+        return "$v"
+    }
+    var x = v
+    if x == 0 {
+        return "0"
+    }
+    let digits = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    var out: List<u8> = []
+    // Negative numbers as unsigned 64-bit, as C prints them.
+    var u: u64 = unsigned(x)
+    while u > 0 {
+        out.insert(0, digits.byteAt(Int(u % u64(radix))))
+        u = u / u64(radix)
+    }
+    return Bytes(out).decodeUtf8() ?? ""
+}
+
+// `string.format`
+pub fun format(interp: Interp, a: List<LuaValue>): Result<Bytes, LuaError> {
+    let f = checkStr(a, 0, "format")?
+    var out = ByteBuffer()
+    var argi = 1
+    var i = 0
+    while i < f.count {
+        let c = f[i]
+        if c != 37 {
+            _ = out.add(c)
+            i += 1
+            continue
+        }
+        i += 1
+        if i < f.count and f[i] == 37 {
+            _ = out.add(37)
+            i += 1
+            continue
+        }
+        var left = false
+        var zero = false
+        var plus = false
+        var space = false
+        var alt = false
+        while i < f.count and (f[i] == 45 or f[i] == 48 or f[i] == 43 or f[i] == 32 or f[i] == 35) {
+            match Int(f[i]) {
+                45 -> {
+                    left = true
+                }
+                48 -> {
+                    zero = true
+                }
+                43 -> {
+                    plus = true
+                }
+                32 -> {
+                    space = true
+                }
+                else -> {
+                    alt = true
+                }
+            }
+            i += 1
+        }
+        var width = 0
+        while i < f.count and f[i] >= 48 and f[i] <= 57 {
+            width = width * 10 + Int(f[i]) - 48
+            i += 1
+        }
+        var prec = -1
+        if i < f.count and f[i] == 46 {
+            i += 1
+            prec = 0
+            while i < f.count and f[i] >= 48 and f[i] <= 57 {
+                prec = prec * 10 + Int(f[i]) - 48
+                i += 1
+            }
+        }
+        if i >= f.count {
+            return Err(luaError("invalid option '%' to 'format'"))
+        }
+        let conv = Int(f[i])
+        i += 1
+        let ai = argi
+        argi += 1
+        var body = ""
+        match conv {
+            100 | 105 -> {
+                let v = checkNum(a, ai, "format")?
+                body = "${Int(v.trunc())}"
+                if prec >= 0 {
+                    let neg = body.startsWith("-")
+                    let digits = if neg { body.drop(1) } else { body }
+                    body = (if neg { "-" } else { "" }) + "0".repeat(max(0, prec - digits.byteCount)) + digits
+                }
+                if plus and not body.startsWith("-") {
+                    body = "+$body"
+                } else if space and not body.startsWith("-") {
+                    body = " $body"
+                }
+            }
+            117 -> {
+                body = intText(Int((checkNum(a, ai, "format")?).trunc()), 10, false)
+            }
+            99 -> {
+                body = Bytes([u8(checkInt(a, ai, "format")? & 255)]).decodeUtf8() ?? ""
+            }
+            120 | 88 | 111 -> {
+                let v = Int((checkNum(a, ai, "format")?).trunc())
+                body = intText(v, if conv == 111 { 8 } else { 16 }, conv == 88)
+                if alt and v != 0 {
+                    body = (if conv == 111 { "0" } else if conv == 88 { "0X" } else { "0x" }) + body
+                }
+            }
+            101 | 69 -> {
+                body = formatE(checkNum(a, ai, "format")?, if prec < 0 { 6 } else { prec })
+                if conv == 69 {
+                    body = body.upper()
+                }
+            }
+            102 | 70 -> {
+                body = formatF(checkNum(a, ai, "format")?, if prec < 0 { 6 } else { prec })
+            }
+            103 | 71 -> {
+                body = formatG(checkNum(a, ai, "format")?, if prec < 0 { 6 } else { prec }, alt)
+                if conv == 71 {
+                    body = body.upper()
+                }
+            }
+            113 -> {
+                let s = checkStr(a, ai, "format")?
+                _ = out.add(34)
+                for b in s {
+                    if b == 34 or b == 92 or b == 10 {
+                        _ = out.add(92)
+                        _ = out.add(b)
+                    } else if b == 13 {
+                        _ = out.addText("\\r")
+                    } else if b == 0 {
+                        _ = out.addText("\\000")
+                    } else {
+                        _ = out.add(b)
+                    }
+                }
+                _ = out.add(34)
+                continue
+            }
+            115 -> {
+                var s = toLuaString(arg(a, ai))
+                if ai >= a.count {
+                    return Err(badArg(ai, "format", "string", NIL))
+                }
+                if prec >= 0 and s.count > prec {
+                    s = s.take(prec)
+                }
+                if width > s.count {
+                    if left {
+                        _ = out.addBytes(s)
+                        _ = out.addText(" ".repeat(width - s.count))
+                    } else {
+                        _ = out.addText(" ".repeat(width - s.count))
+                        _ = out.addBytes(s)
+                    }
+                } else {
+                    _ = out.addBytes(s)
+                }
+                continue
+            }
+            else -> return Err(luaError("invalid option '%${text(Bytes([u8(conv)]))}' to 'format'"))
+        }
+        if (conv == 101 or conv == 69 or conv == 102 or conv == 70 or conv == 103 or conv == 71) and not body.startsWith("-") {
+            if plus {
+                body = "+$body"
+            } else if space {
+                body = " $body"
+            }
+        }
+        _ = out.addText(pad(body, width, left, zero and not left))
+    }
+    return Ok(out.toBytes())
+}
+
+fun openTable(interp: Interp, unpackFn: LuaValue) {
+    let t = LuaTable()
+    interp.globals.setStr("table", LuaValue.Table(t))
+    t.setStr("unpack", unpackFn)
+    t.setStr("getn", native("getn") { _, a -> one(luaNum((checkTable(a, 0, "getn")?).length())) })
+    t.setStr("insert", native("insert") { _, a ->
+        let tb = checkTable(a, 0, "insert")?
+        let n = tb.length()
+        if a.count == 2 {
+            tb.setInt(n + 1, a[1])
+            return Ok([])
+        }
+        if a.count != 3 {
+            return Err(luaError("wrong number of arguments to 'insert'"))
+        }
+        let pos = checkInt(a, 1, "insert")?
+        var i = n + 1
+        while i > pos {
+            tb.setInt(i, tb.getInt(i - 1))
+            i -= 1
+        }
+        tb.setInt(pos, a[2])
+        return Ok([])
+    })
+    t.setStr("remove", native("remove") { _, a ->
+        let tb = checkTable(a, 0, "remove")?
+        let n = tb.length()
+        if n == 0 {
+            return Ok([NIL])
+        }
+        let pos = optInt(a, 1, "remove", n)?
+        let v = tb.getInt(pos)
+        var i = pos
+        while i < n {
+            tb.setInt(i, tb.getInt(i + 1))
+            i += 1
+        }
+        tb.setInt(n, NIL)
+        return Ok([v])
+    })
+    t.setStr("concat", native("concat") { _, a ->
+        let tb = checkTable(a, 0, "concat")?
+        let sep = if arg(a, 1).isNil { EMPTY_BYTES } else { checkStr(a, 1, "concat")? }
+        let i = optInt(a, 2, "concat", 1)?
+        let j = if arg(a, 3).isNil { tb.length() } else { checkInt(a, 3, "concat")? }
+        var out = ByteBuffer()
+        var k = i
+        while k <= j {
+            let v = tb.getInt(k)
+            match v {
+                Str(s) -> {
+                    _ = out.addBytes(s)
+                }
+                Num(x) -> {
+                    _ = out.addText(formatNumber(x))
+                }
+                else -> return Err(luaError("invalid value (at index $k) in table for 'concat'"))
+            }
+            if k < j {
+                _ = out.addBytes(sep)
+            }
+            k += 1
+        }
+        return one(LuaValue.Str(out.toBytes()))
+    })
+    t.setStr("sort", native("sort") { it2, a ->
+        let tb = checkTable(a, 0, "sort")?
+        let cmp = arg(a, 1)
+        let n = tb.length()
+        var items: List<LuaValue> = []
+        for i in 1..n {
+            items.add(tb.getInt(i))
+        }
+        let sorted = mergeSort(it2, items, cmp)?
+        for i in 0..<sorted.count {
+            tb.setInt(i + 1, sorted[i])
+        }
+        return Ok([])
+    })
+}
+
+fun less(interp: Interp, a: LuaValue, b: LuaValue, cmp: LuaValue): Result<Bool, LuaError> {
+    if cmp.isNil {
+        match a {
+            Num(x) -> {
+                match b {
+                    Num(y) -> return Ok(x < y)
+                    else -> {}
+                }
+            }
+            Str(x) -> {
+                match b {
+                    Str(y) -> return Ok(x < y)
+                    else -> {}
+                }
+            }
+            else -> {}
+        }
+        return Err(luaError("attempt to compare ${a.typeName} with ${b.typeName}"))
+    }
+    let r = interp.call(cmp, [a, b])?
+    return Ok(r.count > 0 and r[0].truthy)
+}
+
+fun mergeSort(interp: Interp, items: List<LuaValue>, cmp: LuaValue): Result<List<LuaValue>, LuaError> {
+    if items.count <= 1 {
+        return Ok(items)
+    }
+    let mid = items.count / 2
+    let l = mergeSort(interp, items.take(mid), cmp)?
+    let r = mergeSort(interp, items.drop(mid), cmp)?
+    var out: List<LuaValue> = []
+    var i = 0
+    var j = 0
+    while i < l.count and j < r.count {
+        if less(interp, r[j], l[i], cmp)? {
+            out.add(r[j])
+            j += 1
+        } else {
+            out.add(l[i])
+            i += 1
+        }
+    }
+    while i < l.count {
+        out.add(l[i])
+        i += 1
+    }
+    while j < r.count {
+        out.add(r[j])
+        j += 1
+    }
+    return Ok(out)
+}
+
+// math.random's generator: seeded the same way for every script, so a
+// script draws the same numbers on every replica, as in Redis.
+pub class LuaRandom() {
+    internal var state: u64 = 0x2545F4914F6CDD1D
+
+    pub fun seed(s: Int) {
+        state = unsigned(s) ^ 0x2545F4914F6CDD1D
+        if state == 0 {
+            state = 1
+        }
+    }
+
+    pub fun next(): f64 {
+        var x = state
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        state = x
+        return f64(x >> 11) / 9007199254740992.0
+    }
+}
+
+fun openMath(interp: Interp) {
+    let m = LuaTable()
+    interp.globals.setStr("math", LuaValue.Table(m))
+    m.setStr("pi", LuaValue.Num(3.141592653589793))
+    m.setStr("huge", LuaValue.Num(1.0 / 0.0))
+    m.setStr("floor", native("floor") { _, a -> one(LuaValue.Num((checkNum(a, 0, "floor")?).floor())) })
+    m.setStr("ceil", native("ceil") { _, a -> one(LuaValue.Num((checkNum(a, 0, "ceil")?).ceil())) })
+    m.setStr("abs", native("abs") { _, a -> one(LuaValue.Num((checkNum(a, 0, "abs")?).abs())) })
+    m.setStr("sqrt", native("sqrt") { _, a -> one(LuaValue.Num((checkNum(a, 0, "sqrt")?).sqrt())) })
+    m.setStr("pow", native("pow") { _, a -> one(LuaValue.Num((checkNum(a, 0, "pow")?).pow(checkNum(a, 1, "pow")?))) })
+    m.setStr("exp", native("exp") { _, a -> one(LuaValue.Num((checkNum(a, 0, "exp")?).exp())) })
+    m.setStr("log", native("log") { _, a -> one(LuaValue.Num((checkNum(a, 0, "log")?).log())) })
+    m.setStr("log10", native("log10") { _, a -> one(LuaValue.Num((checkNum(a, 0, "log10")?).log10())) })
+    m.setStr("sin", native("sin") { _, a -> one(LuaValue.Num((checkNum(a, 0, "sin")?).sin())) })
+    m.setStr("cos", native("cos") { _, a -> one(LuaValue.Num((checkNum(a, 0, "cos")?).cos())) })
+    m.setStr("tan", native("tan") { _, a -> one(LuaValue.Num((checkNum(a, 0, "tan")?).tan())) })
+    m.setStr("fmod", native("fmod") { _, a ->
+        let x = checkNum(a, 0, "fmod")?
+        let y = checkNum(a, 1, "fmod")?
+        return one(LuaValue.Num(x - (x / y).trunc() * y))
+    })
+    m.setStr("modf", native("modf") { _, a ->
+        let x = checkNum(a, 0, "modf")?
+        let ip = x.trunc()
+        return Ok([LuaValue.Num(ip), LuaValue.Num(x - ip)])
+    })
+    m.setStr("max", native("max") { _, a ->
+        var best = checkNum(a, 0, "max")?
+        for i in 1..<a.count {
+            let v = checkNum(a, i, "max")?
+            if v > best {
+                best = v
+            }
+        }
+        return one(LuaValue.Num(best))
+    })
+    m.setStr("min", native("min") { _, a ->
+        var best = checkNum(a, 0, "min")?
+        for i in 1..<a.count {
+            let v = checkNum(a, i, "min")?
+            if v < best {
+                best = v
+            }
+        }
+        return one(LuaValue.Num(best))
+    })
+    let rng = LuaRandom()
+    m.setStr("random", native("random") { _, a ->
+        let r = rng.next()
+        if a.count == 0 {
+            return one(LuaValue.Num(r))
+        }
+        let lo = if a.count >= 2 { checkInt(a, 0, "random")? } else { 1 }
+        let hi = if a.count >= 2 { checkInt(a, 1, "random")? } else { checkInt(a, 0, "random")? }
+        if lo > hi {
+            return Err(luaError("bad argument #${a.count} to 'random' (interval is empty)"))
+        }
+        return one(luaNum(lo + Int((r * f64(hi - lo + 1)).floor())))
+    })
+    m.setStr("randomseed", native("randomseed") { _, a ->
+        rng.seed(checkInt(a, 0, "randomseed")?)
+        return Ok([])
+    })
+}
+
+// The 64 bits of `x` read as unsigned.
+pub fun unsigned(x: Int): u64 = if x >= 0 { u64(x) } else { u64(x & 0x7FFFFFFFFFFFFFFF) + 0x8000000000000000 }

@@ -137,12 +137,18 @@ fun exchangeRate(from: String, to: String): Result&lt;Decimal&gt; = ratesApi.get
 <p>Build it and start a node (<code>--maxmemory 100mb --maxmemory-policy allkeys-lru</code>, <code>--requirepass</code>, <code>--databases</code> and <code>--bind</code> work as in Redis):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release cache/server -o dovy-cache
 ./dovy-cache --port 6379</code></pre></div>
-<p>A cluster of three comes with the cluster step (planned):</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 6379 --cluster --join node1:7000,node2:7000,node3:7000</code></pre></div>
+<p>TLS takes Redis's options, with the certificate chain and a PKCS#8 key in PEM files (TLS 1.3):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">./dovy-cache --port 6379 --tls-port 6380 --tls-cert-file redis.crt --tls-key-file redis.key
+redis-cli -p 6380 --tls --cacert ca.crt ping</code></pre></div>
+<p>A cluster of three: each node gets an id, the address its nodes talk on, and a seed to join through (<a href="clusters.html">Clusters</a>):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 7001 --node-id 1 --cluster 10.0.0.1:17001 --seeds 10.0.0.1:17001 --nodes 3
+dovy-cache --port 7001 --node-id 2 --cluster 10.0.0.2:17001 --seeds 10.0.0.1:17001 --nodes 3
+dovy-cache --port 7001 --node-id 3 --cluster 10.0.0.3:17001 --seeds 10.0.0.1:17001 --nodes 3
+redis-cli -c -p 7001 set greeting hello</code></pre></div>
 <p>Any Redis client connects:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">redis-cli -p 6379 set greeting hello
 redis-cli -p 6379 get greeting</code></pre></div>
-<p>A Redis client for Dovy programs comes with the server, as the <code>@Cached</code> store of <a href="caching-in-services.html">Caching in services</a>; a Dovy program will also be able to run a node in-process for its tests.</p>
+<p>A Redis client for Dovy programs comes with the server, as the <code>@Cached</code> store of <a href="caching-in-services.html">Caching in services</a>; a Dovy program can also run a node in-process for its tests (<code>CacheServer.start</code>).</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

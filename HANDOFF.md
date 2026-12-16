@@ -1128,9 +1128,27 @@ that compares their dumps.
    --redis-cluster-nodes 3`, ignoring test_scenario, test_asyncio,
    test_credentials.py, test_multidb, test_observability): 857 pass, the
    rest Lua 60, tracking 21, ACL 19, TLS 10, MONITOR 5, other 42.
-   Left, in order: `cache.invalidate(f)`, Lua (or a Lua-to-Dovy path),
-   CLIENT TRACKING and keyspace notifications, ACL, TLS, another client's
-   suite, a sync-once-a-second mode for `--dir`, faster writes (runtime
+   Then (16 Dec, later; 5.2 at 95%): `ACL` (`acl.dovy`, command table
+   `acl_table.dovy` generated from Redis 7.4's command JSONs), `CLIENT
+   TRACKING` (`Store` keeps the tracking table, `Outbox` holds
+   invalidations per target, each connection's `Sink` orders them around
+   replies), Lua scripts on a Lua 5.1 interpreter written in Dovy
+   (`cache/lua`, package `dovylua`, with cjson/cmsgpack/bit/SHA1;
+   `scripting.dovy`: interpreters are plain classes, so they cannot live in
+   the shared `Store`: each connection has its own `LuaEngine`, passed into
+   `Store.run/runBatch/exec/applyEntry`, and the store keeps only values,
+   `ScriptState` with script bodies and library code, rebuilt per engine
+   when its version changes; a cluster's EVALSHA goes into the log as EVAL
+   with its body; eval/evalsha/fcall carry `may_replicate`), and TLS 1.3
+   (`--tls-port`, `TlsStream.writeHalf()` added to std: a shared
+   `TlsWriter` so other fibers write while the owner reads). redis-py with
+   all test files but test_credentials.py (`ls tests/test_*.py`; the
+   `tests` dir pulls test_multidb's conftest, which needs pybreaker), certs
+   made with openssl in dockers/{standalone,cluster}/tls (CA with
+   keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 958
+   pass on three nodes, 956 on one. Left, in order: `cache.invalidate(f)`,
+   keyspace notifications, MONITOR, SCRIPT KILL, another client's suite,
+   a sync-once-a-second mode for `--dir`, faster writes (runtime
    wake-ups dominate; the Stream lane works on fiber switching).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
