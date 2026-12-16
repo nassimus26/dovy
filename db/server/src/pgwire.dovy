@@ -621,12 +621,15 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                     break
                 }
             }
-            if statement is Statement.CopyFrom {
-                if not copyIn(statement) {
-                    failed = true
-                    break
+            match statement {
+                Statement.CopyFrom(table, columns, csv, delimiter, nullText, header) -> {
+                    if not copyIn(table, columns, csv, delimiter, nullText, header) {
+                        failed = true
+                        break
+                    }
+                    continue
                 }
-                continue
+                else -> {}
             }
             match run(statement, []) {
                 Ok(rs) -> {
@@ -666,11 +669,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
     // `COPY t FROM STDIN`: the client's rows, read whole as CopyData
     // until CopyDone, then inserted in the statement's transaction in
     // batches. False when it failed (the error is sent).
-    internal fun copyIn(statement: Statement): Bool {
-        let (table, columns, csv, delimiter, nullText, header) = match statement {
-            Statement.CopyFrom(t, c, v, d, n, h) -> (t, c, v, d, n, h)
-            else -> return false
-        }
+    internal fun copyIn(table: String, columns: List<String>, csv: Bool, delimiter: String, nullText: String, header: Bool): Bool {
         let head = ByteBuffer()
         head.add(u8(0))
         head.addU16(0, true)

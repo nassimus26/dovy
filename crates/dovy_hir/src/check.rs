@@ -606,6 +606,8 @@ struct BodyCk<'a> {
     /// While a call's arguments are matched: for each parameter, whether
     /// it is `lazy` and whether it is variadic.
     arg_modes: Vec<(bool, bool)>,
+    /// The `@CallSite` arguments filled in this body so far.
+    call_sites: u64,
     /// The `lazy` parameters of the function: a read runs `Lazy.get`.
     lazy_locals: Vec<LocalId>,
     /// The `let`s declared without a value, with their written types.
@@ -722,6 +724,7 @@ impl<'a> BodyCk<'a> {
             for_name: None,
             c_varargs: false,
             arg_modes: Vec::new(),
+            call_sites: 0,
             lazy_locals: Vec::new(),
             deferred: Vec::new(),
             loops: Vec::new(),
@@ -7625,7 +7628,8 @@ impl<'a> BodyCk<'a> {
         let written = self.match_args(&fname, &params, args, range, &mut inf, &inout);
         self.arg_modes.clear();
         self.c_varargs = false;
-        let Some(written) = written else { return self.error_expr(range) };
+        let Some(mut written) = written else { return self.error_expr(range) };
+        self.fill_call_sites(func, &mut written, range);
         if let (FuncKind::Method { mutates: true, .. }, Some(r)) = (kind, receiver)
             && let Some(root) = self.root_local(r)
             && let Some((_, e)) =
@@ -7770,6 +7774,28 @@ impl<'a> BodyCk<'a> {
                     return;
                 }
             }
+        }
+    }
+
+    /// A `@CallSite` parameter left out of a call gets the call's site
+    /// (13.2): a number that tells this call apart from every other call
+    /// in the same function, the same each time the program is built.
+    /// It hashes the calling function's name with the count of such calls
+    /// before it in the body.
+    fn fill_call_sites(&mut self, func: FuncId, written: &mut Vec<(usize, ExprId)>, range: TextRange) {
+        let n = self.cx.hir.funcs[func.0 as usize].params.len();
+        for i in 0..n {
+            if written.iter().any(|(k, _)| *k == i) || !self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "CallSite") {
+                continue;
+            }
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in self.cx.hir.funcs[self.func.0 as usize].name.bytes() {
+                h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+            }
+            h = (h ^ self.call_sites).wrapping_mul(0x100_0000_01b3);
+            self.call_sites += 1;
+            let e = self.alloc(ExprKind::Lit(Lit::Int(i128::from(h as i64))), Ty::INT, range);
+            written.push((i, e));
         }
     }
 

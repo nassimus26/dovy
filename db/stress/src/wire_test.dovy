@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import dovydb.*
+
+test "the bank through the wire protocol: every acknowledged transfer has its row and the balances agree" {
+    for level in [Isolation.ReadCommitted, Isolation.Serializable] {
+        let r = wireBank(freshDir("wire"), WireConfig(accounts = 20, clients = 24, duration = 1500ms, level = level, seed = 41))
+        print(r.line())
+        for f in r.failures {
+            print("  $f")
+        }
+        assert r.ok
+        assert r.counters["transfers"] ?? 0 > 50
+    }
+}

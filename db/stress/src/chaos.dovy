@@ -1,0 +1,525 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A cluster under churn: nodes over real TCP in this process, ranges
+// replicated by Raft and rebalanced by membership (29.6), many writers
+// moving money between accounts spread over every range, each transfer
+// also writing a record of itself in the same transaction. Rounds drawn
+// from the seed do one of:
+//
+//   join       a new node joins and takes its share of the ranges
+//   crash      a node stops abruptly and comes back on its directory and
+//              port before its grace period ends
+//   lose       a node stops for good; its ranges are copied to the live
+//              nodes so each has its replication factor again
+//   partition  a node is cut off from the others, then healed
+//
+// Writers on a node that went away move to another. After the last round
+// the cluster heals and every live node is checked: each acknowledged
+// transfer has its record, each record is a transfer a writer sent, the
+// balances agree with the records, and the total is the opening total.
+// Transfers whose outcome no writer learned (08007, or a node gone
+// mid-commit) may be there or not, but whole.
+
+import cluster
+import cluster.{Cluster, ClusterConfig, Rebalancer}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import dovydb.{DbError, DbErrorKind}
+import dovydb_cluster.*
+
+pub value ChaosConfig(
+    pub nodes: Int = 3,
+    pub maxNodes: Int = 6,
+    pub factor: Int = 3,
+    pub writers: Int = 8,
+    pub accounts: Int = 26,
+    pub rounds: Int = 6,
+    pub round: Duration = 1500ms,
+    pub grace: Duration = 2s,
+    pub seed: Int = 1,
+)
+
+shared class Member(internal id: Int, internal dir: String, internal port: Int, internal node: Cluster, internal db: ClusterDatabase) {
+    var stopped = false
+
+    internal fun stop() {
+        stopped = true
+    }
+
+    internal fun isStopped(): Bool = stopped
+}
+
+// The live members, which writers pick from.
+shared class Members() {
+    var live: List<Member> = []
+    var cut: Set<Int> = Set()
+
+    internal fun add(m: Member) {
+        live.add(m)
+    }
+
+    internal fun remove(id: Int): Member? {
+        var out: Member? = null
+        var kept = List<Member>()
+        for m in live {
+            if m.id == id {
+                out = m
+            } else {
+                kept.add(m)
+            }
+        }
+        live = kept
+        return out
+    }
+
+    internal fun pick(n: Int): Member? {
+        if live.isEmpty {
+            return null
+        }
+        return live[n % live.count]
+    }
+
+    internal fun all(): List<Member> = live
+
+    internal fun count(): Int = live.count
+}
+
+internal fun accountKey(i: Int): Bytes {
+    // Spread over the ranges split at g, n and t.
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    let l = letters.bytes().slice(i % 26, i % 26 + 1).decodeUtf8() ?? "a"
+    return "$l-acct-$i".bytes()
+}
+
+internal fun recordKey(id: Int): Bytes = numbered("x-rec-", id)
+
+// The membership watches, kept by the fiber that runs the rounds.
+class Watches() {
+    var byId: Map<Int, Rebalancer> = Map()
+
+    internal fun add(id: Int, w: Rebalancer) {
+        byId[id] = w
+    }
+
+    internal fun stop(id: Int) {
+        let w = byId[id]
+        if w != null {
+            w.close()
+        }
+        byId.remove(id)
+    }
+}
+
+internal fun startMember(id: Int, dir: String, port: Int, seeds: List<String>, peers: List<RaftPeer>, layout: Layout, c: ChaosConfig, watches: Watches): Result<Member, String> {
+    let node = match cluster.join(ClusterConfig(name = "chaos-$id", port = port, seeds = seeds, labels = databaseLabels(id))) {
+        Ok(n) -> n
+        Err(e) -> return Err("node $id: ${e.message}")
+    }
+    var all = peers
+    var known = false
+    for p in all {
+        if p.id == id {
+            known = true
+        }
+    }
+    if not known {
+        all.add(RaftPeer(id, node.node))
+    } else {
+        all = all.map({ p -> if p.id == id { RaftPeer(id, node.node) } else { p } })
+    }
+    let db = match ClusterDatabase.start(dir, node, id, all, layout, config = RaftConfig(seed = id), resolveAfter = Duration(1000000000)) {
+        Ok(d) -> d
+        Err(e) -> {
+            node.close()
+            return Err("database $id: ${e.message}")
+        }
+    }
+    watches.add(id, db.rebalanceOnMembership(grace = c.grace, every = Duration(100000000)))
+    return Ok(Member(id, dir, node.node.port, node, db))
+}
+
+internal fun stopMember(m: Member, watches: Watches) {
+    m.stop()
+    watches.stop(m.id)
+    m.db.close()
+    m.node.close()
+}
+
+internal fun within(limit: Duration, ready: () -> Bool): Bool {
+    let end = now() + limit.nanos
+    while now() < end {
+        if ready() {
+            return true
+        }
+        sleep(50ms)
+    }
+    return ready()
+}
+
+pub fun clusterChaos(c: ChaosConfig): Report {
+    let stats = Stats()
+    let settings = "${c.nodes} to ${c.maxNodes} nodes, factor ${c.factor}, ${c.writers} writers, ${c.accounts} accounts, ${c.rounds} rounds, seed ${c.seed}"
+    let start = now()
+    let members = Members()
+    let watches = Watches()
+    let layout = Layout.spread(["g".bytes(), "n".bytes(), "t".bytes()], (1..c.nodes).toList(), c.factor)
+    var peers = List<RaftPeer>()
+    var seeds = List<String>()
+    var nodes = List<Cluster>()
+    // The first nodes join one another, then start their databases.
+    for i in 1..c.nodes {
+        let node = match cluster.join(ClusterConfig(name = "chaos-$i", seeds = seeds, labels = databaseLabels(i))) {
+            Ok(n) -> n
+            Err(e) -> {
+                stats.failure("node $i: ${e.message}")
+                return reportOf("cluster chaos", settings, stats, start)
+            }
+        }
+        if seeds.isEmpty {
+            seeds.add("127.0.0.1:${node.node.port}")
+        }
+        nodes.add(node)
+        peers.add(RaftPeer(i, node.node))
+    }
+    if not within(10s, { nodes.all({ it.nodes().count == c.nodes }) }) {
+        stats.failure("the first nodes did not see one another")
+    }
+    for i in 1..c.nodes {
+        let dir = freshDir("chaos-node-$i")
+        match ClusterDatabase.start(dir, nodes[i - 1], i, peers, layout, config = RaftConfig(seed = i), resolveAfter = Duration(1000000000)) {
+            Ok(db) -> {
+                watches.add(i, db.rebalanceOnMembership(grace = c.grace, every = Duration(100000000)))
+                members.add(Member(i, dir, nodes[i - 1].node.port, nodes[i - 1], db))
+            }
+            Err(e) -> {
+                stats.failure("database $i: ${e.message}")
+                return reportOf("cluster chaos", settings, stats, start)
+            }
+        }
+    }
+    for r in layout.ranges {
+        if not within(10s, { members.all().any({ it.db.leads(r.id) }) }) {
+            stats.failure("range ${r.id} elected no leader")
+        }
+    }
+    let opening = 1000
+    let first = members.all()[0].db
+    let opened = first.transact<Unit> { t ->
+        for i in 0..<c.accounts {
+            t.put(accountKey(i), "$opening".bytes())
+        }
+        Ok(Unit)
+    }
+    match opened {
+        Ok(_) -> {}
+        Err(e) -> stats.failure("opening the accounts: ${e.message}")
+    }
+    let transfers = Transfers()
+    let notes = Notes()
+    let running = Stats()
+    let load = TaskScope()
+    let inflight = Inflight()
+    for w in 0..<c.writers {
+        let seed = c.seed * 92821 + w
+        load.spawn {
+            let rng = Rng.seeded(seed)
+            var turn = w
+            while running.get("stop") == 0 {
+                let member = members.pick(turn) ?? break
+                let db = member.db
+                let a = rng.next(c.accounts)
+                var b = rng.next(c.accounts - 1)
+                if b >= a {
+                    b += 1
+                }
+                let amount = 1 + rng.next(20)
+                let id = transfers.take(a, b, amount)
+                let began = now()
+                // A transaction whose node the rounds stop under it is
+                // a client whose server died: it may wait out the commit
+                // time limits, and is given up after 90 s; on a node still
+                // running, that long a wait is a failure.
+                let attempt = timeout(90s) {
+                    var r: Result<Unit, DbError> = Err(DbError(DbErrorKind.Conflict, "not run"))
+                    var txnName = ""
+                    for _ in 0..<10 {
+                        let t = db.begin()
+                        txnName = t.txn
+                        inflight.set(w, "writer $w: txn ${t.txn} on node ${member.id} since ${(now() - start) / 1000000} ms")
+                        let body = moveMoney(t, a, b, amount, id)
+                        r = match body {
+                            Ok(_) -> t.commit()
+                            Err(e) -> {
+                                t.rollback()
+                                Err(e)
+                            }
+                        }
+                        match r {
+                            Err(e) -> {
+                                if e.kind == DbErrorKind.Conflict {
+                                    continue
+                                }
+                            }
+                            else -> {}
+                        }
+                        break
+                    }
+                    (r, txnName)
+                }
+                let (r, txnName) = attempt ?? {
+                    if not member.isStopped() {
+                        stats.failure("writer $w: a transaction on running node ${member.id} did not end in 90 s")
+                    }
+                    stats.count("abandoned with a stopped node")
+                    inflight.set(w, "")
+                    turn += 1
+                    continue
+                }
+                inflight.set(w, "")
+                match r {
+                    Ok(_) -> {
+                        transfers.ack(id)
+                        notes.note(id, "txn $txnName acknowledged by node ${member.id} at ${(now() - start) / 1000000} ms after ${(now() - began) / 1000000} ms")
+                        stats.latency(now() - began)
+                        stats.count("transfers")
+                    }
+                    Err(e) -> {
+                        stats.count(if e.sqlState == "08007" { "unknown outcome" } else { "refused" })
+                        turn += 1
+                        sleep(20ms)
+                    }
+                }
+            }
+        }
+    }
+    // The rounds.
+    let rng = Rng.seeded(c.seed)
+    var nextId = c.nodes + 1
+    var lost = Set<Int>()
+    sleep(c.round)
+    for round in 0..<c.rounds {
+        let live = members.all()
+        let roll = rng.next(4)
+        if roll == 0 and nextId <= c.maxNodes {
+            let id = nextId
+            nextId += 1
+            let current = live[0].db.layout()
+            var known = List<RaftPeer>()
+            for m in live {
+                known.add(RaftPeer(m.id, m.node.node))
+            }
+            match startMember(id, freshDir("chaos-node-$id"), 0, seeds, known, current, c, watches) {
+                Ok(m) -> {
+                    members.add(m)
+                    stats.count("joins")
+                    printError("round $round at ${(now() - start) / 1000000} ms: node $id joined")
+                }
+                Err(e) -> stats.failure("round $round: join: $e")
+            }
+        } else if roll == 1 or (roll == 0) {
+            // A node crashes and comes back on its directory and port
+            // before its grace period ends.
+            let victim = live[rng.next(live.count)]
+            _ = members.remove(victim.id)
+            stopMember(victim, watches)
+            sleep(Duration(c.grace.nanos / 4))
+            var known = List<RaftPeer>()
+            for m in members.all() {
+                known.add(RaftPeer(m.id, m.node.node))
+            }
+            let anyDb = members.all()[0].db
+            let rejoin = members.all().map({ m -> "127.0.0.1:${m.port}" })
+            match startMember(victim.id, victim.dir, victim.port, rejoin, known, anyDb.layout(), c, watches) {
+                Ok(m) -> {
+                    members.add(m)
+                    stats.count("crashes")
+                    printError("round $round at ${(now() - start) / 1000000} ms: node ${victim.id} crashed and restarted")
+                }
+                Err(e) -> stats.failure("round $round: restart of ${victim.id}: $e")
+            }
+        } else if roll == 2 and live.count > c.factor {
+            // A node is lost for good.
+            let victim = live[rng.next(live.count)]
+            _ = members.remove(victim.id)
+            stopMember(victim, watches)
+            lost.add(victim.id)
+            stats.count("losses")
+            printError("round $round at ${(now() - start) / 1000000} ms: node ${victim.id} lost")
+            let rest = members.all()
+            if not within(c.grace + 60s, { rest.all({ m -> m.db.layout().rangesOf(victim.id).isEmpty and m.db.layout().ranges.all({ r -> r.replicas.count == c.factor }) }) }) {
+                var views = List<String>()
+                for m in rest {
+                    views.add("node ${m.id} sees " + m.db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" "))
+                }
+                stats.failure("round $round: the ranges of lost node ${victim.id} were not copied back to ${c.factor} replicas (${views.join("; ")})")
+            }
+        } else {
+            let victim = live[rng.next(live.count)]
+            var others = List<Int>()
+            for m in live {
+                if m.id != victim.id {
+                    others.add(m.id)
+                }
+            }
+            victim.db.partition(others)
+            for m in live {
+                if m.id != victim.id {
+                    m.db.partition([victim.id])
+                }
+            }
+            stats.count("partitions")
+            printError("round $round at ${(now() - start) / 1000000} ms: node ${victim.id} cut off")
+            sleep(Duration(c.grace.nanos / 2))
+            for m in live {
+                m.db.partition([])
+            }
+        }
+        sleep(c.round)
+    }
+    running.count("stop")
+    let watchdog = TaskScope()
+    watchdog.spawn {
+        sleep(60s)
+        printError("writers still busy 60 s after the stop: ${inflight.busy()}")
+        for m in members.all() {
+            printError("  node ${m.id}: ${m.db.describeGroups()}")
+        }
+    }
+    load.join()
+    watchdog.close()
+    load.close()
+    let report = reportOf("cluster chaos", settings, stats, start)
+    // Every live node sees the same, settled state.
+    let sent = transfers.sentAll()
+    let acked = transfers.ackedAll()
+    for m in members.all() {
+        var ok = false
+        var lastProblem = ""
+        let end = now() + 20000000000
+        while now() < end and not ok {
+            lastProblem = verify(m.db, c.accounts, opening, sent, acked, notes)
+            ok = lastProblem == ""
+            if not ok {
+                sleep(200ms)
+            }
+        }
+        if not ok {
+            stats.failure("node ${m.id}: $lastProblem")
+        }
+    }
+    stats.count("live nodes at the end", members.count())
+    stats.count("transfers sent", sent.count)
+    for m in members.all() {
+        stopMember(m, watches)
+    }
+    return Report(report.workload, report.settings, report.seconds, report.operations, report.p50, report.p99, report.p999, report.maxMicros, stats.counters(), stats.failureList())
+}
+
+internal fun moveMoney(t: ClusterTransaction, a: Int, b: Int, amount: Int, id: Int): Result<Unit, DbError> {
+    let xb = t.get(accountKey(a))?
+    let yb = t.get(accountKey(b))?
+    let x = (xb?.decodeUtf8() ?? "").toInt() ?? -1000000
+    let y = (yb?.decodeUtf8() ?? "").toInt() ?? -1000000
+    t.put(accountKey(a), "${x - amount}".bytes())
+    t.put(accountKey(b), "${y + amount}".bytes())
+    t.put(recordKey(id), "$a,$b,$amount".bytes())
+    return Ok(Unit)
+}
+
+shared class Inflight() {
+    var now = Map<Int, String>()
+
+    internal fun set(w: Int, what: String) {
+        now[w] = what
+    }
+
+    internal fun busy(): String = now.values.filter({ it != "" }).join("; ")
+}
+
+// "" when the database agrees with the writers, else what is wrong.
+internal fun verify(db: ClusterDatabase, accounts: Int, opening: Int, sent: Map<Int, (Int, Int, Int)>, acked: Set<Int>, notes: Notes): String {
+    let t = db.begin()
+    let records = match t.scan("x-rec-".bytes(), "x-rec.".bytes()) {
+        Ok(r) -> r
+        Err(e) -> {
+            t.rollback()
+            return "scanning the records: ${e.message}"
+        }
+    }
+    var expect = List<Int>()
+    for _ in 0..<accounts {
+        expect.add(opening)
+    }
+    var problems = List<String>()
+    var present = Set<Int>()
+    for kv in records {
+        let id = (kv.key.decodeUtf8() ?? "").drop(6).toInt() ?? -1
+        let s = sent[id]
+        if s == null {
+            problems.add("record $id was never sent")
+            continue
+        }
+        let (a, b, amount) = s
+        if (kv.value.decodeUtf8() ?? "") != "$a,$b,$amount" {
+            problems.add("record $id reads ${kv.value.decodeUtf8() ?? "?"}")
+        }
+        present.add(id)
+        expect[a] -= amount
+        expect[b] += amount
+    }
+    var missing = List<Int>()
+    for id in acked {
+        if not present.contains(id) {
+            missing.add(id)
+        }
+    }
+    var balances = List<Int>()
+    var total = 0
+    for i in 0..<accounts {
+        let v = match t.get(accountKey(i)) {
+            Ok(x) -> (x?.decodeUtf8() ?? "").toInt() ?? -1
+            Err(e) -> {
+                t.rollback()
+                return "account $i: ${e.message}"
+            }
+        }
+        balances.add(v)
+        total += v
+    }
+    t.rollback()
+    var off = List<String>()
+    for i in 0..<accounts {
+        if balances[i] != expect[i] {
+            off.add("$i: ${balances[i]} vs ${expect[i]}")
+        }
+    }
+    if not missing.isEmpty {
+        // Did the money of the missing transfers move?
+        var withMissing = expect
+        for id in missing {
+            let (a, b, amount) = sent[id] ?? (0, 0, 0)
+            withMissing[a] -= amount
+            withMissing[b] += amount
+        }
+        let moved = (0..<accounts).toList().all({ i -> balances[i] == withMissing[i] })
+        let details = missing.map({ id -> "$id ${sent[id] ?? (0, 0, 0)} ${notes.of(id)}" }).join("; ")
+        problems.add("acknowledged transfers with no record: $details; " + (if moved { "their money moved (the record alone was lost: atomicity)" } else if off.isEmpty { "their money did not move (the whole commit was lost: durability)" } else { "balances off: ${off.take(6).join(", ")}" }))
+    } else if not off.isEmpty {
+        problems.add("balances disagree with the records: ${off.take(6).join(", ")}")
+    }
+    if total != accounts * opening {
+        problems.add("the accounts sum to $total")
+    }
+    return problems.take(4).join(" | ")
+}
+
+// What happened to each transfer, for the report of a failure.
+shared class Notes() {
+    var byId: Map<Int, String> = Map()
+
+    internal fun note(id: Int, what: String) {
+        byId[id] = what
+    }
+
+    internal fun of(id: Int): String = byId[id] ?? ""
+}
