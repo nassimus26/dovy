@@ -29,6 +29,14 @@ pub(super) enum SqlKind {
 struct Out {
     text: String,
     params: Vec<ExprId>,
+    /// The parameters compared with an `@Encrypted` field: sealed as it
+    /// is, so the database compares ciphertexts.
+    sealed: Vec<usize>,
+    /// Whether the column read next may be an `@Encrypted` one: it is the
+    /// side of an equality or `in` (deterministic only), or of `is null`
+    /// (`nulls`, either).
+    allow: bool,
+    nulls: bool,
 }
 
 /// Why a part of the lambda has no SQL.
@@ -124,7 +132,7 @@ impl BodyCk<'_> {
         };
         let sql_value = Ty::Adt(value_adt);
         let mut values = Vec::new();
-        for p in out.params {
+        for p in out.params.clone() {
             let ty = self.ty(p);
             let call = match self.expand(to_value, &[ty], range) {
                 Some(Some(x)) => ExprKind::Call {
@@ -143,7 +151,22 @@ impl BodyCk<'_> {
                     targs: vec![ty],
                 },
             };
-            values.push(self.alloc(call, sql_value, range));
+            let mut value = self.alloc(call, sql_value, range);
+            if out.sealed.contains(&values.len()) {
+                let Some(Item::Func(seal)) = self.cx.pkgs.items[pkg].get("sealed").copied() else {
+                    return self.error_expr(range);
+                };
+                let yes = self.alloc(ExprKind::Lit(Lit::Bool(true)), Ty::Bool, range);
+                let call = ExprKind::Call {
+                    func: seal,
+                    receiver: None,
+                    args: vec![(0, value), (1, yes)],
+                    defaults: Vec::new(),
+                    targs: Vec::new(),
+                };
+                value = self.alloc(call, sql_value, range);
+            }
+            values.push(value);
         }
         let Some(list_adt) = self.cx.hir.list else { return self.error_expr(range) };
         let list_ty = self.cx.hir.app(list_adt, vec![sql_value]);
@@ -231,6 +254,39 @@ impl BodyCk<'_> {
                 self.sql_field_decl(adt, &f.name).is_some_and(|d| crate::web::annotation_named(&d, "Id").is_some())
             })
             .map(|f| f.name.clone())
+    }
+
+    /// How the field `e` reads is `@Encrypted`: "deterministic", "random",
+    /// or "" when it is not.
+    fn sql_sealing(&self, e: ExprId) -> &'static str {
+        match &self.body.exprs[e.0 as usize].kind {
+            ExprKind::NonNull(x) | ExprKind::Lift(x) => self.sql_sealing(*x),
+            ExprKind::Field { base, index } => {
+                let Some((adt, _)) = self.cx.hir.adt_of(self.ty(*base)) else { return "" };
+                let Some(name) = self.cx.hir.adt(adt).fields.get(*index).map(|f| f.name.clone()) else { return "" };
+                let Some(decl) = self.sql_field_decl(adt, &name) else { return "" };
+                match crate::web::annotation_named(&decl, "Encrypted") {
+                    Some(a) if a.text().to_string().replace(' ', "").contains("deterministic=true") => "deterministic",
+                    Some(_) => "random",
+                    None => "",
+                }
+            }
+            _ => "",
+        }
+    }
+
+    /// One side of an equality or `in`: an `@Encrypted` column is read as
+    /// it is, and the parameters of a side that is not one are sealed.
+    fn sql_side(&mut self, e: ExprId, other: ExprId, ctx: &[(LocalId, String)], start: u32, out: &mut Out) -> Result<(), NoSql> {
+        let first = out.params.len();
+        out.allow = self.sql_sealing(e) != "" && self.sql_column(e, ctx).is_some();
+        let done = self.sqlify(e, ctx, start, out);
+        out.allow = false;
+        done?;
+        if self.sql_sealing(e).is_empty() && !self.sql_sealing(other).is_empty() {
+            out.sealed.extend(first..out.params.len());
+        }
+        Ok(())
     }
 
     /// `it.orders.value.any { o -> ... }` (or `all`): an `exists` over the
@@ -324,6 +380,22 @@ impl BodyCk<'_> {
             if shown.starts_with("Rel<") {
                 return Err(NoSql(at, format!("`{c}` is a relation, which a typed query cannot read yet")));
             }
+            match self.sql_sealing(e) {
+                _ if out.nulls => {}
+                "random" => {
+                    return Err(NoSql(
+                        at,
+                        format!("`{c}` is `@Encrypted` with a random nonce, so no query can compare it: make it `@Encrypted(deterministic = true)`"),
+                    ));
+                }
+                "deterministic" if !out.allow => {
+                    return Err(NoSql(
+                        at,
+                        format!("`{c}` is `@Encrypted`, so a typed query compares it for equality only (`==`, `!=`, `in`)"),
+                    ));
+                }
+                _ => {}
+            }
             out.text.push_str(&c);
             return Ok(());
         }
@@ -355,7 +427,10 @@ impl BodyCk<'_> {
                 Ok(())
             }
             ExprKind::IsNull { value, negated } => {
-                self.sqlify(value, ctx, start, out)?;
+                out.nulls = self.sql_column(value, ctx).is_some();
+                let done = self.sqlify(value, ctx, start, out);
+                out.nulls = false;
+                done?;
                 out.text.push_str(if negated { " is not null" } else { " is null" });
                 Ok(())
             }
@@ -376,9 +451,15 @@ impl BodyCk<'_> {
                     _ => return Err(NoSql(at, "this operator has no SQL in a typed query".into())),
                 };
                 out.text.push('(');
-                self.sqlify(a, ctx, start, out)?;
-                out.text.push_str(&format!(" {text_op} "));
-                self.sqlify(b, ctx, start, out)?;
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    self.sql_side(a, b, ctx, start, out)?;
+                    out.text.push_str(&format!(" {text_op} "));
+                    self.sql_side(b, a, ctx, start, out)?;
+                } else {
+                    self.sqlify(a, ctx, start, out)?;
+                    out.text.push_str(&format!(" {text_op} "));
+                    self.sqlify(b, ctx, start, out)?;
+                }
                 out.text.push(')');
                 Ok(())
             }
@@ -411,8 +492,14 @@ impl BodyCk<'_> {
                     }
                     // `ids.contains(it.id)`: `id in (...)`.
                     (Some(r), "contains", Some(a)) if !self.reads_row(r, start) => {
-                        self.sqlify(a, ctx, start, out)?;
+                        out.allow = self.sql_sealing(a) != "" && self.sql_column(a, ctx).is_some();
+                        let done = self.sqlify(a, ctx, start, out);
+                        out.allow = false;
+                        done?;
                         out.text.push_str(" in (?)");
+                        if !self.sql_sealing(a).is_empty() {
+                            out.sealed.push(out.params.len());
+                        }
                         out.params.push(r);
                         Ok(())
                     }
@@ -423,9 +510,9 @@ impl BodyCk<'_> {
                     // `==` on values that compare by `equals`.
                     (Some(r), "equals" | "eq", Some(a)) => {
                         out.text.push('(');
-                        self.sqlify(r, ctx, start, out)?;
+                        self.sql_side(r, a, ctx, start, out)?;
                         out.text.push_str(" = ");
-                        self.sqlify(a, ctx, start, out)?;
+                        self.sql_side(a, r, ctx, start, out)?;
                         out.text.push(')');
                         Ok(())
                     }

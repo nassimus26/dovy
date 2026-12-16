@@ -17,6 +17,8 @@ import fs
 import data
 import json
 import crypto
+import cache
+import encoding.binary
 pub import time.{Instant}
 pub import data.{Repository, Crud, Paging, Page, Slice, PageOf, SortOrder, Sort, patch}
 
@@ -189,15 +191,26 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     // Cache the reads of `table` by its key `key` for `ttl`, and with
-    // `queries` every read of the table alone (`@CachedRows`).
-    pub fun cacheRows(table: String, key: String, ttl: Duration, queries: Bool = false): Bool {
-        cacheRules[table] = CacheRule(key, ttl, queries)
+    // `queries` every read of the table alone (`@CachedRows`). With
+    // `store`, in the `cache.CacheStore` registered under that name (a
+    // Dovy-Cache cluster, shared by every process), once one is.
+    pub fun cacheRows(table: String, key: String, ttl: Duration = 5min, queries: Bool = false, store: String = ""): Bool {
+        cacheRules[table] = CacheRule(key, ttl, queries, store)
         return true
     }
 
-    // Drop what the cache holds of `table`.
+    // Drop what the cache holds of `table`: in a shared store, by moving
+    // the table to a new generation, so every process stops reading the
+    // rows kept under the old one, which expire.
     pub fun evict(table: String) {
         cached.remove(table)
+        let rule = cacheRules[table] ?? return
+        if rule.store != "" {
+            let s = cache.storeNamed(rule.store)
+            if s != null {
+                s.put(generationKey(table), crypto.random(8).hex().bytes(), null)
+            }
+        }
     }
 
     // The driver statements of the open transaction run on.
@@ -329,12 +342,29 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             return reader().query(text, params)
         }
         let k = "$text|${params.map { it.show() }.join(",")}"
+        let rule = cacheRules[table] ?? return reader().query(text, params)
+        if rule.store != "" {
+            let s = cache.storeNamed(rule.store)
+            if s != null {
+                let generation = s.get(generationKey(table))?.decodeUtf8() ?? "0"
+                let at = "dovy.sql.rows:$table:$generation:$k".bytes()
+                let kept = s.get(at)
+                if kept != null {
+                    match binary.decode<Rows>(kept) {
+                        Ok(rows) -> return Ok(rows)
+                        Err(_) -> {}
+                    }
+                }
+                let rows = reader().query(text, params)?
+                s.put(at, binary.encode(rows), rule.ttl)
+                return Ok(rows)
+            }
+        }
         let hit = cached[table]?[k]
         if hit != null and now() < hit.until {
             return Ok(hit.rows)
         }
         let rows = reader().query(text, params)?
-        let rule = cacheRules[table] ?? return Ok(rows)
         var of = cached[table] ?? Map()
         of[k] = CachedRead(rows, now() + rule.ttl)
         cached[table] = of
@@ -554,7 +584,10 @@ pub fun routed(primary: any Driver, replicas: List<any Driver>, stickiness: Dura
 
 // What `@CachedRows` keeps of a table: reads by `key`, or with `queries`
 // every read of it alone, for `ttl`.
-value CacheRule(key: String, ttl: Duration, queries: Bool)
+value CacheRule(key: String, ttl: Duration, queries: Bool, store: String)
+
+// The key under which a shared store holds the generation of `table`.
+fun generationKey(table: String): Bytes = "dovy.sql.generation:$table".bytes()
 
 value CachedRead(rows: Rows, until: Instant)
 

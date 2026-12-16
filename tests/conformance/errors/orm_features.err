@@ -38,4 +38,32 @@ error: `findByEmailIgnoreCase`: `email` is `@Encrypted`, so a query compares it 
    |
 59 |     fun findByEmailIgnoreCase(email: String): Result<Secret?>
    |         ^^^^^^^^^^^^^^^^^^^^^
-error: could not compile `orm_features`: 8 errors
+error: `f.note` is `@Encrypted` with a random nonce, so no query can compare it: make it `@Encrypted(deterministic = true)`
+  --> orm_features.dovy:65:31
+   |
+65 |     _ = repo.query().filter { it.note == "x" }
+   |                               ^^^^^^^
+   |
+help: a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it
+error: `f.email` is `@Encrypted`, so a typed query compares it for equality only (`==`, `!=`, `in`)
+  --> orm_features.dovy:66:31
+   |
+66 |     _ = repo.query().filter { it.email.startsWith("a") }
+   |                               ^^^^^^^^
+   |
+help: a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it
+error: `f.email` is `@Encrypted`, so a typed query compares it for equality only (`==`, `!=`, `in`)
+  --> orm_features.dovy:67:32
+   |
+67 |     _ = repo.query().orderBy { it.email }
+   |                                ^^^^^^^^
+   |
+help: a typed query's lambda holds fields, comparisons, `and`, `or`, `not`, arithmetic, `contains`, `startsWith`, `endsWith`, `lower`, `upper`, `in` and values from outside it
+error: a `String` is never null
+  --> orm_features.dovy:68:31
+   |
+68 |     _ = repo.query().filter { it.note == null and it.email == "a@b.c" }
+   |                               ^^^^^^^^^^^^^^^
+   |
+help: declare the type `String?` if it can be missing
+error: could not compile `orm_features`: 12 errors

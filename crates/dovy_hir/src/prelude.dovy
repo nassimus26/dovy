@@ -5655,8 +5655,10 @@ pub annotation History on Type
 
 /// A row type whose rows `find`, `get` and `exists` read are kept in the
 /// database's cache for `ttl`, and with `queries` every read of its table
-/// alone; every write to the table drops them (24.6).
-pub annotation CachedRows(ttl: Duration = 5min, queries: Bool = false) on Type
+/// alone; every write to the table drops them (24.6). With `store`, they
+/// are kept in the `cache.CacheStore` registered under that name, such as
+/// a Dovy-Cache cluster shared by every instance of the program.
+pub annotation CachedRows(ttl: Duration = 5min, queries: Bool = false, store: String = "") on Type
 
 /// A method of a row type that gives the row to write before an insert,
 /// an update, or both.
