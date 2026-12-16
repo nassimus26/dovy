@@ -282,9 +282,8 @@ fun isTestCode(unit: BuildUnit, f: SourceFile): Bool {
 fun testSelected(args: TestRequest): Result<Int, String> {
     let members = workspaceMembers(".", args.group, args.package)? ?? return runTests(args, ".")
     // Several members are built at once and tested one after the other
-    // (12.6). `--jobs 1` asks for nothing at once, and a test tree is
-    // filled in as the tests end, which held output would not do.
-    let atOnce = if args.jobs == 1 or args.teamcity then 1 else memberJobs(-1, members.count)
+    // (12.6); `--jobs 1` asks for nothing at once.
+    let atOnce = if args.jobs == 1 then 1 else memberJobs(-1, members.count)
     if atOnce > 1 {
         settleWorkspace(members, fetching(args.offline))
         // The tests of two members may want the same port, file or

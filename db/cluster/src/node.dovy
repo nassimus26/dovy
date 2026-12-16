@@ -1604,12 +1604,22 @@ pub shared class ClusterDatabase(
 
     internal fun recordReplicas(range: Int, next: List<Int>, leaving: Int = 0, factor: Int = 0): Result<Unit, DbError> {
         let entry = RangeEntry(5, replicas = next, before = leaving, factor = factor)
-        let bytes = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
-        let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
-        if not reply.vote {
-            return Err(DbError(DbErrorKind.Io, "range $range did not record its new replicas: ${reply.error}"))
+        // Recording the same replicas twice changes nothing, so an outcome
+        // the leader could not learn (it copied the range past the entry)
+        // is proposed again rather than reported.
+        var tries = 0
+        while true {
+            let bytes = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
+            let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
+            if reply.vote {
+                return Ok(Unit)
+            }
+            tries += 1
+            if not reply.unknown or tries >= 5 {
+                return Err(DbError(DbErrorKind.Io, "range $range did not record its new replicas: ${reply.error}"))
+            }
+            sleep(50ms)
         }
-        return Ok(Unit)
     }
 
     // Keep `factor` replicas of the keys from `start` to `end` (null: the
