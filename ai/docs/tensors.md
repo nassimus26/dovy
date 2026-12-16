@@ -1,6 +1,6 @@
 # Tensors
 
-`Tensor<T>` is an n-dimensional array of `f32`, `f64`, `f16`, `bf16` or `Int`, in the `tensor` package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes.
+`Tensor<T>` is an n-dimensional array of `f32`, `f64`, `f16`, `bf16` or `Int`, in the `tensor` package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-512 or AVX2 and FMA lanes from the CPU the program is built for (`--cpu`, read through `Target.cpuHas`); `exp`, `tanh`, GELU and `softmax` of `f32` tensors run on vector polynomials.
 
 ## Making tensors
 
@@ -91,7 +91,7 @@ Tensors are values that cross fibers like any other: a product can run on anothe
 
 ## Planned
 
-> **Planned.** Tensors through the MLIR backend (the `dovy.tensor` and `dovy.kernel` dialects), with fusion of element-wise chains into their producers, ragged tensors, BLAS-class CPU kernels written in Dovy, and tensors on GPU devices ([GPU](gpu.md)). Shapes checked in types are a research item of the specification.
+> **Planned.** Tensors through the MLIR backend (the `dovy.tensor` and `dovy.kernel` dialects), with fusion of element-wise chains into their producers, ragged tensors, and tensors on GPU devices ([GPU](gpu.md)). Shapes checked in types are a research item of the specification.
 
 Every complete program on this page is also in the [AI and numerical computing guide](../../docs/13-ai-and-numbers.md), where the compiler's test suite runs it and checks its output.
 

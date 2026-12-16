@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Dovy side of the `learn` comparison: the models of scikit.py, with
+// the same parameters, fitted on the datasets it wrote (LEARN_DATA). One
+// line per model: its name, the median fit time of three in ms and its
+// score on the held-out rows.
+
+import tensor.{Tensor, loadNpy}
+import learn.{Estimator, LinearRegression, Ridge, LogisticRegression, DecisionTreeClassifier, DecisionTreeRegressor}
+import learn.{RandomForestClassifier, RandomForestRegressor, KMeans, accuracyScore, r2Score, adjustedRandScore}
+import os
+import time.{Instant}
+
+fun load(dir: String, name: String): Tensor<f64> {
+    match loadNpy<f64>("${dir}/${name}.npy") {
+        Ok(t) -> return t
+        Err(e) -> fail("cannot read ${name}: ${e}")
+    }
+}
+
+fun timed(name: String, make: () -> any Estimator, x: Tensor<f64>, y: Tensor<f64>, tx: Tensor<f64>, ty: Tensor<f64>, classify: Bool) {
+    var times: List<f64> = []
+    var model = make()
+    for _ in 0..<3 {
+        model = make()
+        let start = Instant.now()
+        model.fit(x, y)
+        times.add(start.elapsed().toSeconds() * 1000.0)
+    }
+    times.sort()
+    let p = model.predict(tx)
+    let score = if classify { accuracyScore(ty, p) } else { r2Score(ty, p) }
+    print("${name} ${times[1]} ${score}")
+}
+
+fun main() {
+    let dir = os.env("LEARN_DATA") ?? "target/learn-data"
+    let cx = load(dir, "cx")
+    let cy = load(dir, "cy")
+    let ctx = load(dir, "ctx")
+    let cty = load(dir, "cty")
+    let rx = load(dir, "rx")
+    let ry = load(dir, "ry")
+    let rtx = load(dir, "rtx")
+    let rty = load(dir, "rty")
+    timed("LinearRegression", { LinearRegression() }, rx, ry, rtx, rty, false)
+    timed("Ridge", { Ridge(alpha = 1.0) }, rx, ry, rtx, rty, false)
+    timed("LogisticRegression", { LogisticRegression(alpha = 1.0, maxIter = 200) }, cx, cy, ctx, cty, true)
+    timed("DecisionTreeClassifier", { DecisionTreeClassifier() }, cx, cy, ctx, cty, true)
+    timed("DecisionTreeRegressor", { DecisionTreeRegressor(maxDepth = 12) }, rx, ry, rtx, rty, false)
+    timed("RandomForestClassifier", { RandomForestClassifier(trees = 100) }, cx, cy, ctx, cty, true)
+    timed("RandomForestRegressor", { RandomForestRegressor(trees = 50, maxDepth = 12) }, rx, ry, rtx, rty, false)
+    let bx = load(dir, "bx")
+    let by = load(dir, "by")
+    var times: List<f64> = []
+    var km = KMeans(clusters = 6)
+    for _ in 0..<3 {
+        km = KMeans(clusters = 6)
+        let start = Instant.now()
+        km.fit(bx)
+        times.add(start.elapsed().toSeconds() * 1000.0)
+    }
+    times.sort()
+    var labels: List<f64> = []
+    for l in km.labels {
+        labels.add(f64(l))
+    }
+    print("KMeans ${times[1]} ${adjustedRandScore(by.toList(), labels)}")
+}

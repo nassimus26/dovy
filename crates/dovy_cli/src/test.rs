@@ -201,6 +201,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     // `--release` tests the optimized build (19.12), where
     // `@When(profile = "release")` holds (12.7).
     dovy_hir::facts::set_release(args.release);
+    crate::set_cpu_features(args.release, None);
     let deps = project::DepOptions { offline, dev: true, ..Default::default() };
     let tmp = std::env::temp_dir().join("dovy-test");
     let target = crate::targets::current();

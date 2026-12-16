@@ -2,7 +2,7 @@
 
 Responsiveness is part of layout, not a separate mechanism: every component lays itself out from the space its parent gives it, so the same component works on a phone, in a side panel of a desktop window, or in a split view.
 
-> **Planned.** Dovy-UI is specified ([chapter 30 of the specification](../../spec/30-user-interfaces.md)) and not built yet. The examples on this page show the toolkit as it is designed; they do not compile yet.
+> **Being built.** The core of Dovy-UI runs headless today: components, state, layout, focus, finding and acting on elements, and component tests ([Status](status.md)). Windows, drawing and the GPU come next. Examples on this page that use parts not built yet are marked in [Status](status.md).
 
 ## Constraints
 

@@ -248,6 +248,8 @@ pub shared class StreamObj() {
 
     pub get entriesAdded: Int = added
 
+    pub get nodeCount: Int = nodes.count
+
     pub get firstEntry: (StreamId, List<Bytes>)? = entries.first
 
     pub get lastEntry: (StreamId, List<Bytes>)? = entries.last

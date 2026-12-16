@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Three nodes in one process, each with its own cluster node: the slots
+// spread over Raft groups, clients sent to each slot's leader with
+// MOVED, and a leader lost while its data stays readable.
+
+import net.{TcpStream}
+import cluster
+import cluster.{Cluster, ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+
+internal fun soon(ready: () -> Bool, tries: Int = 400): Bool {
+    var n = 0
+    while n < tries {
+        if ready() {
+            return true
+        }
+        sleep(25ms)
+        n += 1
+    }
+    return false
+}
+
+internal value Ring(nodes: List<Cluster>, servers: List<CacheServer>)
+
+internal fun ring(name: String, count: Int = 3) : Ring {
+    let first = cluster.join(ClusterConfig(name = "$name-1")).ok() ?? fail("node 1")
+    let seed = "127.0.0.1:${first.node.port}"
+    var nodes = [first]
+    for i in 2..count {
+        nodes.add(cluster.join(ClusterConfig(name = "$name-$i", seeds = [seed])).ok() ?? fail("node $i"))
+    }
+    let all = nodes
+    assert soon({ all.all({ it.nodes().count == count }) })
+    var peers = List<RaftPeer>()
+    for i in 0..<count {
+        peers.add(RaftPeer(i + 1, nodes[i].node))
+    }
+    var servers = List<CacheServer>()
+    for i in 0..<count {
+        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0), RaftConfig(seed = i + 1)) {
+            Ok(s) -> s
+            Err(e) -> fail(e.detail)
+        }
+        servers.add(s)
+    }
+    let ss = servers
+    // Every node knows the layout, every address, and a leader of every group.
+    assert soon({ ss.all({ s ->
+        let l = s.link ?? return false
+        l.slots.ready() and l.slots.nodes().count == count and l.slots.groups().all({ l.leaderOf(it) != 0 })
+    }) })
+    return Ring(nodes, servers)
+}
+
+internal fun stopNode(r: Ring, i: Int) {
+    r.servers[i].close()
+    r.nodes[i].close()
+}
+
+// A client that follows MOVED, as redis-cli -c does.
+internal class Follower(let ring: Ring) {
+    var at = 0
+
+    fun call(words: List<String>): String {
+        var tries = 0
+        while tries < 150 {
+            let c = Client(TcpStream.connect("127.0.0.1", ring.servers[at].port).ok() ?? fail("connect"))
+            let got = c.call(words)
+            if got.startsWith("(error) MOVED ") {
+                let port = got.split(":").last ?? ""
+                var known = false
+                for i in 0..<ring.servers.count {
+                    if "${ring.servers[i].port}" == port {
+                        at = i
+                        known = true
+                    }
+                }
+                // Sent to a node that is gone: the cluster has not elected
+                // a new leader yet.
+                if not known {
+                    sleep(100ms)
+                }
+            } else if got.startsWith("(error) TRYAGAIN") or got.startsWith("(error) CLUSTERDOWN") {
+                sleep(50ms)
+            } else {
+                return got
+            }
+            tries += 1
+        }
+        return "gave up"
+    }
+}
+
+test "a cluster sends clients to each slot's leader, and keeps the data of a lost leader" {
+    let r = ring("cache-ring")
+    let c = Follower(r)
+    let direct = Client(TcpStream.connect("127.0.0.1", r.servers[0].port).ok() ?? fail("connect"))
+    assert direct.call(["CLUSTER", "KEYSLOT", "user:{42}:name"]) == "(integer) ${keySlot("42".bytes())}"
+    assert keySlot("123456789".bytes()) == 12739
+    assert direct.call(["CLUSTER", "INFO"]).contains("cluster_state:ok")
+    assert direct.call(["MSET", "a", "1", "b", "2"]).startsWith("(error) CROSSSLOT")
+    assert direct.call(["SELECT", "1"]).contains("not allowed in cluster mode")
+    for i in 0..<30 {
+        assert c.call(["SET", "key$i", "v$i"]) == "OK"
+    }
+    assert c.call(["MSET", "{u}a", "1", "{u}b", "2"]) == "OK"
+    assert c.call(["INCRBY", "{u}a", "41"]) == "(integer) 42"
+    assert c.call(["RPUSH", "list", "x", "y", "z"]) == "(integer) 3"
+    for i in 0..<30 {
+        assert c.call(["GET", "key$i"]) == "\"v$i\""
+    }
+    // The replicas applied the same writes.
+    let slot = keySlot("list".bytes())
+    let group = (r.servers[0].link ?? fail("link")).slots.groupOf(slot)
+    let leader = (r.servers[0].link ?? fail("link")).leaderOf(group)
+    assert leader > 0
+    let ss = r.servers
+    assert soon({ ss.all({ s -> s.store.keysInSlot(0, slot, 0).count == 1 }) })
+    // The group's leader is lost: another replica leads, with the data.
+    stopNode(r, leader - 1)
+    let rest = Ring(r.nodes.filter { it !== r.nodes[leader - 1] }, r.servers.filter { it !== r.servers[leader - 1] })
+    let c2 = Follower(rest)
+    assert c2.call(["LRANGE", "list", "0", "-1"]) == "[\"x\", \"y\", \"z\"]"
+    assert c2.call(["GET", "{u}a"]) == "\"42\""
+    assert c2.call(["RPUSH", "list", "w"]) == "(integer) 4"
+    for s in rest.servers {
+        s.close()
+    }
+    for n in rest.nodes {
+        n.close()
+    }
+}
