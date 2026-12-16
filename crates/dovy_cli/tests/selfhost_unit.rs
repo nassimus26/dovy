@@ -2652,6 +2652,14 @@ fn dovyc_manages_migrations_as_dovy_does() {
     write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
     let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    // The standard library's SQL uses `crypto`: its runtime too.
+    write(
+        &hello,
+        "sealed.dovy",
+        "import crypto\n\nfun main() {\n    print(crypto.sha256(Bytes.of([u8(1)])).count)\n}\n",
+    );
+    let built = Command::new(&rust).args(["build", "sealed.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let first = "create table todos (id integer primary key, title text not null);\n";
     for who in ["rust", "dovy"] {
         let at = base.join(who);
