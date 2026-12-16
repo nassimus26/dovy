@@ -1,6 +1,6 @@
 # Replicating between databases
 
-> Status: `create replication` runs (package `dovydb_replicate`, 2026-12-16): whole tables, columns, computed columns, filters, joins and groups, to another Dovy-DB database in the same program or to a Dovy-DB or PostgreSQL server; exactly once through crashes of either side (a kill -9 loop in `dovydb_stress replicate`) and through backups restored on either side; rows that fail stop it or are quarantined (`on_row_error`). Publications and subscriptions run between Dovy-DB databases over PostgreSQL's logical replication protocol (`pgoutput`, the server started with `PgServer.start(db, replication = { Publisher() })`), with the subscriber's select run at the source; a subscriber's select reads one publication, row by row (joins of publications come later). Still being built: PostgreSQL's own `CREATE SUBSCRIPTION` and Debezium against Dovy-DB (they also read PostgreSQL's catalog), `@Replicated` and `@Published`, the retention limits and the Dovy-Stream target. [Status](status.md) keeps the list.
+> Status: `create replication` runs (package `dovydb_replicate`, 2026-12-16): whole tables, columns, computed columns, filters, joins and groups, to another Dovy-DB database in the same program or to a Dovy-DB or PostgreSQL server; exactly once through crashes of either side (a kill -9 loop in `dovydb_stress replicate`) and through backups restored on either side; rows that fail stop it or are quarantined (`on_row_error`). Publications and subscriptions run between Dovy-DB databases over PostgreSQL's logical replication protocol (`pgoutput`, the server started with `PgServer.start(db, replication = { Publisher() })`), with the subscriber's select run at the source; a subscriber's select reads one publication, row by row (joins of publications come later). A replication can also write a Dovy-Stream (or Kafka) topic, one record per key, each batch one Kafka transaction with its state (package `dovydb_replicate_stream`). `@Replicated` and `@Published` declare both sides on types, checked against each other at compile time. Still being built: PostgreSQL's own `CREATE SUBSCRIPTION` and Debezium against Dovy-DB (they also read PostgreSQL's catalog), joins of publications in a subscription, the retention limits, and, for `@Replicated`, altering the subscription when the type changed, the `maxLag` health check and `dovy db contracts pull`. [Status](status.md) keeps the list.
 
 A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy. Dovy-DB does this once, inside the database: a **replication** keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.
 
@@ -257,15 +257,36 @@ Subscriptions travel over **PostgreSQL's logical replication protocol**, on the 
 
 How Dovy-DB's model maps onto it: a publication version is a PostgreSQL publication named `<name>_v<version>`, its key the replica identity; a commit token is the LSN (the token itself, as a 64-bit position, so it only grows); a batch is one `Begin` ... `Commit`, holding the rows the recomputation found, sent as `Insert` for a new key, `Update` for a changed row and `Delete` for a key that left; a slot is a PostgreSQL logical replication slot (`pg_create_logical_replication_slot`, `pg_replication_slots` list them). A Dovy-DB source sends results, so a subscriber never sees a source table's own rows, only the publication's.
 
-For one source and many consumers, or consumers that want to read again from the start, a replication's target can also be **a Dovy-Stream topic** (Kafka's protocol): `to 'dovy-stream://broker:9092' into topic customers_v1`. Each changed key is one record keyed by it (a deleted key a tombstone), written with Kafka's transactions together with the token, so each batch appears once; the topic is compacted, so it always holds the whole current result, and any Kafka consumer can rebuild a copy from it.
-
-## Declared in Dovy: `@Replicated`
-
-The consuming service can declare its subscription in its own code instead of in SQL: the row type it reads is the definition. Its fields are the columns kept, `@Id` is the key, and a field computed from the publication's columns says how with `@Computed`:
+For one source and many consumers, or consumers that want to read again from the start, a replication's target can also be **a Dovy-Stream topic**, or a topic of any Kafka cluster (Kafka's protocol): `to 'dovy-stream://broker:9092' into topic customers_v1 as select ...` (or `kafka://`). Each key of the result is one record of the topic, keyed by the key's columns as JSON (the value alone for a one-column key, an array for several), its value the row as a JSON object; a key that leaves the result is a tombstone. The topic is created compacted (`with (partitions = n)` for more than one partition), so it always holds the whole current result, and any Kafka consumer can rebuild a copy from it. What the replication holds (its token, phase, columns and quarantined rows) is kept in the compacted topic `dovy_replication_state`, and each batch is **one Kafka transaction** holding both its records and its state: a `read_committed` consumer sees a batch whole or not at all, and a replication restarted after a crash goes on from the state of the last committed transaction, so no change is lost and none appears twice. The producer's `transactional.id` is `dovy-replication-<name>`, so a second program running the same replication fences the first. The topic target is in a package of its own, `dovydb_replicate_stream`, so that only programs that use it link librdkafka:
 
 ```dovy
+import dovydb_replicate.{Replications}
+import dovydb_replicate_stream.{streamTargets}
+
+let running = Replications.start(db, kinds = streamTargets())?
+```
+
+## Declared in Dovy: `@Replicated` and `@Published`
+
+Both sides can declare their part in their own code instead of in SQL, on the types they read and write, and the compiler checks one against the other.
+
+The **owner** declares each publication version on the type that describes it: its fields are the publication's columns, `@Id` its key, and its rows those of `query`, or of the type's `@Table` when there is no query (then checked against the owner's migrations, when it has some):
+
+```dovy
+@Published("customers", version = 1)
+@Table("accounts")
+value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active: Bool)
+```
+
+The owner ships these types as a package of its own, its **contracts** (`accounts-contracts`), versioned like any package. A consumer depends on a version of it, as a typed API client depends on an API's description: the compiler needs the publication's contract, never the source's schema.
+
+The **consumer** declares its copy on the row type it reads: its fields are the columns kept, `@Id` is the key, and a field computed from the publication's columns says how with `@Computed`:
+
+```dovy
+import accounts_contracts.{CustomerV1}
+
 @Table("customers")
-@Replicated(from = "accounts", publication = "customers", version = 1, where = "active", maxLag = 5s)
+@Replicated(from = "accounts", publication = "customers", version = 1, filter = "active", maxLag = 5s)
 value BillingCustomer(
     @Id id: Int,
     name: String,
@@ -274,20 +295,27 @@ value BillingCustomer(
 )
 
 @Repository
-trait BillingCustomers : sql.Crud<BillingCustomer, Int> {
+trait BillingCustomers : sql.Repository<BillingCustomer, Int> {
+    fun findById(id: Int): Result<BillingCustomer?>
     fun findByCity(city: String): Result<List<BillingCustomer>>
 }
 ```
 
-`from` names a database of the program's configuration ([24.3](../../spec/24-conveniences.md), `db.accounts.url`). The compiler needs the publication's contract, not the source's schema, and gets it the way a typed API client gets an API's description: `dovy db contracts pull accounts` asks the source for the publications the program's role may subscribe to and writes them to `contracts/accounts.toml` in the project (names, versions, keys, columns and types), which is committed like a lock file. An owning service can also ship its contracts as a package of its own, so consumers depend on a version of it. `dovy db contracts check` tells whether the running source still offers every version the program uses.
-
 What the compiler checks, so a mistake is an error in the editor and not a failed subscription in production:
 
-- **The publication exists** in the contract, at that version, and every column named in `@Computed`, `where`, `query` or a field is one of its columns.
-- **The fields against the result.** Each field must be a column of the result with a type that holds it (a nullable field for a nullable column), and `@Id` must be the publication's key or columns that keep it unique.
-- **Read-only rows.** The rows of a `@Replicated` type are written by its subscription only, so `insert`, `update`, `save` and `delete` of its repository, and SQL in `@Query` that writes its table, are compile errors. Reading, derived queries and relations work as for any table.
+- **The publication exists**: some `@Published` type of the program or its packages declares it, at that version. Otherwise: "`BillingCustomer` copies the publication `customers` version 2 of `accounts`, which no `@Published("customers", version = 2)` type of this program declares: depend on the package of `accounts`'s contracts".
+- **Every column read is offered.** Each field is a column of the publication (`placedAt` and `placed_at` are the same column), and every column named in `@Computed` or in `filter` is one, with the nearest name suggested when it is not.
+- **The types agree.** A field has the type of its column, and a column that may be null needs a nullable field.
+- **The key is the publication's.** The `@Id` fields are the publication's key, so each row of the copy is one row of the publication.
+- **Read-only rows.** The rows of a `@Replicated` type are written by its subscription only: its repositories extend `sql.Repository<T, K>`, which reads, and not `Crud`, and an `@Query` that inserts, updates or deletes is a compile error. Reading and derived queries work as for any table.
 
-At startup, the program creates its subscription, or changes it when the type changed (`create subscription if not exists`, then `alter subscription ... as select ...`, which resyncs the copy). Its health check (24.7) reports it down while its lag passes `maxLag`, and `replicationOf<BillingCustomer>()` gives its status. The owner's side declares a publication the same way, on the type that describes it: `@Published("customers", version = 1)` on a value whose fields are the publication's columns, with its query, checked against the owner's own schema.
+Each type gets a function that writes its SQL: `customerV1Publication()` gives the owner's `create publication customers version 1 (key id) as select id, name, email, city, active from accounts`, and `billingCustomerSubscription(url, options)` the consumer's `create subscription if not exists customers_from_accounts from '<url>' publication customers version 1 into customers (key id) as select id, name, lower(email) as email, city from customers where active with (<options>)`. The program runs it at startup, with the URL of `from` in its configuration ([24.3](../../spec/24-conveniences.md), `db.accounts.url`):
+
+```dovy
+session.execute(billingCustomerSubscription(config.db.accounts.url, "password_from = 'env:ACCOUNTS_SYNC_PASSWORD'"))?
+```
+
+Still to come: the program changing its subscription when the type changed (`alter subscription ... as select ...`), the health check (24.7) reporting it down while its lag passes `maxLag`, `replicationOf<BillingCustomer>()`, and `dovy db contracts pull accounts`, which will write the contracts package from a running source.
 
 ## Two examples, end to end
 
@@ -317,7 +345,7 @@ or, in the catalogue's Dovy code:
 value ProductV1(@Id id: Int, sku: String, name: String, priceCents: Int, stock: Int)
 ```
 
-In the **shop** service, the consumer pulls the contract once (`dovy db contracts pull catalogue`, which writes `contracts/catalogue.toml`), then subscribes, keeping every column:
+In the **shop** service, the consumer depends on the catalogue's contracts package (where `ProductV1` is), then subscribes, keeping every column:
 
 ```sql
 -- shop database (consumer)
@@ -328,7 +356,7 @@ create subscription products_from_catalogue
   with (password_from = 'env:CATALOGUE_SYNC_PASSWORD');
 ```
 
-or declares it on the type it reads, which the compiler checks against `contracts/catalogue.toml`:
+or declares it on the type it reads, which the compiler checks against `ProductV1`:
 
 ```dovy
 @Table("products")
@@ -336,12 +364,12 @@ or declares it on the type it reads, which the compiler checks against `contract
 value Product(@Id id: Int, sku: String, name: String, priceCents: Int, stock: Int)
 
 @Repository
-trait Products : sql.Crud<Product, Int> {
+trait Products : sql.Repository<Product, Int> {
     fun findBySku(sku: String): Result<Product?>
 }
 ```
 
-What happens: the subscription backfills `products` in the shop database, then each commit of the catalogue that changes a product reaches it, in order, once. `update products set stock = 0 where id = 7` on the catalogue becomes one `Update` of row 7 in the shop; a change of `supplier_cost_cents` sends nothing, since no published column changed. `products.insert(...)` in the shop's code does not compile: those rows belong to the subscription.
+What happens: the subscription backfills `products` in the shop database, then each commit of the catalogue that changes a product reaches it, in order, once. `update products set stock = 0 where id = 7` on the catalogue becomes one `Update` of row 7 in the shop; a change of `supplier_cost_cents` sends nothing, since no published column changed. A repository of `Product` that extends `sql.Crud` does not compile: those rows belong to the subscription.
 
 ### A combination of tables: the shipping view of orders
 
@@ -393,8 +421,7 @@ or, in the shipping service's Dovy code:
 @Table("parcels")
 @Replicated(
     from = "orders", publication = "shippable_orders", version = 1,
-    where = "status = 'paid' and country is not null",
-    onRowError = RowError.Quarantine, maxLag = 5s,
+    filter = "status = 'paid' and country is not null", maxLag = 5s,
 )
 value Parcel(
     @Id orderId: Int,
