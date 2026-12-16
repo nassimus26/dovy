@@ -97,6 +97,9 @@ internal enum PartCommand {
     Tier(segment: Segment)
     // A transaction marker with its transaction's serial (`TxnState.ended`).
     Marker(batch: Bytes, now: Int, serial: Int)
+    // Snapshot the partition now: a node's Raft logs are past their budget
+    // and this partition holds some of it (`settleLogs`).
+    Settle
 }
 
 // A broker's address, as clients reach it.
@@ -824,6 +827,10 @@ internal fun applyPart(b: Broker, link: Replication, c: Committed): Bytes {
         }
         Tier(segment) -> {
             _ = part.recordTiered(segment, [applied])
+            return encodeAppended([Appended(ERR_NONE, -1, part.logStart)])
+        }
+        Settle -> {
+            _ = b.db.applyWrites([applied])
             return encodeAppended([Appended(ERR_NONE, -1, part.logStart)])
         }
     }
