@@ -200,6 +200,10 @@ internal class Foreign(pub kind: String, pub name: String, pub source: String) {
     pub var sha256: String? = null
     pub var requires: List<String> = []
     pub var artifacts: List<Artifact> = []
+    // In the lock file of a workspace (12.6): the member the artifact
+    // was pinned for, by its path from the workspace's root. Members pin
+    // their foreign artifacts each for itself.
+    pub var member: String = ""
 
     // The artifact for `target`, or the one for every target.
     pub fun artifact(target: String): Artifact? {
@@ -236,6 +240,7 @@ internal fun parseForeign(text: String): Result<List<Foreign>, String> {
         let name = stringOf(memberOf(t, "name")) ?? return Err("dovy.lock: a foreign artifact has no name")
         let source = stringOf(memberOf(t, "source")) ?? return Err("dovy.lock: a foreign artifact has no source")
         let f = Foreign(kind, name, source)
+        f.member = stringOf(memberOf(t, "member")) ?? ""
         f.version = stringOf(memberOf(t, "version"))
         f.tag = stringOf(memberOf(t, "tag"))
         f.branch = stringOf(memberOf(t, "branch"))
@@ -285,6 +290,9 @@ internal fun writeForeign(entries: List<Foreign>): String {
         if c == 0 {
             c = compareBytes(a.source, b.source)
         }
+        if c == 0 {
+            c = compareBytes(a.member, b.member)
+        }
         c
     }
     var out = StringBuilder()
@@ -293,6 +301,7 @@ internal fun writeForeign(entries: List<Foreign>): String {
         field(out, "kind", f.kind)
         field(out, "name", f.name)
         field(out, "source", f.source)
+        field(out, "member", if f.member == "" then null else f.member)
         field(out, "version", f.version)
         field(out, "tag", f.tag)
         field(out, "branch", f.branch)

@@ -259,7 +259,7 @@ that compares their dumps.
    Dovy-DB's projects. It runs as `dovyc test` in a project with
    `DOVY_STD`, `DOVY_PRELUDE` and `DOVY_RUNTIME_DIR` set (or `--std`,
    `--prelude`, `--runtime`). Workspaces too (`--group`, `-p`, a virtual
-   root testing its members; `check` over the members as well; `build` and `check` run the members in parallel as children named with the hidden `--member`, `compiler/src/members.dovy` = `members.rs`; the shared `~/.dovy` is locked by `driver/cachelock.dovy` = `cachelock.rs`; `compiler/src/driver/workspace.dovy`, a port
+   root testing its members; `check` over the members as well; `build` and `check` run the members in parallel as children named with the hidden `--member`, `compiler/src/members.dovy` = `members.rs`; the shared `~/.dovy` is locked by `driver/cachelock.dovy` = `cachelock.rs`; members keep one build cache at the workspace root (`cache_dir` in main.rs, `cacheDir` in build.dovy) and one `dovy.lock` there (`lockfile.rs` + `workspace_graph` in project.rs = `driver/lockfile.dovy` + `workspaceGraph` in resolve.dovy; every reader and writer of a lock file goes through `lockfile::read|write|path`, `readLockOf|writeLockOf|lockPathOf`, which give a member its own view; test `dovyc_keeps_one_lock_file_for_a_workspace_as_dovy_does`); `compiler/src/driver/workspace.dovy`, a port
    of `dovy_pkg::workspace`). Its gap: TeamCity results are printed when the run ends, because `os.run`
    gives a program's output only once it has finished (std has no
    streaming process API yet). Hidden helpers for comparing: `dovy unit
@@ -975,10 +975,23 @@ that compares their dumps.
    members, `__consumer_offsets` is listed (internal). Dovy-DB compaction
    streams (`mergeNewest`, size-tiered `compactTiers`) and large partitions'
    snapshots list their batches for replicas to pull (`stream.batches`).
-   How to run the suites: memory note dovy-stream.md. Left: throughput
-   (franz-go's default 500,000 records per chain is CPU-bound on a 4-core
-   box; ~40% of broker CPU is the runtime's carrier spinning), benchmarks
-   against Kafka (in the cloud).
+   franz-go's whole suite then passed at its default 500,000 records per
+   chain (12 min) after more fixes: Raft logs within a node-wide budget
+   (`StreamOptions.raftLogBudget`, `snapshotBytes`), group logs synced side
+   by side each round (`fs.File.dataSync()` -> `DataSync`,
+   `LogStore.dataSync`), applier lanes that never block the Raft loop
+   (`LANE_CAPACITY`), a leader that serves a partition or coordinates only
+   once it applied every command before its term (`RaftService.readyAt`,
+   `Replication.serves`), `Groups.reset` keeping groups newer than their
+   records, `submit` retrying on a stale leader book. How to run the
+   suites: memory note dovy-stream.md. Benchmark against Kafka 4.4.0
+   (16 Dec, `bench/stream`: kafka.sh, dovy.sh, run.sh, chart.py; summary in
+   `bench/results/2026-12-16-stream-vs-kafka-linux-x64.json`, chart on
+   ecosystem.html#stream): producers at 5 to 18% of Kafka and slowing as
+   the store grows (even one node with `--no-sync`), consumers 55 to 97%.
+   Left (5.3 at 95%): find and fix that producer slowdown (single node, so
+   not Raft; ~40% of broker CPU was the runtime's carrier spinning), then
+   rerun the benchmark; finish the docs.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files

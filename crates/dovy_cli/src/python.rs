@@ -173,8 +173,7 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
     let python = pin.as_ref().map_or_else(|| PathBuf::from(interpreter()), Pinned::python);
     let version = python_output(&python, &["-c", "import sys; print('%d.%d' % sys.version_info[:2])"])
         .map_err(|e| format!("[python-dependencies] needs Python: {e}"))?;
-    let lock_path = root.join("dovy.lock");
-    let old = std::fs::read_to_string(&lock_path).unwrap_or_default();
+    let old = crate::lockfile::read(root).unwrap_or_default();
     let foreign = dovy_pkg::lock::parse_foreign(&old)?;
     let mut pins: Vec<Foreign> = foreign.iter().filter(|f| f.kind == "python").cloned().collect();
     let mut asked: Vec<String> = all.iter().map(requested).collect();
@@ -236,7 +235,7 @@ pub fn environment_for(root: &Path, graph: &Graph, opts: &DepOptions, target: &s
         entries.extend(pins.iter().cloned());
         let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &entries);
         if new != old {
-            std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+            crate::lockfile::write(root, &new)?;
         }
     }
     // What the target installs: each package with its wheel's hash.
@@ -1429,8 +1428,7 @@ pub fn pinned(root: &Path, graph: &Graph, opts: &DepOptions, target: &str) -> Re
         .ok_or_else(|| format!("[python] version = \"{version}\": dovy provides no interpreter for {target}"))?;
     let source = std::env::var("DOVY_PYTHON_SOURCE").unwrap_or_else(|_| STANDALONE.to_string());
     let source = source.trim_end_matches('/').to_string();
-    let lock_path = root.join("dovy.lock");
-    let old = std::fs::read_to_string(&lock_path).unwrap_or_default();
+    let old = crate::lockfile::read(root).unwrap_or_default();
     let mut foreign = dovy_pkg::lock::parse_foreign(&old)?;
     let at = foreign.iter().position(|f| f.kind == "interpreter" && f.name == "cpython");
     let matches =
@@ -1484,7 +1482,7 @@ pub fn pinned(root: &Path, graph: &Graph, opts: &DepOptions, target: &str) -> Re
             }
             let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);
             if new != old {
-                std::fs::write(&lock_path, new).map_err(|e| format!("cannot write dovy.lock: {e}"))?;
+                crate::lockfile::write(root, &new)?;
             }
             (file, full)
         }

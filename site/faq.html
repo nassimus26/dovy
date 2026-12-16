@@ -214,7 +214,7 @@
     <div class="wrap">
       <span class="kicker">Type hierarchy</span>
       <h2>One tool for each job a hierarchy does</h2>
-      <p class="pitch">In most object-oriented languages, <code>extends</code> and <code>implements</code> do several jobs at once: sharing a contract, sharing code, sharing state and listing cases. Dovy gives each job its own tool, keeps one superclass per class, and makes every clash between two parents a compile error until you choose.</p>
+      <p class="pitch">In most object-oriented languages, <code>extends</code> and <code>implements</code> do several jobs at once: sharing a contract, sharing code, sharing state and listing cases. Dovy gives each job its own tool, keeps one superclass per class, makes every clash between two parents a compile error until you choose, and keeps every member private until you open it.</p>
       <div class="split">
         <ul class="vs vs-tight">
           <li><strong>A contract</strong><span><code>trait</code>, with required and default methods. It replaces both Java's <code>interface</code> and its <code>abstract class</code>.</span></li>
@@ -222,6 +222,7 @@
           <li><strong>Specializing a class</strong><span><code>open class</code>, at most one per class. Classes and methods are final unless <code>open</code>, and overriding needs <code>override</code>.</span></li>
           <li><strong>Reusing several classes</strong><span>Delegation: <code>Drivable by engine, Playable by radio</code>. Each part keeps its own state and <code>self</code>.</span></li>
           <li><strong>A closed set of cases</strong><span><code>enum</code> with data, and <code>match</code> checks every case.</span></li>
+          <li><strong>Hiding</strong><span>Everything is private unless it says <code>pub</code>, <code>internal</code> or <code>protected</code>, and <code>pub(read) var</code> is read outside, changed only inside.</span></li>
           <li><strong>Types you didn't write</strong><span><code>extend Int : Describe { }</code> adds a trait to an existing type.</span></li>
         </ul>
         <div class="code-card">
@@ -262,6 +263,8 @@ extend Int : Describe {
           <tr><th scope="row">Add an interface to a type you didn't write</th><td class="y"><code>extend T : Trait</code></td><td class="y">Implicit</td><td class="y"><code>impl</code></td><td class="n">No</td><td class="n">No</td><td class="p">Duck typing</td><td class="n">No</td><td class="y">Extension</td></tr>
           <tr><th scope="row">Closed set of cases, checked by match</th><td class="y"><code>enum</code> with data</td><td class="n">No</td><td class="y"><code>enum</code></td><td class="y">Sealed</td><td class="y">Sealed class</td><td class="p">Not checked</td><td class="p"><code>variant</code></td><td class="y"><code>enum</code></td></tr>
           <tr><th scope="row">Final unless opened</th><td class="y">Yes</td><td class="n">No classes</td><td class="n">No classes</td><td class="n">No</td><td class="y">Yes</td><td class="n">No</td><td class="p">Methods only</td><td class="n">No</td></tr>
+          <tr><th scope="row">Members private by default</th><td class="y">Yes</td><td class="p">By case</td><td class="y">Yes</td><td class="p">Package</td><td class="n">Public</td><td class="n">Public</td><td class="p"><code>class</code> only</td><td class="p">Module</td></tr>
+          <tr><th scope="row">Read-only from outside, writable inside</th><td class="y"><code>pub(read) var</code></td><td class="n">Getter</td><td class="n">Getter</td><td class="n">Getter</td><td class="y"><code>private set</code></td><td class="p"><code>@property</code></td><td class="n">Getter</td><td class="y"><code>private(set)</code></td></tr>
           </tbody>
         </table>
       </div>

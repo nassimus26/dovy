@@ -71,6 +71,17 @@ pub fn find(dir: &Path) -> Result<Option<Workspace>, String> {
     Ok(None)
 }
 
+/// The root of the workspace whose member the project at `project` is,
+/// or which it is itself: where its members keep one build cache.
+pub fn root_of(project: &Path) -> Option<PathBuf> {
+    let ws = find(project).ok()??;
+    if ws.root == project {
+        return Some(ws.root);
+    }
+    let members = ws.members().ok()?;
+    members.iter().any(|m| m == project).then_some(ws.root)
+}
+
 /// Whether the manifest at `dir` is a workspace without a package of its
 /// own.
 pub fn is_virtual(dir: &Path) -> bool {

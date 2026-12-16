@@ -7,7 +7,6 @@
 // libraries built from source and the Python environment move with them,
 // and what changed in the lock file is said on standard error.
 
-import fs
 
 // The version or commit a lock entry names.
 fun lockedAt(l: Locked): String = l.version ?? l.commit ?? ""
@@ -25,8 +24,7 @@ fun foreignLabel(f: Foreign): String {
 // Update the project around `start`; `names` empty for every package.
 pub fun updateProject(start: String, names: List<String>, offline: Bool): Result<Unit, String> {
     let root = findRoot(start)?
-    let lockPath = joinPath(root, "dovy.lock")
-    let text = fs.readText(lockPath).ok()
+    let text = readLockOf(root)
     let before: List<Locked>? = if text != null then parseLock(text)? else null
     let foreignBefore: List<Foreign> = if text != null then parseForeign(text)? else []
     let how = Fetching()
@@ -42,7 +40,7 @@ pub fun updateProject(start: String, names: List<String>, offline: Bool): Result
     }
     cLibraries(root, cDeps, how)?
     pyEnvironment(root, g, offline, names, hostTargetName())?
-    let after = fs.readText(lockPath).ok() ?? ""
+    let after = readLockOf(root) ?? ""
     for f in parseForeign(after)? {
         var found: Foreign? = null
         for o in foreignBefore {
