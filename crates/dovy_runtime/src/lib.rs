@@ -1586,6 +1586,56 @@ const CRC32C: [[u32; 256]; 8] = {
     t
 };
 
+// Whether the CPU computes CRC-32C itself (SSE 4.2's `crc32`), asked once.
+#[cfg(target_arch = "x86_64")]
+fn crc32c_hw_available() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering};
+    static KNOWN: AtomicU8 = AtomicU8::new(0);
+    match KNOWN.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            // SAFETY: `cpuid` leaf 1 exists on every x86-64 CPU.
+            let ecx = unsafe { core::arch::x86_64::__cpuid(1) }.ecx;
+            let has = ecx & (1 << 20) != 0;
+            KNOWN.store(if has { 1 } else { 2 }, Ordering::Relaxed);
+            has
+        }
+    }
+}
+
+// CRC-32C of `bytes` from the inverted state `c`, eight bytes per
+// instruction.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.2")]
+unsafe fn crc32c_sse42(c: u32, bytes: &[u8]) -> u32 {
+    use core::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
+    let mut c = c as u64;
+    let mut chunks = bytes.chunks_exact(8);
+    for w in &mut chunks {
+        c = _mm_crc32_u64(c, u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
+    }
+    let mut c = c as u32;
+    for &b in chunks.remainder() {
+        c = _mm_crc32_u8(c, b);
+    }
+    c
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
+unsafe fn crc32c_arm(c: u32, bytes: &[u8]) -> u32 {
+    use core::arch::aarch64::{__crc32cb, __crc32cd};
+    let mut c = c;
+    let mut chunks = bytes.chunks_exact(8);
+    for w in &mut chunks {
+        c = __crc32cd(c, u64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
+    }
+    for &b in chunks.remainder() {
+        c = __crc32cb(c, b);
+    }
+    c
+}
+
 /// The CRC-32C of a list of bytes, continuing from `seed` (0 to start).
 ///
 /// # Safety
@@ -1599,6 +1649,19 @@ pub unsafe extern "C" fn dovy_rt_crc32c(block: *const u8, seed: i64) -> i64 {
         unsafe { core::slice::from_raw_parts(block.add(32), *(block.add(16) as *const i64) as usize) }
     };
     let mut c = !(seed as u32);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crc32c_hw_available() {
+            // SAFETY: the CPU reports SSE 4.2, checked just above.
+            return (!unsafe { crc32c_sse42(c, bytes) }) as i64;
+        }
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
+    {
+        // SAFETY: the target has the CRC instructions.
+        return (!unsafe { crc32c_arm(c, bytes) }) as i64;
+    }
+    #[allow(unreachable_code)]
     let mut chunks = bytes.chunks_exact(8);
     for w in &mut chunks {
         let lo = u32::from_le_bytes([w[0], w[1], w[2], w[3]]) ^ c;

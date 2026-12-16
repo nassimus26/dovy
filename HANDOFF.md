@@ -975,10 +975,30 @@ that compares their dumps.
    members, `__consumer_offsets` is listed (internal). Dovy-DB compaction
    streams (`mergeNewest`, size-tiered `compactTiers`) and large partitions'
    snapshots list their batches for replicas to pull (`stream.batches`).
-   How to run the suites: memory note dovy-stream.md. Left: throughput
-   (franz-go's default 500,000 records per chain is CPU-bound on a 4-core
-   box; ~40% of broker CPU is the runtime's carrier spinning), benchmarks
-   against Kafka (in the cloud).
+   franz-go's whole suite then passed at its default 500,000 records per
+   chain (12 min) after more fixes: Raft logs within a node-wide budget
+   (`StreamOptions.raftLogBudget`, `snapshotBytes`), group logs synced side
+   by side each round (`fs.File.dataSync()` -> `DataSync`,
+   `LogStore.dataSync`), applier lanes that never block the Raft loop
+   (`LANE_CAPACITY`), a leader that serves a partition or coordinates only
+   once it applied every command before its term (`RaftService.readyAt`,
+   `Replication.serves`), `Groups.reset` keeping groups newer than their
+   records, `submit` retrying on a stale leader book. How to run the
+   suites: memory note dovy-stream.md. Benchmark against Kafka 4.4.0
+   (16 Dec, `bench/stream`: kafka.sh, dovy.sh, run.sh, chart.py; summary in
+   `bench/results/2026-12-16-stream-vs-kafka-linux-x64.json`, chart on
+   ecosystem.html#stream). First run: producers 5 to 18% of Kafka and
+   slowing as the store grew; perf showed Dovy-DB merging tables inside
+   the write path (`Db.flush` -> `compactTiers`) and software CRC-32C.
+   Fixed: `dovy_rt_crc32c` uses SSE 4.2 / Arm CRC; `dovy-stream` opens its
+   DB with `Options(memtableBytes = 64 MiB, maxTables = 10)`; Raft's
+   FileLog CRC uses `Bytes.crc32c()` (was a byte loop, a third of a
+   leader's CPU). Rerun: one node producers 33 to 79% of Kafka; three
+   nodes 23 to 47%; consumers 74% (one node) and 108% (three); the third
+   three-node run still slows during big inline merges. Now ~45% of a
+   leader's CPU is fiber parking and context switches (runtime). Left (5.3 at 95%): merge tables off the write
+   path (a background fiber reopening tables by path; Sst objects can't be
+   shared), the per-record cost on a cluster, finish the docs.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files

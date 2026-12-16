@@ -29,6 +29,36 @@ pub enum DbAction {
         #[arg(default_value = "update schema")]
         name: String,
     },
+    /// The publications another database offers this program (24.6).
+    Contracts {
+        #[command(subcommand)]
+        action: ContractsAction,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum ContractsAction {
+    /// Write `contracts/<name>`, a package with one `@Published` type per
+    /// publication version the source offers this program's role.
+    Pull {
+        /// The source's name, as `from` of `@Replicated` gives it.
+        name: String,
+        /// `postgresql://role@host:port/database`.
+        #[arg(long)]
+        url: String,
+        /// The environment variable holding the role's password.
+        #[arg(long)]
+        password_env: Option<String>,
+    },
+    /// Tell whether the source still offers every version `contracts/<name>`
+    /// holds, with the same columns.
+    Check {
+        name: String,
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        password_env: Option<String>,
+    },
 }
 
 fn root() -> Result<PathBuf, String> {
@@ -65,7 +95,104 @@ pub fn run(action: &DbAction) -> Result<(), String> {
         DbAction::Status => status(&root),
         DbAction::Queries => queries(&root),
         DbAction::Diff { name } => diff(&root, name),
+        DbAction::Contracts { action: ContractsAction::Pull { name, url, password_env } } => {
+            let text = contracts(name, url, password_env.as_deref())?;
+            let dir = root.join("contracts").join(name);
+            std::fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+            let package = contracts_package(name);
+            std::fs::write(dir.join("dovy.toml"), format!(
+                "# The publications `{name}` offers this program, written by\n# `dovy db contracts pull {name}`: pull again to update.\n[package]\nname = \"{package}\"\nversion = \"0.1.0\"\n"
+            )).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join("src").join("lib.dovy"), &text.0).map_err(|e| e.to_string())?;
+            println!("wrote contracts/{name}: {} publication version(s); depend on it with `{package} = {{ path = \"contracts/{name}\" }}`", text.1);
+            Ok(())
+        }
+        DbAction::Contracts { action: ContractsAction::Check { name, url, password_env } } => {
+            let (now, _) = contracts(name, url, password_env.as_deref())?;
+            let path = root.join("contracts").join(name).join("src").join("lib.dovy");
+            let held = std::fs::read_to_string(&path).map_err(|_| format!("there is no contracts/{name}: run `dovy db contracts pull {name}` first"))?;
+            let offered: Vec<&str> = now.split("\n\n").filter(|b| b.contains("@Published")).collect();
+            let mut gone = Vec::new();
+            for block in held.split("\n\n").filter(|b| b.contains("@Published")) {
+                if !offered.contains(&block) {
+                    gone.push(block.lines().find(|l| l.starts_with("@Published")).unwrap_or(block).to_string());
+                }
+            }
+            if gone.is_empty() {
+                println!("`{name}` still offers every publication version contracts/{name} holds");
+                Ok(())
+            } else {
+                Err(format!("`{name}` no longer offers, or changed: {}", gone.join(", ")))
+            }
+        }
     }
+}
+
+/// `accounts` -> `accounts_contracts`.
+fn contracts_package(name: &str) -> String {
+    let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+    format!("{clean}_contracts")
+}
+
+fn camel(word: &str) -> String {
+    let mut out = String::new();
+    let mut up = true;
+    for c in word.chars() {
+        if c == '_' || c == '-' || c == ' ' {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The text of the contracts package of the source at `url`, and how many
+/// publication versions it holds: the versions granted to the URL's role
+/// (or to `public`).
+fn contracts(name: &str, url: &str, password_env: Option<&str>) -> Result<(String, usize), String> {
+    let u = crate::pgclient::parse_url(url)?;
+    let password = match password_env {
+        Some(var) => Some(std::env::var(var).map_err(|_| format!("the environment variable {var} is not set"))?),
+        None => None,
+    };
+    let mut c = crate::pgclient::Client::connect(&u, password.as_deref())?;
+    let (_, rows) = c.query("select name, version, key, columns, grants from dovy_publications order by name, version")?;
+    let mut out = format!(
+        "// Copyright and licence: those of `{name}`'s owner.\n//\n// The publications `{name}` offers this program's role, written by\n// `dovy db contracts pull {name}`. Do not edit: pull again to update.\n// Columns other than the key may be null.\n"
+    );
+    let mut count = 0;
+    for r in rows {
+        let get = |i: usize| r.get(i).cloned().flatten().unwrap_or_default();
+        let (publication, version, key, columns, grants) = (get(0), get(1), get(2), get(3), get(4));
+        let granted: Vec<&str> = grants.split(',').map(str::trim).filter(|g| !g.is_empty()).collect();
+        if !granted.contains(&u.user.as_str()) && !granted.contains(&"public") {
+            continue;
+        }
+        let keys: Vec<String> = key.trim_matches(|c| c == '{' || c == '}').split(',').map(|k| k.trim().to_lowercase()).collect();
+        let mut fields = Vec::new();
+        for col in columns.split(", ").filter(|c| !c.is_empty()) {
+            let (cname, ty) = col.split_once(' ').unwrap_or((col, "text"));
+            let dovy = match ty.trim() {
+                "bigint" | "integer" | "int" | "smallint" => "Int",
+                "double precision" | "real" | "float" | "numeric" => "f64",
+                "boolean" => "Bool",
+                _ => "String",
+            };
+            let is_key = keys.contains(&cname.to_lowercase());
+            // The column's own name, so that the SQL written from a
+            // `@Replicated` type names it as the source does.
+            let field = cname.to_string();
+            fields.push(format!("    {}{field}: {dovy}{},", if is_key { "@Id " } else { "" }, if is_key { "" } else { "?" }));
+        }
+        let ty = format!("{}V{version}", camel(&publication));
+        out.push_str(&format!("\n@Published(\"{publication}\", version = {version})\npub value {ty}(\n{}\n)\n", fields.join("\n")));
+        count += 1;
+    }
+    Ok((out, count))
 }
 
 fn new(root: &Path, name: &str) -> Result<(), String> {

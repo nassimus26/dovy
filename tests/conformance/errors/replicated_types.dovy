@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a `@Replicated` row type refuses at compile time (chapter 24.6): a
+// publication no `@Published` type declares, a field the publication has
+// not (with the nearest suggested), a field of another type, a column that
+// may be null in a field that may not, a `@Computed` or `filter` reading a
+// column the publication has not, a key that is not the publication's, a
+// repository that would write the copy.
+
+import sql
+
+@Published("customers", version = 1)
+@Table("accounts")
+value CustomerV1(@Id id: Int, name: String, email: String, city: String?, credit: Int)
+
+@Table("a")
+@Replicated(from = "accounts", publication = "customers", version = 2)
+value WrongVersion(@Id id: Int)
+
+@Table("b")
+@Replicated(from = "accounts", publication = "customers")
+value Misspelt(@Id id: Int, nmae: String)
+
+@Table("c")
+@Replicated(from = "accounts", publication = "customers")
+value WrongType(@Id id: Int, credit: String)
+
+@Table("d")
+@Replicated(from = "accounts", publication = "customers")
+value NotNull(@Id id: Int, city: String)
+
+@Table("e")
+@Replicated(from = "accounts", publication = "customers")
+value BadComputed(@Id id: Int, @Computed("lower(mail)") email: String)
+
+@Table("f")
+@Replicated(from = "accounts", publication = "customers", filter = "actve")
+value BadFilter(@Id id: Int)
+
+@Table("g")
+@Replicated(from = "accounts", publication = "customers")
+value OtherKey(id: Int, @Id email: String)
+
+@Table("h")
+@Replicated(from = "accounts", publication = "customers")
+value Copy(@Id id: Int, name: String)
+
+@Repository
+trait Copies : sql.Crud<Copy, Int> {
+    fun findByName(name: String): Result<List<Copy>>
+}
+
+@Repository
+trait Writers : sql.Repository<Copy, Int> {
+    @Query("delete from h where id = :id")
+    fun remove(id: Int): Result<Int>
+}
+
+fun main() {}
