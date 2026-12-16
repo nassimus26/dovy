@@ -541,8 +541,24 @@ that compares their dumps.
    needs `lldb-dap` and skips without it. Both adapters now end an
    lldb-dap that does not leave within 5 s of its input closing
    (LLVM 18 hangs there now and then, which left debuggers behind).
-   Still only in `dovy`: `migrate` (CLAIMED 16 Dec by the thread on
-   branch `claude/project-thread-sv90ll`).
+   `dovyc migrate` is done (16 Dec): `compiler/src/migratecmd.dovy`
+   (migrate.rs): `kit`, `profile` and `--from python FILES`. `dovy`
+   carries the kit's files; `dovyc` reads them beside its standard
+   library (`spec`, `docs`, `tests/porting` next to `std`), and says so
+   when they are not there. `py_profile.py` and `py_units.py` are copies
+   in compiler/src, like the kernel and the fibers plugin (test
+   `the_scripts_dovyc_carries_are_those_of_dovy`). The pipeline needed
+   `dovyc check [PATH]` (load, check, lower, print, build nothing),
+   which was missing and is in build.dovy now. Tests:
+   `dovyc_migrates_python_as_dovy_does` (selfhost_unit, with
+   tests/porting/migrate/fake_model.py as the model) and
+   compiler/src/migrate_test.dovy.
+   Fixed on the way in hir/packages.dovy (`item`): a function of a
+   test file that named a private type of its project in its signature
+   was refused by `dovyc` alone (19.2).
+   Every command of `dovy` is now in `dovyc`. Still only in `dovy`:
+   `check --watch` and `check --effects NAME` (both CLAIMED 16 Dec by
+   the thread on branch `claude/project-thread-sv90ll`).
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against

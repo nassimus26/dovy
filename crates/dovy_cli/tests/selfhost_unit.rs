@@ -2818,6 +2818,197 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
     assert_eq!(by_dovy[1], "the program does not compile; see the errors in the output");
 }
 
+/// `dovyc migrate` (chapter 16) does what `dovy migrate` does: the same
+/// porting kit, the same signatures and recorded tests from a profiled
+/// run, and the same translation, with its retries, its departures from
+/// the analyses, the functions left on the Python bridge and its report.
+/// `tests/porting/migrate/fake_model.py` plays the model.
+#[test]
+fn dovyc_migrates_python_as_dovy_does() {
+    if cfg!(windows) {
+        return;
+    }
+    let python = ["python3", "python"].into_iter().find(|p| {
+        Command::new(p)
+            .args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
+    let Some(python) = python else {
+        eprintln!("skipped: no Python 3.12 or newer");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let source = root().join("tests/porting/migrate");
+    // `who` runs its compiler beside the Python sources, `@` in an
+    // argument being its own work directory: the exit status and both
+    // outputs, with that directory named `WORK` and without the timings.
+    let run = |who: &str, envs: &[(&str, &str)], args: &[&str]| -> (Option<i32>, String, String) {
+        let work = base.join(who);
+        std::fs::create_dir_all(&work).unwrap();
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        cmd.arg("migrate");
+        for a in args {
+            cmd.arg(a.replace('@', &work.display().to_string()));
+        }
+        let out = cmd
+            .envs(envs.iter().copied())
+            .current_dir(&source)
+            .env("DOVY_PYTHON", python)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("runs");
+        let shown = |bytes: &[u8]| {
+            String::from_utf8_lossy(bytes)
+                .replace(&work.display().to_string(), "WORK")
+                .lines()
+                .map(|l| if l.starts_with("Run time") || l.starts_with("Peak memory") { "(measured)" } else { l })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        (out.status.code(), shown(&out.stdout), shown(&out.stderr))
+    };
+    let same = |envs: &[(&str, &str)], args: &[&str]| -> (Option<i32>, String, String) {
+        let (a, b) = (run("rust", envs, args), run("dovy", envs, args));
+        assert_eq!(a, b, "{args:?}: `dovy` (left) and `dovyc` (right) differ");
+        b
+    };
+    // Every file of a directory both wrote, by its path, with the build's
+    // own directories left out and the timings of a report dropped.
+    fn files(dir: &Path, under: &Path, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        entries.sort();
+        for p in entries {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if p.is_dir() {
+                if !matches!(name.as_str(), "target" | ".dovy-build" | "__pycache__") {
+                    files(&p, under, out);
+                }
+            } else if name != "dovy.lock" {
+                let text: Vec<String> = String::from_utf8_lossy(&std::fs::read(&p).unwrap())
+                    .lines()
+                    .filter(|l| !l.starts_with("Run time") && !l.starts_with("Peak memory"))
+                    .map(String::from)
+                    .collect();
+                out.push((p.strip_prefix(under).unwrap().display().to_string(), text.join("\n")));
+            }
+        }
+    }
+    let written = |name: &str| {
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        files(&base.join("rust").join(name), &base.join("rust"), &mut a);
+        files(&base.join("dovy").join(name), &base.join("dovy"), &mut b);
+        assert!(!a.is_empty(), "{name} holds no file");
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x, y, "{name}: `dovy` (left) and `dovyc` (right) wrote different files");
+        }
+        assert_eq!(a.len(), b.len(), "{name}");
+        b
+    };
+
+    // The kit, which `dovyc` reads beside its standard library.
+    let (code, out, err) = same(&[], &["kit", "--from", "python", "--out", "@/kit"]);
+    assert_eq!(code, Some(0), "{err}");
+    let kit = written("kit");
+    assert_eq!(out, format!("wrote the python porting kit ({} files) to WORK/kit", kit.len()));
+    assert!(kit.iter().any(|f| f.0 == "kit/pairs/text.py") && kit.iter().any(|f| f.0 == "kit/spec/22-grammar.md"));
+    assert_eq!(same(&[], &["kit", "--from", "cobol"]).0, Some(1));
+    assert_eq!(same(&[], &["kit", "--from", "java"]).0, Some(1));
+
+    // A profiled run: the signatures, the recorded types and tests.
+    let profile = ["profile", "--from", "python", "--out", "@/types.json", "--tests", "@/recorded.dovy", "shop.py"];
+    let (code, out, err) = same(&[], &profile);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("fun priceWithTax(price: f64, rate: f64): f64"), "{out}");
+    assert!(err.contains("wrote 10 recorded tests to WORK/recorded.dovy"), "{err}");
+    written(".");
+    assert_eq!(same(&[], &["profile", "--from", "java", "shop.py"]).0, Some(1));
+
+    // The translation, checked, tested and compared with the original.
+    let model = format!("\"{python}\" -I fake_model.py");
+    let translate = |out: &str, more: &[&str]| -> Vec<String> {
+        let mut args: Vec<String> =
+            ["--from", "python", "shop.py", "--model-command", &model, "--out"].iter().map(|s| s.to_string()).collect();
+        args.push(format!("@/{out}"));
+        args.extend(more.iter().map(|s| s.to_string()));
+        args
+    };
+    let go = |envs: &[(&str, &str)], out: &str, more: &[&str]| {
+        let args = translate(out, more);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        same(envs, &args)
+    };
+    let (code, out, err) = go(&[], "out", &["--types", "@/types.json", "--tests", "@/recorded.dovy", "--compare"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("the recorded tests pass; it prints what the original prints"), "{out}");
+    assert!(out.contains("Recorded tests            10 of 10 passing"), "{out}");
+    assert!(out.contains("Lines executed            100.0 %"), "{out}");
+    written("out");
+    // Answers that do not compile, that compute something else or that
+    // depart from the analyses are translated again.
+    let broken = [("FAKE_BREAK", "total"), ("FAKE_WRONG", "price_with_tax"), ("FAKE_DEPART", "Item,label")];
+    let (code, _, err) = go(&broken, "fixed", &["--retries", "2", "--tests", "@/recorded.dovy"]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.contains("(function total) again") && err.contains("(function price_with_tax) again"), "{err}");
+    written("fixed");
+    let (code, _, err) = go(&[("FAKE_DEPART", "Item")], "departed", &["--retries", "0"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("departs from the analyses (above)"), "{err}");
+    // Without retries what fails stays in Python, over the bridge;
+    // `--strict` fails instead.
+    let failing = [("FAKE_BREAK", "total"), ("FAKE_WRONG", "price_with_tax")];
+    let kept = ["--retries", "0", "--tests", "@/recorded.dovy", "--types", "@/types.json", "--compare"];
+    let (code, out, err) = go(&failing, "bridged", &kept);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(err.contains("keeping shop.py:20 (function total) in Python"), "{err}");
+    assert!(out.contains("Left on the Python bridge 28.6 %    (price_with_tax, total)"), "{out}");
+    let bridged = written("bridged");
+    assert!(bridged.iter().any(|f| f.0 == "bridged/python/shop_original.py"));
+    let (code, _, err) =
+        go(&[("FAKE_BREAK", "total")], "given-up", &["--retries", "0", "--strict", "--tests", "@/recorded.dovy"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("does not compile"), "{err}");
+    // The prompts alone, and what is refused.
+    let (code, out, err) =
+        same(&[], &["--from", "python", "shop.py", "--out", "@/dry", "--dry-run", "--types", "@/types.json"]);
+    assert_eq!((code, out.as_str()), (Some(0), "wrote 7 prompts to WORK/dry/prompts, in dependency order"), "{err}");
+    assert_eq!(written("dry").len(), 8, "seven prompts and the manifest");
+    assert_eq!(same(&[], &["shop.py"]).0, Some(1));
+    assert_eq!(same(&[], &["--from", "java", "shop.py"]).0, Some(1));
+    assert_eq!(same(&[], &["--from", "python", "--out", "@/none"]).0, Some(1));
+    assert_eq!(same(&[], &["--from", "python", "nope.txt", "--out", "@/none"]).0, Some(1));
+    assert_eq!(same(&[], &["--from", "python", "shop.py", "--out", "@/none"]).0, Some(1));
+}
+
+/// The scripts `dovyc` carries (`embed` reads only inside its project)
+/// are copies of the ones `dovy` carries: a change goes to both.
+#[test]
+fn the_scripts_dovyc_carries_are_those_of_dovy() {
+    for name in ["jupyter_kernel.py", "dap_fibers.py", "py_profile.py", "py_units.py"] {
+        let read = |dir: &str| std::fs::read_to_string(root().join(dir).join(name)).unwrap().replace("\r\n", "\n");
+        assert_eq!(
+            read("crates/dovy_cli/src"),
+            read("compiler/src"),
+            "{name}: copy crates/dovy_cli/src/{name} to compiler/src/{name}"
+        );
+    }
+}
+
 /// The table of the runtime's components `dovyc` reads the symbols of a
 /// program with is the one written from the runtime's sources.
 #[test]
