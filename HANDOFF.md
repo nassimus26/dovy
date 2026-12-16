@@ -1184,7 +1184,7 @@ that compares their dumps.
    all test files but test_credentials.py (`ls tests/test_*.py`; the
    `tests` dir pulls test_multidb's conftest, which needs pybreaker), certs
    made with openssl in dockers/{standalone,cluster}/tls (CA with
-   keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 976
+   keyUsage, or Python 3.13 refuses it), pip cryptography+requests: 978
    pass on three nodes, 983 on one (958 and 956 before). Keyspace notifications (notify.dovy),
    MONITOR and CLIENT KILL filters/CLIENT LIST TYPE|ID done since; their
    redis-py tests pass. SCRIPT KILL too (ScriptWatch atomics read

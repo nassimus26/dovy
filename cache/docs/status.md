@@ -1,6 +1,6 @@
 # Status
 
-Dovy-Cache, step 5.2 of the [roadmap](../../spec/roadmap.md), is about 95% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 976 tests against a three-node cluster (Lua scripts, ACLs, client-side caching and TLS included), and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs `@Cached`.
+Dovy-Cache, step 5.2 of the [roadmap](../../spec/roadmap.md), is about 95% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 978 tests against a three-node cluster (Lua scripts, ACLs, client-side caching and TLS included), and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs `@Cached`.
 
 ## Works today
 
@@ -29,7 +29,7 @@ Dovy-Cache, step 5.2 of the [roadmap](../../spec/roadmap.md), is about 95% done 
 
 Redis 7.4.0's suite, run against one node (`./runtest --host 127.0.0.1 --port 7379 --single unit/type/X`, without the tests that need `DEBUG`, replicas or a local server process): strings, counters, sorted sets, streams, geo (64) and `BITFIELD` (18) pass every test; lists 246 of 248; sets 113 of 115; hashes 73 of 75.
 
-redis-py 8.2.1's own suite (its cluster run, `--redis-cluster-nodes 3`), against three `dovy-cache` nodes on 2026-12-16: 976 tests pass, 28 fail (857 passed before Lua, `ACL`, client-side caching and TLS came, 958 before keyspace notifications, `MONITOR`, `CLIENT KILL` filters, `SLOWLOG`, `SCRIPT KILL` and the key specifications of `COMMAND`). Against one node: 983 pass, 23 fail. What still fails: Sentinel, `CLUSTER LINKS`, `REPLICATE` and `SCAN` across nodes, address remapping, `PUBSUB NUMSUB` merged across nodes, `PSYNC`, `COMMAND LIST` (Redis 8 lists its modules' commands too), an error name with bytes that are not UTF-8, and a few error mappings of the client's connection tests.
+redis-py 8.2.1's own suite (its cluster run, `--redis-cluster-nodes 3`), against three `dovy-cache` nodes on 2026-12-16: 978 tests pass, 26 fail (857 passed before Lua, `ACL`, client-side caching and TLS came, 958 before keyspace notifications, `MONITOR`, `CLIENT KILL` filters, `SLOWLOG`, `SCRIPT KILL` and the key specifications of `COMMAND`). Against one node: 983 pass, 23 fail. What still fails: Sentinel, `REPLICATE` and `SCAN` across nodes, address remapping, `PUBSUB NUMSUB` merged across nodes, `PSYNC`, `COMMAND LIST` (Redis 8 lists its modules' commands too), an error name with bytes that are not UTF-8, and a few error mappings of the client's connection tests.
 
 Not supported: TLS 1.2 and client certificates.
 
@@ -39,7 +39,7 @@ Not supported: TLS 1.2 and client certificates.
 |---|---|---|
 | The server: RESP2 and RESP3; strings, hashes, lists, sets, sorted sets and streams; expiry and eviction (LRU and LFU) under a memory budget; pub/sub; `MULTI`/`EXEC`; scripts as Dovy functions. Done since: Lua scripts, `ACL`, `CLIENT TRACKING`, TLS, keyspace notifications, `MONITOR`, `CLIENT KILL` filters, `SCRIPT KILL` and `FUNCTION KILL` (a long script lets other clients in, who get `BUSY` past `busy-reply-threshold`). This item is done | 40% | 100% |
 | The cluster: hash slots resharded online, a Raft group per slot range with failover, rebalancing when a node joins or is lost with `MOVED` redirects, optional persistence on Dovy-DB's log, a `cache` store for `@Cached`. Done since: group logs compacted into snapshots, which restarts and joining nodes start from; reads from replicas after `READONLY`. Left: `cache.invalidate(f)` across nodes | 40% | 94% |
-| Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis published with the cases Dovy loses; this documentation completed. Done: Redis's suite on one node, the benchmark (below), seeded fault simulations, redis-py's own suite (976 pass), with Lua, `CLIENT TRACKING`, `ACL` and TLS, which its failures named. Left: another client's suite | 20% | 90% |
+| Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis published with the cases Dovy loses; this documentation completed. Done: Redis's suite on one node, the benchmark (below), seeded fault simulations, redis-py's own suite (978 pass), with Lua, `CLIENT TRACKING`, `ACL` and TLS, which its failures named. Left: another client's suite | 20% | 90% |
 
 ## Against Redis
 
