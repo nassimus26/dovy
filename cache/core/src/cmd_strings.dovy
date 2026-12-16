@@ -160,15 +160,18 @@ pub value EncodingLimits(
     pub hashEntries: Int = 128,
     pub hashValue: Int = 64,
     pub listBytes: Int = 8192,
+    pub listEntries: Int = 0,
     pub setIntEntries: Int = 512,
     pub setEntries: Int = 128,
     pub setValue: Int = 64,
     pub zsetEntries: Int = 128,
     pub zsetValue: Int = 64,
+    pub streamNodeEntries: Int = 100,
+    pub streamNodeBytes: Int = 4096,
 )
 
-// Moves a value to the encoding Redis would have moved it to; never
-// back, as Redis never converts back.
+// Moves a value to the encoding Redis would have moved it to; only
+// lists move back, as in Redis 7.2.
 pub fun promote(o: Obj, l: EncodingLimits) {
     match o {
         Hash(h) -> {
@@ -177,8 +180,16 @@ pub fun promote(o: Obj, l: EncodingLimits) {
             }
         }
         Lst(x) -> {
-            if x.memory > l.listBytes {
+            // Redis 7.2 also turns a quicklist back into a listpack once
+            // it is under half the limits.
+            let over = if l.listEntries > 0 { x.count > l.listEntries } else { x.packedBytes > l.listBytes }
+            if over {
                 x.promote(1)
+            } else if x.encodingLevel == 1 {
+                let under = if l.listEntries > 0 { x.count <= l.listEntries / 2 } else { x.packedBytes <= l.listBytes / 2 }
+                if under {
+                    x.demote()
+                }
             }
         }
         St(s) -> {

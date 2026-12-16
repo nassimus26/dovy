@@ -1005,6 +1005,9 @@ internal class Interp(internal ck: Checker) {
             if owner == "Target" and short == "arch" {
                 return vStr(cx.targetArch)
             }
+            if owner == "Target" and short == "cpuHas" and args.count > 0 and args[0].kind == V_STR {
+                return vBool(cx.cpuHas(args[0].text))
+            }
         }
         var why = "it is built into the runtime"
         if short == "sleep" or short == "__sleepFor" or short == "nowNanos" or short == "__wallNanos" or short == "__cpuNanos" or short == "armTimeout" or short == "disarmTimeout" or short == "fireTimeout" or short == "isTimeout" or short == "checkCancelled" {

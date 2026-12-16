@@ -1,0 +1,194 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// k-means clustering, as scikit-learn's `KMeans`: k-means++ starts
+// (greedy, 2 + ln k candidates per centre), Lloyd iterations, the best
+// of `starts` runs by inertia.
+
+import tensor.{Tensor, tensor}
+
+pub class KMeans(pub clusters: Int = 8, pub starts: Int = 1, pub maxIter: Int = 300, pub tolerance: f64 = 1e-4, pub seed: Int = 0) {
+    // [clusters, features]
+    pub var centres: Tensor<f64> = tensor([], [0, 0])
+    // The cluster of each sample `fit` saw.
+    pub var labels: List<Int> = []
+    // The sum of squared distances of the samples to their centres.
+    pub var inertia: f64 = 0.0
+    pub var iterations: Int = 0
+
+    pub fun fit(x: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "KMeans")
+        if clusters < 1 or clusters > n {
+            fail("KMeans: ${clusters} clusters of ${n} samples")
+        }
+        // Tolerance relative to the data's mean variance, as scikit-learn.
+        let means = columnMeans(v, n, d)
+        var variance = 0.0
+        for i in 0..<n {
+            for j in 0..<d {
+                let e = v[i * d + j] - means[j]
+                variance += e * e
+            }
+        }
+        let tol = tolerance * variance / f64(n * d)
+        var random = Random(seed = seed)
+        if starts < 1 {
+            fail("KMeans: starts is at least 1, not ${starts}")
+        }
+        var best = lloyd(v, n, d, clusters, plusPlus(v, n, d, clusters, &random), maxIter, tol)
+        for _ in 1..<starts {
+            let run = lloyd(v, n, d, clusters, plusPlus(v, n, d, clusters, &random), maxIter, tol)
+            if run.2 < best.2 {
+                best = run
+            }
+        }
+        let (c, l, inert, its) = best
+        centres = tensor(c, [clusters, d])
+        labels = l
+        inertia = inert
+        iterations = its
+    }
+
+    // The nearest centre of each row of `x`.
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "KMeans")
+        let c = centres.toList()
+        if c.count != clusters * d {
+            fail("KMeans is used before fit, or on other features")
+        }
+        var out: List<f64> = []
+        for i in 0..<n {
+            out.add(f64(nearest(v, i, d, c, clusters).0))
+        }
+        return tensor(out, [n])
+    }
+
+    pub fun fitPredict(x: Tensor<f64>): Tensor<f64> {
+        fit(x)
+        var out: List<f64> = []
+        for l in labels {
+            out.add(f64(l))
+        }
+        return tensor(out, [out.count])
+    }
+}
+
+internal fun squaredDistance(a: List<f64>, i: Int, b: List<f64>, j: Int, d: Int): f64 {
+    var s = 0.0
+    for q in 0..<d {
+        let e = a[i * d + q] - b[j * d + q]
+        s += e * e
+    }
+    return s
+}
+
+internal fun nearest(v: List<f64>, i: Int, d: Int, c: List<f64>, k: Int): (Int, f64) {
+    var best = 0
+    var distance = squaredDistance(v, i, c, 0, d)
+    for j in 1..<k {
+        let e = squaredDistance(v, i, c, j, d)
+        if e < distance {
+            distance = e
+            best = j
+        }
+    }
+    return (best, distance)
+}
+
+// Greedy k-means++: each next centre is the best of a few candidates
+// drawn with probability proportional to the squared distance.
+internal fun plusPlus(v: List<f64>, n: Int, d: Int, k: Int, random: inout Random): List<f64> {
+    var c: List<f64> = []
+    let first = random.below(n)
+    c.addAll(v.slice(first * d, first * d + d))
+    var closest = repeatedF(0.0, n)
+    var total = 0.0
+    for i in 0..<n {
+        closest[i] = squaredDistance(v, i, c, 0, d)
+        total += closest[i]
+    }
+    let trials = 2 + Int(f64(k).log().floor())
+    for centre in 1..<k {
+        var bestRow = -1
+        var bestTotal = 0.0
+        var bestClosest: List<f64> = []
+        for _ in 0..<trials {
+            // Draw a row in proportion to its squared distance.
+            var target = random.unit() * total
+            var row = n - 1
+            for i in 0..<n {
+                target -= closest[i]
+                if target < 0.0 {
+                    row = i
+                    break
+                }
+            }
+            var next = closest
+            var sum = 0.0
+            for i in 0..<n {
+                let e = squaredDistance(v, i, v, row, d)
+                if e < next[i] {
+                    next[i] = e
+                }
+                sum += next[i]
+            }
+            if bestRow < 0 or sum < bestTotal {
+                bestRow = row
+                bestTotal = sum
+                bestClosest = next
+            }
+        }
+        c.addAll(v.slice(bestRow * d, bestRow * d + d))
+        closest = bestClosest
+        total = bestTotal
+    }
+    return c
+}
+
+// Lloyd's iterations from `start`, until the centres move less than
+// `tol` in total squared distance.
+internal fun lloyd(v: List<f64>, n: Int, d: Int, k: Int, start: List<f64>, maxIter: Int, tol: f64): (List<f64>, List<Int>, f64, Int) {
+    var c = start
+    var labels: List<Int> = []
+    for _ in 0..<n {
+        labels.add(0)
+    }
+    var its = 0
+    while its < maxIter {
+        its += 1
+        for i in 0..<n {
+            labels[i] = nearest(v, i, d, c, k).0
+        }
+        var sums = repeatedF(0.0, k * d)
+        var counts = repeatedF(0.0, k)
+        for i in 0..<n {
+            let l = labels[i]
+            counts[l] += 1.0
+            for q in 0..<d {
+                sums[l * d + q] += v[i * d + q]
+            }
+        }
+        var shift = 0.0
+        for j in 0..<k {
+            if counts[j] == 0.0 {
+                continue
+            }
+            for q in 0..<d {
+                let m = sums[j * d + q] / counts[j]
+                let e = m - c[j * d + q]
+                shift += e * e
+                c[j * d + q] = m
+            }
+        }
+        if shift <= tol {
+            break
+        }
+    }
+    var inertia = 0.0
+    for i in 0..<n {
+        let (l, e) = nearest(v, i, d, c, k)
+        labels[i] = l
+        inertia += e
+    }
+    return (c, labels, inertia, its)
+}

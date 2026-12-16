@@ -2,7 +2,7 @@
 
 The documentation of Dovy-AI, Dovy's own deep-learning stack, step 5.4 of the [roadmap](../../spec/roadmap.md). The same pages are on the website at [dovy.cc/dovy-ai](https://dovy.cc/dovy-ai/index.html).
 
-Dovy-AI is about 35% done. Training on the CPU works today and is tested: tensors, compiled automatic differentiation, the `ml` package's layers, losses and optimizers, mixed precision, data loading on fibers, and data-parallel training over cores and machines. GPU kernels, MLIR fusion, classical machine learning and the published benchmark against PyTorch are planned. Every page marks what is planned.
+Dovy-AI is about 43% done. Training on the CPU works today and is tested: tensors with packed matrix products on every core, compiled automatic differentiation, the `ml` package's layers, losses and optimizers, mixed precision, data loading on fibers, data-parallel training over cores and machines, and classical machine learning with the `learn` package. The benchmark against PyTorch is published for the CPU. GPU kernels and MLIR fusion are planned. Every page marks what is planned.
 
 | Part | Covers | Status |
 |---|---|---|
@@ -14,6 +14,7 @@ Dovy-AI is about 35% done. Training on the CPU works today and is tested: tensor
 | [Training](training.md) | Batches on fibers, schedules, clipping, mixed precision | Written |
 | [Memory](memory.md) | What the backward pass keeps, `@Checkpoint`, `@MemoryBudget` | Written |
 | [Parallel and distributed](parallel-and-distributed.md) | Over cores and over a cluster's machines | Written |
+| [Classical machine learning](classical-machine-learning.md) | The `learn` package for scikit-learn users | Written |
 | [From PyTorch and Python](from-pytorch-and-python.md) | PyTorch checkpoints, the mapping, migration, Python libraries | Written |
 | [GPU](gpu.md) | `@Kernel`, CUDA and Metal | Written (planned feature) |
 | [API reference](api-reference.md) | `tensor`, `math.diff`, `ml` | Written |

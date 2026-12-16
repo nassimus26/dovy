@@ -1,6 +1,6 @@
 # Getting started
 
-This page starts with what works today, a cache inside a Dovy program, and then shows how the Dovy-Cache server will be run and reached once it is built.
+This page starts with a cache inside a Dovy program, and then runs the Dovy-Cache server and reaches it with a Redis client.
 
 ## A cache in a program (works today)
 
@@ -47,14 +47,18 @@ fun exchangeRate(from: String, to: String): Result<Decimal> = ratesApi.get(from,
 
 Only `Ok` results of a `Result` are kept, so a failed call is tried again next time.
 
-## The server (planned)
+## The server
 
-> **Planned.** The commands below describe the server as it is specified; they do not run yet.
-
-Start a node, then a cluster of three:
+Build it and start a node (`--maxmemory 100mb --maxmemory-policy allkeys-lru`, `--requirepass`, `--databases` and `--bind` work as in Redis):
 
 ```sh
-dovy-cache --port 6379
+dovy build --release cache/server -o dovy-cache
+./dovy-cache --port 6379
+```
+
+A cluster of three comes with the cluster step (planned):
+
+```sh
 dovy-cache --port 6379 --cluster --join node1:7000,node2:7000,node3:7000
 ```
 

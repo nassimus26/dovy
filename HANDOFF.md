@@ -848,8 +848,17 @@ that compares their dumps.
    replayed or remapped), the gate machines and per-merge runs.
 
 8. **5.3 Dovy-Stream** (cloud thread, 15 Dec; `stream/`). Done: the
-   broker (`stream/broker`, package `dovystream`) answers 19 Kafka APIs in
-   their non-flexible versions (ApiVersions up to its flexible v3), keeps
+   broker (`stream/broker`, package `dovystream`) answers 27 Kafka APIs,
+   all in their flexible versions (versions in `codes.dovy` `apis()`),
+   Fetch with KIP-227 sessions (`fetch.dovy`), the flexible-only admin
+   APIs in `admin.dovy` (DescribeCluster, List/DescribeTransactions,
+   DescribeProducers). Every handler reads and writes through codecs
+   generated from Kafka 4.4's JSON schemas: `python3
+   stream/tools/kafka_messages.py DIR` (DIR = `common/message` extracted
+   from kafka-clients-4.4.0.jar) writes `messages.dovy`; add a message to
+   its MESSAGES list to get its codec. Not offered yet: topic IDs (all
+   zero, so Fetch 13+, Produce 12+), KIP-890 transactions v2
+   (InitProducerId 5, EndTxn 4+), KIP-848 ConsumerGroupHeartbeat. Keeps
    each record batch as one Dovy-DB key (`"b" topic 0 partition offset`),
    and runs alone (`StreamServer.start`) or as a cluster
    (`StreamServer.startCluster`, `cluster.dovy`): each partition a Raft
@@ -878,10 +887,115 @@ that compares their dumps.
    timeout so they never hold a carrier thread (blocking C calls
    deadlocked tests that run the broker in the same process). Log
    compaction (`compact.dovy`, codecs in `codecs.dovy`: LZ4 frame and
-   Snappy decoded locally) cleans each replica's copy on its own. Left,
-   in order: the flexible versions
-   and fetch sessions, tiered storage, simulated fault runs, Kafka clients'
-   own suites, benchmarks against Kafka (in the cloud).
+   Snappy decoded locally) cleans each replica's copy on its own.
+`stream/tests/sessions.py` checks fetch sessions with raw requests.
+   Tiered storage (`tier.dovy`): `StreamOptions.tier` = `TierStore.directory`
+   or `TierStore.s3` (`--tier-dir`, `--tier-s3 s3://B/P`); the leader
+   uploads closed runs as `TOPIC/PART/BASE-LAST.seg` and proposes
+   `PartCommand.Tier`; segments are "R" keys; fetches below the first local
+   batch read the segment (cache `SegmentCache`); `tierNow()` for tests.
+   Partition Raft logs are compacted with snapshots (`snapshot.dovy`,
+   every `snapshotEvery` entries and right after each Tier), installed by
+   replicas behind them. Left, in order: simulated fault runs, Kafka
+   clients' own suites, benchmarks against Kafka (in the cloud).
+
+9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
+   independent review and implementation design were written (project files
+   `dovy/ui-design/01-spec-review.md`, 33 findings, and
+   `02-implementation-design.md`, decisions D1-D10, build order M0-M10);
+   every finding is applied to spec chapter 30 (commit 0910f82). Done in
+   `ui/core` (package `ui`): the flat arena tree (56-byte records), scopes
+   with rerun-with-skip, cursor reconciliation, keyed identity, `State`,
+   `Derived`, effects, layout (Row, Column, Stack, Flow, Grid, Scroll,
+   Split, Adaptive), focus by source order (FocusGroup, Tab.Single,
+   arrow keys by structure, cells, restore rules, autofocus that never
+   steals), commands and shortcuts, modal Dialog traps, `find`/handles/
+   overrides/rules (spec 30.10), component tests (`render`, `expect`),
+   lazy containers (`LazyColumn`, `LazyRow`, `LazyGrid`: anchor by key,
+   focused item kept built, changed state retained, reach by index, key,
+   cell or declared label), the display list and CPU reference
+   rasterizer with PNG golden images (`toMatchGolden`, `dovy test
+   --update-goldens`, images in `ui/core/goldens/`).
+   Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
+   `target.wrap` annotation and the composer travels in a `ContextKey`;
+   identity is function name + ordinal until the compiler pass (M2) gives
+   real call sites. Before pushing ui code, run the selfhost tests: they
+   compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
+   block and `Reach.Scroll` (M4), the
+   `@View` compiler pass in both compilers (M2), theme and full component
+   set, Linux shell and application tests, then GPU rendering (needs
+   hardware the cloud lacks).
+
+10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
+   node (`cache/server` is the `dovy-cache` command, on package
+   `dovycache` in `cache/core`). `Store` is one `shared class` (its lock
+   is Redis's atomicity) holding a `Db` per SELECT index; each container
+   (hash, list, set, zset, stream) is a `shared class` mutated in place,
+   because `Map.update` copies values. `commands.dovy` holds 209 commands
+   with Redis's arity, flags and key positions (generated once by a
+   script; edit by hand now). Blocking commands: `Connection.waitFor`
+   asks `Store.runOrWait`, which adds the client to a queue in ticket
+   order under the store's lock; a write moves the queue to `woken`,
+   served one client at a time (each signals the next), so clients are
+   served in the order they blocked. A blocking command that found
+   nothing touches no key (else two blocked clients wake each other
+   forever). A watcher task reads the socket while a client waits, so a
+   client that hangs up ends its wait. Scripts are Dovy functions given
+   in `CacheOptions.scripts`, called with `FCALL`, undone on `Err`; `EVAL`
+   is refused. Tests: `cd cache/core && dovy test` (with a path argument
+   `dovy test` runs the default group instead). Redis 7.4.0's own suite
+   in the cloud: clone redis at 7.4.0, `apt install tcl redis-tools`,
+   start `dovy-cache --port 7379`, then `./runtest --host 127.0.0.1
+   --port 7379 --single unit/type/list --tags "-needs:debug -needs:repl
+   -needs:pfdebug -needs:save -needs:latency -needs:local-process"
+   --no-latency --clients 1`. Strings, incr, zset and stream pass fully;
+   list 246/248, set 113/115, hash 73/75; `unit/sort` needs `EVAL`;
+   keyspace and stream-cgroups have a few gaps (entries-read shown as nil,
+   COPY of a stream's node count, consumer active-time). The cluster
+   (`cache/core/src/cluster.dovy`, tests in `cluster_test.dovy`): a
+   metadata Raft group (1) on every node holds the layout as
+   `MetaCommand`s; data groups (100 on) own slot ranges, each kept on
+   `replicas` nodes, and each group's keys sit in a `Db` of their own on a
+   node (`Spaces`), so a group's log only touches its own keys. Writes go
+   through `CacheLink.write` to the group's leader; replicas apply with
+   the same time and seed. A slot moves by EXPORTSLOTS (the old group
+   freezes it), IMPORTSLOTS, meta `Move`, DROPSLOTS, `Settled`, each step
+   idempotent and driven by the metadata leader. The metadata leader's
+   `reconcile` makes live labelled nodes (`cacheLabels(id)`) voters, moves
+   lost nodes' replicas, gives a new node a group (`AddGroup`) and spreads
+   slots; every node hands groups it leads beyond its share to a replica
+   (`RaftService.transferLeader`, added to std). `dovy-cache --node-id N
+   --cluster HOST:PORT --seeds ... [--join]` runs a node; redis-cli -c and
+   redis-py's `RedisCluster` kept every key through a join and a kill -9
+   (replicas must be 3: a group of 2 stops when one is lost). Left, in
+   order: persistence (compacting group logs into snapshots, a restart
+   test), the `cache` backend for `@Cached`, follower reads, keyspace
+   notifications and CLIENT TRACKING, redis-py's own suite, benchmarks
+   against the latest Redis (in the cloud), simulated fault runs from a
+   seed.
+
+11. **5.4 Dovy-AI** (cloud thread, 15-16 Dec; `std/tensor`, `std/ml`,
+   `std/learn`, `bench/ai`, `ai/docs`). Done this lane: the AI suite
+   (`bench/ai`: MLP, CNN and transformer LM written with `ml` beside their
+   PyTorch originals, `data.py` writing the same `.npy` data, `run.py`
+   timing both and drawing `assets/bench/ai-*.svg`); packed matrix
+   products in `tensor.dovy` (`gemmShared`/`gemmPacked`/`micro`: B packed
+   once into panels of 2N columns, A into slivers of 6 rows stored 8
+   apart, a 6x(2N) kernel in registers, KC 384, MC 48, row blocks on async
+   tasks; skinny products, n < 16 or m < 12, keep the older `gemm`);
+   `Target.cpuHas(name)` in both compilers (release builds only, from
+   clang's macros for `--cpu`); f32 `exp`, `tanh`, GELU and `softmax`
+   on vector polynomials; `std/learn` (scikit-learn's estimators, checked
+   against scikit-learn 1.10 by `tests/conformance/run/learn_models.dovy`;
+   `bench/ai/learn` compares fit times); the `sklearn` porting pair
+   (skipped where Python has no sklearn). The cloud's PyTorch comes from
+   PyPI (download.pytorch.org is blocked): `python3 -m venv /opt/torchenv
+   && /opt/torchenv/bin/pip install torch numpy scikit-learn`. Release
+   builds of the `ml_*` conformance programs take 5 to 10 minutes each
+   in the 4-core container. Left, in order: CNN speed (unfold, fold and
+   max-pooling are scalar loops; the weight gradient's skinny product),
+   the typed `python.sklearn` binding, MLIR and fusion, the `gpu`
+   package with CUDA and Metal, genta.
 
 ## Deploying dovy.cc
 

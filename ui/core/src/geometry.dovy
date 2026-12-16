@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Lengths, sizes and boxes. Layout runs in density-independent `dp`,
+// as `f32` (30.4).
+
+/// A length in density-independent pixels.
+pub value Dp(v: f32) : Add<Dp, Dp>, Sub<Dp, Dp> {
+    pub fun add(other: Dp): Dp = Dp(v + other.v)
+    pub fun sub(other: Dp): Dp = Dp(v - other.v)
+}
+
+/// A text size in scale-independent pixels, which follow the system's
+/// text size.
+pub value Sp(v: f32) {}
+
+pub get Int.dp: Dp = Dp(f32(self))
+pub get Int.sp: Sp = Sp(f32(self))
+pub get f64.dp: Dp = Dp(f32(self))
+
+/// An element's box, in dp, relative to the window.
+pub value Rect(x: f32, y: f32, w: f32, h: f32) {
+    pub get right: f32 = x + w
+    pub get bottom: f32 = y + h
+    pub fun contains(px: f32, py: f32): Bool = px >= x and px < x + w and py >= y and py < y + h
+}
+
+pub value Size(w: f32, h: f32) {}
+
+// "No limit" for a constraint.
+internal const INF: f32 = 1000000000
+
+/// The space a parent gives a child: a minimum and a maximum on each axis.
+pub value Constraints(minW: f32, maxW: f32, minH: f32, maxH: f32) {
+    internal fun clampW(v: f32): f32 = max(minW, min(maxW, v))
+    internal fun clampH(v: f32): f32 = max(minH, min(maxH, v))
+    internal fun loose(): Constraints = Constraints(0, maxW, 0, maxH)
+    internal get boundedW: Bool = maxW < INF
+    internal get boundedH: Bool = maxH < INF
+}
+
+internal fun tight(w: f32, h: f32): Constraints = Constraints(w, w, h, h)
+
+/// The class of a width or a height (30.4): `Compact` under 600 dp,
+/// `Medium` from 600 to 840, `Expanded` from 840.
+pub enum SizeClass {
+    Compact
+    Medium
+    Expanded
+}
+
+pub fun sizeClassOf(v: f32): SizeClass = match {
+    v < 600 -> SizeClass.Compact
+    v < 840 -> SizeClass.Medium
+    else    -> SizeClass.Expanded
+}
+
+/// What `Adaptive` gives its content: the space it was given and its classes.
+pub value AdaptiveSize(widthDp: f32, heightDp: f32) {
+    pub get width: SizeClass = sizeClassOf(widthDp)
+    pub get height: SizeClass = sizeClassOf(heightDp)
+}
+
+pub enum Align {
+    Start
+    Center
+    End
+    Stretch
+}
+
+/// An RGBA colour, 8 bits per channel, not premultiplied.
+pub value Color(r: u8, g: u8, b: u8, a: u8 = 255) {
+    pub static const BLACK: Color = Color(0, 0, 0, 255)
+    pub static const WHITE: Color = Color(255, 255, 255, 255)
+    pub static const CLEAR: Color = Color(0, 0, 0, 0)
+}

@@ -1,0 +1,151 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `learn` package (17.2): each estimator, scaler and metric against
+// scikit-learn 1.10's results on the same small datasets (the expected
+// numbers below were printed by scikit-learn).
+
+import tensor.{Tensor, tensor}
+import learn.{LinearRegression, Ridge, LogisticRegression, DecisionTreeClassifier, DecisionTreeRegressor}
+import learn.{RandomForestClassifier, KMeans, StandardScaler, MinMaxScaler, OneHotEncoder, LabelEncoder, Pipeline}
+import learn.{accuracyScore, confusionMatrix, precisionRecallF1, Average, r2Score, meanSquaredError, meanAbsoluteError}
+import learn.{logLoss, rocAucScore, adjustedRandScore, trainTestSplit, KFold, crossValScore}
+
+const R = [-1.347, -0.131, -0.009, -0.779, -1.456, 0.179, -0.451, -0.21, 0.614, 0.425, -1.157, 0.332, -1.841, 0.036, 0.038, 0.556, 0.3, 0.51, -1.543, -0.175, 0.871, -1.075, -0.565, 2.022, 0.615, 1.579, -0.127, -1.416, 1.375, 0.88, -0.374, 0.523, 0.955, -0.651, 0.048, 0.542, 2.088, -0.276, 0.915, 0.802, 1.202, -0.303, -0.528, -0.608, -2.38, 2.477, 0.067, 0.352, 0.019, 0.43, -0.905, 0.051, -0.996, 0.5, 0.797, 0.51, -1.144, 0.723, -0.983, 0.046, -0.496, -0.944, -0.171, -1.147, -0.088, 0.619, 0.281, 0.651, 0.738, 0.694, -1.585, -0.418, 2.223, 1.692, 0.394, 0.351, 1.547, -0.607, 1.99, 0.243, 1.164, -0.732, -0.962, 0.297, 1.38, 0.795, -0.055, 1.272, 0.158, -0.648, -0.197, 0.787, 0.837, -1.113, -1.361, 1.636, 0.049, 0.209, 0.189, 0.081, 2.032, -0.241, -2.358, 0.838, -1.106, 0.426, -0.434, -1.683, -0.648, 0.332, 0.599, 0.054, -1.209, 0.16, 0.935, -1.097, -0.346, -0.207, -0.336, 0.03]
+const T = [-99.718, -73.389, -0.019, 28.994, -129.648, 72.585, -68.114, 28.108, 67.21, -30.288, 35.517, -17.047, 196.836, 61.086, -180.284, 196.703, -40.982, 16.112, 3.108, 34.695, -60.748, -51.342, 73.859, -2.789, 208.456, 20.897, 211.311, -55.407, 110.156, 57.307, 47.082, -16.227, 18.99, 28.626, -213.887, -72.552, -6.809, -6.573, 29.709, -19.888]
+const X = [1.618, -3.287, -1.438, 2.418, 0.258, 0.533, -1.458, -0.729, 0.883, 0.424, 1.462, -0.903, 1.514, 1.079, -1.541, 3.616, -2.979, -2.921, 0.991, -0.645, -0.891, -0.784, -0.654, 1.111, -0.672, -1.185, 0.824, 0.581, -1.325, -0.619, 1.682, -1.372, 1.296, 2.068, 0.123, 0.392, -1.388, -1.581, 1.439, -1.77, -0.78, 0.974, 3.351, -0.161, -2.845, 2.198, 0.569, -2.015, 0.394, -2.406, 1.736, 1.373, -0.314, -0.959, 2.154, -0.809, -1.851, 1.458, 1.754, 2.461, -1.303, -1.45, 1.223, -1.835, -1.939, 0.967, 1.972, 0.433, -1.789, -0.782, -2.428, 0.386, -1.906, -0.641, 0.818, 0.02, 2.529, 2.703, -0.668, -0.83, 1.644, 3.037, -0.032, 0.61, 0.145, -1.2, -0.44, -1.391, -0.47, 0.898, 2.485, -2.857, -2.161, -0.146, 2.109, 2.969, 0.458, 0.997, -0.081, -0.301, 0.267, 0.207, -0.716, -1.384, 1.259, -0.613, -2.047, 1.362, 1.29, 0.525, 0.483, 0.976, 1.545, 1.751, 2.209, -2.074, 1.823, 1.506, -0.297, -2.082, -0.989, -0.429, 0.922, -0.569, -0.872, 1.097, 1.124, 1.594, 1.78, 2.976, -1.445, -2.104, 1.485, 0.629, 1.126, 0.135, -1.475, 0.771, 0.175, 1.869, 2.182, -0.918, -1.109, 0.916, 0.254, -1.338, -0.3, 0.477, -1.284, -0.637, 0.023, 0.582, -0.722, 0.754, 0.156, 0.12, -0.541, -0.492, 1.272, 2.271, 0.228, 0.742, 1.695, -0.959, -1.108, 0.06, 0.381, -0.407, -0.032, 2.213, 2.093, 0.907, -0.14, 0.459, -0.336, -1.155, 0.027, 0.741, 1.438, 1.768]
+const Y = [2.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 2.0, 2.0, 1.0, 0.0, 2.0, 0.0, 1.0, 1.0, 2.0, 2.0, 1.0, 0.0, 1.0, 0.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 2.0, 1.0, 1.0, 0.0, 2.0, 0.0, 1.0, 0.0, 1.0, 2.0, 2.0, 2.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 0.0]
+const B = [-8.035, 2.099, 6.853, -8.695, -7.928, 2.264, 6.482, -9.177, 6.035, -8.688, 7.913, -3.296, 9.173, -3.059, -7.667, 2.438, 7.207, -8.81, 7.895, -3.438, -7.91, 1.217, 6.614, -2.904, 8.677, -3.575, 7.179, -3.592, -8.128, 1.384, -7.583, 2.371, -8.083, 3.069, -7.634, 1.522, 6.837, -9.754, 5.361, -9.583, -7.095, 1.603, 6.131, -9.907, 8.035, -2.454, 7.117, -9.426, 7.689, -2.742, -7.238, 1.472, 8.174, -2.955, 6.192, -9.049, 6.334, -8.899, 8.421, -4.117]
+
+// Whether `a` and `b` agree within `tolerance`, relative to the larger
+// magnitude when it is above 1.
+fun close(a: List<f64>, b: List<f64>, tolerance: f64): Bool {
+    if a.count != b.count {
+        return false
+    }
+    for i in 0..<a.count {
+        var scale = a[i].abs()
+        if b[i].abs() > scale {
+            scale = b[i].abs()
+        }
+        if scale < 1.0 {
+            scale = 1.0
+        }
+        if (a[i] - b[i]).abs() > tolerance * scale {
+            return false
+        }
+    }
+    return true
+}
+
+fun rows(values: List<f64>, width: Int): Tensor<f64> = tensor(values, [values.count / width, width])
+
+fun column(values: List<f64>): Tensor<f64> = tensor(values, [values.count])
+
+fun main() {
+    let r = rows(R, 3)
+    let t = column(T)
+    let x = rows(X, 3)
+    let y = column(Y)
+
+    // Linear models.
+    let lr = LinearRegression()
+    lr.fit(r, t)
+    var got = lr.coef.toList()
+    got.add(lr.intercept)
+    print(close(got, [71.666406, 17.894961, 55.40136, -0.099179], 1e-5))
+    let ridge = Ridge(alpha = 2.0)
+    ridge.fit(r, t)
+    got = ridge.coef.toList()
+    got.add(ridge.intercept)
+    print(close(got, [68.747932, 17.127397, 51.350909, 0.551187], 1e-5))
+
+    // Logistic regression, two classes and three.
+    var xb: List<f64> = []
+    var yb: List<f64> = []
+    for i in 0..<Y.count {
+        if Y[i] < 2.0 {
+            xb.addAll(X.slice(i * 3, i * 3 + 3))
+            yb.add(Y[i])
+        }
+    }
+    let binary = LogisticRegression(alpha = 1.0, tolerance = 1e-10)
+    binary.fit(rows(xb, 3), column(yb))
+    got = binary.coef.toList()
+    got.addAll(binary.intercept.toList())
+    print(close(got, [-1.112991, -1.955676, 0.818384, -0.946699], 1e-3))
+    let p = binary.predictProba(rows(xb.slice(0, 9), 3)).toList()
+    print(close([p[1], p[3], p[5]], [0.02398, 0.943978, 0.892268], 1e-3))
+    let multi = LogisticRegression(alpha = 0.5, tolerance = 1e-10)
+    multi.fit(x, y)
+    got = multi.coef.toList()
+    got.addAll(multi.intercept.toList())
+    print(close(got, [1.14705, 1.150272, 0.558208, -0.284189, -0.998936, 1.902376, -0.862861, -0.151335, -2.460584, 0.370346, -1.299803, 0.929457], 1e-3))
+    print(close(multi.predictProba(rows(X.slice(0, 6), 3)).toList(), [0.002639, 0.008297, 0.989064, 0.991189, 0.006889, 0.001922], 1e-3))
+    print(multi.score(x, y) > 0.9)
+
+    // Trees: the same splits, so the same predictions.
+    let tree = DecisionTreeClassifier(maxDepth = 3)
+    tree.fit(x, y)
+    print(tree.predict(x).toList() == [2.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0, 2.0, 1.0, 0.0, 1.0, 1.0, 2.0, 2.0, 1.0, 0.0, 2.0, 0.0, 1.0, 1.0, 2.0, 2.0, 1.0, 0.0, 1.0, 0.0, 2.0, 1.0, 2.0, 0.0, 2.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 2.0, 1.0, 1.0, 0.0, 2.0, 0.0, 1.0, 0.0, 1.0, 2.0, 2.0, 2.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 2.0, 0.0])
+    let regressor = DecisionTreeRegressor(maxDepth = 3)
+    regressor.fit(r, t)
+    print(close(regressor.predict(rows(R.slice(0, 18), 3)).toList(), [-48.38575, -48.38575, 31.3, 31.3, -48.38575, 31.3], 1e-6))
+    let forest = RandomForestClassifier(trees = 20, seed = 3)
+    forest.fit(x, y)
+    print(forest.score(x, y) > 0.95)
+
+    // k-means: the same inertia, and clusters that match the blobs.
+    let kmeans = KMeans(clusters = 3, seed = 1)
+    kmeans.fit(rows(B, 2))
+    print(close([kmeans.inertia], [15.84512], 1e-4))
+    print(kmeans.predict(rows(B, 2)).toList() == kmeans.labels.map { f64(it) })
+
+    // Scalers and encoders.
+    let scaler = StandardScaler()
+    scaler.fit(r)
+    got = scaler.mean
+    got.addAll(scaler.scale)
+    print(close(got, [0.03465, 0.019525, 0.1319, 1.107822, 0.922761, 0.830342], 1e-5))
+    let back = scaler.inverseTransform(scaler.transform(r)).toList()
+    print(close(back, R, 1e-9))
+    let minmax = MinMaxScaler()
+    minmax.fit(r)
+    print(close(minmax.transform(rows(R.slice(0, 6), 3)).toList(), [0.2091, 0.401991, 0.538619, 0.326577, 0.035665, 0.581327], 1e-5))
+    let onehot = OneHotEncoder()
+    print(onehot.fitTransform(rows([1.0, 5.0, 3.0, 5.0, 1.0, 7.0], 2)).toList())
+    let names = LabelEncoder<String>()
+    print(names.fitTransform(["pear", "apple", "pear", "fig"]).toList())
+    print(names.inverseTransform(column([2.0, 0.0])))
+
+    // Metrics.
+    let predicted = tree.predict(x)
+    print(close([accuracyScore(y, predicted)], [0.966667], 1e-6))
+    print(confusionMatrix(y, predicted).toList())
+    let (precision, recall, f1) = precisionRecallF1(y, predicted, average = Average.Macro)
+    print(close([precision, recall, f1], [0.96746, 0.96746, 0.967033], 1e-5))
+    let fitted = lr.predict(r)
+    print(close([r2Score(t, fitted), meanSquaredError(t, fitted), meanAbsoluteError(t, fitted)], [0.999703, 2.513895, 1.328904], 1e-4))
+    let probabilities = binary.predictProba(rows(xb, 3))
+    print(close([logLoss(column(yb), probabilities)], [0.074309], 1e-3))
+    var positive: List<f64> = []
+    let all = probabilities.toList()
+    for i in 0..<yb.count {
+        positive.add(all[i * 2 + 1])
+    }
+    print(close([rocAucScore(column(yb), column(positive))], [1.0], 1e-9))
+    print(adjustedRandScore([0.0, 0.0, 1.0, 1.0, 2.0], [5.0, 5.0, 3.0, 3.0, 4.0]))
+
+    // Splits, cross-validation and pipelines.
+    let (trainX, testX, trainY, testY) = trainTestSplit(x, y, testSize = 0.25, seed = 2)
+    print([trainX.shape, testX.shape, trainY.shape, testY.shape])
+    let folds = KFold(folds = 4).split(10)
+    for (train, test) in folds {
+        print("${train} ${test}")
+    }
+    let scores = crossValScore({ LogisticRegression() }, x, y, KFold(folds = 3, shuffle = true, seed = 1))
+    print(scores.count == 3 and scores.all { it > 0.8 })
+    let pipeline = Pipeline([StandardScaler()], LogisticRegression())
+    pipeline.fit(x, y)
+    print(pipeline.score(x, y) > 0.9)
+}

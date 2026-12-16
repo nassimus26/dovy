@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Target.cpuHas(name)` (chapter 23.4): whether optimized code may use an
+// instruction-set feature, known at compile time. Dev builds report none;
+// release builds the target's baseline at least (SSE2 on x64, NEON and
+// fused multiply-adds on arm64), and more with `--cpu`. The features
+// differ between machines, so the test prints what holds on every one.
+
+const ARCH: String = Target.arch()
+const SSE2: Bool = Target.cpuHas("sse2")
+const NEON: Bool = Target.cpuHas("neon")
+const AVX512: Bool = Target.cpuHas("avx512f")
+const AVX2: Bool = Target.cpuHas("avx2")
+const UNKNOWN: Bool = Target.cpuHas("no-such-feature")
+
+// A kernel chooses its width at compile time; the path not taken is
+// never run.
+fun lanes(): Int = if AVX512 { 16 } else { 8 }
+
+fun main() {
+    let baseline = if ARCH == "x64" { SSE2 } else if ARCH == "arm64" { NEON } else { true }
+    // Either a dev build, which has none, or the baseline.
+    let none = not SSE2 and not NEON and not AVX2
+    print(none or baseline)
+    // AVX-512 implies AVX2.
+    print(not AVX512 or AVX2)
+    print(UNKNOWN)
+    print(lanes() == 8 or lanes() == 16)
+}

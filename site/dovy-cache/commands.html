@@ -105,7 +105,7 @@
 <h1>Commands</h1>
 <p class="hero-lead">The Redis commands Dovy-Cache answers, by group. The goal is that Redis clients' own test suites pass against it; a command not listed here is answered with an error that names it, never silently ignored.</p>
 </header>
-<div class="note"><strong>Planned.</strong> This is the command set specified for the server, which is not built yet.</div>
+<div class="note"><strong>Works today</strong>: 209 commands, listed by <code>COMMAND</code>, with Redis's arity, flags and key positions, on one node and in a cluster, with the cluster commands below.</div>
 <h2 id="protocol">Protocol</h2>
 <p>RESP2 and RESP3 on the same port. <code>HELLO 3</code> switches a connection to RESP3, with maps, sets, doubles, push messages and client-side caching (<code>CLIENT TRACKING</code>). TLS and <code>AUTH</code> with users and ACLs (<code>ACL SETUSER</code>, <code>ACL WHOAMI</code>) are supported.</p>
 <h2 id="by-group">By group</h2>
@@ -126,7 +126,7 @@
 <tr><td>Transactions</td><td><code>MULTI</code>, <code>EXEC</code>, <code>DISCARD</code>, <code>WATCH</code>, <code>UNWATCH</code></td></tr>
 <tr><td>Scripts</td><td><code>FUNCTION LOAD</code>, <code>FUNCTION LIST</code>, <code>FUNCTION DELETE</code>, <code>FCALL</code>, <code>FCALL_RO</code> (Dovy functions; see <a href="transactions-and-scripts.html">Transactions and scripts</a>)</td></tr>
 <tr><td>Connection</td><td><code>HELLO</code>, <code>AUTH</code>, <code>PING</code>, <code>ECHO</code>, <code>SELECT</code> (database 0 only in a cluster), <code>CLIENT</code>, <code>RESET</code>, <code>QUIT</code></td></tr>
-<tr><td>Cluster</td><td><code>CLUSTER SLOTS</code>, <code>CLUSTER SHARDS</code>, <code>CLUSTER NODES</code>, <code>CLUSTER KEYSLOT</code>, <code>CLUSTER INFO</code>, <code>ASKING</code>, <code>READONLY</code>, <code>READWRITE</code></td></tr>
+<tr><td>Cluster</td><td><code>CLUSTER SLOTS</code>, <code>CLUSTER SHARDS</code>, <code>CLUSTER NODES</code>, <code>CLUSTER KEYSLOT</code>, <code>CLUSTER INFO</code>, <code>CLUSTER MYID</code>, <code>CLUSTER COUNTKEYSINSLOT</code>, <code>CLUSTER GETKEYSINSLOT</code>, <code>ASKING</code>, <code>READONLY</code>, <code>READWRITE</code>; Dovy-Cache's own <code>CLUSTER MOVESLOTS</code>, <code>CLUSTER MOVESLOTSRANGE</code>, <code>CLUSTER REBALANCE</code> and <code>CLUSTER GROUPS</code> (<a href="clusters.html">Clusters</a>)</td></tr>
 <tr><td>Server</td><td><code>INFO</code>, <code>DBSIZE</code>, <code>FLUSHDB</code>, <code>FLUSHALL</code>, <code>CONFIG GET</code>, <code>CONFIG SET</code>, <code>TIME</code>, <code>MEMORY USAGE</code>, <code>SLOWLOG</code>, <code>LATENCY</code></td></tr>
 </table></div>
 <h2 id="what-differs-from-redis">What differs from Redis</h2>

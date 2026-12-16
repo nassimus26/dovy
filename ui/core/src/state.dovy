@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Reactive state (30.2): `state(v)` keeps a value at this place in the
+// tree; reading `.value` while a component runs subscribes the component,
+// and writing marks its subscribers dirty, so only they run again.
+
+/// Anything kept in a component's slots.
+pub trait Slot {
+    // Whether the slot holds something worth keeping when its lazy item is
+    // recycled: a state the program changed (30.10).
+    fun changedByProgram(): Bool = false
+}
+
+// Something that reads state and is told when it changes: a component's
+// scope, or a `derived` value.
+internal trait Observer {
+    fun invalidate()
+    fun observerKey(): Int
+}
+
+// The window that owns a state cell, as seen by the cell: who is reading
+// now, and where to report a change.
+internal class Tracker() {
+    internal var readers: List<any Observer> = []
+    internal var frozen: Bool = false
+    internal var writesRefused: Int = 0
+
+    internal fun read(subs: Subscribers) {
+        if readers.isEmpty {
+            return
+        }
+        subs.add(readers[readers.count - 1])
+    }
+}
+
+// The observers of one cell, each once.
+internal class Subscribers() {
+    var list: List<any Observer> = []
+
+    internal fun add(r: any Observer) {
+        let k = r.observerKey()
+        for s in list {
+            if s.observerKey() == k {
+                return
+            }
+        }
+        list.add(r)
+    }
+
+    // Tells every observer, and forgets them: each subscribes again when
+    // it reads the cell next.
+    internal fun notify() {
+        let old = list
+        list = []
+        for s in old {
+            s.invalidate()
+        }
+    }
+
+    internal get count: Int = list.count
+}
+
+/// A value kept at one place in the tree across runs of its component.
+pub class State<T>(initial: T, tracker: Tracker, same: (T, T) -> Bool) : Slot {
+    var stored: T = initial
+    var written: Bool = false
+    let subs: Subscribers = Subscribers()
+
+    override fun changedByProgram(): Bool = written
+
+    pub get value: T {
+        tracker.read(subs)
+        return stored
+    }
+
+    pub set value(v) {
+        if not same(stored, v) {
+            stored = v
+            written = true
+            changed()
+        }
+    }
+
+    // Reads the value without subscribing.
+    pub fun peek(): T = stored
+
+    internal fun changed() {
+        if tracker.frozen {
+            tracker.writesRefused += 1
+        }
+        subs.notify()
+    }
+}
+
+/// A value computed from other state, recomputed only after one of them
+/// changed, and passing the change on only when its result differs.
+pub class Derived<T>(
+    compute: () -> T,
+    tracker: Tracker,
+    same: (T, T) -> Bool,
+    key: Int,
+) : Slot, Observer {
+    var cached: T? = null
+    var stale: Bool = true
+    let subs: Subscribers = Subscribers()
+
+    pub get value: T {
+        tracker.read(subs)
+        if stale {
+            refresh()
+        }
+        return cached ?? fail("a derived value was read before it was computed")
+    }
+
+    fun refresh() {
+        tracker.readers.add(self)
+        let v = compute()
+        tracker.readers.removeLast()
+        stale = false
+        cached = v
+    }
+
+    internal fun invalidate() {
+        let before = cached
+        stale = true
+        if before == null {
+            return
+        }
+        refresh()
+        let after = cached ?? fail("lost")
+        if same(before, after) {
+            return
+        }
+        subs.notify()
+    }
+
+    internal fun observerKey(): Int = key
+}
+
+// Whether two values of `T` are equal, where `T` has `==`; otherwise every
+// write counts as a change.
+internal fun sameFor<T>(): (T, T) -> Bool {
+    comptime if T.implements<Eq>() {
+        return { a, b -> a == b }
+    } else {
+        return { a, b -> false }
+    }
+}

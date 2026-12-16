@@ -1,0 +1,128 @@
+{
+  "date": "2026-12-16",
+  "machine": "x86_64 Linux, 4 cores, shared cloud machine",
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "dovy_cpu": "native",
+  "versions": {
+    "dovy": "dovy 0.1.1",
+    "pytorch": "2.15.0+cu132",
+    "python": "3.13.18"
+  },
+  "runs": 3,
+  "models": [
+    {
+      "name": "mlp",
+      "title": "Multilayer perceptron",
+      "unit": "samples",
+      "dovy_build_s": 37.7011595820004,
+      "results": {
+        "Dovy": {
+          "first_step_ms": 7.919347,
+          "step_ms": 6.337365,
+          "items_per_step": 128.0,
+          "loss": 0.000675914,
+          "accuracy": 1.0,
+          "peak_mb": 55.44921875,
+          "wall_s": 1.5569293169996854,
+          "items_per_s": 20197.668904978647
+        },
+        "PyTorch, 1 thread": {
+          "first_step_ms": 6.851444000403717,
+          "step_ms": 2.14099000004353,
+          "items_per_step": 128.0,
+          "loss": 0.00011321487545501441,
+          "accuracy": 1.0,
+          "peak_mb": 778.28125,
+          "wall_s": 3.3291637829997853,
+          "items_per_s": 59785.42636695993
+        },
+        "PyTorch, 4 threads": {
+          "first_step_ms": 5.749808000018675,
+          "step_ms": 1.3298410003699246,
+          "items_per_step": 128.0,
+          "loss": 0.00011321487545501441,
+          "accuracy": 1.0,
+          "peak_mb": 781.76171875,
+          "wall_s": 3.091548246000002,
+          "items_per_s": 96252.10830798117
+        }
+      }
+    },
+    {
+      "name": "cnn",
+      "title": "Convolutional classifier",
+      "unit": "images",
+      "dovy_build_s": 38.318912871000066,
+      "results": {
+        "Dovy": {
+          "first_step_ms": 45.018243,
+          "step_ms": 41.024279,
+          "items_per_step": 64.0,
+          "loss": 0.04879545,
+          "accuracy": 0.984375,
+          "peak_mb": 209.84375,
+          "wall_s": 5.863093699000274,
+          "items_per_s": 1560.0517927444869
+        },
+        "PyTorch, 1 thread": {
+          "first_step_ms": 17.126660000030824,
+          "step_ms": 7.719325999914872,
+          "items_per_step": 64.0,
+          "loss": 0.00631282664835453,
+          "accuracy": 0.9990234375,
+          "peak_mb": 811.9609375,
+          "wall_s": 4.032522480999887,
+          "items_per_s": 8290.879281520924
+        },
+        "PyTorch, 4 threads": {
+          "first_step_ms": 12.939261999690643,
+          "step_ms": 3.814440000041941,
+          "items_per_step": 64.0,
+          "loss": 0.006312830373644829,
+          "accuracy": 0.9990234375,
+          "peak_mb": 816.0,
+          "wall_s": 3.3006411849996766,
+          "items_per_s": 16778.347542311923
+        }
+      }
+    },
+    {
+      "name": "lm",
+      "title": "Transformer language model",
+      "unit": "tokens",
+      "dovy_build_s": 41.57119701299962,
+      "results": {
+        "Dovy": {
+          "first_step_ms": 86.77900700000001,
+          "step_ms": 79.526362,
+          "items_per_step": 1024.0,
+          "loss": 0.47256956,
+          "accuracy": 0.83154296875,
+          "peak_mb": 38.6015625,
+          "wall_s": 16.050622443000066,
+          "items_per_s": 12876.233418045704
+        },
+        "PyTorch, 1 thread": {
+          "first_step_ms": 26.444127000104345,
+          "step_ms": 14.273376999881293,
+          "items_per_step": 1024.0,
+          "loss": 0.3461085259914398,
+          "accuracy": 0.873046875,
+          "peak_mb": 791.765625,
+          "wall_s": 5.8620802260002165,
+          "items_per_s": 71741.95707214321
+        },
+        "PyTorch, 4 threads": {
+          "first_step_ms": 20.785113999863825,
+          "step_ms": 8.493039000313729,
+          "items_per_step": 1024.0,
+          "loss": 0.3462061583995819,
+          "accuracy": 0.873046875,
+          "peak_mb": 792.59375,
+          "wall_s": 4.6784787829997185,
+          "items_per_s": 120569.3274176857
+        }
+      }
+    }
+  ]
+}

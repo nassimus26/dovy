@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tensors · Dovy-AI documentation</title>
-<meta name="description" content="Tensor&lt;T&gt; is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes.">
+<meta name="description" content="Tensor&lt;T&gt; is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-5…">
 <link rel="canonical" href="https://dovy.cc/dovy-ai/tensors.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-ai/tensors.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Tensors · Dovy-AI documentation">
-<meta property="og:description" content="Tensor&lt;T&gt; is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes.">
+<meta property="og:description" content="Tensor&lt;T&gt; is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-5…">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/tensors.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
@@ -22,7 +22,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Tensors",
-  "description": "Tensor\u003cT> is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes.",
+  "description": "Tensor\u003cT> is an n-dimensional array of f32, f64, f16, bf16 or Int, in the tensor package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-5…",
   "url": "https://dovy.cc/dovy-ai/tensors.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -83,6 +83,7 @@
 <li><a href="training.html">Training</a></li>
 <li><a href="memory.html">Memory</a></li>
 <li><a href="parallel-and-distributed.html">Parallel and distributed</a></li>
+<li><a href="classical-machine-learning.html">Classical machine learning</a></li>
 <li><a href="from-pytorch-and-python.html">From PyTorch and Python</a></li>
 <li><a href="gpu.html">GPU</a></li>
 </ul>
@@ -104,7 +105,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-AI documentation</a></p>
 <h1>Tensors</h1>
-<p class="hero-lead"><code>Tensor&lt;T&gt;</code> is an n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>, in the <code>tensor</code> package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes.</p>
+<p class="hero-lead"><code>Tensor&lt;T&gt;</code> is an n-dimensional array of <code>f32</code>, <code>f64</code>, <code>f16</code>, <code>bf16</code> or <code>Int</code>, in the <code>tensor</code> package. It is written in Dovy and runs on the CPU today, with its inner loops on Dovy's SIMD lanes. Large matrix products pack their operands into panels and run a register-tiled kernel on every core, choosing AVX-512 or AVX2 and FMA lanes from the CPU the program is built for (<code>--cpu</code>, read through <code>Target.cpuHas</code>); <code>exp</code>, <code>tanh</code>, GELU and <code>softmax</code> of <code>f32</code> tensors run on vector polynomials.</p>
 </header>
 <h2 id="making-tensors">Making tensors</h2>
 <div class="table"><table>
@@ -179,7 +180,7 @@ Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])</div></div>
 <h2 id="files">Files</h2>
 <p><code>saveNpy(t, path)</code> and <code>loadNpy&lt;f32&gt;(path)</code> write and read <code>.npy</code> files; <code>openNpy(path)</code> reads one row at a time, for datasets larger than memory. Checkpoints use safetensors (<a href="layers-and-models.html#checkpoints">Layers and models</a>).</p>
 <h2 id="planned">Planned</h2>
-<div class="note"><strong>Planned.</strong> Tensors through the MLIR backend (the <code>dovy.tensor</code> and <code>dovy.kernel</code> dialects), with fusion of element-wise chains into their producers, ragged tensors, BLAS-class CPU kernels written in Dovy, and tensors on GPU devices (<a href="gpu.html">GPU</a>). Shapes checked in types are a research item of the specification.</div>
+<div class="note"><strong>Planned.</strong> Tensors through the MLIR backend (the <code>dovy.tensor</code> and <code>dovy.kernel</code> dialects), with fusion of element-wise chains into their producers, ragged tensors, and tensors on GPU devices (<a href="gpu.html">GPU</a>). Shapes checked in types are a research item of the specification.</div>
 <p>Every complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>

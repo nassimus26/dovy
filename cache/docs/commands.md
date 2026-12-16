@@ -2,7 +2,7 @@
 
 The Redis commands Dovy-Cache answers, by group. The goal is that Redis clients' own test suites pass against it; a command not listed here is answered with an error that names it, never silently ignored.
 
-> **Planned.** This is the command set specified for the server, which is not built yet.
+> **Works today**: 209 commands, listed by `COMMAND`, with Redis's arity, flags and key positions, on one node and in a cluster, with the cluster commands below.
 
 ## Protocol
 
@@ -27,7 +27,7 @@ RESP2 and RESP3 on the same port. `HELLO 3` switches a connection to RESP3, with
 | Transactions | `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH` |
 | Scripts | `FUNCTION LOAD`, `FUNCTION LIST`, `FUNCTION DELETE`, `FCALL`, `FCALL_RO` (Dovy functions; see [Transactions and scripts](transactions-and-scripts.md)) |
 | Connection | `HELLO`, `AUTH`, `PING`, `ECHO`, `SELECT` (database 0 only in a cluster), `CLIENT`, `RESET`, `QUIT` |
-| Cluster | `CLUSTER SLOTS`, `CLUSTER SHARDS`, `CLUSTER NODES`, `CLUSTER KEYSLOT`, `CLUSTER INFO`, `ASKING`, `READONLY`, `READWRITE` |
+| Cluster | `CLUSTER SLOTS`, `CLUSTER SHARDS`, `CLUSTER NODES`, `CLUSTER KEYSLOT`, `CLUSTER INFO`, `CLUSTER MYID`, `CLUSTER COUNTKEYSINSLOT`, `CLUSTER GETKEYSINSLOT`, `ASKING`, `READONLY`, `READWRITE`; Dovy-Cache's own `CLUSTER MOVESLOTS`, `CLUSTER MOVESLOTSRANGE`, `CLUSTER REBALANCE` and `CLUSTER GROUPS` ([Clusters](clusters.md)) |
 | Server | `INFO`, `DBSIZE`, `FLUSHDB`, `FLUSHALL`, `CONFIG GET`, `CONFIG SET`, `TIME`, `MEMORY USAGE`, `SLOWLOG`, `LATENCY` |
 
 ## What differs from Redis

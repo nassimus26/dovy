@@ -1,22 +1,35 @@
 # Status
 
-Dovy-Cache, step 5.2 of the [roadmap](../../spec/roadmap.md), is planned: 0% of its server is built (checked on 2026-12-15). It comes after the compiler written in Dovy (Phase 4, about 97%), which has priority, and reuses the cluster runtime, consensus and write-ahead log that Dovy-DB already runs on.
+Dovy-Cache, step 5.2 of the [roadmap](../../spec/roadmap.md), is about 67% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, and the cluster spreads slots over Raft groups, moves them online, fails over, and grows and heals by itself.
 
 ## Works today
 
 | Feature | Where | Tested by |
 |---|---|---|
-| `Cache<K, V>`: size bound with LRU eviction, time to live, statistics, loads once per key, safe from every fiber | `std/cache` | `tests/conformance/run/cache.dovy` |
-| `@Cached` on functions and methods, `memoize` | `std/cache` | `tests/conformance/run/wrapping.dovy`, `wrapping_methods.dovy` |
-| What the cluster will run on: SWIM membership, Raft (`cluster.consensus`), `cluster.rebalancing`, deterministic simulation | `std/cluster` | Dovy-DB's cluster tests |
+| The `dovy-cache` server: RESP2 and RESP3 (`HELLO`), pipelining, `AUTH`, `SELECT` over 16 databases, `CLIENT` | `cache/server`, `cache/core` (`server.dovy`) | `cache/core/src/server_test.dovy`, Redis's suite |
+| 209 commands with Redis's arity, flags and key positions (`COMMAND`) | `commands.dovy` | Redis's suite |
+| Strings (bits, ranges, `LCS`, counters), hashes, lists, sets, sorted sets, streams with consumer groups, HyperLogLog, `SORT` | `cmd_*.dovy`, `extras.dovy`, `cmd_sort.dovy` | Redis's suite |
+| Expiry (on access, and sampled every 100 ms), eviction under `maxmemory` by every Redis policy | `db.dovy`, `store.dovy` | `server_test.dovy` |
+| Pub/sub with patterns and shard channels | `server.dovy` | `server_test.dovy` |
+| `MULTI`/`EXEC`/`WATCH`; blocking commands served in the order clients blocked; `CLIENT UNBLOCK` | `store.dovy`, `server.dovy` | Redis's suite |
+| Scripts as Dovy functions called with `FCALL`, undone when they fail | `store.dovy` | `server_test.dovy` |
+| `DUMP`/`RESTORE`, the encodings Redis reports, `INFO` with command and error statistics | `extras.dovy`, `store.dovy` | Redis's suite |
+| The cluster: hash slots over Raft groups, `MOVED` and the `CLUSTER` commands, failover | `cluster.dovy`, `server.dovy` | `cluster_test.dovy`, redis-cli, redis-py |
+| Slots moved online (`CLUSTER MOVESLOTS`, `REBALANCE`) while clients write | `cluster.dovy` | `cluster_test.dovy` |
+| Nodes that join take a group and replicas; a lost node's replicas move to the live ones | `cluster.dovy` | `cluster_test.dovy`, redis-py against four `dovy-cache` processes |
+| `Cache<K, V>` and `@Cached` inside one process | `std/cache` | `tests/conformance/run/cache.dovy` |
 
-## Planned, in order
+Redis 7.4.0's suite, run against one node (`./runtest --host 127.0.0.1 --port 7379 --single unit/type/X`, without the tests that need `DEBUG`, replicas or a local server process): strings, counters, sorted sets and streams pass every test; lists 246 of 248; sets 113 of 115; hashes 73 of 75.
 
-| Item | Weight |
-|---|---|
-| The server: RESP2 and RESP3; strings, hashes, lists, sets, sorted sets and streams; expiry and eviction (LRU and LFU) under a memory budget; pub/sub; `MULTI`/`EXEC`; scripts as Dovy functions | 40% |
-| The cluster: hash slots resharded online, a Raft group per slot range with failover, rebalancing when a node joins or is lost with `MOVED`/`ASK` redirects, optional persistence on Dovy-DB's log, a `cache` store for `@Cached` | 40% |
-| Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis published with the cases Dovy loses; this documentation completed | 20% |
+Not supported: Lua (`EVAL` answers that scripts are Dovy functions), keyspace notifications and `CLIENT TRACKING`.
+
+## Left, in order
+
+| Item | Weight | Done |
+|---|---|---|
+| The server: RESP2 and RESP3; strings, hashes, lists, sets, sorted sets and streams; expiry and eviction (LRU and LFU) under a memory budget; pub/sub; `MULTI`/`EXEC`; scripts as Dovy functions | 40% | 95% |
+| The cluster: hash slots resharded online, a Raft group per slot range with failover, rebalancing when a node joins or is lost with `MOVED` redirects, optional persistence on Dovy-DB's log, a `cache` store for `@Cached`. Left: persistence (snapshots of a group's keys), the `cache` store, reads from followers | 40% | 65% |
+| Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis published with the cases Dovy loses; this documentation completed | 20% | 15% |
 
 ## Done when
 

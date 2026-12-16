@@ -4495,7 +4495,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     }
 
     internal fun returnExpr(node: Int): Int {
-        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_SCRIPT and source.kind != SOURCE_TEST {
+        if source.kind != SOURCE_FUN and source.kind != SOURCE_GENERATED and source.kind != SOURCE_SCRIPT and source.kind != SOURCE_TEST and source.kind != SOURCE_SETTER {
             errorAt(node, "`return` is allowed only in functions")
             return errorAtNode(node)
         }

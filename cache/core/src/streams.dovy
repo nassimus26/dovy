@@ -224,6 +224,8 @@ pub shared class GroupObj(var lastId: StreamId, var entriesRead: Int) {
 }
 
 // A stream: its entries in ID order, the last ID given, and its groups.
+internal value StreamNode(first: StreamId, live: Int, appended: Int, bytes: Int)
+
 pub shared class StreamObj() {
     var entries: SortedTree<StreamId, List<Bytes>> = SortedTree()
     var lastGiven: StreamId = ZERO_ID
@@ -232,6 +234,9 @@ pub shared class StreamObj() {
     var used = 0
     var groupsByName: Map<Bytes, GroupObj> = Map()
     var groupOrder: List<Bytes> = []
+    // The nodes of Redis's radix tree, oldest first: approximate trims
+    // remove whole nodes, so their sizes are kept as Redis would have them.
+    var nodes: List<StreamNode> = []
 
     pub get count: Int = entries.count
 
@@ -243,6 +248,8 @@ pub shared class StreamObj() {
 
     pub get entriesAdded: Int = added
 
+    pub get nodeCount: Int = nodes.count
+
     pub get firstEntry: (StreamId, List<Bytes>)? = entries.first
 
     pub get lastEntry: (StreamId, List<Bytes>)? = entries.last
@@ -250,7 +257,7 @@ pub shared class StreamObj() {
     // Adds an entry. `id` null is `*`; `ms` alone (with `autoSeq`) is
     // `ms-*`. Fails with Redis's error text when the ID is not above the
     // last one.
-    pub fun add(id: StreamId?, autoSeq: Bool, fields: List<Bytes>, now: Int): Result<StreamId, String> {
+    pub fun add(id: StreamId?, autoSeq: Bool, fields: List<Bytes>, now: Int, nodeEntries: Int = 100, nodeBytes: Int = 4096): Result<StreamId, String> {
         let chosen = if id == null {
             if u64(now) > lastGiven.ms { StreamId(u64(now), 0) } else {
                 nextId(lastGiven) ?? return Err("ERR The stream has exhausted the last possible ID, unable to add more items")
@@ -276,6 +283,14 @@ pub shared class StreamObj() {
             id
         }
         _ = entries.put(idOrder, chosen, fields)
+        let size = fields.fold(8) { a, f -> a + f.count + 2 }
+        let n = nodes.count
+        if n == 0 or nodes[n - 1].appended >= nodeEntries or (nodeEntries > 0 and nodeBytes > 0 and nodes[n - 1].bytes + size >= nodeBytes) {
+            nodes.add(StreamNode(chosen, 1, 1, size))
+        } else {
+            let last = nodes[n - 1]
+            nodes[n - 1] = StreamNode(last.first, last.live + 1, last.appended + 1, last.bytes + size)
+        }
         lastGiven = chosen
         added += 1
         used += entrySize(fields)
@@ -315,10 +330,33 @@ pub shared class StreamObj() {
     pub fun delete(id: StreamId): Bool {
         let fields = entries.remove(idOrder, id) ?? return false
         used -= entrySize(fields)
+        var lo = 0
+        var hi = nodes.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if idOrder(nodes[mid].first, id) <= 0 {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        if nodes.count > 0 {
+            let node = nodes[lo]
+            if node.live <= 1 {
+                nodes.removeAt(lo)
+            } else {
+                nodes[lo] = StreamNode(node.first, node.live - 1, node.appended, node.bytes)
+            }
+        }
+        return true
+    }
+
+    // An entry removed by XDEL: the stream keeps the greatest such ID
+    // (trimming does not count, as in Redis).
+    pub fun tombstone(id: StreamId) {
         if idOrder(id, deletedMax) > 0 {
             deletedMax = id
         }
-        return true
     }
 
     // Removes the oldest entries until at most `maxLen` are left; how
@@ -343,6 +381,47 @@ pub shared class StreamObj() {
             }
             _ = delete(id)
             gone += 1
+        }
+        return gone
+    }
+
+    // Removes whole nodes from the oldest while at least `maxLen` entries
+    // stay, or while a node's entries are all below `minId`, deleting at
+    // most `limit` entries; how many went.
+    pub fun trimNodes(maxLen: Int, minId: StreamId?, limit: Int): Int {
+        var gone = 0
+        while nodes.count > 0 {
+            let live = nodes[0].live
+            if minId == null {
+                if entries.count - live < maxLen {
+                    break
+                }
+            } else {
+                // The node's newest entry is the one before the next node.
+                let next = if nodes.count > 1 { nodes[1].first } else { null }
+                var newest = lastGiven
+                if next != null {
+                    let before = previousId(next) ?? break
+                    let found = range(ZERO_ID, before, 1, true)
+                    if found.count > 0 {
+                        newest = found[0].0
+                    }
+                } else {
+                    let l = entries.last ?? break
+                    newest = l.0
+                }
+                if idOrder(newest, minId) >= 0 {
+                    break
+                }
+            }
+            if limit > 0 and gone + live > limit {
+                break
+            }
+            for _ in 0..<live {
+                let (id, _) = entries.first ?? break
+                _ = delete(id)
+            }
+            gone += live
         }
         return gone
     }

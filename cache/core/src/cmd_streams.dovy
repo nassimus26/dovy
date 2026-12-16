@@ -37,8 +37,16 @@ fun entriesReply(items: List<(StreamId, List<Bytes>)>): Reply = Reply.Array(item
 // when it is not one, or when an excluded bound leaves nothing.
 fun rangeBound(b: Bytes, start: Bool): Result<StreamId?, Reply> {
     if b.count > 0 and b[0] == 0x28 {
-        let id = parseStreamId(b.drop(1), if start { 0 } else { U64_MAX }) ?? return Err(invalidId())
-        return Ok(if start { nextId(id) } else { previousId(id) })
+        let rest = b.drop(1)
+        if rest.count == 1 and (rest[0] == 0x2D or rest[0] == 0x2B) {
+            return Err(invalidId())
+        }
+        let id = parseStreamId(rest, if start { 0 } else { U64_MAX }) ?? return Err(invalidId())
+        let moved = if start { nextId(id) } else { previousId(id) }
+        if moved == null {
+            return Err(err(if start { "invalid start ID for the interval" } else { "invalid end ID for the interval" }))
+        }
+        return Ok(moved)
     }
     let id = parseStreamId(b, if start { 0 } else { U64_MAX }) ?? return Err(invalidId())
     return Ok(id)
@@ -79,41 +87,18 @@ fun parseTrim(r: Args, kind: String): Result<Trim, Reply> {
     return Ok(Trim(-1, id, limit, approx))
 }
 
-// Entries in one node of Redis's radix tree (`stream-node-max-entries`):
-// an approximate trim (`~`) removes whole nodes only, as Redis does.
-const NODE_ENTRIES: Int = 100
-
-fun applyTrim(x: StreamObj, t: Trim): Int {
-    var limit = t.limit
+fun applyTrim(x: StreamObj, t: Trim, nodeEntries: Int): Int {
     if t.approx {
-        if limit == 0 {
-            limit = NODE_ENTRIES * 100
-        }
-        limit = limit / NODE_ENTRIES * NODE_ENTRIES
-        if limit == 0 {
-            return 0
-        }
+        // Whole nodes only, as Redis's radix tree does, and by default
+        // no more than a hundred nodes' worth at a time.
+        let limit = if t.limit == 0 { 100 * nodeEntries } else { t.limit }
+        return x.trimNodes(t.maxLen, t.minId, limit)
     }
     let minId = t.minId
     if minId != null {
-        if t.approx {
-            // Count what would go, then keep it to whole nodes.
-            let before = previousId(minId)
-            let below = if before == null { 0 } else { x.range(ZERO_ID, before, 0, false).count }
-            let whole = min(below / NODE_ENTRIES * NODE_ENTRIES, limit)
-            return x.trimToLength(x.count - whole, 0)
-        }
-        return x.trimToMinId(minId, limit)
+        return x.trimToMinId(minId, t.limit)
     }
-    if t.approx {
-        let extra = x.count - t.maxLen
-        if extra <= 0 {
-            return 0
-        }
-        let whole = min(extra / NODE_ENTRIES * NODE_ENTRIES, limit)
-        return x.trimToLength(x.count - whole, 0)
-    }
-    return x.trimToLength(t.maxLen, limit)
+    return x.trimToLength(t.maxLen, t.limit)
 }
 
 // `XADD key [NOMKSTREAM] [MAXLEN|MINID [=|~] n [LIMIT c]] *|id field value...`
@@ -166,13 +151,13 @@ pub fun cmdXAdd(c: Cx, a: List<Bytes>): Reply {
         Ok(x) -> x ?? return Reply.Nil
         Err(e) -> return e
     }
-    let added = match x.add(id, autoSeq, fields, c.now) {
+    let added = match x.add(id, autoSeq, fields, c.now, c.limits.streamNodeEntries, c.limits.streamNodeBytes) {
         Ok(i) -> i
         Err(text) -> return Reply.Error(text)
     }
     let t = trim
     if t != null {
-        _ = applyTrim(x, t)
+        _ = applyTrim(x, t, c.limits.streamNodeEntries)
     }
     return Reply.Bulk(idText(added))
 }
@@ -226,6 +211,7 @@ pub fun cmdXDel(c: Cx, a: List<Bytes>): Reply {
     var n = 0
     for id in ids {
         if x.delete(id) {
+            x.tombstone(id)
             n += 1
         }
     }
@@ -250,7 +236,7 @@ pub fun cmdXTrim(c: Cx, a: List<Bytes>): Reply {
         Ok(x) -> x ?? return Reply.Integer(0)
         Err(e) -> return e
     }
-    return Reply.Integer(applyTrim(x, t))
+    return Reply.Integer(applyTrim(x, t, c.limits.streamNodeEntries))
 }
 
 // Where `STREAMS` is in an `XREAD`, `COUNT`, `BLOCK` and `NOACK` read
@@ -412,6 +398,9 @@ pub fun cmdXReadGroup(c: Cx, a: List<Bytes>): Reply {
 pub fun cmdXGroup(c: Cx, a: List<Bytes>): Reply {
     let sub = word(a[1])
     if sub == "HELP" {
+        if a.count > 2 {
+            return err("wrong number of arguments for 'xgroup|help' command")
+        }
         return bulks(["XGROUP <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "CREATE <key> <groupname> <id|\$> [option]", "CREATECONSUMER <key> <groupname> <consumer>", "DELCONSUMER <key> <groupname> <consumername>", "DESTROY <key> <groupname>", "SETID <key> <groupname> <id|\$> [ENTRIESREAD entries-read]", "HELP"].map { it.bytes() })
     }
     if a.count < 4 {
@@ -707,6 +696,9 @@ pub fun cmdXAutoClaim(c: Cx, a: List<Bytes>): Reply {
 pub fun cmdXInfo(c: Cx, a: List<Bytes>): Reply {
     let sub = word(a[1])
     if sub == "HELP" {
+        if a.count > 2 {
+            return err("wrong number of arguments for 'xinfo|help' command")
+        }
         return bulks(["XINFO <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "CONSUMERS <key> <groupname>", "GROUPS <key>", "STREAM <key> [FULL [COUNT <count>]]", "HELP"].map { it.bytes() })
     }
     if a.count < 3 {
@@ -720,10 +712,25 @@ pub fun cmdXInfo(c: Cx, a: List<Bytes>): Reply {
         "STREAM" -> {
             let first = x.firstEntry
             let last = x.lastEntry
+            if a.count > 3 {
+                if word(a[3]) != "FULL" {
+                    return syntaxError()
+                }
+                var count = 10
+                if a.count == 6 and word(a[4]) == "COUNT" {
+                    count = parseInt(a[5]) ?? return notInteger()
+                    if count < 0 {
+                        count = 10
+                    }
+                } else if a.count != 4 {
+                    return syntaxError()
+                }
+                return streamFull(c, x, count)
+            }
             return Reply.MapReply([
                 (bulkText("length"), Reply.Integer(x.count)),
-                (bulkText("radix-tree-keys"), Reply.Integer(max(1, x.count / 100))),
-                (bulkText("radix-tree-nodes"), Reply.Integer(max(2, x.count / 50))),
+                (bulkText("radix-tree-keys"), Reply.Integer(x.nodeCount)),
+                (bulkText("radix-tree-nodes"), Reply.Integer(max(2, x.nodeCount * 2))),
                 (bulkText("last-generated-id"), Reply.Bulk(idText(x.lastId))),
                 (bulkText("max-deleted-entry-id"), Reply.Bulk(idText(x.maxDeletedId))),
                 (bulkText("entries-added"), Reply.Integer(x.entriesAdded)),
@@ -796,6 +803,13 @@ pub fun cmdXSetId(c: Cx, a: List<Bytes>): Reply {
     if top != null and idOrder(id, top.0) < 0 {
         return err("The ID specified in XSETID is smaller than the target stream top item")
     }
+    let md = maxDeleted
+    if md != null and idOrder(id, md) < 0 {
+        return err("The ID specified in XSETID is smaller than the provided max_deleted_entry_id")
+    }
+    if idOrder(id, x.maxDeletedId) < 0 {
+        return err("The ID specified in XSETID is smaller than current max_deleted_entry_id")
+    }
     let n = added
     if n != null and n < x.count {
         return err("The entries_added specified in XSETID is smaller than the target stream length")
@@ -809,4 +823,55 @@ pub fun lastIdOf(c: Cx, k: Bytes): StreamId {
     let o = c.db.peek(k, c.now) ?? return ZERO_ID
     let x = asStream(o) ?? return ZERO_ID
     return x.lastId
+}
+
+// `XINFO STREAM key FULL [COUNT n]`: the stream with its entries, groups,
+// pending entries and consumers, at most `count` of each list (0 for all).
+fun streamFull(c: Cx, x: StreamObj, count: Int): Reply {
+    let first = x.firstEntry
+    let entries = x.range(ZERO_ID, MAX_ID, count, false)
+    var groups: List<Reply> = []
+    for (name, g) in x.groups() {
+        var pel = g.allPending()
+        let pelCount = pel.count
+        if count > 0 and pel.count > count {
+            pel = pel.slice(0, count)
+        }
+        var consumers: List<Reply> = []
+        for (cname, info, n) in g.consumerList() {
+            var own: List<Reply> = []
+            for (id, p) in g.allPending() {
+                if p.consumer == cname and (count == 0 or own.count < count) {
+                    own.add(Reply.Array([Reply.Bulk(idText(id)), Reply.Integer(p.delivered), Reply.Integer(p.deliveries)]))
+                }
+            }
+            consumers.add(Reply.MapReply([
+                (bulkText("name"), Reply.Bulk(cname)),
+                (bulkText("seen-time"), Reply.Integer(info.seen)),
+                (bulkText("active-time"), Reply.Integer(info.active)),
+                (bulkText("pel-count"), Reply.Integer(n)),
+                (bulkText("pending"), Reply.Array(own)),
+            ]))
+        }
+        groups.add(Reply.MapReply([
+            (bulkText("name"), Reply.Bulk(name)),
+            (bulkText("last-delivered-id"), Reply.Bulk(idText(g.last))),
+            (bulkText("entries-read"), Reply.Integer(g.read)),
+            (bulkText("lag"), Reply.Integer(max(0, x.entriesAdded - g.read))),
+            (bulkText("pel-count"), Reply.Integer(pelCount)),
+            (bulkText("pending"), Reply.Array(pel.map { e -> Reply.Array([Reply.Bulk(idText(e.0)), Reply.Bulk(e.1.consumer), Reply.Integer(e.1.delivered), Reply.Integer(e.1.deliveries)]) })),
+            (bulkText("consumers"), Reply.Array(consumers)),
+        ]))
+    }
+    return Reply.MapReply([
+        (bulkText("length"), Reply.Integer(x.count)),
+        (bulkText("radix-tree-keys"), Reply.Integer(x.nodeCount)),
+        (bulkText("radix-tree-nodes"), Reply.Integer(max(2, x.nodeCount * 2))),
+        (bulkText("last-generated-id"), Reply.Bulk(idText(x.lastId))),
+        (bulkText("max-deleted-entry-id"), Reply.Bulk(idText(x.maxDeletedId))),
+        (bulkText("entries-added"), Reply.Integer(x.entriesAdded)),
+        (bulkText("recorded-first-entry-id"), Reply.Bulk(idText(first?.0 ?? ZERO_ID))),
+        (bulkText("entries"), entriesReply(entries)),
+        (bulkText("groups"), Reply.Array(groups)),
+    ])
 }

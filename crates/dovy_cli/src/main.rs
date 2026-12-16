@@ -761,6 +761,14 @@ pub(crate) fn select_target(triple: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// `Target.cpuHas(name)` (chapter 23.4): the features of the processor
+/// `--cpu` names, or of the target's baseline, in release builds; none in
+/// dev builds.
+pub(crate) fn set_cpu_features(release: bool, cpu: Option<&str>) {
+    let features = if release { dovy_codegen_llvm::cpu_features(cpu, &targets::current_parsed()) } else { Vec::new() };
+    dovy_hir::facts::set_cpu_features(features);
+}
+
 /// The bytes of `Simd<T, auto>` (27.5) on `target` with `--cpu`: 32 where
 /// the processor has AVX2, 16 for SSE and NEON. AVX-512 machines get 32
 /// too, as compilers prefer there.
@@ -1383,6 +1391,7 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         None => std::env::current_dir().map_err(|e| e.to_string())?,
     };
     dovy_hir::foreign::set_vector_bytes(vector_bytes(targets::current(), args.cpu.as_deref()));
+    set_cpu_features(args.release, args.cpu.as_deref());
     let mut unit = timings::time("load", || {
         project::load(args.path.as_deref(), targets::current(), &single_out, &deps_options())
     })?;

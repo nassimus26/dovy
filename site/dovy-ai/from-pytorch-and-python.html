@@ -83,6 +83,7 @@
 <li><a href="training.html">Training</a></li>
 <li><a href="memory.html">Memory</a></li>
 <li><a href="parallel-and-distributed.html">Parallel and distributed</a></li>
+<li><a href="classical-machine-learning.html">Classical machine learning</a></li>
 <li><a href="from-pytorch-and-python.html" aria-current="page">From PyTorch and Python</a></li>
 <li><a href="gpu.html">GPU</a></li>
 </ul>
@@ -161,12 +162,13 @@ true
 <h2 id="python-libraries-typed">Python libraries, typed</h2>
 <p>When a library exists only in Python, Dovy calls it with a pinned interpreter, and the most used ones are bound with types so the compiler checks each call: NumPy (<code>python.numpy</code>, with Dovy tensors lent without a copy), pandas, Polars, matplotlib, SciPy, ONNX and ONNX Runtime, OpenCV, and in part XGBoost, LightGBM, Hugging Face and a Jupyter kernel. See <a href="../docs/23-data-science-libraries.html">Data science libraries</a>.</p>
 <h2 id="planned">Planned</h2>
-<div class="note"><strong>Planned.</strong> A native <code>learn</code> package for scikit-learn users (scalers, encoders, linear, ridge and logistic regression, k-means, trees and random forests, metrics, cross-validation, <code>Pipeline</code>), each model checked against scikit-learn's results, and a typed <code>python.sklearn</code> binding.</div>
+<p>scikit-learn code moves to the native <code>learn</code> package, with the same estimators and parameters (<a href="classical-machine-learning.html">Classical machine learning</a>).</p>
+<div class="note"><strong>Planned.</strong> A typed <code>python.sklearn</code> binding for what <code>learn</code> does not cover.</div>
 <p>The complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="parallel-and-distributed.html"><small>Previous</small>Parallel and distributed</a><a class="next" href="gpu.html"><small>Next</small>GPU</a></nav>
+<nav class="pager"><a class="prev" href="classical-machine-learning.html"><small>Previous</small>Classical machine learning</a><a class="next" href="gpu.html"><small>Next</small>GPU</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
