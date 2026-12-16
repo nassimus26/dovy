@@ -43,6 +43,9 @@ pub value Config(
     pub tls: TlsMode = TlsMode.Prefer,
     pub tlsConfig: TlsConfig = TlsConfig(),
     pub applicationName: String = "dovy",
+    // `database` opens a logical replication connection
+    // (`startReplication`); empty for an ordinary one.
+    pub replication: String = "",
 ) {
     // A configuration from a URL:
     // `postgres://user:password@host:port/database?sslmode=require`.
@@ -168,6 +171,10 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         }
         cstr(body, "application_name")
         cstr(body, config.applicationName)
+        if config.replication != "" {
+            cstr(body, "replication")
+            cstr(body, config.replication)
+        }
         cstr(body, "client_encoding")
         cstr(body, "UTF8")
         body.add(u8(0))
@@ -524,6 +531,44 @@ pub class Connection(internal transport: Transport, internal config: Config) : C
         }
         return Err(driverError("unreachable"))
     }
+
+    // Send `command` (`START_REPLICATION ...`) on a replication connection
+    // and wait for the server to start copying both ways; then read with
+    // `copyData` and write with `sendCopyData`.
+    pub fun startReplication(command: String): Result<Unit, DbError> {
+        let out = ByteBuffer()
+        cstr(out, command)
+        transport.write(frame(81, out.toBytes()))?
+        while true {
+            let m = transport.message()?
+            match m.type {
+                'W'  -> return Ok(())
+                'E'  -> return Err(serverError(m.body))
+                else -> {
+                }
+            }
+        }
+        return Ok(())
+    }
+
+    // The next CopyData message's body, waiting for it; null when the
+    // server ends the copy.
+    pub fun copyData(): Result<Bytes?, DbError> {
+        while true {
+            let m = transport.message()?
+            match m.type {
+                'd'  -> return Ok(m.body)
+                'c'  -> return Ok(null)
+                'E'  -> return Err(serverError(m.body))
+                else -> {
+                }
+            }
+        }
+        return Ok(null)
+    }
+
+    // Send one CopyData message.
+    pub fun sendCopyData(body: Bytes): Result<Unit, DbError> = transport.write(frame(100, body))
 
     pub fun close() {
         if alive {

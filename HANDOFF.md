@@ -556,9 +556,28 @@ that compares their dumps.
    Fixed on the way in hir/packages.dovy (`item`): a function of a
    test file that named a private type of its project in its signature
    was refused by `dovyc` alone (19.2).
-   Every command of `dovy` is now in `dovyc`. Still only in `dovy`:
-   `check --watch` and `check --effects NAME` (both CLAIMED 16 Dec by
-   the thread on branch `claude/project-thread-sv90ll`).
+   `dovyc check --effects NAME` and `dovyc check --watch` are done
+   (16 Dec): `effectsReport` in compiler/src/check/effects.dovy
+   (`report` of effects.rs; asked through `Layout.effectsOf`) and
+   `watched` in compiler/src/build.dovy over the incremental `Session`,
+   which now keeps the errors of its last check (`Session.errors`).
+   Test `dovyc_explains_effects_and_watches_as_dovy_does`
+   (selfhost_unit). Every command and option of `dovy` is now in
+   `dovyc`. The Dovy session reuses the bodies the Rust one reuses
+   (16 Dec): `bodyKey` of compiler/src/check/incremental.dovy also
+   keys the code written for a type (with where the type is, as `key`
+   of incremental.rs), `lazy let`s, setters, lazy fields and the
+   function a subclass runs for its parent; before, about 130 small
+   bodies of the prelude were checked again after every edit. Not
+   keyed yet: a property that reads a field for a trait, and the
+   `main` of a script. tests/incremental has `classes_*` versions.
+   Specified in 18.1 and 18.7 and in neither compiler yet: `dovy run
+   --watch` (rebuild and restart on change), `dovy task NAME`
+   (`[tasks]` of dovy.toml), and the standard library has no way to
+   hear that the system asks the program to end (SIGTERM, Ctrl-C), so
+   a server cannot shut down in order. All three CLAIMED 16 Dec by the
+   thread on branch `claude/project-thread-sv90ll`, for both
+   compilers.
    Idea beyond them: `dovyc build` through the query session.
    Configuration files (24.3) are in `dovyc` (15 Dec): `dovyc build` and
    `dovyc test` check `config/*.toml|yaml|yml|json|properties` against
@@ -897,8 +916,16 @@ that compares their dumps.
    batch read the segment (cache `SegmentCache`); `tierNow()` for tests.
    Partition Raft logs are compacted with snapshots (`snapshot.dovy`,
    every `snapshotEvery` entries and right after each Tier), installed by
-   replicas behind them. Left, in order: simulated fault runs, Kafka
-   clients' own suites, benchmarks against Kafka (in the cloud).
+   replicas behind them. Simulated fault runs (`sim_test.dovy`, 16 Dec):
+   three brokers on `cluster.simulate` under `deterministic(seed)`, using
+   `StreamOptions(listen = false)` and `StreamServer.call(api, version,
+   body)` in place of sockets; a run replays across processes only with
+   the same `DOVY_HASH_SEED`. To sweep seeds, run the chaos function for one
+   seed per process (a test has a 60 s real-time limit). Topics now store
+   their replication factor (`Topic.replication`); `watchMembers` runs
+   `rebalanceReplicas` (with `trimSurplus`) and `syncVoters` every 5 s.
+   Left, in order: Kafka clients' own suites, benchmarks against Kafka (in
+   the cloud).
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
@@ -916,11 +943,21 @@ that compares their dumps.
    focused item kept built, changed state retained, reach by index, key,
    cell or declared label), the display list and CPU reference
    rasterizer with PNG golden images (`toMatchGolden`, `dovy test
-   --update-goldens`, images in `ui/core/goldens/`).
+   --update-goldens`, images in `ui/core/goldens/`), themes, `provide`/
+   `ambient`, `ErrorBoundary`; the router (routes as values, covered
+   routes dehydrated with state and focus kept by identity), forms bound
+   to a value with the 24.1 validation annotations (`form { }`,
+   `FormField`, `submit`), the accessibility audit (labels, tap targets,
+   contrast, Tab vs reading order), `animate()` on the window's clock
+   (`screen.advance`, reduced motion). M2 step 2 (call sites for the program's
+   own `@View` functions) needs the wrap to add a hidden `@CallSite`
+   parameter in both compilers, with signatures and ids kept identical:
+   deferred, the next compiler task of this lane.
    Tests: `cd ui/core && dovy test`. Bootstrap state: `@View` is a
    `target.wrap` annotation and the composer travels in a `ContextKey`;
-   identity is function name + ordinal until the compiler pass (M2) gives
-   real call sites. Before pushing ui code, run the selfhost tests: they
+   built-in components get their identity from `@CallSite` parameters
+   (both compilers, 13.2); a program's own `@View` functions still use
+   name + ordinal until the wrap passes a site too (M2 step 2). Before pushing ui code, run the selfhost tests: they
    compare the compiler in Dovy on `ui/core`. Left, in order: sizes per
    block and `Reach.Scroll` (M4), the
    `@View` compiler pass in both compilers (M2), theme and full component
@@ -968,9 +1005,20 @@ that compares their dumps.
    (`RaftService.transferLeader`, added to std). `dovy-cache --node-id N
    --cluster HOST:PORT --seeds ... [--join]` runs a node; redis-cli -c and
    redis-py's `RedisCluster` kept every key through a join and a kill -9
-   (replicas must be 3: a group of 2 stops when one is lost). Left, in
-   order: persistence (compacting group logs into snapshots, a restart
-   test), the `cache` backend for `@Cached`, follower reads, keyspace
+   (replicas must be 3: a group of 2 stops when one is lost).
+   Persistence: `--dir` / `CacheOptions.logs` keeps the groups' FileLogs;
+   a restarting node opens the groups it has `group-N` dirs of (`Local`),
+   applies metadata side effects only after it replayed to the META
+   leader's commit (`settleLocal`); whole-cluster restart tested.
+   `client.dovy`: `CacheClient` (shared class, follows MOVED, keeps
+   connections; I/O outside its lock) and `cacheStore(client)`, the
+   `cache.CacheStore` (a value of three shared functions, in std/cache)
+   behind `@Cached(store = "name")` registered with `cache.useStore`.
+   `cluster_test.dovy` writes `@cache.Cached` (not `import cache.{Cached}`):
+   in the library view dovyc reports an annotation import used only in a
+   test file as unused and the Rust compiler does not (selfhost warnings).
+   Left, in order: compacting group logs into snapshots, follower reads,
+   `cache.invalidate(f)`, keyspace
    notifications and CLIENT TRACKING, redis-py's own suite, benchmarks
    against the latest Redis (in the cloud), simulated fault runs from a
    seed.

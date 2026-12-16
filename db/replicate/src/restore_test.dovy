@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Backups restored on either side (db/docs/cross-database-replication.md,
+// "When things fail"): a target restored from an older backup catches up,
+// by replaying the commits the source still holds or by reconciling; a
+// source restored from a backup gets a new history id, and the copy is
+// reconciled so that it never keeps rows the source lost.
+
+import dovydb.*
+import dovydb_sql.*
+import fs
+
+internal fun backupOf(db: Database, name: String): String {
+    let dir = ".dovy-build/replicate-backup-$name-${__wallNanos()}"
+    match db.backup(dir) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.detail)
+    }
+    return dir
+}
+
+internal fun restored(backup: String, name: String): Database {
+    let dir = ".dovy-build/replicate-restored-$name-${__wallNanos()}"
+    match restoreBackup(backup, dir) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.detail)
+    }
+    return match Database.open(dir) {
+        Ok(db) -> db
+        Err(e) -> fail(e.detail)
+    }
+}
+
+// The target restored from a backup taken before the last changes; with
+// `margin` as restore_margin.
+internal fun targetRestored(margin: String) {
+    let src = openDb("tr-src")
+    let dst = openDb("tr-dst")
+    let s = Session(src)
+    ok(s, "create table items (id int primary key, name text, qty int)")
+    ok(s, "insert into items values (1, 'a', 1), (2, 'b', 2), (3, 'c', 3)")
+    ok(s, "create replication copy to local sink into items_copy (key id) as select id, name, qty * 10 as tens from items with (restore_margin = '$margin')")
+    let wanted = "select id, name, qty * 10 from items order by id"
+    var running = startAll(src, ["sink": dst])
+    converges(s, wanted, Session(dst), "select * from items_copy order by id")
+    let backup = backupOf(dst, "target")
+    // Changes the backup does not hold.
+    ok(s, "insert into items values (4, 'd', 4)")
+    ok(s, "update items set qty = 20 where id = 2")
+    ok(s, "delete from items where id = 1")
+    converges(s, wanted, Session(dst), "select * from items_copy order by id")
+    // Several seconds of changes, so that a slot with no margin moves
+    // past the backup's token.
+    for i in 0..<3 {
+        ok(s, "update items set qty = qty + 1 where id = 3")
+        sleep(1100ms)
+        _ = i
+    }
+    converges(s, wanted, Session(dst), "select * from items_copy order by id")
+    running.close()
+    dst.close()
+    // The source lets go of what no slot holds.
+    _ = src.flush()
+    _ = src.flush()
+    let back = restored(backup, "target")
+    let b = Session(back)
+    assert q(b, "select id from items_copy order by id") == ["1", "2", "3"]
+    running = startAll(src, ["sink": back])
+    converges(s, wanted, b, "select * from items_copy order by id")
+    waitState(s, "copy", "streaming")
+    ok(s, "insert into items values (5, 'e', 5)")
+    converges(s, wanted, b, "select * from items_copy order by id")
+    running.close()
+    src.close()
+    back.close()
+}
+
+test "a target restored from an older backup replays what the source still holds" {
+    targetRestored("1d")
+}
+
+test "a target restored from a backup older than what the source holds is reconciled" {
+    targetRestored("0s")
+}
+
+test "a source restored from a backup gets a new history and the copy loses the rows it lost" {
+    let src = openDb("sr-src")
+    let dst = openDb("sr-dst")
+    let s = Session(src)
+    let d = Session(dst)
+    ok(s, "create table items (id int primary key, name text)")
+    ok(s, "insert into items values (1, 'a'), (2, 'b')")
+    ok(s, "create replication copy to local sink into items_copy (key id) as select id, name from items")
+    ok(s, "create replication strict to local sink into items_strict (key id) as select id, name from items with (on_source_restore = 'stop')")
+    var running = startAll(src, ["sink": dst])
+    converges(s, "select * from items order by id", d, "select * from items_copy order by id")
+    converges(s, "select * from items order by id", d, "select * from items_strict order by id")
+    let backup = backupOf(src, "source")
+    // Changes the source loses when it is restored.
+    ok(s, "insert into items values (3, 'lost')")
+    ok(s, "update items set name = 'changed' where id = 2")
+    ok(s, "delete from items where id = 1")
+    converges(s, "select * from items order by id", d, "select * from items_copy order by id")
+    converges(s, "select * from items order by id", d, "select * from items_strict order by id")
+    running.close()
+    let history = src.history().ok() ?? fail("no history")
+    src.close()
+    let back = restored(backup, "source")
+    assert (back.history().ok() ?? fail("no history")) != history
+    let r = Session(back)
+    assert q(r, "select * from items order by id") == ["1|a", "2|b"]
+    running = startAll(back, ["sink": dst])
+    converges(r, "select * from items order by id", d, "select * from items_copy order by id")
+    waitState(r, "strict", "failed")
+    assert q(d, "select * from items_strict order by id") == ["2|changed", "3|lost"]
+    // The reconciled copy follows the restored source from then on.
+    ok(r, "insert into items values (7, 'new')")
+    converges(r, "select * from items order by id", d, "select * from items_copy order by id")
+    // Refreshed, the stopped one copies the restored source again.
+    ok(r, "refresh replication strict")
+    converges(r, "select * from items order by id", d, "select * from items_strict order by id")
+    running.close()
+    back.close()
+    dst.close()
+}

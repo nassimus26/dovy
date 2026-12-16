@@ -22,6 +22,11 @@ drop sequence s
 create [materialized] view v as select ...
 drop [materialized] view v
 refresh materialized view v
+create replication [if not exists] r to 'url' | local db into t [(key c, ...)]
+  [as select ...] [with (option = value, ...)]
+alter replication r as select ... | set (option = value, ...) | pause | resume
+refresh replication r
+drop replication r [keep slot]
 
 insert into t [(c, ...)] values (e, ...), ...
   [on conflict [(c, ...)] do nothing | do update set c = e, ... [where e]]
@@ -57,6 +62,8 @@ copy t [(c, ...)] from stdin [with (format text | csv, delimiter 'c', null 's', 
 Outside `begin ... commit`, each statement (over the wire, each `Sync`) runs in its own transaction.
 
 A filter that sets every column of a primary key or unique constraint equal to a value reads that one row through the key, whatever else the filter holds; a filter on a column with an index reads through the index; any other filter scans the table.
+
+`create replication` keeps a table of another database equal to a query over this one; its options, the `dovy_replications` view and its guarantees are in [Replicating between databases](cross-database-replication.md).
 
 `truncate` removes every row of its tables in the statement's transaction (it is a `delete` without a filter, so it rolls back with the transaction). `vacuum`, `analyze` and `checkpoint` are accepted and do nothing: compaction and statistics run by themselves. Storage parameters PostgreSQL tunes its heap with (`fillfactor`, `autovacuum_enabled`, ...) are accepted and ignored.
 

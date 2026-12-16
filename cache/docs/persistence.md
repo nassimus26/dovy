@@ -1,26 +1,33 @@
 # Persistence
 
-A cache can lose its data on a restart, and most do. When one must not, Dovy-Cache keeps its writes on Dovy-DB's write-ahead log.
+A cache can lose its data on a restart, and most do. When one must not, a Dovy-Cache cluster keeps every write in the Raft logs of its groups on disk, and a node, or the whole cluster, starts again from them.
 
-> **Planned.** Persistence is specified for the server and not built yet.
+## Keeping the logs on disk (works today)
 
-## Modes
+Give each node a directory:
 
-| Mode | What survives a restart | Cost |
-|---|---|---|
-| `none` (default) | Nothing; the cache starts empty | None |
-| `snapshot` | The data as of the last snapshot, taken every `snapshot-every` | A background copy; writes after the snapshot are lost |
-| `log` | Every acknowledged write | Each write is appended to the log; writes that arrive together share one sync (group commit), as in Dovy-DB |
+```sh
+dovy-cache --port 7301 --node-id 1 --cluster 127.0.0.1:7401 --seeds 127.0.0.1:7401 --dir /var/lib/dovy-cache
+```
 
-In a cluster, a write is acknowledged once a majority of its range's replicas has it, so even with `none` an acknowledged write survives the loss of a minority of nodes; persistence adds survival of a restart of the whole cluster.
+In a program, `CacheOptions(logs = "/var/lib/dovy-cache")` does the same. Each group the node keeps has its log in `group-N` under that directory, written by `cluster.consensus`'s `FileLog`: checksummed records, a torn tail dropped after a crash, the same log Dovy-DB's replication runs on.
 
-## Why Dovy-DB's log and not an append-only file
-
-Redis's append-only file is rewritten in the background to stay small. Dovy-DB's log is already checksummed record by record, cut off cleanly at a torn tail after a crash, and compacted by snapshots; it is tested by crashing at every byte offset. Reusing it gives the cache the same recovery guarantees with none of the code written twice.
+A write is acknowledged once a majority of its group's replicas has it in their logs. So even without `--dir` an acknowledged write survives the loss of a minority of nodes; the logs on disk add survival of a restart of every node.
 
 ## Restarting
 
-A node that restarts with `log` or `snapshot` loads its last snapshot, replays the log after it and rejoins its Raft groups, which send it the writes it missed. Keys whose time to live passed while it was down are dropped as they load.
+A node that finds logs in its directory runs the groups it has logs of, and replays them into memory: each entry is applied again at the time it was first applied, so keys whose time to live passed while the node was down are gone when it is back. It then replays the metadata, and only once it has caught up with what the metadata's leader has committed does it act on it, opening the groups the layout now gives it and dropping the ones it no longer keeps. Groups that missed writes while the node was down get them from their leaders.
+
+Three `dovy-cache` processes, holding 5,000 keys, were killed with `kill -9` and started again: every key was there (`cache/core/src/cluster_test.dovy` does the same in one process, with a slot moved before the restart).
+
+## Not yet
+
+- **Snapshots.** A group's log is not compacted yet: it grows with every write, and a restart replays it from the start. Compacting it into a snapshot of the group's keys (the `DUMP` payloads a slot move already sends) is next.
+- **One node.** A server started without `--node-id` keeps its data in memory only.
+
+## Why the Raft log and not an append-only file
+
+Redis's append-only file is a second copy of every write, rewritten in the background to stay small. In a Dovy-Cache cluster every write is already in a Raft log, checksummed record by record and cut off cleanly at a torn tail after a crash; keeping that log on disk gives the cache its recovery with no second format to write.
 
 ---
 

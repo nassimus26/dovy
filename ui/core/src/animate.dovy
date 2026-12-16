@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Animation declared on state (30.5): `animate(target, spec)` returns a
+// value that moves to `target` over time when it changes, frame by frame,
+// and jumps at once when the system asks for reduced motion. Time is the
+// window's clock, which tests move with `screen.advance(...)`, so an
+// animation is tested to the frame and never waited for.
+
+/// How a value moves to its target.
+pub enum Motion {
+    /// Along a curve for a fixed time.
+    Tween(duration: Duration, easing: Easing)
+    /// Like a spring that does not overshoot: fast at first, settling
+    /// smoothly; `response` is about how long it takes.
+    Spring(response: Duration)
+}
+
+pub enum Easing {
+    Linear
+    EaseInOut
+    EaseOut
+}
+
+internal class Anim(internal var from: f32, internal var to: f32, internal var start: Int) : Slot {
+    internal var value: f32 = to
+    internal var running: Bool = false
+}
+
+/// A value that follows `target`, moving to it as `motion` says whenever
+/// it changes.
+pub fun animate(
+    target: f32,
+    motion: Motion = Motion.Tween(Duration(200000000), Easing.EaseInOut),
+): f32 {
+    let w = currentWindow.get() ?? fail("`animate` is called outside a component")
+    let at = w.claimSlot()
+    let old = w.slotAt(at)
+    var a: Anim? = null
+    if old != null {
+        a = old as? Anim
+    }
+    if a == null {
+        let made = Anim(target, target, w.clock)
+        w.putSlot(at, made)
+        a = made
+    }
+    let anim = a ?? fail("lost")
+    if anim.to != target {
+        anim.from = anim.value
+        anim.to = target
+        anim.start = w.clock
+        anim.running = not w.reducedMotion
+    }
+    if not anim.running {
+        anim.value = anim.to
+        return anim.value
+    }
+    let t = w.clock - anim.start
+    let (p, done) = progress(motion, t)
+    anim.value = anim.from + (anim.to - anim.from) * p
+    if done {
+        anim.running = false
+        anim.value = anim.to
+    } else {
+        // Run this component again on the next frame.
+        w.animating.add(w.composing)
+    }
+    return anim.value
+}
+
+// How far along `motion` is after `t` nanoseconds, from 0 to 1, and
+// whether it has ended.
+internal fun progress(motion: Motion, t: Int): (f32, Bool) = match motion {
+    Tween(d, easing) -> {
+        let x = if d.nanos <= 0 then f32(1) else min(f32(1), f32(t) / f32(d.nanos))
+        let y = match easing {
+            Linear    -> x
+            EaseOut   -> 1 - (1 - x) * (1 - x) * (1 - x)
+            EaseInOut -> if x < 0.5 then 4 * x * x * x else 1 - (
+                2 - 2 * x
+            ) * (2 - 2 * x) * (2 - 2 * x) / 2
+        }
+        (y, x >= 1)
+    }
+    Spring(r)        -> {
+        // Critically damped: 1 - (1 + wt) e^(-wt), ended within 0.1%.
+        let wt = if r.nanos <= 0 then f32(100) else f32(t) / f32(r.nanos) * 6
+        let y = 1 - (1 + wt) * (0 - wt).exp()
+        if y > 0.999 then (f32(1), true) else (y, false)
+    }
+}
+
+extend Window {
+    /// Moves the window's clock by `d`, a frame every 16 ms, running the
+    /// animations it reaches.
+    pub fun advance(d: Duration) {
+        var left = d.nanos
+        while left > 0 {
+            let step = min(left, FRAME_NANOS)
+            clock += step
+            left -= step
+            self.tickAnimations()
+            settle()
+        }
+    }
+
+    internal fun tickAnimations() {
+        let xs = animating
+        animating = []
+        for id in xs {
+            let sc = scopes[Int(id)]
+            if sc != null and sc.alive {
+                markDirty(id)
+            }
+        }
+    }
+}
+
+internal const FRAME_NANOS: Int = 16000000

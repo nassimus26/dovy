@@ -113,7 +113,7 @@ dovy-cache --port 7303 --node-id 3 --cluster 127.0.0.1:7403 --seeds 127.0.0.1:74
 redis-cli -c -p 7301 set user:{42}:name ada</code></pre></div>
 <p>A node added later says so with <code>--join</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 7304 --node-id 4 --cluster 127.0.0.1:7404 --seeds 127.0.0.1:7401 --join</code></pre></div>
-<p>Other options: <code>--replicas R</code>, on how many nodes each group is kept (3); <code>--groups G</code>, how many groups the slots start in (one per node); <code>--lost-after SECS</code>, how long a node may be missing before its replicas move (10).</p>
+<p>Other options: <code>--dir DIR</code>, where the node keeps its Raft logs so it restarts with its data (<a href="persistence.html">Persistence</a>); <code>--replicas R</code>, on how many nodes each group is kept (3); <code>--groups G</code>, how many groups the slots start in (one per node); <code>--lost-after SECS</code>, how long a node may be missing before its replicas move (10).</p>
 <p>In a program, <code>CacheServer.startCluster(on, id, peers, CacheOptions(...))</code> starts a node on a <code>cluster.join(...)</code> of the standard library; the nodes carry the labels <code>cacheLabels(id)</code>.</p>
 <h2 id="slots-and-groups">Slots and groups</h2>
 <p>The key space is cut into 16,384 hash slots, as in Redis Cluster: a key's slot is the CRC16 of the key (or of its hash tag, the part between <code>{</code> and <code>}</code>) modulo 16,384. The slots are split among groups, and each group is a Raft group of <code>cluster.consensus</code> kept on <code>--replicas</code> nodes. A metadata group, kept on every node, records the layout: which group owns each slot, which nodes keep each group, and where each node takes clients.</p>
@@ -146,7 +146,7 @@ redis-cli -c -p 7301 set user:{42}:name ada</code></pre></div>
 <h2 id="not-yet">Not yet</h2>
 <ul>
 <li>Reads from followers: <code>READONLY</code> is accepted, but reads still go to the leader.</li>
-<li>Persistence: the Raft logs can be kept on disk (<code>CacheOptions(logs = dir)</code>), but a group's log is not compacted into snapshots yet, so a node that joins replays each group's log from the start.</li>
+<li>Snapshots: the Raft logs are kept on disk with <code>--dir</code> (<a href="persistence.html">Persistence</a>), but a group's log is not compacted into snapshots yet, so a node that joins or restarts replays each group's log from the start.</li>
 <li>Deterministic simulations of the cluster replayable from a seed, and Redis clients' own cluster test suites.</li>
 </ul>
 <aside class="licence" aria-label="Licence">

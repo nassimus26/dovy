@@ -22,13 +22,15 @@
 //   --join                 join a cluster already running, as a new node
 //   --lost-after SECS      how long a node may be missing before its
 //                          replicas move to the others (10)
+//   --dir DIR              keep the node's Raft logs in DIR, so the
+//                          cluster restarts with its data
 
 import dovycache.*
 import cluster
 import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer}
 
-fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--groups G] [--join] [--lost-after SECS]]"
+fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--groups G] [--join] [--lost-after SECS] [--dir DIR]]"
 
 fun main(args: List<String>): Result<Unit> {
     var options = CacheOptions()
@@ -98,6 +100,9 @@ fun main(args: List<String>): Result<Unit> {
             }
             "--groups" -> {
                 options = options.copy(groups = value.toInt() ?? return Err(BadOption(opt)))
+            }
+            "--dir" -> {
+                options = options.copy(logs = value)
             }
             "--lost-after" -> {
                 let secs = value.toInt() ?? return Err(BadOption(opt))

@@ -1,0 +1,221 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Themes and ambient values (30.2, 30.5). A theme is a value of typed
+// tokens that components read, never raw colours, so a theme change
+// restyles the whole window at once. Ambient values are provided by a
+// component to everything below it, and read with `ambient<T>()`.
+
+/// The colours of a theme, by role.
+pub value Palette(
+    ink: Color,
+    muted: Color,
+    paper: Color,
+    surface: Color,
+    accent: Color,
+    onAccent: Color,
+    line: Color,
+    ring: Color,
+    scrim: Color,
+    error: Color,
+) {}
+
+/// A theme: colours, the sizes of the type scale and the spacing unit.
+pub value Theme(
+    palette: Palette,
+    body: f32 = 14,
+    title: f32 = 20,
+    headline: f32 = 28,
+    caption: f32 = 12,
+    spacing: Dp = Dp(8),
+) {
+    /// Dovy-UI's own look, light.
+    pub static const light: Theme = Theme(
+        Palette(
+            Color(32, 33, 36, 255),
+            Color(110, 113, 120, 255),
+            Color(255, 255, 255, 255),
+            Color(232, 234, 238, 255),
+            Color(0, 99, 200, 255),
+            Color(255, 255, 255, 255),
+            Color(160, 164, 172, 255),
+            Color(0, 168, 240, 255),
+            Color(0, 0, 0, 96),
+            Color(180, 35, 24, 255),
+        ),
+        14,
+        20,
+        28,
+        12,
+        Dp(8),
+    )
+
+    /// The same, dark.
+    pub static const dark: Theme = Theme(
+        Palette(
+            Color(232, 234, 238, 255),
+            Color(150, 154, 162, 255),
+            Color(18, 20, 24, 255),
+            Color(44, 48, 56, 255),
+            Color(0, 168, 240, 255),
+            Color(10, 12, 16, 255),
+            Color(90, 96, 108, 255),
+            Color(120, 200, 255, 255),
+            Color(0, 0, 0, 160),
+            Color(255, 120, 110, 255),
+        ),
+        14,
+        20,
+        28,
+        12,
+        Dp(8),
+    )
+
+    /// Black on white with strong lines, for high-contrast settings.
+    pub static const highContrast: Theme = Theme(
+        Palette(
+            Color(0, 0, 0, 255),
+            Color(0, 0, 0, 255),
+            Color(255, 255, 255, 255),
+            Color(255, 255, 255, 255),
+            Color(0, 0, 160, 255),
+            Color(255, 255, 255, 255),
+            Color(0, 0, 0, 255),
+            Color(200, 0, 120, 255),
+            Color(0, 0, 0, 160),
+            Color(160, 0, 0, 255),
+        ),
+        14,
+        20,
+        28,
+        12,
+        Dp(8),
+    )
+}
+
+// The name ambient values of `T` are kept under.
+internal fun ambientName<T>(): String {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    return T.name
+}
+
+/// Provides `value` to everything `content` builds, which reads it with
+/// `ambient<T>()`. When the value changes, the components that read it
+/// run again.
+pub fun provide<T>(value: T, content: () -> Unit) {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`provide` is called outside a component")
+    let st = state(value)
+    st.provideValue(value)
+    let saved = w.ambients
+    w.ambients[T.name] = st
+    content()
+    w.ambients = saved
+}
+
+/// The value of `T` provided above this component. Without a provider it
+/// fails, naming the component (the compiler's check of 30.2 comes with
+/// the `@View` pass).
+pub fun ambient<T>(): T {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`ambient` is called outside a component")
+    let s = w.ambients[T.name] ?? fail(
+        "`ambient<${T.name}>()` in `${w.scopeAt(w.composing).name}` has no provider above it: wrap a component above it in `provide(...) { }`",
+    )
+    let st = s as? State<T>
+    return (st ?? fail("the ambient `${T.name}` has another type")).value
+}
+
+/// The value of `T` provided above this component, or `fallback`.
+pub fun ambientOr<T>(fallback: T): T {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`ambient` is called outside a component")
+    let s = w.ambients[T.name] ?? return fallback
+    let st = s as? State<T>
+    return (st ?? fail("the ambient `${T.name}` has another type")).value
+}
+
+/// The theme in force: the window's, or one provided above.
+pub fun theme(): Theme = ambient<Theme>()
+
+extend Window {
+    /// The window's theme; changing it restyles every component.
+    pub fun setTheme(t: Theme) {
+        themeState.value = t
+        needsLayout = true
+    }
+
+    internal fun palette(): Palette = themeState.peek().palette
+}
+
+/// Shows `fallback` in place of `content` when building `content` fails
+/// (30.2): the rest of the window keeps working, and the failure is
+/// reported as a problem with the component's path.
+pub fun ErrorBoundary(
+    fallback: (String) -> Unit,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_BOX, modifier, site)
+    let p = w.lines.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.lines.put(LineProps(0, Align.Start, 0))
+    }
+    w.open(e)
+    let mark = w.boundaryMark()
+    let r = catchFailure { content() }
+    match r {
+        Ok(_)  -> {}
+        Err(f) -> {
+            w.restoreBoundary(mark, e)
+            w.problems.add("a component inside `${w.scopeAt(w.composing).name}` failed: ${f.message}")
+            fallback(f.message)
+        }
+    }
+    w.close(e)
+}
+
+// Where the composer was when a boundary started.
+internal value BoundaryMark(
+    composing: u32,
+    stack: Int,
+    keys: List<u64>,
+    lazyDepth: Int,
+    readers: Int,
+    frozen: Bool,
+    ordinals: Map<u64, Int>,
+    ambients: Map<String, any Slot>,
+) {}
+
+extend Window {
+    internal fun boundaryMark(): BoundaryMark =
+        BoundaryMark(composing, cursorStack.count, keyStack, lazyDepth, tracker.readers.count, tracker.frozen, ordinals, ambients)
+
+    // Unwinds what the failed content left open, and empties the boundary.
+    internal fun restoreBoundary(m: BoundaryMark, e: u32) {
+        composing = m.composing
+        while cursorStack.count > m.stack {
+            cursorStack.removeLast()
+        }
+        keyStack = m.keys
+        lazyDepth = m.lazyDepth
+        while tracker.readers.count > m.readers {
+            tracker.readers.removeLast()
+        }
+        tracker.frozen = m.frozen
+        ordinals = m.ordinals
+        ambients = m.ambients
+        cursorParent = e
+        cursorPrev = 0
+    }
+}

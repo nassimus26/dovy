@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Forms (30.11): a form binds to a value with validation annotations,
+// shows each field's error under it and gates submission.
+
+value SignUp(
+    @Length(min = 3) pub user: String,
+    @Email pub email: String,
+    @Range(13..130) pub age: Int,
+)
+
+@View
+fun SignUpForm(created: State<String>) {
+    let user = state("")
+    let email = state("")
+    let age = state("")
+    let f = form { SignUp(user.value, email.value, age.value.toInt() ?? 0) }
+    Column(gap = 8.dp) {
+        FormField(f, "user") {
+            TextField(user, label = "User")
+        }
+        FormField(f, "email") {
+            TextField(email, label = "Email")
+        }
+        FormField(f, "age") {
+            TextField(age, label = "Age")
+        }
+        Button("Create", role = ButtonRole.Default) {
+            f.submit { v -> created.value = v.user }
+        }
+    }
+}
+
+test "no error shows before a field is changed or a submission tried" {
+    let created = State<String>("", Tracker(), { a, b -> a == b })
+    let screen = render { SignUpForm(created) }
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
+}
+
+test "a changed field shows its error under it, and the error goes when it is fixed" {
+    let created = State<String>("", Tracker(), { a, b -> a == b })
+    let screen = render { SignUpForm(created) }
+    screen.find(byLabel("Email")).type("ada@")
+    expect(screen.find(byRole(Role.Alert))).toHaveText("must be an email address")
+    expect(screen.find(byRole(Role.Alert))).toFindOne()
+    screen.find(byLabel("Email")).type("example.org")
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
+}
+
+test "submit shows every error, runs nothing and focuses the first field in error" {
+    let created = State<String>("", Tracker(), { a, b -> a == b })
+    let screen = render { SignUpForm(created) }
+    screen.find(byLabel("User")).type("ada")
+    screen.find(byLabel("Create")).click()
+    expect(screen.find(byRole(Role.Alert))).toFind(2)
+    expect(screen.find(byLabel("Email"))).toBeFocused()
+    assert(created.peek() == "")
+}
+
+test "a valid form submits its value" {
+    let created = State<String>("", Tracker(), { a, b -> a == b })
+    let screen = render { SignUpForm(created) }
+    screen.find(byLabel("User")).type("ada")
+    screen.find(byLabel("Email")).type("ada@example.org")
+    screen.find(byLabel("Age")).type("36")
+    screen.find(byLabel("Create")).click()
+    assert(created.peek() == "ada")
+    expect(screen.find(byRole(Role.Alert))).toFindNone()
+}

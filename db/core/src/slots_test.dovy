@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replication slots and reads at past commit tokens
+// (db/docs/cross-database-replication.md): a slot keeps the row versions
+// and the log after its token through flushes, compactions and restarts;
+// without one, a past token is refused.
+
+import fs
+
+internal fun slotDir(name: String): String {
+    let dir = ".dovy-build/slots-test-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return dir
+}
+
+internal fun putValue(db: Database, key: String, value: String): Int {
+    let t = db.begin()
+    t.put(key.bytes(), value.bytes()).must()
+    return t.commit().must()
+}
+
+internal fun valueAt(db: Database, token: Int, key: String): String {
+    let t = db.beginAt(token).must()
+    let v = t.get(key.bytes()).must()
+    t.rollback()
+    return v?.decodeUtf8() ?? "-"
+}
+
+test "a slot keeps past versions and the log through flushes and compactions" {
+    let db = Database.open(slotDir("keep")).must()
+    let first = putValue(db, "a", "1")
+    assert db.setSlot("r1", first).must() == first
+    let second = putValue(db, "a", "2")
+    _ = db.flush().must()
+    let third = putValue(db, "a", "3")
+    _ = db.flush().must()
+    assert valueAt(db, first, "a") == "1"
+    assert valueAt(db, second, "a") == "2"
+    assert valueAt(db, third, "a") == "3"
+    // The log after the slot's token is still there for a feed.
+    let feed = db.changes(since = first).must()
+    assert (feed.next() ?? fail("no event")).must().commit == second
+    assert (feed.next() ?? fail("no event")).must().commit == third
+    feed.close()
+    // A transaction at a past token only reads.
+    let past = db.beginAt(first).must()
+    match past.put("a".bytes(), "x".bytes()) {
+        Ok(_) -> fail("a past transaction wrote")
+        Err(e) -> {
+            assert e.sqlState == "25006"
+        }
+    }
+    past.rollback()
+    // Moving the slot releases what is before it.
+    _ = db.setSlot("r1", third).must()
+    _ = putValue(db, "a", "4")
+    _ = db.flush().must()
+    match db.beginAt(first) {
+        Ok(_) -> fail("a released token was read")
+        Err(e) -> {
+            assert e.sqlState == "55000"
+        }
+    }
+    assert valueAt(db, third, "a") == "3"
+    let (slots, newest) = db.slots().must()
+    assert slots["r1"] == third and newest == third + 1
+    assert db.dropSlot("r1").must()
+    assert not db.dropSlot("r1").must()
+    db.close()
+}
+
+test "without a slot, a token older than a flush is refused" {
+    let db = Database.open(slotDir("none")).must()
+    let first = putValue(db, "a", "1")
+    _ = putValue(db, "a", "2")
+    _ = db.flush().must()
+    match db.beginAt(first) {
+        Ok(_) -> fail("an old token was read")
+        Err(e) -> {
+            assert e.sqlState == "55000"
+        }
+    }
+    match db.setSlot("late", first) {
+        Ok(_) -> fail("a slot was set before what the engine holds")
+        Err(e) -> {
+            assert e.sqlState == "55000"
+        }
+    }
+    match db.beginAt(100) {
+        Ok(_) -> fail("a future token was read")
+        Err(e) -> {
+            assert e.sqlState == "22023"
+        }
+    }
+    db.close()
+}
+
+test "slots and the log they keep survive a restart" {
+    let dir = slotDir("restart")
+    var db = Database.open(dir).must()
+    let first = putValue(db, "k", "1")
+    _ = db.setSlot("r", first).must()
+    for i in 2..6 {
+        _ = putValue(db, "k", "$i")
+        _ = db.flush().must()
+    }
+    db.close()
+    db = Database.open(dir).must()
+    let (slots, _) = db.slots().must()
+    assert slots["r"] == first
+    assert valueAt(db, first, "k") == "1"
+    assert valueAt(db, first + 2, "k") == "3"
+    let feed = db.changes(since = first).must()
+    var seen = List<Int>()
+    for _ in 2..6 {
+        seen.add((feed.next() ?? fail("no event")).must().commit)
+    }
+    assert seen == [first + 1, first + 2, first + 3, first + 4, first + 5]
+    feed.close()
+    _ = db.dropSlot("r").must()
+    _ = putValue(db, "k", "7")
+    _ = db.flush().must()
+    assert (fs.list(dir).ok() ?? []).all { not it.startsWith("feed-") }
+    db.close()
+}

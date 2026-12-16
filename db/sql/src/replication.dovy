@@ -1,0 +1,407 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replications between databases (db/docs/cross-database-replication.md):
+// their definitions in the catalog, as `create replication`, `alter
+// replication`, `refresh replication` and `drop replication` write them,
+// and the `dovy_replications` view of their state. The replications
+// themselves run in the `dovydb_replicate` package, which reads these
+// definitions and reports its state here.
+
+import dovydb.*
+
+// The catalog model of replications: only their definitions.
+pub shared class ReplicationDefs() : DataModel {
+    pub get model: String = "replication"
+
+    pub fun dropData(kv: any Kv, physical: String): Result<Unit, DbError> = Ok(Unit)
+}
+
+pub const REPLICATION_ENTRY: String = "replication:"
+
+// A key a `drop replication ... keep slot` leaves, so the program running
+// it keeps the slot.
+pub fun keepSlotKey(name: String): Bytes = "S/keepslot/$name".bytes()
+
+// A replication as defined: its target (a URL, or the name of a database
+// of the same program when `local`), the target table, the key columns
+// (empty: the primary key of the one table the query reads), the query's
+// text (empty: `select * from <table>`), its options, whether it is
+// paused, and two counters: `generation` moves when the query changes
+// (the target is resynced) and `rebuild` when it is refreshed (the target
+// is filled again).
+pub value ReplicationDef(
+    pub name: String,
+    pub target: String,
+    pub local: Bool,
+    pub table: String,
+    pub key: List<String>,
+    pub query: String,
+    pub options: Map<String, String>,
+    pub paused: Bool = false,
+    pub generation: Int = 0,
+    pub rebuild: Int = 0
+) {
+    // The query it keeps the target equal to.
+    pub get select: String = if query == "" { "select * from $table" } else { query }
+
+    // An option's value, or `otherwise`.
+    pub fun option(name: String, otherwise: String): String = options[name] ?? otherwise
+}
+
+// The options `create replication ... with (...)` takes.
+pub const REPLICATION_OPTIONS: List<String> = ["create_target", "initial", "backfill", "on_schema_change", "batch_commits", "batch_rows", "max_delay", "max_retention", "max_retained_size", "retry_max", "password_from", "on_row_error", "restore_margin", "on_source_restore"]
+
+internal fun putText(out: ByteBuffer, s: String) {
+    let b = s.bytes()
+    putLength(out, b.count)
+    out.addBytes(b)
+}
+
+internal fun putLength(out: ByteBuffer, n: Int) {
+    out.addU32(n)
+}
+
+internal class DefReader(internal data: Bytes, internal var at: Int = 0) {
+    internal fun length(): Int {
+        let n = Int(data.readU32(at))
+        at += 4
+        return n
+    }
+
+    internal fun text(): String {
+        let n = length()
+        let s = data.slice(at, at + n).decodeUtf8() ?? ""
+        at += n
+        return s
+    }
+}
+
+pub fun encodeReplication(d: ReplicationDef): Bytes {
+    let out = ByteBuffer()
+    for s in [d.name, d.target, if d.local { "1" } else { "0" }, d.table, d.query, if d.paused { "1" } else { "0" }, d.generation.toString(), d.rebuild.toString()] {
+        putText(out, s)
+    }
+    putLength(out, d.key.count)
+    for k in d.key {
+        putText(out, k)
+    }
+    putLength(out, d.options.count)
+    for (k, v) in d.options {
+        putText(out, k)
+        putText(out, v)
+    }
+    return out.toBytes()
+}
+
+pub fun decodeReplication(b: Bytes): ReplicationDef {
+    let r = DefReader(b)
+    let name = r.text()
+    let target = r.text()
+    let local = r.text() == "1"
+    let table = r.text()
+    let query = r.text()
+    let paused = r.text() == "1"
+    let generation = r.text().toInt() ?? 0
+    let rebuild = r.text().toInt() ?? 0
+    var key = List<String>()
+    for _ in 0..<r.length() {
+        key.add(r.text())
+    }
+    var options = Map<String, String>()
+    for _ in 0..<r.length() {
+        let k = r.text()
+        options[k] = r.text()
+    }
+    return ReplicationDef(name, target, local, table, key, query, options, paused, generation, rebuild)
+}
+
+// Every replication defined in the database `kv` reads.
+pub fun replicationDefs(kv: any Kv): Result<List<ReplicationDef>, DbError> {
+    var out = List<ReplicationDef>()
+    for e in Catalog([ReplicationDefs()]).list(kv)? {
+        if e.model == "replication" and e.name.startsWith(REPLICATION_ENTRY) {
+            out.add(decodeReplication(e.definition))
+        }
+    }
+    return Ok(out)
+}
+
+// The replication `name`, or null.
+pub fun replicationDef(kv: any Kv, name: String): Result<ReplicationDef?, DbError> {
+    let e = Catalog([ReplicationDefs()]).find(kv, "$REPLICATION_ENTRY$name")? ?? return Ok(null)
+    return Ok(decodeReplication(e.definition))
+}
+
+// ---------------------------------------------------------------- what the running replications report
+
+// One row of `dovy_replications`.
+pub value ReplicationStatus(
+    pub name: String,
+    pub target: String,
+    pub targetTable: String,
+    pub state: String,
+    pub appliedToken: Int,
+    pub sourceToken: Int,
+    pub behindCommits: Int,
+    pub lagMs: Int,
+    pub rowsWritten: Int,
+    pub batches: Int,
+    pub retainedBytes: Int,
+    pub lastError: String,
+    pub lastErrorAt: Int,
+    // Rows quarantined in the target (`on_row_error = 'quarantine'`).
+    pub rejects: Int = 0
+)
+
+// The state the replications of each database report, by the database's
+// directory.
+pub shared class ReplicationBoard() {
+    var states = Map<String, Map<String, ReplicationStatus>>()
+
+    pub fun put(database: String, s: ReplicationStatus) {
+        var m = states[database] ?? Map<String, ReplicationStatus>()
+        m[s.name] = s
+        states[database] = m
+    }
+
+    pub fun remove(database: String, name: String) {
+        var m = states[database] ?? return
+        _ = m.remove(name)
+        states[database] = m
+    }
+
+    pub fun of(database: String): List<ReplicationStatus> {
+        let m = states[database] ?? return []
+        var out = List<ReplicationStatus>()
+        for (_, s) in m {
+            out.add(s)
+        }
+        return out.sortedWith { a, b -> a.name.compare(b.name) }
+    }
+}
+
+lazy let replicationBoard = ReplicationBoard()
+
+// Report the state of a replication of `db`, for `dovy_replications`.
+pub fun reportReplication(db: Database, s: ReplicationStatus) {
+    replicationBoard.put(db.directory, s)
+}
+
+pub fun forgetReplication(db: Database, name: String) {
+    replicationBoard.remove(db.directory, name)
+}
+
+// The reported state of the replications of `db`.
+pub fun replicationStates(db: Database): List<ReplicationStatus> = replicationBoard.of(db.directory)
+
+// `dovy_replications`: a replication of this database per row, with
+// what the program running it last reported; a defined replication that
+// no program runs shows state `stopped`.
+internal class ReplicationsView(internal database: String) : TableFunction {
+    fun functionName(): String = "dovy_replications"
+
+    fun functionColumns(): List<Column> = [
+        Column("name", ColumnType.Text), Column("target", ColumnType.Text), Column("target_table", ColumnType.Text),
+        Column("state", ColumnType.Text), Column("applied_token", ColumnType.Integer), Column("source_token", ColumnType.Integer),
+        Column("behind_commits", ColumnType.Integer), Column("lag_ms", ColumnType.Integer), Column("rows_written", ColumnType.Integer),
+        Column("batches", ColumnType.Integer), Column("retained_bytes", ColumnType.Integer), Column("last_error", ColumnType.Text),
+        Column("last_error_at", ColumnType.Integer), Column("rejects", ColumnType.Integer)
+    ]
+
+    fun functionRows(catalog: Catalog, kv: any Kv, args: List<Datum>): Result<List<List<Datum>>, DbError> {
+        let reported = replicationBoard.of(database)
+        var out = List<List<Datum>>()
+        for d in replicationDefs(kv)? {
+            var s = ReplicationStatus(d.name, if d.local { "local ${d.target}" } else { d.target }, d.table, if d.paused { "paused" } else { "stopped" }, 0, 0, 0, 0, 0, 0, 0, "", 0)
+            for r in reported {
+                if r.name == d.name {
+                    s = r
+                }
+            }
+            out.add([Datum.S(s.name), Datum.S(s.target), Datum.S(s.targetTable), Datum.S(s.state), Datum.I(s.appliedToken), Datum.I(s.sourceToken),
+                Datum.I(s.behindCommits), Datum.I(s.lagMs), Datum.I(s.rowsWritten), Datum.I(s.batches), Datum.I(s.retainedBytes),
+                if s.lastError == "" { Datum.Null } else { Datum.S(s.lastError) }, Datum.I(s.lastErrorAt), Datum.I(s.rejects)])
+        }
+        return Ok(out)
+    }
+}
+
+// ---------------------------------------------------------------- the statements
+
+internal fun replicationError(detail: String, code: String): SqlError = SqlError(detail, code)
+
+// The tables a query reads: its `from` and each join, with their aliases.
+pub fun tablesOf(s: Select): List<(String, String)> {
+    var out = List<(String, String)>()
+    let from = s.from ?? return out
+    out.add((from, if s.alias == "" { from } else { s.alias }))
+    for j in s.joins {
+        out.add((j.table, if j.alias == "" { j.table } else { j.alias }))
+    }
+    return out
+}
+
+// What a replication's query may not hold.
+pub fun checkReplicationQuery(s: Select): Result<Unit, SqlError> {
+    if s.from == null {
+        return Err(replicationError("a replication's query reads at least one table", "0A000"))
+    }
+    if s.fromArgs != null or (s.joins.any { it.args != null }) {
+        return Err(replicationError("a replication's query reads tables, not table functions", "0A000"))
+    }
+    if not s.orderBy.isEmpty or s.limit != null or s.offset != null or s.lock != null {
+        return Err(replicationError("a replication's query has no order by, limit, offset or locking clause", "0A000"))
+    }
+    return Ok(Unit)
+}
+
+extend Session {
+    // The primary key of `table` (else its first unique key whose columns
+    // are all not null), as `t` sees it; empty when it has neither.
+    pub fun keyColumnsIn(t: any StoreTxn, table: String): Result<List<String>, SqlError> {
+        let e = lift(catalog.find(t, constraintsName(table)))? ?? return Ok([])
+        let meta = decodeMeta(e.definition.decodeUtf8() ?? "")
+        for k in meta.keys {
+            if k.primary {
+                return Ok(k.columns)
+            }
+        }
+        for k in meta.keys {
+            if (k.columns.all { meta.notNull.contains(it) }) {
+                return Ok(k.columns)
+            }
+        }
+        return Ok([])
+    }
+
+    // The result of `s` in `t`: its columns and rows.
+    pub fun resultIn(t: any StoreTxn, s: Select, params: List<Datum> = []): Result<(List<Column>, List<List<Datum>>), SqlError> {
+        let rs = query(t, s, params)?
+        var cols = List<Column>()
+        for i in 0..<rs.columns.count {
+            cols.add(Column(rs.columns[i], rs.types[i]))
+        }
+        return Ok((cols, rs.rows))
+    }
+
+    // The key of a replication's result: the named columns, else the
+    // primary key of the one table a `select *` or a query naming those
+    // columns reads. Every table it reads needs a key of its own.
+    pub fun replicationKey(t: any StoreTxn, s: Select, columns: List<Column>, named: List<String>): Result<List<String>, SqlError> {
+        let names = columns.map { it.name }
+        for (table, _) in tablesOf(s) {
+            let own = keyColumnsIn(t, table)?
+            if own.isEmpty {
+                return Err(replicationError("table \"$table\" has no primary key: each table a replication reads needs one", "55000"))
+            }
+        }
+        var key = named
+        if key.isEmpty {
+            let tables = tablesOf(s)
+            if tables.count == 1 {
+                key = keyColumnsIn(t, tables[0].0)?
+            }
+        }
+        if key.isEmpty {
+            return Err(replicationError("name the key of the replication's result: into t (key c, ...)", "42P10"))
+        }
+        for k in key {
+            if not names.contains(k) {
+                return Err(replicationError("the key column \"$k\" is not a column of the replication's result", "42703"))
+            }
+        }
+        return Ok(key)
+    }
+
+    internal fun storeReplication(t: any StoreTxn, d: ReplicationDef): Result<Unit, SqlError> {
+        let name = "$REPLICATION_ENTRY${d.name}"
+        if lift(catalog.find(t, name))? != null {
+            lift(catalog.drop(t, name))?
+        }
+        _ = lift(catalog.create(t, name, "replication", encodeReplication(d)))?
+        return Ok(Unit)
+    }
+
+    internal fun checkOptions(options: List<(String, String)>): Result<Map<String, String>, SqlError> {
+        var out = Map<String, String>()
+        for (k, v) in options {
+            if not REPLICATION_OPTIONS.contains(k) {
+                return Err(replicationError("unrecognized replication option \"$k\"", "42601"))
+            }
+            out[k] = v
+        }
+        return Ok(out)
+    }
+
+    internal fun createReplicationIn(t: any StoreTxn, name: String, target: String, local: Bool, table: String, key: List<String>, query: String, options: List<(String, String)>): Result<ResultSet, SqlError> {
+        if lift(catalog.find(t, "$REPLICATION_ENTRY$name"))? != null {
+            return Err(replicationError("replication \"$name\" already exists", "42710"))
+        }
+        let opts = checkOptions(options)?
+        let d = ReplicationDef(name, target, local, table, key, query, opts)
+        let s = parseSelect(d.select)?
+        checkReplicationQuery(s)?
+        let (columns, _) = resultIn(t, s)?
+        let k = replicationKey(t, s, columns, key)?
+        storeReplication(t, d.copy(key = k))?
+        return Ok(ResultSet([], [], [], "CREATE REPLICATION"))
+    }
+
+    internal fun alterReplicationIn(t: any StoreTxn, name: String, query: String, options: List<(String, String)>, pause: Int): Result<ResultSet, SqlError> {
+        var d = lift(replicationDef(t, name))? ?? return Err(replicationError("replication \"$name\" does not exist", "42704"))
+        if query != "" {
+            let s = parseSelect(query)?
+            checkReplicationQuery(s)?
+            let (columns, _) = resultIn(t, s)?
+            d = d.copy(query = query, key = replicationKey(t, s, columns, d.key)?, generation = d.generation + 1)
+        }
+        if not options.isEmpty {
+            var opts = d.options
+            for (k, v) in checkOptions(options)? {
+                opts[k] = v
+            }
+            d = d.copy(options = opts)
+        }
+        if pause == 1 {
+            d = d.copy(paused = true)
+        } else if pause == 2 {
+            // Resuming also asks a failed replication to try again.
+            d = d.copy(paused = false, generation = d.generation + 1)
+        } else if pause == 3 {
+            // `retry rejects`: the result written again whole at the
+            // current commit, quarantined keys included.
+            d = d.copy(generation = d.generation + 1)
+        }
+        storeReplication(t, d)?
+        return Ok(ResultSet([], [], [], "ALTER REPLICATION"))
+    }
+
+    internal fun refreshReplicationIn(t: any StoreTxn, name: String): Result<ResultSet, SqlError> {
+        let d = lift(replicationDef(t, name))? ?? return Err(replicationError("replication \"$name\" does not exist", "42704"))
+        storeReplication(t, d.copy(rebuild = d.rebuild + 1))?
+        return Ok(ResultSet([], [], [], "REFRESH REPLICATION"))
+    }
+
+    internal fun dropReplicationIn(t: any StoreTxn, name: String, keepSlot: Bool): Result<ResultSet, SqlError> {
+        if lift(catalog.find(t, "$REPLICATION_ENTRY$name"))? == null {
+            return Err(replicationError("replication \"$name\" does not exist", "42704"))
+        }
+        lift(catalog.drop(t, "$REPLICATION_ENTRY$name"))?
+        if keepSlot {
+            lift(t.kvPut(keepSlotKey(name), "1".bytes()))?
+        }
+        return Ok(ResultSet([], [], [], "DROP REPLICATION"))
+    }
+}
+
+extend Session {
+    // The table `name` as `t` sees it, opened once per physical name.
+    pub fun tableIn(t: any StoreTxn, name: String): Result<Table, SqlError> = tableNamed(t, name)
+
+    // The name a table's keys are stored under, as `t` sees it.
+    pub fun physicalNameIn(t: any StoreTxn, name: String): Result<String?, SqlError> {
+        let e = lift(catalog.find(t, name))? ?? return Ok(null)
+        return Ok(e.physical)
+    }
+}

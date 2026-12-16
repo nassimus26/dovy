@@ -170,6 +170,10 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
         for c in open.all() {
             _ = c.shutdownWrite()
         }
+        let l = link
+        if l != null {
+            l.close()
+        }
         scope.close()
     }
 }
@@ -358,6 +362,7 @@ pub fun publish(hub: Hub, channel: Bytes, message: Bytes, shard: Bool): Int {
 
 // One client's connection, owned by its fiber.
 internal class Connection(internal id: Int, internal tcp: TcpStream, internal store: Store, internal hub: Hub, internal clients: Clients, internal password: String?, internal link: CacheLink? = null) {
+    var subscriptions = 0
     var db = 0
     var proto = 2
     var name = ""
@@ -385,6 +390,29 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                     at = next
                     if args.count == 0 {
                         continue
+                    }
+                    // Plain commands that arrived together run under one
+                    // hold of the store's lock.
+                    if batchable(args) {
+                        var batch = [args]
+                        while batch.count < 512 {
+                            match parseRequest(buf, at) {
+                                Command(more, after) -> {
+                                    if more.count == 0 or not batchable(more) {
+                                        break
+                                    }
+                                    batch.add(more)
+                                    at = after
+                                }
+                                else -> break
+                            }
+                        }
+                        if batch.count > 1 {
+                            for r in store.runBatch(db, batch, proto) {
+                                reply(r)
+                            }
+                            continue
+                        }
                     }
                     // A bug in a command answers that command with an
                     // error and keeps the connection, as Redis would not
@@ -424,6 +452,20 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         store.unwatch(watched)
     }
 
+    // A command the store runs as it is, with nothing of the connection's
+    // own to check: no transaction, subscription, cluster or blocking.
+    fun batchable(a: List<Bytes>): Bool {
+        if link != null or inMulti or subscriptions > 0 or not authenticated {
+            return false
+        }
+        let cmd = text(a[0]).lower()
+        if isConnectionCommand(cmd) {
+            return false
+        }
+        let spec = commandSpec(cmd) ?? return false
+        return arityOk(spec, a.count) and not spec.has("blocking")
+    }
+
     fun reply(r: Reply) {
         // `CLIENT REPLY OFF` and `SKIP` drop replies.
         if replyMode == 1 {
@@ -449,12 +491,22 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     internal fun handle(a: List<Bytes>): Reply {
         let cmd = text(a[0]).lower()
+        let r = handleCommand(a, cmd)
+        // How many channels the connection listens to changes only by its
+        // own commands: counted again after those, not asked each time.
+        if cmd.endsWith("subscribe") or cmd == "reset" or cmd == "hello" {
+            subscriptions = hub.total(id)
+        }
+        return r
+    }
+
+    fun handleCommand(a: List<Bytes>, cmd: String): Reply {
         if not authenticated and cmd != "auth" and cmd != "hello" and cmd != "quit" and cmd != "reset" {
             return Reply.Error("NOAUTH Authentication required.")
         }
         // In RESP2, a subscribed connection only subscribes, unsubscribes,
         // pings and quits.
-        if proto == 2 and hub.total(id) > 0 and not ["subscribe", "unsubscribe", "psubscribe", "punsubscribe", "ssubscribe", "sunsubscribe", "ping", "quit", "reset"].contains(cmd) {
+        if proto == 2 and subscriptions > 0 and not ["subscribe", "unsubscribe", "psubscribe", "punsubscribe", "ssubscribe", "sunsubscribe", "ping", "quit", "reset"].contains(cmd) {
             return err("Can't execute '$cmd': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context")
         }
         if inMulti and not ["exec", "discard", "multi", "watch", "quit", "reset"].contains(cmd) {
@@ -479,7 +531,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 if a.count > 2 {
                     return wrongArity("ping")
                 }
-                if proto == 2 and hub.total(id) > 0 {
+                if proto == 2 and subscriptions > 0 {
                     return Reply.Array([bulkText("pong"), Reply.Bulk(if a.count == 2 { a[1] } else { Bytes.empty() })])
                 }
                 if a.count == 2 { Reply.Bulk(a[1]) } else { Reply.Simple("PONG") }
@@ -1397,6 +1449,13 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         }
         return result
     }
+}
+
+// The commands a connection answers itself rather than the store.
+fun isConnectionCommand(cmd: String): Bool = match cmd {
+    "ping" | "quit" | "reset" | "select" | "hello" | "cluster" | "readonly" | "readwrite" | "asking" | "auth" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
+    "subscribe" | "psubscribe" | "ssubscribe" | "unsubscribe" | "punsubscribe" | "sunsubscribe" | "publish" | "spublish" | "pubsub" -> true
+    else -> false
 }
 
 fun isEmptyReply(r: Reply): Bool = match r {
