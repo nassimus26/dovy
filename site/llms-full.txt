@@ -4475,7 +4475,7 @@ pdf     = { git = "github.com/acme/pdf", version = "1.0", link = "dynamic", load
 members = ["api", "worker", "shared"]
 ```
 
-A workspace builds several projects together with one lock file and one build cache.
+A workspace builds several projects together with one lock file and one build cache. Each member's outputs stay in its own `target/`; what the compiler keeps to build faster next time, the machine code of each function by its content, is kept once in `target/` at the workspace's root, so code that several members have in common, their shared packages and what they use of the standard library, is compiled once.
 
 Groups name sets of members, so one repository can hold a core and packages built only when asked for:
 
@@ -4501,7 +4501,8 @@ Members are built and checked several at once, one for each processor unless `--
     - Members build and check in parallel (`--jobs N`, by default one for each processor), with the same output in the same order as one at a time; each says what it built when it is done.
     - Each member builds as if built alone, so a member outside the group is built as a dependency. A package without `src/main.dovy` is checked rather than linked.
     - This repository's `dovy.toml` declares one group per module (`drivers`, `kafka`, `keystores`, `db`, `ui`, `ai`), and `build.sh` builds the compiler (`core`) and then the modules named, tests them with `--test`, and lists them with `--list`. `DOVY_MODULES` limits which modules `cargo test` covers, and a test checks that each module's packages depend only on `core` and the modules it declares.
-  - Not yet: one lock file and one build cache for the whole workspace (each member keeps its own), and `dovy test` over several members at once (its members are tested one after the other, each with its own `--jobs`).
+    - One build cache at the workspace's root, shared by the members and safe for members built at once (entries are named by their content and put in place by renaming). Two programs of this repository's database have 4,024 of their 13,769 compiled functions in common.
+  - Not yet: one lock file for the whole workspace (each member keeps its own), and `dovy test` over several members at once (its members are tested one after the other, each with its own `--jobs`).
 
 ## 12.7 Features and conditional compilation
 

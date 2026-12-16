@@ -1339,6 +1339,19 @@ pub(crate) fn workspace_members(
     Ok(Some(members))
 }
 
+/// Where a build keeps what later builds reuse: the folder of its
+/// outputs, and for a member of a workspace the same folder under the
+/// workspace's root, so that members share what they have in common
+/// (chapter 12.6). The cache is keyed by content and written by renaming,
+/// so members built at once share it safely.
+fn cache_dir(unit: &project::Unit) -> PathBuf {
+    let shared = unit.root.as_deref().and_then(|root| {
+        let ws = dovy_pkg::workspace::root_of(root)?;
+        Some(ws.join(unit.out_dir.strip_prefix(root).ok()?))
+    });
+    shared.unwrap_or_else(|| unit.out_dir.clone())
+}
+
 /// `dovy check`: one project or file, or the selected members of a
 /// workspace (12.6), each checked as if by `dovy check <member>` and
 /// named on standard error before its problems. `--watch` and `--json`
@@ -1788,7 +1801,7 @@ fn emit_object(
     // Dev builds keep each function's machine code between builds
     // (`object(instance)`, chapter 21.3); `DOVY_CACHE=0` turns that off.
     if std::env::var_os("DOVY_CACHE").is_none_or(|v| v != "0") {
-        options.cache = Some(unit.out_dir.join("cache"));
+        options.cache = Some(cache_dir(unit).join("cache"));
     }
     let optimized = if release { Vec::new() } else { optimized_functions(unit, program) };
     if !optimized.is_empty() && !windows && dovy_codegen_llvm::find_clang().is_ok() {

@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{BillOptions, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, BuildUnit, Fetching}
+import driver.{BillOptions, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked}
@@ -660,7 +660,7 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     // A build that explains itself or follows a profile is made afresh:
     // the report is written by the build, and the profile is not part of
     // the cache's keys.
-    let cache = if os.env("DOVY_KEEP_LLVM") != null or explain != null or profile.0 != null or profile.1 != null then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(unit.outDir, "dovyc-cache"))
+    let cache = if os.env("DOVY_KEEP_LLVM") != null or explain != null or profile.0 != null or profile.1 != null then ObjectCache("") else openCache(if unit.outDir == "" then "" else fs.join(cacheDir(unit), "dovyc-cache"))
     var fingerprint = ""
     var stampPath = ""
     if cache.on {
@@ -1340,6 +1340,19 @@ internal fun checkCommand(args: List<String>): Int {
             return 1
         }
     }
+}
+
+// Where a build keeps what later builds reuse: the folder of its
+// outputs, and for a member of a workspace the same folder under the
+// workspace's root, so that members share what they have in common
+// (12.6). The cache is keyed by content and written by renaming, so
+// members built at once share it safely.
+fun cacheDir(unit: BuildUnit): String {
+    if unit.root == "" or not unit.outDir.startsWith(unit.root) {
+        return unit.outDir
+    }
+    let shared = workspaceRootOf(unit.root) ?? return unit.outDir
+    return shared + unit.outDir.__slice(unit.root.byteCount, unit.outDir.byteCount)
 }
 
 // `request`'s program checked as one member of a workspace: its failure
