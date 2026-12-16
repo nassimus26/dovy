@@ -38,6 +38,20 @@ pub class Driver(internal var display: Ptr<Unit>?) {
         }
     }
 
+    /// Presses `keysym` with Control held, as a shortcut (`0x76` with
+    /// Control is paste).
+    pub fun control(keysym: Int) {
+        unsafe {
+            let ctrl = u32(XKeysymToKeycode(display, 0xffe3))
+            let code = u32(XKeysymToKeycode(display, u64(keysym)))
+            XTestFakeKeyEvent(display, ctrl, 1, 0)
+            XTestFakeKeyEvent(display, code, 1, 0)
+            XTestFakeKeyEvent(display, code, 0, 0)
+            XTestFakeKeyEvent(display, ctrl, 0, 0)
+            XSync(display, 0)
+        }
+    }
+
     /// Types `text`, one key per letter or digit.
     pub fun type(text: String) {
         for ch in text.chars() {

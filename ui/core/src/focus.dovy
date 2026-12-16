@@ -585,6 +585,9 @@ extend Window {
         if plain and ownKey(s.key) {
             return
         }
+        if s.mods.primary and not s.mods.alt and not s.mods.shift and clipboardKey(s.key) {
+            return
+        }
         if runCommand(s) {
             return
         }
@@ -622,6 +625,36 @@ extend Window {
             return true
         }
         return false
+    }
+
+    // Cut, copy and paste in the focused text field (`Mod+X`, `Mod+C`,
+    // `Mod+V`, 30.1). A secure field is never cut or copied.
+    internal fun clipboardKey(k: Key): Bool {
+        if focusedEl == 0 or arena.kind[Int(focusedEl)] != K_FIELD {
+            return false
+        }
+        let p = fields.get(arena.props[Int(focusedEl)])
+        match k {
+            Key.C -> {
+                if not p.secure {
+                    clipboard.write(p.value.peek())
+                }
+            }
+            Key.X -> {
+                if not p.secure {
+                    clipboard.write(p.value.peek())
+                    p.value.value = ""
+                }
+            }
+            Key.V -> {
+                let t = clipboard.read() ?? ""
+                if p.enabled and not t.isEmpty {
+                    p.value.value = p.value.peek() + t
+                }
+            }
+            else  -> return false
+        }
+        return true
     }
 
     internal fun press(k: Key, shift: Bool) {

@@ -20,7 +20,7 @@ pub class Screen(pub window: Window) : Expectable {
     }
 
     /// Every element the finder finds.
-    pub fun find(f: Finder): Query = window.find(f)
+    pub fun find(f: Finder, reach: Reach = Reach.Built): Query = window.find(f, reach)
 
     /// A string finds by label, then by text.
     pub fun get(text: String): Query = window.find(by(text))

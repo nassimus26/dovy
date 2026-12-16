@@ -1,0 +1,136 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The X clipboard (ICCCM selections): the window owns `CLIPBOARD` when the
+// application copies, answers other programs' requests for its text, and
+// asks the owner for the text when the application pastes.
+
+import ui.{Clipboard}
+
+internal class XClipboard(internal var app: AppWindow) : Clipboard {
+    internal var text: String? = null
+    internal var selection: u64 = 0
+    internal var utf8: u64 = 0
+    internal var targets: u64 = 0
+    internal var property: u64 = 0
+
+    internal fun atoms() {
+        if selection != 0 {
+            return
+        }
+        unsafe {
+            selection = XInternAtom(app.display, "CLIPBOARD".toC(), 0)
+            utf8 = XInternAtom(app.display, "UTF8_STRING".toC(), 0)
+            targets = XInternAtom(app.display, "TARGETS".toC(), 0)
+            property = XInternAtom(app.display, "DOVY_CLIPBOARD".toC(), 0)
+        }
+    }
+
+    fun write(text: String) {
+        self.atoms()
+        self.text = text
+        unsafe {
+            XSetSelectionOwner(app.display, selection, app.xid, 0)
+            XFlush(app.display)
+        }
+    }
+
+    fun read(): String? {
+        self.atoms()
+        let owner = unsafe { XGetSelectionOwner(app.display, selection) }
+        if owner == 0 {
+            return null
+        }
+        if owner == app.xid {
+            return text
+        }
+        unsafe {
+            XConvertSelection(app.display, selection, utf8, property, app.xid, 0)
+            XFlush(app.display)
+        }
+        let ev = app.event ?? fail("no event buffer")
+        for _ in 0..<200 {
+            if unsafe { Int(XCheckTypedWindowEvent(app.display, app.xid, i32(SELECTION_NOTIFY), ev)) } != 0 {
+                return if u64At(ev, 56) == 0 then null else self.fetch()
+            }
+            sleep(5ms)
+        }
+        return null
+    }
+
+    // The text another program put in the window's property.
+    internal fun fetch(): String? {
+        let out = unsafe { calloc(5, 8) } ?? fail("out of memory")
+        var result: String? = null
+        unsafe {
+            let ok = XGetWindowProperty(
+                app.display,
+                app.xid,
+                property,
+                0,
+                1 << 22,
+                1,
+                0,
+                out,
+                out.offset(8),
+                out.offset(16),
+                out.offset(24),
+                out.offset(32),
+            )
+            let data = out.offset(32).cast<Ptr<u8>?>().read()
+            if Int(ok) == 0 and data != null {
+                let n = Int(u64At(out, 16))
+                var bytes: List<u8> = []
+                for i in 0..<n {
+                    bytes.add(data.offset(i).read())
+                }
+                result = bytes.decodeUtf8()
+                XFree(data)
+            }
+            free(out)
+        }
+        return result
+    }
+
+    // Another program asks for the clipboard's text.
+    internal fun request(ev: Ptr<u8>) {
+        self.atoms()
+        let requestor = u64At(ev, 40)
+        let target = u64At(ev, 56)
+        var prop = u64At(ev, 64)
+        let mine = text
+        unsafe {
+            if mine == null {
+                prop = 0
+            } else if target == targets {
+                let list = calloc(2, 8) ?? fail("out of memory")
+                putU64(list, 0, targets)
+                putU64(list, 8, utf8)
+                XChangeProperty(app.display, requestor, prop, XA_ATOM, 32, 0, list, 2)
+                free(list)
+            } else if target == utf8 or target == XA_STRING {
+                var bytes: List<u8> = []
+                for i in 0..<mine.byteCount {
+                    bytes.add(mine.byteAt(i))
+                }
+                let held = __bufferHold(bytes)
+                XChangeProperty(app.display, requestor, prop, target, 8, 0, held, i32(bytes.count))
+                __bufferRelease(held)
+            } else {
+                prop = 0
+            }
+            let reply = calloc(1, 192) ?? fail("out of memory")
+            putInt(reply, 0, SELECTION_NOTIFY)
+            putInt(reply, 16, 1)
+            putU64(reply, 24, u64At(ev, 24))
+            putU64(reply, 32, requestor)
+            putU64(reply, 40, u64At(ev, 48))
+            putU64(reply, 48, target)
+            putU64(reply, 56, prop)
+            putU64(reply, 64, u64At(ev, 72))
+            XSendEvent(app.display, requestor, 0, 0, reply)
+            XFlush(app.display)
+            free(reply)
+        }
+    }
+}

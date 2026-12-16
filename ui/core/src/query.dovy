@@ -20,6 +20,15 @@ internal enum Cond {
 }
 
 /// What a query looks for; `a + b` finds what matches both.
+/// How far a search reaches into lazy containers (30.10). `Built` sees
+/// what is built, and the items a container's declared labels name;
+/// `Scroll` also builds through containers that declare none, a viewport
+/// at a time, until it finds a match. Actions of a test use `Scroll`.
+pub enum Reach {
+    Built
+    Scroll
+}
+
 pub value Finder(conds: List<Cond>) : Add<Finder, Finder> {
     pub fun add(other: Finder): Finder {
         var xs = conds
@@ -283,30 +292,40 @@ extend Window {
 
     internal fun handle(e: u32): Handle = Handle(self, e, arena.gen[Int(e)], arena.identity[Int(e)])
 
-    /// Every element of the window that `f` finds (30.10).
-    pub fun find(f: Finder): Query = Query(self, 0, 0, f)
+    /// Every element of the window that `f` finds (30.10), reaching into
+    /// lazy containers as far as `reach` says.
+    pub fun find(f: Finder, reach: Reach = Reach.Built): Query = Query(self, 0, 0, f, reach)
 }
 
 /// Every element of the current window that `f` finds, from any code of
 /// the window: handlers, effects and tasks (30.10).
-pub fun find(f: Finder): Query {
+pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
     let w = currentWindow.get() ?? fail("`ui.find` is called outside a window")
-    return w.find(f)
+    return w.find(f, reach)
 }
 
 /// A lazy search, evaluated again each time it is used. Acting on it
 /// directly is strict: exactly one element must match.
-pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder) : Expectable {
+pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder, reach: Reach = Reach.Built) : Expectable {
     fun expectation(): QueryExpectation = QueryExpectation(self)
 
     pub fun show(): String = "Query($finder)"
 
-    internal fun elements(): List<u32> {
+    internal fun elements(): List<u32> = reaching(reach)
+
+    internal fun reaching(how: Reach): List<u32> {
         if window.busy or window.root == 0 {
             window.frame()
         }
         let xs = evaluate()
-        if xs.isEmpty and window.reachByLabel(if root == 0 then window.root else root, finder) {
+        if not xs.isEmpty {
+            return xs
+        }
+        let from = if root == 0 then window.root else root
+        if window.reachByLabel(from, finder) {
+            return evaluate()
+        }
+        if how == Reach.Scroll and from != 0 and window.reachByScroll(from, { not evaluate().isEmpty }) {
             return evaluate()
         }
         return xs
@@ -340,7 +359,7 @@ pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder) : Expec
 
     // The one element of a strict action, or a problem naming the matches.
     internal fun one(action: String): Handle? {
-        let xs = elements()
+        let xs = reaching(if window.testing then Reach.Scroll else reach)
         if xs.count == 1 {
             return window.handle(xs[0])
         }
@@ -377,13 +396,13 @@ pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder) : Expec
     }
 
     /// Searches inside the elements this query finds.
-    pub fun find(f: Finder): Query {
+    pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
         let h = first()
         if h == null {
             return Query(window, 0, 0, Finder([Cond.Id("\u{0}none")]))
         }
         let e = h.index
-        return Query(window, e, window.arena.gen[Int(e)], f)
+        return Query(window, e, window.arena.gen[Int(e)], f, reach)
     }
 
     /// One stored entry applied to every match, now and to elements built
@@ -609,9 +628,9 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     }
 
     /// Searches inside this element.
-    pub fun find(f: Finder): Query {
+    pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
         let e = live()
-        return Query(window, if e == 0 then u32(0) else e, if e == 0 then u32(0) else window.arena.gen[Int(e)], f)
+        return Query(window, if e == 0 then u32(0) else e, if e == 0 then u32(0) else window.arena.gen[Int(e)], f, reach)
     }
 
     /// The child at `index`, counting from 0.

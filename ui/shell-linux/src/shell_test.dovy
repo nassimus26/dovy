@@ -6,6 +6,7 @@
 // Without a display they say so and pass.
 
 import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View}
+import os
 
 class Clicks(pub var n: Int = 0) {}
 
@@ -79,5 +80,42 @@ test "what the person sees is what the reference renderer drew" {
         i += 1
     }
     assert(differ == 0)
+    app.close()
+}
+
+@Serial
+test "copy and paste go through the X clipboard, to and from other programs" {
+    let shown = Clicks()
+    let app = openWindow("clipboard", 400, 300) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let given = os.run("xclip", ["-selection", "clipboard", "-i"], stdin = "from xclip", out = os.Redirect.File("/dev/null"), err = os.Redirect.File("/dev/null")).ok()
+    if given == null {
+        print("no xclip: clipboard test skipped")
+        d.close()
+        app.close()
+        return Ok(())
+    }
+    let f = screen.find(byLabel("Name")).first()?.bounds ?? fail("no field")
+    d.click(Int((f.x + 10).floor()), Int((f.y + 10).floor()))
+    assert(until(app) { screen.find(byLabel("Name")).first()?.focused == true })
+    d.control(0x76)
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "from xclip" })
+    d.type("x")
+    d.control(0x63)
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "from xclipx" })
+    app.pump()
+    let reader = async { os.run("xclip", ["-selection", "clipboard", "-o"], timeout = 3s) }
+    for _ in 0..<100 {
+        app.pump()
+        sleep(10ms)
+    }
+    let out = (await reader)?
+    assert(out.stdout == "from xclipx")
+    d.close()
     app.close()
 }
