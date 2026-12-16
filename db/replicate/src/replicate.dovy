@@ -1,0 +1,1073 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replications between databases (db/docs/cross-database-replication.md).
+//
+// A replication keeps a target table equal to the result of a query over
+// the source. It never ships the source's writes as they are: for each
+// batch of source commits it finds the keys of the result the batch can
+// change (the query restricted to each changed row, before the batch and
+// after it), computes those keys' rows on both sides, and writes the
+// rows that differ and deletes the keys that left, together with the
+// source commit token, in one target transaction. A slot on the source
+// keeps the log and the row versions after the token the target holds,
+// so after any crash the replication goes on from that token: no commit
+// is lost, none applied twice, and the target only ever shows the
+// result at a source commit (after the first copy, the backfill).
+
+import dovydb.*
+import dovydb_sql.*
+import fs
+import os
+
+// The name of a replication's slot on its source.
+pub fun slotName(replication: String): String = "replication.$replication"
+
+internal const CATALOG_KEYS: String = "S/catalog/"
+
+internal fun optionInt(d: ReplicationDef, name: String, otherwise: Int): Int = (d.options[name] ?? "").toInt() ?? otherwise
+
+// A duration option: `250ms`, `5s`, `2min`, `1h`, `7 days`, or a number
+// of milliseconds.
+pub fun durationMs(text: String, otherwise: Int): Int {
+    let t = text.trim().lower().replace(" ", "")
+    if t == "" {
+        return otherwise
+    }
+    for (unit, ms) in [("ms", 1), ("days", 86400000), ("day", 86400000), ("d", 86400000), ("min", 60000), ("h", 3600000), ("s", 1000)] {
+        if t.endsWith(unit) {
+            let n = t.__slice(0, t.byteCount - unit.byteCount).toInt() ?? return otherwise
+            return n * ms
+        }
+    }
+    return t.toInt() ?? otherwise
+}
+
+// What a replication is doing, as `dovy_replications` shows it.
+pub enum ReplicationState { Starting, Backfilling, Streaming, Retrying, Paused, Failed, Lost, Stopped }
+
+pub fun stateName(s: ReplicationState): String = match s {
+    ReplicationState.Starting -> "starting"
+    ReplicationState.Backfilling -> "backfilling"
+    ReplicationState.Streaming -> "streaming"
+    ReplicationState.Retrying -> "retrying"
+    ReplicationState.Paused -> "paused"
+    ReplicationState.Failed -> "failed"
+    ReplicationState.Lost -> "lost"
+    ReplicationState.Stopped -> "stopped"
+}
+
+// Asked to stop, from another fiber.
+pub shared class StopFlag() {
+    var stopped = false
+
+    pub fun stop() {
+        stopped = true
+    }
+
+    pub get isStopped: Bool = stopped
+}
+
+// The counters a replication reports.
+internal shared class Figures() {
+    var state = ReplicationState.Starting
+    var appliedToken = 0
+    var appliedWall = 0
+    var pendingWall = 0
+    var rows = 0
+    var batches = 0
+    var lastError = ""
+    var lastErrorAt = 0
+
+    internal fun set(s: ReplicationState) {
+        state = s
+    }
+
+    internal fun wrote(token: Int, wall: Int, rowCount: Int) {
+        appliedToken = token
+        appliedWall = wall
+        rows += rowCount
+        batches += 1
+    }
+
+    internal fun moved(token: Int, wall: Int) {
+        appliedToken = token
+        appliedWall = wall
+    }
+
+    internal fun waiting(wall: Int) {
+        pendingWall = wall
+    }
+
+    internal fun failed(message: String) {
+        lastError = message
+        lastErrorAt = __wallNanos() / 1000000
+    }
+
+    internal fun snapshot(): (ReplicationState, Int, Int, Int, Int, Int, String, Int) = (state, appliedToken, appliedWall, pendingWall, rows, batches, lastError, lastErrorAt)
+}
+
+// A source row a batch changed: its table and its row id.
+internal value Touched(table: String, id: Int)
+
+// A batch's outcome: the state the target holds after it.
+internal value Applied(state: TargetState, rowCount: Int, wrote: Bool)
+
+// One replication: its definition, source, target and optional
+// transform. `fromCatalog` when the definition lives in the source's
+// catalog (`create replication`), so changes of it are followed.
+pub class Replication(
+    pub var def: ReplicationDef,
+    internal source: Database,
+    internal target: any ReplicationTarget,
+    internal transform: (List<Datum>) -> List<Datum>? = { row -> row },
+    internal fromCatalog: Bool = false,
+    internal stop: StopFlag = StopFlag()
+) {
+    internal let session = Session(source)
+    internal let figures = Figures()
+    internal var select = parseSelect("select 1").ok() ?? fail("a constant query does not parse")
+    internal var keyExprs = List<Expr>()
+    internal var lastStateWrite = 0
+
+    // A replication defined in code, without SQL: `query` over `source`
+    // kept in `table` of `target`, by `key`.
+    pub static fun of(name: String, source: Database, query: String, table: String, key: List<String>, target: any ReplicationTarget, options: Map<String, String> = Map(), transform: (List<Datum>) -> List<Datum>? = { row -> row }, stop: StopFlag = StopFlag()): Replication =
+        Replication(ReplicationDef(name, target.targetName(), false, table, key, query, options), source, target, transform, stop = stop)
+
+    pub get name: String = def.name
+
+    // Stop at the end of the current batch.
+    pub fun requestStop() {
+        stop.stop()
+    }
+
+    // What `dovy_replications` shows for it.
+    pub fun status(): ReplicationStatus {
+        let (state, applied, appliedWall, pendingWall, rows, batches, lastError, lastErrorAt) = figures.snapshot()
+        let (slots, newest) = source.slots().ok() ?? (Map<String, Int>(), applied)
+        _ = slots
+        let behind = if newest > applied { newest - applied } else { 0 }
+        let now = __wallNanos()
+        let lag = if behind == 0 or pendingWall == 0 { 0 } else { (now - pendingWall) / 1000000 }
+        _ = appliedWall
+        return ReplicationStatus(def.name, target.targetName(), def.table, stateName(state), applied, newest, behind, if lag < 0 { 0 } else { lag }, rows, batches, retainedBytes(), lastError, lastErrorAt)
+    }
+
+    internal fun retainedBytes(): Int {
+        let dir = source.directory
+        if dir == "" {
+            return 0
+        }
+        var total = 0
+        for name in fs.list(dir).ok() ?? [] {
+            if name.startsWith("feed-") {
+                total += fs.size("$dir/$name").ok() ?? 0
+            }
+        }
+        return total
+    }
+
+    internal fun report() {
+        reportReplication(source, status())
+    }
+
+    // ------------------------------------------------------------ the query
+
+    // Plan the definition's query: its select and the expression of each
+    // key column.
+    internal fun plan(d: ReplicationDef): Result<Unit, ReplicateError> {
+        let s = match parseSelect(d.select) {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError(e.detail, e.code, retry = false))
+        }
+        match checkReplicationQuery(s) {
+            Ok(_) -> {}
+            Err(e) -> return Err(ReplicateError(e.detail, e.code, retry = false))
+        }
+        var exprs = List<Expr>()
+        for k in d.key {
+            exprs.add(keyExpr(s, k) ?? return Err(ReplicateError("the key column \"$k\" is not a column of the result", "42703", retry = false)))
+        }
+        select = s
+        keyExprs = exprs
+        return Ok(Unit)
+    }
+
+    // The expression a key column is computed by, in terms of the tables
+    // the query reads.
+    internal fun keyExpr(s: Select, k: String): Expr? {
+        for item in s.items {
+            let e = item.expr
+            if e != null {
+                if item.alias == k {
+                    return e
+                }
+                if item.alias == "" {
+                    match e {
+                        Expr.Col(_, name) -> {
+                            if name == k {
+                                return e
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+            }
+        }
+        // `*` or `t.*`: the column of the first table that has it.
+        let t = source.begin(Isolation.ReadCommitted)
+        var found: Expr? = null
+        for (table, alias) in tablesOf(s) {
+            let tbl = session.tableIn(t, table).ok()
+            if tbl != null and found == null and (tbl.columns.any { it.name == k }) {
+                found = Expr.Col(alias, k)
+            }
+        }
+        t.rollback()
+        return found
+    }
+
+    internal fun restricted(extra: Expr): Select {
+        let f = select.filter
+        return select.copy(filter = if f == null { extra } else { Expr.Op("and", [f, extra]) })
+    }
+
+    // `exprs = values` for any of `rows`: an `in` list for one column, an
+    // `or` of `and`s for several.
+    internal fun anyOf(exprs: List<Expr>, rows: List<List<Datum>>): Expr {
+        if exprs.count == 1 {
+            var args: List<Expr> = [exprs[0]]
+            for r in rows {
+                args.add(Expr.Lit(r[0]))
+            }
+            return Expr.Op("in", args)
+        }
+        var alts = List<Expr>()
+        for r in rows {
+            var parts = List<Expr>()
+            for (i, e) in exprs.indexed() {
+                parts.add(Expr.Op("=", [e, Expr.Lit(r[i])]))
+            }
+            var all = parts[0]
+            for p in parts.drop(1) {
+                all = Expr.Op("and", [all, p])
+            }
+            alts.add(all)
+        }
+        var any = alts[0]
+        for a in alts.drop(1) {
+            any = Expr.Op("or", [any, a])
+        }
+        return any
+    }
+
+    internal fun resultAt(t: any StoreTxn, s: Select): Result<(List<Column>, List<List<Datum>>), ReplicateError> {
+        return match session.resultIn(t, s) {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err(ReplicateError(e.detail, e.code, retry = false))
+        }
+    }
+
+    // The result's rows, transformed, by key; a key given twice, or a
+    // null key, is an error.
+    internal fun byKey(columns: List<Column>, rows: List<List<Datum>>): Result<Map<String, List<Datum>>, ReplicateError> {
+        let names = columns.map { it.name }
+        let place = def.key.map { k -> names.indexOf(k) ?? -1 }
+        if (place.any { it < 0 }) {
+            return Err(ReplicateError("the key ${def.key} is not in the result's columns $names", "42703", retry = false))
+        }
+        var out = Map<String, List<Datum>>()
+        for r0 in rows {
+            let r = transform(r0) ?? continue
+            let k = place.map { r[it] }
+            if (k.any { it == Datum.Null }) {
+                return Err(ReplicateError("the query gives a row with a null key: $r", "23502", retry = false))
+            }
+            let text = keyText(k)
+            if out[text] != null {
+                return Err(ReplicateError("the query gives the key $k twice", "21000", retry = false))
+            }
+            out[text] = r
+        }
+        return Ok(out)
+    }
+
+    internal fun keyOf(columns: List<Column>, r: List<Datum>): List<Datum> {
+        let names = columns.map { it.name }
+        return def.key.map { k -> r[names.indexOf(k) ?? 0] }
+    }
+
+    // ------------------------------------------------------------ backfill and resync
+
+    internal fun options(): (Int, Int, Int) =
+        (optionInt(def, "batch_commits", 1000), optionInt(def, "batch_rows", 10000), durationMs(def.option("max_delay", ""), 0))
+
+    internal fun columnsText(columns: List<Column>): String = columns.map { "${it.name}:${sqlType(it.type)}" }.join(",")
+
+    // The target table made ready for `columns`: created when missing (or
+    // when its columns differ and it cannot add them), checked otherwise.
+    // Whether it was created.
+    internal fun prepareTable(columns: List<Column>, known: String): Result<Bool, ReplicateError> {
+        let have = target.tableColumns(def.table)?
+        if have == null {
+            if def.option("create_target", "true") == "false" {
+                return Err(ReplicateError("the target table \"${def.table}\" does not exist and create_target is false", "42P01", retry = false))
+            }
+            target.createTable(def.table, columns, def.key)?
+            return Ok(true)
+        }
+        let names = have.map { it.name }
+        let missing = columns.filter { not names.contains(it.name) }
+        if missing.isEmpty {
+            return Ok(false)
+        }
+        if known != "" and def.option("on_schema_change", "evolve") == "stop" {
+            return Err(ReplicateError("the result's columns changed (${columnsText(columns)}) and on_schema_change is stop", "42P17", retry = false))
+        }
+        if target.addColumns(def.table, missing)? {
+            return Ok(false)
+        }
+        target.dropTable(def.table)?
+        target.createTable(def.table, columns, def.key)?
+        return Ok(true)
+    }
+
+    // The whole result at `token` written to the target in one
+    // transaction, replacing what it held: after a schema change or a new
+    // query, and for an atomic backfill.
+    internal fun resync(token: Int, wall: Int, st: TargetState?, phase: String): Result<TargetState, ReplicateError> {
+        let t = past(token)?
+        let made = resultAt(t, select)
+        t.rollback()
+        let (columns, rows) = made?
+        let rowsByKey = byKey(columns, rows)?
+        let created = prepareTable(columns, st?.columns ?? "")?
+        var upserts = List<List<Datum>>()
+        var keep = List<List<Datum>>()
+        for (_, r) in rowsByKey {
+            upserts.add(r)
+            keep.add(keyOf(columns, r))
+        }
+        let state = TargetState(token, wall, phase, token, rowsByKey.count, def.generation, def.rebuild, columnsText(columns))
+        let clear = created or (st == null and def.option("initial", "truncate") == "truncate")
+        target.apply(Batch(def.name, def.table, columns, def.key, upserts, [], state, keep = if clear { null } else { keep }, clear = clear))?
+        figures.wrote(token, wall, upserts.count)
+        lastStateWrite = __wallNanos()
+        return Ok(state)
+    }
+
+    // A read-only transaction at `token`; a token the source no longer
+    // holds means the slot was lost.
+    internal fun past(token: Int): Result<Transaction, ReplicateError> {
+        return match source.beginAt(token) {
+            Ok(t) -> Ok(t)
+            Err(e) -> Err(ReplicateError(e.detail, e.sqlState, retry = false))
+        }
+    }
+
+    // Start the first copy: the slot taken at the newest commit, whose
+    // result is the backfill.
+    internal fun startBackfill(): Result<TargetState, ReplicateError> {
+        let token = match source.setSlot(slotName(def.name)) {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
+        }
+        return Ok(TargetState(0, 0, "backfill", token, 0, def.generation, def.rebuild, ""))
+    }
+
+    // Write the backfill's rows in key order, `batch_rows` a transaction,
+    // from where the target's state says it stopped.
+    internal fun backfill(st: TargetState): Result<TargetState, ReplicateError> {
+        figures.set(ReplicationState.Backfilling)
+        report()
+        let token = st.backfillToken
+        let t = past(token)?
+        let made = resultAt(t, select)
+        t.rollback()
+        let (columns, rows) = made?
+        let wall = __wallNanos()
+        if def.option("backfill", "batched") == "atomic" {
+            return resync(token, wall, if st.position == 0 { null } else { st }, "stream")
+        }
+        let rowsByKey = byKey(columns, rows)?
+        var ordered = List<(String, List<Datum>)>()
+        for (k, r) in rowsByKey {
+            ordered.add((k, r))
+        }
+        ordered = ordered.sortedWith { a, b -> a.0.compare(b.0) }
+        var position = st.position
+        var created = false
+        if position == 0 {
+            created = prepareTable(columns, "")?
+        }
+        let (_, batchRows, _) = options()
+        let merge = not created and def.option("initial", "truncate") == "merge"
+        var state = st
+        var first = position == 0
+        while true {
+            if stop.isStopped {
+                return Ok(state)
+            }
+            let end = min(position + batchRows, ordered.count)
+            let last = end >= ordered.count
+            var chunk = List<List<Datum>>()
+            for i in position..<end {
+                chunk.add(ordered[i].1)
+            }
+            var keep: List<List<Datum>>? = null
+            if last and merge {
+                keep = ordered.map { keyOf(columns, it.1) }
+            }
+            state = TargetState(if last { token } else { 0 }, if last { wall } else { 0 }, if last { "stream" } else { "backfill" }, token, end, def.generation, def.rebuild, columnsText(columns))
+            target.apply(Batch(def.name, def.table, columns, def.key, chunk, [], state, keep = keep, clear = first and not merge))?
+            figures.wrote(if last { token } else { 0 }, wall, chunk.count)
+            report()
+            first = false
+            position = end
+            if last {
+                break
+            }
+        }
+        lastStateWrite = __wallNanos()
+        return Ok(state)
+    }
+
+    // ------------------------------------------------------------ following commits
+
+    // The physical names of the source tables the query reads, at `t`.
+    internal fun dataPrefixes(t: any StoreTxn): Result<List<(String, Bytes, Bytes)>, ReplicateError> {
+        var out = List<(String, Bytes, Bytes)>()
+        for (table, _) in tablesOf(select) {
+            let physical = match session.physicalNameIn(t, table) {
+                Ok(v) -> v ?? return Err(ReplicateError("relation \"$table\" does not exist", "42P01", retry = false))
+                Err(e) -> return Err(ReplicateError(e.detail, e.code, retry = false))
+            }
+            out.add((table, "R/$physical/".bytes(), "C/$physical/".bytes()))
+        }
+        return Ok(out)
+    }
+
+    // Whether commit `e` changes the definition or the schema of a table
+    // the query reads.
+    internal fun isControl(e: ChangeEvent): Bool {
+        var watched = ["${CATALOG_KEYS}$REPLICATION_ENTRY${def.name}"]
+        for (table, _) in tablesOf(select) {
+            watched.add("$CATALOG_KEYS$table")
+            watched.add("${CATALOG_KEYS}constraints:$table")
+        }
+        if not fromCatalog {
+            watched.removeAt(0)
+        }
+        let keys = watched.map { it.bytes() }
+        return e.writes.any { w -> keys.any { it == w.key } }
+    }
+
+    // A row of `tbl` at `t`, by id.
+    internal fun rowAt(tbl: Table, t: any StoreTxn, id: Int): Result<List<Datum>?, ReplicateError> {
+        if tbl.storage == Storage.Rows {
+            return match tbl.get(t, id) {
+                Ok(v) -> Ok(v)
+                Err(e) -> Err(ReplicateError(e.detail, e.sqlState))
+            }
+        }
+        let scanned = match tbl.scan(t) {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
+        }
+        for r in scanned.0 {
+            if r.id == id {
+                return Ok(r.values)
+            }
+        }
+        return Ok(null)
+    }
+
+    // The keys of the result that rows `ids` of `table` take part in, at `t`.
+    internal fun keysTouching(t: any StoreTxn, table: String, ids: List<Int>, into: inout Map<String, List<Datum>>): Result<Unit, ReplicateError> {
+        let tbl = match session.tableIn(t, table) {
+            Ok(v) -> v
+            Err(_) -> return Ok(Unit)
+        }
+        let pk = match session.keyColumnsIn(t, table) {
+            Ok(v) -> v
+            Err(e) -> return Err(ReplicateError(e.detail, e.code, retry = false))
+        }
+        if pk.isEmpty {
+            return Err(ReplicateError("table \"$table\" has no primary key: each table a replication reads needs one", "55000", retry = false))
+        }
+        let names = tbl.columns.map { it.name }
+        let place = pk.map { names.indexOf(it) ?? 0 }
+        var values = List<List<Datum>>()
+        for id in ids {
+            let row = rowAt(tbl, t, id)? ?? continue
+            values.add(place.map { row[it] })
+        }
+        if values.isEmpty {
+            return Ok(Unit)
+        }
+        for (name, alias) in tablesOf(select) {
+            if name != table {
+                continue
+            }
+            var at = 0
+            while at < values.count {
+                let upto: Int = min(at + 500, values.count)
+                let part = values.slice(at, upto)
+                at += 500
+                let (columns, rows) = resultAt(t, restricted(anyOf(pk.map { Expr.Col(alias, it) }, part)))?
+                for r in rows {
+                    let k = keyOf(columns, r)
+                    into[keyText(k)] = k
+                }
+            }
+        }
+        return Ok(Unit)
+    }
+
+    // The result's rows for `keys`, at `t`.
+    internal fun rowsFor(t: any StoreTxn, keys: List<List<Datum>>): Result<(List<Column>, Map<String, List<Datum>>), ReplicateError> {
+        var all = Map<String, List<Datum>>()
+        var columns = List<Column>()
+        var at = 0
+        while at < keys.count {
+            let upto: Int = min(at + 500, keys.count)
+            let part = keys.slice(at, upto)
+            at += 500
+            let (cols, rows) = resultAt(t, restricted(anyOf(keyExprs, part)))?
+            columns = cols
+            for (k, r) in byKey(cols, rows)? {
+                all[k] = r
+            }
+        }
+        return Ok((columns, all))
+    }
+
+    // Apply the commits `events`, none of them a control commit, after the
+    // target's state `st`.
+    internal fun applyBatch(st: TargetState, events: List<ChangeEvent>): Result<Applied, ReplicateError> {
+        let last = events[events.count - 1]
+        let base = past(st.token)?
+        let end = match past(last.commit) {
+            Ok(v) -> v
+            Err(e) -> {
+                base.rollback()
+                return Err(e)
+            }
+        }
+        let r = diff(st, events, base, end)
+        base.rollback()
+        end.rollback()
+        return r
+    }
+
+    internal fun diff(st: TargetState, events: List<ChangeEvent>, base: Transaction, end: Transaction): Result<Applied, ReplicateError> {
+        let last = events[events.count - 1]
+        let prefixes = dataPrefixes(end)?
+        // The rows each table's commits wrote, by id.
+        var touched = Map<String, Set<Int>>()
+        for e in events {
+            for (table, rows, cols) in prefixes {
+                if not (e.writes.any { it.key.startsWith(rows) or it.key.startsWith(cols) }) {
+                    continue
+                }
+                let tbl = match session.tableIn(end, table) {
+                    Ok(v) -> v
+                    Err(err) -> return Err(ReplicateError(err.detail, err.code, retry = false))
+                }
+                let changes = match tbl.rowChanges(source, e) {
+                    Ok(v) -> v
+                    Err(err) -> return Err(ReplicateError(err.detail, err.sqlState))
+                }
+                var ids = touched[table] ?? Set<Int>()
+                for c in changes {
+                    ids.add(c.id)
+                }
+                touched[table] = ids
+            }
+        }
+        let state = TargetState(last.commit, last.wall, "stream", st.backfillToken, st.position, st.generation, st.rebuild, st.columns)
+        if touched.isEmpty {
+            return Ok(Applied(state, 0, false))
+        }
+        var keys = Map<String, List<Datum>>()
+        for (table, ids) in touched {
+            var list = List<Int>()
+            for id in ids {
+                list.add(id)
+            }
+            keysTouching(base, table, list, &keys)?
+            keysTouching(end, table, list, &keys)?
+        }
+        if keys.isEmpty {
+            return Ok(Applied(state, 0, false))
+        }
+        var keyList = List<List<Datum>>()
+        for (_, k) in keys {
+            keyList.add(k)
+        }
+        let (columnsBefore, before) = rowsFor(base, keyList)?
+        let (columnsAfter, after) = rowsFor(end, keyList)?
+        _ = columnsBefore
+        var upserts = List<List<Datum>>()
+        var deletes = List<List<Datum>>()
+        for (k, r) in after {
+            if before[k] != r {
+                upserts.add(r)
+            }
+        }
+        for (k, r) in before {
+            if after[k] == null {
+                deletes.add(keyOf(columnsBefore, r))
+            }
+        }
+        if upserts.isEmpty and deletes.isEmpty {
+            return Ok(Applied(state, 0, false))
+        }
+        let columns = if columnsAfter.isEmpty { columnsBefore } else { columnsAfter }
+        target.apply(Batch(def.name, def.table, columns, def.key, upserts, deletes, state))?
+        return Ok(Applied(state, upserts.count + deletes.count, true))
+    }
+
+    // Write the state alone, when commits that changed nothing in the
+    // result have moved the token for a while.
+    internal fun writeState(state: TargetState): Result<Unit, ReplicateError> {
+        let columns = List<Column>()
+        target.apply(Batch(def.name, def.table, columns, def.key, [], [], state))?
+        lastStateWrite = __wallNanos()
+        return Ok(Unit)
+    }
+
+    internal fun moveSlot(token: Int) {
+        if not stop.isStopped {
+            _ = source.setSlot(slotName(def.name), token)
+        }
+    }
+
+    // Release the slot of a dropped replication, unless it was dropped
+    // with `keep slot`.
+    internal fun releaseSlot() {
+        let t = source.begin(Isolation.ReadCommitted)
+        let kept = t.get(keepSlotKey(def.name)).ok() ?? null
+        t.rollback()
+        if kept == null {
+            _ = source.dropSlot(slotName(def.name))
+        }
+        forgetReplication(source, def.name)
+    }
+
+    // Read the definition as of commit `token`; null when it was dropped.
+    internal fun defAt(token: Int): Result<ReplicationDef?, ReplicateError> {
+        if not fromCatalog {
+            return Ok(def)
+        }
+        let t = past(token)?
+        let d = replicationDef(t, def.name)
+        t.rollback()
+        return match d {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err(ReplicateError(e.detail, e.sqlState))
+        }
+    }
+
+    // Follow the source from the target's state until asked to stop, the
+    // definition is dropped or paused, or an error.
+    internal fun stream(start: TargetState): Result<Bool, ReplicateError> {
+        figures.set(ReplicationState.Streaming)
+        figures.moved(start.token, start.wall)
+        report()
+        let feed = match source.changes(since = start.token) {
+            Ok(f) -> f
+            Err(e) -> return Err(ReplicateError(e.detail, e.sqlState, retry = e.sqlState != "55000"))
+        }
+        let r = follow(start, feed)
+        feed.close()
+        return r
+    }
+
+    internal fun follow(start: TargetState, feed: ChangeFeed): Result<Bool, ReplicateError> {
+        var st = start
+        let (batchCommits, _, maxDelay) = options()
+        var queue = List<ChangeEvent>()
+        var idle = 0
+        while not stop.isStopped {
+            // Gather a batch: what is waiting, then up to `max_delay` more.
+            let began = __wallNanos()
+            while queue.count < batchCommits {
+                let polled = match feed.poll() {
+                    Ok(v) -> v
+                    Err(err) -> return Err(ReplicateError(err.detail, err.sqlState, retry = err.sqlState != "55000"))
+                }
+                let e = polled
+                if e == null {
+                    if feed.isClosed {
+                        break
+                    }
+                    if queue.isEmpty {
+                        figures.waiting(0)
+                        idle += 1
+                        if idle % 250 == 0 {
+                            report()
+                        }
+                        if stop.isStopped {
+                            break
+                        }
+                        sleep(2ms)
+                        continue
+                    }
+                    if (__wallNanos() - began) / 1000000 < maxDelay {
+                        sleep(1ms)
+                        continue
+                    }
+                    break
+                }
+                queue.add(e)
+            }
+            if queue.isEmpty {
+                if stop.isStopped {
+                    break
+                }
+                return Err(ReplicateError("the source database is closed", "57P01"))
+            }
+            idle = 0
+            figures.waiting(queue[0].wall)
+            // A control commit ends the batch before it, and is handled alone.
+            var cut = queue.count
+            for (i, e) in queue.indexed() {
+                if isControl(e) {
+                    cut = i
+                    break
+                }
+            }
+            let normal = queue.take(cut)
+            var control: ChangeEvent? = null
+            if cut < queue.count {
+                control = queue[cut]
+                queue = queue.drop(cut + 1)
+            } else {
+                queue = []
+            }
+            if not normal.isEmpty {
+                let done = applyBatch(st, normal)?
+                st = done.state
+                if done.wrote {
+                    figures.wrote(st.token, st.wall, done.rowCount)
+                    lastStateWrite = __wallNanos()
+                    moveSlot(st.token)
+                } else {
+                    figures.moved(st.token, st.wall)
+                    if (__wallNanos() - lastStateWrite) > 1000000000 {
+                        writeState(st)?
+                        moveSlot(st.token)
+                    }
+                }
+                report()
+            }
+            let c = control
+            if c != null {
+                let d = defAt(c.commit)? ?? return Ok(false)
+                def = d
+                if d.paused {
+                    // Hold at the commit before the pause; it goes on from
+                    // there when resumed.
+                    writeState(st)?
+                    return Ok(true)
+                }
+                if d.rebuild != st.rebuild {
+                    writeState(st)?
+                    return Ok(true)
+                }
+                plan(d)?
+                // A schema change or a new query: the result at this commit,
+                // written whole.
+                st = resync(c.commit, c.wall, st, "stream")?
+                moveSlot(st.token)
+                report()
+            }
+        }
+        if st.token != start.token {
+            writeState(st)?
+            moveSlot(st.token)
+        }
+        return Ok(true)
+    }
+
+    // ------------------------------------------------------------ the whole life
+
+    // One turn: read the target's state, backfill if needed, then follow
+    // the source. True to go on, false when the definition is gone.
+    internal fun turn(): Result<Bool, ReplicateError> {
+        if fromCatalog {
+            let t = source.begin(Isolation.ReadCommitted)
+            let found = replicationDef(t, def.name)
+            t.rollback()
+            let d = match found {
+                Ok(v) -> v ?? return Ok(false)
+                Err(e) -> return Err(ReplicateError(e.detail, e.sqlState))
+            }
+            def = d
+        }
+        if def.paused {
+            figures.set(ReplicationState.Paused)
+            report()
+            sleep(100ms)
+            return Ok(true)
+        }
+        plan(def)?
+        let st = target.stateOf(def.name)?
+        var state = if st == null or st.rebuild != def.rebuild { startBackfill()? } else { st }
+        if state.phase == "backfill" {
+            // The backfill's token must still be held.
+            match source.setSlot(slotName(def.name), state.backfillToken) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    if e.sqlState == "55000" {
+                        state = startBackfill()?
+                    } else {
+                        return Err(ReplicateError(e.detail, e.sqlState))
+                    }
+                }
+            }
+            state = backfill(state)?
+            if stop.isStopped {
+                return Ok(true)
+            }
+            moveSlot(state.token)
+        }
+        match source.setSlot(slotName(def.name), state.token) {
+            Ok(_) -> {}
+            Err(e) -> {
+                if e.sqlState == "55000" {
+                    figures.set(ReplicationState.Lost)
+                    return Err(ReplicateError("the source no longer holds the commits after token ${state.token}: refresh replication ${def.name}", "55000", retry = false))
+                }
+                return Err(ReplicateError(e.detail, e.sqlState))
+            }
+        }
+        if state.generation != def.generation {
+            // The definition changed while nothing followed it.
+            let t = source.begin(Isolation.ReadCommitted)
+            let now = t.snapshot
+            t.rollback()
+            state = resync(now, __wallNanos(), state, "stream")?
+            moveSlot(state.token)
+        }
+        return stream(state)
+    }
+
+    // Run until asked to stop or the definition is dropped, trying again
+    // after errors that may pass, and waiting for a change of the
+    // definition after those that cannot.
+    pub fun run() {
+        var wait = 100
+        let longest = durationMs(def.option("retry_max", ""), 60000)
+        while not stop.isStopped {
+            match turn() {
+                Ok(more) -> {
+                    if not more {
+                        releaseSlot()
+                        return
+                    }
+                    wait = 100
+                }
+                Err(e) -> {
+                    figures.failed(e.message)
+                    if e.retry {
+                        figures.set(ReplicationState.Retrying)
+                        report()
+                        sleepFor(wait)
+                        wait = min(wait * 2, longest)
+                    } else {
+                        if figures.snapshot().0 != ReplicationState.Lost {
+                            figures.set(ReplicationState.Failed)
+                        }
+                        report()
+                        if not waitForChange() {
+                            if not stop.isStopped {
+                                releaseSlot()
+                            }
+                            return
+                        }
+                    }
+                }
+            }
+        }
+        figures.set(ReplicationState.Stopped)
+        report()
+    }
+
+    internal fun sleepFor(ms: Int) {
+        var left = ms
+        while left > 0 and not stop.isStopped {
+            sleep(Duration(nanos = min(left, 50) * 1000000))
+            left -= 50
+        }
+    }
+
+    // After an error that trying again cannot fix: wait until the
+    // definition changes (or is dropped). False when stopped or dropped.
+    internal fun waitForChange(): Bool {
+        if not fromCatalog {
+            return false
+        }
+        let generation = def.generation
+        let rebuild = def.rebuild
+        while not stop.isStopped {
+            sleepFor(200)
+            let t = source.begin(Isolation.ReadCommitted)
+            let found = replicationDef(t, def.name).ok() ?? null
+            t.rollback()
+            let d = found ?? return false
+            if d.generation != generation or d.rebuild != rebuild {
+                def = d
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// ---------------------------------------------------------------- the replications of a database
+
+// The target a definition names: a database of this program, or a
+// server reached by URL with the password from `password_from`.
+pub fun targetOf(d: ReplicationDef, locals: Map<String, Database>): Result<any ReplicationTarget, ReplicateError> {
+    if d.local {
+        let db = locals[d.target] ?? return Err(ReplicateError("no database named \"${d.target}\" was given to this program's replications", "42704"))
+        return Ok(SqlTarget(LocalLink(d.target, db)))
+    }
+    var password = ""
+    let from = d.option("password_from", "")
+    if from.startsWith("env:") {
+        password = os.env(from.__slice(4, from.byteCount)) ?? return Err(ReplicateError("the environment variable of $from is not set", "28P01"))
+    } else if from.startsWith("file:") {
+        password = match fs.readText(from.__slice(5, from.byteCount)) {
+            Ok(t) -> t.trim()
+            Err(e) -> return Err(ReplicateError("cannot read the password of $from: ${e.message}", "28P01"))
+        }
+    }
+    return Ok(SqlTarget(PgLink.url(d.target, password)?))
+}
+
+// The replications defined in a database's catalog, each run on a fiber
+// of its own, started and stopped as they are created and dropped.
+pub class Replications(internal source: Database, internal stop: StopFlag, internal scope: TaskScope) : Closeable {
+    // Run the replications of `source`; `locals` names the databases of
+    // this program that `to local name` targets.
+    pub static fun start(source: Database, locals: Map<String, Database> = Map()): Result<Replications, ReplicateError> {
+        let stop = StopFlag()
+        let scope = TaskScope()
+        scope.spawn {
+            watchReplications(source, locals, stop)
+        }
+        return Ok(Replications(source, stop, scope))
+    }
+
+    // What `dovy_replications` shows, as values.
+    pub fun status(): List<ReplicationStatus> = replicationStates(source)
+
+    // Stops every replication between two steps and waits for it: a
+    // replication cancelled in the middle of a target transaction would
+    // leave that transaction, and its locks, open.
+    pub fun close() {
+        stop.stop()
+        scope.join()
+        scope.close()
+    }
+}
+
+// Run one replication of the catalog until it stops.
+internal fun runOne(d: ReplicationDef, source: Database, locals: Map<String, Database>, stop: StopFlag, running: RunningSet) {
+    match targetOf(d, locals) {
+        Ok(target) -> {
+            let one = Replication(d, source, target, fromCatalog = true, stop = stop)
+            one.run()
+            target.closeTarget()
+        }
+        Err(e) -> reportReplication(source, ReplicationStatus(d.name, d.target, d.table, "failed", 0, 0, 0, 0, 0, 0, 0, e.message, __wallNanos() / 1000000))
+    }
+    running.remove(d.name)
+}
+
+internal fun watchReplications(source: Database, locals: Map<String, Database>, stop: StopFlag) {
+    let running = RunningSet()
+    let scope = TaskScope()
+    var started = Set<String>()
+    while not stop.isStopped {
+        let t = source.begin(Isolation.ReadCommitted)
+        let defs = replicationDefs(t).ok() ?? []
+        if started.isEmpty {
+            // Slots of replications dropped while no program ran them.
+            let (slots, _) = source.slots().ok() ?? (Map<String, Int>(), 0)
+            for (slot, _) in slots {
+                if slot.startsWith("replication.") {
+                    let name = slot.__slice(12, slot.byteCount)
+                    let kept = t.get(keepSlotKey(name)).ok() ?? null
+                    if kept == null and not (defs.any { it.name == name }) {
+                        _ = source.dropSlot(slot)
+                    }
+                }
+            }
+        }
+        t.rollback()
+        let names = defs.map { it.name }
+        for d in defs {
+            if running.has(d.name) {
+                continue
+            }
+            let flag = StopFlag()
+            running.add(d.name, flag)
+            started.add(d.name)
+            scope.spawn {
+                runOne(d, source, locals, flag, running)
+            }
+        }
+        // Dropped: stop them and release their slots.
+        var gone = List<String>()
+        for name in started {
+            if not names.contains(name) {
+                gone.add(name)
+            }
+        }
+        for name in gone {
+            // Its fiber sees the drop in the source's commits, releases
+            // its slot and ends.
+            started.remove(name)
+        }
+        var left = 20
+        while left > 0 and not stop.isStopped {
+            sleep(25ms)
+            left -= 1
+        }
+    }
+    for name in running.names() {
+        running.get(name)?.stop()
+    }
+    scope.join()
+    scope.close()
+}
+
+// The replications running, by name, with what stops each.
+internal shared class RunningSet() {
+    var all = Map<String, StopFlag>()
+
+    internal fun has(name: String): Bool = all[name] != null
+
+    internal fun add(name: String, flag: StopFlag) {
+        all[name] = flag
+    }
+
+    internal fun remove(name: String) {
+        _ = all.remove(name)
+    }
+
+    internal fun get(name: String): StopFlag? = all[name]
+
+    internal fun names(): List<String> {
+        var out = List<String>()
+        for (k, _) in all {
+            out.add(k)
+        }
+        return out
+    }
+}

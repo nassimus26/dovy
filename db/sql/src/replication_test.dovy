@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The replication statements (db/docs/cross-database-replication.md):
+// definitions checked and kept in the catalog, and `dovy_replications`.
+
+import dovydb.*
+
+internal fun defOf(t: Transaction, name: String): ReplicationDef {
+    let r = replicationDef(t, name)
+    return match r {
+        Ok(d) -> d ?? fail("no definition of $name")
+        Err(e) -> fail(e.message)
+    }
+}
+
+test "create, alter, refresh and drop a replication" {
+    let db = open("replications")
+    let s = Session(db)
+    ok(s, "create table customers (id int primary key, name text, email text, address_id int, active boolean)")
+    ok(s, "create table addresses (id int primary key, city text)")
+    ok(s, "create table notes (body text)")
+    ok(s, "create replication whole to 'postgresql://sync@billing/b' into customers")
+    ok(s, "create replication billing to local billing into customers_view (key id) as select c.id, lower(c.email) as email, a.city from customers c left join addresses a on a.id = c.address_id where c.active with (batch_rows = 500, initial = 'merge')")
+    let t = db.begin()
+    let whole = defOf(t, "whole")
+    assert whole.key == ["id"] and whole.select == "select * from customers" and not whole.local
+    let billing = defOf(t, "billing")
+    assert billing.local and billing.target == "billing" and billing.table == "customers_view"
+    assert billing.option("batch_rows", "") == "500" and billing.option("initial", "") == "merge"
+    assert billing.query.startsWith("select c.id")
+    t.rollback()
+    assert code(s, "create replication whole to 'x' into customers") == "42710"
+    ok(s, "create replication if not exists whole to 'x' into customers")
+    // Every table needs a key, the key must be in the result, options are known.
+    assert code(s, "create replication n to 'x' into notes") == "55000"
+    assert code(s, "create replication n to 'x' into c2 (key nope) as select id, name from customers") == "42703"
+    assert code(s, "create replication n to 'x' into c2 (key id) as select id from customers with (speed = 3)") == "42601"
+    assert code(s, "create replication n to 'x' into c2 (key id) as select id from customers order by id") == "0A000"
+    assert code(s, "create replication n to 'x' into c2 as select c.id, a.city from customers c join addresses a on a.id = c.address_id") == "42P10"
+    assert code(s, "create replication n to 'x' into c2 (key id) as select id, missing from customers") == "42703"
+    ok(s, "alter replication billing as select c.id, c.name, lower(c.email) as email from customers c")
+    ok(s, "alter replication billing set (batch_commits = 10)")
+    ok(s, "alter replication billing pause")
+    ok(s, "refresh replication billing")
+    let u = db.begin()
+    let changed = defOf(u, "billing")
+    assert changed.generation == 1 and changed.rebuild == 1 and changed.paused
+    assert changed.option("batch_commits", "") == "10" and changed.option("batch_rows", "") == "500"
+    u.rollback()
+    assert q(s, "select name, state, target from dovy_replications order by name") == ["billing|paused|local billing", "whole|stopped|postgresql://sync@billing/b"]
+    reportReplication(db, ReplicationStatus("whole", "postgresql://sync@billing/b", "customers", "streaming", 7, 9, 2, 40, 12, 3, 0, "", 0))
+    assert q(s, "select name, state, behind_commits from dovy_replications where lag_ms > 10") == ["whole|streaming|2"]
+    ok(s, "drop replication whole")
+    ok(s, "drop replication billing keep slot")
+    assert code(s, "drop replication billing") == "42704"
+    assert q(s, "select count(*) from dovy_replications") == ["0"]
+    forgetReplication(db, "whole")
+    db.close()
+}
+
+test "case expressions, searched and simple" {
+    let db = open("case")
+    let s = Session(db)
+    ok(s, "create table t (id int primary key, n int, c text)")
+    ok(s, "insert into t values (1, 5, 'a'), (2, 50, 'b'), (3, null, 'z')")
+    assert q(s, "select id, case when n > 10 then 'big' when n > 0 then 'small' else 'none' end from t order by id") == ["1|small", "2|big", "3|none"]
+    assert q(s, "select id, case c when 'a' then 1 when 'b' then 2 end from t order by id") == ["1|1", "2|2", "3|null"]
+    assert q(s, "select sum(case when n > 10 then 1 else 0 end) from t") == ["1"]
+    db.close()
+}

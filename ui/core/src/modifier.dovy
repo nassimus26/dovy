@@ -28,6 +28,7 @@ pub enum Role {
     ScrollView
     Dialog
     Window
+    Alert
 }
 
 /// Whether a role is a composite control: one Tab stop with arrows inside

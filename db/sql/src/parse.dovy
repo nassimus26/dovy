@@ -283,6 +283,19 @@ pub enum Statement {
     SetParameter(name: String, value: String)
     // `show name`: a run-time parameter's value.
     Show(name: String)
+    // `create replication name to 'url' | local db into table [(key c,
+    // ...)] [as select ...] [with (option = value, ...)]`
+    // (db/docs/cross-database-replication.md); `query` is the select's
+    // text, empty for the whole table.
+    CreateReplication(name: String, target: String, local: Bool, table: String, key: List<String>, query: String, options: List<(String, String)>)
+    // `alter replication name as select ... | set (...) | pause | resume`:
+    // the new query's text (empty when unchanged), the options set, and 1
+    // to pause, 2 to resume, 0 for neither.
+    AlterReplication(name: String, query: String, options: List<(String, String)>, pause: Int)
+    // `refresh replication name`: backfill the target again.
+    RefreshReplication(name: String)
+    // `drop replication name [keep slot]`.
+    DropReplication(name: String, keepSlot: Bool)
 }
 
 internal class Parser(internal toks: List<Tok>, internal var at: Int = 0, internal starts: List<Int> = [], internal source: String = "") {
@@ -450,12 +463,20 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         let filter: Expr? = if p.eatWord("where") { expr(p)? } else { null }
         return Ok(Statement.Delete(table, filter, returning(p)?))
     }
+    if p.isWord("refresh") and wordAt(p.toks, p.at + 1) == "replication" {
+        _ = p.next()
+        _ = p.next()
+        return Ok(Statement.RefreshReplication(p.name()?))
+    }
     if p.eatWord("refresh") {
         p.expectWord("materialized")?
         p.expectWord("view")?
         return Ok(Statement.Refresh(p.name()?))
     }
     if p.eatWord("create") {
+        if p.eatWord("replication") {
+            return createReplication(p)
+        }
         if p.eatWord("unique") {
             p.expectWord("index")?
             let name = p.name()?
@@ -580,6 +601,15 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         return Ok(Statement.CreateTable(name, columns, storage, encrypted, meta))
     }
     if p.eatWord("drop") {
+        if p.eatWord("replication") {
+            let name = p.name()?
+            var keep = false
+            if p.eatWord("keep") {
+                p.expectWord("slot")?
+                keep = true
+            }
+            return Ok(Statement.DropReplication(name, keep))
+        }
         if p.eatWord("index") {
             return Ok(Statement.DropIndex(p.name()?))
         }
@@ -755,6 +785,9 @@ internal fun statement(p: Parser): Result<Statement, SqlError> {
         return Ok(Statement.SetConstraints(names, deferred))
     }
     if p.eatWord("alter") {
+        if p.eatWord("replication") {
+            return alterReplication(p)
+        }
         p.expectWord("table")?
         let name = p.name()?
         if p.isWord("add") or p.isWord("drop") or p.isWord("alter") {
@@ -1285,6 +1318,9 @@ internal fun primary(p: Parser): Result<Expr, SqlError> {
             if w == "true" or w == "false" {
                 return Ok(Expr.Lit(Datum.B(w == "true")))
             }
+            if w == "case" {
+                return caseExpr(p)
+            }
             if (w == "current_timestamp" or w == "localtimestamp" or w == "current_date" or w == "current_time" or w == "localtime" or w == "current_user" or w == "session_user" or w == "current_catalog" or w == "current_schema") and not p.isSym("(") {
                 return Ok(Expr.Call(w, [], false))
             }
@@ -1671,7 +1707,108 @@ internal fun guardOf(sql: String, toks: List<Tok>, starts: List<Int>): Statement
         }
         let b = sql.bytes()
         let text = (b.slice(0, starts[i]).decodeUtf8() ?? "") + (b.slice(starts[nameAt], b.count).decodeUtf8() ?? "")
-        return Statement.Guarded(name, create, text)
+        let kind = wordAt(toks, 1)
+        return Statement.Guarded(if kind == "replication" { "replication:$name" } else { name }, create, text)
     }
     return null
+}
+
+// `option = value, ...)` after `(`: names lowercased, values as written
+// (a string's text, a number, a word).
+internal fun replicationOptions(p: Parser): Result<List<(String, String)>, SqlError> {
+    var out = List<(String, String)>()
+    while true {
+        let name = p.name()?
+        _ = p.eatSym("=")
+        let value = match p.next() {
+            Tok.Str(v) -> v
+            Tok.Num(v) -> v
+            Tok.Word(v) -> v
+            Tok.Quoted(v) -> v
+            other -> return Err(SqlError("syntax error: expected a value for `$name` at ${describe(other)}"))
+        }
+        out.add((name, value))
+        if not p.eatSym(",") {
+            break
+        }
+    }
+    p.expectSym(")")?
+    return Ok(out)
+}
+
+// The text of `select ...` from the current token, checked to parse.
+internal fun replicationQuery(p: Parser): Result<String, SqlError> {
+    let from = p.at
+    p.expectWord("select")?
+    _ = select(p)?
+    return Ok(p.textFrom(from))
+}
+
+internal fun createReplication(p: Parser): Result<Statement, SqlError> {
+    let name = p.name()?
+    p.expectWord("to")?
+    var target = ""
+    var local = false
+    if p.eatWord("local") {
+        target = p.name()?
+        local = true
+    } else {
+        target = match p.next() {
+            Tok.Str(v) -> v
+            other -> return Err(SqlError("syntax error: expected the target's URL or LOCAL at ${describe(other)}"))
+        }
+    }
+    p.expectWord("into")?
+    let table = p.name()?
+    var key = List<String>()
+    if p.eatSym("(") {
+        p.expectWord("key")?
+        key = nameList(p)?
+    }
+    var query = ""
+    if p.eatWord("as") {
+        query = replicationQuery(p)?
+    }
+    var options = List<(String, String)>()
+    if p.eatWord("with") {
+        p.expectSym("(")?
+        options = replicationOptions(p)?
+    }
+    return Ok(Statement.CreateReplication(name, target, local, table, key, query, options))
+}
+
+internal fun alterReplication(p: Parser): Result<Statement, SqlError> {
+    let name = p.name()?
+    if p.eatWord("as") {
+        return Ok(Statement.AlterReplication(name, replicationQuery(p)?, [], 0))
+    }
+    if p.eatWord("set") {
+        p.expectSym("(")?
+        return Ok(Statement.AlterReplication(name, "", replicationOptions(p)?, 0))
+    }
+    if p.eatWord("pause") {
+        return Ok(Statement.AlterReplication(name, "", [], 1))
+    }
+    p.expectWord("resume")?
+    return Ok(Statement.AlterReplication(name, "", [], 2))
+}
+
+// `case [subject] when e then r ... [else r] end`, after `case`: the
+// `when` conditions and their results in pairs, then the `else` (null
+// when there is none). A subject is compared with each `when` value.
+internal fun caseExpr(p: Parser): Result<Expr, SqlError> {
+    let subject: Expr? = if p.isWord("when") { null } else { expr(p)? }
+    var args = List<Expr>()
+    while p.eatWord("when") {
+        let w = expr(p)?
+        args.add(if subject != null { Expr.Op("=", [subject, w]) } else { w })
+        p.expectWord("then")?
+        args.add(expr(p)?)
+    }
+    if args.isEmpty {
+        return Err(SqlError("syntax error: CASE needs at least one WHEN"))
+    }
+    args.add(if p.eatWord("else") { expr(p)? } else { Expr.Lit(Datum.Null) })
+    p.expectWord("end")?
+    return Ok(Expr.Op("case", args))
 }

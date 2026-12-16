@@ -55,7 +55,8 @@ extend Window {
         let enabled = isEnabled(e)
         if k == K_TEXT {
             let p = texts.get(arena.props[Int(e)])
-            self.paintText(p.text, p.size, b, pal.ink, &ops)
+            let ink = if m != null and m.role == Role.Alert then pal.error else pal.ink
+            self.paintText(p.text, p.size, b, ink, &ops)
         } else if k == K_BUTTON {
             let p = buttons.get(arena.props[Int(e)])
             let primary = p.role == ButtonRole.Default

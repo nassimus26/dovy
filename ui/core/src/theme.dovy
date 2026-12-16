@@ -17,6 +17,7 @@ pub value Palette(
     line: Color,
     ring: Color,
     scrim: Color,
+    error: Color,
 ) {}
 
 /// A theme: colours, the sizes of the type scale and the spacing unit.
@@ -40,6 +41,7 @@ pub value Theme(
             Color(160, 164, 172, 255),
             Color(0, 168, 240, 255),
             Color(0, 0, 0, 96),
+            Color(180, 35, 24, 255),
         ),
         14,
         20,
@@ -60,6 +62,7 @@ pub value Theme(
             Color(90, 96, 108, 255),
             Color(120, 200, 255, 255),
             Color(0, 0, 0, 160),
+            Color(255, 120, 110, 255),
         ),
         14,
         20,
@@ -80,6 +83,7 @@ pub value Theme(
             Color(0, 0, 0, 255),
             Color(200, 0, 120, 255),
             Color(0, 0, 0, 160),
+            Color(160, 0, 0, 255),
         ),
         14,
         20,
