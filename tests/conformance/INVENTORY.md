@@ -325,7 +325,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.14 What it builds on | none |
 | 5.1 Database: Dovy-DB: 97% | none |
 | 5.2 Distributed cache: Dovy-Cache: 81% | none |
-| 5.3 Message broker: Dovy-Stream: 86% | none |
+| 5.3 Message broker: Dovy-Stream: 92% | none |
 | 5.4 Deep learning: Dovy-AI: 43% | none |
 | 5.5 User interfaces: Dovy-UI: 19% | none |
 

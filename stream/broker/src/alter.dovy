@@ -1,0 +1,522 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The admin APIs that change what exists: more partitions for a topic
+// (CreatePartitions), topic settings (AlterConfigs and
+// IncrementalAlterConfigs), consumer groups and their offsets deleted
+// (DeleteGroups, OffsetDelete); and the answer to leader elections,
+// which Raft makes by itself.
+
+import dovydb.{Change, DbError}
+
+// The topic settings Kafka 4.4 defines. Any other name is refused with
+// INVALID_CONFIG, as Kafka does; the broker reads the ones `Topic` names
+// and keeps and shows the others.
+internal fun knownTopicConfig(name: String): Bool = match name {
+    "cleanup.policy" | "compression.type" | "compression.gzip.level" | "compression.lz4.level" | "compression.zstd.level" -> true
+    "delete.retention.ms" | "file.delete.delay.ms" | "flush.messages" | "flush.ms" -> true
+    "follower.replication.throttled.replicas" | "leader.replication.throttled.replicas" | "index.interval.bytes" -> true
+    "local.retention.bytes" | "local.retention.ms" | "max.compaction.lag.ms" | "max.message.bytes" -> true
+    "message.timestamp.after.max.ms" | "message.timestamp.before.max.ms" | "message.timestamp.type" -> true
+    "min.cleanable.dirty.ratio" | "min.compaction.lag.ms" | "min.insync.replicas" | "preallocate" -> true
+    "remote.storage.enable" | "remote.log.copy.disable" | "remote.log.delete.on.disable" -> true
+    "retention.bytes" | "retention.ms" | "segment.bytes" | "segment.index.bytes" | "segment.jitter.ms" | "segment.ms" -> true
+    "unclean.leader.election.enable" -> true
+    else -> false
+}
+
+// Settings whose value is a whole number.
+internal fun numericTopicConfig(name: String): Bool = match name {
+    "compression.gzip.level" | "compression.lz4.level" | "compression.zstd.level" | "delete.retention.ms" -> true
+    "file.delete.delay.ms" | "flush.messages" | "flush.ms" | "index.interval.bytes" | "local.retention.bytes" -> true
+    "local.retention.ms" | "max.compaction.lag.ms" | "max.message.bytes" | "message.timestamp.after.max.ms" -> true
+    "message.timestamp.before.max.ms" | "min.compaction.lag.ms" | "min.insync.replicas" | "retention.bytes" -> true
+    "retention.ms" | "segment.bytes" | "segment.index.bytes" | "segment.jitter.ms" | "segment.ms" -> true
+    else -> false
+}
+
+// Why a topic may not have `configs`, or null when it may.
+internal fun configProblem(b: Broker, configs: Map<String, String>): String? {
+    for (name, value) in configs {
+        if not knownTopicConfig(name) {
+            return "Unknown topic config name: $name"
+        }
+        if numericTopicConfig(name) and value.trim().toInt() == null {
+            return "Invalid value $value for configuration $name: Not a number of type LONG"
+        }
+        if name == "cleanup.policy" {
+            for p in value.split(",") {
+                let policy = p.trim()
+                if policy != "delete" and policy != "compact" {
+                    return "Invalid value $value for configuration cleanup.policy: String must be one of: compact, delete"
+                }
+            }
+        }
+        if name == "message.timestamp.type" and value != "CreateTime" and value != "LogAppendTime" {
+            return "Invalid value $value for configuration message.timestamp.type: String must be one of: CreateTime, LogAppendTime"
+        }
+        if name == "min.cleanable.dirty.ratio" {
+            let x = value.trim().toFloat() ?? return "Invalid value $value for configuration $name: Not a number of type DOUBLE"
+            if x < 0.0 or x > 1.0 {
+                return "Invalid value $value for configuration $name: Value must be between 0 and 1"
+            }
+        }
+        if (name == "preallocate" or name == "unclean.leader.election.enable" or name == "remote.storage.enable") and value != "true" and value != "false" {
+            return "Invalid value $value for configuration $name: Expected value to be either true or false"
+        }
+    }
+    return tierProblem(b, configs)
+}
+
+// --- settings of brokers and groups ---
+
+// Settings set at run time on a broker (resource type 4) or a consumer
+// group (32): kept by this node in memory and shown by DescribeConfigs,
+// as Kafka shows dynamic settings; the broker does not act on them yet.
+internal shared class DynamicConfigs() {
+    var byResource: Map<String, Map<String, String>> = Map()
+
+    internal fun of(type: Int, name: String): Map<String, String> = byResource["$type/$name"] ?? Map()
+
+    internal fun set(type: Int, name: String, configs: Map<String, String>) {
+        byResource["$type/$name"] = configs
+    }
+}
+
+// --- CreatePartitions (37) ---
+
+internal fun createPartitions(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readCreatePartitionsRequest(r, v)
+    var results = List<CreatePartitionsResponseCreatePartitionsTopicResult>()
+    for ct in req.topics {
+        var error = ERR_NONE
+        var detail: String? = null
+        let t = b.topics.get(ct.name)
+        if t == null {
+            error = ERR_UNKNOWN_TOPIC_OR_PARTITION
+            detail = "The topic '${ct.name}' does not exist."
+        } else if ct.count <= t.partitions.count {
+            error = ERR_INVALID_PARTITIONS
+            detail = if ct.count == t.partitions.count { "Topic already has ${ct.count} partitions." } else { "Topic currently has ${t.partitions.count} partitions, which is higher than the requested ${ct.count}." }
+        } else if ct.count > 100000 {
+            error = ERR_INVALID_PARTITIONS
+            detail = "Too many partitions: ${ct.count}."
+        } else {
+            let given = ct.assignments
+            if given != null and not given.isEmpty and given.count != ct.count - t.partitions.count {
+                error = ERR_INVALID_REPLICA_ASSIGNMENT
+                detail = "Increasing the number of partitions by ${ct.count - t.partitions.count} but ${given.count} assignments provided."
+            } else if not req.validateOnly {
+                let placed = if given == null or given.isEmpty { null } else { given.map { it.brokerIds } }
+                error = addPartitions(b, t, ct.count, placed)
+            }
+        }
+        results.add(CreatePartitionsResponseCreatePartitionsTopicResult(name = ct.name, errorCode = error, errorMessage = detail))
+    }
+    let w = Writer()
+    writeCreatePartitionsResponse(w, v, CreatePartitionsResponse(results = results))
+    return w.toBytes()
+}
+
+// Give topic `t` partitions up to `total`, on the replicas `placed` when
+// the client chose them. An error code.
+internal fun addPartitions(b: Broker, t: Topic, total: Int, placed: List<List<Int>>?): Int {
+    let link = b.link()
+    if link == null {
+        if placed != null and placed.any({ rs -> rs != [b.nodeId()] }) {
+            return ERR_INVALID_REPLICA_ASSIGNMENT
+        }
+        return match growTopic(b, t.name, total, null) {
+            Ok(_) -> ERR_NONE
+            Err(_) -> ERR_KAFKA_STORAGE_ERROR
+        }
+    }
+    let nodes = link.nodeIds()
+    var replicas = List<List<Int>>()
+    if placed != null {
+        for rs in placed {
+            if rs.isEmpty or rs.count != t.replication or rs.any({ not nodes.contains(it) }) or hasRepeats(rs) {
+                return ERR_INVALID_REPLICA_ASSIGNMENT
+            }
+        }
+        replicas = placed
+    } else {
+        let factor = min(t.replication, nodes.count)
+        replicas = assignReplicas(t.name, total, factor, nodes).drop(t.partitions.count)
+    }
+    let answer = match link.meta(MetaCommand.AddPartitions(t.name, total, replicas)) {
+        Ok(a) -> a
+        Err(_) -> return ERR_REQUEST_TIMED_OUT
+    }
+    let made = codeOf(answer)
+    var waited = 0
+    while made == ERR_NONE and (b.topics.get(t.name)?.partitions?.count ?? total) < total and waited < 200 {
+        sleep(10ms)
+        waited += 1
+    }
+    return made
+}
+
+internal fun hasRepeats(xs: List<Int>): Bool {
+    var seen: Set<Int> = Set()
+    for x in xs {
+        if seen.contains(x) {
+            return true
+        }
+        seen.add(x)
+    }
+    return false
+}
+
+// Store topic `name` with `total` partitions, the new ones in the Raft
+// groups `groups` on `replicas` (none alone), and put it in place of the
+// old one, whose partitions keep their state.
+internal fun growTopic(b: Broker, name: String, total: Int, placement: Placement?, extra: List<Change> = []): Result<Topic, DbError> {
+    let t = b.topics.get(name) ?? return Ok(Topic(name, [], Map()))
+    var all = placementOf(t)
+    if placement != null {
+        var groups = all.groups
+        groups.addAll(placement.groups)
+        var replicas = all.replicas
+        replicas.addAll(placement.replicas)
+        all = Placement(groups, replicas, t.factor)
+    }
+    var writes = [Change(topicKey(name), encodeTopic(total, t.configs, if b.link() == null { null } else { all }))]
+    writes.addAll(extra)
+    b.db.applyWrites(writes)?
+    var parts = t.partitions
+    for i in t.partitions.count..<total {
+        let k = i - t.partitions.count
+        if placement != null and k < placement.groups.count {
+            parts.add(Partition(b.db, name, i, placement.groups[k], placement.replicas[k]))
+        } else {
+            parts.add(Partition(b.db, name, i))
+        }
+    }
+    let grown = Topic(name, parts, t.configs, t.factor)
+    b.topics.replace(grown)
+    return Ok(grown)
+}
+
+// --- AlterConfigs (33) and IncrementalAlterConfigs (44) ---
+
+internal fun alterConfigs(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readAlterConfigsRequest(r, v)
+    var out = List<AlterConfigsResponseAlterConfigsResourceResponse>()
+    for res in req.resources {
+        var next: Map<String, String> = Map()
+        for c in res.configs {
+            let value = c.valueField
+            if value != null {
+                next[c.name] = value
+            }
+        }
+        let (error, detail) = changeConfigs(b, res.resourceType, res.resourceName, next, req.validateOnly)
+        out.add(AlterConfigsResponseAlterConfigsResourceResponse(errorCode = error, errorMessage = detail, resourceType = res.resourceType, resourceName = res.resourceName))
+    }
+    let w = Writer()
+    writeAlterConfigsResponse(w, v, AlterConfigsResponse(responses = out))
+    return w.toBytes()
+}
+
+internal fun incrementalAlterConfigs(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readIncrementalAlterConfigsRequest(r, v)
+    var out = List<IncrementalAlterConfigsResponseAlterConfigsResourceResponse>()
+    for res in req.resources {
+        let type = res.resourceType
+        let name = res.resourceName
+        var error = ERR_NONE
+        var detail: String? = null
+        var next = currentConfigs(b, type, name)
+        if next == null {
+            error = if type == 2 { ERR_UNKNOWN_TOPIC_OR_PARTITION } else { ERR_INVALID_REQUEST }
+            detail = if type == 2 { "The topic '$name' does not exist." } else { "Unsupported resource type $type." }
+        } else {
+            var cs = next ?? Map()
+            for c in res.configs {
+                let value = c.valueField ?? ""
+                match c.configOperation {
+                    0 -> { cs[c.name] = value }
+                    1 -> { _ = cs.remove(c.name) }
+                    2 | 3 -> {
+                        // APPEND and SUBTRACT work on list settings, whose
+                        // default stands when none is set.
+                        let start = cs[c.name] ?? (defaultOf(c.name) ?? "")
+                        var items = start.split(",").map({ it.trim() }).filter({ not it.isEmpty })
+                        for item in value.split(",").map({ it.trim() }).filter({ not it.isEmpty }) {
+                            if c.configOperation == 2 {
+                                if not items.contains(item) {
+                                    items.add(item)
+                                }
+                            } else {
+                                items = items.filter({ it != item })
+                            }
+                        }
+                        cs[c.name] = items.join(",")
+                    }
+                    else -> {
+                        error = ERR_INVALID_REQUEST
+                        detail = "Unknown operation ${c.configOperation}"
+                    }
+                }
+            }
+            if error == ERR_NONE {
+                let (e, d) = changeConfigs(b, type, name, cs, req.validateOnly)
+                error = e
+                detail = d
+            }
+        }
+        out.add(IncrementalAlterConfigsResponseAlterConfigsResourceResponse(errorCode = error, errorMessage = detail, resourceType = type, resourceName = name))
+    }
+    let w = Writer()
+    writeIncrementalAlterConfigsResponse(w, v, IncrementalAlterConfigsResponse(responses = out))
+    return w.toBytes()
+}
+
+internal fun defaultOf(name: String): String? {
+    for (k, value) in topicDefaults() {
+        if k == name {
+            return value
+        }
+    }
+    return null
+}
+
+// The settings a resource has now: a topic's, or what was set at run time
+// on a broker or a group; null for a topic that does not exist or another
+// kind of resource.
+internal fun currentConfigs(b: Broker, type: Int, name: String): Map<String, String>? = match type {
+    2 -> b.topics.get(name)?.configs
+    4 | 32 -> b.dynamic.of(type, name)
+    else -> null
+}
+
+// Give a resource the settings `next` in place of its own. The error code
+// and message.
+internal fun changeConfigs(b: Broker, type: Int, name: String, next: Map<String, String>, validateOnly: Bool): (Int, String?) {
+    if type == 4 {
+        // A broker named by id, or the default of every broker ("").
+        if not name.isEmpty and name.toInt() == null {
+            return (ERR_INVALID_REQUEST, "Invalid broker id $name")
+        }
+        if not validateOnly {
+            b.dynamic.set(type, name, next)
+        }
+        return (ERR_NONE, null)
+    }
+    if type == 32 {
+        if not validateOnly {
+            b.dynamic.set(type, name, next)
+        }
+        return (ERR_NONE, null)
+    }
+    if type != 2 {
+        return (ERR_INVALID_REQUEST, "Unsupported resource type $type.")
+    }
+    let t = b.topics.get(name) ?? return (ERR_UNKNOWN_TOPIC_OR_PARTITION, "The topic '$name' does not exist.")
+    let problem = configProblem(b, next)
+    if problem != null {
+        return (ERR_INVALID_CONFIG, problem)
+    }
+    if t.tiered and next["remote.storage.enable"] != "true" {
+        return (ERR_INVALID_CONFIG, "Disabling remote storage is not supported.")
+    }
+    if validateOnly {
+        return (ERR_NONE, null)
+    }
+    let link = b.link()
+    if link != null {
+        let answer = match link.meta(MetaCommand.SetConfigs(name, next)) {
+            Ok(a) -> a
+            Err(_) -> return (ERR_REQUEST_TIMED_OUT, null)
+        }
+        let error = codeOf(answer)
+        var waited = 0
+        while error == ERR_NONE and not sameConfigs(b.topics.get(name)?.configs, next) and waited < 200 {
+            sleep(10ms)
+            waited += 1
+        }
+        return (error, null)
+    }
+    return match setConfigs(b, name, next) {
+        Ok(_) -> (ERR_NONE, null)
+        Err(_) -> (ERR_KAFKA_STORAGE_ERROR, null)
+    }
+}
+
+internal fun sameConfigs(a: Map<String, String>?, b: Map<String, String>): Bool {
+    let x = a ?? return false
+    if x.count != b.count {
+        return false
+    }
+    for (k, v) in x {
+        if b[k] != v {
+            return false
+        }
+    }
+    return true
+}
+
+// Store topic `name`'s new settings and put it in place.
+internal fun setConfigs(b: Broker, name: String, configs: Map<String, String>, extra: List<Change> = []): Result<Unit, DbError> {
+    let t = b.topics.get(name) ?? return Ok(())
+    var writes = [Change(topicKey(name), encodeTopic(t.partitions.count, configs, if b.link() == null { null } else { placementOf(t) }))]
+    writes.addAll(extra)
+    b.db.applyWrites(writes)?
+    b.topics.replace(Topic(name, t.partitions, configs, t.factor))
+    return Ok(())
+}
+
+// --- DeleteGroups (42) and OffsetDelete (47) ---
+
+internal fun deleteGroups(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readDeleteGroupsRequest(r, v)
+    var results = List<DeleteGroupsResponseDeletableGroupResult>()
+    for name in req.groupsNames {
+        var error = ERR_NONE
+        if not b.coordinates() {
+            error = ERR_NOT_COORDINATOR
+        } else {
+            let g = b.groups.find(name)
+            let offsets = b.offsets.ofGroup(name)
+            if g != null and not g.isEmpty {
+                error = ERR_NON_EMPTY_GROUP
+            } else if g == null and offsets.isEmpty {
+                error = ERR_GROUP_ID_NOT_FOUND
+            } else {
+                error = forgetOffsets(b, name, offsets.map({ o -> OffsetRef(o.0, o.1) }))
+                if error == ERR_NONE {
+                    b.groups.remove(name)
+                    dropGroup(b, name)
+                }
+            }
+        }
+        results.add(DeleteGroupsResponseDeletableGroupResult(groupId = name, errorCode = error))
+    }
+    let w = Writer()
+    writeDeleteGroupsResponse(w, v, DeleteGroupsResponse(results = results))
+    return w.toBytes()
+}
+
+internal fun offsetDelete(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readOffsetDeleteRequest(r, v)
+    let name = req.groupId
+    var top = ERR_NONE
+    var topics = List<OffsetDeleteResponseOffsetDeleteResponseTopic>()
+    if not b.coordinates() {
+        top = ERR_NOT_COORDINATOR
+    } else if b.groups.find(name) == null and b.offsets.ofGroup(name).isEmpty {
+        top = ERR_GROUP_ID_NOT_FOUND
+    } else {
+        let subscribed = subscribedTopics(b.groups.find(name))
+        var gone = List<OffsetRef>()
+        for t in req.topics {
+            var parts = List<OffsetDeleteResponseOffsetDeleteResponsePartition>()
+            for p in t.partitions {
+                var error = ERR_NONE
+                if subscribed.contains(t.name) {
+                    error = ERR_GROUP_SUBSCRIBED_TO_TOPIC
+                } else if b.topics.get(t.name)?.partitions?.getOrNull(p.partitionIndex) == null {
+                    error = ERR_UNKNOWN_TOPIC_OR_PARTITION
+                } else {
+                    gone.add(OffsetRef(t.name, p.partitionIndex))
+                }
+                parts.add(OffsetDeleteResponseOffsetDeleteResponsePartition(partitionIndex = p.partitionIndex, errorCode = error))
+            }
+            topics.add(OffsetDeleteResponseOffsetDeleteResponseTopic(name = t.name, partitions = parts))
+        }
+        top = forgetOffsets(b, name, gone)
+    }
+    let w = Writer()
+    writeOffsetDeleteResponse(w, v, OffsetDeleteResponse(errorCode = top, topics = if top == ERR_NONE { topics } else { [] }))
+    return w.toBytes()
+}
+
+// The topics a group's members subscribe to, from the consumer protocol's
+// subscription each one joined with.
+internal fun subscribedTopics(g: Group?): Set<String> {
+    var out: Set<String> = Set()
+    let group = g ?? return out
+    let view = group.view()
+    if view.protocolType != "consumer" {
+        return out
+    }
+    for m in view.members {
+        let r = Reader(m.metadata)
+        _ = r.int16()
+        let n = r.int32()
+        for i in 0..<(if n > r.left { 0 } else { n }) {
+            out.add(r.string())
+        }
+    }
+    return out
+}
+
+// Delete group `group`'s committed offsets for `refs`; in a cluster
+// through the metadata group. An error code.
+internal fun forgetOffsets(b: Broker, group: String, refs: List<OffsetRef>): Int {
+    if refs.isEmpty {
+        return ERR_NONE
+    }
+    let link = b.link()
+    if link != null {
+        return match link.meta(MetaCommand.DeleteOffsets(group, refs)) {
+            Ok(a) -> codeOf(a)
+            Err(_) -> ERR_REQUEST_TIMED_OUT
+        }
+    }
+    return match dropOffsets(b.offsets, group, refs) {
+        Ok(_) -> ERR_NONE
+        Err(_) -> ERR_KAFKA_STORAGE_ERROR
+    }
+}
+
+internal fun dropOffsets(offsets: Offsets, group: String, refs: List<OffsetRef>, extra: List<Change> = []): Result<Unit, DbError> {
+    var writes = extra
+    for o in refs {
+        writes.add(Change(offsetKey(group, o.topic, o.partition), null))
+    }
+    offsets.db.applyWrites(writes)?
+    for o in refs {
+        offsets.forget(group, o.topic, o.partition)
+    }
+    return Ok(())
+}
+
+// --- what a feature that is off answers ---
+
+// ElectLeaders (43): each partition's Raft group elects its leader by
+// itself, so a preferred election that finds the partition led answers
+// ELECTION_NOT_NEEDED, and one without a leader ELIGIBLE_LEADERS_NOT_AVAILABLE.
+internal fun electLeaders(b: Broker, h: Header, r: Reader): Bytes {
+    let v = h.version
+    let req = readElectLeadersRequest(r, v)
+    var asked = List<(String, List<Int>)>()
+    let named = req.topicPartitions
+    if named == null {
+        for t in b.topics.list() {
+            asked.add((t.name, t.partitions.map({ it.index })))
+        }
+    } else {
+        for tp in named {
+            asked.add((tp.topic, tp.partitions))
+        }
+    }
+    var results = List<ElectLeadersResponseReplicaElectionResult>()
+    for (name, parts) in asked {
+        let t = b.topics.get(name)
+        results.add(ElectLeadersResponseReplicaElectionResult(topic = name, partitionResult = parts.map({ i ->
+            let p = t?.partitions?.getOrNull(i)
+            let error = if p == null { ERR_UNKNOWN_TOPIC_OR_PARTITION } else if (b.link()?.leaderOf(p.group) ?? 1) == 0 { ERR_ELIGIBLE_LEADERS_NOT_AVAILABLE } else { ERR_ELECTION_NOT_NEEDED }
+            ElectLeadersResponsePartitionResult(partitionId = i, errorCode = error, errorMessage = null)
+        })))
+    }
+    let w = Writer()
+    writeElectLeadersResponse(w, v, ElectLeadersResponse(errorCode = ERR_NONE, replicaElectionResults = results))
+    return w.toBytes()
+}

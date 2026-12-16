@@ -40,6 +40,8 @@
 //   quiet groups with one liveness heartbeat per pair of nodes, which
 //   wakes the groups of a node that stops answering.
 
+import fs.{DataSync}
+
 // The kinds of log entries.
 pub enum EntryKind {
     // A command for the program's state machine.
@@ -115,6 +117,10 @@ pub trait LogStore {
     // Drops the entries the snapshot covers.
     fun compact(snapshot: Snapshot)
     fun sync()
+    // A sync of the log's file that other fibers can run, so the logs of
+    // many groups are synced side by side; null when `sync` must be
+    // called (a log in memory).
+    fun dataSync(): DataSync? = null
     // Lets go of what the log holds open, such as its file, once its group
     // no longer runs on this node; the log is not used after. Waiting for
     // the log's last reference to go would keep its file open for as long
@@ -265,6 +271,14 @@ pub value RaftConfig(
     // 0 never.
     pub quiesceAfter: Int = 0,
     pub seed: Int = 1,
+    // Ticks a follower may go without progress before its leader sends
+    // again from what it holds (messages get lost). Raise it when entries
+    // are large: a slow follower otherwise gets the same entries again
+    // while it still writes the first copy.
+    pub retransmitTicks: Int = 3,
+    // The bytes of entries one `Append` carries at most (always at least
+    // one entry), so `maxInflight` messages of large entries stay bounded.
+    pub maxBatchBytes: Int = 1048576,
 )
 
 pub value RaftStatus(
@@ -339,6 +353,7 @@ internal const SEQ_PER_TICK = 65536
 // One replica of one Raft group.
 pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, internal config: RaftConfig) {
     var term = 0
+    var termStart = 0
     var vote = 0
     var role = Role.Follower
     var leader = 0
@@ -404,6 +419,9 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
     pub get isLeader: Bool = role == Role.Leader
     pub get currentLeader: Int = leader
     pub get currentTerm: Int = term
+    // While this node leads: the index of the entry that opened its term.
+    // Once applied, every entry an earlier leader committed is applied too.
+    pub get leaderSince: Int = if role == Role.Leader { termStart } else { 0 }
     pub get isQuiet: Bool = quiet
 
     // Whether the leader holds a lease now: reads may be served from its
@@ -646,6 +664,15 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
         return rng % bound
     }
 
+    // Stand at the next tick when the group never had a term: a group just
+    // made gets its leader without waiting a whole election timeout, and a
+    // group reopened after a restart does not disturb the leader it has.
+    pub fun hurry() {
+        if role != Role.Leader and leader == 0 and term == 0 {
+            electionElapsed = timeout
+        }
+    }
+
     internal fun resetTimeout() {
         electionElapsed = 0
         timeout = config.electionTicks + random(config.electionTicks)
@@ -732,6 +759,7 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
             progress[n] = p
         }
         pendingConfig = last
+        termStart = last + 1
         appendLocal([Entry(term, last + 1, EntryKind.Noop, Bytes.empty())])
         broadcastAppend()
     }
@@ -1049,7 +1077,7 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
                 let p = progress.get(n) ?? continue
                 // Messages get lost: a follower that has not moved for a
                 // while is probed again from what it holds.
-                if p.matched < last and now - p.progressedAt >= config.heartbeatTicks * 3 {
+                if p.matched < last and now - p.progressedAt >= config.heartbeatTicks * config.retransmitTicks {
                     p.flow = Flow.Probe
                     p.inflight = 0
                     p.next = p.matched + 1
@@ -1095,7 +1123,15 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
             send(to, Message.InstallSnapshot(term, snap, seq))
             return
         }
-        let entries = store.entries(p.next, p.next + config.maxBatch)
+        var entries = store.entries(p.next, p.next + config.maxBatch)
+        var bytes = 0
+        for i in 0..<entries.count {
+            bytes += entries[i].data.count
+            if bytes > config.maxBatchBytes and i > 0 {
+                entries = entries.take(i)
+                break
+            }
+        }
         send(to, Message.Append(term, prev, pt, entries, commit, seq))
         p.inflight += 1
         if p.flow == Flow.Replicate and entries.count > 0 {

@@ -115,6 +115,22 @@ internal fun placed(batch: Bytes, baseOffset: Int, leaderEpoch: Int): Bytes {
     return b.toBytes()
 }
 
+// `batch` given the broker's time, for a topic with LogAppendTime: the
+// timestamp type set in its attributes, `now` as its newest timestamp, and
+// its CRC computed again, as Kafka's broker does.
+internal fun stampedAt(h: BatchHeader, batch: Bytes, now: Int): (BatchHeader, Bytes) {
+    let b = ByteBuffer()
+    b.addBytes(batch)
+    let attributes = h.attributes | 8
+    b.writeU16(21, attributes, true)
+    b.writeI64(35, now, true)
+    let body = b.toBytes()
+    let c = ByteBuffer()
+    c.addBytes(body)
+    c.writeU32(17, body.slice(21, body.count).crc32c(), true)
+    return (h.copy(attributes = attributes, maxTimestamp = now), c.toBytes())
+}
+
 // A batch the broker writes itself: no records but a control record
 // (the end of a transaction), or plain records for tests. Records are
 // (key, value, timestamp delta); attributes as in the header.
@@ -126,13 +142,18 @@ internal fun buildBatch(
     baseSequence: Int,
     attributes: Int,
     records: List<(Bytes?, Bytes?)>,
+    // Each record's timestamp after `timestamp`; none: all at `timestamp`.
+    deltas: List<Int> = [],
 ): Bytes {
     let body = Writer()
     var i = 0
+    var newest = timestamp
     for (key, value) in records {
         let r = Writer()
+        let delta = if i < deltas.count { deltas[i] } else { 0 }
+        newest = max(newest, timestamp + delta)
         r.int8(0)
-        r.varint(0)
+        r.varint(delta)
         r.varint(i)
         if key == null {
             r.varint(-1)
@@ -156,7 +177,7 @@ internal fun buildBatch(
     tail.int16(attributes)
     tail.int32(if records.count == 0 { 0 } else { records.count - 1 })
     tail.int64(timestamp)
-    tail.int64(timestamp)
+    tail.int64(newest)
     tail.int64(producerId)
     tail.int16(producerEpoch)
     tail.int32(baseSequence)
@@ -179,6 +200,33 @@ internal value StoredRecord(internal offset: Int, internal timestamp: Int, inter
 
 // The records of an uncompressed batch; null when it is compressed or
 // malformed.
+// The first record of `batch` whose timestamp is at or after `timestamp`:
+// its offset and timestamp. With LogAppendTime every record has the
+// batch's time.
+internal fun recordAtTime(batch: Bytes, timestamp: Int): (Int, Int)? {
+    let h = readHeader(batch, 0, verifyCrc = false).ok() ?? return null
+    if (h.attributes & 8) != 0 {
+        return if h.maxTimestamp >= timestamp { (h.baseOffset, h.maxTimestamp) } else { null }
+    }
+    let body = decompress(h.compression, batch.drop(HEADER_BYTES)).ok() ?? return null
+    let r = Reader(body)
+    for i in 0..<h.recordCount {
+        let length = r.varint()
+        let end = r.at + length
+        _ = r.int8()
+        let tsDelta = r.varint()
+        let offsetDelta = r.varint()
+        if r.bad or end > body.count {
+            return null
+        }
+        r.at = end
+        if h.baseTimestamp + tsDelta >= timestamp {
+            return (h.baseOffset + offsetDelta, h.baseTimestamp + tsDelta)
+        }
+    }
+    return null
+}
+
 internal fun recordsOf(batch: Bytes): List<StoredRecord>? {
     let h = readHeader(batch, 0, verifyCrc = false).ok() ?? return null
     if h.compression != 0 {

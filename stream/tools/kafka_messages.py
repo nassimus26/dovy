@@ -32,6 +32,10 @@ MESSAGES = [
     "DescribeGroups", "ListGroups", "CreateTopics", "DeleteTopics",
     "DeleteRecords", "InitProducerId", "AddPartitionsToTxn",
     "AddOffsetsToTxn", "EndTxn", "TxnOffsetCommit", "DescribeConfigs",
+    "CreatePartitions", "AlterConfigs", "IncrementalAlterConfigs",
+    "DeleteGroups", "OffsetDelete", "DescribeAcls", "CreateAcls",
+    "DeleteAcls", "ElectLeaders", "DescribeUserScramCredentials",
+    "AlterUserScramCredentials", "DescribeLogDirs",
 ]
 
 KEYWORDS = {

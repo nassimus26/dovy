@@ -54,6 +54,7 @@
       <a href="../tutorials/index.html">Tutorials</a>
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
       <a href="../index.html#benchmarks">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
@@ -128,9 +129,18 @@ a.close()
 let b = consumer(cluster, "audit", autoCommit = false)
 b.subscribe(["events"]).mustOk()
 let next = drain(b, 2)              // e2, e3</code></pre></div>
-<h2 id="the-group-coordinator-broker-planned">The group coordinator (broker, planned)</h2>
-<div class="note"><strong>Planned.</strong> This describes the Dovy-Stream broker, which is not built yet.</div>
-<p>In the broker, each group's coordinator is the leader of the partition of the internal offsets topic that holds the group, as in Kafka. Committed offsets are records of that topic, replicated by Raft like any other, so they survive the loss of a node. The broker supports Kafka's classic rebalance protocol with the eager and cooperative assignors, static membership (<code>group.instance.id</code>) so a restart within the session timeout moves no partition, and the newer consumer rebalance protocol of KIP-848, where the broker computes the assignment.</p>
+<h2 id="the-group-coordinator-works-today">The group coordinator (works today)</h2>
+<p>On one node, the node coordinates every group. In a cluster, the coordinator is the leader of the metadata group, the Raft group every node belongs to, and committed offsets are written through that group, so they survive the loss of any minority of nodes; a group request sent to another node gets <code>NOT_COORDINATOR</code>, and the client finds the coordinator again, as it does with Kafka.</p>
+<p>A group's membership is written through the metadata group too, each time the group settles (its members have their assignment, or it has none): its generation, protocol, leader and each member with its assignment. When the coordinator changes, the new one starts from that record, as Kafka's coordinator reloads a group from <code>__consumer_offsets</code>: members keep their ids and generation and go on heartbeating, and a rebalance that was under way when the old coordinator went is started again. On one node the record is kept in the database, so a restart keeps the groups too.</p>
+<p>Clients look for Kafka's internal topic <code>__consumer_offsets</code>: <code>Metadata</code> lists it, marked internal, with one partition led by the coordinator. The offsets themselves are in the metadata group; reading that topic is not offered.</p>
+<p>The broker follows the rules of Kafka 4's coordinator for classic groups:</p>
+<ul>
+<li><strong>Membership.</strong> A member joins, the group waits up to the longest <code>max.poll.interval.ms</code> of its members for every member to join again, the leader computes the assignment (eager or cooperative, whatever the clients use) and <code>SyncGroup</code> hands it out. A member that sends no heartbeat for <code>session.timeout.ms</code> is removed, and the others rebalance. Only heartbeats keep a session alive: an offset commit does not. A member of the current generation may commit while the group prepares a rebalance (it is giving up its partitions), not once the new generation is being formed (<code>REBALANCE_IN_PROGRESS</code>).</li>
+<li><strong>Static membership</strong> (KIP-345, <code>group.instance.id</code>). A member that restarts within its session takes its old place under a new member id, with no rebalance when the group is stable; the old member id is fenced (<code>FENCED_INSTANCE_ID</code>). A static member that closes does not leave: its partitions wait for it until its session ends.</li>
+<li><strong>Offsets kept by the group.</strong> Commits carry their leader epoch, which <code>OffsetFetch</code> returns. The admin client's commits (generation -1, <code>AlterConsumerGroupOffsets</code>) are accepted only while the group has no members (<code>UNKNOWN_MEMBER_ID</code> otherwise).</li>
+<li><strong>Administration.</strong> <code>DeleteGroups</code> removes an empty group and its offsets (<code>NON_EMPTY_GROUP</code> while it has members); <code>OffsetDelete</code> removes a group's offsets for topics it no longer reads (<code>GROUP_SUBSCRIBED_TO_TOPIC</code> otherwise); <code>DescribeGroups</code> shows each member's client id, host, instance id and assignment. A group's settings (<code>consumer.session.timeout.ms</code>, <code>consumer.heartbeat.interval.ms</code>) are listed by <code>DescribeConfigs</code> and changed by <code>IncrementalAlterConfigs</code>.</li>
+</ul>
+<p>*Planned:* the consumer protocol of KIP-848 (<code>ConsumerGroupHeartbeat</code>), where the broker computes the assignment; clients use the classic protocol meanwhile, as they do by default.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -141,7 +151,7 @@ let next = drain(b, 2)              // e2, e3</code></pre></div>
 <ul>
 <li><a href="#joining-a-group-works-today">Joining a group (works today)</a></li>
 <li><a href="#committing-offsets-works-today">Committing offsets (works today)</a></li>
-<li><a href="#the-group-coordinator-broker-planned">The group coordinator (broker, planned)</a></li>
+<li><a href="#the-group-coordinator-works-today">The group coordinator (works today)</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>
