@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Named filters (chapter 24.6): `@Filter(name, condition)` adds its
+// condition to every read the repository generates, typed queries
+// included, and `db.without(name) { ... }` reads without it.
+
+import sql
+import sql.{Crud, Migration}
+
+@Table("tickets")
+@Filter("open", "status <> 'closed'")
+value Ticket(@Id id: Int, title: String, status: String)
+
+@Repository
+trait TicketRepo : Crud<Ticket, Int> {
+    fun findByTitleStartingWith(prefix: String): Result<List<Ticket>>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table tickets (id integer primary key, title text, status text)")])?
+    let tickets: any TicketRepo = TicketRepoImpl(db)
+    tickets.insert(Ticket(1, "login fails", "open"))?
+    tickets.insert(Ticket(2, "logo blurry", "closed"))?
+    tickets.insert(Ticket(3, "slow page", "pending"))?
+    let open = tickets.all()?
+    print(open.map { it.id })
+    print(tickets.count()?)
+    print(tickets.find(2)? == null)
+    let lo = tickets.findByTitleStartingWith("lo")?
+    print(lo.map { it.id })
+    let q = TicketRepoImpl(db).query()
+    let typed = q.filter { it.id > 0 }.list()?
+    print(typed.map { it.id })
+    let all = db.without("open") { tickets.all() }?
+    print(all.map { it.id })
+    print(db.without("open") { q.count() }?)
+    let two = db.without("open") { tickets.find(2) }?
+    print(two?.title)
+    // Writes are not filtered: a closed ticket still updates.
+    tickets.update(Ticket(2, "logo blurry", "closed again"))?
+    let again = db.without("open") { tickets.get(2) }?
+    print(again.status)
+    return Ok(())
+}

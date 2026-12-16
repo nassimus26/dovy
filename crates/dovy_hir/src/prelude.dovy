@@ -5653,6 +5653,11 @@ pub annotation Encrypted(deterministic: Bool = false) on Field
 /// period it held and who wrote it (24.6): `history(id)` and `asOf(time)`.
 pub annotation History on Type
 
+/// A named condition every read of a row type's repository adds, written
+/// in SQL over its columns (24.6): `@Filter("active", "status <> 'closed'")`.
+/// `db.without("active") { ... }` reads without it.
+pub annotation Filter(name: String, condition: String) on Type
+
 /// A row type whose rows `find`, `get` and `exists` read are kept in the
 /// database's cache for `ttl`, and with `queries` every read of its table
 /// alone; every write to the table drops them (24.6). With `store`, they
