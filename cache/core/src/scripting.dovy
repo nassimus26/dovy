@@ -172,18 +172,21 @@ fun listToLua(items: List<Reply>, resp: Int): LuaValue {
     return LuaValue.Table(t)
 }
 
-// Invalid UTF-8 bytes read as U+FFFD, as clients decode them.
+// Text that is not UTF-8 with its bytes past ASCII written `\xHH`, as
+// Redis writes them in INFO's error statistics.
 fun lossy(b: Bytes): String {
     let t = b.decodeUtf8()
     if t != null {
         return t
     }
+    let digits = "0123456789abcdef"
     let out = StringBuilder()
     for x in b {
         if x < 128 {
             out.append(text(Bytes.of([x])))
         } else {
-            out.append("\u{FFFD}")
+            let v = Int(x)
+            out.append("\\x${digits.drop(v >> 4).take(1)}${digits.drop(v & 15).take(1)}")
         }
     }
     return out.build()
