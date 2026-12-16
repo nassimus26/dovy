@@ -325,7 +325,7 @@ internal fun typeOfOid(oid: Int): ColumnType? {
 }
 
 // A statement prepared by `Parse`: null for an empty query.
-internal class Prepared(internal statement: Statement?, internal given: List<ColumnType?>) {
+internal class Prepared(internal statement: Statement?, internal given: List<ColumnType?>, internal text: String = "", internal canned: Bool = false) {
     internal var described: Description? = null
 }
 
@@ -333,6 +333,35 @@ internal class Prepared(internal statement: Statement?, internal given: List<Col
 internal class Portal(internal prepared: Prepared, internal params: List<Datum>, internal formats: List<Int>) {
     // Whether its row description was sent by `Describe`.
     internal var done = false
+    // A catalog answer, computed once by `Describe` or `Execute`.
+    internal var answer: CatalogAnswer? = null
+}
+
+// `text` with `$1`, `$2`... replaced by the values as SQL literals.
+internal fun withParams(text: String, params: List<Datum>): String {
+    var out = text
+    var i = params.count
+    while i >= 1 {
+        let literal = match params[i - 1] {
+            Datum.Null -> "null"
+            Datum.B(v) -> if v { "true" } else { "false" }
+            Datum.I(v) -> "'$v'"
+            Datum.F(v) -> "'$v'"
+            Datum.S(v) -> "'${v.replace("'", "''")}'"
+        }
+        out = out.replace("\$$i", literal)
+        i -= 1
+    }
+    return out
+}
+
+// How many `$n` parameters `text` takes.
+internal fun paramCount(text: String): Int {
+    var n = 0
+    while text.contains("\$${n + 1}") {
+        n += 1
+    }
+    return n
 }
 
 internal fun errorBody(e: SqlError): Bytes {
@@ -496,6 +525,8 @@ internal fun isControl(s: Statement): Bool = match s {
 
 // One connection's state: its session and its statements and portals.
 internal class Client(internal wire: Wire, internal session: Session, internal notifier: Notifier, internal id: Int) {
+    // Answers PostgreSQL's catalog queries a replication service knows.
+    internal var catalog: ((String) -> Result<CatalogAnswer?, SqlError>)? = null
     // `NOTIFY`s of the open transaction block, sent when it commits.
     internal var pending = List<(String, String)>()
     internal var statements: Map<String, Prepared> = Map()
@@ -586,6 +617,18 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         }
         var failed = false
         for piece in pieces {
+            let answered = match cannedAnswer(piece) {
+                Ok(v) -> v
+                Err(e) -> {
+                    fail(e)
+                    failed = true
+                    break
+                }
+            }
+            if answered != null {
+                sendAnswer(answered, [])
+                continue
+            }
             let sub = subscribeCommand(piece)
             if sub != null {
                 match sub {
@@ -860,6 +903,38 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
         complete(c.verb.upper())
     }
 
+    // The catalog's answer to `text`, or null when it is not a catalog query.
+    internal fun cannedAnswer(text: String): Result<CatalogAnswer?, SqlError> {
+        let ask = catalog ?? return Ok(null)
+        return ask(text)
+    }
+
+    internal fun sendAnswer(a: CatalogAnswer, formats: List<Int>) {
+        if a.columns.isEmpty {
+            complete(if a.tag == "" { "SELECT 0" } else { a.tag })
+            return
+        }
+        wire.send(84, rowDescription(a.columns, a.types, formats))
+        sendRows(a, formats)
+    }
+
+    internal fun sendRows(a: CatalogAnswer, formats: List<Int>) {
+        for row in a.rows {
+            wire.send(68, dataRow(row, a.types, formats))
+        }
+        complete(if a.tag == "" { "SELECT ${a.rows.count}" } else { a.tag })
+    }
+
+    internal fun portalAnswer(portal: Portal): Result<CatalogAnswer, SqlError> {
+        let known = portal.answer
+        if known != null {
+            return Ok(known)
+        }
+        let a = cannedAnswer(withParams(portal.prepared.text, portal.params))? ?? CatalogAnswer([], [], [], tag = "SELECT 0")
+        portal.answer = a
+        return Ok(a)
+    }
+
     internal fun describeOf(p: Prepared): Result<Description, SqlError> {
         let known = p.described
         if known != null {
@@ -900,6 +975,13 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             if pieces.count > 1 {
                 return Err(SqlError("cannot insert multiple commands into a prepared statement", "42601"))
             }
+            // A catalog query is answered at `Execute`, with its values.
+            let probe = withParams(text, (0..<paramCount(text)).toList().map { _ -> Datum.S("") })
+            if catalog != null and not pieces.isEmpty and cannedAnswer(probe)? != null {
+                statements[name] = Prepared(null, given, text, true)
+                wire.send(49, Bytes.empty())
+                return Ok(Unit)
+            }
             let statement: Statement? = if pieces.isEmpty { null } else { parse(pieces[0])? }
             statements[name] = Prepared(statement, given)
             wire.send(49, Bytes.empty())
@@ -908,7 +990,7 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             let portal = r.cstring()
             let name = r.cstring()
             let p = statements[name] ?? return Err(SqlError("prepared statement \"$name\" does not exist", "26000"))
-            let d = describeOf(p)?
+            let d = if p.canned { Description([], [], []) } else { describeOf(p)? }
             let codeCount = r.int16()
             var codes = List<Int>()
             for _ in 0..<codeCount {
@@ -943,6 +1025,23 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             let name = r.cstring()
             if what == 83 {
                 let p = statements[name] ?? return Err(SqlError("prepared statement \"$name\" does not exist", "26000"))
+                if p.canned {
+                    let count = paramCount(p.text)
+                    let b = ByteBuffer()
+                    b.addU16(count, true)
+                    for i in 0..<count {
+                        let g = if i < p.given.count { p.given[i] } else { null }
+                        b.addU32(if g == null { TEXT } else { oidOf(g) }, true)
+                    }
+                    wire.send(116, b.toBytes())
+                    let a = cannedAnswer(withParams(p.text, (0..<count).toList().map { _ -> Datum.S("") }))? ?? CatalogAnswer([], [], [])
+                    if a.columns.isEmpty {
+                        wire.send(110, Bytes.empty())
+                    } else {
+                        wire.send(84, rowDescription(a.columns, a.types, []))
+                    }
+                    return Ok(Unit)
+                }
                 let d = describeOf(p)?
                 let b = ByteBuffer()
                 b.addU16(d.params.count, true)
@@ -957,6 +1056,15 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
                 }
             } else {
                 let portal = portals[name] ?? return Err(SqlError("portal \"$name\" does not exist", "34000"))
+                if portal.prepared.canned {
+                    let a = portalAnswer(portal)?
+                    if a.columns.isEmpty {
+                        wire.send(110, Bytes.empty())
+                    } else {
+                        wire.send(84, rowDescription(a.columns, a.types, portal.formats))
+                    }
+                    return Ok(Unit)
+                }
                 let d = describeOf(portal.prepared)?
                 if d.columns.isEmpty {
                     wire.send(110, Bytes.empty())
@@ -968,6 +1076,10 @@ internal class Client(internal wire: Wire, internal session: Session, internal n
             // Execute: every row (a row limit is not kept between calls).
             let name = r.cstring()
             let portal = portals[name] ?? return Err(SqlError("portal \"$name\" does not exist", "34000"))
+            if portal.prepared.canned {
+                sendRows(portalAnswer(portal)?, portal.formats)
+                return Ok(Unit)
+            }
             let statement = portal.prepared.statement
             if statement == null {
                 wire.send(73, Bytes.empty())
@@ -1006,6 +1118,7 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
     // Start-up: TLS when asked for and offered, no GSS encryption, then
     // the start-up message and its parameters.
     var user = ""
+    var dbname = ""
     var replicating = false
     while true {
         let body = wire.startup() ?? return
@@ -1049,6 +1162,9 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
                 let value = r.cstring()
                 if name == "user" {
                     user = value
+                }
+                if name == "database" {
+                    dbname = value
                 }
                 if name == "replication" and value != "false" and value != "off" and value != "0" {
                     replicating = true
@@ -1097,6 +1213,25 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
     }
     var skipping = false
     var failed = false
+    let conn = CatalogSession(dbname)
+    var made: (any ReplicationService)? = null
+    // The service of this connection, made on first use.
+    fun replicationService(): (any ReplicationService)? {
+        if made == null {
+            let factory = service
+            if factory != null {
+                let f: shared () -> any ReplicationService = factory
+                made = f()
+            }
+        }
+        return made
+    }
+    // The catalog of the replication service answers PostgreSQL's catalog
+    // queries on any connection (change data capture tools ask them on an
+    // ordinary one), before the query runs as any other.
+    if service != null {
+        client.catalog = { text -> (replicationService() ?? fail("no service")).catalogQuery(db, user, text, conn) }
+    }
     while true {
         let (kind, body) = wire.message() ?? break
         if kind == 88 {
@@ -1105,15 +1240,11 @@ internal fun serveClient(tcp: TcpStream, db: any Store, schema: Schema, access: 
         if kind == 81 {
             let text = Reader(body).cstring()
             if replicating and isReplicationCommand(text) {
-                var made: (any ReplicationService)? = null
-                let factory = service
-                if factory != null {
-                    let f: shared () -> any ReplicationService = factory
-                    made = f()
-                }
-                if not replicationCommand(wire, tcp, db, user, made, text) {
+                if not replicationCommand(wire, tcp, db, user, replicationService(), text, conn) {
                     break
                 }
+                client.ready()
+            } else if replicating and catalogCommand(wire, db, user, replicationService(), text, conn) {
                 client.ready()
             } else {
                 client.simple(text)

@@ -240,10 +240,12 @@ internal fun cLibraries(
     root: String,
     deps: List<CDep>,
     how: Fetching = Fetching(),
-): Result<CLibs, String> = cLibrariesLocked(joinPath(root, "dovy.lock"), deps, how)
+): Result<CLibs, String> = cLibrariesLocked(root, "", deps, how)
 
-// `cLibraries`, with the lock file named: a script's is beside it.
+// `cLibraries`, with the lock file named when `root` is empty: a
+// script's is beside it.
 internal fun cLibrariesLocked(
+    root: String,
     lockPath: String,
     deps: List<CDep>,
     how: Fetching,
@@ -258,7 +260,7 @@ internal fun cLibrariesLocked(
     if all {
         return Ok(libs)
     }
-    let old = fs.readText(lockPath).ok() ?? ""
+    let old = (if root != "" then readLockOf(root) else fs.readText(lockPath).ok()) ?? ""
     let built = buildCLibs(deps, parseForeign(old)?, how)?
     libs.cflags = prepended(built.cflags, libs.cflags)
     libs.link = prepended(built.link, libs.link)
@@ -266,9 +268,13 @@ internal fun cLibrariesLocked(
     // are, after the C ones, as they sort.
     let new = writeLock(parseLock(old)?, "${writeForeign(built.lock)}${otherForeign(old)}")
     if new != old {
-        match fs.writeText(lockPath, new) {
-            Err(e) -> return Err("cannot write $lockPath: ${e.message}")
-            else   -> {}
+        if root != "" {
+            writeLockOf(root, new)?
+        } else {
+            match fs.writeText(lockPath, new) {
+                Err(e) -> return Err("cannot write $lockPath: ${e.message}")
+                else   -> {}
+            }
         }
     }
     return Ok(libs)

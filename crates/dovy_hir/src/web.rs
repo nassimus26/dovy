@@ -403,7 +403,11 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
     let mut inherited = Inherited::new();
     let wanted = |p: &dovy_syntax::Parse| {
         let t = p.syntax().text().to_string();
-        t.contains("@HttpClient") || t.contains("@Repository") || t.contains("@GraphQLClient")
+        t.contains("@HttpClient")
+            || t.contains("@Repository")
+            || t.contains("@GraphQLClient")
+            || t.contains("@Replicated")
+            || t.contains("@Published")
     };
     if !files.iter().any(wanted) {
         return (None, errors, inherited);
@@ -423,7 +427,8 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
             for (name, text) in repos.inherited {
                 inherited.insert((file, name), dovy_syntax::parse(&text));
             }
-            let extra = client_classes(p) + &graphql_client_classes(p) + &repos.classes;
+            let replicated = crate::replicated::replication_functions(p, files, &mut found);
+            let extra = client_classes(p) + &graphql_client_classes(p) + &repos.classes + &replicated;
             errors.extend(found.into_iter().map(|(r, m)| (file, r, m)));
             if extra.is_empty() {
                 return p.clone();

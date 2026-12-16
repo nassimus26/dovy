@@ -362,6 +362,8 @@ internal fun serve(db: Db, calls: Channel<Call>, commits: Commits) {
     while true {
         let call = carried ?? calls.receive() ?? break
         carried = null
+        // A merge that ended beside the writes takes its place now.
+        _ = db.pollMerge()
         if call.op == Op.Commit or call.op == Op.Apply {
             // Group commit: this commit and every commit already waiting
             // are written, then made durable by one sync.

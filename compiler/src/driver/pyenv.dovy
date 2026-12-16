@@ -170,8 +170,7 @@ internal fun pyEnvironment(
             Ok(v)  -> v
             Err(e) -> return Err("[python-dependencies] needs Python: $e")
         }
-    let lockPath = joinPath(root, "dovy.lock")
-    let old = fs.readText(lockPath).ok() ?? ""
+    let old = readLockOf(root) ?? ""
     let foreign = parseForeign(old)?
     var pins: List<Foreign> = []
     for f in foreign {
@@ -275,10 +274,7 @@ internal fun pyEnvironment(
         }
         let new = writeLock(parseLock(old)?, writeForeign(entries))
         if new != old {
-            match fs.writeText(lockPath, new) {
-                Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
-                else   -> {}
-            }
+            writeLockOf(root, new)?
         }
     }
     // What the target installs: each package with its wheel's hash.
@@ -941,9 +937,13 @@ value LockedInterpreter(source: String, file: String, sha256: String, version: S
 // The interpreter `[python] version` pins for `target`, downloaded into
 // `dovy`'s cache and recorded in the lock file with one archive and its
 // hash per target, or null for "system" (`pinned`).
-internal fun pinnedPython(root: String, graph: Graph, offline: Bool, update: List<String>?, target: String): Result<Pinned?, String> =
+internal fun pinnedPython(root: String, graph: Graph, offline: Bool, update: List<String>?, target: String): Result<Pinned?, String> {
+    if graph.packages[0].manifest.pythonVersion == null {
+        return Ok(null)
+    }
     // The interpreter is downloaded and unpacked once, in the cache.
-    cacheLocked { pinnedPythonHeld(root, graph, offline, update, target) }
+    return cacheLocked { pinnedPythonHeld(root, graph, offline, update, target) }
+}
 
 fun pinnedPythonHeld(root: String, graph: Graph, offline: Bool, update: List<String>?, target: String): Result<Pinned?, String> {
     let version = graph.packages[0].manifest.pythonVersion ?? return Ok(null)
@@ -952,8 +952,7 @@ fun pinnedPythonHeld(root: String, graph: Graph, offline: Bool, update: List<Str
     while source.endsWith("/") {
         source = source.__slice(0, source.byteCount - 1)
     }
-    let lockPath = joinPath(root, "dovy.lock")
-    let old = fs.readText(lockPath).ok() ?? ""
+    let old = readLockOf(root) ?? ""
     var foreign = parseForeign(old)?
     var at = -1
     var i = 0
@@ -1027,10 +1026,7 @@ fun pinnedPythonHeld(root: String, graph: Graph, offline: Bool, update: List<Str
         }
         let new = writeLock(parseLock(old)?, writeForeign(foreign))
         if new != old {
-            match fs.writeText(lockPath, new) {
-                Err(e) -> return Err("cannot write dovy.lock: ${e.message}")
-                else   -> {}
-            }
+            writeLockOf(root, new)?
         }
     }
     let stem = if file.endsWith(".tar.gz") then file.__slice(0, file.byteCount - 7) else file

@@ -1,0 +1,103 @@
+// Where a project's pins are kept: its own `dovy.lock` (12.4), or for a
+// member of a workspace the one lock file at the workspace's root (12.6),
+// as crates/dovy_cli/src/lockfile.rs.
+//
+// The workspace's file lists the packages of every member's graph once,
+// with local paths written from the workspace's root, and each foreign
+// artifact (a C library, a Python package) with the member it was pinned
+// for. What reads and writes pins works on a project's view of it:
+// `readLockOf` gives the file as the project would have it alone, and
+// `writeLockOf` puts the project's foreign artifacts back among the
+// others'. The packages are written by `resolveGraph`.
+
+import fs
+
+// The root of a workspace, and a project's path from it ("" for the
+// workspace's own package).
+internal value LockPlace(ws: String, member: String)
+
+// Where the project at `root` is in the workspace it belongs to.
+internal fun lockPlaceOf(root: String): LockPlace? {
+    let ws = workspaceRootOf(root) ?? return null
+    let member = relativePath(ws, root)
+    return LockPlace(ws, if member == "." then "" else member)
+}
+
+// The lock file of the project at `root`.
+internal fun lockPathOf(root: String): String {
+    let place = lockPlaceOf(root)
+    return joinPath(if place != null then place.ws else root, "dovy.lock")
+}
+
+// The lock file as the project at `root` sees it, or none yet.
+pub fun readLockOf(root: String): String? {
+    let place = lockPlaceOf(root) ?? return fs.readText(joinPath(root, "dovy.lock")).ok()
+    let text = fs.readText(joinPath(place.ws, "dovy.lock")).ok() ?? return null
+    // A file that does not parse is given as it is, for the reader to
+    // report.
+    return lockView(text, place, root).ok() ?? text
+}
+
+fun lockView(text: String, place: LockPlace, root: String): Result<String, String> {
+    let packages = parseLock(text)?
+    var seen: List<Locked> = []
+    for p in packages {
+        if p.source.startsWith("path+") {
+            let rel = p.source.__slice(5, p.source.byteCount)
+            seen.add(Locked(p.name, "path+${relativePath(root, joinPath(place.ws, rel))}"))
+        } else {
+            seen.add(p)
+        }
+    }
+    var mine: List<Foreign> = []
+    for f in parseForeign(text)? {
+        if f.member == place.member {
+            f.member = ""
+            mine.add(f)
+        }
+    }
+    return Ok(writeLock(seen, writeForeign(mine)))
+}
+
+// Keep the foreign artifacts of `new`, a lock file as the project at
+// `root` sees it. In a workspace they replace the project's among the
+// others', and the packages stay as the workspace has them.
+internal fun writeLockOf(root: String, new: String): Result<Unit, String> {
+    let place = lockPlaceOf(root)
+    if place == null {
+        return match fs.writeText(joinPath(root, "dovy.lock"), new) {
+            Err(e) -> Err("cannot write dovy.lock: ${e.message}")
+            else   -> Ok(Unit)
+        }
+    }
+    // Members built at once write the same file.
+    return cacheLocked { mergedLock(place, new) }
+}
+
+fun mergedLock(place: LockPlace, new: String): Result<Unit, String> {
+    let path = joinPath(place.ws, "dovy.lock")
+    let old = fs.readText(path).ok() ?? ""
+    var foreign: List<Foreign> = []
+    for f in parseForeign(old)? {
+        if f.member != place.member {
+            foreign.add(f)
+        }
+    }
+    for f in parseForeign(new)? {
+        f.member = place.member
+        foreign.add(f)
+    }
+    let text = writeLock(parseLock(old)?, writeForeign(foreign))
+    return if text != old then replaceFile(path, text) else Ok(Unit)
+}
+
+// Put `text` at `path` whole: written beside and renamed, so that a
+// reader never finds half a file.
+internal fun replaceFile(path: String, text: String): Result<Unit, String> {
+    let tmp = "$path.tmp${__wallNanos()}"
+    if fs.writeText(tmp, text).ok() == null or fs.rename(tmp, path).ok() == null {
+        let _ = fs.remove(tmp)
+        return Err("cannot write $path")
+    }
+    return Ok(Unit)
+}

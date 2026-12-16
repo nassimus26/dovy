@@ -1,0 +1,194 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Replications into Dovy-Stream topics: a whole table and a view-like
+// query kept in compacted topics through inserts, updates and deletes,
+// read back by a `read_committed` Kafka consumer; a restart that neither
+// loses nor repeats a change.
+
+import dovydb.*
+import dovydb_sql.*
+import dovydb_replicate.*
+import dovystream.{StreamServer, StreamOptions}
+import kafka.{Consumer, Record}
+import json
+import fs
+
+internal fun openDb(name: String): Database {
+    let dir = ".dovy-build/replicate-stream-$name-${__wallNanos()}"
+    _ = fs.createDir(dir, parents = true)
+    return match Database.open(dir) {
+        Ok(db) -> db
+        Err(e) -> fail(e.detail)
+    }
+}
+
+internal fun broker(name: String): StreamServer {
+    let db = openDb("broker-$name")
+    return match StreamServer.start(db, StreamOptions(retentionCheck = 1h, cleanerBackoff = 1h)) {
+        Ok(s) -> s
+        Err(e) -> fail(e.detail)
+    }
+}
+
+internal fun ok(s: Session, sql: String) {
+    match s.execute(sql) {
+        Ok(_) -> {}
+        Err(e) -> fail("$sql: ${e.code} ${e.message}")
+    }
+}
+
+internal fun show(d: Datum): String = match d {
+    Datum.Null -> "null"
+    Datum.B(v) -> if v { "true" } else { "false" }
+    Datum.I(v) -> "$v"
+    Datum.F(v) -> "$v"
+    Datum.S(v) -> "\"$v\""
+}
+
+// The source's answer to `sql`, each row as `key=json object` sorted.
+internal fun expected(s: Session, sql: String, keyColumns: Int): List<String> {
+    let rs = match s.execute(sql) {
+        Ok(v) -> v
+        Err(e) -> fail("$sql: ${e.message}")
+    }
+    var out = List<String>()
+    for r in rs.rows {
+        var members = List<String>()
+        for (i, c) in rs.columns.indexed() {
+            members.add("\"$c\":${show(r[i])}")
+        }
+        let key = if keyColumns == 1 { show(r[0]) } else { "[${r.take(keyColumns).map(show).join(",")}]" }
+        out.add("$key={${members.join(",")}}")
+    }
+    out.sort()
+    return out
+}
+
+// Every committed record of `topic` (one partition).
+internal fun records(server: StreamServer, topic: String): List<Record> {
+    var m: Map<String, String> = Map()
+    m["bootstrap.servers"] = server.bootstrap
+    m["broker.address.family"] = "v4"
+    m["group.id"] = "check-${__wallNanos()}"
+    m["enable.partition.eof"] = "true"
+    m["isolation.level"] = "read_committed"
+    m["fetch.wait.max.ms"] = "10"
+    let c = Consumer.open(m).ok() ?? fail("consumer")
+    _ = c.assign([(topic, 0, -2)])
+    var out = List<Record>()
+    while true {
+        match c.poll(5s) {
+            Ok(r) -> {
+                if r == null {
+                    break
+                }
+                out.add(r)
+            }
+            Err(e) -> fail(e.detail)
+        }
+    }
+    c.close()
+    return out
+}
+
+// The topic as a table: the newest record of each key, tombstones removed.
+internal fun compacted(rs: List<Record>): List<String> {
+    var latest = Map<String, String>()
+    for r in rs {
+        let k = r.key ?? ""
+        if r.tombstone {
+            _ = latest.remove(k)
+        } else {
+            latest[k] = (json.parse(r.text ?? "").ok() ?? fail("not JSON: ${r.text}")).show()
+        }
+    }
+    var out = List<String>()
+    for (k, v) in latest {
+        out.add("$k=$v")
+    }
+    out.sort()
+    return out
+}
+
+internal fun converges(server: StreamServer, topic: String, s: Session, sql: String, keyColumns: Int) {
+    var tries = 0
+    while true {
+        let want = expected(s, sql, keyColumns)
+        let got = compacted(records(server, topic))
+        if want == got {
+            return
+        }
+        tries += 1
+        if tries > 100 {
+            let status = match s.execute("select name, state, applied_token, source_token, last_error from dovy_replications") {
+                Ok(rs) -> rs.rows.map { r -> r.map(show).join("|") }.join("; ")
+                Err(e) -> e.message
+            }
+            fail("the topic did not converge:\nwant $want\n got $got\n$status")
+        }
+        sleep(100ms)
+    }
+}
+
+internal fun startAll(source: Database): Replications = match Replications.start(source, kinds = streamTargets()) {
+    Ok(r) -> r
+    Err(e) -> fail(e.message)
+}
+
+test "a table and a view-like query are kept in compacted topics, each key one record" {
+    let server = broker("basic")
+    let src = openDb("basic-src")
+    let s = Session(src)
+    ok(s, "create table customers (id int primary key, name text, email text, credit int, active boolean)")
+    ok(s, "create table orders (id int primary key, customer_id int, total int)")
+    ok(s, "insert into customers values (1, 'Ada', 'ADA@X.ORG', 10, true), (2, 'Bob', 'bob@x.org', 20, false)")
+    ok(s, "insert into orders values (1, 1, 100), (2, 2, 70)")
+    ok(s, "create replication whole to 'dovy-stream://${server.bootstrap}' into topic customers_v1 as select * from customers")
+    let view = "select o.id, o.total * 100 as cents, lower(c.email) as email from orders o join customers c on c.id = o.customer_id where c.active"
+    ok(s, "create replication lines to 'dovy-stream://${server.bootstrap}' into topic order_lines (key id) as $view")
+    let running = startAll(src)
+    converges(server, "customers_v1", s, "select * from customers", 1)
+    converges(server, "order_lines", s, view, 1)
+    ok(s, "insert into customers values (3, 'Cy', 'Cy@X.org', 5, true)")
+    ok(s, "insert into orders values (3, 3, 5)")
+    ok(s, "update customers set email = 'Ada@New.org', credit = 11 where id = 1")
+    ok(s, "update customers set active = true where id = 2")
+    ok(s, "update customers set active = false where id = 3")
+    ok(s, "delete from customers where id = 1")
+    converges(server, "customers_v1", s, "select * from customers", 1)
+    converges(server, "order_lines", s, view, 1)
+    // The deleted customer is a tombstone, not an empty value.
+    assert records(server, "customers_v1").any { it.key == "1" and it.tombstone }
+    running.close()
+    src.close()
+    server.close()
+}
+
+test "a restarted replication goes on from the state in the topic, without a lost or repeated change" {
+    let server = broker("restart")
+    let src = openDb("restart-src")
+    let s = Session(src)
+    ok(s, "create table items (id int primary key, label text)")
+    for i in 1..20 {
+        ok(s, "insert into items values ($i, 'item $i')")
+    }
+    ok(s, "create replication items to 'dovy-stream://${server.bootstrap}' into topic items")
+    var running = startAll(src)
+    converges(server, "items", s, "select * from items", 1)
+    running.close()
+    let before = records(server, "items").count
+    assert before == 20
+    // Changes made while no replication runs.
+    ok(s, "update items set label = 'changed' where id = 5")
+    ok(s, "delete from items where id = 6")
+    ok(s, "insert into items values (21, 'new')")
+    running = startAll(src)
+    converges(server, "items", s, "select * from items", 1)
+    sleep(300ms)
+    // Three changes, three records: the backfill was not sent again.
+    assert records(server, "items").count == before + 3
+    running.close()
+    src.close()
+    server.close()
+}

@@ -293,6 +293,18 @@ internal fun selectMembers(w: Workspace, groups: String?, package: String?): Res
 // The workspace members `--group` or `-p` select, or that a command run
 // in a workspace without a package of its own covers (chapter 12.6);
 // null for one project (`workspace_members` of crates/dovy_cli/src/main.rs).
+// The root of the workspace whose member the project at `project` is, or
+// which it is itself: where its members keep one build cache.
+pub fun workspaceRootOf(project: String): String? {
+    let found = findWorkspace(project).ok() ?? return null
+    let w = found ?? return null
+    if samePath(w.root, project) {
+        return w.root
+    }
+    let members = workspaceMemberList(w).ok() ?? return null
+    return if hasPath(members, project) then w.root else null
+}
+
 pub fun workspaceMembers(path: String, group: String?, package: String?): Result<List<String>?, String> {
     if extensionOf(path) == "dovy" {
         if group != null or package != null {

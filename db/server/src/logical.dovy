@@ -26,6 +26,82 @@ pub trait ReplicationService {
     // `proto_version`...) after `start` (0: from the slot) to `link`, as
     // `user`, until the client stops.
     fun streamChanges(db: any Store, user: String, slot: String, start: Int, options: Map<String, String>, link: ReplicationLink): Result<Unit, SqlError>
+
+    // The answer to a query of PostgreSQL's catalog that a subscriber or
+    // a change data capture tool sends (`pg_publication`, `pg_class`,
+    // `pg_replication_slots`, `COPY ... TO STDOUT` of a published
+    // relation...), read at the connection's snapshot, or null when it is
+    // not one (the query then runs as any other).
+    fun catalogQuery(db: any Store, user: String, sql: String, conn: CatalogSession): Result<CatalogAnswer?, SqlError>
+}
+
+// Rows for a catalog query; with `copy`, sent as `COPY ... TO STDOUT`;
+// with a `tag` and no columns, a command that returns no rows.
+pub value CatalogAnswer(pub columns: List<String>, pub types: List<ColumnType>, pub rows: List<List<Datum>>, pub copy: Bool = false, pub tag: String = "")
+
+// What a connection keeps between catalog queries: the token of the
+// snapshot its transaction reads at (from a slot made with `SNAPSHOT
+// 'use'`, or `SET TRANSACTION SNAPSHOT` of one a slot exported), 0 for
+// none; and the database name the client asked for.
+pub class CatalogSession(pub database: String = "") {
+    pub var snapshot = 0
+}
+
+// The snapshot name a slot exports for its token, and back.
+pub fun snapshotName(token: Int): String = "dovy-$token"
+
+pub fun snapshotToken(name: String): Int? {
+    if not name.startsWith("dovy-") {
+        return null
+    }
+    return name.__slice(5, name.byteCount).toInt()
+}
+
+// Answer `text` from the service's catalog when it is a catalog query; true
+// when it was one.
+internal fun catalogCommand(wire: Wire, db: any Store, user: String, service: (any ReplicationService)?, text: String, conn: CatalogSession): Bool {
+    let svc = service ?? return false
+    // The table copy runs in a read-only transaction at the slot's
+    // snapshot: the transaction itself is the snapshot kept here.
+    let word = text.trim().lower()
+    for (verb, tag) in [("begin", "BEGIN"), ("start transaction", "BEGIN"), ("commit", "COMMIT"), ("rollback", "ROLLBACK")] {
+        if word.startsWith(verb) {
+            commandComplete(wire, tag)
+            return true
+        }
+    }
+    let answer = match svc.catalogQuery(db, user, text, conn) {
+        Ok(v) -> v ?? return false
+        Err(e) -> {
+            wire.send(69, errorBody(e))
+            return true
+        }
+    }
+    if answer.copy {
+        let h = ByteBuffer()
+        h.add(u8(0))
+        h.addU16(answer.columns.count, true)
+        for _ in answer.columns {
+            h.addU16(0, true)
+        }
+        wire.send(72, h.toBytes())
+        for r in answer.rows {
+            wire.send(100, (r.map(copyText).join("\t") + "\n").bytes())
+        }
+        wire.send(99, Bytes.empty())
+        commandComplete(wire, "COPY ${answer.rows.count}")
+        return true
+    }
+    if answer.columns.isEmpty and answer.tag != "" {
+        commandComplete(wire, answer.tag)
+        return true
+    }
+    wire.send(84, rowDescription(answer.columns, answer.types, []))
+    for r in answer.rows {
+        wire.send(68, dataRow(r, answer.types, []))
+    }
+    commandComplete(wire, "SELECT ${answer.rows.count}")
+    return true
 }
 
 // What the client said while the server streams: the token it has
@@ -33,6 +109,7 @@ pub trait ReplicationService {
 pub shared class LinkState() {
     var flushedLsn = 0
     var stopped = false
+    var copyDone = false
 
     internal fun flushed(lsn: Int) {
         if lsn > flushedLsn {
@@ -47,6 +124,14 @@ pub shared class LinkState() {
     pub get flushedToken: Int = flushedLsn
 
     pub get isStopped: Bool = stopped
+
+    // The client ended the stream with CopyDone and keeps the connection.
+    pub get endedByClient: Bool = copyDone
+
+    internal fun clientDone() {
+        copyDone = true
+        stopped = true
+    }
 }
 
 // The stream to one replication client.
@@ -205,7 +290,7 @@ internal fun isReplicationCommand(text: String): Bool {
 
 // Answer one replication command. True to go on serving the connection,
 // false when it ends (after a stream).
-internal fun replicationCommand(wire: Wire, tcp: TcpStream, db: any Store, user: String, service: (any ReplicationService)?, text: String): Bool {
+internal fun replicationCommand(wire: Wire, tcp: TcpStream, db: any Store, user: String, service: (any ReplicationService)?, text: String, conn: CatalogSession): Bool {
     let (words, options) = commandWords(text)
     let verb = if words.isEmpty { "" } else { words[0].upper() }
     let svc = service
@@ -230,9 +315,28 @@ internal fun replicationCommand(wire: Wire, tcp: TcpStream, db: any Store, user:
     if verb == "CREATE_REPLICATION_SLOT" and words.count >= 2 {
         match s.createSlot(db, words[1]) {
             Ok(token) -> {
-                let plugin = if words.count >= 4 { words[words.count - 1] } else { "pgoutput" }
+                // `(SNAPSHOT 'use')` or `USE_SNAPSHOT`: this connection's
+                // transaction reads at the slot's token.
+                // `NOEXPORT_SNAPSHOT` or `(SNAPSHOT 'nothing')`: none;
+                // otherwise the slot exports one, read again by `SET
+                // TRANSACTION SNAPSHOT` on another connection.
+                let upper = text.upper()
+                let squeezed = upper.replace(" ", "")
+                var exported: Datum = Datum.S(snapshotName(token))
+                if upper.contains("USE_SNAPSHOT") or squeezed.contains("SNAPSHOT'USE'") {
+                    conn.snapshot = token
+                    exported = Datum.Null
+                } else if upper.contains("NOEXPORT_SNAPSHOT") or squeezed.contains("SNAPSHOT'NOTHING'") {
+                    exported = Datum.Null
+                }
+                var plugin = "pgoutput"
+                for (i, w) in words.indexed() {
+                    if w.upper() == "LOGICAL" and i + 1 < words.count {
+                        plugin = words[i + 1]
+                    }
+                }
                 wire.send(84, rowDescription(["slot_name", "consistent_point", "snapshot_name", "output_plugin"], [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text], []))
-                wire.send(68, dataRow([Datum.S(words[1]), Datum.S(lsnText(token)), Datum.Null, Datum.S(plugin)], [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text], []))
+                wire.send(68, dataRow([Datum.S(words[1]), Datum.S(lsnText(token)), exported, Datum.S(plugin)], [ColumnType.Text, ColumnType.Text, ColumnType.Text, ColumnType.Text], []))
                 commandComplete(wire, "CREATE_REPLICATION_SLOT")
             }
             Err(e) -> wire.send(69, errorBody(e))
@@ -281,7 +385,20 @@ internal fun replicationCommand(wire: Wire, tcp: TcpStream, db: any Store, user:
                 _ = tcp.write(b.toBytes())
             }
         }
+        let resumes = (r is Ok) and state.endedByClient
         state.stop()
+        if resumes {
+            // CopyDone both ways, then the connection takes commands again
+            // (PostgreSQL's table sync worker then drops its slot).
+            scope.join()
+            scope.close()
+            // Two completions, as PostgreSQL sends them: the COPY ends,
+            // then the command (libpq's end of streaming reads both).
+            wire.send(99, Bytes.empty())
+            commandComplete(wire, "COPY 0")
+            commandComplete(wire, "START_REPLICATION")
+            return true
+        }
         tcp.close()
         scope.close()
         return false
@@ -323,7 +440,10 @@ internal fun readStatus(tcp: TcpStream, state: LinkState) {
             buffer = buffer.drop(1 + length)
             if kind == 100 and body.count >= 25 and body.readU8(0) == 114 {
                 state.flushed(body.readI64(9, true))
-            } else if kind == 99 or kind == 88 {
+            } else if kind == 99 {
+                state.clientDone()
+                return
+            } else if kind == 88 {
                 state.stop()
                 return
             }

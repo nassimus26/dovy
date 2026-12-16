@@ -197,7 +197,7 @@ hello, Dana</code></pre></div>
 <h2 id="test-format-and-document">Test, format and document</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
-<tr><td><code>dovy test</code></td><td>Runs <code>test</code> blocks, <code>*_test.dovy</code> files and <code>tests/</code>, in parallel</td></tr>
+<tr><td><code>dovy test</code></td><td>Runs <code>test</code> blocks, <code>*_test.dovy</code> files and <code>tests/</code>, in parallel (in a workspace: <code>--group</code>, <code>-p</code>; the members' tests are built at once and run one member after the other)</td></tr>
 <tr><td><code>dovy test --release</code></td><td>The same tests against the optimized build</td></tr>
 <tr><td><code>dovy test --watch</code></td><td>Runs the tests again at every change, until stopped</td></tr>
 <tr><td><code>dovy test --changed</code></td><td>Only the tests that uncommitted changes can affect</td></tr>
@@ -273,7 +273,7 @@ dev = "run --watch"</code></pre></div>
 <tr><td><code>[features]</code></td><td>Optional parts of the package and what each enables</td></tr>
 <tr><td><code>[patch]</code></td><td>Replaces a package everywhere in the graph, for example with a local checkout</td></tr>
 <tr><td><code>[profile.release]</code></td><td>Release build settings</td></tr>
-<tr><td><code>[workspace]</code></td><td>Several projects built together, with one lock file; <code>[workspace.groups]</code> names sets of members</td></tr>
+<tr><td><code>[workspace]</code></td><td>Several projects built together, with one <code>dovy.lock</code> at the workspace's root (a package that several members use is locked at one version for all of them) and one build cache; <code>[workspace.groups]</code> names sets of members</td></tr>
 <tr><td><code>[c-dependencies]</code></td><td>C and C++ libraries from vcpkg, Conan, Git or the system</td></tr>
 <tr><td><code>[python-dependencies]</code>, <code>[python]</code></td><td>PyPI packages, and the pinned Python they run on</td></tr>
 <tr><td><code>[java-dependencies]</code></td><td>Maven packages</td></tr>

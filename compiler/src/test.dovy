@@ -15,7 +15,7 @@
 // while the tests run, through a pipe from the runner (`os.start`), so
 // `--format teamcity` fills an IDE's tree live.
 
-import driver.{loadUnit, shownOf, workspaceMembers, BuildUnit, SourceFile, changedTests, docExamples, onPath, targetName, targetOs, toolchainFor, blankSeparated}
+import driver.{loadUnit, shownOf, workspaceMembers, settleWorkspace, removeTree, BuildUnit, SourceFile, changedTests, docExamples, onPath, targetName, targetOs, toolchainFor, blankSeparated}
 import fs
 import hir.{testsIn, testFnName, TestDecl, DEFAULT_TEST_TIMEOUT}
 import os
@@ -54,12 +54,18 @@ class TestRequest {
     // `--group NAME[,NAME]` and `-p MEMBER`: the members of a workspace.
     internal var group: String? = null
     internal var package: String? = null
+    // The member this `dovyc` was started for by the `dovyc` testing
+    // the workspace.
+    internal var member: String? = null
+    // The command line, for the `dovyc` started for each member.
+    internal var given: List<String> = []
     // Passed on to the build.
     internal var build: List<String> = []
 }
 
 fun testRequest(args: List<String>): Result<TestRequest, String> {
     let r = TestRequest()
+    r.given = args
     var race = false
     var i = 1
     while i < args.count {
@@ -101,11 +107,13 @@ fun testRequest(args: List<String>): Result<TestRequest, String> {
                 r.seeds.add(seed)
                 seed += 1
             }
-        } else if a == "--jobs" or a == "--group" or a == "-p" or a == "--package" or a == "--tag" or a == "--skip-tag" or a == "--coverage-min" or a == "--format" or a == "--schedule" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" {
+        } else if a == "--jobs" or a == "--group" or a == "-p" or a == "--package" or a == "--tag" or a == "--skip-tag" or a == "--coverage-min" or a == "--format" or a == "--schedule" or a == "--std" or a == "--prelude" or a == "--runtime" or a == "--target" or a == "--member" {
             if i + 1 >= args.count {
                 return Err("`$a` needs a value")
             }
-            if a == "--jobs" {
+            if a == "--member" {
+                r.member = value
+            } else if a == "--jobs" {
                 r.jobs = value.toInt(10) ?? return Err("`--jobs` takes a number, not `$value`")
             } else if a == "--group" {
                 r.group = value
@@ -154,6 +162,11 @@ internal fun testCommand(args: List<String>): Int {
             printError("error: $e")
             return 2
         }
+    }
+    // One member, for the `dovyc` testing the workspace.
+    let alone = request.member
+    if alone != null {
+        return memberTests(request, alone)
     }
     if request.watch {
         return watchedTests(request)
@@ -268,25 +281,47 @@ fun isTestCode(unit: BuildUnit, f: SourceFile): Bool {
 // crates/dovy_cli/src/test.rs).
 fun testSelected(args: TestRequest): Result<Int, String> {
     let members = workspaceMembers(".", args.group, args.package)? ?? return runTests(args, ".")
+    // Several members are built at once and tested one after the other
+    // (12.6). `--jobs 1` asks for nothing at once, and a test tree is
+    // filled in as the tests end, which held output would not do.
+    let atOnce = if args.jobs == 1 or args.teamcity then 1 else memberJobs(-1, members.count)
+    if atOnce > 1 {
+        settleWorkspace(members, fetching(args.offline))
+        // The tests of two members may want the same port, file or
+        // database, and `@Serial` (19.1) orders only the tests of one
+        // program: each member runs its tests when the members before it
+        // are done, as it does one member at a time.
+        let turns = fs.join(os.tempDir(), "dovy-test-turns-${__monotonicNanos()}")
+        let alive = giveTurns(turns)?
+        let ok = membersEach(members, atOnce, args.given, "Testing", turns)
+        alive.close()
+        removeTree(turns)
+        return Ok(if ok? then 0 else 1)
+    }
     var status = 0
     for m in members {
         printError("Testing $m")
-        match runTests(args, m) {
-            Ok(s)  -> {
-                if s != 0 {
-                    status = s
-                }
-            }
-            Err(e) -> {
-                // "" for errors already reported.
-                if e != "" {
-                    printError("error: $m: $e")
-                }
-                status = 1
-            }
+        let s = memberTests(args, m)
+        if s != 0 {
+            status = s
         }
     }
     return Ok(status)
+}
+
+// The tests of one member of a workspace: how they ended, with what
+// stopped them reported under the member's name.
+fun memberTests(args: TestRequest, m: String): Int {
+    match runTests(args, m) {
+        Ok(s)  -> return s
+        Err(e) -> {
+            // "" for errors already reported.
+            if e != "" {
+                printError("error: $m: $e")
+            }
+            return 1
+        }
+    }
 }
 
 // The program, with its arguments, that runs what is built for the
@@ -503,6 +538,9 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         return Ok(0)
     }
 
+    if not awaitTurn() {
+        return Err("")
+    }
     let tree = if args.teamcity then TeamCity(unit, tests) else null
     if tree != null {
         tree.start(toRun, ignored)

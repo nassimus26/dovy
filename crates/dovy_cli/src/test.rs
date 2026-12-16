@@ -11,7 +11,7 @@
 //! marker line per result, which this module reads back.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dovy_hir::testing::{TestDecl, TestView, test_fn_name, tests_in};
@@ -67,6 +67,10 @@ pub struct TestArgs {
     /// In a workspace, test this one member.
     #[arg(short = 'p', long = "package", value_name = "MEMBER")]
     pub package: Option<String>,
+    /// The member this `dovy` was started for by the `dovy` testing the
+    /// workspace.
+    #[arg(long, hide = true, value_name = "DIR")]
+    pub member: Option<PathBuf>,
     /// How results are reported: `human`, or `teamcity` service messages on
     /// standard output, one tree node per file and per test, as each test
     /// ends (IDE test trees read them).
@@ -104,6 +108,10 @@ pub fn run(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
     if let Some(name) = &args.target {
         let (triple, _) = crate::targets::resolve(name)?;
         crate::select_target(&triple)?;
+    }
+    // One member, for the `dovy` testing the workspace.
+    if let Some(m) = &args.member {
+        return Ok(member(args, offline, m));
     }
     if args.watch {
         return watched(args, offline);
@@ -160,20 +168,50 @@ fn once(args: &TestArgs, offline: bool) -> Result<ExitCode, Failure> {
     let Some(members) = crate::workspace_members(None, args.group.as_deref(), args.package.as_deref())? else {
         return run_in(args, offline, None);
     };
+    // Several members are built at once and tested one after the other
+    // (12.6). `--jobs 1` asks for nothing at once, and a test tree is
+    // filled in as the tests end, which held output would not do.
+    let at_once = if args.jobs == Some(1) || args.format == Format::Teamcity {
+        1
+    } else {
+        crate::members::jobs(None, members.len())
+    };
+    if at_once > 1 {
+        let deps = project::DepOptions { offline, dev: true, ..Default::default() };
+        project::settle_workspace(&members, &deps);
+        // The tests of two members may want the same port, file or
+        // database, and `@Serial` (19.1) orders only the tests of one
+        // program: each member runs its tests when the members before it
+        // are done, as it does one member at a time.
+        let turns = std::env::temp_dir().join(format!("dovy-test-turns-{}", std::process::id()));
+        let alive = crate::members::give_turns(&turns)?;
+        let ok = crate::members::each(&members, at_once, Some(&turns), |m| Some(format!("Testing {}", m.display())));
+        drop(alive);
+        let _ = std::fs::remove_dir_all(&turns);
+        return Ok(if ok? { ExitCode::SUCCESS } else { ExitCode::from(1) });
+    }
     let mut code = ExitCode::SUCCESS;
     for m in members {
         eprintln!("Testing {}", m.display());
-        match run_in(args, offline, Some(&m)) {
-            Ok(c) if c == ExitCode::SUCCESS => {}
-            Ok(c) => code = c,
-            Err(Failure::Reported) => code = ExitCode::from(1),
-            Err(Failure::Message(e)) => {
-                eprintln!("error: {}: {e}", m.display());
-                code = ExitCode::from(1);
-            }
+        let c = member(args, offline, &m);
+        if c != ExitCode::SUCCESS {
+            code = c;
         }
     }
     Ok(code)
+}
+
+/// The tests of one member of a workspace: how they ended, with what
+/// stopped them reported under the member's name.
+fn member(args: &TestArgs, offline: bool, m: &Path) -> ExitCode {
+    match run_in(args, offline, Some(m)) {
+        Ok(c) => c,
+        Err(Failure::Reported) => ExitCode::from(1),
+        Err(Failure::Message(e)) => {
+            eprintln!("error: {}: {e}", m.display());
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// The program, with its arguments, that runs what is built for the
@@ -366,6 +404,9 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         return Ok(ExitCode::SUCCESS);
     }
 
+    if !crate::members::await_turn() {
+        return Err(Failure::Reported);
+    }
     let tree = (args.format == Format::Teamcity).then(|| Tree::start(&unit, &tests, &to_run, &ignored));
     let started = std::time::Instant::now();
     let keys_file = out_dir.join("coverage.keys");
