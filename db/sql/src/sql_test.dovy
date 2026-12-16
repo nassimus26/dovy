@@ -6,6 +6,7 @@
 // transaction blocks and savepoints, locking clauses on concurrent
 // sessions, isolation levels, and PostgreSQL's error codes.
 
+import sync.*
 import dovydb.*
 import dovydb_documents
 import fs
@@ -776,5 +777,40 @@ test "a table rewritten by alter table set storage keeps a row a concurrent tran
     assert late.ok() == null
     _ = r.execute("rollback")
     assert q(Session(db), "select id from t order by id") == ["1", "2"]
+    db.close()
+}
+
+test "concurrent updates of one row of a column table each see the last committed row, losing no update" {
+    let db = open("column-updates")
+    let a = Session(db)
+    ok(a, "create table acc (id int primary key, balance int)")
+    ok(a, "insert into acc values (1, 100), (2, 100)")
+    ok(a, "alter table acc set storage = columns")
+    let scope = TaskScope()
+    let errors = Atomic<Int>(0)
+    for w in 0..<8 {
+        scope.spawn {
+            let s = Session(db)
+            for i in 0..<25 {
+                _ = s.execute("begin")
+                let r1 = s.execute("update acc set balance = balance - 1 where id = 1")
+                let r2 = s.execute("select balance from acc where id = 2 for update")
+                let r3 = s.execute("update acc set balance = balance + 1 where id = 2")
+                if r1.ok() == null or r2.ok() == null or r3.ok() == null {
+                    printError("${r1} ${r2} ${r3}")
+                    errors.add(1)
+                    _ = s.execute("rollback")
+                } else {
+                    _ = s.execute("commit")
+                }
+            }
+        }
+    }
+    scope.join()
+    assert errors.load() == 0
+    assert q(a, "select balance from acc order by id") == ["-100", "300"]
+    // An upsert onto a row of a column table changes it.
+    ok(a, "insert into acc values (1, 0) on conflict (id) do update set balance = acc.balance + 1")
+    assert q(a, "select balance from acc where id = 1") == ["-99"]
     db.close()
 }

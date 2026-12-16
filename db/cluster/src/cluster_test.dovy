@@ -417,6 +417,37 @@ test "a range moves to another node with its rows, and the node it left drops th
     stop(r)
 }
 
+test "a move cut short after adding its new replica is finished by the repair, and a split keeps the mark" {
+    let r = ring("move2")
+    let db0 = r.dbs[0]
+    _ = db0.transact<Unit> { t ->
+        t.put(ck("apple"), ck("v-apple"))
+        Ok(Unit)
+    }.must()
+    // Range 1 is on nodes 1 and 2: the move to 3 adds 3, then the node
+    // running it crashes before it takes 1 out.
+    assert r.dbs[1].addReplica(1, 3, 1).must()
+    assert soon { r.dbs.all({ (it.layout().range(1)?.leaving ?? 0) == 1 }) }
+    let half = r.dbs[1].split(1, ck("c")).must() ?? fail("range 1 did not split")
+    assert soon { r.dbs.all({ it.layout().ranges.filter({ d -> d.leaving == 1 }).count == 2 }) }
+    // The repair finishes both halves: three replicas less node 1.
+    _ = r.dbs[1].repair().must()
+    assert soon { r.dbs.all({ it.layout().ranges.filter({ d -> d.id == 1 or d.id == half }).all({ d -> d.replicas == [2, 3] and d.leaving == 0 }) }) }
+    assert soon { cv(r.dbs[2], "apple") == "v-apple" }
+    stop(r)
+}
+
+test "a node drained from a range every other node already holds just leaves it" {
+    let r = ring("drain-extra")
+    // Range 1 on nodes 1 and 2 gains node 3: a move cut short before it
+    // took a replica out.
+    assert r.dbs[0].addReplica(1, 3).must()
+    assert soon { r.dbs.all({ (it.layout().range(1)?.replicas ?? []).count == 3 }) }
+    _ = r.dbs[0].drain(3).must()
+    assert soon { r.dbs.all({ it.layout().rangesOf(3).isEmpty and (it.layout().range(1)?.replicas ?? []) == [1, 2] }) }
+    stop(r)
+}
+
 test "a node that joins takes its share of the ranges, and a node drained holds none" {
     let r = ring("grow4")
     let db0 = r.dbs[0]

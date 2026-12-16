@@ -1231,6 +1231,15 @@ pub shared class ClusterDatabase(
         for n in gone {
             moves += drain(n)?
         }
+        // Moves a crash cut short between adding the new replica and taking
+        // out the old one.
+        for r in layout().ranges {
+            if r.leaving != 0 and r.replicas.contains(r.leaving) and r.replicas.count > 1 {
+                if removeReplica(r.id, r.leaving)? {
+                    moves += 1
+                }
+            }
+        }
         return Ok(moves)
     }
 
@@ -1384,6 +1393,19 @@ pub shared class ClusterDatabase(
                 }
             }
             if best == 0 {
+                // Every live node already holds the range (a move cut short
+                // left it one replica too many): the lost one only leaves.
+                if def.replicas.count > 1 {
+                    match removeReplica(r.id, node) {
+                        Ok(true) -> {
+                            moves += 1
+                        }
+                        Ok(false) -> {}
+                        Err(e) -> {
+                            failed ??= e
+                        }
+                    }
+                }
                 continue
             }
             // A failed move does not stop the others; the first failure is
@@ -1411,17 +1433,28 @@ pub shared class ClusterDatabase(
     // `from` leaves the group and drops its copy. Run from any node.
     pub fun move(range: Int, from: Int, to: Int): Result<Bool, DbError> {
         let def = layout().range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
+        // A move cut short: its new replica is in, only `from` is left to
+        // take out.
+        if def.leaving == from and def.replicas.contains(from) and def.replicas.count > 1 {
+            return removeReplica(range, from)
+        }
         if not def.replicas.contains(from) or def.replicas.contains(to) {
             return Ok(false)
         }
-        addReplica(range, to)?
+        // An earlier move cut short is finished first, so its mark is not
+        // overwritten by this one.
+        let earlier = def.leaving
+        if earlier != 0 and earlier != from and def.replicas.contains(earlier) {
+            _ = removeReplica(range, earlier)?
+        }
+        addReplica(range, to, from)?
         return removeReplica(range, from)
     }
 
     // Give range `range` one more replica, on node `to`: it copies the
     // range from its leader, joins its group, and the range's log records
     // the new replicas.
-    pub fun addReplica(range: Int, to: Int): Result<Bool, DbError> {
+    pub fun addReplica(range: Int, to: Int, leaving: Int = 0): Result<Bool, DbError> {
         let def = layout().range(range) ?? return Err(DbError(DbErrorKind.Schema, "no range $range"))
         if def.replicas.contains(to) {
             return Ok(false)
@@ -1446,7 +1479,7 @@ pub shared class ClusterDatabase(
         next.addAll(def.replicas)
         next.add(to)
         changeVoters(range, next)?
-        recordReplicas(range, next)?
+        recordReplicas(range, next, leaving)?
         _ = refreshLayout(leaders.get(range))
         return Ok(true)
     }
@@ -1466,8 +1499,8 @@ pub shared class ClusterDatabase(
         return Ok(true)
     }
 
-    internal fun recordReplicas(range: Int, next: List<Int>): Result<Unit, DbError> {
-        let entry = RangeEntry(5, replicas = next)
+    internal fun recordReplicas(range: Int, next: List<Int>, leaving: Int = 0): Result<Unit, DbError> {
+        let entry = RangeEntry(5, replicas = next, before = leaving)
         let bytes = callLeader(range, "dovydb.propose", binary.encode(ProposeRequest(range, entry)))?
         let reply = binary.decode<VoteReply>(bytes).ok() ?? return Err(DbError(DbErrorKind.Io, "a reply that does not decode"))
         if not reply.vote {
@@ -2001,8 +2034,8 @@ internal fun applySplit(t: Transaction, range: Int, sp: SplitEntry, version: Int
     if not (t.scan(spans, upTo(spans))?).isEmpty {
         return Ok(false)
     }
-    t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, sp.at, def.replicas, def.gen + 1)))?
-    t.put(boundsKey(sp.newId), binary.encode(RangeDef(sp.newId, sp.at, def.end, def.replicas, def.gen + 1)))?
+    t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, sp.at, def.replicas, def.gen + 1, def.leaving)))?
+    t.put(boundsKey(sp.newId), binary.encode(RangeDef(sp.newId, sp.at, def.end, def.replicas, def.gen + 1, def.leaving)))?
     let mark = ByteBuffer()
     putFixed8(mark, version)
     t.put(baseKey(sp.newId), mark.toBytes())?
@@ -2183,7 +2216,8 @@ internal fun applyIn(t: Transaction, e: RangeEntry, range: Int, index: Int, arch
     if e.kind == 5 {
         let raw = t.get(boundsKey(range))? ?? return Ok(false)
         let def = binary.decode<RangeDef>(raw).ok() ?? return Ok(false)
-        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1)))?
+        // `before` of a replicas entry is the replica a move takes out next.
+        t.put(boundsKey(range), binary.encode(RangeDef(range, def.start, def.end, e.replicas, def.gen + 1, e.before)))?
         return Ok(true)
     }
     if e.kind == 2 {
