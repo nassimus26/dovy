@@ -63,6 +63,20 @@ db.close()
 
 A second Ctrl-C or `SIGTERM` ends the program at once, so a shutdown that hangs can still be stopped. A program that never calls `os.awaitShutdown` or `os.shutdownAsked` ends on the first request, as before.
 
+A service is also told things while it keeps running. `os.signals(Signal.Hangup)` gives the arrivals of `SIGHUP`, which `kill -HUP` and `systemctl reload` send to say "read the configuration again":
+
+```dovy no-run
+let reloads = os.signals(Signal.Hangup)      // from here SIGHUP no longer ends the program
+let reloading = async {
+    while true {
+        reloads.next()                       // parks until the signal comes
+        applySettings(readSettings())
+    }
+}
+```
+
+`Signal.User1` and `Signal.User2` are free for the program's own use, such as reopening its log files after a rotation. An arrival while the last one is being handled is not lost: the next `next()` returns at once. Windows has none of these signals, so there no arrival ever comes.
+
 ## Middleware and JSON bodies
 
 `.use` wraps every request; the last one added is the outermost. A handler decodes its body with `req.json<T>()` and answers with `Response.json(value)`.

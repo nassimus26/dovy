@@ -3226,10 +3226,50 @@ fun main(args: List<String>): Result<Unit, HttpError> {
 }
 "#;
 
+const RELOADING: &str = r#"import os
+import os.{Signal}
+
+fun main() {
+    let reloads = os.signals(Signal.Hangup)
+    let logs = os.signals(Signal.User1)
+    let again = os.signals(Signal.Hangup)
+    print(reloads.arrived())
+    // A time limit ends the wait.
+    print(timeout(50ms) { logs.next() } == null)
+    let reloading = async {
+        var n = 0
+        while true {
+            reloads.next()
+            n += 1
+            print("reload $n")
+            if n == 2 {
+                // An arrival while the program is busy is told next.
+                print("busy")
+                sleep(400ms)
+            }
+        }
+    }
+    let reopening = async {
+        while true {
+            logs.next()
+            print("logs reopened")
+        }
+    }
+    print("ready")
+    let by = os.awaitShutdown()
+    reloading.cancel()
+    reopening.cancel()
+    print(again.arrived())
+    print(again.arrived())
+    print("ended in order")
+}
+"#;
+
 /// Ending in order (chapter 17.12): a program built by either compiler
 /// hears `SIGTERM` and `SIGINT` once it listens and ends by itself, a
 /// second request ends one that hangs, a program that does not listen
-/// ends at the first, and an HTTP server asked to end answers the
+/// ends at the first, a program takes `SIGHUP` and `SIGUSR1` as events
+/// (`os.signals`), and an HTTP server asked to end answers the
 /// request it has.
 #[test]
 fn programs_end_in_order_when_asked() {
@@ -3246,6 +3286,7 @@ fn programs_end_in_order_when_asked() {
     let work = base.join("ending");
     write(&work, "ending.dovy", ENDING);
     write(&work, "serving.dovy", SERVING);
+    write(&work, "reloading.dovy", RELOADING);
     // The runtime `dovyc` links, with the component a server needs.
     let built =
         Command::new(&rust).args(["build", "serving.dovy", "-o", "serving-rust"]).current_dir(&work).output().unwrap();
@@ -3343,6 +3384,39 @@ fn programs_end_in_order_when_asked() {
         reader.read_to_string(&mut seen).unwrap();
         assert_eq!(child.wait().unwrap().signal(), Some(15), "{who} deaf");
         assert_eq!(seen, "ready\n", "{who}");
+
+        // Signals as events: each arrival is told to the fiber that
+        // waits for that signal, one that comes while the program is
+        // busy is told next, an object that did not ask yet still has
+        // its arrival, and the program does not end until it is asked.
+        let reloading = build(who, "reloading");
+        let (mut child, mut reader, mut seen) = started(&reloading, &[], "ready");
+        let mut until = |what: &str, seen: &mut String| {
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0, "{who} ended before `{what}`:\n{seen}");
+                seen.push_str(&line);
+                if line.trim_end() == what {
+                    return;
+                }
+            }
+        };
+        send("HUP", child.id());
+        until("reload 1", &mut seen);
+        send("USR1", child.id());
+        until("logs reopened", &mut seen);
+        send("HUP", child.id());
+        until("busy", &mut seen);
+        send("HUP", child.id());
+        until("reload 3", &mut seen);
+        send("TERM", child.id());
+        until("ended in order", &mut seen);
+        assert_eq!(child.wait().unwrap().code(), Some(0), "{who}: {seen}");
+        assert_eq!(
+            seen,
+            "false\ntrue\nready\nreload 1\nlogs reopened\nreload 2\nbusy\nreload 3\ntrue\nfalse\nended in order\n",
+            "{who}"
+        );
 
         // A server asked to end while it answers: the answer arrives,
         // then the server ends by itself.

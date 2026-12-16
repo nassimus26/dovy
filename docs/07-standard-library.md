@@ -26,7 +26,7 @@ import collections.{Deque, SortedMap}
 |---|---|
 | `sync` | Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques ([thread-safe collections](22-thread-safe-collections.md)) |
 | `fs` | Files and directories, symbolic links and permission bits, the standard streams |
-| `os` | The environment, arguments and processors; other programs run to their end (`os.run`) or started and driven through pipes while they run (`os.start`); the request to end, so a server stops in order (`os.awaitShutdown`, `os.shutdownAsked`) |
+| `os` | The environment, arguments and processors; other programs run to their end (`os.run`) or started and driven through pipes while they run (`os.start`); the request to end, so a server stops in order (`os.awaitShutdown`, `os.shutdownAsked`); `SIGHUP` and the user signals as events (`os.signals(Signal.Hangup).next()`) |
 | `compress`, `archive` | gzip, Zstandard and Brotli in memory; tar archives read, written and unpacked safely, with no external program |
 | `memory` | Memory budgets |
 | `schedule` | Cron expressions and scheduled jobs |
