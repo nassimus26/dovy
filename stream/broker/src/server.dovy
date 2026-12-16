@@ -119,12 +119,13 @@ internal shared class Broker(
     // metadata group's leader in a cluster.
     internal fun coordinates(): Bool {
         let l = link() ?? return true
-        if not l.leads(META_GROUP) {
+        if not l.serves(META_GROUP) {
             return false
         }
         // Coordinating in a new term: the groups as they were stored.
         let term = l.metaTerm()
         if groups.loadedIn() != term {
+            printError("node ${l.id} coordinates groups and transactions from term $term")
             groups.reset(term, loadGroups(db), monotonicMs())
         }
         return true
@@ -133,7 +134,7 @@ internal shared class Broker(
     // Whether this node may serve `p`'s produce and fetch.
     internal fun leads(p: Partition): Bool {
         let l = link() ?? return true
-        return l.leads(p.group)
+        return l.serves(p.group)
     }
 }
 

@@ -40,6 +40,8 @@
 //   quiet groups with one liveness heartbeat per pair of nodes, which
 //   wakes the groups of a node that stops answering.
 
+import fs.{DataSync}
+
 // The kinds of log entries.
 pub enum EntryKind {
     // A command for the program's state machine.
@@ -115,6 +117,10 @@ pub trait LogStore {
     // Drops the entries the snapshot covers.
     fun compact(snapshot: Snapshot)
     fun sync()
+    // A sync of the log's file that other fibers can run, so the logs of
+    // many groups are synced side by side; null when `sync` must be
+    // called (a log in memory).
+    fun dataSync(): DataSync? = null
     // Lets go of what the log holds open, such as its file, once its group
     // no longer runs on this node; the log is not used after. Waiting for
     // the log's last reference to go would keep its file open for as long
@@ -347,6 +353,7 @@ internal const SEQ_PER_TICK = 65536
 // One replica of one Raft group.
 pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, internal config: RaftConfig) {
     var term = 0
+    var termStart = 0
     var vote = 0
     var role = Role.Follower
     var leader = 0
@@ -412,6 +419,9 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
     pub get isLeader: Bool = role == Role.Leader
     pub get currentLeader: Int = leader
     pub get currentTerm: Int = term
+    // While this node leads: the index of the entry that opened its term.
+    // Once applied, every entry an earlier leader committed is applied too.
+    pub get leaderSince: Int = if role == Role.Leader { termStart } else { 0 }
     pub get isQuiet: Bool = quiet
 
     // Whether the leader holds a lease now: reads may be served from its
@@ -749,6 +759,7 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
             progress[n] = p
         }
         pendingConfig = last
+        termStart = last + 1
         appendLocal([Entry(term, last + 1, EntryKind.Noop, Bytes.empty())])
         broadcastAppend()
     }

@@ -353,6 +353,17 @@ internal shared class Replication(
 
     internal fun leads(group: Int): Bool = service.leader(group) == id
 
+    // Whether this node leads `group` and has applied every entry committed
+    // before its term: only then do its answers include all an earlier
+    // leader acknowledged (a new leader's log end must not go back).
+    internal fun serves(group: Int): Bool {
+        if service.leader(group) != id {
+            return false
+        }
+        let need = service.readyAt(group)
+        return need >= 0 and state.appliedOf(group) >= need
+    }
+
     internal fun nodeOf(raft: Int): Node? {
         for p in book.all() {
             if p.id == raft {
@@ -391,7 +402,19 @@ internal shared class Replication(
         var turn = 0
         while __monotonicNanos() - started < limit.nanos {
             if leads(group) {
-                return proposeHere(group, data, limit)
+                let r = proposeHere(group, data, limit)
+                // The book can name this node a moment after it lost the
+                // lead: look for the new leader rather than fail.
+                match r {
+                    Err(e) -> {
+                        if not e.startsWith("not the leader") {
+                            return r
+                        }
+                    }
+                    Ok(_) -> return r
+                }
+                sleep(50ms)
+                continue
             }
             var target = leaderOf(group)
             if target == 0 or target == id {
@@ -461,7 +484,7 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
             }
         }
     }
-    let feed = Channel<Committed>(capacity = 64)
+    let feed = Channel<Committed>(capacity = 4096)
     let service = match RaftService.start(on, id, peers, groups, feed, config, logs = "$dir/raft", join = join, layout = layout, entry = "stream.raft") {
         Ok(s) -> s
         Err(e) -> return Err(StreamError("the node's Raft logs: ${e.message}"))
@@ -474,16 +497,20 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
     // Two appliers: the metadata's entries (offsets, transactions, synced
     // one by one) do not wait behind the partitions' records, nor the
     // records behind them. Each keeps its groups' order. The Raft service
-    // hands entries over without waiting while both keep up.
-    let metaLane = Channel<Committed>(capacity = 256)
-    let partLane = Channel<Committed>(capacity = 64)
+    // hands entries over without ever waiting: while it waits it neither
+    // sends heartbeats nor answers votes, and every group of the node would
+    // lose its leader. A lane that falls behind holds entries the Raft log
+    // holds anyway; producers waiting for their records' outcomes slow
+    // down with it.
+    let metaLane = Channel<Committed>(capacity = LANE_CAPACITY)
+    let partLane = Channel<Committed>(capacity = LANE_CAPACITY)
     scope.spawn {
         while true {
             let c = feed.receive() ?? break
-            if c.group == META_GROUP {
-                metaLane.send(c)
-            } else {
-                partLane.send(c)
+            let lane = if c.group == META_GROUP { metaLane } else { partLane }
+            if not lane.trySend(c) {
+                printError("node $id: an applier is ${LANE_CAPACITY} entries behind")
+                lane.send(c)
             }
         }
         metaLane.close()
@@ -495,6 +522,10 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
 }
 
 // Apply what one lane of committed entries brings, in order.
+// How many committed entries an applier may have waiting before the Raft
+// service waits for it.
+const LANE_CAPACITY: Int = 1000000
+
 internal fun applyLane(b: Broker, link: Replication, state: ClusterState, lane: Channel<Committed>) {
     while true {
         let c = lane.receive() ?? break
