@@ -142,6 +142,19 @@ internal shared class MemberLog() {
         return fresh
     }
 
+    // Notes the nodes the metadata names (voters, replicas) at `now`: one
+    // this node never saw counts as missing from now on, so a node that
+    // died before this one started, or before it restarted, is still
+    // replaced once the grace has passed.
+    internal fun expect(named: List<Int>, now: Int) {
+        for n in named {
+            if not seen.contains(n) {
+                seen.add(n)
+                missing[n] = now
+            }
+        }
+    }
+
     // The nodes missing for `grace` ms or more.
     internal fun lost(now: Int, grace: Int): List<Int> {
         var out: List<Int> = []
@@ -1246,6 +1259,13 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
                 if not link.book.knows(nid) or (link.nodeOf(nid)?.id ?? "") != n.id {
                     link.service.setPeers(link.book.add(RaftPeer(nid, n)))
                 }
+            }
+            if link.slots.ready() {
+                var named = link.service.status(META_GROUP)?.membership?.voters ?? []
+                for g in link.slots.groups() {
+                    named.addAll(link.slots.replicasOf(g))
+                }
+                link.members.expect(named, monotonicMs())
             }
             _ = link.members.look(live, monotonicMs())
             if link.leads(META_GROUP) and link.slots.movingCount() == 0 {

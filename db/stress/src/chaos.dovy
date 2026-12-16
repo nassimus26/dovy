@@ -519,6 +519,7 @@ pub fun clusterChaos(c: ChaosConfig): Report {
                 var views = List<String>()
                 for m in rest {
                     let why = m.db.lastRepairError()
+                    views.add("node ${m.id} groups: ${m.db.describeGroups()}")
                     views.add("node ${m.id} sees " + m.db.layout().ranges.map({ r -> "${r.id}:${r.replicas}" }).join(" ") + (if why != "" { " (its last repair failed: $why)" } else { "" }))
                 }
                 stats.failure("round $round: the ranges of lost node ${victim.id} were not copied back to ${c.factor} replicas (${views.join("; ")})")
@@ -787,7 +788,22 @@ internal fun verify(db: ClusterDatabase, accounts: Int, opening: Int, sent: Map<
         let details = missing.map({ id -> "$id ${sent[id] ?? (0, 0, 0)} ${notes.of(id)}" }).join("; ")
         problems.add("acknowledged transfers with no record: $details; " + (if moved { "their money moved (the record alone was lost: atomicity)" } else if off.isEmpty { "their money did not move (the whole commit was lost: durability)" } else { "balances off: ${off.take(6).join(", ")}" }))
     } else if not off.isEmpty {
-        problems.add("balances disagree with the records: ${off.take(6).join(", ")}")
+        // The acknowledged transfers whose amount is what one account is
+        // off by: the likely ones whose write to that account was lost.
+        var suspects = List<String>()
+        for i in 0..<accounts {
+            let gap = if balances[i] > expect[i] { balances[i] - expect[i] } else { expect[i] - balances[i] }
+            if gap == 0 {
+                continue
+            }
+            for id in acked {
+                let (a, b, amount) = sent[id] ?? (0, 0, 0)
+                if amount == gap and (a == i or b == i) {
+                    suspects.add("transfer $id ($a to $b, $amount): ${notes.of(id)}")
+                }
+            }
+        }
+        problems.add("balances disagree with the records: ${off.take(6).join(", ")}; transfers of that amount: ${suspects.take(8).join("; ")}")
     }
     if total != accounts * opening {
         problems.add("the accounts sum to $total")
