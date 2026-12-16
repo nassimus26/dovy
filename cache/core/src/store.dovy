@@ -201,6 +201,11 @@ pub shared class Store(databases: Int = 16) {
     pub let notices: Notices = Notices()
     pub let monitorFeed: MonitorFeed = MonitorFeed()
     pub let scriptWatch: ScriptWatch = ScriptWatch()
+    // SLOWLOG: the slow commands, oldest first, and the next entry's id.
+    var slowlog: List<SlowEntry> = []
+    var slowId = 0
+    var slowerThan = 10000
+    var slowMax = 128
 
     pub fun clusterMode() {
         inCluster = true
@@ -386,6 +391,17 @@ pub shared class Store(databases: Int = 16) {
                 config[key] = notifyFlagsText(flags)
                 trackingChanged()
                 return OK
+            }
+            "slowlog-log-slower-than" | "slowlog-max-len" -> {
+                let n = value.toInt() ?? return err("CONFIG SET failed (possibly related to argument '$key') - argument couldn't be parsed into an integer")
+                if key == "slowlog-max-len" {
+                    slowMax = max(n, 0)
+                    while slowlog.count > slowMax {
+                        slowlog.removeAt(0)
+                    }
+                } else {
+                    slowerThan = n
+                }
             }
             "busy-reply-threshold" | "lua-time-limit" -> {
                 let n = value.toInt() ?? return err("CONFIG SET failed (possibly related to argument '$key') - argument couldn't be parsed into an integer")
@@ -702,6 +718,10 @@ pub shared class Store(databases: Int = 16) {
         let failed = isError(reply)
         if failed {
             countError(reply)
+        }
+        let micros = (__monotonicNanos() - t0) / 1000
+        if not waiting and not spec.has("skip_slowlog") {
+            noteSlow(a, micros)
         }
         if not waiting or not rerun {
             countCommand(name, if rerun { 0 } else { 1 }, (__monotonicNanos() - t0) / 1000, 0, if failed { 1 } else { 0 })
@@ -1323,10 +1343,43 @@ pub shared class Store(databases: Int = 16) {
         }
     }
 
+    fun noteSlow(a: List<Bytes>, micros: Int) {
+        if slowerThan < 0 or micros < slowerThan or slowMax == 0 {
+            return
+        }
+        slowlog.add(SlowEntry(slowId, nowMillis() / 1000, micros, slowArgs(a), "", ""))
+        slowId += 1
+        if slowlog.count > slowMax {
+            slowlog.removeAt(0)
+        }
+    }
+
     fun slowlogCommand(a: List<Bytes>): Reply = match word(a[1]) {
-        "GET" -> Reply.Array([])
-        "LEN" -> Reply.Integer(0)
-        "RESET" -> OK
+        "GET" -> {
+            var n = 10
+            if a.count > 2 {
+                n = parseInt(a[2]) ?? return err("count should be greater than or equal to -1")
+                if n < -1 {
+                    return err("count should be greater than or equal to -1")
+                }
+            }
+            if n == -1 or n > slowlog.count {
+                n = slowlog.count
+            }
+            var out: List<Reply> = []
+            var i = slowlog.count - 1
+            while out.count < n and i >= 0 {
+                let e = slowlog[i]
+                out.add(Reply.Array([Reply.Integer(e.id), Reply.Integer(e.at), Reply.Integer(e.micros), Reply.Array(e.args.map { Reply.Bulk(it) }), bulkText(e.addr), bulkText(e.name)]))
+                i -= 1
+            }
+            Reply.Array(out)
+        }
+        "LEN" -> Reply.Integer(slowlog.count)
+        "RESET" -> {
+            slowlog = []
+            OK
+        }
         else -> bulks(["SLOWLOG <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "GET [<count>]", "LEN", "RESET", "HELP"].map { it.bytes() })
     }
 
@@ -1347,7 +1400,6 @@ pub shared class Store(databases: Int = 16) {
     ])
 
     @ParksLocked
-
     fun functionCommand(a: List<Bytes>, engine: LuaEngine?): Reply {
         match word(a[1]) {
             "LIST" -> {
@@ -1768,3 +1820,24 @@ internal fun isWrongTypeReply(r: Reply): Bool = match r {
 internal value Waiter(ticket: Int, signal: Channel<Bool>)
 
 internal value CommandStat(calls: Int, usec: Int, rejected: Int, failed: Int)
+
+// A SLOWLOG entry: its id, when it ran (seconds), for how long
+// (microseconds), the command (at most 32 words of at most 128 bytes, as
+// Redis keeps it), and the client's address and name.
+internal value SlowEntry(id: Int, at: Int, micros: Int, args: List<Bytes>, addr: String, name: String)
+
+internal fun slowArgs(a: List<Bytes>): List<Bytes> {
+    var out: List<Bytes> = []
+    for (i, w) in a.indexed() {
+        if i == 31 and a.count > 32 {
+            out.add("... (${a.count - 31} more arguments)".bytes())
+            break
+        }
+        if w.count > 128 {
+            out.add(w.take(128) + "... (${w.count - 128} more bytes)".bytes())
+        } else {
+            out.add(w)
+        }
+    }
+    return out
+}

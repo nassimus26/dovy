@@ -29,7 +29,7 @@ Dovy-Cache, step 5.2 of the [roadmap](../../spec/roadmap.md), is about 95% done 
 
 Redis 7.4.0's suite, run against one node (`./runtest --host 127.0.0.1 --port 7379 --single unit/type/X`, without the tests that need `DEBUG`, replicas or a local server process): strings, counters, sorted sets, streams, geo (64) and `BITFIELD` (18) pass every test; lists 246 of 248; sets 113 of 115; hashes 73 of 75.
 
-redis-py 8.2.1's own suite (its cluster run, `--redis-cluster-nodes 3`), against three `dovy-cache` nodes on 2026-12-16: 958 tests pass, 46 fail (857 passed before Lua, `ACL`, client-side caching and TLS came). Against one node: 956 pass, 50 fail. Since then, keyspace notifications (`notify-keyspace-events`; redis-py's cluster tests of them pass), `MONITOR` and the `CLIENT KILL` filters came, and their redis-py tests pass. What still fails: the key specifications `COMMAND` reports for commands with movable keys, `SLOWLOG` contents, `CLUSTER LINKS` and `REPLICATE`, Sentinel, and a few error mappings of the client's connection tests.
+redis-py 8.2.1's own suite (its cluster run, `--redis-cluster-nodes 3`), against three `dovy-cache` nodes on 2026-12-16: 958 tests pass, 46 fail (857 passed before Lua, `ACL`, client-side caching and TLS came). Against one node: 956 pass, 50 fail. Since then, keyspace notifications (`notify-keyspace-events`; redis-py's cluster tests of them pass), `MONITOR` and the `CLIENT KILL` filters came, and their redis-py tests pass. What still fails: the key specifications `COMMAND` reports for commands with movable keys, `CLUSTER LINKS` and `REPLICATE`, Sentinel, and a few error mappings of the client's connection tests.
 
 Not supported: TLS 1.2 and client certificates.
 
