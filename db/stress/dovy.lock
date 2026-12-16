@@ -5,6 +5,10 @@ name     = "dovydb"
 source   = "path+../core"
 
 [[package]]
+name     = "dovydb_cluster"
+source   = "path+../cluster"
+
+[[package]]
 name     = "dovydb_documents"
 source   = "path+../documents"
 

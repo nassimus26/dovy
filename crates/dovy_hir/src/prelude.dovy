@@ -5181,6 +5181,13 @@ fun __hex(n: Int): String = intrinsic()
 /// what a wrapping annotation records (`call.argument`).
 pub annotation Hidden on Field, Parameter
 
+/// An `Int` parameter, with a default, that a call leaving it out fills
+/// with the call's site: a number that tells this call apart from every
+/// other call in the calling function, the same each time the program is
+/// built (13.2). User interfaces use it to give each call its identity
+/// (30.2).
+pub annotation CallSite on Parameter
+
 /// What a wrapping annotation (chapter 13.6) knows of the function it
 /// wraps, when the program runs: `target.name` inside `target.wrap { }`.
 pub value WrapTarget(pub name: String, pub qualifiedName: String, pub params: List<String>)

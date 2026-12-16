@@ -8,9 +8,14 @@
 internal fun win(): Window = currentWindow.get() ?? fail("a component is called outside a window")
 
 /// A run of text.
-pub fun Text(text: String, style: Type = Type.Body, modifier: Modifier = Modifier.NONE) {
+pub fun Text(
+    text: String,
+    style: Type = Type.Body,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
     let w = win()
-    let e = w.emit(K_TEXT, modifier)
+    let e = w.emit(K_TEXT, modifier, site)
     let st = style.style()
     let p = w.texts.find(w.arena.props[Int(e)])
     if p == null {
@@ -28,10 +33,11 @@ pub fun Button(
     enabled: Bool = true,
     role: ButtonRole = ButtonRole.Normal,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
     onClick: () -> Unit,
 ) {
     let w = win()
-    let e = w.emit(K_BUTTON, modifier)
+    let e = w.emit(K_BUTTON, modifier, site)
     let p = w.buttons.find(w.arena.props[Int(e)])
     if p == null {
         w.arena.props[Int(e)] = w.buttons.put(ButtonProps(label, enabled, role, onClick))
@@ -51,8 +57,9 @@ pub fun TextField(
     label: String,
     enabled: Bool = true,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
 ) {
-    field(value, label, false, enabled, modifier)
+    field(value, label, false, enabled, modifier, site)
 }
 
 /// A text field whose text is not shown, and is never readable through a
@@ -62,8 +69,9 @@ pub fun SecureField(
     label: String,
     enabled: Bool = true,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
 ) {
-    field(value, label, true, enabled, modifier)
+    field(value, label, true, enabled, modifier, site)
 }
 
 internal fun field(
@@ -72,9 +80,10 @@ internal fun field(
     secure: Bool,
     enabled: Bool,
     modifier: Modifier,
+    site: Int,
 ) {
     let w = win()
-    let e = w.emit(K_FIELD, modifier)
+    let e = w.emit(K_FIELD, modifier, site)
     let p = w.fields.find(w.arena.props[Int(e)])
     if p == null {
         w.arena.props[Int(e)] = w.fields.put(FieldProps(value, label, secure, enabled))
@@ -93,9 +102,10 @@ pub fun Checkbox(
     label: String,
     enabled: Bool = true,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
 ) {
     let w = win()
-    let e = w.emit(K_CHECK, modifier)
+    let e = w.emit(K_CHECK, modifier, site)
     let p = w.checks.find(w.arena.props[Int(e)])
     if p == null {
         w.arena.props[Int(e)] = w.checks.put(CheckProps(value, label, enabled))
@@ -109,13 +119,20 @@ pub fun Checkbox(
 
 /// Empty space; with `Modifier.weight` it takes what a row or column
 /// leaves.
-pub fun Spacer(modifier: Modifier = Modifier.NONE) {
-    win().emit(K_SPACER, modifier)
+pub fun Spacer(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0) {
+    win().emit(K_SPACER, modifier, site)
 }
 
-internal fun line(kind: u16, gap: Dp, align: Align, modifier: Modifier, content: () -> Unit) {
+internal fun line(
+    kind: u16,
+    gap: Dp,
+    align: Align,
+    modifier: Modifier,
+    site: Int,
+    content: () -> Unit,
+) {
     let w = win()
-    let e = w.emit(kind, modifier)
+    let e = w.emit(kind, modifier, site)
     let p = w.lines.find(w.arena.props[Int(e)])
     if p == null {
         w.arena.props[Int(e)] = w.lines.put(LineProps(gap.v, align, gap.v))
@@ -134,9 +151,10 @@ pub fun Row(
     gap: Dp = 0.dp,
     align: Align = Align.Start,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
     content: () -> Unit,
 ) {
-    line(K_ROW, gap, align, modifier, content)
+    line(K_ROW, gap, align, modifier, site, content)
 }
 
 /// Children one under the other; arrows Up and Down move focus along it.
@@ -144,24 +162,35 @@ pub fun Column(
     gap: Dp = 0.dp,
     align: Align = Align.Start,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
     content: () -> Unit,
 ) {
-    line(K_COLUMN, gap, align, modifier, content)
+    line(K_COLUMN, gap, align, modifier, site, content)
 }
 
 /// Children on top of each other, the last on top.
-pub fun Stack(align: Align = Align.Start, modifier: Modifier = Modifier.NONE, content: () -> Unit) {
-    line(K_STACK, 0.dp, align, modifier, content)
+pub fun Stack(
+    align: Align = Align.Start,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    line(K_STACK, 0.dp, align, modifier, site, content)
 }
 
 /// Children left to right, wrapping into lines.
-pub fun Flow(gap: Dp = 0.dp, modifier: Modifier = Modifier.NONE, content: () -> Unit) {
-    line(K_FLOW, gap, Align.Start, modifier, content)
+pub fun Flow(
+    gap: Dp = 0.dp,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    line(K_FLOW, gap, Align.Start, modifier, site, content)
 }
 
 /// A container with no layout of its own: its children are stacked.
-pub fun Box(modifier: Modifier = Modifier.NONE, content: () -> Unit) {
-    line(K_BOX, 0.dp, Align.Start, modifier, content)
+pub fun Box(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0, content: () -> Unit) {
+    line(K_BOX, 0.dp, Align.Start, modifier, site, content)
 }
 
 /// Children in columns of fixed, fraction or automatic size; arrows move
@@ -171,10 +200,11 @@ pub fun Grid(
     gap: Dp = 0.dp,
     rowGap: Dp = 0.dp,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
     content: () -> Unit,
 ) {
     let w = win()
-    let e = w.emit(K_GRID, modifier)
+    let e = w.emit(K_GRID, modifier, site)
     let p = w.grids.find(w.arena.props[Int(e)])
     if p == null {
         w.arena.props[Int(e)] = w.grids.put(GridProps(columns, gap.v, rowGap.v))
@@ -189,9 +219,14 @@ pub fun Grid(
 }
 
 /// Content larger than the space given, scrolled.
-pub fun Scroll(vertical: Bool = true, modifier: Modifier = Modifier.NONE, content: () -> Unit) {
+pub fun Scroll(
+    vertical: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
     let w = win()
-    let e = w.emit(K_SCROLL, modifier)
+    let e = w.emit(K_SCROLL, modifier, site)
     if w.scrolls.find(w.arena.props[Int(e)]) == null {
         w.arena.props[Int(e)] = w.scrolls.put(ScrollProps(vertical, 0))
     } else {
@@ -207,10 +242,11 @@ pub fun Split(
     ratio: f32 = 0.5,
     vertical: Bool = false,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
     content: () -> Unit,
 ) {
     let w = win()
-    let e = w.emit(K_SPLIT, modifier)
+    let e = w.emit(K_SPLIT, modifier, site)
     let p = w.splits.find(w.arena.props[Int(e)])
     if p == null {
         w.arena.props[Int(e)] = w.splits.put(SplitProps(ratio, vertical))
@@ -230,10 +266,11 @@ pub fun FocusGroup(
     tab: Tab = Tab.Each,
     directional: Directional = Directional.Structural,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
     content: () -> Unit,
 ) {
     let w = win()
-    let e = w.emit(K_GROUP, modifier)
+    let e = w.emit(K_GROUP, modifier, site)
     let p = w.groups.find(w.arena.props[Int(e)])
     if p == null {
         w.arena.props[Int(e)] = w.groups.put(GroupProps(tab, directional))
@@ -249,9 +286,13 @@ pub fun FocusGroup(
 /// Chooses a layout by the space it is given, not by the screen (30.4):
 /// its content runs again, in the same frame, when the size class of that
 /// space changes.
-pub fun Adaptive(modifier: Modifier = Modifier.NONE, content: (AdaptiveSize) -> Unit) {
+pub fun Adaptive(
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: (AdaptiveSize) -> Unit,
+) {
     let w = win()
-    let e = w.emit(K_ADAPTIVE, modifier)
+    let e = w.emit(K_ADAPTIVE, modifier, site)
     var p = w.adaptives.find(w.arena.props[Int(e)])
     if p == null {
         let st =
@@ -274,10 +315,11 @@ pub fun Dialog(
     title: String,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
     content: () -> Unit,
 ) {
     let w = win()
-    let e = w.emit(K_DIALOG, modifier)
+    let e = w.emit(K_DIALOG, modifier, site)
     let p = w.dialogs.find(w.arena.props[Int(e)])
     if p == null {
         w.arena.props[Int(e)] = w.dialogs.put(DialogProps(title, onDismiss))
