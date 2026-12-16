@@ -536,7 +536,9 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     let root = find_root(&path)?;
     let graph = graph(&root, deps)?;
     dovy_hir::inject::set_default_profile(graph.packages[0].manifest.inject_profile.clone());
-    dovy_hir::facts::use_manifest(&graph.packages[0].manifest.features)?;
+    let (asked, no_default) = dovy_hir::facts::asked();
+    let features = dovy_pkg::features::of_graph(&graph, &asked, no_default)?;
+    dovy_hir::facts::set_features(features[0].clone());
     let name = package_name(&graph.packages[0].manifest.name);
 
     let src = root.join("src");
@@ -587,6 +589,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
             name: package_name(&p.manifest.name),
             migrated: p.manifest.migrated,
             python_module: i == 0 && p.manifest.lib_type.as_deref() == Some("python"),
+            features: features[i].clone(),
         });
     }
     let out_dir = match cross_dir(triple) {
@@ -680,6 +683,9 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             p.manifest.name
         ));
     }
+    // The file itself has the features the command line names; its
+    // dependencies those it asks of them.
+    let features = dovy_pkg::features::of_graph(&graph, &[], false).map_err(|e| format!("{shown}: {e}"))?;
     unit.file_scope = vec![0];
     for (i, p) in graph.packages.iter().enumerate() {
         if i > 0 {
@@ -694,6 +700,7 @@ fn add_script_dependencies(unit: &mut Unit, path: &Path, triple: &str, deps: &De
             name: package_name(&p.manifest.name),
             migrated: p.manifest.migrated,
             python_module: false,
+            features: features[i].clone(),
         });
     }
     unit.c_libs = c_libraries_locked(&Pins::File(&lock_path), &graph, triple, &opts)?;

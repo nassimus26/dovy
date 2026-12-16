@@ -392,3 +392,23 @@ test "the bill of materials writes dates, package URLs and sorted members" {
     assert packageUrl("git+https://example.org/acme/orm", "1.0.0") == null
     assert JsonFields().text("b", "1").put("a", JsonValue.Integer(2)).text("b", "3").build().show() == "{\"a\":2,\"b\":\"3\"}"
 }
+
+test "a feature enables what it lists, as features.rs has it" {
+    let table: List<(String, List<String>)> = [
+        ("default", ["json"]),
+        ("json", []),
+        ("search", ["json", "metrics/tracing", "db/pool"]),
+        ("fast", []),
+    ]
+    let set = featureClosure(table, ["search"], true, "").orFail("features")
+    assert set.own == ["json", "search"]
+    assert set.theirs == [("db", "pool"), ("metrics", "tracing")]
+    assert featureClosure(table, [], false, "").orFail("features").own.isEmpty
+    assert featureClosure(table, [], true, "").orFail("features").own == ["json"]
+    assert featureClosure(table, ["nope"], true, "the package `http`") == Err("the package `http` has no feature `nope`; its features are json, search, fast")
+    assert featureClosure([], ["nope"], true, "the package `http`") == Err("the package `http` has no feature `nope`: it declares none")
+    assert isFeatureName("pool-2") and not isFeatureName("2x") and not isFeatureName("") and not isFeatureName("a b")
+    let asks = parseManifest("[package]\nname = \"a\"\n[features]\nfast = [\"pg/tls\"]\n[dependencies]\npg = { path = \"../pg\", features = [\"pool\"], default-features = false }\n", "/p").orFail("features")
+    assert asks.dependencies[0].features == ["pool"] and not asks.dependencies[0].defaultFeatures
+    assert parseManifest("[package]\nname = \"a\"\n[features]\nfast = [\"db/tls\"]\n", "/p").ok() == null
+}

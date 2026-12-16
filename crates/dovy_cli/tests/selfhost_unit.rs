@@ -4065,6 +4065,212 @@ fn dovyc_runs_tasks_and_watches_runs_as_dovy_does() {
 /// reported with their line, the build of a script is kept between runs
 /// and made again when the script or a dependency changes, and `fmt`
 /// formats a file with statements at its top.
+/// Features of dependencies (chapter 12.7): each package of a build has
+/// its own features, chosen by the packages that depend on it, and both
+/// compilers choose, report and rebuild alike.
+#[test]
+fn dovyc_gives_dependencies_their_features_as_dovy_does() {
+    if !cfg!(unix) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let exe = dovyc(&base);
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_dovy"));
+    let hello = base.join("runtime");
+    write(&hello, "plain.dovy", "fun main() {\n    print(1)\n}\n");
+    let built = Command::new(&rust).args(["build", "plain.dovy"]).current_dir(&hello).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let app_manifest = |features: &str, lib: &str| {
+        format!(
+            "[package]\nname = \"app\"\n\n[features]\n{features}\n\n[dependencies]\nlib = {{ path = \"../lib\"{lib} }}\n\
+             mid = {{ path = \"../mid\" }}\n"
+        )
+    };
+    let usual = app_manifest("web = [\"lib/tls\"]\nextra = []", ", default-features = false");
+    for who in ["rust", "dovyc"] {
+        let work = base.join(format!("by-{who}"));
+        write(&work, "app/dovy.toml", &usual);
+        write(
+            &work,
+            "app/src/main.dovy",
+            "import lib.summary\nimport mid.viaMid\n\nconst WEB: Bool = Feature.enabled(\"web\")\n\
+             const TLS: Bool = Feature.enabled(\"tls\")\n\nfun main() {\n    print(summary())\n    print(viaMid())\n    \
+             print(\"app: web=$WEB tls=$TLS\")\n}\n\ntest \"the web brings tls\" {\n    \
+             assert summary().contains(\"tls\") == WEB\n}\n",
+        );
+        write(
+            &work,
+            "lib/dovy.toml",
+            "[package]\nname = \"lib\"\n\n[features]\ndefault = [\"json\"]\njson = []\ntls = [\"fast\"]\nfast = []\nslow = []\n",
+        );
+        write(
+            &work,
+            "lib/src/lib.dovy",
+            "@When(feature = \"tls\")\npub fun secure(): String = \"tls\"\n\n@When(not feature(\"tls\"))\n\
+             pub fun secure(): String = \"plain\"\n\nconst JSON: Bool = Feature.enabled(\"json\")\n\
+             const FAST: Bool = Feature.enabled(\"fast\")\nconst SLOW: Bool = Feature.enabled(\"slow\")\n\
+             const WEB: Bool = Feature.enabled(\"web\")\n\n\
+             pub fun summary(): String = \"lib: ${secure()} json=$JSON fast=$FAST slow=$SLOW web=$WEB\"\n",
+        );
+        write(
+            &work,
+            "mid/dovy.toml",
+            "[package]\nname = \"mid\"\n\n[dependencies]\nlib = { path = \"../lib\", features = [\"fast\"] }\n",
+        );
+        write(
+            &work,
+            "mid/src/lib.dovy",
+            "import lib.summary\n\npub fun viaMid(): String = \"mid sees \" + summary()\n",
+        );
+        write(
+            &work,
+            "alone/dovy.toml",
+            "[package]\nname = \"alone\"\n\n[dependencies]\nlib = { path = \"../lib\", default-features = false }\n",
+        );
+        write(&work, "alone/src/main.dovy", "import lib.summary\n\nfun main() {\n    print(summary())\n}\n");
+        write(
+            &work,
+            "script.dovy",
+            "//! dep: lib = { path = \"lib\", features = [\"slow\"], default-features = false }\nimport lib.summary\n\n\
+             print(summary())\n",
+        );
+        write(&work, "fresh/dovy.toml", "[package]\nname = \"fresh\"\n");
+        write(&work, "fresh/src/main.dovy", "fun main() {}\n");
+    }
+    let run = |who: &str, sub: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let mut cmd = if who == "rust" {
+            Command::new(&rust)
+        } else {
+            let mut c = Command::new(&exe);
+            c.env("DOVY_STD", root().join("std"))
+                .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+                .env("DOVY_RUNTIME_DIR", hello.join(".dovy-build"));
+            c
+        };
+        let work = base.join(format!("by-{who}"));
+        let out = cmd
+            .current_dir(work.join(sub))
+            .env("NO_COLOR", "1")
+            .env("DOVY_HOME", base.join(format!("home-{who}")))
+            .args(args)
+            .output()
+            .unwrap();
+        let home = work.display().to_string();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).replace(&home, "WORK"),
+            String::from_utf8_lossy(&out.stderr).replace(&home, "WORK"),
+        )
+    };
+    let same = |sub: &str, args: &[&str]| -> (Option<i32>, String, String) {
+        let a = run("rust", sub, args);
+        let b = run("dovyc", sub, args);
+        assert_eq!(a, b, "`{}` in {sub:?} by dovy, then by dovyc", args.join(" "));
+        b
+    };
+    let said = |sub: &str, args: &[&str]| -> String {
+        let (status, out, err) = same(sub, args);
+        assert_eq!(status, Some(0), "`{}` in {sub:?}: {err}", args.join(" "));
+        out
+    };
+    let refused = |sub: &str, args: &[&str]| -> String {
+        let (status, _, err) = same(sub, args);
+        assert_eq!(status, Some(1), "`{}` in {sub:?}: {err}", args.join(" "));
+        err
+    };
+    let set = |manifest: &str| {
+        for who in ["rust", "dovyc"] {
+            write(&base.join(format!("by-{who}")), "app/dovy.toml", manifest);
+        }
+    };
+
+    // `mid` asks `lib` for `fast` and its defaults; the application asks
+    // for neither, and `lib` is built once, with what both ask for. A
+    // package reads its own features: `web` is the application's.
+    assert_eq!(
+        said("app", &["run"]),
+        "lib: plain json=true fast=true slow=false web=false\nmid sees lib: plain json=true fast=true slow=false web=false\n\
+         app: web=false tls=false\n"
+    );
+    // A feature of the application enables one of `lib`; the build kept
+    // from the run before is not taken for this one.
+    let web = "lib: tls json=true fast=true slow=false web=false\nmid sees lib: tls json=true fast=true slow=false web=false\n\
+               app: web=true tls=false\n";
+    assert_eq!(said("app", &["--features", "web", "run"]), web);
+    assert_eq!(said("app", &["run", "--features=web,extra", "--no-default-features"]), web);
+    // The test compares `lib` as built with the application's choice.
+    for who in ["rust", "dovyc"] {
+        for args in [&["test", "--features", "web"][..], &["test"]] {
+            let (status, _, err) = run(who, "app", args);
+            assert!(status == Some(0) && err.contains("1 passed, 0 failed"), "{who} {args:?}: {err}");
+        }
+    }
+    same("app", &["check", "--features", "web"]);
+    // Alone, `default-features = false` leaves the defaults out; so do
+    // the dependency lines of a script.
+    assert_eq!(said("alone", &["run"]), "lib: plain json=false fast=false slow=false web=false\n");
+    assert_eq!(said("", &["run", "script.dovy"]), "lib: plain json=false fast=false slow=true web=false\n");
+
+    // What cannot be: a feature nobody declares, at each place it can be
+    // asked for, and entries that are not lists of names.
+    assert_eq!(
+        refused("app", &["--features", "nope", "run"]),
+        "error: the feature `nope` is not declared in [features]; the features are extra, web\n"
+    );
+    set(&app_manifest("web = [\"lib/nope\"]", ""));
+    // A feature left off asks nothing.
+    said("app", &["build"]);
+    assert_eq!(
+        refused("app", &["build", "--features", "web"]),
+        "error: the package `lib` has no feature `nope`; its features are fast, json, slow, tls\n"
+    );
+    set(&app_manifest("web = []", ", features = [\"zip\"]"));
+    assert!(refused("app", &["build"]).contains("the package `lib` has no feature `zip`; its features are"));
+    set(&app_manifest("web = [\"libx/tls\"]", ""));
+    assert_eq!(
+        refused("app", &["build"]),
+        "error: [features] web: `libx/tls` names a feature of `libx`, which is not a dependency of this package\n"
+    );
+    set(&app_manifest("web = [\"tls\"]", ""));
+    assert_eq!(
+        refused("app", &["build"]),
+        "error: [features] web: `tls` is not a feature of this package; declare it with `tls = []`\n"
+    );
+    set(&app_manifest("web = [\"lib/t s\"]", ""));
+    assert!(refused("app", &["build"]).contains("`t s` in `lib/t s` is not the name of a feature"));
+    for (entry, said) in [
+        (", features = \"tls\"", "dependency `lib`: `features` must be a list like `[\"tls\"]`"),
+        (", features = [3]", "dependency `lib`: `features` lists names as strings"),
+        (", features = [\"a b\"]", "dependency `lib`: `a b` is not the name of a feature"),
+        (", default-features = 1", "dependency `lib`: `default-features` is `true` or `false`"),
+    ] {
+        set(&app_manifest("web = []", entry));
+        assert_eq!(refused("app", &["build"]), format!("error: {said}\n"), "{entry}");
+    }
+    let mid = "[package]\nname = \"mid\"\n\n[dependencies]\nlib = { path = \"../lib\", features = [\"quick\"] }\n";
+    for who in ["rust", "dovyc"] {
+        write(&base.join(format!("by-{who}")), "mid/dovy.toml", mid);
+    }
+    set(&usual);
+    assert!(refused("app", &["build"]).contains("the package `lib` has no feature `quick`"));
+
+    // `dovy add` writes the features asked of what it adds, wherever
+    // `--features` stands on the line.
+    same("fresh", &["add", "--path", "../lib", "--features", "tls,fast"]);
+    same("fresh", &["--features", "slow", "add", "--path", "../mid", "--name", "middle"]);
+    let manifests: Vec<String> = ["rust", "dovyc"]
+        .iter()
+        .map(|who| std::fs::read_to_string(base.join(format!("by-{who}/fresh/dovy.toml"))).unwrap())
+        .collect();
+    assert_eq!(manifests[0], manifests[1]);
+    assert_eq!(
+        manifests[0],
+        "[package]\nname = \"fresh\"\n\n[dependencies]\nlib = { path = \"../lib\", features = [\"tls\", \"fast\"] }\n\
+         middle = { path = \"../mid\", features = [\"slow\"] }\n"
+    );
+}
+
 #[test]
 fn dovyc_runs_scripts_with_dependencies_as_dovy_does() {
     if !cfg!(unix) {

@@ -93,6 +93,27 @@ In a [workspace](../spec/12-modules-and-packages.md#126-workspaces), several pro
 | `dovy fetch` | Downloads everything locked, for offline work (`--offline` then uses only the cache) |
 | `dovy vendor` | Copies every dependency's source into `vendor/` |
 
+## Optional parts of a library
+
+A library can keep parts of itself optional, as *features* named in its `dovy.toml`, so a program pays only for what it uses. You ask for them where you declare the dependency:
+
+```toml
+[dependencies]
+postgres = { version = "0.9", features = ["tls"] }         # what it enables by default, and `tls`
+json     = { version = "1.4", default-features = false }   # only what you ask for
+```
+
+`dovy add postgres --features tls` writes the first line. In the library, the optional code sits behind `@When(feature = "tls")`, and its manifest declares the feature:
+
+```toml
+[features]
+default = ["pool"]
+pool = []
+tls = []
+```
+
+A library is compiled once for the whole program, with every feature that any package asks of it. Asking for a feature it does not have is an error that lists the ones it has.
+
 ## Libraries from other languages
 
 Dovy calls C, Python and Java libraries directly, and `dovy.toml` declares them in their own sections. `dovy` resolves and pins them in the same lock file:

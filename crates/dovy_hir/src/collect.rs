@@ -1610,6 +1610,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     // (chapters 24.5 and 24.6).
     let written: Vec<usize> = files.iter().map(|p| usize::from(p.syntax().text_range().end())).collect();
     // What `@When` leaves out of this build (chapter 12.7).
+    crate::facts::set_projects(layout.file_scope, layout.scopes);
     let (kept, when_errors) =
         crate::when::without_excluded(files, &crate::when::Build::current(layout.tests.is_some()));
     let files: &[Parse] = kept.as_deref().unwrap_or(files);
