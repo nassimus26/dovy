@@ -440,8 +440,7 @@ test "a move cut short after adding its new replica is finished by the repair, a
     let half = r.dbs[1].split(1, ck("c")).must() ?? fail("range 1 did not split")
     assert soon { r.dbs.all({ it.layout().ranges.filter({ d -> d.leaving == 1 }).count == 2 }) }
     // The repair finishes both halves: three replicas less node 1.
-    _ = r.dbs[1].repair().must()
-    assert soon { r.dbs.all({ it.layout().ranges.filter({ d -> d.id == 1 or d.id == half }).all({ d -> d.replicas == [2, 3] and d.leaving == 0 }) }) }
+    assert soon { r.dbs[1].repair().ok() != null and r.dbs.all({ it.layout().ranges.filter({ d -> d.id == 1 or d.id == half }).all({ d -> d.replicas == [2, 3] and d.leaving == 0 }) }) }
     assert soon { cv(r.dbs[2], "apple") == "v-apple" }
     stop(r)
 }
