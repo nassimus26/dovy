@@ -712,10 +712,25 @@ pub fun cmdXInfo(c: Cx, a: List<Bytes>): Reply {
         "STREAM" -> {
             let first = x.firstEntry
             let last = x.lastEntry
+            if a.count > 3 {
+                if word(a[3]) != "FULL" {
+                    return syntaxError()
+                }
+                var count = 10
+                if a.count == 6 and word(a[4]) == "COUNT" {
+                    count = parseInt(a[5]) ?? return notInteger()
+                    if count < 0 {
+                        count = 10
+                    }
+                } else if a.count != 4 {
+                    return syntaxError()
+                }
+                return streamFull(c, x, count)
+            }
             return Reply.MapReply([
                 (bulkText("length"), Reply.Integer(x.count)),
-                (bulkText("radix-tree-keys"), Reply.Integer(max(1, x.count / 100))),
-                (bulkText("radix-tree-nodes"), Reply.Integer(max(2, x.count / 50))),
+                (bulkText("radix-tree-keys"), Reply.Integer(x.nodeCount)),
+                (bulkText("radix-tree-nodes"), Reply.Integer(max(2, x.nodeCount * 2))),
                 (bulkText("last-generated-id"), Reply.Bulk(idText(x.lastId))),
                 (bulkText("max-deleted-entry-id"), Reply.Bulk(idText(x.maxDeletedId))),
                 (bulkText("entries-added"), Reply.Integer(x.entriesAdded)),
@@ -808,4 +823,55 @@ pub fun lastIdOf(c: Cx, k: Bytes): StreamId {
     let o = c.db.peek(k, c.now) ?? return ZERO_ID
     let x = asStream(o) ?? return ZERO_ID
     return x.lastId
+}
+
+// `XINFO STREAM key FULL [COUNT n]`: the stream with its entries, groups,
+// pending entries and consumers, at most `count` of each list (0 for all).
+fun streamFull(c: Cx, x: StreamObj, count: Int): Reply {
+    let first = x.firstEntry
+    let entries = x.range(ZERO_ID, MAX_ID, count, false)
+    var groups: List<Reply> = []
+    for (name, g) in x.groups() {
+        var pel = g.allPending()
+        let pelCount = pel.count
+        if count > 0 and pel.count > count {
+            pel = pel.slice(0, count)
+        }
+        var consumers: List<Reply> = []
+        for (cname, info, n) in g.consumerList() {
+            var own: List<Reply> = []
+            for (id, p) in g.allPending() {
+                if p.consumer == cname and (count == 0 or own.count < count) {
+                    own.add(Reply.Array([Reply.Bulk(idText(id)), Reply.Integer(p.delivered), Reply.Integer(p.deliveries)]))
+                }
+            }
+            consumers.add(Reply.MapReply([
+                (bulkText("name"), Reply.Bulk(cname)),
+                (bulkText("seen-time"), Reply.Integer(info.seen)),
+                (bulkText("active-time"), Reply.Integer(info.active)),
+                (bulkText("pel-count"), Reply.Integer(n)),
+                (bulkText("pending"), Reply.Array(own)),
+            ]))
+        }
+        groups.add(Reply.MapReply([
+            (bulkText("name"), Reply.Bulk(name)),
+            (bulkText("last-delivered-id"), Reply.Bulk(idText(g.last))),
+            (bulkText("entries-read"), Reply.Integer(g.read)),
+            (bulkText("lag"), Reply.Integer(max(0, x.entriesAdded - g.read))),
+            (bulkText("pel-count"), Reply.Integer(pelCount)),
+            (bulkText("pending"), Reply.Array(pel.map { e -> Reply.Array([Reply.Bulk(idText(e.0)), Reply.Bulk(e.1.consumer), Reply.Integer(e.1.delivered), Reply.Integer(e.1.deliveries)]) })),
+            (bulkText("consumers"), Reply.Array(consumers)),
+        ]))
+    }
+    return Reply.MapReply([
+        (bulkText("length"), Reply.Integer(x.count)),
+        (bulkText("radix-tree-keys"), Reply.Integer(x.nodeCount)),
+        (bulkText("radix-tree-nodes"), Reply.Integer(max(2, x.nodeCount * 2))),
+        (bulkText("last-generated-id"), Reply.Bulk(idText(x.lastId))),
+        (bulkText("max-deleted-entry-id"), Reply.Bulk(idText(x.maxDeletedId))),
+        (bulkText("entries-added"), Reply.Integer(x.entriesAdded)),
+        (bulkText("recorded-first-entry-id"), Reply.Bulk(idText(first?.0 ?? ZERO_ID))),
+        (bulkText("entries"), entriesReply(entries)),
+        (bulkText("groups"), Reply.Array(groups)),
+    ])
 }

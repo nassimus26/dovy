@@ -11,6 +11,8 @@
 // serve them or their time runs out.
 
 import net.{TcpListener, TcpStream, NetError}
+import cluster.{Cluster}
+import cluster.consensus.{RaftPeer, RaftConfig}
 
 // What a server is started with.
 pub value CacheOptions(
@@ -21,12 +23,39 @@ pub value CacheOptions(
     pub policy: String = "noeviction",
     @Hidden pub password: String? = null,
     pub scripts: List<CacheScript> = [],
+    // In a cluster: how many groups the slots are spread over (0: one per
+    // node), and on how many nodes each group is kept.
+    pub groups: Int = 0,
+    pub replicas: Int = 3,
+    // In a cluster: where the Raft logs are kept, so a node that restarts
+    // gets its data back; null keeps them in memory.
+    pub logs: String? = null,
 )
+
+// Where the cluster's state is, once the node has joined it.
+internal shared class LinkCell() {
+    var link: CacheLink? = null
+
+    internal fun get(): CacheLink? = link
+
+    internal fun set(l: CacheLink) {
+        link = l
+    }
+}
+
+// Why a cluster node could not start.
+pub value CacheError(pub detail: String) : Error {
+    pub get message: String = detail
+}
 
 // A running server.
 pub shared class CacheServer(internal listener: TcpListener, pub store: Store, internal hub: Hub, internal host: String, internal password: String?) : Closeable {
     let scope = TaskScope()
     let open = Clients()
+    let cell = LinkCell()
+
+    // This node's part of the cluster, when it runs in one.
+    pub get link: CacheLink? = cell.get()
 
     // The port it listens on.
     pub get port: Int = (listener.localAddress().ok()?.port) ?? 0
@@ -48,6 +77,51 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
         return Ok(server)
     }
 
+    // Starts node `id` of a cluster on `on`, whose nodes are `peers`: the
+    // slots are spread over groups kept on `options.replicas` nodes each,
+    // and clients are sent to each slot's leader with `MOVED`.
+    pub static fun startCluster(on: Cluster, id: Int, peers: List<RaftPeer>, options: CacheOptions = CacheOptions(), config: RaftConfig = RaftConfig()): Result<CacheServer, CacheError> {
+        let listener = match TcpListener.bind(options.host, options.port) {
+            Ok(l) -> l
+            Err(e) -> return Err(CacheError(e.message))
+        }
+        let store = Store(1)
+        store.clusterMode()
+        if options.maxMemory > 0 {
+            _ = store.configure("maxmemory", "${options.maxMemory}")
+        }
+        _ = store.configure("maxmemory-policy", options.policy)
+        store.addScripts(options.scripts)
+        let server = CacheServer(listener, store, Hub(), options.host, options.password)
+        let groups = if options.groups > 0 { options.groups } else { peers.count }
+        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs) {
+            Ok(l) -> l
+            Err(e) -> {
+                listener.close()
+                return Err(CacheError(e))
+            }
+        }
+        server.setLink(link)
+        let s = server.scope
+        s.spawn { server.acceptAll() }
+        let host = options.host
+        let port = server.port
+        // Tell the cluster where clients reach this node.
+        s.spawn {
+            while true {
+                match link.meta(MetaCommand.Address(id, host, port)) {
+                    Ok(_) -> return
+                    Err(_) -> sleep(200ms)
+                }
+            }
+        }
+        return Ok(server)
+    }
+
+    internal fun setLink(l: CacheLink) {
+        cell.set(l)
+    }
+
     internal fun acceptAll() {
         while true {
             match listener.accept() {
@@ -62,8 +136,9 @@ pub shared class CacheServer(internal listener: TcpListener, pub store: Store, i
                     let st = store
                     let h = hub
                     let pass = password
+                    let l = cell.get()
                     scope.spawn {
-                        let conn = Connection(id, tcp, st, h, clients, pass)
+                        let conn = Connection(id, tcp, st, h, clients, pass, l)
                         conn.serve()
                         h.dropClient(id)
                         clients.remove(id)
@@ -277,7 +352,7 @@ pub fun publish(hub: Hub, channel: Bytes, message: Bytes, shard: Bool): Int {
 }
 
 // One client's connection, owned by its fiber.
-internal class Connection(internal id: Int, internal tcp: TcpStream, internal store: Store, internal hub: Hub, internal clients: Clients, internal password: String?) {
+internal class Connection(internal id: Int, internal tcp: TcpStream, internal store: Store, internal hub: Hub, internal clients: Clients, internal password: String?, internal link: CacheLink? = null) {
     var db = 0
     var proto = 2
     var name = ""
@@ -414,6 +489,9 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                     return wrongArity("select")
                 }
                 let n = parseInt(a[1]) ?? return notInteger()
+                if link != null and n != 0 {
+                    return err("SELECT is not allowed in cluster mode")
+                }
                 if n < 0 or n >= store.databaseCount {
                     return err("DB index is out of range")
                 }
@@ -421,6 +499,13 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 OK
             }
             "hello" -> hello(a)
+            "cluster" -> clusterCommand(a)
+            "readonly" | "readwrite" | "asking" -> {
+                if link == null {
+                    return err("This instance has cluster support disabled")
+                }
+                OK
+            }
             "auth" -> auth(a)
             "client" -> client(a)
             "multi" -> {
@@ -502,6 +587,12 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 places.add(forStore.count)
                 forStore.add(commands[i])
             }
+        }
+        let l = link
+        if l != null {
+            let r = clusterExec(l, forStore)
+            endMulti()
+            return r
         }
         let (r, newDb) = store.exec(db, forStore, proto, watched)
         endMulti()
@@ -727,6 +818,25 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                     else -> return syntaxError()
                 }
             }
+            "UNBLOCK" -> {
+                if a.count < 3 or a.count > 4 {
+                    return wrongArity("client|unblock")
+                }
+                let who = parseInt(a[2]) ?? return notInteger()
+                var mode = 1
+                if a.count == 4 {
+                    match word(a[3]) {
+                        "TIMEOUT" -> {
+                            mode = 1
+                        }
+                        "ERROR" -> {
+                            mode = 2
+                        }
+                        else -> return err("CLIENT UNBLOCK reason should be TIMEOUT or ERROR")
+                    }
+                }
+                return Reply.Integer(if store.unblock(who, mode) { 1 } else { 0 })
+            }
             "KILL" -> {
                 if a.count == 3 {
                     return OK
@@ -751,6 +861,10 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     // A store command, waiting for blocking ones.
     fun run(a: List<Bytes>, cmd: String): Reply {
+        let l = link
+        if l != null {
+            return clusterRun(l, a, cmd)
+        }
         let spec = commandSpec(cmd)
         if spec != null and spec.has("blocking") and arityOk(spec, a.count) {
             return block(a, cmd)
@@ -772,9 +886,28 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             "blmpop" | "bzmpop" -> 1
             else -> a.count - 1
         }
-        let secs = parseDouble(a[at]) ?? return Err(err("timeout is not a float or out of range"))
+        let given = text(a[at])
+        var secs = parseDouble(a[at]) ?? -1.0
+        if given.lower().startsWith("0x") {
+            // strtold reads hexadecimal too.
+            var v = 0.0
+            let digits = a[at].drop(2)
+            for b in digits {
+                let d = if b >= 0x30 and b <= 0x39 { Int(b) - 0x30 } else if b >= 0x61 and b <= 0x66 { Int(b) - 0x57 } else if b >= 0x41 and b <= 0x46 { Int(b) - 0x37 } else { -1 }
+                if d < 0 {
+                    return Err(err("timeout is not a float or out of range"))
+                }
+                v = v * 16.0 + f64(d)
+            }
+            secs = v
+        } else if parseDouble(a[at]) == null {
+            return Err(err("timeout is not a float or out of range"))
+        }
         if secs < 0.0 {
             return Err(err("timeout is negative"))
+        }
+        if secs * 1000.0 + f64(nowMillis()) > 9.2e18 {
+            return Err(err("timeout is out of range"))
         }
         return Ok(Int(secs * 1000.0))
     }
@@ -787,6 +920,10 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         var a = a0
         if cmd == "xread" and limit != null {
             a = store.resolveStreamIds(db, a)
+        }
+        let l = link
+        if l != null {
+            return clusterBlock(l, a, cmd, limit)
         }
         let r0 = store.run(db, a, proto)
         let ms = limit ?? return r0
@@ -803,10 +940,235 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         return r
     }
 
+    // Where a command goes in a cluster: an error (`MOVED`, `CROSSSLOT`,
+    // `CLUSTERDOWN`), or the group this node leads that owns its keys'
+    // slot (0 for a command on no key).
+    fun route(l: CacheLink, keys: List<Bytes>): Result<Int, Reply> {
+        if keys.count == 0 {
+            return Ok(0)
+        }
+        let slot = keySlot(keys[0])
+        for k in keys {
+            if keySlot(k) != slot {
+                return Err(Reply.Error("CROSSSLOT Keys in request don't hash to the same slot"))
+            }
+        }
+        let group = l.slots.groupOf(slot)
+        if group == 0 {
+            return Err(Reply.Error("CLUSTERDOWN Hash slot not served"))
+        }
+        if l.leads(group) {
+            return Ok(group)
+        }
+        let (_, host, port) = l.leaderAddress(group) ?? return Err(Reply.Error("TRYAGAIN the slot's group has no leader yet"))
+        return Err(Reply.Error("MOVED $slot $host:$port"))
+    }
+
+    fun clusterRun(l: CacheLink, a: List<Bytes>, cmd: String): Reply {
+        let spec = commandSpec(cmd) ?? return store.run(db, a, proto)
+        if not arityOk(spec, a.count) {
+            return store.run(db, a, proto)
+        }
+        if cmd == "flushall" or cmd == "flushdb" {
+            return clusterFlush(l, a)
+        }
+        let group = match route(l, keysOf(spec, a)) {
+            Ok(g) -> g
+            Err(e) -> return e
+        }
+        if group == 0 or not spec.isWrite {
+            return store.run(db, a, proto)
+        }
+        return l.write(group, db, proto, [a], false)
+    }
+
+    // FLUSHALL and FLUSHDB empty every group this node leads, each through
+    // its log, so their replicas empty the same slots.
+    fun clusterFlush(l: CacheLink, a: List<Bytes>): Reply {
+        for g in l.slots.groups() {
+            if l.leads(g) {
+                let r = l.write(g, db, proto, [["FLUSHSLOTS".bytes(), "$g".bytes()]], false)
+                if isError(r) {
+                    return r
+                }
+            }
+        }
+        return OK
+    }
+
+    fun clusterExec(l: CacheLink, commands: List<List<Bytes>>): Reply {
+        var keys: List<Bytes> = []
+        var writes = false
+        for c in commands {
+            let spec = commandSpec(text(c[0]).lower()) ?? continue
+            keys.addAll(keysOf(spec, c))
+            if spec.isWrite {
+                writes = true
+            }
+        }
+        let group = match route(l, keys) {
+            Ok(g) -> g
+            Err(e) -> return e
+        }
+        if not store.stillWatched(watched, nowMillis()) {
+            return Reply.NilArray
+        }
+        if group == 0 or not writes {
+            let (r, _) = store.exec(db, commands, proto, [])
+            return r
+        }
+        return l.write(group, db, proto, commands, true)
+    }
+
+    // A blocking command in a cluster: it runs through its group's log,
+    // and again after each change of the store until it takes something
+    // or its time runs out.
+    fun clusterBlock(l: CacheLink, a: List<Bytes>, cmd: String, limit: Int?): Reply {
+        let spec = commandSpec(cmd) ?? return store.run(db, a, proto)
+        let keys = keysOf(spec, a)
+        let group = match route(l, keys) {
+            Ok(g) -> g
+            Err(e) -> return e
+        }
+        let empty = if cmd == "blmove" or cmd == "brpoplpush" { Reply.Nil } else { Reply.NilArray }
+        let ms = limit ?? 0
+        let deadline = nowMillis() + ms
+        var blocked = false
+        var result = empty
+        while true {
+            let seen = store.changeCount
+            let r = l.write(group, db, proto, [a], false)
+            if not keepsWaiting(r) or limit == null {
+                result = r
+                break
+            }
+            if not l.leads(group) {
+                result = Reply.Error("TRYAGAIN the slot's leader changed")
+                break
+            }
+            if not blocked {
+                blocked = true
+                _ = flush()
+                store.blocking(1, db, keys, cmd == "xreadgroup")
+            }
+            let left = if ms == 0 { 3600000 } else { deadline - nowMillis() }
+            if left <= 0 {
+                break
+            }
+            let st = store
+            _ = timeout(Duration(min(left, 1000) * 1000000)) { st.waitChange(seen) }
+        }
+        if blocked {
+            store.blocking(-1, db, keys, cmd == "xreadgroup")
+        }
+        return result
+    }
+
+    fun clusterCommand(a: List<Bytes>): Reply {
+        let l = link ?? return err("This instance has cluster support disabled")
+        if a.count < 2 {
+            return wrongArity("cluster")
+        }
+        let sub = word(a[1])
+        match sub {
+            "KEYSLOT" -> {
+                if a.count != 3 {
+                    return wrongArity("cluster|keyslot")
+                }
+                return Reply.Integer(keySlot(a[2]))
+            }
+            "MYID" -> return bulkText(nodeName(l.id))
+            "MYSHARDID" -> return bulkText(nodeName(l.id))
+            "INFO" -> {
+                let ready = l.slots.ready()
+                let state = if ready { "ok" } else { "fail" }
+                let assigned = if ready { SLOTS } else { 0 }
+                return Reply.Verbatim("txt", "cluster_state:$state\r\ncluster_slots_assigned:$assigned\r\ncluster_slots_ok:$assigned\r\ncluster_slots_pfail:0\r\ncluster_slots_fail:0\r\ncluster_known_nodes:${l.slots.nodes().count}\r\ncluster_size:${l.slots.groups().count}\r\ncluster_current_epoch:1\r\ncluster_my_epoch:1\r\n")
+            }
+            "COUNTKEYSINSLOT" -> {
+                let slot = parseInt(a[2]) ?? return notInteger()
+                if slot < 0 or slot >= SLOTS {
+                    return err("Invalid slot")
+                }
+                return Reply.Integer(store.keysInSlot(0, slot, 0).count)
+            }
+            "GETKEYSINSLOT" -> {
+                if a.count != 4 {
+                    return wrongArity("cluster|getkeysinslot")
+                }
+                let slot = parseInt(a[2]) ?? return notInteger()
+                let n = parseInt(a[3]) ?? return notInteger()
+                if slot < 0 or slot >= SLOTS or n < 0 {
+                    return err("Invalid slot or number of keys")
+                }
+                return bulks(store.keysInSlot(0, slot, n))
+            }
+            "SLOTS" -> {
+                var out: List<Reply> = []
+                for (first, last, g) in l.slots.ranges() {
+                    var entry = [Reply.Integer(first), Reply.Integer(last)]
+                    let leader = l.leaderOf(g)
+                    for n in nodesOf(l, g, leader) {
+                        let (host, port) = l.slots.addressOf(n) ?? continue
+                        entry.add(Reply.Array([bulkText(host), Reply.Integer(port), bulkText(nodeName(n)), Reply.Array([])]))
+                    }
+                    out.add(Reply.Array(entry))
+                }
+                return Reply.Array(out)
+            }
+            "SHARDS" -> {
+                var out: List<Reply> = []
+                for g in l.slots.groups() {
+                    var slots: List<Reply> = []
+                    for (first, last, owner) in l.slots.ranges() {
+                        if owner == g {
+                            slots.add(Reply.Integer(first))
+                            slots.add(Reply.Integer(last))
+                        }
+                    }
+                    let leader = l.leaderOf(g)
+                    var nodes: List<Reply> = []
+                    for n in nodesOf(l, g, leader) {
+                        let (host, port) = l.slots.addressOf(n) ?? continue
+                        nodes.add(Reply.MapReply([
+                            (bulkText("id"), bulkText(nodeName(n))),
+                            (bulkText("port"), Reply.Integer(port)),
+                            (bulkText("ip"), bulkText(host)),
+                            (bulkText("endpoint"), bulkText(host)),
+                            (bulkText("role"), bulkText(if n == leader { "master" } else { "replica" })),
+                            (bulkText("replication-offset"), Reply.Integer(0)),
+                            (bulkText("health"), bulkText("online")),
+                        ]))
+                    }
+                    out.add(Reply.MapReply([(bulkText("slots"), Reply.Array(slots)), (bulkText("nodes"), Reply.Array(nodes))]))
+                }
+                return Reply.Array(out)
+            }
+            "NODES" -> {
+                let text = StringBuilder()
+                for n in l.slots.nodes() {
+                    let (host, port) = l.slots.addressOf(n) ?? continue
+                    var ranges: List<String> = []
+                    for (first, last, g) in l.slots.ranges() {
+                        if l.leaderOf(g) == n {
+                            ranges.add(if first == last { "$first" } else { "$first-$last" })
+                        }
+                    }
+                    let me = if n == l.id { "myself," } else { "" }
+                    text.append("${nodeName(n)} $host:$port@0 ${me}master - 0 0 1 connected ${ranges.join(" ")}".trim() + "\n")
+                }
+                return Reply.Verbatim("txt", text.build())
+            }
+            "HELP" -> return bulks(["CLUSTER <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "COUNTKEYSINSLOT <slot>", "GETKEYSINSLOT <slot> <count>", "INFO", "KEYSLOT <key>", "MYID", "NODES", "SHARDS", "SLOTS", "HELP"].map { it.bytes() })
+            else -> return err("unknown subcommand '${text(a[1])}'. Try CLUSTER HELP.")
+        }
+    }
+
     fun waitFor(a: List<Bytes>, ms: Int, empty: Reply): Reply {
         let deadline = nowMillis() + ms
         let signal = Channel<Bool>(capacity = 1)
         let ticket = store.ticket()
+        store.blockedAs(id, signal)
         // The socket is watched while the command waits: a client that
         // leaves ends the wait, and what it sends meanwhile is kept.
         let arrived = Channel<Bytes>(capacity = 1)
@@ -836,6 +1198,14 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                     early = early + got
                 }
             }
+            let how = store.unblockedHow(id)
+            if how != 0 {
+                store.removeWaiter(signal)
+                if how == 2 {
+                    result = Reply.Error("UNBLOCKED client unblocked via CLIENT UNBLOCK")
+                }
+                break
+            }
             let left = if ms == 0 { 3600000 } else { deadline - nowMillis() }
             if left <= 0 {
                 store.removeWaiter(signal)
@@ -843,6 +1213,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             }
             _ = timeout(Duration(left * 1000000)) { signal.receive() }
         }
+        store.blockedAs(id, null)
         if watching {
             watcher.cancel()
             let got = arrived.tryReceive()
@@ -865,3 +1236,34 @@ fun addressOf(tcp: TcpStream): String {
     return "${a.host}:${a.port}"
 }
 
+
+// A node's name as Redis Cluster shows it: forty hexadecimal digits.
+fun nodeName(id: Int): String {
+    let hex = "0123456789abcdef".bytes()
+    var digits: List<u8> = []
+    var n = id
+    while n > 0 {
+        digits.insert(0, hex[n % 16])
+        n = n / 16
+    }
+    var out: List<u8> = []
+    for _ in 0..<(40 - digits.count) {
+        out.add(0x30)
+    }
+    out.addAll(digits)
+    return Bytes(out).decodeUtf8() ?? ""
+}
+
+// The nodes of group `g`, its leader first.
+fun nodesOf(l: CacheLink, g: Int, leader: Int): List<Int> {
+    var out: List<Int> = []
+    if leader != 0 {
+        out.add(leader)
+    }
+    for n in l.slots.replicasOf(g) {
+        if n != leader {
+            out.add(n)
+        }
+    }
+    return out
+}

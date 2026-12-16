@@ -32,6 +32,16 @@ fn python_pairs_print_the_same() {
     for original in pairs {
         let translated = original.with_extension("dovy");
         assert!(translated.is_file(), "{} has no translation", original.display());
+        // A pair of a third-party library (`# requires: sklearn`) runs
+        // only where that library is installed.
+        let source = std::fs::read_to_string(&original).unwrap();
+        let missing = source.lines().filter_map(|l| l.strip_prefix("# requires: ")).find(|module| {
+            !Command::new(&python).args(["-I", "-c", &format!("import {module}")]).output().is_ok_and(|o| o.status.success())
+        });
+        if let Some(module) = missing {
+            eprintln!("skipped {}: no {module}", original.display());
+            continue;
+        }
         // `-X utf8`: Python writes UTF-8 to a pipe on Windows too, where it
         // would use the console's code page (`-I` ignores PYTHONUTF8).
         let want = Command::new(&python).args(["-I", "-X", "utf8"]).arg(&original).output().unwrap();

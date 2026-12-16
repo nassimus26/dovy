@@ -33,7 +33,7 @@
 // Windows, MSVC's linker is found without a Visual Studio prompt
 // (driver/msvc.dovy).
 
-import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
+import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
 import driver.{BillOptions, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, BuildUnit, Fetching}
 import fs
 import check.clusterManifest
@@ -654,6 +654,9 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     // `@When(profile = "release")` (chapter 12.7).
     saved.layout.release = request.release
     saved.layout.vectorBytes = vectorBytes(triple, request.cpu)
+    // `Target.cpuHas(name)` (chapter 23.4): the baseline of `--cpu` in
+    // release builds, nothing in dev builds.
+    saved.layout.cpuFeatures = if request.release then cpuFeatures(cpu, triple) else []
     if tests != null {
         // Test code sees every declaration of its project, each `test`
         // block is a function, and the program starts at the runner.

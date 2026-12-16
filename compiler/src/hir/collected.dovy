@@ -1412,6 +1412,8 @@ pub class Collected(c: Collector) {
     // The operating system and architecture the build is for.
     pub get targetOs: String = c.layout.targetOs
     pub get targetArch: String = c.layout.targetArch
+    // Whether optimized code may use the instruction-set feature `name`.
+    pub fun cpuHas(name: String): Bool = c.layout.cpuFeatures.contains(name)
     // What `file` embeds as `path`: `+` and its bytes in hex, `-` and why
     // it could not be read, or null when nothing read it.
     pub fun embedded(file: Int, path: String): String? = c.layout.embeds["$file\t$path"]

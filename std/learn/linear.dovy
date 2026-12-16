@@ -1,0 +1,300 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Linear models: least squares, ridge regression and logistic
+// regression, as scikit-learn's `LinearRegression`, `Ridge` and
+// `LogisticRegression` define them.
+
+import tensor.{Tensor, tensor}
+
+// Ordinary least squares: `y ≈ x · coef + intercept`, minimizing the sum
+// of squared errors. Solved from the normal equations of the centered
+// data, which needs the columns of `x` to be independent.
+pub class LinearRegression(pub fitIntercept: Bool = true) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (c, b) = fitRidge(x, y, 0.0, fitIntercept, "LinearRegression")
+        coef = c
+        intercept = b
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = linearPredict(x, coef, intercept, "LinearRegression")
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+// Least squares with an L2 penalty `alpha * |coef|²`; the intercept is not
+// penalized.
+pub class Ridge(pub alpha: f64 = 1.0, pub fitIntercept: Bool = true) : Estimator {
+    pub var coef: Tensor<f64> = tensor([], [0])
+    pub var intercept: f64 = 0.0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        if alpha < 0.0 {
+            fail("Ridge: alpha must be at least 0, not ${alpha}")
+        }
+        let (c, b) = fitRidge(x, y, alpha, fitIntercept, "Ridge")
+        coef = c
+        intercept = b
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = linearPredict(x, coef, intercept, "Ridge")
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = r2Score(y, predict(x))
+}
+
+fun fitRidge(x: Tensor<f64>, y: Tensor<f64>, alpha: f64, intercept: Bool, what: String): (Tensor<f64>, f64) {
+    let (v, n, d) = matrix(x, what)
+    let t = targets(y, n, what)
+    let means = if intercept { columnMeans(v, n, d) } else { repeatedF(0.0, d) }
+    var ty = 0.0
+    if intercept {
+        for value in t {
+            ty += value
+        }
+        ty = ty / f64(n)
+    }
+    let xc = centered(v, n, d, means)
+    var yc: List<f64> = []
+    for value in t {
+        yc.add(value - ty)
+    }
+    var g = gram(xc, n, d)
+    for i in 0..<d {
+        g[i * d + i] = g[i * d + i] + alpha
+    }
+    let rhs = crossProduct(xc, n, d, yc, 1)
+    let w = choleskySolve(g, d, rhs, 1) ?? fail("${what}: the features are linearly dependent; use Ridge with alpha > 0")
+    var b = ty
+    for j in 0..<d {
+        b -= means[j] * w[j]
+    }
+    return (tensor(w, [d]), if intercept { b } else { 0.0 })
+}
+
+fun linearPredict(x: Tensor<f64>, coef: Tensor<f64>, intercept: f64, what: String): Tensor<f64> {
+    let (v, n, d) = matrix(x, what)
+    if coef.count != d {
+        fail("${what}: fitted on ${coef.count} features, given ${d}; call fit first")
+    }
+    let w = coef.toList()
+    var out: List<f64> = []
+    for r in 0..<n {
+        var s = intercept
+        for j in 0..<d {
+            s += v[r * d + j] * w[j]
+        }
+        out.add(s)
+    }
+    return tensor(out, [n])
+}
+
+internal fun repeatedF(value: f64, n: Int): List<f64> {
+    var out: List<f64> = []
+    for _ in 0..<n {
+        out.add(value)
+    }
+    return out
+}
+
+// Logistic regression with an L2 penalty of strength `alpha` (scikit-learn
+// 1.10's `alpha`, which replaces `C` as `1 / C`): one weight
+// vector for two classes, and a softmax over every class (multinomial)
+// for more, minimized by L-BFGS as scikit-learn's default solver does.
+// The intercepts are not penalized; with several classes they are only
+// fixed up to a constant, and are given with mean 0.
+pub class LogisticRegression(pub alpha: f64 = 1.0, pub maxIter: Int = 200, pub tolerance: f64 = 1e-4) : Estimator {
+    pub var classes: List<Int> = []
+    // `[classes, features]`, or `[1, features]` for two classes.
+    pub var coef: Tensor<f64> = tensor([], [0, 0])
+    pub var intercept: Tensor<f64> = tensor([], [0])
+    pub var iterations: Int = 0
+
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        let (v, n, d) = matrix(x, "LogisticRegression")
+        let labels = labelsOf(y, n, "LogisticRegression")
+        classes = classesOf(labels)
+        let k = classes.count
+        if k < 2 {
+            fail("LogisticRegression needs at least two classes, and the targets have ${k}")
+        }
+        var index: Map<Int, Int> = [:]
+        for (i, cl) in classes.indexed() {
+            index[cl] = i
+        }
+        var ys: List<Int> = []
+        for l in labels {
+            ys.add(index[l] ?? 0)
+        }
+        // The mean loss plus the penalty over `n`, as scikit-learn: the
+        // same minimum as the summed loss, better scaled for L-BFGS.
+        let penalty = alpha / f64(n)
+        if k == 2 {
+            let f = { p: List<f64> -> binaryLoss(p, v, n, d, ys, penalty) }
+            let (p, it) = minimize(repeatedF(0.0, d + 1), f, maxIter, tolerance)
+            iterations = it
+            coef = tensor(p.slice(0, d), [1, d])
+            intercept = tensor([p[d]], [1])
+        } else {
+            let f = { p: List<f64> -> softmaxLoss(p, v, n, d, k, ys, penalty) }
+            let (p, it) = minimize(repeatedF(0.0, k * (d + 1)), f, maxIter, tolerance)
+            iterations = it
+            var b = p.slice(k * d)
+            var mean = 0.0
+            for value in b {
+                mean += value
+            }
+            mean = mean / f64(k)
+            for i in 0..<k {
+                b[i] = b[i] - mean
+            }
+            coef = tensor(p.slice(0, k * d), [k, d])
+            intercept = tensor(b, [k])
+        }
+    }
+
+    // The probability of each class for each row: `[samples, classes]`.
+    pub fun predictProba(x: Tensor<f64>): Tensor<f64> {
+        let (v, n, d) = matrix(x, "LogisticRegression")
+        let k = classes.count
+        if coef.shape[1] != d {
+            fail("LogisticRegression: fitted on ${coef.shape[1]} features, given ${d}; call fit first")
+        }
+        let w = coef.toList()
+        let b = intercept.toList()
+        var out: List<f64> = []
+        for r in 0..<n {
+            if k == 2 {
+                var z = b[0]
+                for j in 0..<d {
+                    z += v[r * d + j] * w[j]
+                }
+                let p = sigmoid(z)
+                out.add(1.0 - p)
+                out.add(p)
+            } else {
+                var zs: List<f64> = []
+                var top = -1.0e308
+                for cl in 0..<k {
+                    var z = b[cl]
+                    for j in 0..<d {
+                        z += v[r * d + j] * w[cl * d + j]
+                    }
+                    zs.add(z)
+                    if z > top {
+                        top = z
+                    }
+                }
+                var total = 0.0
+                for z in zs {
+                    total += (z - top).exp()
+                }
+                for z in zs {
+                    out.add((z - top).exp() / total)
+                }
+            }
+        }
+        return tensor(out, [n, k])
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> {
+        let p = predictProba(x)
+        let k = classes.count
+        let values = p.toList()
+        var out: List<f64> = []
+        for r in 0..<p.shape[0] {
+            var best = 0
+            for cl in 1..<k {
+                if values[r * k + cl] > values[r * k + best] {
+                    best = cl
+                }
+            }
+            out.add(f64(classes[best]))
+        }
+        return tensor(out, [p.shape[0]])
+    }
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = accuracyScore(y, predict(x))
+}
+
+fun sigmoid(z: f64): f64 = if z >= 0.0 { 1.0 / (1.0 + (-z).exp()) } else { z.exp() / (1.0 + z.exp()) }
+
+// log(1 + e^z), without overflow.
+fun softplus(z: f64): f64 = if z > 0.0 { z + (-z).exp().log1p() } else { z.exp().log1p() }
+
+// The penalized loss of two classes and its gradient: `p` is the weights,
+// then the intercept.
+fun binaryLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, ys: List<Int>, penalty: f64): (f64, List<f64>) {
+    var loss = 0.0
+    var g = repeatedF(0.0, d + 1)
+    for r in 0..<n {
+        var z = p[d]
+        for j in 0..<d {
+            z += x[r * d + j] * p[j]
+        }
+        let y = f64(ys[r])
+        // -log p(y): softplus(z) - y z.
+        loss += softplus(z) - y * z
+        let e = sigmoid(z) - y
+        for j in 0..<d {
+            g[j] = g[j] + e * x[r * d + j]
+        }
+        g[d] = g[d] + e
+    }
+    let scale = 1.0 / f64(n)
+    loss *= scale
+    for j in 0..<(d + 1) {
+        g[j] = g[j] * scale
+    }
+    for j in 0..<d {
+        loss += 0.5 * penalty * p[j] * p[j]
+        g[j] = g[j] + penalty * p[j]
+    }
+    return (loss, g)
+}
+
+// The penalized multinomial loss and its gradient: `p` is the weights of
+// each class (`k` rows of `d`), then the `k` intercepts.
+fun softmaxLoss(p: List<f64>, x: List<f64>, n: Int, d: Int, k: Int, ys: List<Int>, penalty: f64): (f64, List<f64>) {
+    var loss = 0.0
+    var g = repeatedF(0.0, k * (d + 1))
+    var z = repeatedF(0.0, k)
+    for r in 0..<n {
+        var top = -1.0e308
+        for cl in 0..<k {
+            var s = p[k * d + cl]
+            for j in 0..<d {
+                s += x[r * d + j] * p[cl * d + j]
+            }
+            z[cl] = s
+            if s > top {
+                top = s
+            }
+        }
+        var total = 0.0
+        for cl in 0..<k {
+            total += (z[cl] - top).exp()
+        }
+        let lse = top + total.log()
+        loss += lse - z[ys[r]]
+        for cl in 0..<k {
+            let e = (z[cl] - lse).exp() - (if cl == ys[r] { 1.0 } else { 0.0 })
+            for j in 0..<d {
+                g[cl * d + j] = g[cl * d + j] + e * x[r * d + j]
+            }
+            g[k * d + cl] = g[k * d + cl] + e
+        }
+    }
+    let scale = 1.0 / f64(n)
+    loss *= scale
+    for i in 0..<g.count {
+        g[i] = g[i] * scale
+    }
+    for i in 0..<k * d {
+        loss += 0.5 * penalty * p[i] * p[i]
+        g[i] = g[i] + penalty * p[i]
+    }
+    return (loss, g)
+}

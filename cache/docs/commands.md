@@ -2,7 +2,7 @@
 
 The Redis commands Dovy-Cache answers, by group. The goal is that Redis clients' own test suites pass against it; a command not listed here is answered with an error that names it, never silently ignored.
 
-> **Planned.** This is the command set specified for the server, which is not built yet.
+> **Works on one node today**: 209 commands, listed by `COMMAND`, with Redis's arity, flags and key positions. Cluster commands (`CLUSTER ...`, `ASKING`, `READONLY`) come with the cluster.
 
 ## Protocol
 

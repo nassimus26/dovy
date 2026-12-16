@@ -579,6 +579,10 @@ impl<'h> Interp<'h> {
                 },
                 ("Target", "os") => Some(V::Str(crate::facts::os().into())),
                 ("Target", "arch") => Some(V::Str(crate::facts::arch().into())),
+                ("Target", "cpuHas") => match args.first() {
+                    Some(V::Str(n)) => Some(V::Bool(crate::facts::cpu_has(n))),
+                    _ => None,
+                },
                 _ => None,
             };
             if let Some(v) = v {

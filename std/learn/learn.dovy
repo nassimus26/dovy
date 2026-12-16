@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Classical machine learning for scikit-learn users (Dovy-AI, roadmap
+// 5.4), written in Dovy over `tensor`: estimators that `fit` and
+// `predict`, transformers that `fit` and `transform`, and `Pipeline`,
+// which chains them. Samples are the rows of a `Tensor<f64>` of shape
+// `[samples, features]`; targets are a `Tensor<f64>` of one value per
+// sample, class labels being whole numbers. Each estimator is checked
+// against scikit-learn's results on the same data.
+
+import tensor.{Tensor, tensor}
+
+// Something learned from samples, then applied to others.
+pub trait Transformer {
+    // Learns from the rows of `x`.
+    fun fit(x: Tensor<f64>)
+    // `x` transformed by what `fit` learned.
+    fun transform(x: Tensor<f64>): Tensor<f64>
+    // `fit`, then `transform` of the same rows.
+    fun fitTransform(x: Tensor<f64>): Tensor<f64> {
+        fit(x)
+        return transform(x)
+    }
+}
+
+// A model of targets from samples.
+pub trait Estimator {
+    // Learns from the rows of `x` and their targets `y`.
+    fun fit(x: Tensor<f64>, y: Tensor<f64>)
+    // A target for each row of `x`.
+    fun predict(x: Tensor<f64>): Tensor<f64>
+    // How well it predicts `y` from `x`: accuracy for a classifier, the
+    // coefficient of determination R² for a regressor.
+    fun score(x: Tensor<f64>, y: Tensor<f64>): f64
+}
+
+// Transformers applied in order, then an estimator: `fit` fits each
+// transformer on the output of the ones before it, and `predict` sends
+// new samples through the same steps.
+pub class Pipeline(pub steps: List<any Transformer>, pub model: any Estimator) : Estimator {
+    pub fun fit(x: Tensor<f64>, y: Tensor<f64>) {
+        var z = x
+        for s in steps {
+            z = s.fitTransform(z)
+        }
+        model.fit(z, y)
+    }
+
+    pub fun transformed(x: Tensor<f64>): Tensor<f64> {
+        var z = x
+        for s in steps {
+            z = s.transform(z)
+        }
+        return z
+    }
+
+    pub fun predict(x: Tensor<f64>): Tensor<f64> = model.predict(transformed(x))
+
+    pub fun score(x: Tensor<f64>, y: Tensor<f64>): f64 = model.score(transformed(x), y)
+}
+
+// --- Shared helpers ---
+
+// The rows of `x` as one row-major list, with its shape checked.
+internal fun matrix(x: Tensor<f64>, what: String): (List<f64>, Int, Int) {
+    if x.rank != 2 {
+        fail("${what} takes samples as [samples, features], not ${x.shape}")
+    }
+    return (x.toList(), x.shape[0], x.shape[1])
+}
+
+// The targets as one list, one per sample.
+internal fun targets(y: Tensor<f64>, n: Int, what: String): List<f64> {
+    if y.count != n {
+        fail("${what}: ${y.count} targets for ${n} samples")
+    }
+    return y.toList()
+}
+
+// Class labels: the targets as whole numbers.
+internal fun labelsOf(y: Tensor<f64>, n: Int, what: String): List<Int> {
+    let values = targets(y, n, what)
+    var out: List<Int> = []
+    for v in values {
+        let i = Int(v.round())
+        if f64(i) != v {
+            fail("${what}: class labels are whole numbers, not ${v}")
+        }
+        out.add(i)
+    }
+    return out
+}
+
+// The distinct labels, in increasing order.
+internal fun classesOf(labels: List<Int>): List<Int> {
+    var seen: Set<Int> = []
+    for l in labels {
+        seen.add(l)
+    }
+    var out: List<Int> = []
+    for l in seen {
+        out.add(l)
+    }
+    out.sort()
+    return out
+}
+
+internal fun column(values: List<f64>, shape: Int): Tensor<f64> = tensor(values, [shape])
+
+// splitmix64: the generator behind every `seed` of this package, the
+// same on every machine.
+pub class Random(seed: Int = 0) {
+    var state: u64 = u64(seed & 0x7fffffffffffffff) ^ u64(0x2545f4914f6cdd1d)
+
+    pub fun next(): u64 {
+        state = state.wrappingAdd(u64(0x9e3779b97f4a7c15))
+        var z = state
+        z = (z ^ (z >> u64(30))).wrappingMul(u64(0xbf58476d1ce4e5b9))
+        z = (z ^ (z >> u64(27))).wrappingMul(u64(0x94d049bb133111eb))
+        return z ^ (z >> u64(31))
+    }
+
+    // A number in [0, 1).
+    pub fun unit(): f64 = f64(next() >> u64(11)) / 9007199254740992.0
+
+    // A whole number in 0..<n.
+    pub fun below(n: Int): Int = Int(next() % u64(n))
+
+    // 0..<n in a random order (Fisher-Yates).
+    pub fun permutation(n: Int): List<Int> {
+        var out: List<Int> = []
+        for i in 0..<n {
+            out.add(i)
+        }
+        var i = n - 1
+        while i > 0 {
+            let j = below(i + 1)
+            let t = out[i]
+            out[i] = out[j]
+            out[j] = t
+            i -= 1
+        }
+        return out
+    }
+}
