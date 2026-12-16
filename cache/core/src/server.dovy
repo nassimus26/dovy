@@ -11,6 +11,9 @@
 // serve them or their time runs out.
 
 import net.{TcpListener, TcpStream, NetError}
+import net.tls.{TlsStream, TlsWriter, TlsServerConfig}
+import net.tls
+import crypto.{SigningKey, SignatureAlgorithm}
 import cluster.{Cluster}
 import cluster.consensus.{RaftPeer, RaftConfig}
 
@@ -41,6 +44,10 @@ pub value CacheOptions(
     // In a cluster: false runs the node without a port, for a program that
     // only calls `execute` (simulated clusters in tests).
     pub listen: Bool = true,
+    // TLS: the certificate chain and key, and the port TLS clients use
+    // (0 picks a free one); null serves no TLS.
+    pub tls: TlsServerConfig? = null,
+    pub tlsPort: Int = 0,
 )
 
 // Where the cluster's state is, once the node has joined it.
@@ -60,7 +67,7 @@ pub value CacheError(pub detail: String) : Error {
 }
 
 // A running server.
-pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, internal hub: Hub, internal host: String, internal password: String?) : Closeable {
+pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, internal hub: Hub, internal host: String, internal password: String?, internal tlsListener: TcpListener? = null, internal tlsConfig: TlsServerConfig? = null) : Closeable {
     let scope = TaskScope()
     // The node's users, `default` holding `requirepass`.
     internal let acl: Acl = aclWith(password)
@@ -73,18 +80,25 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
     // The port it listens on.
     pub get port: Int = (listener?.localAddress()?.ok()?.port) ?? 0
 
+    // The port it listens on for TLS; 0 without TLS.
+    pub get tlsPort: Int = (tlsListener?.localAddress()?.ok()?.port) ?? 0
+
     // Starts a server (port 0 picks a free port).
     pub static fun start(options: CacheOptions = CacheOptions()): Result<CacheServer, NetError> {
         let listener = TcpListener.bind(options.host, options.port)?
+        let tlsListener = if options.tls != null { TcpListener.bind(options.host, options.tlsPort)? } else { null }
         let store = Store(options.databases)
         if options.maxMemory > 0 {
             _ = store.configure("maxmemory", "${options.maxMemory}")
         }
         _ = store.configure("maxmemory-policy", options.policy)
         store.addScripts(options.scripts)
-        let server = CacheServer(listener, store, Hub(), options.host, options.password)
+        let server = CacheServer(listener, store, Hub(), options.host, options.password, tlsListener, options.tls)
         let s = server.scope
         s.spawn { server.acceptAll() }
+        if tlsListener != null {
+            s.spawn { server.acceptAll(true) }
+        }
         let st = store
         let cl = server.open
         let h = server.hub
@@ -103,6 +117,10 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
             Ok(l) -> l
             Err(e) -> return Err(CacheError(e.message))
         } }
+        let tlsListener: TcpListener? = if options.tls == null or not options.listen { null } else { match TcpListener.bind(options.host, options.tlsPort) {
+            Ok(l) -> l
+            Err(e) -> return Err(CacheError(e.message))
+        } }
         let store = Store(1)
         store.clusterMode()
         if options.maxMemory > 0 {
@@ -110,7 +128,7 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         }
         _ = store.configure("maxmemory-policy", options.policy)
         store.addScripts(options.scripts)
-        let server = CacheServer(listener, store, Hub(), options.host, options.password)
+        let server = CacheServer(listener, store, Hub(), options.host, options.password, tlsListener, options.tls)
         let groups = if options.groups > 0 { options.groups } else { peers.count }
         let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter, options.snapshotEvery) {
             Ok(l) -> l
@@ -123,6 +141,9 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         let s = server.scope
         if listener != null {
             s.spawn { server.acceptAll() }
+        }
+        if tlsListener != null {
+            s.spawn { server.acceptAll(true) }
         }
         let host = options.host
         let port = server.port
@@ -178,8 +199,9 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         cell.set(l)
     }
 
-    internal fun acceptAll() {
-        let l = listener ?? return
+    internal fun acceptAll(secure: Bool = false) {
+        let l = (if secure { tlsListener } else { listener }) ?? return
+        let config = tlsConfig
         while true {
             match l.accept() {
                 Ok(tcp) -> {
@@ -195,8 +217,14 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
                     let users = acl
                     let l = cell.get()
                     scope.spawn {
-                        let conn = Connection(id, tcp, st, h, clients, users, l)
-                        conn.serve()
+                        var tls: TlsStream? = null
+                        if secure and config != null {
+                            tls = TlsStream.accept(tcp, config).ok()
+                        }
+                        if not secure or tls != null {
+                            let conn = Connection(id, tcp, st, h, clients, users, l, tls)
+                            conn.serve()
+                        }
                         h.dropClient(id)
                         clients.remove(id)
                         st.clientGone()
@@ -221,6 +249,15 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
                 Err(_) -> {}
             }
             l0.close()
+        }
+        let l1 = tlsListener
+        if l1 != null {
+            let local = if host == "0.0.0.0" or host == "::" { "127.0.0.1" } else { host }
+            match TcpStream.connect(local, tlsPort) {
+                Ok(t) -> t.close()
+                Err(_) -> {}
+            }
+            l1.close()
         }
         for c in open.all() {
             _ = c.shutdownWrite()
@@ -298,11 +335,23 @@ internal shared class Clients() {
 // The channel RESP2 clients hear invalidations on, through REDIRECT.
 const INVALIDATE_CHANNEL: Bytes = "__redis__:invalidate".bytes()
 
+// Where a connection's bytes go: its socket, or the sending half of its
+// TLS session; any fiber may write.
+internal shared class Wire(internal let tcp: TcpStream, internal let tls: TlsWriter? = null) {
+    internal fun write(data: Bytes): Bool {
+        let t = tls
+        if t != null {
+            return t.write(data).ok() != null
+        }
+        return tcp.write(data).ok() != null
+    }
+}
+
 // The writing end of a connection. Its lock orders what goes out: the
 // invalidations other clients' writes caused come before the replies
 // written after them, and those this connection's own commands caused
 // after the replies, as Redis sends them.
-internal shared class Sink(let tcp: TcpStream) {
+internal shared class Sink(let wire: Wire) {
     // Writes made, which also gives the sink the lock that orders them.
     var writes = 0
 
@@ -326,10 +375,10 @@ internal shared class Sink(let tcp: TcpStream) {
             }
         }
         if before.count == 0 and after.count == 0 {
-            return data.count == 0 or tcp.write(data).ok() != null
+            return data.count == 0 or wire.write(data)
         }
         let all = before.toBytes() + data + after.toBytes()
-        return tcp.write(all).ok() != null
+        return wire.write(all)
     }
 }
 
@@ -347,7 +396,7 @@ internal fun deliverAll(store: Store, clients: Clients, hub: Hub) {
 }
 
 // A subscriber: its socket and protocol.
-internal value Subscriber(internal tcp: TcpStream, internal proto: Int)
+internal value Subscriber(internal wire: Wire, internal proto: Int)
 
 // The channels and patterns of pub/sub, and who listens to each.
 pub shared class Hub() {
@@ -388,8 +437,8 @@ pub shared class Hub() {
     }
 
     // Subscribes a client; how many subscriptions of that family it has.
-    internal fun subscribe(id: Int, tcp: TcpStream, proto: Int, kind: Int, name: Bytes): Int {
-        subscribers[id] = Subscriber(tcp, proto)
+    internal fun subscribe(id: Int, wire: Wire, proto: Int, kind: Int, name: Bytes): Int {
+        subscribers[id] = Subscriber(wire, proto)
         var mine = byClient[id] ?? []
         let already = mine.any { it.0 == kind and it.1 == name }
         if not already {
@@ -486,7 +535,7 @@ pub fun publish(hub: Hub, channel: Bytes, message: Bytes, shard: Bool): Int {
         } else {
             [bulkText("message"), Reply.Bulk(channel), Reply.Bulk(message)]
         }
-        if s.tcp.write(encoded(Reply.Push(items), s.proto)).ok() != null {
+        if s.wire.write(encoded(Reply.Push(items), s.proto)) {
             sent += 1
         }
     }
@@ -494,7 +543,7 @@ pub fun publish(hub: Hub, channel: Bytes, message: Bytes, shard: Bool): Int {
 }
 
 // One client's connection, owned by its fiber.
-internal class Connection(internal id: Int, internal tcp: TcpStream, internal store: Store, internal hub: Hub, internal clients: Clients, internal acl: Acl, internal link: CacheLink? = null) {
+internal class Connection(internal id: Int, internal tcp: TcpStream, internal store: Store, internal hub: Hub, internal clients: Clients, internal acl: Acl, internal link: CacheLink? = null, internal tls: TlsStream? = null) {
     var subscriptions = 0
     var db = 0
     var proto = 2
@@ -531,9 +580,25 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     let address = addressOf(tcp)
     // Every write of replies and invalidation messages goes through it, so
     // they reach the client in the order they happened.
-    let sink = Sink(tcp)
+    let wire = Wire(tcp, tls?.writeHalf()?.ok())
+    let sink = Sink(wire)
     // The Lua scripts this connection runs, compiled for its own fiber.
     let lua = LuaEngine()
+
+    // What the client sent next, through TLS when it connected with it.
+    fun readSome(): Result<Bytes, String> {
+        let t = tls
+        if t != null {
+            return match t.read(65536) {
+                Ok(b) -> Ok(b)
+                Err(e) -> Err(e.message)
+            }
+        }
+        return match tcp.read(65536) {
+            Ok(b) -> Ok(b)
+            Err(e) -> Err(e.message)
+        }
+    }
 
     internal fun serve() {
         clients.setSink(id, sink)
@@ -626,7 +691,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                     var got = early
                     early = Bytes.empty()
                     if got.count == 0 {
-                        got = match tcp.read(65536) {
+                        got = match readSome() {
                             Ok(b) -> b
                             Err(_) -> break
                         }
@@ -710,7 +775,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             }
             let b = out.toBytes()
             out.clear()
-            return tcp.write(b).ok() != null
+            return wire.write(b)
         }
         if ob.waiting.load() > 0 {
             deliver()
@@ -972,7 +1037,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             else -> "ssubscribe"
         }
         for ch in a.drop(1) {
-            let n = hub.subscribe(id, tcp, proto, kind, ch)
+            let n = hub.subscribe(id, wire, proto, kind, ch)
             encode(out, Reply.Push([bulkText(verb), Reply.Bulk(ch), Reply.Integer(n)]), proto)
         }
         return Reply.Raw(Bytes.empty())
@@ -2188,4 +2253,31 @@ fun nodesOf(l: CacheLink, g: Int, leader: Int): List<Int> {
         }
     }
     return out
+}
+
+// A TLS configuration from PEM text: the certificate chain, leaf first,
+// and its PKCS#8 private key (EC P-256 or P-384, RSA or Ed25519).
+pub fun tlsConfigFromPem(certificates: String, privateKey: String): Result<TlsServerConfig, String> {
+    let chain = tls.pemBlocks(certificates, "CERTIFICATE")
+    if chain.isEmpty {
+        return Err("no CERTIFICATE block in the certificate file")
+    }
+    let keys = tls.pemBlocks(privateKey, "PRIVATE KEY")
+    if keys.isEmpty {
+        return Err("no PRIVATE KEY block (PKCS#8) in the key file")
+    }
+    let der = keys[0]
+    let hex = der.hex()
+    let algorithm = match {
+        hex.contains("2a8648ce3d0201") and hex.contains("2b81040022") -> SignatureAlgorithm.EcdsaSha384
+        hex.contains("2a8648ce3d0201") -> SignatureAlgorithm.EcdsaSha256
+        hex.contains("2a864886f70d010101") or hex.contains("2a864886f70d01010a") -> SignatureAlgorithm.RsaPssSha256
+        hex.contains("06032b6570") -> SignatureAlgorithm.Ed25519
+        else -> return Err("the key is not EC, RSA or Ed25519")
+    }
+    let key = match SigningKey.fromDer(algorithm, der) {
+        Ok(k) -> k
+        Err(e) -> return Err(e.message)
+    }
+    return Ok(TlsServerConfig(chain, key))
 }

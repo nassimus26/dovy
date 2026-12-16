@@ -36,6 +36,25 @@ fun serveOne(listener: TcpListener, config: TlsServerConfig): Result<String, Tls
     return Ok("served, alpn ${conn.alpn ?? "none"}")
 }
 
+// The sending half shared with another fiber, which writes while the
+// stream's owner reads.
+fun pushOne(listener: TcpListener, config: TlsServerConfig): Result<String, TlsError> {
+    let tcp = match listener.accept() {
+        Ok(t) -> t
+        Err(e) -> {
+            return Err(TlsError(tls.TlsErrorKind.Network, e.message))
+        }
+    }
+    let conn = TlsStream.accept(tcp, config)?
+    let half = conn.writeHalf()?
+    let pusher = async { half.write("pushed; ".bytes()) }
+    (await pusher)?
+    let got = conn.read()?
+    conn.write("echo: ${got.decodeUtf8() ?? ""}".bytes())?
+    conn.close()
+    return Ok("split served")
+}
+
 fun main(): Result<Unit, TlsError> {
     let ca = match Certificate.parse(hex(CA)) {
         Ok(c) -> c
@@ -135,6 +154,19 @@ fun main(): Result<Unit, TlsError> {
             Err(e) -> print("server: ${e.message}")
         }
     }
+
+    let pushing = async { pushOne(listener, server) }
+    let pushTcp = match net.TcpStream.connect("127.0.0.1", port) {
+        Ok(t) -> t
+        Err(e) -> fail(e.message)
+    }
+    let pushConn = TlsStream.over(pushTcp, "localhost", TlsConfig(roots = roots))?
+    let first = pushConn.read()?
+    pushConn.write("ping".bytes())?
+    let rest = pushConn.readAll()?
+    print("split: ${first.decodeUtf8() ?? ""}${rest.decodeUtf8() ?? ""}")
+    pushConn.close()
+    print((await pushing)?)
 
     let pem = "-----BEGIN CERTIFICATE-----\nMIIBDTCBtKADAgECAgEBMAoGCCqGSM49BAMCMAAwHhcNMjYwMTAxMDAwMDAwWhcN\n-----END CERTIFICATE-----\n"
     print("${tls.pemBlocks(pem, "CERTIFICATE").count} block, ${TrustStore.fromPem(pem).roots.count} parsed")

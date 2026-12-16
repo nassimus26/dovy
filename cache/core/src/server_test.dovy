@@ -8,6 +8,8 @@ import dovylua.{sha1Hex}
 // transactions with WATCH, pub/sub, blocking pops and scripts.
 
 import net.{TcpStream}
+import net.tls
+import net.tls.{TlsStream, TlsConfig, TrustStore, Certificate}
 
 // A minimal client: sends commands and reads one reply each.
 class Client(let tcp: TcpStream) {
@@ -337,5 +339,33 @@ test "client-side caching: CLIENT TRACKING sends invalidations" {
     let only = showReply(reader.next())
     assert only.contains("\"b\"") and not only.contains("\"a\"")
     assert reader.call(["PING"]) == "PONG"
+    s.close()
+}
+
+// A test root and a leaf for localhost (the TLS conformance program's).
+const TEST_CA: String = "-----BEGIN CERTIFICATE-----\nMIIBZDCCAQqgAwIBAgIUTlazI9Xt1W3gzseFoGbYZ/eg3z0wCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMRG92eSBUZXN0IENBMCAXDTI2MTIwOTE4MzI1NloYDzIxMjYx\nMTE1MTgzMjU2WjAXMRUwEwYDVQQDDAxEb3Z5IFRlc3QgQ0EwWTATBgcqhkjOPQIB\nBggqhkjOPQMBBwNCAAQRNFiriGXh0GPnXUrWOmt2YL1arLjyBz7t0MZlibF1Kt5A\nm49dDbqRppY7/U7QHRI9uyYvJcrW1wVcGM5UwjBDozIwMDAdBgNVHQ4EFgQUUa/C\nHbIEMiYH+TILP6Wb+05ZdIYwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNI\nADBFAiEA7g7/gQi46H5mHN136AVUgtp/hV92uy5nq2JvDMPKmYkCICSP2bHRd2MV\nN5FRX6H01G6t4T9hWuZiDUcYuDL5gzcQ\n-----END CERTIFICATE-----\n"
+const TEST_CHAIN: String = "-----BEGIN CERTIFICATE-----\nMIIBZTCCAQugAwIBAgIUVHRR70TMn6ozi8/X1+QsJKpUfJEwCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMRG92eSBUZXN0IENBMCAXDTI2MTIwOTE4MzI1NloYDzIxMjYx\nMTE1MTgzMjU2WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggq\nhkjOPQMBBwNCAARMycO190wi+gHUKSQBmVItz9SgT8AMRtQr3sBY/+OxBocDaRZv\nI7EeznWDbC4ahAbtEAOV5iakl2fA6lEwIJMhozYwNDAJBgNVHRMEAjAAMCcGA1Ud\nEQQgMB6CCWxvY2FsaG9zdIILKi5kb3Z5LnRlc3SHBH8AAAEwCgYIKoZIzj0EAwID\nSAAwRQIhAI8TP3OSXSyvlHMCSRB+mYeCaTksPECyNSGOjcAF31EDAiAg+WCLhSX0\ntVPAekNOusj7wPoLnUQY0R0kCV3JxxXu9Q==\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nMIIBZDCCAQqgAwIBAgIUTlazI9Xt1W3gzseFoGbYZ/eg3z0wCgYIKoZIzj0EAwIw\nFzEVMBMGA1UEAwwMRG92eSBUZXN0IENBMCAXDTI2MTIwOTE4MzI1NloYDzIxMjYx\nMTE1MTgzMjU2WjAXMRUwEwYDVQQDDAxEb3Z5IFRlc3QgQ0EwWTATBgcqhkjOPQIB\nBggqhkjOPQMBBwNCAAQRNFiriGXh0GPnXUrWOmt2YL1arLjyBz7t0MZlibF1Kt5A\nm49dDbqRppY7/U7QHRI9uyYvJcrW1wVcGM5UwjBDozIwMDAdBgNVHQ4EFgQUUa/C\nHbIEMiYH+TILP6Wb+05ZdIYwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNI\nADBFAiEA7g7/gQi46H5mHN136AVUgtp/hV92uy5nq2JvDMPKmYkCICSP2bHRd2MV\nN5FRX6H01G6t4T9hWuZiDUcYuDL5gzcQ\n-----END CERTIFICATE-----\n"
+const TEST_KEY: String = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQggVM7JSZERIe7IINy\nF4qkWLmYTEf+V2BByyOXD11PZF6hRANCAARMycO190wi+gHUKSQBmVItz9SgT8AM\nRtQr3sBY/+OxBocDaRZvI7EeznWDbC4ahAbtEAOV5iakl2fA6lEwIJMh\n-----END PRIVATE KEY-----\n"
+
+fun tlsCall(conn: TlsStream, request: String): String {
+    _ = conn.write(request.bytes())
+    return (conn.read().ok() ?? Bytes.empty()).decodeUtf8() ?? ""
+}
+
+test "TLS: clients connect with TLS 1.3, and a subscriber gets what others publish" {
+    let config = tlsConfigFromPem(TEST_CHAIN, TEST_KEY).ok() ?? fail("the test certificate")
+    let s = started(CacheOptions(tls = config))
+    assert s.tlsPort > 0
+    let ca = Certificate.parse(tls.pemBlocks(TEST_CA, "CERTIFICATE")[0]).ok() ?? fail("the test root")
+    let tcp = TcpStream.connect("127.0.0.1", s.tlsPort).ok() ?? fail("connect")
+    let conn = TlsStream.over(tcp, "localhost", TlsConfig(roots = TrustStore([ca]))).ok() ?? fail("handshake")
+    assert tlsCall(conn, "PING\r\n") == "+PONG\r\n"
+    assert tlsCall(conn, "*3\r\n\$3\r\nSET\r\n\$1\r\nk\r\n\$1\r\nv\r\n") == "+OK\r\n"
+    assert tlsCall(conn, "SUBSCRIBE news\r\n").startsWith("*3\r\n\$9\r\nsubscribe")
+    let c = connect(s)
+    assert c.call(["GET", "k"]) == "\"v\""
+    assert c.call(["PUBLISH", "news", "hello"]) == "(integer) 1"
+    assert (conn.read().ok() ?? Bytes.empty()).decodeUtf8() == "*3\r\n\$7\r\nmessage\r\n\$4\r\nnews\r\n\$5\r\nhello\r\n"
+    conn.close()
     s.close()
 }
