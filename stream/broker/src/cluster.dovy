@@ -26,14 +26,24 @@
 // live in its memory (members join again after a failover, as they do
 // with Kafka), offsets in the replicated metadata.
 //
-// Not yet: moving replicas when nodes join or are lost, snapshots for
-// replicas that fall behind a compacted log (logs are not compacted yet),
-// reads from followers.
+// Replicas move when nodes come and go (`onMemberChange`): a node that
+// joins becomes a voter of the metadata and takes replicas from the
+// busiest nodes; a node lost for `StreamOptions.reassignAfter` hands its
+// replicas to the live nodes holding fewest. A move adds the new replica
+// first (the metadata records it, the new node opens the group empty and
+// replays the partition's whole log, then the leader makes it a voter),
+// then takes the old one out (the leader removes the voter, the metadata
+// records it, the old node drops the group and deletes its copy).
+//
+// Not yet: snapshots for replicas that fall behind a compacted log (logs
+// are not compacted yet), reads from followers.
 
-import cluster.{Cluster, Node, Request}
+import fs
+import cluster
+import cluster.{Cluster, Node, Request, MemberChange}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
 import encoding.binary
-import dovydb.{Database, DbError, Change}
+import dovydb.{Database, Change}
 
 // The metadata's Raft group; partitions take the groups from 100 up.
 internal const META_GROUP: Int = 1
@@ -47,6 +57,23 @@ internal enum MetaCommand {
     Commit(group: String, offsets: List<CommitEntry>)
     ProducerId
     Broker(node: Int, host: String, port: Int)
+    Reassign(topic: String, partition: Int, replicas: List<Int>)
+    Txn(cmd: TxnCommand)
+}
+
+// The label every node of a Dovy-Stream cluster carries, and the one
+// naming its node id.
+pub const STREAM_LABEL: String = "dovy-stream"
+
+pub fun streamLabels(id: Int): List<String> = [STREAM_LABEL, "dovy-stream-node=$id"]
+
+internal fun streamNodeId(n: Node): Int? {
+    for l in n.labels {
+        if l.startsWith("dovy-stream-node=") {
+            return l.split("=")[1].toInt()
+        }
+    }
+    return null
 }
 
 internal enum PartCommand {
@@ -116,6 +143,10 @@ internal shared class ClusterState() {
         applied[group] = index
     }
 
+    internal fun forget(group: Int) {
+        applied.remove(group)
+    }
+
     internal fun setBroker(b: BrokerAddress) {
         brokers[b.node] = b
     }
@@ -165,6 +196,10 @@ internal fun counterAt(db: Database, name: String): Int {
 
 internal value SubmitRequest(group: Int, data: Bytes)
 
+// Ask a group's leader to add the voter `add` and take out `remove` (0
+// for none).
+internal value MembersRequest(group: Int, add: Int, remove: Int)
+
 // The groups a node leads, as it tells the others.
 internal value LeaderNotice(node: Int, groups: List<Int>)
 
@@ -187,18 +222,59 @@ internal shared class LeaderBoard() {
     }
 }
 
+// The nodes of the cluster as this node knows them.
+internal shared class PeerBook(first: List<RaftPeer>) {
+    var peers = first
+    // Nodes lost for longer than the grace: no new replicas go there.
+    var leaving = Set<Int>()
+
+    internal fun all(): List<RaftPeer> = peers
+
+    internal fun add(p: RaftPeer): List<RaftPeer> {
+        leaving.remove(p.id)
+        peers = peers.filter { it.id != p.id }
+        peers.add(p)
+        return peers
+    }
+
+    internal fun leave(node: Int) {
+        leaving.add(node)
+    }
+
+    internal fun leavingNodes(): List<Int> = peers.map { it.id }.filter { leaving.contains(it) }
+
+    // The nodes new replicas may go to: voters, not lost.
+    internal fun placeable(): List<Int> = peers.filter { not it.learner and not leaving.contains(it.id) }.map { it.id }.sorted()
+}
+
 // How this node takes part in the cluster: what the Kafka handlers ask
 // when the broker is not alone.
 internal shared class Replication(
     internal on: Cluster,
     internal id: Int,
     internal service: RaftService,
-    internal peers: List<RaftPeer>,
+    first: List<RaftPeer>,
     internal outcomes: Outcomes,
     internal state: ClusterState,
     internal defaultReplicas: Int,
+    // Where the node keeps its Raft logs, a directory per group.
+    internal raftDir: String,
     internal board: LeaderBoard = LeaderBoard(),
 ) {
+    let book = PeerBook(first)
+
+    // A node joins, or comes back (perhaps at a new address): the peers
+    // from now on.
+    internal fun addPeer(p: RaftPeer): List<RaftPeer> = book.add(p)
+
+    internal fun leave(node: Int) {
+        book.leave(node)
+    }
+
+    internal fun knows(node: Int): Bool = book.all().any { it.id == node }
+
+    internal fun leavingNodes(): List<Int> = book.leavingNodes()
+
     // The group's leader: as Raft knows it on a replica, as the leaders
     // said elsewhere; 0 when unknown.
     internal fun leaderOf(group: Int): Int {
@@ -213,7 +289,7 @@ internal shared class Replication(
     internal fun announce(groups: List<Int>, scope: TaskScope) {
         let mine = groups.filter { leads(it) }
         let notice = binary.encode(LeaderNotice(id, mine))
-        for p in peers {
+        for p in book.all() {
             if p.id != id {
                 let target = p.node
                 let cluster = on
@@ -233,7 +309,7 @@ internal shared class Replication(
     internal fun leads(group: Int): Bool = service.leader(group) == id
 
     internal fun nodeOf(raft: Int): Node? {
-        for p in peers {
+        for p in book.all() {
             if p.id == raft {
                 return p.node
             }
@@ -241,7 +317,8 @@ internal shared class Replication(
         return null
     }
 
-    internal fun nodeIds(): List<Int> = peers.filter { not it.learner }.map { it.id }
+    // The nodes new replicas may go to: voters, not lost.
+    internal fun nodeIds(): List<Int> = book.placeable()
 
     // Propose `data` to `group` on this node, which leads it, and wait for
     // what its apply answered.
@@ -309,7 +386,7 @@ internal shared class Replication(
 // Start this node's share of a Dovy-Stream cluster on `on`: the
 // metadata group with every peer as a voter, and the groups of the
 // partitions this node keeps.
-internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, dir: String, config: RaftConfig, defaultReplicas: Int): Result<Replication, StreamError> {
+internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, dir: String, config: RaftConfig, defaultReplicas: Int, join: Bool = false): Result<Replication, StreamError> {
     let state = ClusterState()
     for (k, v) in match scanKeys(b.db, "a".bytes(), "b".bytes()) {
         Ok(kv) -> kv
@@ -333,20 +410,21 @@ internal fun startReplication(b: Broker, scope: TaskScope, on: Cluster, id: Int,
     var layout: Map<Int, List<Int>> = Map()
     for t in b.topics.list() {
         for p in t.partitions {
-            if p.replicas.contains(id) {
+            if p.replicaList().contains(id) {
                 groups.add(p.group)
-                layout[p.group] = p.replicas
+                layout[p.group] = p.replicaList()
             }
         }
     }
     let feed = Channel<Committed>(capacity = 1024)
-    let service = match RaftService.start(on, id, peers, groups, feed, config, logs = "$dir/raft", layout = layout, entry = "stream.raft") {
+    let service = match RaftService.start(on, id, peers, groups, feed, config, logs = "$dir/raft", join = join, layout = layout, entry = "stream.raft") {
         Ok(s) -> s
         Err(e) -> return Err(StreamError("the node's Raft logs: ${e.message}"))
     }
-    let link = Replication(on, id, service, peers, Outcomes(), state, defaultReplicas)
+    let link = Replication(on, id, service, peers, Outcomes(), state, defaultReplicas, "$dir/raft")
     on.handle("stream.submit") { r -> link.serveSubmit(r) }
     on.handle("stream.leaders") { r -> link.serveLeaders(r) }
+    on.handle("stream.members") { r -> serveMembers(link, r) }
     scope.spawn {
         while true {
             let c = feed.receive() ?? break
@@ -397,8 +475,8 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             }
             _ = b.topics.put(t)
             for p in t.partitions {
-                if p.replicas.contains(link.id) {
-                    link.service.open(p.group, p.replicas)
+                if p.replicaList().contains(link.id) {
+                    link.service.open(p.group, p.replicaList())
                 }
             }
             return code(ERR_NONE)
@@ -411,7 +489,7 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             }
             for p in t.partitions {
                 p.closeAll()
-                if p.replicas.contains(link.id) {
+                if p.replicaList().contains(link.id) {
                     link.service.drop(p.group)
                 }
             }
@@ -441,7 +519,63 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             link.state.setBroker(BrokerAddress(node, host, port))
             return code(ERR_NONE)
         }
+        Txn(cmd) -> {
+            var extra = [applied]
+            var nextId = -1
+            if cmd is TxnCommand.Init {
+                let n = counterAt(b.db, "mproducer-ids")
+                nextId = if n < 0 { 0 } else { n }
+                extra.add(Change("mproducer-ids".bytes(), intBytes(nextId + 1)))
+            }
+            return binary.encode(b.txns.apply(cmd, nextId, extra, b.offsets))
+        }
+        Reassign(topic, partition, replicas) -> {
+            let t = b.topics.get(topic)
+            let p = t?.partitions?.getOrNull(partition)
+            if t == null or p == null {
+                _ = b.db.applyWrites([applied])
+                return code(ERR_UNKNOWN_TOPIC_OR_PARTITION)
+            }
+            let before = p.replicaList()
+            p.setReplicas(replicas)
+            var writes = [applied, Change(topicKey(topic), encodeTopic(t.partitions.count, t.configs, placementOf(t)))]
+            let me = link.id
+            let gained = replicas.contains(me) and not before.contains(me)
+            let lost = before.contains(me) and not replicas.contains(me)
+            if lost {
+                link.service.drop(p.group)
+            }
+            if gained or lost {
+                // What an earlier stay left behind goes: a new replica
+                // starts empty and replays the group's whole log.
+                writes.addAll(keysOf(b.db, topic, partition))
+                writes.add(Change(appliedKey(p.group), null))
+                p.forgetAll()
+                link.state.forget(p.group)
+                removeGroupLog(link.raftDir, p.group)
+            }
+            _ = b.db.applyWrites(writes)
+            if gained {
+                link.service.open(p.group, [])
+            }
+            return code(ERR_NONE)
+        }
     }
+}
+
+// Where a topic's partitions are now.
+internal fun placementOf(t: Topic): Placement = Placement(t.partitions.map { it.group }, t.partitions.map { it.replicaList() })
+
+// Delete the Raft log a node kept of `group`.
+internal fun removeGroupLog(raftDir: String, group: Int) {
+    let d = "$raftDir/group-$group"
+    if not fs.exists(d) {
+        return
+    }
+    for name in fs.list(d).ok() ?? [] {
+        _ = fs.remove("$d/$name")
+    }
+    _ = fs.removeDir(d)
 }
 
 // The answer of an append: the error and base offset of each batch.
@@ -517,4 +651,323 @@ internal fun assignReplicas(name: String, partitions: Int, factor: Int, nodes: L
         out.add(rs)
     }
     return out
+}
+
+// --- moving replicas ---
+
+// The leader of `group`: add or remove one voter, waiting until the change
+// is committed. "ok" when done or nothing to do, else why not.
+internal fun serveMembers(link: Replication, r: Request): Result<Bytes, String> {
+    let req = binary.decode<MembersRequest>(r.payload).ok() ?? return Err("not a members request")
+    return Ok(changeHere(link, req).bytes())
+}
+
+internal fun changeHere(link: Replication, req: MembersRequest): String {
+    let status = link.service.status(req.group) ?? return "no group ${req.group}"
+    if status.leader != link.id {
+        return "not the leader"
+    }
+    if req.add != 0 and not link.knows(req.add) {
+        return "node ${req.add} is not known yet"
+    }
+    var voters = status.membership.voters
+    if not status.membership.outgoing.isEmpty {
+        return "a change is under way"
+    }
+    var changed = false
+    if req.add != 0 and not voters.contains(req.add) {
+        voters.add(req.add)
+        changed = true
+    }
+    if req.remove != 0 and voters.contains(req.remove) {
+        voters = voters.filter { it != req.remove }
+        changed = true
+    }
+    if not changed {
+        return "ok"
+    }
+    let p = link.service.changeMembers(req.group, voters)
+    return p.error ?? "ok"
+}
+
+// Add the voter `add` to `group` and take out `remove`, through its
+// leader wherever it is, trying again while the leader moves, is busy with
+// another change or does not know the new node yet.
+internal fun changeVoters(link: Replication, group: Int, add: Int, remove: Int, limit: Duration = 60s): Result<Unit, String> {
+    let req = MembersRequest(group, add, remove)
+    let started = __monotonicNanos()
+    var last = "no leader"
+    var turn = 0
+    while __monotonicNanos() - started < limit.nanos {
+        var leader = link.leaderOf(group)
+        if leader == 0 {
+            // Ask the nodes in turn: the leader answers.
+            let ids = link.nodeIds()
+            leader = ids[turn % ids.count]
+            turn += 1
+        }
+        if leader == link.id {
+            last = changeHere(link, req)
+        } else {
+            let node = link.nodeOf(leader)
+            if node != null {
+                last = match link.on.call(node, "stream.members", binary.encode(req), 30s) {
+                    Ok(bytes) -> bytes.decodeUtf8() ?? "a reply that does not decode"
+                    Err(e) -> e.message
+                }
+            }
+        }
+        if last == "ok" {
+            return Ok(())
+        }
+        sleep(100ms)
+    }
+    return Err("group $group did not change its voters: $last")
+}
+
+// Wait until this node has applied what the metadata says of `p`.
+internal fun settle(p: Partition, replicas: List<Int>) {
+    var n = 0
+    while p.replicaList() != replicas and n < 400 {
+        sleep(25ms)
+        n += 1
+    }
+}
+
+// Give a partition one more replica, on node `to`.
+internal fun addReplica(link: Replication, topic: String, p: Partition, to: Int): Result<Bool, String> {
+    let before = p.replicaList()
+    if before.contains(to) {
+        return Ok(false)
+    }
+    // A group with no leader (a majority of its replicas lost) cannot
+    // change its voters: nothing moves until it has one again.
+    if link.leaderOf(p.group) == 0 {
+        return Err("partition ${p.index} of $topic has no leader")
+    }
+    var next = before
+    next.add(to)
+    let answer = link.meta(MetaCommand.Reassign(topic, p.index, next))?
+    if codeOf(answer) != ERR_NONE {
+        return Err("the metadata refused the new replica (error ${codeOf(answer)})")
+    }
+    settle(p, next)
+    match changeVoters(link, p.group, to, 0) {
+        Ok(_) -> return Ok(true)
+        Err(e) -> {
+            // The metadata goes back to the replicas the group has.
+            _ = link.meta(MetaCommand.Reassign(topic, p.index, before))
+            settle(p, before)
+            return Err(e)
+        }
+    }
+}
+
+// Take node `from` out of a partition's replicas.
+internal fun removeReplica(link: Replication, topic: String, p: Partition, from: Int): Result<Bool, String> {
+    let before = p.replicaList()
+    if not before.contains(from) or before.count < 2 {
+        return Ok(false)
+    }
+    let next = before.filter { it != from }
+    if link.leaderOf(p.group) == 0 {
+        return Err("partition ${p.index} of $topic has no leader")
+    }
+    changeVoters(link, p.group, 0, from)?
+    let answer = link.meta(MetaCommand.Reassign(topic, p.index, next))?
+    if codeOf(answer) != ERR_NONE {
+        return Err("the metadata refused the change (error ${codeOf(answer)})")
+    }
+    settle(p, next)
+    return Ok(true)
+}
+
+// Move a partition's replica from node `from` to node `to`.
+internal fun relocate(link: Replication, topic: String, p: Partition, from: Int, to: Int): Result<Bool, String> {
+    let before = p.replicaList()
+    if not before.contains(from) or before.contains(to) {
+        return Ok(false)
+    }
+    addReplica(link, topic, p, to)?
+    return removeReplica(link, topic, p, from)
+}
+
+// How many replicas each of `nodes` keeps.
+internal fun replicaCounts(b: Broker, nodes: List<Int>): Map<Int, Int> {
+    var held: Map<Int, Int> = Map()
+    for n in nodes {
+        held[n] = 0
+    }
+    for t in b.topics.list() {
+        for p in t.partitions {
+            for r in p.replicaList() {
+                if held.containsKey(r) {
+                    held[r] = (held[r] ?? 0) + 1
+                }
+            }
+        }
+    }
+    return held
+}
+
+// Move every replica of node `node` to the live node holding fewest that
+// does not keep the partition already; a partition with no such node keeps
+// its replica there until one joins. The number of moves.
+internal fun drainNode(b: Broker, link: Replication, node: Int): Result<Int, String> {
+    var moves = 0
+    for t in b.topics.list() {
+        for p in t.partitions {
+            let rs = p.replicaList()
+            if not rs.contains(node) {
+                continue
+            }
+            let held = replicaCounts(b, link.nodeIds())
+            var best = 0
+            for n in link.nodeIds() {
+                if n == node or rs.contains(n) {
+                    continue
+                }
+                if best == 0 or (held[n] ?? 0) < (held[best] ?? 0) {
+                    best = n
+                }
+            }
+            if best == 0 {
+                continue
+            }
+            // A partition that cannot move now does not hold up the others.
+            if relocate(link, t.name, p, node, best).ok() ?? false {
+                moves += 1
+            }
+        }
+    }
+    return Ok(moves)
+}
+
+// Drain the nodes lost, then move replicas from the busiest node to the
+// idlest until they differ by one at most. The number of moves.
+internal fun rebalanceReplicas(b: Broker, link: Replication): Result<Int, String> {
+    var moves = 0
+    for lost in link.leavingNodes() {
+        moves += drainNode(b, link, lost)?
+    }
+    while moves < 256 {
+        let nodes = link.nodeIds()
+        let held = replicaCounts(b, nodes)
+        var heavy = 0
+        var light = 0
+        for n in nodes {
+            if heavy == 0 or (held[n] ?? 0) > (held[heavy] ?? 0) {
+                heavy = n
+            }
+            if light == 0 or (held[n] ?? 0) < (held[light] ?? 0) {
+                light = n
+            }
+        }
+        if heavy == 0 or (held[heavy] ?? 0) - (held[light] ?? 0) <= 1 {
+            break
+        }
+        var moved = false
+        for t in b.topics.list() {
+            if moved {
+                break
+            }
+            for p in t.partitions {
+                let rs = p.replicaList()
+                if rs.contains(heavy) and not rs.contains(light) {
+                    moved = relocate(link, t.name, p, heavy, light).ok() ?? false
+                    if moved {
+                        break
+                    }
+                }
+            }
+        }
+        if not moved {
+            break
+        }
+        moves += 1
+    }
+    return Ok(moves)
+}
+
+// What a node does when the members change: it learns where a node that
+// joins is, and the coordinating node makes it a voter of the metadata and
+// gives it replicas; a node lost past the grace takes no new replicas, and
+// the coordinating node moves its replicas away.
+internal fun onMemberChange(b: Broker, link: Replication, change: MemberChange, coordinating: Bool) {
+    match change {
+        MemberChange.Joined(n) -> {
+            let joined = streamNodeId(n) ?? return
+            link.service.setPeers(link.addPeer(RaftPeer(joined, n)))
+            if coordinating {
+                _ = changeVoters(link, META_GROUP, joined, 0)
+                _ = rebalanceReplicas(b, link)
+            }
+        }
+        MemberChange.Lost(n) -> {
+            let lost = streamNodeId(n) ?? return
+            link.leave(lost)
+            if coordinating {
+                _ = drainNode(b, link, lost)
+            }
+        }
+    }
+}
+
+// The members with `STREAM_LABEL` a node has seen, and since when each
+// one it knew is missing (as `cluster.rebalancing` keeps them, but run in
+// the server's own scope, so closing the server stops it).
+internal shared class MemberWatch() {
+    var known: Map<String, Node> = Map()
+    var missing: Map<String, Int> = Map()
+
+    internal fun start(nodes: List<Node>) {
+        for n in nodes {
+            known[n.id] = n
+        }
+    }
+
+    internal fun changes(live: List<Node>, now: Int, grace: Int): List<MemberChange> {
+        var out = List<MemberChange>()
+        var here = Set<String>()
+        for n in live {
+            here.add(n.id)
+            _ = missing.remove(n.id)
+            if not known.containsKey(n.id) {
+                known[n.id] = n
+                out.add(MemberChange.Joined(n))
+            }
+        }
+        var gone = List<String>()
+        for (id, n) in known.entries {
+            if here.contains(id) {
+                continue
+            }
+            let since = missing[id]
+            if since == null {
+                missing[id] = now
+            } else if now - since >= grace {
+                gone.add(id)
+                out.add(MemberChange.Lost(n))
+            }
+        }
+        for id in gone {
+            _ = known.remove(id)
+            _ = missing.remove(id)
+        }
+        return out
+    }
+}
+
+// Watch the members with `STREAM_LABEL` and react to their changes, until
+// the scope this runs in closes.
+internal fun watchMembers(b: Broker, link: Replication, grace: Duration) {
+    let on = link.on
+    let view = MemberWatch()
+    view.start(on.nodes(STREAM_LABEL))
+    while true {
+        sleep(500ms)
+        for change in view.changes(on.nodes(STREAM_LABEL), __monotonicNanos(), grace.nanos) {
+            onMemberChange(b, link, change, cluster.coordinates(on, STREAM_LABEL))
+        }
+    }
 }

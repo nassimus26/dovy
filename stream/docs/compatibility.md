@@ -9,19 +9,20 @@ The broker answers these APIs, in the versions listed (`ApiVersions` tells clien
 | API | Versions | Notes |
 |---|---|---|
 | `Produce` | 3 to 8 | Record batches of message format 2, any compression, kept as the producer wrote them; idempotent producers' retries are recognised and not stored twice; `acks=0` gets no answer, as in Kafka |
-| `Fetch` | 4 to 11 | Waits up to `max_wait_ms` for `min_bytes`, woken by the next produce; always returns at least one whole batch; no fetch sessions (the broker answers session 0, so clients send full fetches) |
-| `ListOffsets` | 1 to 5 | Earliest, latest, the newest timestamp, and the first offset at or after a time |
+| `Fetch` | 4 to 11 | Waits up to `max_wait_ms` for `min_bytes`, woken by the next produce; always returns at least one whole batch; `read_committed` stops at the last stable offset and lists the aborted transactions; no fetch sessions (the broker answers session 0, so clients send full fetches) |
+| `ListOffsets` | 1 to 5 | Earliest, latest (the last stable offset for `read_committed`), the newest timestamp, and the first offset at or after a time |
 | `Metadata` | 0 to 8 | Topics made on first use unless turned off |
 | `OffsetCommit`, `OffsetFetch` | 2 to 7, 1 to 5 | Offsets kept in Dovy-DB |
-| `FindCoordinator` | 0 to 2 | Groups; transaction coordinators are not served yet |
+| `FindCoordinator` | 0 to 2 | Groups and transactions, which have the same coordinator |
 | `JoinGroup`, `SyncGroup`, `Heartbeat`, `LeaveGroup` | 0 to 5, 0 to 3, 0 to 3, 0 to 3 | The classic group protocol, with rebalancing and session timeouts |
 | `DescribeGroups`, `ListGroups` | 0 to 4, 0 to 2 | |
 | `ApiVersions` | 0 to 3 | |
 | `CreateTopics`, `DeleteTopics`, `DeleteRecords` | 0 to 4, 0 to 3, 0 to 1 | One replica per partition for now |
-| `InitProducerId` | 0 to 1 | Idempotent producers; a transactional id is refused until transactions land |
+| `InitProducerId` | 0 to 1 | Idempotent and transactional producers; a transactional id gets a new epoch, which fences the producer before it |
+| `AddPartitionsToTxn`, `AddOffsetsToTxn`, `EndTxn`, `TxnOffsetCommit` | 0 to 2 each | Transactions, with commit and abort markers written to every partition before `EndTxn` answers ([Delivery guarantees](delivery-guarantees.md)) |
 | `DescribeConfigs` | 0 to 3 | A topic's settings and Kafka's defaults for the rest; a broker's main settings |
 
-The flexible versions of KIP-482 (compact encodings and tagged fields) are read and written for `ApiVersions`; the other APIs stop at their last version before them, which every current client accepts. In a cluster, a produce, fetch or list-offsets sent to a node that does not lead the partition gets `NOT_LEADER_OR_FOLLOWER`, and a group request sent to a node that does not coordinate gets `NOT_COORDINATOR`, so clients find the right node as they do with Kafka. Fetch sessions (KIP-227), the transactional APIs and the consumer protocol of KIP-848 are next.
+The flexible versions of KIP-482 (compact encodings and tagged fields) are read and written for `ApiVersions`; the other APIs stop at their last version before them, which every current client accepts. In a cluster, a produce, fetch or list-offsets sent to a node that does not lead the partition gets `NOT_LEADER_OR_FOLLOWER`, and a group request sent to a node that does not coordinate gets `NOT_COORDINATOR`, so clients find the right node as they do with Kafka. Fetch sessions (KIP-227), `DescribeTransactions` and `ListTransactions`, and the consumer protocol of KIP-848 are next.
 
 ## Clients checked
 
@@ -29,8 +30,8 @@ The flexible versions of KIP-482 (compact encodings and tagged fields) are read 
 |---|---|---|
 | librdkafka 2.3 through Dovy's `kafka` package | `stream/broker/src/server_test.dovy`: topics, idempotent producers, keyed records over partitions, two consumers of a group sharing partitions and one taking all when the other leaves, offsets and the log across a restart, retention | Passes |
 | kafka-python 3.0 (written from the protocol in Python, sharing no code with librdkafka) | `stream/tests/clients.py`: admin, keyed produce, a group reading 300 records, commits, end and beginning offsets, groups listed and described, topics deleted | Passes |
-| confluent-kafka 2.16 (librdkafka from Python) | `stream/tests/clients.py`: 1,000 idempotent lz4-compressed records produced and read back | Passes |
-| Kafka 4.4's Java client and tools | `kafka-topics.sh` (create, list, describe), `kafka-console-producer.sh`, `kafka-console-consumer.sh` in a group, `kafka-consumer-groups.sh --describe`, `kafka-get-offsets.sh`, `kafka-producer-perf-test.sh`, `kafka-consumer-perf-test.sh`, against one node and against three with one killed | Passes |
+| confluent-kafka 2.16 (librdkafka from Python) | `stream/tests/clients.py`: 1,000 idempotent lz4-compressed records produced and read back; `stream/tests/transactions.py`: exactly once through a consume-transform-produce copier with aborted transactions, on one node and on three with the coordinator killed | Passes |
+| Kafka 4.4's Java client and tools | `kafka-topics.sh` (create, list, describe), `kafka-console-producer.sh`, `kafka-console-consumer.sh` in a group, `kafka-consumer-groups.sh --describe`, `kafka-get-offsets.sh`, `kafka-producer-perf-test.sh` (also with `--transactional-id`), `kafka-consumer-perf-test.sh`, against one node and against three with one killed | Passes |
 
 ## The full surface
 

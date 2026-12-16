@@ -13,6 +13,9 @@ internal value Topic(internal name: String, internal partitions: List<Partition>
     internal get retentionMs: Int = (configs["retention.ms"]?.toInt()) ?? DEFAULT_RETENTION_MS
     internal get retentionBytes: Int = (configs["retention.bytes"]?.toInt()) ?? -1
     internal get compacted: Bool = (configs["cleanup.policy"] ?? "delete").contains("compact")
+    // Whether retention deletes old batches: "delete", alone or with
+    // "compact".
+    internal get deletes: Bool = (configs["cleanup.policy"] ?? "delete").contains("delete")
 }
 
 // A topic name Kafka accepts: 1 to 249 of `a-z A-Z 0-9 . _ -`, not "."
@@ -155,7 +158,7 @@ internal fun partitionsOf(db: Database, name: String, partitions: Int, placement
 // Delete every key of a topic, a range at a time.
 internal fun dropTopic(db: Database, name: String): Result<Unit, DbError> {
     db.applyWrites([Change(topicKey(name), null)])?
-    for kind in ["b", "i", "p", "s"] {
+    for kind in ["b", "i", "p", "s", "A"] {
         let (low, high) = topicRange(kind, name)
         let keys = scanKeys(db, low, high)?
         var writes = List<Change>()
@@ -191,10 +194,21 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
         var entries = List<List<Entry>>()
         var bounds = List<(Int, Int)?>()
         var producers = List<Map<Int, ProducerState>>()
+        var aborted = List<List<AbortedTxn>>()
         for i in 0..<n {
             entries.add([])
             bounds.add(null)
             producers.add(Map())
+            aborted.add([])
+        }
+        let (al, ah) = topicRange("A", name)
+        for (ak, av) in scanKeys(db, al, ah)? {
+            let p = keyPartition(ak, name)
+            if p < n and av.count == 16 {
+                var l = aborted[p]
+                l.add(AbortedTxn(av.readI64(0, true), av.readI64(8, true), keyOffset(ak, name)))
+                aborted[p] = l
+            }
         }
         let (il, ih) = topicRange("i", name)
         for (ik, iv) in scanKeys(db, il, ih)? {
@@ -225,7 +239,7 @@ internal fun loadTopics(db: Database): Result<List<Topic>, DbError> {
         }
         let ps = partitionsOf(db, name, n, stored.placement)
         for i in 0..<n {
-            ps[i].restore(entries[i], bounds[i], producers[i])
+            ps[i].restore(entries[i], bounds[i], producers[i], aborted[i])
         }
         out.add(Topic(name, ps, configs))
     }

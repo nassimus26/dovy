@@ -105,12 +105,14 @@
 <h1>Clusters</h1>
 <p class="hero-lead">A Dovy-Stream cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.</p>
 </header>
-<div class="note"><strong>Status.</strong> Replication works: each partition is a Raft group on its replicas, the metadata is a Raft group on every node, a lost leader is replaced by another replica, and a restarted node catches up from its log. Moving replicas when a node joins or is lost, zones, leaders balanced by load, and snapshots for a replica that falls behind a compacted log are planned. See <a href="status.html">Status</a>.</div>
+<div class="note"><strong>Status.</strong> Replication works: each partition is a Raft group on its replicas, the metadata is a Raft group on every node, a lost leader is replaced by another replica, a restarted node catches up from its log, and replicas move by themselves when a node joins or is lost. Zones, leadership moved for balance, leaders balanced by load, and snapshots for a replica that falls behind a compacted log are planned. See <a href="status.html">Status</a>.</div>
 <h2 id="running-a-cluster">Running a cluster</h2>
 <p>Each node runs the same command with its own id, its own cluster port, and the address of a node already running; it waits until <code>--nodes</code> nodes have joined, then serves:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-stream --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000
 dovy-stream --data /var/lib/ds2 --listen 0.0.0.0:9092 --node-id 2 --cluster 10.0.0.2:7000 --seeds 10.0.0.1:7000
 dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0.0.3:7000 --seeds 10.0.0.1:7000</code></pre></div>
+<p>A node added later to a running cluster starts the same way with <code>--join</code>, and <code>--nodes</code> counting it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-stream --data /var/lib/ds4 --listen 0.0.0.0:9092 --node-id 4 --cluster 10.0.0.4:7000 --seeds 10.0.0.1:7000 --nodes 4 --join</code></pre></div>
 <p>The node id is also the node's id in Kafka's metadata. Topics take their replication factor from the request (<code>--replication-factor 3</code>), or 3 (at most the nodes there are) when it is left out. Inside a Dovy program, <code>StreamServer.startCluster(db, cluster, id, peers, dir)</code> does the same on a cluster the program joined.</p>
 <h2 id="what-is-replicated-and-how">What is replicated, and how</h2>
 <div class="table"><table>
@@ -127,22 +129,25 @@ dovy-stream --data /var/lib/ds3 --listen 0.0.0.0:9092 --node-id 3 --cluster 10.0
 <h2 id="placement">Placement</h2>
 <p>A topic's partitions are spread so that every node leads about the same number of them, and each partition's replicas are on different nodes, and on different zones when the nodes carry zone labels (<code>zones = 3</code>). Leaders are balanced by load, not only by count: a partition that takes more writes counts for more.</p>
 <h2 id="rebalancing">Rebalancing</h2>
+<p>Every node watches the cluster's members (SWIM). The coordinating node, the live one with the smallest member id, makes the moves; any node can take over that role when it is lost.</p>
 <ul>
-<li><strong>A node joins.</strong> The coordinating node moves partition replicas onto it, through Raft membership changes (the new replica joins as a learner, catches up from the log or from tiered storage, then becomes a voter), and moves leadership onto it, until the load is even.</li>
-<li><strong>A node is lost</strong> for longer than a grace period. Each partition it held gets a new replica on a live node, so its replication factor comes back. A restart or a short cut moves nothing.</li>
+<li><strong>A node joins.</strong> It becomes a voter of the metadata group, and the coordinating node moves replicas onto it from the nodes keeping the most, one at a time, until no two nodes differ by more than one replica. A move adds the new replica first: the metadata records it, the new node opens the partition's group empty and replays the group's whole log, which rebuilds the partition with the same offsets and producer state, then the group's leader makes it a voter. Then the old replica goes: the leader removes its vote, the metadata records it, and the old node drops the group and deletes its copy. The partition serves producers and consumers throughout. *Planned:* moving leadership onto the new node, and a snapshot from tiered storage in place of the whole log.</li>
+<li><strong>A node is lost</strong> for longer than a grace period (<code>--reassign-after</code>, 30 seconds by default). Each partition it held gets a new replica on the live node keeping the fewest, and the lost one is removed, so the replication factor comes back. A restart or a short cut within the grace moves nothing; a node that comes back later catches up the metadata, drops what it no longer keeps, and gets replicas again from the rebalancing.</li>
+<li><strong>A partition with no leader does not move.</strong> Changing a Raft group's voters needs its leader, so a partition that lost a majority of its replicas keeps them until enough are back. With two replicas, losing either one stops the partition; three replicas keep serving through the loss of one, which is why 3 is the default.</li>
+<li><strong>Clients follow.</strong> Producers and consumers learn the new leaders from metadata, as they do in Kafka; a request sent to a node that no longer leads a partition gets <code>NOT_LEADER_OR_FOLLOWER</code> and is retried at the new leader.</li>
 <li><strong>Clients follow.</strong> Producers and consumers learn the new leaders from metadata, as they do in Kafka; a request sent to a node that no longer leads a partition gets <code>NOT_LEADER_OR_FOLLOWER</code> and is retried at the new leader.</li>
 </ul>
-<p>Consumer groups are rebalanced when the partitions they read move, without losing committed offsets.</p>
+<p>Committed offsets live in the metadata, so consumer groups keep them when the partitions they read move.</p>
 <h2 id="failures">Failures</h2>
 <div class="table"><table>
 <tr><th>Failure</th><th>What happens</th></tr>
 <tr><td>A leader's node is lost</td><td>The partition's replicas elect a new leader within the election timeout; no acknowledged record is lost</td></tr>
-<tr><td>A minority of a partition's replicas is lost</td><td>The partition keeps serving; the lost replicas are replaced after the grace period</td></tr>
+<tr><td>A minority of a partition's replicas is lost</td><td>The partition keeps serving; the lost replicas are replaced after the grace period, on nodes that do not keep the partition yet</td></tr>
 <tr><td>A majority of a partition's replicas is lost</td><td>The partition stops taking writes rather than lose acknowledged records, and resumes when a majority is back</td></tr>
 <tr><td>A network partition</td><td>Only the side with a majority of a partition's replicas can elect its leader; an old leader cut off stops serving when its lease ends</td></tr>
 </table></div>
 <h2 id="tested-like-the-database">Tested like the database</h2>
-<p>The cluster is tested in deterministic simulations replayable from a seed, with lost, delayed and reordered messages, partitions, crashes, restarts and disk faults, and by Kafka clients' own test suites against a three-node cluster that loses a node and keeps serving, then gains one and rebalances onto it.</p>
+<p>Today the cluster is tested by <code>stream/broker/src/cluster_test.dovy</code> (a fourth node joining and receiving replicas with their whole logs; a node lost for good, its replicas moved to the three left) and by four <code>dovy-stream</code> processes driven by Kafka 4.4's tools: one killed with <code>kill -9</code> under load, its replicas moved within the grace, all 60,000 records still read, then the node restarted and given replicas again. *Planned:* deterministic simulations replayable from a seed, with lost, delayed and reordered messages, partitions, crashes, restarts and disk faults, and Kafka clients' own test suites against a three-node cluster that loses a node and keeps serving, then gains one and rebalances onto it.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

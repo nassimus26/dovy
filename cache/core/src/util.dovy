@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Helpers the commands share: options read in any case, Redis's index
+// rules, and glob patterns as `KEYS`, `SCAN MATCH` and `PSUBSCRIBE` read
+// them.
+
+// What a command runs against: one database, the time in milliseconds
+// and the protocol of the connection.
+pub value Cx(pub db: Db, pub now: Int, pub proto: Int)
+
+// An argument as an option word, in upper case.
+pub fun word(b: Bytes): String = (b.decodeUtf8() ?? "").upper()
+
+pub fun text(b: Bytes): String = b.decodeUtf8() ?? ""
+
+pub fun intBytes(n: Int): Bytes = "$n".bytes()
+
+// Redis's range rule: negative indexes count from the end, and the range
+// is cut to the list. Null when it is empty.
+pub fun clampRange(start: Int, stop: Int, n: Int): (Int, Int)? {
+    var s = if start < 0 { n + start } else { start }
+    var e = if stop < 0 { n + stop } else { stop }
+    if s < 0 {
+        s = 0
+    }
+    if e >= n {
+        e = n - 1
+    }
+    if s > e or s >= n {
+        return null
+    }
+    return (s, e)
+}
+
+// Whether `s` matches the glob `p`: `*`, `?`, `[abc]`, `[^a]`, `[a-z]`
+// and `\x`, as Redis's stringmatchlen.
+pub fun globMatch(p: Bytes, s: Bytes, nocase: Bool = false): Bool = globFrom(p, 0, s, 0, nocase, 0)
+
+fun fold(c: u8, nocase: Bool): u8 = if nocase and c >= 0x41 and c <= 0x5A { c + 32 } else { c }
+
+fun globFrom(p: Bytes, pi: Int, s: Bytes, si: Int, nocase: Bool, depth: Int): Bool {
+    if depth > 1000 {
+        return false
+    }
+    var i = pi
+    var j = si
+    while i < p.count {
+        let c = p[i]
+        if c == 0x2A {
+            while i + 1 < p.count and p[i + 1] == 0x2A {
+                i += 1
+            }
+            if i + 1 == p.count {
+                return true
+            }
+            var k = j
+            while k <= s.count {
+                if globFrom(p, i + 1, s, k, nocase, depth + 1) {
+                    return true
+                }
+                k += 1
+            }
+            return false
+        }
+        if j >= s.count {
+            return false
+        }
+        if c == 0x3F {
+            i += 1
+            j += 1
+            continue
+        }
+        if c == 0x5B {
+            i += 1
+            var negate = false
+            if i < p.count and p[i] == 0x5E {
+                negate = true
+                i += 1
+            }
+            var matched = false
+            while i < p.count and p[i] != 0x5D {
+                if p[i] == 0x5C and i + 1 < p.count {
+                    i += 1
+                    if fold(p[i], nocase) == fold(s[j], nocase) {
+                        matched = true
+                    }
+                } else if i + 2 < p.count and p[i + 1] == 0x2D {
+                    var lo = fold(p[i], nocase)
+                    var hi = fold(p[i + 2], nocase)
+                    if lo > hi {
+                        let t = lo
+                        lo = hi
+                        hi = t
+                    }
+                    let x = fold(s[j], nocase)
+                    if x >= lo and x <= hi {
+                        matched = true
+                    }
+                    i += 2
+                } else if fold(p[i], nocase) == fold(s[j], nocase) {
+                    matched = true
+                }
+                i += 1
+            }
+            if negate {
+                matched = not matched
+            }
+            if not matched {
+                return false
+            }
+            // Past the closing bracket (or the end of an unclosed one).
+            i += 1
+            j += 1
+            continue
+        }
+        var lit = c
+        if c == 0x5C and i + 1 < p.count {
+            i += 1
+            lit = p[i]
+        }
+        if fold(lit, nocase) != fold(s[j], nocase) {
+            return false
+        }
+        i += 1
+        j += 1
+    }
+    return j == s.count
+}
+
+// Reads `n` arguments from `at` as an option list in a loop: the
+// reader of options shared by the commands that take many.
+pub class Args(pub items: List<Bytes>, pub var at: Int = 1) {
+    pub get more: Bool = at < items.count
+
+    pub get left: Int = items.count - at
+
+    pub fun peekWord(): String = if at < items.count { word(items[at]) } else { "" }
+
+    pub fun next(): Bytes? {
+        if at >= items.count {
+            return null
+        }
+        let b = items[at]
+        at += 1
+        return b
+    }
+
+    pub fun nextInt(): Int? {
+        let b = next() ?? return null
+        return parseInt(b)
+    }
+
+    pub fun nextDouble(): f64? {
+        let b = next() ?? return null
+        return parseDouble(b)
+    }
+}

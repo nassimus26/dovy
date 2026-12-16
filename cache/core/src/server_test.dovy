@@ -1,0 +1,202 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The server over a real socket, as a Redis client sees it: the
+// protocols, each data type, expiry, eviction under a memory budget,
+// transactions with WATCH, pub/sub, blocking pops and scripts.
+
+import net.{TcpStream}
+
+// A minimal client: sends commands and reads one reply each.
+class Client(let tcp: TcpStream) {
+    var buf = Bytes.empty()
+
+    fun call(words: List<String>): String {
+        _ = tcp.write(request(words))
+        return showReply(next())
+    }
+
+    fun next(): Reply {
+        while true {
+            let got = parseReply(buf, 0)
+            if got != null {
+                buf = buf.drop(got.1)
+                return got.0
+            }
+            let more = tcp.read(65536).ok() ?? fail("connection closed")
+            if more.count == 0 {
+                fail("connection closed")
+            }
+            buf = buf + more
+        }
+        return Reply.Nil
+    }
+}
+
+fun connect(server: CacheServer): Client = Client(TcpStream.connect("127.0.0.1", server.port).ok() ?? fail("connect"))
+
+fun started(options: CacheOptions = CacheOptions()): CacheServer = CacheServer.start(options.copy(port = 0)).ok() ?? fail("start")
+
+test "strings, keys and expiry" {
+    let s = started()
+    let c = connect(s)
+    assert c.call(["PING"]) == "PONG"
+    assert c.call(["SET", "a", "1"]) == "OK"
+    assert c.call(["INCRBY", "a", "41"]) == "(integer) 42"
+    assert c.call(["GET", "a"]) == "\"42\""
+    assert c.call(["SET", "a", "x", "NX"]) == "(nil)"
+    assert c.call(["SET", "b", "v", "PX", "50"]) == "OK"
+    assert c.call(["PTTL", "b"]).startsWith("(integer) ")
+    sleep(80ms)
+    assert c.call(["GET", "b"]) == "(nil)"
+    assert c.call(["APPEND", "a", "!"]) == "(integer) 3"
+    assert c.call(["GETRANGE", "a", "0", "1"]) == "\"42\""
+    assert c.call(["INCR", "a"]) == "(error) ERR value is not an integer or out of range"
+    assert c.call(["LPUSH", "a", "x"]).startsWith("(error) WRONGTYPE")
+    assert c.call(["SETBIT", "bits", "7", "1"]) == "(integer) 0"
+    assert c.call(["BITCOUNT", "bits"]) == "(integer) 1"
+    assert c.call(["DEL", "a", "bits", "none"]) == "(integer) 2"
+    assert c.call(["NOSUCH"]).startsWith("(error) ERR unknown command 'NOSUCH'")
+    s.close()
+}
+
+test "hashes, lists, sets and sorted sets" {
+    let s = started()
+    let c = connect(s)
+    assert c.call(["HSET", "h", "f1", "v1", "f2", "v2"]) == "(integer) 2"
+    assert c.call(["HGETALL", "h"]) == "[\"f1\", \"v1\", \"f2\", \"v2\"]"
+    assert c.call(["HINCRBY", "h", "n", "5"]) == "(integer) 5"
+    assert c.call(["RPUSH", "l", "a", "b", "c"]) == "(integer) 3"
+    assert c.call(["LPOP", "l"]) == "\"a\""
+    assert c.call(["LRANGE", "l", "0", "-1"]) == "[\"b\", \"c\"]"
+    assert c.call(["LMOVE", "l", "l2", "RIGHT", "LEFT"]) == "\"c\""
+    assert c.call(["SADD", "s1", "a", "b", "c"]) == "(integer) 3"
+    assert c.call(["SADD", "s2", "b", "c", "d"]) == "(integer) 3"
+    assert c.call(["SINTER", "s1", "s2"]) == "[\"b\", \"c\"]"
+    assert c.call(["ZADD", "z", "1", "a", "2", "b", "3", "c"]) == "(integer) 3"
+    assert c.call(["ZRANGE", "z", "(1", "+inf", "BYSCORE", "WITHSCORES"]) == "[\"b\", \"2\", \"c\", \"3\"]"
+    assert c.call(["ZRANK", "z", "c"]) == "(integer) 2"
+    assert c.call(["ZINCRBY", "z", "10", "a"]) == "\"11\""
+    assert c.call(["ZPOPMAX", "z"]) == "[\"a\", \"11\"]"
+    assert c.call(["TYPE", "z"]) == "zset"
+    s.close()
+}
+
+test "RESP3 with HELLO" {
+    let s = started()
+    let c = connect(s)
+    assert c.call(["HELLO", "3"]).contains("\"proto\": (integer) 3")
+    _ = c.call(["HSET", "h", "f", "v"])
+    assert c.call(["HGETALL", "h"]) == "{\"f\": \"v\"}"
+    _ = c.call(["ZADD", "z", "1.5", "m"])
+    assert c.call(["ZSCORE", "z", "m"]) == "(double) 1.5"
+    s.close()
+}
+
+test "streams and consumer groups" {
+    let s = started()
+    let c = connect(s)
+    assert c.call(["XADD", "st", "1-1", "f", "v"]) == "\"1-1\""
+    assert c.call(["XADD", "st", "1-2", "f", "w"]) == "\"1-2\""
+    assert c.call(["XGROUP", "CREATE", "st", "g", "0"]) == "OK"
+    assert c.call(["XREADGROUP", "GROUP", "g", "alice", "COUNT", "1", "STREAMS", "st", ">"]) == "[[\"st\", [[\"1-1\", [\"f\", \"v\"]]]]]"
+    assert c.call(["XPENDING", "st", "g"]) == "[(integer) 1, \"1-1\", \"1-1\", [[\"alice\", \"1\"]]]"
+    assert c.call(["XACK", "st", "g", "1-1"]) == "(integer) 1"
+    assert c.call(["XLEN", "st"]) == "(integer) 2"
+    s.close()
+}
+
+test "MULTI, EXEC and WATCH" {
+    let s = started()
+    let a = connect(s)
+    let b = connect(s)
+    assert a.call(["MULTI"]) == "OK"
+    assert a.call(["INCR", "n"]) == "QUEUED"
+    assert a.call(["INCR", "n"]) == "QUEUED"
+    assert a.call(["EXEC"]) == "[(integer) 1, (integer) 2]"
+    assert a.call(["WATCH", "n"]) == "OK"
+    assert b.call(["SET", "n", "10"]) == "OK"
+    assert a.call(["MULTI"]) == "OK"
+    assert a.call(["INCR", "n"]) == "QUEUED"
+    assert a.call(["EXEC"]) == "(nil)"
+    assert a.call(["GET", "n"]) == "\"10\""
+    s.close()
+}
+
+test "pub/sub and blocking pops" {
+    let s = started()
+    let sub = connect(s)
+    let publisher = connect(s)
+    assert sub.call(["SUBSCRIBE", "news"]) == "[\"subscribe\", \"news\", (integer) 1]"
+    assert publisher.call(["PUBLISH", "news", "hello"]) == "(integer) 1"
+    assert showReply(sub.next()) == "[\"message\", \"news\", \"hello\"]"
+    let port = s.port
+    let t = async {
+        let waiter = Client(TcpStream.connect("127.0.0.1", port).ok() ?? fail("connect"))
+        waiter.call(["BLPOP", "jobs", "5"])
+    }
+    sleep(50ms)
+    assert publisher.call(["RPUSH", "jobs", "j1"]) == "(integer) 1"
+    assert await t == "[\"jobs\", \"j1\"]"
+    assert publisher.call(["BLPOP", "jobs", "0.05"]) == "(nil)"
+    s.close()
+}
+
+test "eviction under a memory budget" {
+    let s = started(CacheOptions(maxMemory = 20000, policy = "allkeys-lru"))
+    let c = connect(s)
+    for i in 0..<1000 {
+        assert c.call(["SET", "key$i", "value-of-some-length-$i"]) == "OK"
+    }
+    assert s.store.memory <= 20200
+    assert c.call(["GET", "key999"]) == "\"value-of-some-length-999\""
+    assert c.call(["INFO", "stats"]).contains("evicted_keys:")
+    s.close()
+    let strict = started(CacheOptions(maxMemory = 2000))
+    let d = connect(strict)
+    var refused = false
+    for i in 0..<200 {
+        if d.call(["SET", "k$i", "v$i"]).startsWith("(error) OOM") {
+            refused = true
+        }
+    }
+    assert refused
+    strict.close()
+}
+
+// Moves `amount` between two counters, refusing to go below zero; its
+// writes are undone when it fails.
+fun transfer(call: ScriptCall): Result<Reply, ScriptError> {
+    let amount = parseInt(call.arg(0)) ?? return Err(ScriptError("amount is not an integer"))
+    _ = call.call(["DECRBY".bytes(), call.key(0), call.arg(0)])
+    let left = match call.call(["GET".bytes(), call.key(0)]) {
+        Bulk(b) -> parseInt(b) ?? 0
+        else -> 0
+    }
+    if left < 0 {
+        return Err(ScriptError("insufficient"))
+    }
+    _ = call.call(["INCRBY".bytes(), call.key(1), "$amount".bytes()])
+    return Ok(Reply.Integer(left))
+}
+
+test "scripts as Dovy functions" {
+    let s = started(CacheOptions(scripts = [CacheScript("transfer", "bank", false, transfer)]))
+    let c = connect(s)
+    assert c.call(["SET", "a", "50"]) == "OK"
+    assert c.call(["FCALL", "transfer", "2", "a", "b", "30"]) == "(integer) 20"
+    assert c.call(["FCALL", "transfer", "2", "a", "b", "30"]) == "(error) ERR insufficient"
+    assert c.call(["MGET", "a", "b"]) == "[\"20\", \"30\"]"
+    assert c.call(["EVAL", "return 1", "0"]).contains("Dovy functions")
+    s.close()
+}
+
+test "glob patterns and RESP parsing" {
+    assert globMatch("h?llo".bytes(), "hello".bytes())
+    assert globMatch("h[^e]llo".bytes(), "hallo".bytes())
+    assert not globMatch("h[a-b]llo".bytes(), "hello".bytes())
+    assert globMatch("*o*".bytes(), "foo".bytes())
+    assert parseInt("-9223372036854775808".bytes()) == -9223372036854775807 - 1
+    assert parseInt("01".bytes()) == null
+    assert splitArgs("set k \"a b\\n\"".bytes()) == ["set".bytes(), "k".bytes(), "a b\n".bytes()]
+}
