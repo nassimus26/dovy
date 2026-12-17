@@ -211,65 +211,66 @@ And dovy doc draws the map: who publishes
 what, to whom, and who keeps a copy where.
 
 42
-00:03:21,950 --> 00:03:30,109
+00:03:21,950 --> 00:03:32,532
 Every Dovy program builds into one static
 file. It runs on Alpine, or in an empty
-container, with nothing else to install.
+container. Dovy-DB, Dovy-Cache and
+Dovy-Stream run the same way.
 
 43
-00:03:31,359 --> 00:03:40,213
+00:03:33,782 --> 00:03:42,635
 Dovy's cryptography is already
 post-quantum: ML-KEM and ML-DSA, and TLS
 prefers the post-quantum hybrid by
 default.
 
 44
-00:03:41,113 --> 00:03:47,171
+00:03:43,535 --> 00:03:49,593
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
 45
-00:03:47,863 --> 00:03:54,130
+00:03:50,285 --> 00:03:56,552
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
 46
-00:03:54,988 --> 00:04:00,398
+00:03:57,410 --> 00:04:02,820
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
 47
-00:04:00,930 --> 00:04:03,147
+00:04:03,352 --> 00:04:05,569
 AI can write the next thousand lines.
 
 48
-00:04:03,527 --> 00:04:05,509
+00:04:05,949 --> 00:04:07,931
 Your team still owns every one of them.
 
 49
-00:04:06,247 --> 00:04:17,662
+00:04:08,669 --> 00:04:20,084
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
 50
-00:04:18,912 --> 00:04:27,101
+00:04:21,334 --> 00:04:29,523
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
 51
-00:04:28,168 --> 00:04:30,194
+00:04:30,590 --> 00:04:32,616
 Readable code. Native speed.
 
 52
-00:04:30,401 --> 00:04:31,605
+00:04:32,823 --> 00:04:34,027
 Large ecosystem.
 
 53
-00:04:32,394 --> 00:04:33,374
+00:04:34,816 --> 00:04:35,796
 Try Dovy.
 
