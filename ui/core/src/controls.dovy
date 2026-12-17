@@ -8,6 +8,8 @@
 // Home, End, Page Up and Page Down move a slider, arrows move the choice
 // of a radio group or tab list, Enter follows a link.
 
+import time.{Date}
+
 internal const C_SWITCH: u8 = 1
 internal const C_SLIDER: u8 = 2
 internal const C_RADIO: u8 = 3
@@ -42,6 +44,13 @@ internal class ControlProps(
     internal var picture: Image? = null
     // A table row: what Enter runs.
     internal var onOpen: (() -> Unit)? = null
+    // A date picker: its date, its range and the day its popup shows; a
+    // day: whether it is today.
+    internal var date: State<Date?>? = null
+    internal var from: Date? = null
+    internal var until: Date? = null
+    internal var viewed: State<Int>? = null
+    internal var today: Bool = false
 }
 
 // Emits a control of `style` at the cursor, its record made or updated.
@@ -188,6 +197,13 @@ extend Window {
         C_SELECT   -> Role.ComboBox
         C_MENU_BUTTON -> Role.Button
         C_MENU_ITEM -> Role.MenuItem
+        C_DATE     -> Role.ComboBox
+        C_DAY      -> Role.Cell
+        C_DAY_NAV  -> Role.Button
+        C_DAY_NAME -> Role.ColumnHeader
+        C_NAV_ITEM -> Role.Tab
+        C_CHIP     -> Role.Checkbox
+        C_ICON_BUTTON -> Role.Button
         C_DIVIDER  -> Role.Separator
         C_DIVIDER_LINE -> Role.Separator
         C_BADGE    -> Role.Text
@@ -203,10 +219,10 @@ extend Window {
     // Whether a control is on: a switch on, a radio or tab chosen.
     internal fun controlChecked(e: u32): Bool? {
         let p = controls.get(arena.props[Int(e)])
-        if p.style == C_SWITCH {
+        if p.style == C_SWITCH or p.style == C_CHIP {
             return (p.flag ?? fail("a switch without state")).peek()
         }
-        if p.style == C_RADIO or p.style == C_TAB {
+        if p.style == C_RADIO or p.style == C_TAB or p.style == C_NAV_ITEM {
             return (p.choice ?? fail("a choice without state")).peek() == p.index
         }
         return null
@@ -267,19 +283,21 @@ extend Window {
     internal fun activateControl(e: u32) {
         let p = controls.get(arena.props[Int(e)])
         focusElement(e, false)
-        if p.style == C_SWITCH {
+        if p.style == C_SWITCH or p.style == C_CHIP {
             let f = p.flag ?? return
             f.value = not f.peek()
-        } else if p.style == C_RADIO or p.style == C_TAB {
+        } else if p.style == C_RADIO or p.style == C_TAB or p.style == C_NAV_ITEM {
             (p.choice ?? return).value = p.index
-        } else if p.style == C_LINK or p.style == C_MENU_ITEM {
+        } else if p.style == C_LINK or p.style == C_MENU_ITEM or p.style == C_DAY or p.style == C_DAY_NAV or p.style == C_ICON_BUTTON {
             let action = p.onClick ?? return
             inWindow(action)
         } else if p.style >= C_TABLE_ROW {
             self.activateTablePart(e, p)
-        } else if p.style == C_SELECT or p.style == C_MENU_BUTTON {
+        } else if p.style == C_SELECT or p.style == C_MENU_BUTTON or p.style == C_DATE {
             if p.popupOpen?.peek() ?? false {
                 openStateOf(self, p).value = false
+            } else if p.style == C_DATE {
+                self.openDatePicker(e, p)
             } else {
                 self.openPopupOf(e)
             }

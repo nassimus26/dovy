@@ -113,6 +113,7 @@ fun Mail(model: Inbox) = Adaptive { size ->
 
 - **Styles are values.** A `Theme` holds colors, type scale, shapes, spacing and motion as typed tokens; components read tokens, never raw values, so a theme change restyles an application at once. Light, dark and high-contrast variants follow the system setting unless the application chooses.
 - **One design system by default**, Dovy-UI's own, the same on every platform. An application may supply its own theme, or a platform-flavored one (the `ui.theme.cupertino` and `ui.theme.material` packages), without changing its components.
+- **The standard components** cover what applications need without a third-party kit: text input (`TextField`, `SecureField`, `TextArea`), actions (`Button`, `IconButton`, `Link`, `MenuButton`), choices (`Checkbox`, `Switch`, `RadioGroup`, `Select`, `Slider`, `Chip`, `DatePicker`), entries (`InputChip`), navigation (`Tabs`, `NavigationRail`, the router), data (`DataTable`, lazy lists and grids), surfaces (`Card`, `Dialog`, popups, tooltips, toasts) and status (`ProgressBar`, `Spinner`, `Badge`, `Avatar`, `Icon`). Each carries its role, label and state for assistive technology, answers its platform's keys, and is a type for `byType<T>()` (30.10).
 - **Animation** is declared on state: `animate(value, spec)` interpolates a change with springs or curves, at the display's refresh rate, and respects reduced motion.
 
 ## 30.6 Platforms
