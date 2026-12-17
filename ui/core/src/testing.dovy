@@ -227,6 +227,28 @@ pub class QueryExpectation(internal var q: Query, internal var whole: Bool = fal
         }
     }
 
+    /// A checkbox, switch or chip on, or a radio button, tab or place chosen.
+    pub fun toBeChecked() {
+        if not (checkedOf(one()) ?? fail("expected ${near()} to be checkable")) {
+            fail("expected ${near()} to be checked")
+        }
+    }
+
+    pub fun toBeUnchecked() {
+        if checkedOf(one()) ?? fail("expected ${near()} to be checkable") {
+            fail("expected ${near()} to be unchecked")
+        }
+    }
+
+    fun checkedOf(e: u32): Bool? {
+        let w = q.window
+        return match w.arena.kind[Int(e)] {
+            K_CHECK   -> w.checks.get(w.arena.props[Int(e)]).value.peek()
+            K_CONTROL -> w.controlChecked(e)
+            else      -> null
+        }
+    }
+
     pub fun toBeFocused() {
         let e = one()
         if q.window.focusedEl != e {

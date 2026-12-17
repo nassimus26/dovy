@@ -66,11 +66,13 @@ let adam = Adam(net.parameters(), rate = f32(0.001), weightDecay = f32(0.01))
 for step in 0..<total {
     adam.rate = cosineRate(step, total, f32(0.001), warmup = 100)
     let loss = crossEntropy(net.forward(x), labels)
-    net.backward(loss.grad)
+    net.backwardParameters(loss.grad)
     clipGradients(net.parameters(), maxNorm = f32(1.0))
     adam.step()
 }
 ```
+
+`backwardParameters` is `backward` without the gradient of the model's input, which a training step never uses: a first `Linear` or `Conv2d` layer skips the matrix product that computes it, as PyTorch skips the gradient of a tensor that does not require one.
 
 ## Mixed precision
 

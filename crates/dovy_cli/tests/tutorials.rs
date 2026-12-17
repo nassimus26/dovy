@@ -1739,8 +1739,10 @@ fn files_under(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
                 files_under(&path, base, out);
             }
         } else if name != "dovy.lock" && !name.starts_with('.') {
+            // What a program wrote, such as an image, is not code.
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
-            out.push((rel, std::fs::read_to_string(&path).unwrap()));
+            out.push((rel, text));
         }
     }
 }
@@ -1808,6 +1810,17 @@ fn run_tutorial(file: &Path) {
     }
     let blocks = parse(&md);
     let work = tempfile::tempdir().unwrap();
+    // A tutorial whose projects use packages of the Dovy repository
+    // (`path = "../dovy/ui/core"`) finds the repository cloned beside them.
+    if md.contains("\"../dovy/") {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(repo(), work.path().join("dovy")).unwrap();
+        #[cfg(not(unix))]
+        {
+            eprintln!("skipped {}: it links the repository beside its projects", file.display());
+            return;
+        }
+    }
     let mut examples = 0;
     let mut code: Vec<(String, String)> = Vec::new();
     let mut projects: Vec<String> = Vec::new();

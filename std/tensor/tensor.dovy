@@ -1098,7 +1098,19 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // `self @ other`: matrices (`[m, k] @ [k, n]`), a matrix and a vector,
     // two vectors, or stacks of matrices whose leading dimensions
     // broadcast.
-    pub fun matmul(other: Tensor<T>): Tensor<T> {
+    pub fun matmul(other: Tensor<T>): Tensor<T> = productFrom(other, null)
+
+    // `self @ other + bias` for matrices, `bias` a vector added to every
+    // row, in one pass: the product's sums start from the bias instead of
+    // zero, as a linear layer's forward pass needs.
+    pub fun matmulAdd(other: Tensor<T>, bias: Tensor<T>): Tensor<T> {
+        if rank != 2 or other.rank != 2 or bias.rank != 1 or bias.count != other.dims[1] or half() {
+            return matmul(other) + bias
+        }
+        return productFrom(other, bias)
+    }
+
+    fun productFrom(other: Tensor<T>, bias: Tensor<T>?): Tensor<T> {
         if half() {
             return narrowed(toF32().matmul(other.toF32()))
         }
@@ -1135,6 +1147,12 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         shape.add(n)
         let stacks = product(batch)
         var c = repeated(kind.zero, stacks * m * n)
+        if bias != null {
+            let row = bias.contiguous()
+            for i in 0..<m {
+                copyRun(&c, i * n, row.data, row.start, n)
+            }
+        }
         let a = expandTo(left)
         let b = other.expandTo(right)
         let r = batch.count
@@ -1800,7 +1818,8 @@ fun expLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
     let xc = number.select(x, zero).min(big).max(small)
     // Rounded to the nearest integer by adding and subtracting 1.5 * 2^23.
     let magic: Simd<f32, 8> = Simd.splat(f32(12582912))
-    let n = (xc * Simd.splat(f32(1.44269504088896341)) + magic) - magic
+    let t = xc * Simd.splat(f32(1.44269504088896341)) + magic
+    let n = t - magic
     let r = xc - n * Simd.splat(f32(0.693359375)) + n * Simd.splat(f32(2.12194440e-4))
     var p: Simd<f32, 8> = Simd.splat(f32(1.9875691500e-4))
     p = p * r + Simd.splat(f32(1.3981999507e-3))
@@ -1809,8 +1828,10 @@ fun expLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
     p = p * r + Simd.splat(f32(1.6666665459e-1))
     p = p * r + Simd.splat(f32(5.0000001201e-1))
     let y = p * r * r + r + Simd.splat(f32(1))
-    let index = n.convert<Int>() + 127
-    let scale: Simd<f32, 8> = Simd.gather(powers, index)
+    // 2^n from its exponent bits: n is within -126..127 here, and `t`'s
+    // low bits hold it, so its bits less those of `magic` are n, with no
+    // conversion.
+    let scale: Simd<f32, 8> = t.bits<i32>().wrappingSub(Simd.splat(i32(1262485504 - 127))).shl(23).bits<f32>()
     // Past the largest finite result: infinity; NaN: itself.
     let inf: Simd<f32, 8> = Simd.splat(f32(1) / f32(0))
     let out = x.gt(big).select(inf, y * scale)
@@ -2292,7 +2313,7 @@ fun dotProducts<T: Add + Sub + Mul + Div>(
     let bands = if groups > 1 { 1 } else { (m + DOT_ROWS - 1) / DOT_ROWS }
     let rowsPer = if bands > 1 { DOT_ROWS } else { m }
     let workers = Int(unsafe { dovy_rt_worker_count() })
-    if workers < 2 or groups * bands < 2 or m * n * k < 262144 {
+    if workers < 2 or groups * bands < 2 or m * n * k < 2 * TASK_WORK {
         for g in 0..<groups {
             let p0 = g * DOT_GROUP
             let kn = if k - p0 < DOT_GROUP { k - p0 } else { DOT_GROUP }
@@ -2382,6 +2403,8 @@ fun dotBlock<T: Add + Sub + Mul + Div>(
 
 // The sum of `a[ao + p] * b[bo + p]` for `p` below `k`.
 fun dotRun<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, b: List<T>, bo: Int, k: Int, zero: T): T {
+    // The caller's rows and columns are whole: checked once here.
+    require(ao >= 0 and bo >= 0 and ao + k <= a.count and bo + k <= b.count, "a dot product is outside its lists")
     var s: Simd<T, 8> = Simd.splat(zero)
     var p = 0
     // Four sums in flight, so that the additions do not wait on each other.
@@ -2390,14 +2413,14 @@ fun dotRun<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, b: List<T>, bo: Int, k
         var s2: Simd<T, 8> = Simd.splat(zero)
         var s3: Simd<T, 8> = Simd.splat(zero)
         while p + 4 * LANES <= k {
-            let x0: Simd<T, 8> = Simd.load(a, ao + p)
-            let y0: Simd<T, 8> = Simd.load(b, bo + p)
-            let x1: Simd<T, 8> = Simd.load(a, ao + p + LANES)
-            let y1: Simd<T, 8> = Simd.load(b, bo + p + LANES)
-            let x2: Simd<T, 8> = Simd.load(a, ao + p + 2 * LANES)
-            let y2: Simd<T, 8> = Simd.load(b, bo + p + 2 * LANES)
-            let x3: Simd<T, 8> = Simd.load(a, ao + p + 3 * LANES)
-            let y3: Simd<T, 8> = Simd.load(b, bo + p + 3 * LANES)
+            let x0: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p)) }
+            let y0: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p)) }
+            let x1: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p + LANES)) }
+            let y1: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p + LANES)) }
+            let x2: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p + 2 * LANES)) }
+            let y2: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p + 2 * LANES)) }
+            let x3: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p + 3 * LANES)) }
+            let y3: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p + 3 * LANES)) }
             s = s + x0 * y0
             s1 = s1 + x1 * y1
             s2 = s2 + x2 * y2
@@ -2560,6 +2583,8 @@ fun gemmStrided<T: Add + Sub + Mul + Div>(
 // in the nearest caches: a panel of `b` (`KC` by `2 * N`) in the first,
 // a block of `a` (`MC` by `KC`) in the second.
 const MR = 6
+// The fewest multiply-adds worth a task of their own.
+const TASK_WORK = 4194304
 const SLIVER = 8
 const KC = 384
 const MC = 48
@@ -2582,12 +2607,16 @@ fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
     let nr = 2 * N
     let panels = (n + nr - 1) / nr
     // Too few rows to share out: columns instead, and packing `b` with them.
-    if slivers < workers and panels >= 2 and m * n * k >= 1048576 {
-        gemmColumns<T, N>(a, ao, b, bo, strides, &c, co, m, k, n, zero, if workers < panels { workers } else { panels })
+    // Each task takes at least `TASK_WORK` products: below that, starting
+    // it and copying its part cost more than it saves.
+    let byWork = m * n * k / TASK_WORK
+    if slivers < workers and panels >= 2 and byWork >= 2 {
+        let most = if panels < byWork { panels } else { byWork }
+        gemmColumns<T, N>(a, ao, b, bo, strides, &c, co, m, k, n, zero, if workers < most { workers } else { most })
         return
     }
     let packed = packB<T, N>(b, bo, strides.bRow, strides.bColumn, k, n, zero)
-    let most = if m * n * k < 1048576 { 1 } else { slivers }
+    let most = if slivers < byWork { slivers } else { byWork }
     let parts = if workers < most { workers } else { most }
     if parts < 2 {
         gemmRows<T, N>(a, ao, strides.aRow, strides.aColumn, packed, &c, co, m, k, n, zero)
@@ -2677,6 +2706,12 @@ fun packB<T: Add + Sub + Mul + Div, N: Int>(b: List<T>, bo: Int, rowStep: Int, c
     // Every element is written: the columns of `b`, then zeros past its
     // last column in the last panel.
     var out = unset(zero, k * width)
+    // Lane `i` is `i`, for the gathers of a transposed `b`.
+    var count: List<Int> = []
+    for i in 0..<N {
+        count.add(i)
+    }
+    let steps: Simd<Int, N> = Simd.load(count, 0)
     var pk = 0
     while pk < k {
         let kn = if k - pk < KC { k - pk } else { KC }
@@ -2705,9 +2740,21 @@ fun packB<T: Add + Sub + Mul + Div, N: Int>(b: List<T>, bo: Int, rowStep: Int, c
                         }
                     }
                 }
+            } else if cols == nr {
+                // Columns apart (a transposed `b`): each row of the panel
+                // gathered from its `2 * N` columns, stored in lanes.
+                let lo = (bo + pk * rowStep + j * nr * columnStep) + steps * columnStep
+                let hi = lo + N * columnStep
+                for p in 0..<kn {
+                    let shift = p * rowStep
+                    let a: Simd<T, N> = Simd.gather(b, lo + shift)
+                    let z: Simd<T, N> = Simd.gather(b, hi + shift)
+                    out.store(to0 + p * nr, a)
+                    out.store(to0 + p * nr + N, z)
+                }
             } else {
-                // Columns apart (a transposed `b`): each column of the
-                // panel read along its run, written down the panel.
+                // The last panel, narrower: each column read along its
+                // run, written down the panel.
                 for q in 0..<cols {
                     let from = bo + pk * rowStep + (j * nr + q) * columnStep
                     for p in 0..<kn {
@@ -2766,8 +2813,15 @@ fun gemmRows<T: Add + Sub + Mul + Div, N: Int>(
                     for p in 0..<kn {
                         let at = from + p * columnStep
                         let to = to0 + p * SLIVER
-                        for r in 0..<MR {
-                            block[to + r] = a[at + r]
+                        if at + SLIVER <= a.count {
+                            // The 6 rows and 2 past them in one load:
+                            // the sliver's last 2 places are never read.
+                            let v: Simd<T, 8> = Simd.load(a, at)
+                            block.store(to, v)
+                        } else {
+                            for r in 0..<MR {
+                                block[to + r] = a[at + r]
+                            }
                         }
                     }
                     continue
@@ -2852,16 +2906,16 @@ fun micro<T: Add + Sub + Mul + Div, N: Int>(
     // Read once: a constant is a call, which would poll for preemption
     // in the loop.
     let fused = FMA
-    for p in 0..<kn {
-        let b0: Simd<T, N> = Simd.load(bp, bo + p * 2 * N)
-        let b1: Simd<T, N> = Simd.load(bp, bo + p * 2 * N + N)
-        // The sliver's 6 values for `p`. `ap`'s size is a power of two,
-        // and the check above keeps `x + 5` inside it, so they are read
-        // with a mask instead of six bounds checks.
-        let x = ao + p * SLIVER
-        let s0: Simd<T, N> = Simd.splat(ap.__masked(x))
-        let s1: Simd<T, N> = Simd.splat(ap.__masked(x + 1))
-        let s2: Simd<T, N> = Simd.splat(ap.__masked(x + 2))
+    // The checks above hold for every `p`: no check in the loop (10.8).
+    var x = ao
+    var pb = bo
+    for _ in 0..<kn {
+        let b0: Simd<T, N> = unsafe { Simd.loadUnchecked(bp, pb) }
+        let b1: Simd<T, N> = unsafe { Simd.loadUnchecked(bp, pb.wrappingAdd(N)) }
+        // The sliver's 6 values for `p`.
+        let s0: Simd<T, N> = Simd.splat(unsafe { ap.getUnchecked(x) })
+        let s1: Simd<T, N> = Simd.splat(unsafe { ap.getUnchecked(x.wrappingAdd(1)) })
+        let s2: Simd<T, N> = Simd.splat(unsafe { ap.getUnchecked(x.wrappingAdd(2)) })
         if fused {
             c00 = b0.fma(s0, c00)
             c01 = b1.fma(s0, c01)
@@ -2877,9 +2931,9 @@ fun micro<T: Add + Sub + Mul + Div, N: Int>(
             c20 = c20 + b0 * s2
             c21 = c21 + b1 * s2
         }
-        let s3: Simd<T, N> = Simd.splat(ap.__masked(x + 3))
-        let s4: Simd<T, N> = Simd.splat(ap.__masked(x + 4))
-        let s5: Simd<T, N> = Simd.splat(ap.__masked(x + 5))
+        let s3: Simd<T, N> = Simd.splat(unsafe { ap.getUnchecked(x.wrappingAdd(3)) })
+        let s4: Simd<T, N> = Simd.splat(unsafe { ap.getUnchecked(x.wrappingAdd(4)) })
+        let s5: Simd<T, N> = Simd.splat(unsafe { ap.getUnchecked(x.wrappingAdd(5)) })
         if fused {
             c30 = b0.fma(s3, c30)
             c31 = b1.fma(s3, c31)
@@ -2895,6 +2949,8 @@ fun micro<T: Add + Sub + Mul + Div, N: Int>(
             c50 = c50 + b0 * s5
             c51 = c51 + b1 * s5
         }
+        x = x.wrappingAdd(SLIVER)
+        pb = pb.wrappingAdd(2 * N)
     }
     // Stored through copies: a sum whose address is taken would have to
     // live in memory through the loop above.
@@ -2927,11 +2983,10 @@ fun microRows<T: Add + Sub + Mul + Div, N: Int>(
 ) {
     // Checked once here, so the loop below reads without checks.
     require(ao >= 0 and lda >= 0 and ao + 5 * lda + kn <= ap.count and bo >= 0 and bo + kn * 2 * N <= bp.count, "a block is short")
-    let r1 = ao + lda
-    let r2 = r1 + lda
-    let r3 = r2 + lda
-    let r4 = r3 + lda
-    let r5 = r4 + lda
+    let lda2 = lda + lda
+    let lda3 = lda2 + lda
+    let lda4 = lda3 + lda
+    let lda5 = lda4 + lda
     require(co >= 0 and co + 5 * ldc + 2 * N <= c.count, "a tile is outside c")
     var c00: Simd<T, N> = Simd.load(c, co)
     var c01: Simd<T, N> = Simd.load(c, co + N)
@@ -2948,45 +3003,53 @@ fun microRows<T: Add + Sub + Mul + Div, N: Int>(
     // Read once: a constant is a call, which would poll for preemption
     // in the loop.
     let fused = FMA
-    for p in 0..<kn {
-        let b0: Simd<T, N> = Simd.load(bp, bo + p * 2 * N)
-        let b1: Simd<T, N> = Simd.load(bp, bo + p * 2 * N + N)
-        // The 6 rows' values for `p`.
-        let s0: Simd<T, N> = Simd.splat(ap[ao + p])
-        let s1: Simd<T, N> = Simd.splat(ap[r1 + p])
-        let s2: Simd<T, N> = Simd.splat(ap[r2 + p])
-        if fused {
-            c00 = b0.fma(s0, c00)
-            c01 = b1.fma(s0, c01)
-            c10 = b0.fma(s1, c10)
-            c11 = b1.fma(s1, c11)
-            c20 = b0.fma(s2, c20)
-            c21 = b1.fma(s2, c21)
-        } else {
-            c00 = c00 + b0 * s0
-            c01 = c01 + b1 * s0
-            c10 = c10 + b0 * s1
-            c11 = c11 + b1 * s1
-            c20 = c20 + b0 * s2
-            c21 = c21 + b1 * s2
-        }
-        let s3: Simd<T, N> = Simd.splat(ap[r3 + p])
-        let s4: Simd<T, N> = Simd.splat(ap[r4 + p])
-        let s5: Simd<T, N> = Simd.splat(ap[r5 + p])
-        if fused {
-            c30 = b0.fma(s3, c30)
-            c31 = b1.fma(s3, c31)
-            c40 = b0.fma(s4, c40)
-            c41 = b1.fma(s4, c41)
-            c50 = b0.fma(s5, c50)
-            c51 = b1.fma(s5, c51)
-        } else {
-            c30 = c30 + b0 * s3
-            c31 = c31 + b1 * s3
-            c40 = c40 + b0 * s4
-            c41 = c41 + b1 * s4
-            c50 = c50 + b0 * s5
-            c51 = c51 + b1 * s5
+    // The checks above hold for every `p`, so the loop reads without
+    // checks and steps its offsets without overflow checks (10.8).
+    var pa = ao
+    var pb = bo
+    for _ in 0..<kn {
+        unsafe {
+            let b0: Simd<T, N> = Simd.loadUnchecked(bp, pb)
+            let b1: Simd<T, N> = Simd.loadUnchecked(bp, pb.wrappingAdd(N))
+            // The 6 rows' values for `p`.
+            let s0: Simd<T, N> = Simd.splat(ap.getUnchecked(pa))
+            let s1: Simd<T, N> = Simd.splat(ap.getUnchecked(pa.wrappingAdd(lda)))
+            let s2: Simd<T, N> = Simd.splat(ap.getUnchecked(pa.wrappingAdd(lda2)))
+            if fused {
+                c00 = b0.fma(s0, c00)
+                c01 = b1.fma(s0, c01)
+                c10 = b0.fma(s1, c10)
+                c11 = b1.fma(s1, c11)
+                c20 = b0.fma(s2, c20)
+                c21 = b1.fma(s2, c21)
+            } else {
+                c00 = c00 + b0 * s0
+                c01 = c01 + b1 * s0
+                c10 = c10 + b0 * s1
+                c11 = c11 + b1 * s1
+                c20 = c20 + b0 * s2
+                c21 = c21 + b1 * s2
+            }
+            let s3: Simd<T, N> = Simd.splat(ap.getUnchecked(pa.wrappingAdd(lda3)))
+            let s4: Simd<T, N> = Simd.splat(ap.getUnchecked(pa.wrappingAdd(lda4)))
+            let s5: Simd<T, N> = Simd.splat(ap.getUnchecked(pa.wrappingAdd(lda5)))
+            if fused {
+                c30 = b0.fma(s3, c30)
+                c31 = b1.fma(s3, c31)
+                c40 = b0.fma(s4, c40)
+                c41 = b1.fma(s4, c41)
+                c50 = b0.fma(s5, c50)
+                c51 = b1.fma(s5, c51)
+            } else {
+                c30 = c30 + b0 * s3
+                c31 = c31 + b1 * s3
+                c40 = c40 + b0 * s4
+                c41 = c41 + b1 * s4
+                c50 = c50 + b0 * s5
+                c51 = c51 + b1 * s5
+            }
+            pa = pa.wrappingAdd(1)
+            pb = pb.wrappingAdd(2 * N)
         }
     }
     // Stored through copies: a sum whose address is taken would have to

@@ -197,7 +197,7 @@ extend Window {
         for e in openPopups() {
             let anchor = arena.parent[Int(e)]
             let a = boundsOf(anchor)
-            let s = measureStack(e, Constraints(max(a.w, 160), max(a.w, 320), 0, height * 0.6), Align.Start)
+            let s = measureStack(e, Constraints(max(a.w, 160), max(a.w, 320), 0, max(height * 0.6, height - 16)), Align.Start)
             var x = a.x
             var y = a.y + a.h + 4
             if y + s.h > height and a.y - s.h - 4 >= 0 {
@@ -297,6 +297,30 @@ extend Window {
 
     // The keys of a select, a menu button and a menu item.
     internal fun popupKey(e: u32, p: ControlProps, k: Key, alt: Bool): Bool {
+        if p.style >= C_NAV_ITEM {
+            return self.navKey(e, p, k)
+        }
+        if p.style == C_DAY {
+            return self.dayKey(e, p, k)
+        }
+        if p.style == C_DAY_NAV or p.style == C_DAY_NAME {
+            if k == Key.Enter or k == Key.Space {
+                activateControl(e)
+                return true
+            }
+            if k == Key.Escape {
+                let pop = popupOf(e)
+                let anchor = arena.parent[Int(pop)]
+                inWindow(popups.get(arena.props[Int(pop)]).onDismiss)
+                focusElement(anchor, true)
+                return true
+            }
+            return false
+        }
+        if p.style == C_DATE and (k == Key.Space or k == Key.Enter or (k == Key.Down and alt)) {
+            self.openDatePicker(e, p)
+            return true
+        }
         if p.style == C_MENU_ITEM {
             match k {
                 Key.Down   -> moveInPopup(e, 1)
@@ -404,6 +428,14 @@ extend Window {
 
     // A select, a menu button, an item or a divider, drawn.
     internal fun paintPopupControl(e: u32, p: ControlProps, b: Rect, ops: inout List<Op>) {
+        if p.style >= C_NAV_ITEM {
+            self.paintNavPart(e, p, b, &ops)
+            return
+        }
+        if p.style >= C_DATE {
+            self.paintDatePart(e, p, b, &ops)
+            return
+        }
         let pal = palette()
         let enabled = isEnabled(e)
         let radius = themeNow().radius
@@ -466,6 +498,12 @@ extend Window {
     }
 
     internal fun measurePopupControl(p: ControlProps, c: Constraints): Size {
+        if p.style >= C_NAV_ITEM {
+            return self.measureNavPart(p, c)
+        }
+        if p.style >= C_DATE {
+            return self.measureDatePart(p, c)
+        }
         if p.style == C_DIVIDER {
             return Size(c.clampW(0), c.clampH(9))
         }

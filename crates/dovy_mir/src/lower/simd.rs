@@ -164,6 +164,13 @@ impl FnLower<'_, '_> {
                 self.build(|_, i| at(lanes.at(src, i)))
             }
             "load" | "loadPartial" => self.load(name == "loadPartial", lanes),
+            "loadUnchecked" => {
+                let list = Operand::Copy(self.param_place(0));
+                let start = Operand::Copy(self.param_place(1));
+                let out = self.temp(self.func.ret.unwrap());
+                self.load_whole(out, lanes, list, start);
+                Val::Mem(out)
+            }
             "gather" => {
                 let list = Operand::Copy(self.param_place(0));
                 let indices = self.param_place(1);
@@ -203,6 +210,15 @@ impl FnLower<'_, '_> {
                     }
                     Val::Op(f.compute(to.mty(), Rvalue::Cast { from: num, to, value: x, site }))
                 })
+            }
+            "bits" => {
+                let me = self.param_place(0);
+                let to = self.lanes_of(self.ret_ty);
+                if to.size != lanes.size {
+                    let never = self.int(0, MTy::I8);
+                    self.trap_unless(never);
+                }
+                self.build(|_, i| Val::Op(Operand::Copy(Place { ty: to.mty, ..lanes.at(me, i) })))
             }
             "get" => {
                 let me = self.param_place(0);

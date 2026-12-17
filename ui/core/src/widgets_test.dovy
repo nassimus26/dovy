@@ -80,3 +80,16 @@ test "the widgets as drawn" {
     let screen = render(width = 480, height = 260) { Gallery(checker()) }
     expect(screen).toMatchGolden("widgets.png")
 }
+
+test "a card and an input chip take the colours of a new theme" {
+    let screen = render(width = 200, height = 120) {
+        Card { Text("Inside") }
+        InputChip("tag") {}
+    }
+    let before = screen.image()
+    screen.window.setTheme(Theme.dark)
+    let card = screen.find(byType<Card>()).first()?.bounds ?? fail("no card")
+    let px = screen.image().at(Int(card.x) + 4, Int(card.y) + 20)
+    assert(px.r < 60)
+    assert(screen.image().differences(before) > 0)
+}
