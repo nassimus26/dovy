@@ -1,0 +1,192 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ml.cluster`: data-parallel training of an `ml` model on the nodes of
+// a cluster (29.10), built on `ml`'s `workerStep` and `gather`.
+//
+// Each step splits the batch's rows over the live worker nodes, runs
+// every share at once as a remote task the caller writes (so the block,
+// its model and its loss are compiled into every node), and combines the
+// gradients weighted by rows in row order, which is the step one model
+// takes on the whole batch. A node lost during a step has its rows run
+// again on the nodes left, a node that joins takes a share from the next
+// step on, and `save` and `resume` checkpoint the run (parameters,
+// buffers, optimizer state and step count, in one safetensors file
+// written whole or not at all) so it goes on elsewhere with the step it
+// would have taken.
+
+import cluster
+import cluster.{Cluster, Node, RemoteError, RemoteErrorKind}
+import tensor.{Tensor, tensor}
+import ml
+import ml.{Layer, Loss, Optimizer, Shipment, WorkerResult, ship, shipRows, shipParameters, workerStep, gather, splitRows, saveTensors, loadTensors, CheckpointError}
+import fs
+
+// What one worker node gets for a step: the parameter values and its
+// rows of the batch.
+pub value Job(pub values: List<Shipment>, pub x: Shipment, pub y: Shipment)
+
+// On a worker node, inside the remote task: `model` (built there, shaped
+// as the trained one) takes the job's values and computes the gradients
+// of `loss` on its rows.
+pub fun runJob(model: any Layer, job: Job, loss: (Tensor<f32>, Tensor<f32>) -> Loss): WorkerResult =
+    workerStep(model, job.values, job.x, job.y, loss)
+
+// Why a step did not complete. The model and the optimizer are as they
+// were before it.
+pub value TrainError(pub reason: String, pub remote: RemoteError? = null) : Error {
+    pub get message: String = if remote == null { reason } else { "${reason}: ${remote?.message ?? ""}" }
+
+    pub fun show(): String = message
+}
+
+// One share of a step: rows `from..<to`, on `node`.
+value Share(from: Int, to: Int, node: Node)
+
+// Trains `model` with `optimizer` on the nodes of `on` that carry `label`
+// (every live node, this one included, when it is null). A step whose
+// shares keep failing gives up after `attempts` rounds; a remote failure
+// that is not a lost or unreachable node (a bug in the block, a build
+// that disagrees) gives up at once.
+pub class DataParallel(
+    pub on: Cluster,
+    pub model: any Layer,
+    pub optimizer: any Optimizer,
+    pub label: String? = null,
+    pub attempts: Int = 3,
+) {
+    // Steps taken, counted across `resume`.
+    pub var steps: Int = 0
+    // The nodes that computed the last step's gradients, in row order.
+    pub var lastWorkers: List<Node> = []
+    // Shares run again in the last step because their node was lost.
+    pub var lastRetried: Int = 0
+
+    // The live nodes that take shares, ordered by id.
+    pub fun workers(): List<Node> = on.nodes(label)
+
+    // One step on the batch `x`, `y`: `run` sends a job to a node and
+    // gives what it computed, typically
+    // `{ node, job -> on.run(node) { runJob(makeModel(), job, lossOf) } }`.
+    // Gives the batch's loss, as one model on the whole batch would.
+    pub fun step(x: Tensor<f32>, y: Tensor<f32>, run: shared (Node, Job) -> Result<WorkerResult, RemoteError>): Result<f32, TrainError> {
+        let rows = x.shape[0]
+        if y.shape[0] != rows {
+            return Err(TrainError("${rows} rows of inputs and ${y.shape[0]} of targets"))
+        }
+        let values = shipParameters(model)
+        var pending: List<(Int, Int)> = [(0, rows)]
+        var done: List<(Share, WorkerResult)> = []
+        var lost: List<String> = []
+        var retried = 0
+        var round = 0
+        while pending.count > 0 {
+            if round == attempts {
+                return Err(TrainError("rows ${pending[0].0}..<${pending[0].1} failed on ${attempts} rounds of nodes"))
+            }
+            round += 1
+            var nodes: List<Node> = []
+            for n in workers() {
+                if not lost.contains(n.id) {
+                    nodes.add(n)
+                }
+            }
+            if nodes.count == 0 {
+                return Err(TrainError("no worker node is left"))
+            }
+            var shares: List<Share> = []
+            for (from, to) in pending {
+                for (a, b) in splitRows(to - from, nodes.count).indexed() {
+                    if b.1 > b.0 {
+                        shares.add(Share(from + b.0, from + b.1, nodes[a]))
+                    }
+                }
+            }
+            var tasks = List<Task<Result<WorkerResult, RemoteError>>>()
+            for s in shares {
+                let job = Job(values, shipRows(x, s.from, s.to), shipRows(y, s.from, s.to))
+                let node = s.node
+                tasks.add(async { run(node, job) })
+            }
+            var again: List<(Int, Int)> = []
+            var failure: RemoteError? = null
+            for (i, t) in tasks.indexed() {
+                let s = shares[i]
+                match await t {
+                    Ok(r) -> {
+                        if r.rows != s.to - s.from {
+                            failure = failure ?? RemoteError(RemoteErrorKind.Failed, s.node, "the worker computed ${r.rows} rows of ${s.to - s.from}")
+                        } else {
+                            done.add((s, r))
+                        }
+                    }
+                    Err(e) -> {
+                        if e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut {
+                            again.add((s.from, s.to))
+                            if not lost.contains(s.node.id) {
+                                lost.add(s.node.id)
+                            }
+                            retried += 1
+                        } else {
+                            failure = failure ?? e
+                        }
+                    }
+                }
+            }
+            if failure != null {
+                return Err(TrainError("a worker failed", failure))
+            }
+            pending = again
+        }
+        let ordered = done.sortedBy { it.0.from }
+        let loss = gather(model, ordered.map { it.1 })
+        optimizer.step()
+        steps += 1
+        lastWorkers = ordered.map { it.0.node }
+        lastRetried = retried
+        return Ok(loss)
+    }
+
+    // Writes the run to `path`: the model's parameters and buffers, the
+    // optimizer's state and the step count, under `model.`, `optimizer.`
+    // and `steps`. The file is written beside `path` and renamed over it,
+    // so a crash leaves the previous checkpoint whole.
+    pub fun save(path: String): Result<Unit> {
+        var tensors: List<(String, Tensor<f32>)> = []
+        for (name, t) in ml.stateTensorsOf(model) {
+            tensors.add(("model.${name}", t))
+        }
+        for (name, t) in optimizer.stateTensors() {
+            tensors.add(("optimizer.${name}", t))
+        }
+        tensors.add(("steps", tensor([f32(steps / 16777216), f32(steps % 16777216)], [2])))
+        let partial = "${path}.partial"
+        saveTensors(tensors, partial)?
+        fs.rename(partial, path)?
+        return Ok(())
+    }
+
+    // Takes back a run `save` wrote, on this cluster's nodes, however many
+    // they are now: the next step is the one the saved run would have
+    // taken. Nothing changes when the file does not fit the model or the
+    // optimizer.
+    pub fun resume(path: String): Result<Unit> {
+        let all = loadTensors(path)?
+        var weights: Map<String, Tensor<f32>> = [:]
+        var state: Map<String, Tensor<f32>> = [:]
+        for (name, t) in all {
+            if name.startsWith("model.") {
+                weights[name.drop(6)] = t
+            } else if name.startsWith("optimizer.") {
+                state[name.drop(10)] = t
+            }
+        }
+        let count = all["steps"] ?? return Err(CheckpointError("${path} has no step count"))
+        let parameters = ml.checkedState(model, weights)?
+        optimizer.restoreState(state)?
+        ml.applyState(model, parameters)
+        let c = count.toList()
+        steps = Int(c[0]) * 16777216 + Int(c[1])
+        return Ok(())
+    }
+}

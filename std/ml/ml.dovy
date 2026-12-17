@@ -459,10 +459,61 @@ internal fun sigmoidOf(x: f32): f32 {
 
 // --- Optimizers ---
 
+// What a training loop needs of an optimizer beyond stepping: its state,
+// to checkpoint a run and resume it elsewhere with the same next step.
+pub trait Optimizer {
+    // Moves every parameter by its gradient, then clears it.
+    fun step()
+    // The state the next steps depend on (moments, step count), named.
+    fun stateTensors(): List<(String, Tensor<f32>)>
+    // Takes back what `stateTensors` gave, by name; an error, changing
+    // nothing, when one is missing or has another shape.
+    fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit>
+}
+
+// `wanted`'s tensors found in `state` with the same shapes, or the first
+// that is not.
+fun stateFor(wanted: List<(String, Tensor<f32>)>, state: Map<String, Tensor<f32>>): Result<List<Tensor<f32>>> {
+    var out: List<Tensor<f32>> = []
+    for (name, t) in wanted {
+        let got = state[name] ?? return Err(CheckpointError("the optimizer's state has no `${name}`"))
+        if got.shape != t.shape {
+            return Err(CheckpointError("`${name}` has shape ${got.shape}, and the optimizer's is ${t.shape}"))
+        }
+        out.add(got)
+    }
+    return Ok(out)
+}
+
+// A step count as two tensor elements (each exact in `f32`).
+fun countTensor(n: Int): Tensor<f32> = tensor([f32(n / 16777216), f32(n % 16777216)], [2])
+
+fun countOf(t: Tensor<f32>): Int {
+    let v = t.toList()
+    return Int(v[0]) * 16777216 + Int(v[1])
+}
+
 // Gradient descent, with momentum when `momentum` > 0.
 // `rate` can change between steps, for a schedule such as `cosineRate`.
-pub class SGD(parameters: List<Parameter>, pub var rate: f32 = f32(0.01), momentum: f32 = f32(0)) : ParameterUpdater<Tensor<f32>> {
+pub class SGD(parameters: List<Parameter>, pub var rate: f32 = f32(0.01), momentum: f32 = f32(0)) : ParameterUpdater<Tensor<f32>>, Optimizer {
     let velocity: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> {
+        var out: List<(String, Tensor<f32>)> = [("rate", tensor([rate], [1]))]
+        for (i, v) in velocity.indexed() {
+            out.add(("velocity.${i}", v.value))
+        }
+        return out
+    }
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        for (i, v) in velocity.indexed() {
+            v.value = found[i + 1].contiguous()
+        }
+        return Ok(())
+    }
 
     // Moves every parameter against its gradient, then clears it.
     pub fun step() {
@@ -503,10 +554,34 @@ pub class Adam(
     beta2: f32 = f32(0.999),
     epsilon: f32 = f32(1e-8),
     weightDecay: f32 = f32(0),
-) : ParameterUpdater<Tensor<f32>> {
+) : ParameterUpdater<Tensor<f32>>, Optimizer {
     let first: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
     let second: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
     var steps: Int = 0
+
+    pub fun stateTensors(): List<(String, Tensor<f32>)> {
+        var out: List<(String, Tensor<f32>)> = [("rate", tensor([rate], [1])), ("steps", countTensor(steps))]
+        for (i, m) in first.indexed() {
+            out.add(("first.${i}", m.value))
+        }
+        for (i, m) in second.indexed() {
+            out.add(("second.${i}", m.value))
+        }
+        return out
+    }
+
+    pub fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit> {
+        let found = stateFor(stateTensors(), state)?
+        rate = found[0].toList()[0]
+        steps = countOf(found[1])
+        for (i, m) in first.indexed() {
+            m.value = found[2 + i].contiguous()
+        }
+        for (i, m) in second.indexed() {
+            m.value = found[2 + first.count + i].contiguous()
+        }
+        return Ok(())
+    }
 
     pub fun step() {
         begin()
@@ -768,6 +843,32 @@ pub fun fromTorch(tensors: Map<String, Tensor<f32>>): Map<String, Tensor<f32>> {
 }
 
 // The parameters and then the buffers of `model`.
+// `model`'s parameters and buffers by name, as `save` writes them.
+pub fun stateTensorsOf(model: any Layer): List<(String, Tensor<f32>)> = state(model).map { (it.0, it.1.value) }
+
+// The tensors of `tensors` for each of `model`'s parameters and buffers,
+// in their order, or the first missing or of another shape.
+pub fun checkedState(model: any Layer, tensors: Map<String, Tensor<f32>>): Result<List<Tensor<f32>>> {
+    var out: List<Tensor<f32>> = []
+    for (name, p) in state(model) {
+        let t = tensors[name] ?? return Err(CheckpointError("no tensor `${name}`"))
+        if t.shape != p.value.shape {
+            return Err(CheckpointError("`${name}` has shape ${t.shape}, and the model's is ${p.value.shape}"))
+        }
+        out.add(t)
+    }
+    return Ok(out)
+}
+
+// Sets `model`'s parameters and buffers to `values` (from
+// `checkedState`), their gradients cleared.
+pub fun applyState(model: any Layer, values: List<Tensor<f32>>) {
+    for (i, (_, p)) in state(model).indexed() {
+        p.value = values[i]
+        p.zeroGrad()
+    }
+}
+
 fun state(model: any Layer): List<(String, Parameter)> {
     var out = model.named()
     out.addAll(model.buffers())

@@ -116,6 +116,7 @@
 <tr><td><code>math.diff</code></td><td><code>@Differentiable</code> and the gradients the compiler writes: <code>grad</code>, <code>valueAndGrad</code>, <code>vjp</code>, <code>jvp</code>, <code>jacobian</code>, <code>valueAndStep</code></td><td>Works</td></tr>
 <tr><td><code>ml</code></td><td>Layers, losses, optimizers, schedules, clipping, mixed precision, data loading on fibers, safetensors checkpoints under PyTorch's names, data-parallel training</td><td>Works on the CPU</td></tr>
 <tr><td><code>ml.distributed</code></td><td>Data-parallel training across a cluster's machines over remote tasks</td><td>Works</td></tr>
+<tr><td><code>ml.cluster</code></td><td><code>DataParallel</code>, the trainer for a cluster: all nodes at once, lost nodes' rows run again, joining nodes used, checkpoint and resume</td><td>Works</td></tr>
 <tr><td><code>gpu</code></td><td><code>@Kernel</code> for CUDA and Metal through MLIR; Dovy's own matrix-product, attention and normalization kernels</td><td>Planned</td></tr>
 <tr><td><code>learn</code></td><td>Classical machine learning for scikit-learn users</td><td>Works</td></tr>
 <tr><td><code>python.*</code></td><td>Typed bindings to NumPy, pandas, Polars, matplotlib, SciPy, ONNX, OpenCV and more</td><td>Most work today (<a href="../docs/23-data-science-libraries.html">Data science libraries</a>)</td></tr>

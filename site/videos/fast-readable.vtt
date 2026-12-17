@@ -1,28 +1,77 @@
 WEBVTT
 
-00:00.170 --> 00:01.456
-Code that runs fast?
+00:00:00.150 --> 00:00:02.770
+Code that runs fast, but is hard to read?
 
-00:02.120 --> 00:03.649
-Or code your team can read?
+00:00:03.000 --> 00:00:05.860
+Or readable code that runs fast?
 
-00:04.190 --> 00:05.700
-With Dovy, you get both.
+00:00:06.160 --> 00:00:07.850
+Dovy led our benchmark,
 
-00:06.800 --> 00:09.960
-Find every response slower than two hundred
-milliseconds.
+00:00:07.850 --> 00:00:10.480
+ahead of C, Rust, and Python.
 
-00:10.780 --> 00:12.971
-One line. Compiled to native code.
+00:00:10.940 --> 00:00:14.530
+Dovy brings together the best ideas from modern languages.
 
-00:13.120 --> 00:16.420
-We tested twenty-four programs across nine
-languages.
+00:00:14.750 --> 00:00:17.100
+Lightweight fibers run tasks concurrently.
 
-00:16.680 --> 00:19.733
-Dovy ranked first overall, ahead of C and
-Rust.
+00:00:17.390 --> 00:00:20.230
+Its compiler can even catch potential deadlocks.
 
-00:20.880 --> 00:22.846
-Read it. Run it. Try Dovy.
+00:00:20.760 --> 00:00:24.140
+Dovy checks SQL queries at compile time.
+
+00:00:24.600 --> 00:00:27.329
+Call C libraries and import Python modules.
+
+00:00:27.730 --> 00:00:29.947
+Add Rust crates with automatic bindings.
+
+00:00:30.820 --> 00:00:33.080
+Run machine learning in native Dovy code.
+
+00:00:34.850 --> 00:00:38.035
+Data frames, plots, and notebooks for data science.
+
+00:00:39.285 --> 00:00:43.069
+Train with automatic differentiation, and run on the GPU.
+
+00:00:44.319 --> 00:00:47.314
+Define the layers, then train, in a dozen lines.
+
+00:00:48.564 --> 00:00:51.101
+Train one model across a cluster of machines.
+
+00:00:52.031 --> 00:00:55.301
+One language for math, AI, and web services.
+
+00:00:55.821 --> 00:00:59.491
+Its database, cache, and event streaming are written in Dovy too.
+
+00:01:00.331 --> 00:01:01.421
+And the interface?
+
+00:01:01.471 --> 00:01:03.441
+Dovy-UI is designed for desktop,
+
+00:01:03.441 --> 00:01:05.521
+mobile, and the web.
+
+00:01:06.221 --> 00:01:11.319
+Extensive documentation: many tutorials, guides, and a full specification.
+
+00:01:12.569 --> 00:01:16.790
+Open to contributions. Join the community on dovy.cc.
+
+00:01:17.840 --> 00:01:19.867
+Readable code. Native speed.
+
+00:01:20.090 --> 00:01:21.294
+Large ecosystem.
+
+00:01:22.067 --> 00:01:23.290
+Try Dovy.
+
