@@ -35,6 +35,11 @@ internal class ControlProps(
     // A menu item: chosen in its select, and the keys shown at its end.
     internal var checkedItem: Bool = false
     internal var hint: String = ""
+    // Widgets (widgets.dovy).
+    internal var flagged: Bool = false
+    internal var icon: Icons? = null
+    internal var tint: Color? = null
+    internal var picture: Image? = null
 }
 
 // Emits a control of `style` at the cursor, its record made or updated.
@@ -176,6 +181,12 @@ extend Window {
         C_MENU_BUTTON -> Role.Button
         C_MENU_ITEM -> Role.MenuItem
         C_DIVIDER  -> Role.Separator
+        C_DIVIDER_LINE -> Role.Separator
+        C_BADGE    -> Role.Text
+        C_AVATAR   -> Role.Image
+        C_SPINNER  -> Role.ProgressBar
+        C_ICON     -> Role.None
+        C_PICTURE  -> Role.Image
         else       -> Role.Link
     }
 
@@ -275,6 +286,9 @@ extend Window {
                 return true
             }
         }
+        if p.style >= C_DIVIDER_LINE {
+            return false
+        }
         if p.style >= C_SELECT {
             return self.popupKey(e, p, k, false)
         }
@@ -326,6 +340,9 @@ extend Window {
 
     internal fun measureControl(e: u32, c: Constraints): Size {
         let p = controls.get(arena.props[Int(e)])
+        if p.style >= C_DIVIDER_LINE {
+            return self.measureWidget(p, c)
+        }
         if p.style >= C_SELECT {
             return self.measurePopupControl(p, c)
         }
@@ -347,7 +364,9 @@ extend Window {
         let ink = if enabled then pal.ink else pal.muted
         let label = labelOf(e) ?? p.label
         let textY = b.y + ((b.h - 17.5) / 2).floor()
-        if p.style >= C_SELECT {
+        if p.style >= C_DIVIDER_LINE {
+            self.paintWidget(e, p, b, &ops)
+        } else if p.style >= C_SELECT {
             self.paintPopupControl(e, p, b, &ops)
         } else if p.style == C_SWITCH {
             let on = controlChecked(e) ?? false

@@ -26,6 +26,10 @@ pub enum Op {
     Shadow(r: Rect, radius: f32, blur: f32, color: Color)
     /// A filled polygon (a check mark, an arrow), antialiased.
     Polygon(points: List<f32>, color: Color)
+    /// One of the built-in icons, stroked to fill `r`.
+    Icon(r: Rect, icon: Icons, color: Color)
+    /// An image scaled into `r`, smoothly.
+    Picture(r: Rect, image: Image)
     Clip(r: Rect)
     Unclip
 }
@@ -34,6 +38,7 @@ extend Window {
     /// The frame as a display list.
     pub fun displayList(): List<Op> {
         var ops: List<Op> = []
+        spinning = false
         let pal = palette()
         ops.add(Op.Fill(Rect(0, 0, width, height), pal.paper))
         if root == 0 {
@@ -172,6 +177,44 @@ extend Window {
     }
 }
 
+// The mix of four values by fractions in 1/256.
+internal fun bilerp(a: Int, b: Int, c: Int, d: Int, fx: Int, fy: Int): Int {
+    let top = a * (256 - fx) + b * fx
+    let bottom = c * (256 - fx) + d * fx
+    return (top * (256 - fy) + bottom * fy + 32768) / 65536
+}
+
+// A line from (ax, ay) to (bx, by), `half` either side, as a quadrilateral
+// wound like `Path.roundRect`.
+internal fun strokeSegment(p: Path, ax: f64, ay: f64, bx: f64, by: f64, half: f64) {
+    let dx = bx - ax
+    let dy = by - ay
+    let len = (dx * dx + dy * dy).sqrt()
+    if len == 0 {
+        return
+    }
+    let nx = -dy / len * half
+    let ny = dx / len * half
+    // Corners in an order whose signed area is positive (y down), as the
+    // rounded rectangles'.
+    var xs = [ax + nx, bx + nx, bx - nx, ax - nx]
+    var ys = [ay + ny, by + ny, by - ny, ay - ny]
+    var area = 0.0
+    for i in 0..<4 {
+        let j = (i + 1) % 4
+        area += xs[i] * ys[j] - xs[j] * ys[i]
+    }
+    if area < 0 {
+        xs = [xs[3], xs[2], xs[1], xs[0]]
+        ys = [ys[3], ys[2], ys[1], ys[0]]
+    }
+    p.moveTo(xs[0], ys[0])
+    p.lineTo(xs[1], ys[1])
+    p.lineTo(xs[2], ys[2])
+    p.lineTo(xs[3], ys[3])
+    p.close()
+}
+
 // The points of a check mark inside `box`.
 internal fun checkMark(box: Rect): List<f32> {
     let x = box.x
@@ -242,6 +285,8 @@ pub class Image(pub width: Int, pub height: Int) {
                 RoundStroke(r, radius, c, w)   -> roundStroke(r, radius, c, w)
                 Shadow(r, radius, blur, c)     -> shadow(r, radius, blur, c)
                 Polygon(pts, c)                -> polygon(pts, c)
+                Icon(r, i, c)                  -> icon(r, i, c)
+                Picture(r, img)                -> picture(r, img)
                 Clip(r)                        -> clip(r)
                 Unclip                   -> {
                     if not clips.isEmpty {
@@ -421,6 +466,89 @@ pub class Image(pub width: Int, pub height: Int) {
                 radius + grow / 2,
                 Color(c.r, c.g, c.b, u8(each)),
             )
+        }
+    }
+
+    // An icon: its strokes as quadrilaterals with round joins and ends,
+    // its circles as rings, its dots filled, all wound the same way so
+    // that where they overlap they stay filled.
+    internal fun icon(r: Rect, i: Icons, c: Color) {
+        let s = pxOf(r.w) / 24
+        let ox = pxOf(r.x)
+        let oy = pxOf(r.y)
+        let half = max(0.6, s)
+        let p = Path()
+        for l in iconLines(i) {
+            var k = 0
+            while k + 3 < l.count {
+                strokeSegment(p, ox + f64(l[k]) * s, oy + f64(l[k + 1]) * s, ox + f64(l[k + 2]) * s, oy + f64(l[k + 3]) * s, half)
+                k += 2
+            }
+            k = 0
+            while k + 1 < l.count {
+                p.circle(ox + f64(l[k]) * s, oy + f64(l[k + 1]) * s, half)
+                k += 2
+            }
+        }
+        let rings = iconRings(i)
+        var k = 0
+        while k + 2 < rings.count {
+            let cx = ox + f64(rings[k]) * s
+            let cy = oy + f64(rings[k + 1]) * s
+            let rr = f64(rings[k + 2]) * s
+            p.circle(cx, cy, rr + half)
+            p.roundRectHole(cx - (rr - half), cy - (rr - half), 2 * (rr - half), 2 * (rr - half), rr - half)
+            k += 3
+        }
+        let dots = iconDots(i)
+        k = 0
+        while k + 2 < dots.count {
+            p.circle(ox + f64(dots[k]) * s, oy + f64(dots[k + 1]) * s, f64(dots[k + 2]) * s)
+            k += 3
+        }
+        paintMask(shapeMask(p), 0, 0, c)
+    }
+
+    // `img` scaled into `r`, each pixel the bilinear mix of the four
+    // nearest, in integer arithmetic.
+    internal fun picture(r: Rect, img: Image) {
+        if img.width == 0 or img.height == 0 {
+            return
+        }
+        let win = window()
+        let x0 = max(win.x0, edge(r.x))
+        let y0 = max(win.y0, edge(r.y))
+        let x1 = min(win.x1, edge(r.x + r.w))
+        let y1 = min(win.y1, edge(r.y + r.h))
+        let w = edge(r.x + r.w) - edge(r.x)
+        let h = edge(r.y + r.h) - edge(r.y)
+        if w <= 0 or h <= 0 {
+            return
+        }
+        var y = y0
+        while y < y1 {
+            // Source position in 1/256 of a pixel, from the centre.
+            let sy = max(0, ((y - edge(r.y)) * 2 + 1) * img.height * 128 / h - 128)
+            let iy = min(img.height - 1, sy / 256)
+            let fy = if iy == img.height - 1 then 0 else sy % 256
+            var x = x0
+            while x < x1 {
+                let sx = max(0, ((x - edge(r.x)) * 2 + 1) * img.width * 128 / w - 128)
+                let ix = min(img.width - 1, sx / 256)
+                let fx = if ix == img.width - 1 then 0 else sx % 256
+                let a = img.at(ix, iy)
+                let b = img.at(min(img.width - 1, ix + 1), iy)
+                let c = img.at(ix, min(img.height - 1, iy + 1))
+                let d = img.at(min(img.width - 1, ix + 1), min(img.height - 1, iy + 1))
+                blend(x, y, Color(
+                    u8(bilerp(Int(a.r), Int(b.r), Int(c.r), Int(d.r), fx, fy)),
+                    u8(bilerp(Int(a.g), Int(b.g), Int(c.g), Int(d.g), fx, fy)),
+                    u8(bilerp(Int(a.b), Int(b.b), Int(c.b), Int(d.b), fx, fy)),
+                    u8(bilerp(Int(a.a), Int(b.a), Int(c.a), Int(d.a), fx, fy)),
+                ))
+                x += 1
+            }
+            y += 1
         }
     }
 
