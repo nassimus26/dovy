@@ -152,6 +152,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             shared.close()
         }
         let files = logs != null
+        // Leases need clocks that keep to the drift bound: measured here.
+        let watch = clockWatch(on, config.maxDriftPpm)
         service.scope.spawn {
             let host = RaftHost(id, config)
             // Every group's log is in one file, synced once a round.
@@ -175,7 +177,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     _ = host.open(g, if join { MemoryLog() } else { MemoryLog.bootstrap(gv, gl) })
                 }
             }
-            service.serve(on, host, peers, committed, shared)
+            service.serve(on, host, peers, committed, shared, watch)
         }
         service.scope.every(tick) { _ = inbox.trySend(ServiceCommand.Tick) }
         let period = syncEvery
@@ -185,8 +187,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         return Ok(service)
     }
 
-    internal fun serve(on: Cluster, host: RaftHost, first: List<RaftPeer>, committed: Channel<Committed>, shared: SharedLog? = null) {
+    internal fun serve(on: Cluster, host: RaftHost, first: List<RaftPeer>, committed: Channel<Committed>, shared: SharedLog? = null, watch: ClockWatch? = null) {
         var peers = first
+        // Whether this node's leaders may answer reads under their lease,
+        // checked against the clock watch once a second of ticks.
+        var leases = true
+        var ticks = 0
         // Nodes cut off by `partition`, for fault-injection tests.
         var cut = List<Int>()
         // Proposals waiting for their entry, by group and index: looked up
@@ -221,6 +227,18 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     ServiceCommand.Tick -> {
                         host.tick()
                         book.note(host.leaders())
+                        ticks += 1
+                        let w = watch
+                        if w != null and ticks % 50 == 0 {
+                            let ok = w.ok()
+                            if ok != leases or not ok {
+                                leases = ok
+                                for g in host.ids() {
+                                    let raft = host.group(g) ?? continue
+                                    raft.leasesAllowed = ok
+                                }
+                            }
+                        }
                     }
                     ServiceCommand.Step(b) -> {
                         if not cut.contains(b.from) {

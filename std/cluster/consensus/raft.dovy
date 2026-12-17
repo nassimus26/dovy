@@ -378,6 +378,9 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
     var membership = Membership()
     var now = 0
     var electionElapsed = 0
+    // false while this node's clock drifts from its peers' (clock.dovy):
+    // reads then take a round of messages instead of the lease.
+    pub var leasesAllowed = true
     var heartbeatElapsed = 0
     // Entries proposed since the last `ready`, not yet sent to followers.
     var unsent = false
@@ -449,7 +452,7 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
     // Whether the leader holds a lease now: reads may be served from its
     // state without a round of messages.
     pub fun hasLease(): Bool {
-        if role != Role.Leader or not committedInTerm or transferee != 0 {
+        if role != Role.Leader or not committedInTerm or transferee != 0 or not leasesAllowed {
             return false
         }
         return leaseUntil() > now

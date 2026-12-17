@@ -1109,6 +1109,17 @@ pub shared class Cluster(pub node: Node, config: ClusterConfig, port: Port) : Cl
         }
     }
 
+    // Runs `body` on a fiber of this node's own, stopped with the node
+    // (`close`), for services that live as long as it does.
+    pub fun background(body: shared () -> Unit) {
+        if not state.isClosed() {
+            scope.spawn { body() }
+        }
+    }
+
+    // Whether this node has left or stopped.
+    pub get isClosed: Bool = state.isClosed()
+
     // Leaves the cluster: the members hear that this node is lost, and its
     // work stops.
     pub fun close() {

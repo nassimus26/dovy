@@ -299,14 +299,14 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.1 Principles | none |
 | 29.2 Nodes and the cluster | run/cluster_membership.dovy |
 | 29.3 What may cross machines | run/binary_format.dovy, run/binary_unknown_fields.dovy, run/binary_wire.dovy, errors/binary_transfer.dovy, errors/distributed.dovy, errors/remote_objects.dovy, errors/remote_tasks.dovy |
-| 29.4 Remote tasks | run/cluster_clock_drift.dovy, run/cluster_context_travel.dovy, run/cluster_fencing.dovy, run/sql_fencing.dovy, run/cluster_par_map_race.dovy, run/cluster_placement.dovy, run/cluster_remote_settle.dovy, run/cluster_remote_spawn.dovy, run/cluster_remote_tasks.dovy, run/cluster_remote_traces.dovy, run/cluster_spawn_placed.dovy, run/cluster_task_state.dovy, errors/remote_tasks.dovy |
+| 29.4 Remote tasks | run/cluster_clock_drift.dovy, run/cluster_measured_drift.dovy, run/cluster_context_travel.dovy, run/cluster_fencing.dovy, run/sql_fencing.dovy, run/cluster_par_map_race.dovy, run/cluster_placement.dovy, run/cluster_remote_settle.dovy, run/cluster_remote_spawn.dovy, run/cluster_remote_tasks.dovy, run/cluster_remote_traces.dovy, run/cluster_spawn_placed.dovy, run/cluster_task_state.dovy, errors/remote_tasks.dovy |
 | 29.5 Remote objects | run/cluster_remote_objects.dovy, run/cluster_shard_moves.dovy, run/cluster_sharded.dovy, errors/remote_objects.dovy |
 | 29.6 Failure | run/cluster_rebalancing.dovy |
 | 29.7 Channels across machines | run/cluster_channels.dovy |
 | 29.8 Code identity and rolling upgrades | none |
 | 29.9 Agreement: leases, leaders and replicated state | run/raft_compact_bytes.dovy, run/raft_consensus.dovy, run/raft_file_log.dovy, run/raft_lease.dovy, run/raft_replicated.dovy, run/raft_service.dovy |
 | 29.10 Data-parallel work on a cluster | run/autodiff_mesh.dovy, run/cluster_distributed.dovy, run/cluster_mesh.dovy, run/cluster_sources.dovy, run/cluster_text_files.dovy, run/ml_distributed.dovy, errors/autodiff_mesh.dovy, errors/distributed.dovy |
-| 29.11 Observability, debugging and testing | run/cluster_clock_drift.dovy, run/cluster_deterministic.dovy, run/cluster_simulation.dovy |
+| 29.11 Observability, debugging and testing | run/cluster_clock_drift.dovy, run/cluster_measured_drift.dovy, run/cluster_deterministic.dovy, run/cluster_simulation.dovy |
 | 29.12 WebAssembly and other targets | none |
 | 29.13 Performance requirements | none |
 | 29.14 What is deliberately not done | none |
