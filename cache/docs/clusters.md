@@ -74,6 +74,22 @@ A Redis node is a primary or a replica, never both, and clients keep one role pe
 
 After `READONLY`, a node answers reads of every slot whose group it keeps a replica of, as a Redis replica does, and `DBSIZE`, `KEYS` and `SCAN` see every group it keeps. A client that sends `READONLY` to any node can spread its reads; clients that pick replicas from `CLUSTER SLOTS` (redis-py's `read_from_replicas`, Lettuce's `ReadFrom.REPLICA`) do so only for the nodes listed as replicas. A replica may be a moment behind its leader; writes still get `MOVED` to the leader, and `READWRITE` sends reads back there too.
 
+## Replica-only nodes
+
+A node started with `--replica-only` (and `--seeds` naming nodes of the cluster) keeps copies of groups and never leads one or votes: it receives a group's log as a Raft learner, so it adds read capacity without slowing writes, which still need a majority of the voters only. It keeps no logs on disk; when it restarts it gets the metadata and its group from their leaders again.
+
+The metadata's leader gives each replica-only node one group to read, the one read by the fewest, and keeps them spread evenly as groups and nodes come and go; a replica-only node lost for longer than `--lost-after` reads nothing any more. Such a node is listed under its group's leader in `CLUSTER SLOTS` and `CLUSTER SHARDS`, as a `slave` in `CLUSTER NODES`, and `ROLE` names its primary, so a cluster of three nodes and three replica-only nodes looks to clients exactly like a Redis Cluster of three primaries and three replicas. It answers reads after `READONLY` and sends writes to the leader with `MOVED`; `DBSIZE`, `KEYS` and `SCAN` on it see the group it reads, as on a Redis replica. ioredis's and redis-py's cluster suites, which expect that layout, pass against it.
+
+    dovy-cache --node-id 4 --port 7004 --cluster 10.0.0.4:7104 --seeds 10.0.0.1:7101 --replica-only
+
+## Sentinel
+
+A cluster started with `--sentinel-master NAME` on every node is what Sentinel clients expect: one primary and its replicas. The slots stay in one group whatever nodes join, its leader is the primary and the other nodes its replicas, and commands on keys of several slots run together on the primary, as on one server. Every node answers the `SENTINEL` commands clients use under that name (`GET-MASTER-ADDR-BY-NAME`, `MASTERS`, `MASTER`, `REPLICAS`, `SLAVES`, `SENTINELS`, `CKQUORUM`, `FAILOVER`, `MYID`, `IS-MASTER-DOWN-BY-ADDR`, `RESET`), so the nodes are the client's Sentinels too, and each publishes `+switch-master NAME old-ip old-port new-ip new-port` to its subscribers when the leader changes. Failover is Raft's: no quorum of Sentinels to configure, and no write acknowledged by the old primary is lost. `SENTINEL FAILOVER` hands the leadership to another node.
+
+    dovy-cache --node-id 1 --port 26379 --cluster 10.0.0.1:27379 --seeds 10.0.0.2:27379,10.0.0.3:27379 --sentinel-master orders
+
+redis-py's Sentinel suite passes against it (53 tests); with redis-py's `Sentinel(...).master_for("orders")` writing while the primary was killed with `kill -9`, the client found the new primary after an election and every write acknowledged read back.
+
 ## Pub/sub
 
 `PUBLISH` on any node reaches the subscribers of every node, as in Redis Cluster: each node passes its messages on to every other node, in the order they were published, through a queue per node, so a slow or lost node delays no other (a queue that fills while its node is away drops what does not fit, as Redis drops a lost bus link's backlog). Its answer counts the receivers on the node it was sent to, as Redis Cluster's does. Shard channels live with their slot: `SSUBSCRIBE` and `SPUBLISH` go to the leader of the channel's slot and get `MOVED` elsewhere, and the channels of one `SSUBSCRIBE` must share a slot (`CROSSSLOT`). Tested by `cluster_test.dovy` and ioredis's cluster suite.
@@ -84,7 +100,7 @@ After `READONLY`, a node answers reads of every slot whose group it keeps a repl
 
 ## Not yet
 
-- Sentinel, and replication to a stock Redis replica (`PSYNC`).
+- Replication to a stock Redis replica (`PSYNC`): Dovy-Cache's replicas are Dovy-Cache nodes.
 
 ---
 

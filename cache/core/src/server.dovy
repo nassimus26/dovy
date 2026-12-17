@@ -34,6 +34,16 @@ pub value CacheOptions(
     pub logs: String? = null,
     // In a cluster: this node joins one already running, as a new node.
     pub join: Bool = false,
+    // In a cluster: this node only keeps copies of groups, for reads after
+    // READONLY, as a Redis replica does; it never leads a group or votes,
+    // joins like `join`, and keeps no logs (it gets them from the leaders).
+    pub replicaOnly: Bool = false,
+    // In a cluster: the name Sentinel clients know it by. The cluster then
+    // keeps all its slots in one group (its leader is the primary, the
+    // other nodes its replicas), every node answers the SENTINEL commands
+    // and publishes `+switch-master` when the leader changes, and
+    // commands on keys of several slots run as on one server.
+    pub sentinelMaster: String? = null,
     // In a cluster: how long a node may be missing before its replicas
     // move to the live nodes.
     pub lostAfter: Duration = 10s,
@@ -138,8 +148,8 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         _ = store.configure("maxmemory-policy", options.policy)
         store.addScripts(options.scripts)
         let server = CacheServer(listener, store, Hub(), options.host, options.password, tlsListener, options.tls)
-        let groups = if options.groups > 0 { options.groups } else { peers.count }
-        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter, options.snapshotEvery, options.fsync) {
+        let groups = if options.sentinelMaster != null { 1 } else if options.groups > 0 { options.groups } else { peers.filter { not it.learner }.count }
+        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, if options.replicaOnly { null } else { options.logs }, options.join or options.replicaOnly, options.lostAfter, options.snapshotEvery, options.fsync, options.sentinelMaster) {
             Ok(l) -> l
             Err(e) -> {
                 listener?.close()
@@ -160,6 +170,26 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         let h = server.hub
         s.every(100ms) {
             publishNotices(st, h)
+        }
+        // Sentinel clients follow a new primary by `+switch-master`.
+        let named = options.sentinelMaster
+        if named != null {
+            s.spawn {
+                var last = 0
+                while true {
+                    sleep(100ms)
+                    let g = link.slots.groups().first ?? continue
+                    let now = link.leaderOf(g)
+                    if now != 0 and now != last {
+                        if last != 0 {
+                            let (oh, op) = link.slots.addressOf(last) ?? ("?", 0)
+                            let (nh, np) = link.slots.addressOf(now) ?? ("?", 0)
+                            _ = publish(h, "+switch-master".bytes(), "$named $oh $op $nh $np".bytes(), false)
+                        }
+                        last = now
+                    }
+                }
+            }
         }
         // Messages PUBLISHed on other nodes, for this node's subscribers.
         on.handle("cache.publish") { r ->
@@ -1057,8 +1087,26 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 if a.count < 2 {
                     return wrongArity("watch")
                 }
+                // In a cluster the keys must be served here, as for any
+                // command on them: else MOVED or CROSSSLOT.
+                let l = link
+                if l != null {
+                    match route(l, a.drop(1)) {
+                        Err(e) -> return e
+                        Ok(_) -> {}
+                    }
+                }
                 watched.addAll(store.watch(watchDb(a[1]), a.drop(1)))
                 OK
+            }
+            "migrate" -> migrate(a)
+            "sentinel" -> sentinel(a)
+            "role" -> {
+                let l = link
+                if l == null {
+                    return run(a, cmd)
+                }
+                roleOf(l)
             }
             "unwatch" -> {
                 store.unwatch(watched)
@@ -1187,6 +1235,312 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         return Reply.Simple("RESET")
     }
 
+    // MIGRATE host port key|"" db timeout [COPY] [REPLACE] [AUTH pass |
+    // AUTH2 user pass] [KEYS key...]: the keys are dumped here, restored
+    // on the other server, then deleted here unless COPY.
+    fun migrate(a: List<Bytes>): Reply {
+        if a.count < 6 {
+            return wrongArity("migrate")
+        }
+        let host = text(a[1])
+        let port = parseInt(a[2]) ?? return notInteger()
+        let destDb = parseInt(a[4]) ?? return notInteger()
+        _ = parseInt(a[5]) ?? return notInteger()
+        var copy = false
+        var replace = false
+        var auth: List<Bytes> = []
+        var keys: List<Bytes> = []
+        var i = 6
+        while i < a.count {
+            let w = word(a[i])
+            if w == "COPY" {
+                copy = true
+            } else if w == "REPLACE" {
+                replace = true
+            } else if w == "AUTH" and i + 1 < a.count {
+                auth = ["AUTH".bytes(), a[i + 1]]
+                i += 1
+            } else if w == "AUTH2" and i + 2 < a.count {
+                auth = ["AUTH".bytes(), a[i + 1], a[i + 2]]
+                i += 2
+            } else if w == "KEYS" {
+                if a[3].count != 0 {
+                    return err("When using MIGRATE KEYS option, the key argument must be set to the empty string")
+                }
+                keys = a.drop(i + 1)
+                break
+            } else {
+                return syntaxError()
+            }
+            i += 1
+        }
+        if keys.isEmpty {
+            if a[3].count == 0 {
+                return syntaxError()
+            }
+            keys = [a[3]]
+        }
+        let l = link
+        if l != null {
+            match route(l, keys) {
+                Err(e) -> return e
+                Ok(_) -> {}
+            }
+        }
+        // What to send: each key that exists, its TTL and its dump.
+        var found: List<(Bytes, Int, Bytes)> = []
+        for k in keys {
+            let dumped = run(["DUMP".bytes(), k], "dump")
+            match dumped {
+                Bulk(payload) -> {
+                    let ttl = match run(["PTTL".bytes(), k], "pttl") {
+                        Integer(n) -> if n > 0 { n } else { 0 }
+                        else -> 0
+                    }
+                    found.add((k, ttl, payload))
+                }
+                Error(_) -> return dumped
+                else -> {}
+            }
+        }
+        if found.isEmpty {
+            return Reply.Simple("NOKEY")
+        }
+        let c = TcpStream.connect(host, port).ok() ?? return Reply.Error("IOERR error or timeout connecting to the client")
+        var requests: List<List<Bytes>> = []
+        if not auth.isEmpty {
+            requests.add(auth)
+        }
+        requests.add(["SELECT".bytes(), "$destDb".bytes()])
+        for (k, ttl, payload) in found {
+            var r = ["RESTORE".bytes(), k, "$ttl".bytes(), payload]
+            if replace {
+                r.add("REPLACE".bytes())
+            }
+            requests.add(r)
+        }
+        var moved: List<Bytes> = []
+        for r in requests {
+            // A cluster node takes no SELECT: its one database is 0.
+            if word(r[0]) == "SELECT" and destDb == 0 {
+                continue
+            }
+            let got = exchange(c, requestBytes(r)) ?? {
+                c.close()
+                return Reply.Error("IOERR error or timeout reading to target instance")
+            }
+            match got {
+                Error(m) -> {
+                    c.close()
+                    if not copy and not moved.isEmpty {
+                        var del = ["DEL".bytes()]
+                        del.addAll(moved)
+                        _ = run(del, "del")
+                    }
+                    return Reply.Error("ERR Target instance replied with error: $m")
+                }
+                else -> {}
+            }
+            if word(r[0]) == "RESTORE" {
+                moved.add(r[1])
+            }
+        }
+        c.close()
+        if not copy {
+            var del = ["DEL".bytes()]
+            del.addAll(moved)
+            _ = run(del, "del")
+        }
+        return OK
+    }
+
+    // ROLE on a cluster node: a primary when it leads a group, listing the
+    // nodes that keep copies of its groups; else a replica of the leader of
+    // the first group it keeps.
+    fun roleOf(l: CacheLink): Reply {
+        var replicas: List<Reply> = []
+        var leads = false
+        for g in l.slots.groups() {
+            if l.leaderOf(g) != l.id {
+                continue
+            }
+            leads = true
+            var others = l.slots.replicasOf(g)
+            others.addAll(l.slots.readersOf(g))
+            for n in others {
+                if n == l.id {
+                    continue
+                }
+                let (h, p) = l.slots.addressOf(n) ?? continue
+                replicas.add(Reply.Array([bulkText(h), bulkText("$p"), bulkText("0")]))
+            }
+        }
+        if leads {
+            return Reply.Array([bulkText("master"), Reply.Integer(0), Reply.Array(replicas)])
+        }
+        for g in l.slots.groups() {
+            let leader = l.leaderOf(g)
+            if l.slots.keeps(g, l.id) and leader != 0 {
+                let (h, p) = l.slots.addressOf(leader) ?? continue
+                return Reply.Array([bulkText("slave"), bulkText(h), Reply.Integer(p), bulkText("connected"), Reply.Integer(0)])
+            }
+        }
+        return Reply.Array([bulkText("master"), Reply.Integer(0), Reply.Array([])])
+    }
+
+    // What Sentinel says of node `n`, as SENTINEL MASTER and REPLICAS list it.
+    fun sentinelState(l: CacheLink, n: Int, name: String, master: Bool, leader: Int): Reply {
+        let (h, p) = l.slots.addressOf(n) ?? ("?", 0)
+        var pairs = [
+            ("name", if master { name } else { "$h:$p" }),
+            ("ip", h),
+            ("port", "$p"),
+            ("runid", nodeName(n)),
+            ("flags", if master { "master" } else { "slave" }),
+            ("link-pending-commands", "0"),
+            ("link-refcount", "1"),
+            ("last-ping-sent", "0"),
+            ("last-ok-ping-reply", "0"),
+            ("last-ping-reply", "0"),
+            ("down-after-milliseconds", "${l.graceMs()}"),
+            ("info-refresh", "0"),
+            ("role-reported", if master { "master" } else { "slave" }),
+            ("role-reported-time", "0"),
+        ]
+        if master {
+            let voters = l.slots.replicasOf(l.slots.groups().first ?? 0)
+            pairs.addAll([
+                ("config-epoch", "0"),
+                ("num-slaves", "${sentinelReplicas(l, leader).count}"),
+                ("num-other-sentinels", "${max(0, l.slots.nodes().count - 1)}"),
+                ("quorum", "${voters.count / 2 + 1}"),
+                ("failover-timeout", "${l.graceMs()}"),
+                ("parallel-syncs", "1"),
+            ])
+        } else {
+            let (mh, mp) = l.slots.addressOf(leader) ?? ("?", 0)
+            pairs.addAll([
+                ("master-link-down-time", "0"),
+                ("master-link-status", "ok"),
+                ("master-host", mh),
+                ("master-port", "$mp"),
+                ("slave-priority", "100"),
+                ("slave-repl-offset", "0"),
+                ("replica-announced", "1"),
+            ])
+        }
+        return Reply.MapReply(pairs.map { (bulkText(it.0), bulkText(it.1)) })
+    }
+
+    // The nodes a Sentinel names as the primary's replicas.
+    fun sentinelReplicas(l: CacheLink, leader: Int): List<Int> {
+        let g = l.slots.groups().first ?? return []
+        var out: List<Int> = []
+        for n in l.slots.replicasOf(g) {
+            if n != leader {
+                out.add(n)
+            }
+        }
+        for n in l.slots.readersOf(g) {
+            if not out.contains(n) {
+                out.add(n)
+            }
+        }
+        return out
+    }
+
+    // The SENTINEL commands clients use to find the primary, answered by
+    // every node of a cluster started with a Sentinel name: the primary is
+    // the leader of its one group, which Raft replaces when it is lost.
+    fun sentinel(a: List<Bytes>): Reply {
+        if a.count < 2 {
+            return wrongArity("sentinel")
+        }
+        let sub = word(a[1])
+        if sub == "HELP" {
+            return bulks(["SENTINEL <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "CKQUORUM <master-name>", "CONFIG GET <param>", "FAILOVER <master-name>", "FLUSHCONFIG", "GET-MASTER-ADDR-BY-NAME <master-name>", "INFO-CACHE <master-name>", "IS-MASTER-DOWN-BY-ADDR <ip> <port> <current-epoch> <runid>", "MASTER <master-name>", "MASTERS", "MYID", "REPLICAS <master-name>", "RESET <pattern>", "SENTINELS <master-name>", "SLAVES <master-name>", "HELP"].map { it.bytes() })
+        }
+        let l = link ?? return err("This node is not a Sentinel: start a cluster with --sentinel-master NAME")
+        let name = l.sentinel ?? return err("This node is not a Sentinel: start a cluster with --sentinel-master NAME")
+        let g = l.slots.groups().first ?? return Reply.Error("TRYAGAIN the cluster has no layout yet")
+        let leader = l.leaderOf(g)
+        // The subcommands on one master check its name.
+        let named = ["CKQUORUM", "FAILOVER", "GET-MASTER-ADDR-BY-NAME", "INFO-CACHE", "MASTER", "REPLICAS", "SLAVES", "SENTINELS"].contains(sub)
+        if named {
+            if a.count != 3 {
+                return wrongArity("sentinel|${sub.lower()}")
+            }
+            if text(a[2]) != name {
+                return if sub == "GET-MASTER-ADDR-BY-NAME" { Reply.NilArray } else { err("No such master with that name") }
+            }
+        }
+        match sub {
+            "GET-MASTER-ADDR-BY-NAME" -> {
+                let (h, p) = l.slots.addressOf(leader) ?? return Reply.NilArray
+                return Reply.Array([bulkText(h), bulkText("$p")])
+            }
+            "MASTERS" -> return Reply.Array([sentinelState(l, leader, name, true, leader)])
+            "MASTER" -> return sentinelState(l, leader, name, true, leader)
+            "REPLICAS" | "SLAVES" -> return Reply.Array(sentinelReplicas(l, leader).map { sentinelState(l, it, name, false, leader) })
+            "SENTINELS" -> {
+                var out: List<Reply> = []
+                for n in l.slots.nodes() {
+                    if n == l.id {
+                        continue
+                    }
+                    let (h, p) = l.slots.addressOf(n) ?? continue
+                    out.add(Reply.MapReply([
+                        (bulkText("name"), bulkText(nodeName(n))),
+                        (bulkText("ip"), bulkText(h)),
+                        (bulkText("port"), bulkText("$p")),
+                        (bulkText("runid"), bulkText(nodeName(n))),
+                        (bulkText("flags"), bulkText("sentinel")),
+                    ]))
+                }
+                return Reply.Array(out)
+            }
+            "CKQUORUM" -> {
+                let voters = l.slots.replicasOf(g)
+                let up = voters.filter { l.slots.addressOf(it) != null }.count
+                if leader == 0 {
+                    return Reply.Error("NOQUORUM the primary's group has no leader now")
+                }
+                return Reply.Simple("OK $up usable Sentinels. Quorum and failover authorization can be reached")
+            }
+            // A manual failover: the leadership goes to another voter.
+            "FAILOVER" -> {
+                for n in l.slots.replicasOf(g) {
+                    if n != leader {
+                        l.transferLeader(g, n)
+                        return OK
+                    }
+                }
+                return Reply.Error("NOGOODSLAVE No suitable replica to promote")
+            }
+            "MYID" -> return bulkText(nodeName(l.id))
+            "IS-MASTER-DOWN-BY-ADDR" -> {
+                if a.count != 6 {
+                    return wrongArity("sentinel|is-master-down-by-addr")
+                }
+                return Reply.Array([Reply.Integer(if leader == 0 { 1 } else { 0 }), bulkText("*"), Reply.Integer(0)])
+            }
+            "INFO-CACHE" -> return Reply.Array([])
+            "RESET" -> return Reply.Integer(if a.count == 3 and globMatch(a[2], name.bytes(), false) { 1 } else { 0 })
+            "FLUSHCONFIG" -> return OK
+            "CONFIG" -> {
+                if a.count >= 3 and word(a[2]) == "GET" {
+                    return Reply.MapReply([])
+                }
+                return OK
+            }
+            // The cluster is its own Sentinel: it watches no other primary.
+            "MONITOR" | "REMOVE" | "SET" -> return err("Dovy-Cache's Sentinel names its own cluster only, as '$name'; its settings are the cluster's")
+            "SIMULATE-FAILURE" | "DEBUG" -> return OK
+            "PENDING-SCRIPTS" -> return Reply.Array([])
+            else -> return err("unknown subcommand '${text(a[1])}'. Try SENTINEL HELP.")
+        }
+    }
+
     fun subscribeAll(a: List<Bytes>, kind: Int): Reply {
         if a.count < 2 {
             return wrongArity(text(a[0]).lower())
@@ -1230,11 +1584,13 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             "NUMPAT" -> return Reply.Integer(hub.patternCount)
             "NUMSUB" | "SHARDNUMSUB" -> {
                 let kind = if word(a[1]) == "NUMSUB" { 0 } else { 2 }
-                var pairs: List<(Reply, Reply)> = []
+                // A flat array in RESP3 too, as Redis answers.
+                var out: List<Reply> = []
                 for ch in a.drop(2) {
-                    pairs.add((Reply.Bulk(ch), Reply.Integer(hub.listeners(kind, ch))))
+                    out.add(Reply.Bulk(ch))
+                    out.add(Reply.Integer(hub.listeners(kind, ch)))
                 }
-                return Reply.MapReply(pairs)
+                return Reply.Array(out)
             }
             "HELP" -> return bulks(["PUBSUB <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "CHANNELS [<pattern>]", "NUMPAT", "NUMSUB [<channel> ...]", "SHARDCHANNELS [<pattern>]", "SHARDNUMSUB [<shardchannel> ...]", "HELP"].map { it.bytes() })
             else -> return err("unknown subcommand '${text(a[1])}'. Try PUBSUB HELP.")
@@ -1973,7 +2329,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         }
         let slot = keySlot(keys[0])
         for k in keys {
-            if keySlot(k) != slot {
+            if keySlot(k) != slot and not l.single {
                 return Err(Reply.Error("CROSSSLOT Keys in request don't hash to the same slot"))
             }
         }
@@ -2056,7 +2412,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     fun keyless(l: CacheLink, a: List<Bytes>, cmd: String): Reply {
         var dbs: List<Int> = []
         for g in l.slots.groups().sorted() {
-            if l.leads(g) or (readOnly and l.local.runs(g)) {
+            if l.leads(g) or ((readOnly or l.slots.isReader(l.id)) and l.local.runs(g)) {
                 dbs.add(l.spaces.dbOf(g))
             }
         }
@@ -2363,7 +2719,19 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                         }
                     }
                     let me = if n == l.id { "myself," } else { "" }
-                    text.append("${nodeName(n)} $host:$port@0 ${me}master - 0 0 1 connected ${ranges.join(" ")}".trim() + "\n")
+                    // A node that leads nothing is a replica of the first
+                    // group it keeps.
+                    var role = "master -"
+                    if ranges.isEmpty {
+                        for g in l.slots.groups() {
+                            let leader = l.leaderOf(g)
+                            if l.slots.keeps(g, n) and leader != 0 and leader != n {
+                                role = "slave ${nodeName(leader)}"
+                                break
+                            }
+                        }
+                    }
+                    text.append("${nodeName(n)} $host:$port@0 ${me}$role 0 0 1 connected ${ranges.join(" ")}".trim() + "\n")
                 }
                 return Reply.Verbatim("txt", text.build())
             }
@@ -2557,7 +2925,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
 // The commands a connection answers itself rather than the store.
 fun isConnectionCommand(cmd: String): Bool = match cmd {
-    "ping" | "quit" | "reset" | "monitor" | "select" | "hello" | "cluster" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
+    "ping" | "quit" | "reset" | "monitor" | "select" | "hello" | "cluster" | "migrate" | "sentinel" | "role" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
     "subscribe" | "psubscribe" | "ssubscribe" | "unsubscribe" | "punsubscribe" | "sunsubscribe" | "publish" | "spublish" | "pubsub" -> true
     else -> false
 }
@@ -2672,6 +3040,11 @@ fun nodesOf(l: CacheLink, g: Int, leader: Int): List<Int> {
     }
     for n in l.slots.replicasOf(g) {
         if n != leader and not leaders.contains(n) {
+            out.add(n)
+        }
+    }
+    for n in l.slots.readersOf(g) {
+        if not out.contains(n) {
             out.add(n)
         }
     }

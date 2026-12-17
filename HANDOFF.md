@@ -1255,12 +1255,27 @@ that compares their dumps.
    `CacheLink.handOff` (leaders, metadata included, moved before close),
    `cache/tests/rolling_restart.py` (three processes, redis-py writer; give
    each node the OTHER nodes as `--seeds`: a node whose only seed is itself
-   does not find the cluster again), cache/docs/operations.md. Left, in
-   order: replica-only nodes (a node that keeps replicas and leads nothing,
-   for ioredis's last 3 cluster tests and dedicated read replicas), a
-   mixed-release cluster during an upgrade, Sentinel and PSYNC, `SCAN`
-   across nodes, rerun redis-py's suite after the pub/sub changes, faster
-   writes (runtime wake-ups dominate).
+   does not find the cluster again), cache/docs/operations.md.
+   17 Dec, later: replica-only nodes (`--replica-only`; Raft learners:
+   `MetaCommand.Readers` appended LAST to the enum so old nodes decode
+   the others, `LearnersRequest` on mesh entry `cache.learners`,
+   `placeReaders` in reconcile; `changeHere` now keeps the learners when
+   it changes voters; label `dovy-cache-role=replica`, RaftPeer.learner).
+   Readers keep no logs and join like `--join`. `--sentinel-master NAME`
+   (CacheLink.sentinel/single: one group, no group per joining node,
+   CROSSSLOT skipped, `SENTINEL` commands, `+switch-master` fiber, ROLE on
+   cluster nodes). MIGRATE, WATCH answers MOVED, PUBSUB NUMSUB flat array,
+   DEBUG ERROR, stream lag trusted only from the first entry on.
+   `rolling_restart.py --old-bin`: v0.2.0's dovy-cache is built from tag
+   v0.2.0 with the v0.2.0 `dovy` release binary (gh api asset download).
+   "SCAN across nodes" in redis-py only needed replicas. Test runs:
+   redis-py (six nodes: 3 + 3 `--replica-only` on 16379-16384, plus a
+   single node on 6379 for ioredis's global hooks): 989 pass, 6 fail;
+   Sentinel suite `--sentinels=localhost:26379,... --master-service
+   redis-py-test` 53 pass. Left: PSYNC to a stock Redis replica (needs an
+   RDB writer or empty RDB + a command rewrite of the keyspace, then
+   effects of each write), CLUSTER ADDSLOTS/DELSLOTS, faster writes
+   (runtime wake-ups dominate).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
