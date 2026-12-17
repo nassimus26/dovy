@@ -854,6 +854,28 @@ lazy let filtersOffKey: ContextKey<List<String>> = ContextKey<List<String>>()
 // A database held in memory, empty.
 pub fun memory(): Database = Database(MemoryDriver())
 
+// A test's own database (19.7, 24.10): empty, in memory, with the
+// migrations of `dir` applied when the project has them, and gone with
+// the test, so no test sees another's rows. A migration that fails fails
+// the test.
+pub fun TestKit.database(dir: String = "migrations"): Database {
+    let db = memory()
+    if fs.exists(dir) {
+        match db.migrate(dir) {
+            Ok(_) -> {}
+            Err(e) -> fail("test.database(): ${e.detail}")
+        }
+    }
+    return db
+}
+
+// Makes the next `writes` writes through `db` fail with a conflict, as a
+// row changed by a concurrent transaction would (24.6), so that a test
+// checks what `@Retry(on = ["Conflict"])` or the caller does then.
+pub fun TestKit.conflict(db: Database, writes: Int = 1) {
+    db.conflictNextWrites(writes)
+}
+
 fun text(v: SqlValue): String = match v {
     SqlValue.Text(s) -> s
     else -> v.show()
