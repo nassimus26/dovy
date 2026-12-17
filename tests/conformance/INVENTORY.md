@@ -299,7 +299,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.1 Principles | none |
 | 29.2 Nodes and the cluster | run/cluster_membership.dovy |
 | 29.3 What may cross machines | run/binary_format.dovy, run/binary_unknown_fields.dovy, run/binary_wire.dovy, errors/binary_transfer.dovy, errors/distributed.dovy, errors/remote_objects.dovy, errors/remote_tasks.dovy |
-| 29.4 Remote tasks | run/cluster_clock_drift.dovy, run/cluster_context_travel.dovy, run/cluster_fencing.dovy, run/cluster_par_map_race.dovy, run/cluster_placement.dovy, run/cluster_remote_settle.dovy, run/cluster_remote_spawn.dovy, run/cluster_remote_tasks.dovy, run/cluster_remote_traces.dovy, run/cluster_spawn_placed.dovy, run/cluster_task_state.dovy, errors/remote_tasks.dovy |
+| 29.4 Remote tasks | run/cluster_clock_drift.dovy, run/cluster_context_travel.dovy, run/cluster_fencing.dovy, run/sql_fencing.dovy, run/cluster_par_map_race.dovy, run/cluster_placement.dovy, run/cluster_remote_settle.dovy, run/cluster_remote_spawn.dovy, run/cluster_remote_tasks.dovy, run/cluster_remote_traces.dovy, run/cluster_spawn_placed.dovy, run/cluster_task_state.dovy, errors/remote_tasks.dovy |
 | 29.5 Remote objects | run/cluster_remote_objects.dovy, run/cluster_shard_moves.dovy, run/cluster_sharded.dovy, errors/remote_objects.dovy |
 | 29.6 Failure | run/cluster_rebalancing.dovy |
 | 29.7 Channels across machines | run/cluster_channels.dovy |

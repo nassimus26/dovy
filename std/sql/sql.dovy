@@ -20,6 +20,7 @@ import crypto
 import cache
 import encoding.binary
 import events
+import fencing
 pub import time.{Instant}
 pub import data.{Repository, Crud, Paging, Page, Slice, PageOf, SortOrder, Sort, patch}
 
@@ -59,6 +60,10 @@ pub enum DbErrorKind {
     Mapping
     // The driver failed: the connection, the file, the server.
     Driver
+    // A transaction under a fencing token older than one the database
+    // admitted (29.4): the lease it ran under has a newer holder. Running
+    // it again does not help.
+    Fenced
 }
 
 pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
@@ -156,6 +161,8 @@ pub value Migration(pub name: String, pub text: String)
 // through this database reads the primary, so a client sees its writes.
 pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickiness: Duration = 1s) {
     var depth = 0
+    // Whether `dovy_fences` was made, for transactions under a fence.
+    var fencesReady = false
     // Inside a read-only transaction.
     var reading = false
     // The replica the open transaction runs on, or -1 for the primary.
@@ -316,6 +323,21 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     pub fun execute(text: String, params: List<SqlValue> = []): Result<Exec, DbError> {
+        // A write under a fence outside a transaction is one, so that the
+        // fence is checked with it.
+        if depth == 0 and fencing.fence() != null and writeTarget(text) != null {
+            let outer = transaction {
+                let r: Result<Exec, any Error> = match execute(text, params) {
+                    Ok(v) -> Ok(v)
+                    Err(e) -> Err(e)
+                }
+                r
+            }
+            return match outer {
+                Ok(v) -> Ok(v)
+                Err(e) -> Err((e as? DbError) ?? DbError(DbErrorKind.Driver, e.message))
+            }
+        }
         if reading {
             return Err(DbError(DbErrorKind.Driver, "a write in a read-only transaction: ${text.trim()}"))
         }
@@ -577,7 +599,22 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             onReplica = nextReplica % replicas.count
             nextReplica += 1
         }
+        let f = fencing.fence()
+        if f != null and not fencesReady {
+            current().execute("create table if not exists dovy_fences (name text primary key, token bigint not null)", [])?
+            fencesReady = true
+        }
         current().execute("begin", [])?
+        if f != null {
+            match admitFence(f) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    _ = current().execute("rollback", [])
+                    ended()
+                    return Err(e)
+                }
+            }
+        }
         depth = 1
         // A failure inside (a bug, a timeout) rolls back too, then goes on
         // failing: left open, the transaction would hold the failed work,
@@ -621,6 +658,32 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         }
         closed?
         return out
+    }
+
+    // Inside a transaction just begun under fence `f`: refused when the
+    // database admitted a newer token of the same lease; else the token is
+    // recorded in `dovy_fences`, whose row stays locked until the commit,
+    // so a newer holder's transaction waits for this one and an older one
+    // is refused once this one commits (29.4).
+    fun admitFence(f: fencing.Fence): Result<Unit, DbError> {
+        let d = current()
+        let found = d.query("select token from dovy_fences where name = ? for update", [SqlValue.Text(f.name)])?
+        if found.rows.isEmpty {
+            d.execute("insert into dovy_fences (name, token) values (?, ?)", [SqlValue.Text(f.name), SqlValue.Integer(f.token)])?
+            return Ok(Unit)
+        }
+        let newest = match found.rows[0][0] {
+            SqlValue.Integer(n) -> n
+            SqlValue.Text(t) -> t.toInt() ?? 0
+            else -> 0
+        }
+        if newest > f.token {
+            return Err(DbError(DbErrorKind.Fenced, "${fencing.StaleFence(f, newest).message} [55F01]"))
+        }
+        if newest < f.token {
+            d.execute("update dovy_fences set token = ? where name = ?", [SqlValue.Integer(f.token), SqlValue.Text(f.name)])?
+        }
+        return Ok(Unit)
     }
 
     // Run `action` once the outermost transaction open commits, outside

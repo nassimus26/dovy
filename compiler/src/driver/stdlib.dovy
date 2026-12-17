@@ -100,6 +100,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("math.diff", "math/diff.dovy"),
     StdFile("cache", "cache/cache.dovy"),
     StdFile("events", "events/events.dovy"),
+    StdFile("fencing", "fencing/fencing.dovy"),
     StdFile("log", "log/log.dovy"),
     StdFile("os", "os/os.dovy"),
     StdFile("os", "os/process.dovy"),
