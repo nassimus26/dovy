@@ -1557,6 +1557,37 @@ that compares their dumps.
    `pg_replication_slots`), dropping a revoked role's slot when it never
    reconnects (today: retention limits), slot commands open to any
    client on a server without users, TLS client certificates as identity.
+15. **Finish 5.1 Dovy-DB and 5.3 Dovy-Stream** (cloud thread, 17 Dec
+   evening, branch `claude/project-thread-e2os9q`; PAUSED by the owner at
+   22:55Z before the figures were moved). Done and on main: live top-n
+   (`Table.liveTop`, `order by ... limit` in `Session.live`) and live
+   queries over a cluster (`db/cluster/src/live.dovy`); fencing tokens
+   checked by `sql` transactions and `events` topics (`std/fencing`,
+   55F01, run/sql_fencing); Raft snapshots streamed in chunks; measured
+   clock drift (`clock.dovy`, run/cluster_measured_drift); replicated
+   state with follower reads, moving replicas, effects and behaviour
+   versions (run/raft_replicated_moves); a rolling-upgrade test across
+   releases (`db/stress/rolling_upgrade.py` + `upgrade-node`): 0.2.0 ->
+   main -> 0.2.0 under load, 30,187 acknowledged transactions, none lost.
+   NOT done, so the roadmap still says 98% / 99%: (a) roadmap rows,
+   README, site figures (to move to 100%: cluster runtime, replicated
+   state, reactive, simulated tests rows of 5.1; 5.3's last row with
+   producer throughput moved to Phase 7's performance row); (b) the
+   testing.md update (rolling upgrade result replaces its "Not covered"
+   bullet); (c) a soak of an hour or more; (d) seed sweeps in CI (a
+   weekly workflow). Memory findings so far: `chaos --faults none` grows
+   about 0.5 MB of small blocks a round (401 rounds, 60,707 transactions,
+   PASS, 292 MB small blocks at the end), restarts grow it much faster
+   (90 rounds: 815 MB resident). Not a leak: the exit leak check is
+   clean. Not the Raft logs (keepEntries 200 changed little) and not the
+   one-hour transaction records (keepRecords 20 s changed little). Live
+   blocks swing with memtable flushes (376k -> 1.1M over 120 rounds); the
+   allocator's pages are a high-water mark (never returned), about twice
+   the live heap. Live byte strings are mostly `Q/` keys and values held
+   by memtables (`SortedTree.insert<IKey, Slot>`), Raft group logs and
+   `Txn.scan` results. To list live blocks mid-run, temporarily make
+   `pool::stats` call `leaks::report()` and run with
+   `DOVY_CHECK_LEAKS=list` (slow: about 18 ops/s).
 
 ## Deploying dovy.cc
 
