@@ -147,94 +147,123 @@ again on the others, new nodes join, and
 checkpoints resume the run.
 
 31
-00:02:04,300 --> 00:02:05,568
-Build web APIs.
+00:02:04,650 --> 00:02:14,246
+Training the same models, Dovy needs up to
+twenty-eight times less memory than
+PyTorch, with no warm-up: each model is
+one small native executable.
 
 32
-00:02:05,733 --> 00:02:09,465
+00:02:15,146 --> 00:02:16,414
+Build web APIs.
+
+33
+00:02:16,579 --> 00:02:20,311
 Dovy checks SQL against your schema at
 compile time.
 
-33
-00:02:10,353 --> 00:02:14,266
+34
+00:02:21,199 --> 00:02:25,112
 And the screen your customer sees? Here's
 Dovy-UI.
 
-34
-00:02:14,496 --> 00:02:19,583
+35
+00:02:25,342 --> 00:02:30,429
 One interface adapts to desktop and
 mobile, and reaches the browser through
 WebAssembly.
 
-35
-00:02:20,383 --> 00:02:28,701
+36
+00:02:31,229 --> 00:02:39,547
 Around the language, a whole ecosystem is
 written in Dovy: a database, a cache,
 event streaming, AI, and user interfaces.
 
-36
-00:02:29,951 --> 00:02:45,834
+37
+00:02:40,797 --> 00:02:52,711
 Dovy-DB puts tables, documents, vectors,
 graphs and time series in one transaction,
-across a self-balancing cluster. To keep a
-table or a view in sync across databases,
-add one simple annotation, and Dovy
-handles everything for you.
+across a self-balancing cluster, and
+existing PostgreSQL drivers connect as
+they are.
 
-37
-00:02:47,084 --> 00:02:55,937
+38
+00:02:53,961 --> 00:02:57,144
+With microservices, each service owns its
+database.
+
+39
+00:02:58,394 --> 00:03:05,788
+To share a table, the owner lists the
+services that may receive it, in one
+annotation, with their credentials in its
+config.
+
+40
+00:03:07,038 --> 00:03:12,655
+Each service picks where to keep its copy,
+and Dovy keeps it in sync, through crashes
+and restores.
+
+41
+00:03:13,905 --> 00:03:18,900
+And dovy doc draws the map: who publishes
+what, to whom, and who keeps a copy where.
+
+42
+00:03:20,150 --> 00:03:29,003
 Dovy's cryptography is already
 post-quantum: ML-KEM and ML-DSA, and TLS
 prefers the post-quantum hybrid by
 default.
 
-38
-00:02:56,837 --> 00:03:02,895
+43
+00:03:29,903 --> 00:03:35,961
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
-39
-00:03:03,587 --> 00:03:09,854
+44
+00:03:36,653 --> 00:03:42,920
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
-40
-00:03:10,712 --> 00:03:16,122
+45
+00:03:43,778 --> 00:03:49,188
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
-41
-00:03:16,654 --> 00:03:18,871
+46
+00:03:49,720 --> 00:03:51,937
 AI can write the next thousand lines.
 
-42
-00:03:19,251 --> 00:03:21,233
+47
+00:03:52,317 --> 00:03:54,299
 Your team still owns every one of them.
 
-43
-00:03:21,971 --> 00:03:33,386
+48
+00:03:55,037 --> 00:04:06,452
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
-44
-00:03:34,636 --> 00:03:42,826
+49
+00:04:07,702 --> 00:04:15,891
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
-45
-00:03:43,893 --> 00:03:45,919
+50
+00:04:16,958 --> 00:04:18,984
 Readable code. Native speed.
 
-46
-00:03:46,126 --> 00:03:47,329
+51
+00:04:19,191 --> 00:04:20,395
 Large ecosystem.
 
-47
-00:03:48,119 --> 00:03:49,099
+52
+00:04:21,184 --> 00:04:22,164
 Try Dovy.
 

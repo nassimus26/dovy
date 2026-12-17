@@ -45,36 +45,51 @@ Define the layers, then train, in a dozen lines.
 00:00:48.564 --> 00:00:52.048
 Train across a cluster. Nodes can fail or join mid-run.
 
-00:00:52.978 --> 00:00:56.248
+00:00:53.298 --> 00:00:57.210
+Up to twenty-eight times less memory than PyTorch, and no warm-up.
+
+00:00:58.140 --> 00:01:01.410
 One language for math, AI, web services, and user interfaces.
 
-00:00:57.498 --> 00:00:59.468
+00:01:02.660 --> 00:01:04.630
 Dovy-UI runs on desktop,
 
-00:00:59.468 --> 00:01:01.548
+00:01:04.630 --> 00:01:06.710
 mobile, and the web.
 
-00:01:02.248 --> 00:01:05.917
+00:01:07.410 --> 00:01:11.079
 Its database, cache, and event streaming are written in Dovy too.
 
-00:01:07.167 --> 00:01:15.450
-Dovy-DB: every data model, multi-node. Sync tables across databases with one annotation; Dovy handles the rest.
+00:01:12.329 --> 00:01:16.893
+Dovy-DB: every data model, in one transaction, across many nodes.
 
-00:01:16.700 --> 00:01:19.435
+00:01:18.143 --> 00:01:19.650
+One database per service.
+
+00:01:20.900 --> 00:01:24.328
+The owner decides who receives a table, in one annotation.
+
+00:01:25.578 --> 00:01:28.680
+Each service picks where to keep it. Dovy keeps it in sync.
+
+00:01:29.930 --> 00:01:31.641
+And a generated map shows it all.
+
+00:01:32.891 --> 00:01:35.626
 Dovy's cryptography is already post-quantum.
 
-00:01:20.685 --> 00:01:25.783
+00:01:36.876 --> 00:01:41.974
 Extensive documentation: many tutorials, guides, and a full specification.
 
-00:01:27.033 --> 00:01:31.254
+00:01:43.224 --> 00:01:47.445
 Open to contributions. Join the community on dovy.cc.
 
-00:01:32.304 --> 00:01:34.331
+00:01:48.495 --> 00:01:50.522
 Readable code. Native speed.
 
-00:01:34.554 --> 00:01:35.757
+00:01:50.745 --> 00:01:51.949
 Large ecosystem.
 
-00:01:36.531 --> 00:01:37.754
+00:01:52.722 --> 00:01:53.945
 Try Dovy.
 
