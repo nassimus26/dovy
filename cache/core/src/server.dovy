@@ -12,8 +12,6 @@
 
 import net.{TcpListener, TcpStream, NetError}
 import net.tls.{TlsStream, TlsWriter, TlsServerConfig}
-import net.tls
-import crypto.{SigningKey, SignatureAlgorithm}
 import cluster.{Cluster}
 import cluster.consensus.{RaftPeer, RaftConfig}
 
