@@ -60,6 +60,12 @@ pub fn link(
         if triple.contains("linux") && !libs.iter().any(|l| l == "-lm") {
             cmd.arg("-lm");
         }
+        // On a musl host (Alpine), a program is static, as the
+        // `linux-*-musl` targets are from any other host: it then runs on
+        // any Linux and in an empty container image.
+        if triple.ends_with("linux-musl") {
+            cmd.arg("-static");
+        }
     }
     let shown = format!("{cmd:?}");
     let mut result = cmd.output().map_err(|e| missing_linker(triple, &e.to_string()))?;

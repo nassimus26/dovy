@@ -1629,8 +1629,25 @@ has no shell function for that reason. Check it with `brew style` before pushing
 | Scoop (Windows) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` | `bucket/dovy.json` in dovy-packages |
 | winget (Windows) | `winget install NassimMoualek.Dovy` | manifests in dovy-packages `winget/`; **not yet submitted** to microsoft/winget-pkgs (needs a PR from the owner's account, then the optional `WINGET_TOKEN` secret automates updates with komac) |
 | Nix (macOS, Linux) | `nix profile install github:nassimus26/dovy-packages` | `flake.nix` + `nix/sources.json` in dovy-packages |
-| Docker | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` | release.yml `docker` job, `tools/packaging/Dockerfile` |
+| Containers | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run`; also `dovy:alpine`, `dovy-db`, `dovy-cache`, `dovy-stream` | release.yml `musl` + `images` jobs, `tools/packaging/{Dockerfile,Dockerfile.alpine,server.Dockerfile,build-musl.sh}` |
 | By hand | archives on the release page | `.github/workflows/release.yml` |
+
+Container images (from 0.3.0; added 12-17): the `musl` job builds on
+rust:alpine (x64 and arm64 runners) a static `dovy` for musl
+(`dovy-linux-*-musl.tar.gz`) and the servers `dovy-db` (db/node, new on
+12-17), `dovy-cache`, `dovy-stream` as static programs
+(`*-linux-{x64,arm64}.tar.gz`, attached to the release); the `images` job
+packs them, without compiling, into `dovy` (Debian), `dovy:alpine` and the
+three servers on `scratch`, multi-arch, pushed to ghcr.io always, and to
+quay.io / docker.io when the secrets QUAY_USERNAME+QUAY_TOKEN /
+DOCKERHUB_USERNAME+DOCKERHUB_TOKEN exist (namespace variables
+QUAY_NAMESPACE / DOCKERHUB_NAMESPACE, default nassimus26). New GHCR
+packages start private: make each public in its package settings. The list
+of images is on dovy.cc Get started (#images) and in
+docs/24-tools-and-plugins.md "Container images". Locally, Alpine's apk
+mirrors are blocked in the cloud container: run build-musl.sh with
+DOVY_NO_APK=1 (rust:alpine already has gcc and musl-dev) and pass the
+proxy and its CA (CARGO_HTTP_CAINFO).
 
 All docs that list these: README Quick start, `docs/01-getting-started.md`
 section 1, `docs/24-tools-and-plugins.md` "Install the dovy command",
