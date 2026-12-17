@@ -7,30 +7,80 @@
 
 import dovydb.*
 
-// A live query from SQL: the names of its columns, and its events.
-pub class LiveSql(pub columns: List<String>, pub query: LiveQuery) : Closeable {
-    pub fun next(): Result<LiveEvent, DbError>? = query.next()
+// A live query from SQL: the names of its columns, and its events. With
+// `order by ... limit`, a live top-n, whose events are those of its window.
+pub class LiveSql(pub columns: List<String>, internal query: (any LiveRows)?, internal top: LiveTopN?) : Closeable {
+    pub fun next(): Result<LiveEvent, DbError>? {
+        let t = top
+        if t != null {
+            return t.next()
+        }
+        let q = query ?? return null
+        return q.next()
+    }
 
-    pub fun events(): Seq<LiveEvent, DbError> = query.events()
+    // The window of a live top-n now, in order; empty for a live query
+    // without `order by ... limit`.
+    pub fun rows(): List<Row> {
+        let t = top ?? return []
+        return t.rows()
+    }
+
+    pub fun events(): Seq<LiveEvent, DbError> = Seq<LiveEvent, DbError>.pulling({ ->
+        let r = next() ?? return Ok(null)
+        match r {
+            Ok(v) -> Ok(v)
+            Err(e) -> Err(e)
+        }
+    })
 
     pub fun close() {
-        query.close()
+        let t = top
+        if t != null {
+            t.close()
+        }
+        let q = query
+        if q != null {
+            q.close()
+        }
     }
 }
 
 internal fun notLive(why: String): SqlError = SqlError("a live query $why", "0A000")
 
 // `select <columns or *> from <table> [where <conjunction of column = v,
-// <=, >=, between, in>]` as a live query; a `since` token is not taken: it starts now.
+// <=, >=, between, in>] [order by <columns> [desc] limit n [offset m]]` as
+// a live query; a `since` token is not taken: it starts now. With `order
+// by` and `limit`, a live top-n: the events are those of the window.
 pub fun Session.live(sql: String, params: List<Datum> = [], capacity: Int = 1024): Result<LiveSql, SqlError> {
-    let database = db.oneDatabase() ?? return Err(notLive("needs one database, not a cluster"))
+    // A cluster refuses a read that crossed a split or a move with 40001:
+    // opening the query again reads the new layout.
+    var tries = 0
+    while true {
+        match liveOnce(sql, params, capacity) {
+            Ok(v) -> return Ok(v)
+            Err(e) -> {
+                tries += 1
+                if e.code != "40001" or tries >= 20 {
+                    return Err(e)
+                }
+            }
+        }
+    }
+    return Err(notLive("could not start"))
+}
+
+internal fun Session.liveOnce(sql: String, params: List<Datum>, capacity: Int): Result<LiveSql, SqlError> {
     let s = parseSelect(sql)?
     let from = s.from ?? return Err(notLive("reads one table"))
     if not s.joins.isEmpty or s.fromArgs != null {
         return Err(notLive("reads one table, without joins"))
     }
-    if s.distinct or not s.groupBy.isEmpty or s.having != null or not s.orderBy.isEmpty or s.limit != null or s.offset != null or s.lock != null {
-        return Err(notLive("has no distinct, group by, having, order by, limit, offset or locking clause"))
+    if s.distinct or not s.groupBy.isEmpty or s.having != null or s.lock != null {
+        return Err(notLive("has no distinct, group by, having or locking clause"))
+    }
+    if (s.limit != null or s.offset != null or not s.orderBy.isEmpty) and (s.limit == null or s.orderBy.isEmpty) {
+        return Err(notLive("takes order by with limit (a live top-n), or neither"))
     }
     let t = db.beginTxn(Isolation.ReadCommitted)
     let found = tableNamed(t, from)
@@ -53,8 +103,30 @@ pub fun Session.live(sql: String, params: List<Datum> = [], capacity: Int = 1024
         names.add(if item.alias != "" { item.alias } else { tbl.columns[c].name })
     }
     let ranges = exactRanges(s.filter, tbl, alias, params) ?? return Err(notLive("filters by a conjunction of column = value, <=, >=, between and in"))
-    let q = lift(tbl.live(database, select, ranges, capacity))?
-    return Ok(LiveSql(names, q))
+    let limitExpr = s.limit
+    if limitExpr != null {
+        var order = List<LiveOrder>()
+        for o in s.orderBy {
+            let c = columnOf(o.expr, tbl, alias) ?? return Err(notLive("orders by columns of the table"))
+            order.add(LiveOrder(c, o.descending))
+        }
+        let limit = countOf(limitExpr, params, "LIMIT")?
+        let offsetExpr = s.offset
+        let offset = if offsetExpr != null { countOf(offsetExpr, params, "OFFSET")? } else { 0 }
+        let rows = lift(db.liveRows(tbl, null, ranges, capacity))?
+        let top = lift(liveTopOf(rows, order, limit, offset, select))?
+        return Ok(LiveSql(names, null, top))
+    }
+    let q = lift(db.liveRows(tbl, select, ranges, capacity))?
+    return Ok(LiveSql(names, q, null))
+}
+
+// The value of a LIMIT or OFFSET: a whole number of 0 or more.
+internal fun countOf(e: Expr, params: List<Datum>, what: String): Result<Int, SqlError> {
+    return match eval(e, [], Scope([]), params)? {
+        Datum.I(v) -> if v >= 0 { Ok(v) } else { Err(SqlError("$what must not be negative", if what == "LIMIT" { "2201W" } else { "2201X" })) }
+        else -> Err(SqlError("argument of $what must be a whole number", "22023"))
+    }
 }
 
 // A live grouped query from SQL: the names of its columns, and its result
@@ -105,7 +177,22 @@ pub class LiveSqlGroups(pub columns: List<String>, internal agg: LiveAggregate, 
 // live query: the groups now, then again at each change of the rows they
 // fold. Each item is a group column or one aggregate call.
 pub fun Session.liveAggregate(sql: String, params: List<Datum> = [], capacity: Int = 1024): Result<LiveSqlGroups, SqlError> {
-    let database = db.oneDatabase() ?? return Err(notLive("needs one database, not a cluster"))
+    var tries = 0
+    while true {
+        match liveAggregateOnce(sql, params, capacity) {
+            Ok(v) -> return Ok(v)
+            Err(e) -> {
+                tries += 1
+                if e.code != "40001" or tries >= 20 {
+                    return Err(e)
+                }
+            }
+        }
+    }
+    return Err(notLive("could not start"))
+}
+
+internal fun Session.liveAggregateOnce(sql: String, params: List<Datum>, capacity: Int): Result<LiveSqlGroups, SqlError> {
     let s = parseSelect(sql)?
     let from = s.from ?? return Err(notLive("reads one table"))
     if not s.joins.isEmpty or s.fromArgs != null {
@@ -153,6 +240,7 @@ pub fun Session.liveAggregate(sql: String, params: List<Datum> = [], capacity: I
         return Err(notLive("aggregate needs an aggregate call or GROUP BY"))
     }
     let ranges = exactRanges(s.filter, tbl, alias, params) ?? return Err(notLive("filters by a conjunction of column = value, <=, >=, between and in"))
-    let agg = lift(tbl.liveAggregate(database, AggQuery(groupBy, specs), ranges, capacity))?
+    let rows = lift(db.liveRows(tbl, null, ranges, capacity))?
+    let agg = liveAggregateOf(rows, AggQuery(groupBy, specs))
     return Ok(LiveSqlGroups(names, agg, items, specs.map { it.kind }, averages, groupBy.isEmpty))
 }

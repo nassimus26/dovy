@@ -1570,7 +1570,11 @@ that compares their dumps.
 - No Redis or Kafka comparison charts on dovy.cc (owner, 17 Dec: Dovy loses
   those). The Dovy-Stream vs Kafka 4.4.0 chart was taken off `ecosystem.html`
   and `dovy-stream.html`; its numbers stay in `bench/` and the docs' status
-  page. Don't put either chart back.
+  page. Don't put either back until Dovy is faster (owner, 17 Dec 21:22Z):
+  once a run shows Dovy-Stream beating Kafka (or Dovy-Cache beating Redis),
+  its chart returns on its own product page (`dovy-stream.html`,
+  `dovy-cache.html`) with only that product's benchmark, and the benchmark
+  page (`benchmarks.html`) shows every benchmark, these included.
 - Site pages under `site/docs/` are generated from `docs/` with
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
 
