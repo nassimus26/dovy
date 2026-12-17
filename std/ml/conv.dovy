@@ -42,6 +42,12 @@ pub class Conv2d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padd
         return foldRows(dcolumns, shape, kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
     }
 
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        let g = fromImages(grad)
+        weight.accumulate(product(g, columns.t, precision).reshaped(weight.value.shape))
+        bias.accumulate(g.sum(1))
+    }
+
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
 
     pub override fun autocast(precision: Precision) {
