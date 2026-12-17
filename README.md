@@ -51,7 +51,7 @@ Install `dovy` for your system (pre-1.0 releases):
 | Windows (Scoop) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
 | Windows (winget) | `winget install NassimMoualek.Dovy` (once Microsoft has accepted the package) |
 | macOS, Linux (Nix) | `nix profile install github:nassimus26/dovy-packages` |
-| Docker | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` |
+| Containers | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` (also `dovy:alpine`, `dovy-db`, `dovy-cache`, `dovy-stream`, on ghcr.io, quay.io and docker.io) |
 
 Homebrew also works on Linux. Each way, its requirements and direct downloads are on the [download page](docs/24-tools-and-plugins.md#install-the-dovy-command). `dovy` carries the standard library and the runtime, and links programs with your platform's C toolchain. Then:
 
