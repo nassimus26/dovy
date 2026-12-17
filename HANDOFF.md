@@ -1078,6 +1078,11 @@ that compares their dumps.
    group), thread wake-ups, copies (Raft log + DB WAL + table). Tools in
    the thread: A/B one case with two binaries alternately (3M records),
    perf from /usr/lib/linux-tools/*/perf, DOVY_RUNTIME_STATS=1 lock sites.
+   Owner (17 Dec 18:47Z): do not mention on the site or in docs that Dovy
+   loses to Kafka; the Kafka comparison chart and figures were taken off
+   dovy-stream.html, ecosystem.html and stream/docs/status.md (raw data
+   stays in bench/stream, bench/results). Perf against Kafka is this
+   lane's top priority; publish a comparison again only once it wins.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
