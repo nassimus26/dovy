@@ -492,9 +492,9 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .hero-side { display: flex; flex-direction: column; gap: 16px; align-self: center; min-width: 0; }
 .hero-side > .code-card { align-self: stretch; min-width: 0; max-width: 100%; }
 .hero-side > .code-card pre { max-height: 236px; overflow: auto; }
-.mini-video { margin: 0; align-self: center; width: min(100%, 470px); scroll-margin-top: 90px; }
+.mini-video { margin: 0; align-self: center; width: 84%; scroll-margin-top: 90px; }
 .mini-video video { width: 100%; height: auto; display: block; aspect-ratio: 16 / 9; border-radius: 12px; background: #061324; border: 1px solid var(--line); }
 .mini-video figcaption { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 8px; }
 .mini-video .mv-btn { display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--ink); font: inherit; font-size: .78rem; line-height: 1.7; white-space: nowrap; cursor: pointer; text-decoration: none; }
 .mini-video .mv-btn:hover { border-color: var(--ink-2); }
-@media (max-width: 960px) { .hero-side > .mini-video { align-self: center; } }
+@media (max-width: 960px) { .hero-side > .mini-video { align-self: center; width: 100%; } }
