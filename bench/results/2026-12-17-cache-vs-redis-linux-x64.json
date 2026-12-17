@@ -1,0 +1,94 @@
+{
+ "redis-P1": {
+  "SET": 128287,
+  "GET": 136705,
+  "INCR": 145878,
+  "LPUSH": 129366,
+  "RPOP": 140944,
+  "SADD": 130293,
+  "HSET": 128452,
+  "ZADD": 134589,
+  "LPUSH (needed to benchmark LRANGE)": 127632,
+  "LRANGE_100 (first 100 elements)": 66181,
+  "MSET (10 keys)": 139762
+ },
+ "dovy-P1": {
+  "SET": 100553,
+  "GET": 96107,
+  "INCR": 98863,
+  "LPUSH": 96478,
+  "RPOP": 96618,
+  "SADD": 92980,
+  "HSET": 97465,
+  "ZADD": 95877,
+  "LPUSH (needed to benchmark LRANGE)": 98814,
+  "LRANGE_100 (first 100 elements)": 40192,
+  "MSET (10 keys)": 100908
+ },
+ "redis-P16": {
+  "SET": 1526717,
+  "GET": 1904762,
+  "INCR": 1709401,
+  "LPUSH": 1612903,
+  "RPOP": 1418439,
+  "SADD": 1680672,
+  "HSET": 1492537,
+  "ZADD": 1408450,
+  "LPUSH (needed to benchmark LRANGE)": 1587301,
+  "LRANGE_100 (first 100 elements)": 212765,
+  "MSET (10 keys)": 475059
+ },
+ "dovy-P16": {
+  "SET": 573065,
+  "GET": 558659,
+  "INCR": 343053,
+  "LPUSH": 381679,
+  "RPOP": 350262,
+  "SADD": 400801,
+  "HSET": 364963,
+  "ZADD": 314465,
+  "LPUSH (needed to benchmark LRANGE)": 376647,
+  "LRANGE_100 (first 100 elements)": 62912,
+  "MSET (10 keys)": 220264
+ },
+ "cl-redis-P1": {
+  "SET": 200000,
+  "GET": 199800,
+  "INCR": 266311,
+  "LPUSH": 266311,
+  "RPOP": 266311,
+  "SADD": 159872,
+  "HSET": 159872,
+  "ZADD": 159744
+ },
+ "cl-dovy-P1": {
+  "SET": 19476,
+  "GET": 114155,
+  "INCR": 19472,
+  "LPUSH": 19009,
+  "RPOP": 19962,
+  "SADD": 18140,
+  "HSET": 20477,
+  "ZADD": 19011
+ },
+ "cl-redis-P16": {
+  "SET": 800000,
+  "GET": 800000,
+  "INCR": 800000,
+  "LPUSH": 800000,
+  "RPOP": 800000,
+  "SADD": 800000,
+  "HSET": 796812,
+  "ZADD": 800000
+ },
+ "cl-dovy-P16": {
+  "SET": 159616,
+  "GET": 399201,
+  "INCR": 159744,
+  "LPUSH": 159235,
+  "RPOP": 159616,
+  "SADD": 159362,
+  "HSET": 159744,
+  "ZADD": 133067
+ }
+}
