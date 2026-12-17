@@ -104,7 +104,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-cache.html">Dovy-Cache</a> / <a href="index.html">Documentation</a></p>
 <h1>Status</h1>
-<p class="hero-lead">Dovy-Cache, step 5.2 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, is about 95% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 979 tests against a three-node cluster (Lua scripts, ACLs, client-side caching and TLS included), and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs <code>@Cached</code>.</p>
+<p class="hero-lead">Dovy-Cache, step 5.2 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, is about 99% done (checked on 2026-12-17): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 979 tests against a three-node cluster and ioredis's passes with no failure against one node, and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, is upgraded one node at a time without losing a write, exports its figures to Prometheus, and backs <code>@Cached</code>, <code>cache.invalidate</code> included.</p>
 </header>
 <h2 id="works-today">Works today</h2>
 <div class="table"><table>
