@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy</title>
+<meta name="description" content="Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.">
+<meta property="og:title" content="Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy">
+<meta property="og:description" content="Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/dovy-stream.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://dovy.cc/dovy-stream.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy",
+  "description": "Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.",
+  "url": "https://dovy.cc/dovy-stream.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Ecosystem", "item": "https://dovy.cc/ecosystem.html"}, {"@type": "ListItem", "position": 3, "name": "Dovy-Stream", "item": "https://dovy.cc/dovy-stream.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261217pages">
+<link rel="stylesheet" href="ecosystem.css?v=20261217pages">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="dovy-db.html" class="p-db p-name">DB</a>
+      <a href="dovy-cache.html" class="p-cache p-name">Cache</a>
+      <a href="dovy-stream.html" aria-current="page" class="p-stream p-name">Stream</a>
+      <a href="dovy-ai.html" class="p-ai p-name">AI</a>
+      <a href="dovy-ui.html" class="p-ui p-name">UI</a>
+      <a href="docs/index.html">Documentation</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section class="product p-stream" id="stream">
+    <div class="wrap">
+      <div class="product-head">
+        <div>
+          <span class="kicker">5.3 · Message broker</span>
+          <h1 class="as-h2"><span class="p-grad">Dovy-Stream</span></h1>
+          <p class="tagline">Kafka's protocol, without the operations burden.</p>
+          <p class="pitch">An event-streaming broker that Kafka producers and consumers connect to unchanged. Topics are partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, rebalanced automatically when nodes come and go, and tiered to object storage.</p>
+        </div>
+        <dl class="facts">
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:96%"></i></span>About 96%</div></dd></div>
+          <div><dt>Competes with</dt><dd>Apache Kafka, Redpanda</dd></div>
+          <div><dt>Speaks</dt><dd>The Kafka wire protocol</dd></div>
+        </dl>
+      </div>
+      <ul class="caps">
+        <li class="done"><strong>Kafka-compatible</strong><span>Produce, fetch, metadata and admin in their flexible versions, consumer groups with rebalancing and committed offsets, ACLs and SCRAM: librdkafka's and franz-go's own test suites pass against three nodes, and Kafka's Java client and tools connect unchanged.</span></li>
+        <li class="done"><strong>Consensus built in</strong><span>Partitions replicated by Raft on Dovy's cluster runtime, metadata replicated on every node, a lost leader replaced at once: one binary, nothing else to run.</span></li>
+        <li class="done"><strong>Exactly once</strong><span>Idempotent and transactional producers, transactional reads, offsets committed inside transactions: franz-go's exactly-once chains pass at their full load.</span></li>
+        <li class="done"><strong>Automatic reassignment</strong><span>Partitions and replicas move by themselves when a node joins or is lost.</span></li>
+        <li class="done"><strong>Tiered storage</strong><span>Retention by time and size, log compaction, and older segments moved to a directory or an S3 bucket.</span></li>
+        <li class="wip"><strong>Tested like the database</strong><span>Replayable simulations of cuts, crashes and new nodes; Kafka clients' suites with a node killed partway. Throughput is what is left.</span></li>
+      </ul>
+      <div class="bench-callout">
+        <div class="big">vs Kafka</div>
+        <p><strong>librdkafka's and franz-go's own test suites pass against it.</strong> The first benchmark against Apache Kafka 4.4.0 is below, with the cases Dovy loses.</p>
+      </div>
+      <figure class="bench-chart">
+        <svg class="cache-chart" viewBox="0 0 1020 160" role="img" aria-label="Dovy-Stream throughput and latency as a share of Apache Kafka 4.4.0, per case"><text x="0" y="16" class="cc-title">One node</text><text x="152" y="44" class="cc-label" text-anchor="end">Produce 100 B, acks=all</text><g class="cc-bar"><title>Produce 100 B, acks=all: Dovy 573k records/s, Kafka 649k records/s (88%)</title><rect x="160" y="30" width="300" height="22" fill="transparent"/><rect x="160" y="34" width="220.9" height="14" rx="4" class="cc-fill"/></g><text x="385.9" y="45" class="cc-value">88%</text><text x="152" y="66" class="cc-label" text-anchor="end">Produce 1 KiB, acks=all</text><g class="cc-bar"><title>Produce 1 KiB, acks=all: Dovy 64k records/s, Kafka 155k records/s (41%)</title><rect x="160" y="52" width="300" height="22" fill="transparent"/><rect x="160" y="56" width="103.5" height="14" rx="4" class="cc-fill"/></g><text x="268.5" y="67" class="cc-value">41%</text><text x="152" y="88" class="cc-label" text-anchor="end">Produce 100 B, acks=1</text><g class="cc-bar"><title>Produce 100 B, acks=1: Dovy 490k records/s, Kafka 679k records/s (72%)</title><rect x="160" y="74" width="300" height="22" fill="transparent"/><rect x="160" y="78" width="180.7" height="14" rx="4" class="cc-fill"/></g><text x="345.7" y="89" class="cc-value">72%</text><text x="152" y="110" class="cc-label" text-anchor="end">Consume 100 B</text><g class="cc-bar"><title>Consume 100 B: Dovy 1.19M records/s, Kafka 1.31M records/s (91%)</title><rect x="160" y="96" width="300" height="22" fill="transparent"/><rect x="160" y="100" width="226.6" height="14" rx="4" class="cc-fill"/></g><text x="391.6" y="111" class="cc-value">91%</text><text x="152" y="132" class="cc-label" text-anchor="end">Latency p99, 5k/s</text><g class="cc-bar"><title>Latency p99, 5k/s: Dovy p50 1 ms, p99 162 ms; Kafka p50 1 ms, p99 8 ms</title><rect x="160" y="118" width="300" height="22" fill="transparent"/><rect x="160" y="122" width="12.3" height="14" rx="4" class="cc-fill"/></g><text x="177.3" y="133" class="cc-value">5%</text><line x1="410" y1="26" x2="410" y2="142" class="cc-redis"/><text x="410" y="156" class="cc-label" text-anchor="middle">Kafka = 100%</text><text x="510" y="16" class="cc-title">Three nodes, three replicas</text><text x="662" y="44" class="cc-label" text-anchor="end">Produce 100 B, acks=all</text><g class="cc-bar"><title>Produce 100 B, acks=all: Dovy 257k records/s, Kafka 495k records/s (52%)</title><rect x="670" y="30" width="300" height="22" fill="transparent"/><rect x="670" y="34" width="130.1" height="14" rx="4" class="cc-fill"/></g><text x="805.1" y="45" class="cc-value">52%</text><text x="662" y="66" class="cc-label" text-anchor="end">Produce 1 KiB, acks=all</text><g class="cc-bar"><title>Produce 1 KiB, acks=all: Dovy 24k records/s, Kafka 100k records/s (24%)</title><rect x="670" y="52" width="300" height="22" fill="transparent"/><rect x="670" y="56" width="59.2" height="14" rx="4" class="cc-fill"/></g><text x="734.2" y="67" class="cc-value">24%</text><text x="662" y="88" class="cc-label" text-anchor="end">Produce 100 B, acks=1</text><g class="cc-bar"><title>Produce 100 B, acks=1: Dovy 196k records/s, Kafka 523k records/s (38%)</title><rect x="670" y="74" width="300" height="22" fill="transparent"/><rect x="670" y="78" width="93.9" height="14" rx="4" class="cc-fill"/></g><text x="768.9" y="89" class="cc-value">38%</text><text x="662" y="110" class="cc-label" text-anchor="end">Consume 100 B</text><g class="cc-bar"><title>Consume 100 B: Dovy 1.63M records/s, Kafka 1.19M records/s (137%)</title><rect x="670" y="96" width="300" height="22" fill="transparent"/><rect x="670" y="100" width="300.0" height="14" rx="4" class="cc-fill"/></g><text x="975.0" y="111" class="cc-value">137%</text><text x="662" y="132" class="cc-label" text-anchor="end">Latency p99, 5k/s</text><g class="cc-bar"><title>Latency p99, 5k/s: Dovy p50 3 ms, p99 310 ms; Kafka p50 1 ms, p99 17 ms</title><rect x="670" y="118" width="300" height="22" fill="transparent"/><rect x="670" y="122" width="13.7" height="14" rx="4" class="cc-fill"/></g><text x="688.7" y="133" class="cc-value">5%</text><line x1="920" y1="26" x2="920" y2="142" class="cc-redis"/><text x="920" y="156" class="cc-label" text-anchor="middle">Kafka = 100%</text></svg>
+        <p>Dovy-Stream as a share of Apache Kafka 4.4.0 (the latest release), measured with Kafka's own <code>kafka-producer-perf-test</code> and <code>kafka-consumer-perf-test</code>: topics of 8 partitions, median of three runs, dovy 0.1.1 (main, 16 December 2026), Kafka in KRaft mode on OpenJDK 21.0.13 with a 1 GiB heap per node, both on one 4-core x86-64 cloud machine, clients included. Dovy wins one case and loses the others. On three nodes its consumers read 37% faster than Kafka's, while its producers, whose every record is committed through Raft on three replicas before the answer, reach 24 to 52% of Kafka. On one node producers reach 88% of Kafka with 100-byte records and 41% with 1 KiB records, and consumers 91%. The latency bar compares 99th percentiles at 5,000 records a second: Kafka answers in 8 to 17 ms, Dovy in 0.16 to 0.3 s. These bars have Dovy syncing every produce to disk, which Kafka does not by default; with <code>--no-sync</code> (in a cluster, durability by replication like Kafka) one node passes Kafka on 100-byte producers (110%) and consumers (109%), and three nodes' producers reach 31 to 65%. Dovy syncs each produce to disk before it answers and Kafka by default does not; turning Dovy's sync off changes little. A first run the same morning had Dovy's producers at 5 to 18%: computing CRC-32C with the CPU's own instruction (Raft's log had its own byte-by-byte loop), and merging the database's tables less often, brought them here. The database now merges its tables beside the writes instead of inside them, idle partitions no longer push a node into a snapshot after every entry, and Raft finds each committed proposal by a lookup; three nodes still vary by about a quarter from run to run on this shared machine. Hover over a bar for the figures; the data and scripts are in <a href="https://github.com/nassimus26/dovy/tree/main/bench/stream">bench/stream</a>.</p>
+      </figure>
+      <div class="product-links">
+        <a class="btn" href="dovy-stream/index.html">Documentation</a>
+        <a class="btn" href="dovy-stream/overview.html">Overview</a>
+        <a class="btn" href="dovy-stream/getting-started.html">Getting started</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="band product-guides">
+    <div class="wrap">
+      <h2>The Dovy-Stream documentation</h2>
+      <p class="section-lead">The event-streaming broker that Kafka clients connect to, with consensus built in and tiered storage. Every guide, in reading order; the <a href="dovy-stream/index.html">documentation's home</a> has them all on one page.</p>
+      <h3>Start here</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-stream/overview.html"><strong>Overview</strong><span>Dovy-Stream is an event-streaming broker written in Dovy.</span></a>
+        <a class="card" href="dovy-stream/getting-started.html"><strong>Getting started</strong><span>This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the kafka package.</span></a>
+      </div>
+      <h3>Concepts</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-stream/topics-and-partitions.html"><strong>Topics and partitions</strong><span>A topic is a named stream of records.</span></a>
+        <a class="card" href="dovy-stream/consumer-groups.html"><strong>Consumer groups</strong><span>Consumers that share a group.id share the work of reading a topic: each partition is read by one member of the group at a time, and the group remembers how far it has read in committed offsets, so a member that restarts, or another that takes its place, resumes where the group stopped.</span></a>
+        <a class="card" href="dovy-stream/delivery-guarantees.html"><strong>Delivery guarantees</strong><span>What happens to a record when a producer retries, a broker fails or a consumer crashes, and how to get each of Kafka's guarantees.</span></a>
+      </div>
+      <h3>Guides</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-stream/clusters.html"><strong>Clusters</strong><span>A Dovy-Stream cluster is a set of identical nodes running one binary.</span></a>
+        <a class="card" href="dovy-stream/retention-and-tiered-storage.html"><strong>Retention and tiered storage</strong><span>A log grows forever unless something removes old records.</span></a>
+        <a class="card" href="dovy-stream/operations.html"><strong>Operations</strong><span>What there is to set, watch and plan for when Dovy-Stream runs.</span></a>
+      </div>
+      <h3>Reference</h3>
+      <div class="cards three">
+        <a class="card" href="dovy-stream/compatibility.html"><strong>Compatibility</strong><span>The Kafka protocol APIs the broker answers.</span></a>
+        <a class="card" href="dovy-stream/api-reference.html"><strong>API reference</strong><span>The kafka package, which works today.</span></a>
+        <a class="card" href="dovy-stream/status.html"><strong>Status</strong><span>Dovy-Stream, step 5.3 of the roadmap, is about 96% built (checked on 2026-12-16).</span></a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="index.html">Home</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261215poc" defer></script>
+</body>
+</html>

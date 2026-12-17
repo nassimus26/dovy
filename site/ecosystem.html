@@ -13,14 +13,23 @@
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta name="twitter:card" content="summary">
 <link rel="canonical" href="https://dovy.cc/ecosystem.html">
+<!-- old section links -->
+<script>
+  // Each product has a page of its own: an old link to its section goes there.
+  (function () {
+    var page = {db: "dovy-db.html", cache: "dovy-cache.html", stream: "dovy-stream.html", ai: "dovy-ai.html", ui: "dovy-ui.html", interop: "interop.html"}[location.hash.slice(1)];
+    if (page) location.replace(page);
+  })();
+</script>
+<!-- /old section links -->
 <link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
 <link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
 <script>
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261215ix">
-<link rel="stylesheet" href="ecosystem.css?v=20261215k">
+<link rel="stylesheet" href="style.css?v=20261217pages">
+<link rel="stylesheet" href="ecosystem.css?v=20261217pages">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -36,15 +45,15 @@
       <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
     </a>
     <div class="links">
-      <a href="#db" class="p-db p-name">DB</a>
-      <a href="#cache" class="p-cache p-name">Cache</a>
-      <a href="#stream" class="p-stream p-name">Stream</a>
-      <a href="#ai" class="p-ai p-name">AI</a>
-      <a href="#ui" class="p-ui p-name">UI</a>
+      <a href="dovy-db.html" class="p-db p-name">DB</a>
+      <a href="dovy-cache.html" class="p-cache p-name">Cache</a>
+      <a href="dovy-stream.html" class="p-stream p-name">Stream</a>
+      <a href="dovy-ai.html" class="p-ai p-name">AI</a>
+      <a href="dovy-ui.html" class="p-ui p-name">UI</a>
       <a href="docs/index.html">Documentation</a>
       <a href="interop.html">Interop</a>
       <a href="faq.html">FAQ</a>
-      <a href="index.html#benchmarks">Benchmarks</a>
+      <a href="benchmarks.html">Benchmarks</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
     </div>
@@ -58,11 +67,11 @@
       <h1>Five serious products.<br><span class="grad">All written in Dovy.</span></h1>
       <p class="lead">A language earns trust by what is built with it. Dovy is proving itself on the hardest workloads there are: a distributed database, a cache, a message broker, a deep-learning stack and a user-interface toolkit. Each is a full product, each speaks the protocols you already use, and each is benchmarked against the leader of its field, with the cases Dovy loses published too.</p>
       <p class="poc-chips">
-        <a class="poc-chip p-db" href="#db">Dovy-DB</a>
-        <a class="poc-chip p-cache" href="#cache">Dovy-Cache</a>
-        <a class="poc-chip p-stream" href="#stream">Dovy-Stream</a>
-        <a class="poc-chip p-ai" href="#ai">Dovy-AI</a>
-        <a class="poc-chip p-ui" href="#ui">Dovy-UI</a>
+        <a class="poc-chip p-db" href="dovy-db.html">Dovy-DB</a>
+        <a class="poc-chip p-cache" href="dovy-cache.html">Dovy-Cache</a>
+        <a class="poc-chip p-stream" href="dovy-stream.html">Dovy-Stream</a>
+        <a class="poc-chip p-ai" href="dovy-ai.html">Dovy-AI</a>
+        <a class="poc-chip p-ui" href="dovy-ui.html">Dovy-UI</a>
       </p>
       <div class="poc-overall"><span>Phase 5 overall</span><span class="track"><i style="width:69%"></i></span><b>About 69%</b></div>
     </div>
@@ -127,6 +136,7 @@
         <p><strong>SQLite's durable commit rate with 16 concurrent writers</strong>, thanks to group commit (first benchmark, same machine and same driver program). Point reads, bulk loads and scans are still slower today; the block cache and streaming scans that close the gap are next, and the figures are in <a href="dovy-db/storage-format.html">the storage guide</a>.</p>
       </div>
       <div class="product-links">
+        <a class="btn primary more-page" href="dovy-db.html">More on Dovy-DB</a>
         <a class="btn" href="dovy-db/index.html">Documentation</a>
         <a class="btn" href="dovy-db/overview.html">Overview</a>
         <a class="btn" href="dovy-db/getting-started.html">Getting started</a>
@@ -171,6 +181,7 @@
         <p>Throughput as a share of Redis 8.12.2 (the latest release), measured with Redis's own <code>redis-benchmark</code>: 50 clients, 200,000 requests, median of three runs, dovy 0.1.1 (main, 16 December 2026), everything on one 4-core x86-64 cloud machine, client included. Dovy loses everywhere today. One node, one command at a time: 69 to 91% of Redis. With 16 commands pipelined: 30 to 47%, because its lightweight threads wake and sleep where Redis loops on one thread. In a cluster, Dovy commits each write to three replicas through Raft before it answers, while these Redis masters have no replicas and answer at once: writes reach 8 to 9% of Redis one at a time and 12 to 14% pipelined, reads 44 to 50%. Hover over a bar for the figures; the data and scripts are in <a href="https://github.com/nassimus26/dovy/tree/main/bench/cache">bench/cache</a>.</p>
       </figure>
       <div class="product-links">
+        <a class="btn primary more-page" href="dovy-cache.html">More on Dovy-Cache</a>
         <a class="btn" href="dovy-cache/index.html">Documentation</a>
         <a class="btn" href="dovy-cache/overview.html">Overview</a>
         <a class="btn" href="dovy-cache/getting-started.html">Getting started</a>
@@ -211,6 +222,7 @@
         <p>Dovy-Stream as a share of Apache Kafka 4.4.0 (the latest release), measured with Kafka's own <code>kafka-producer-perf-test</code> and <code>kafka-consumer-perf-test</code>: topics of 8 partitions, median of three runs, dovy 0.1.1 (main, 16 December 2026), Kafka in KRaft mode on OpenJDK 21.0.13 with a 1 GiB heap per node, both on one 4-core x86-64 cloud machine, clients included. Dovy wins one case and loses the others. On three nodes its consumers read 37% faster than Kafka's, while its producers, whose every record is committed through Raft on three replicas before the answer, reach 24 to 52% of Kafka. On one node producers reach 88% of Kafka with 100-byte records and 41% with 1 KiB records, and consumers 91%. The latency bar compares 99th percentiles at 5,000 records a second: Kafka answers in 8 to 17 ms, Dovy in 0.16 to 0.3 s. These bars have Dovy syncing every produce to disk, which Kafka does not by default; with <code>--no-sync</code> (in a cluster, durability by replication like Kafka) one node passes Kafka on 100-byte producers (110%) and consumers (109%), and three nodes' producers reach 31 to 65%. Dovy syncs each produce to disk before it answers and Kafka by default does not; turning Dovy's sync off changes little. A first run the same morning had Dovy's producers at 5 to 18%: computing CRC-32C with the CPU's own instruction (Raft's log had its own byte-by-byte loop), and merging the database's tables less often, brought them here. The database now merges its tables beside the writes instead of inside them, idle partitions no longer push a node into a snapshot after every entry, and Raft finds each committed proposal by a lookup; three nodes still vary by about a quarter from run to run on this shared machine. Hover over a bar for the figures; the data and scripts are in <a href="https://github.com/nassimus26/dovy/tree/main/bench/stream">bench/stream</a>.</p>
       </figure>
       <div class="product-links">
+        <a class="btn primary more-page" href="dovy-stream.html">More on Dovy-Stream</a>
         <a class="btn" href="dovy-stream/index.html">Documentation</a>
         <a class="btn" href="dovy-stream/overview.html">Overview</a>
         <a class="btn" href="dovy-stream/getting-started.html">Getting started</a>
@@ -262,6 +274,7 @@
         <li class="done" style="--l:#ff6b4a"><span><b class="lib-name">scikit-learn</b>, native port <code>learn</code> and <code>python.sklearn</code></span><span class="st">Native and bound</span></li>
       </ul>
       <div class="product-links">
+        <a class="btn primary more-page" href="dovy-ai.html">More on Dovy-AI</a>
         <a class="btn" href="dovy-ai/index.html">Documentation</a>
         <a class="btn" href="dovy-ai/getting-started.html">Getting started</a>
         <a class="btn" href="docs/23-data-science-libraries.html">Data science libraries</a>
@@ -295,6 +308,7 @@
         <li class="plan"><strong>A fast loop</strong><span>Live reload, <code>@Preview</code>, golden-image tests and an inspector.</span></li>
       </ul>
       <div class="product-links">
+        <a class="btn primary more-page" href="dovy-ui.html">More on Dovy-UI</a>
         <a class="btn" href="dovy-ui/index.html">Documentation</a>
         <a class="btn" href="dovy-ui/overview.html">Overview</a>
         <a class="btn" href="dovy-ui/components-and-state.html">Components and state</a>
@@ -320,8 +334,8 @@
         </div>
       </div>
       <div class="cta">
-        <a class="btn primary" href="index.html#start">Get started with Dovy</a>
-        <a class="btn" href="index.html#status">See the whole roadmap</a>
+        <a class="btn primary" href="get-started.html">Get started with Dovy</a>
+        <a class="btn" href="roadmap.html">See the whole roadmap</a>
         <a class="btn ghost" href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">Detailed progress</a>
       </div>
     </div>
@@ -339,7 +353,8 @@
       <a href="index.html">Home</a>
       <a href="interop.html">Interoperability</a>
       <a href="faq.html">FAQ</a>
-      <a href="index.html#newsletter">Newsletter</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
     </div>

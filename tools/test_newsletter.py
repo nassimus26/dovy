@@ -14,8 +14,10 @@ from urllib.error import HTTPError
 
 site = Path(__file__).resolve().parents[1] / 'site'
 for page in site.rglob('*.html'):
+    if '<footer class="foot">' not in page.read_text():
+        continue  # a redirect, such as poc.html
     footer = page.read_text().split('<footer class="foot">')[1]
-    assert 'index.html#newsletter' in footer and 'PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan' in footer, page
+    assert 'newsletter.html' in footer and 'PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan' in footer, page
 
 def browser():
     return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))

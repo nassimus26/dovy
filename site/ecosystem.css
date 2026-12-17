@@ -69,7 +69,7 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 @media (max-width: 900px) { .product-head { grid-template-columns: 1fr; gap: 20px; } }
 .product .kicker { display: inline-flex; align-items: center; gap: 10px; font-size: .78rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--p); }
 .product .kicker::before { content: ""; width: 26px; height: 3px; border-radius: 3px; background: var(--p); }
-.product h2 { font-size: clamp(2rem, 4vw, 3rem); margin: .25em 0 .2em; }
+.product h2, .product h1.as-h2 { font-size: clamp(2rem, 4vw, 3rem); margin: .25em 0 .2em; }
 .product .tagline { font-size: clamp(1.15rem, 2vw, 1.4rem); font-weight: 600; margin: 0 0 .6em; color: var(--ink); }
 .product .pitch { color: var(--ink-2); font-size: 1.05rem; margin: 0; max-width: 680px; }
 
@@ -173,3 +173,10 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .cache-chart .cc-fill { fill: var(--cyan); }
 .cache-chart .cc-bar:hover .cc-fill { fill: var(--cyan-deep); }
 .cache-chart .cc-redis { stroke: var(--ink-2); stroke-dasharray: 4 3; stroke-width: 1.5; }
+
+/* A product's page: its documentation, guide by guide. */
+.product-guides h3 { margin: 28px 0 12px; font-size: 1rem; text-transform: uppercase; letter-spacing: .12em; color: var(--ink-2); }
+.product-guides a.card { display: flex; flex-direction: column; gap: 6px; text-decoration: none; color: inherit; }
+.product-guides a.card strong { color: var(--ink); }
+.product-guides a.card span { color: var(--ink-2); font-size: .95rem; }
+.product-guides a.card:hover { border-color: var(--cyan); }
