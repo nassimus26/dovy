@@ -1083,6 +1083,18 @@ that compares their dumps.
    dovy-stream.html, ecosystem.html and stream/docs/status.md (raw data
    stays in bench/stream, bench/results). Perf against Kafka is this
    lane's top priority; publish a comparison again only once it wins.
+   17 Dec 21Z: SharedLog (std/cluster/consensus/sharedlog.dovy): every
+   Raft group of a node in one file `<raft>/shared.log`, synced once per
+   round (RaftService dedupes DataSync by path), snapshots stay in
+   group-N/, old per-group logs migrate on first open; group erase goes
+   through `service.drop(g, erase = true)` (broker and cache no longer
+   delete group dirs themselves). Test run/raft_shared_log.dovy. A/B:
+   3 nodes 1 KiB +13%, 100 B within noise. LANE STOPPED here by the owner
+   (token budget, 17 Dec 20:54Z). Next when resumed: thread wake-ups
+   (futex ~20%: io threads for fsync, poller) and copies (Raft entry
+   bytes copied into the DB WAL and tables). Release/mixed conformance was
+   not run in full on this last round (only dev raft_* and the broker,
+   cache, db/cluster, db/replica suites): CI on main covers it.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
