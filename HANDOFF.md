@@ -1377,8 +1377,9 @@ that compares their dumps.
    (seeds `math.Random()` and UUIDs; `crypto.random` only with `crypto = true`); `sql` adds
    `test.database()` and `test.conflict(db)` (`build.rs` `dovy_test_gives_each_test_its_fakes`).
    New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
-   Left for 19.7: `test.http`, `test.network` (refuse by default), `test.fs`, `select`
-   deadlines. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
+   Then `test.network` (only loopback by default), `test.http` (rules answered in
+   `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
+   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
    as `K`, `phase` on `@On`, mappers in `wire`.
 
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
