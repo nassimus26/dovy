@@ -1221,14 +1221,24 @@ that compares their dumps.
    State per element (`elTheme`), paint sets `paintTheme`.
    30.11 loop keys: check.rs `check_keyed`/`loop_walk`, checker.dovy
    `checkKeyed`/`loopWalk` (errors/view_key).
+   AT-SPI (Linux screen readers): shell-linux/src/dbus.dovy (libdbus
+   @Foreign, DBusWriter) and atspi.dovy (application root, one object per
+   element named by Handle.key, Accessible/Component/Action/Text, focus
+   events, empty Cache.GetItems); started by openWindow on both backends
+   when AT_SPI_BUS_ADDRESS or org.a11y.Bus answers (DOVY_UI_ACCESSIBILITY=0
+   turns it off). Window.rootElement/focusedElement/elementByKey in ui.
+   Test: own dbus-daemon + at-spi2-registryd, pyatspi (python3.12 here)
+   walks the tree and presses the button. Not yet in status.md/roadmap
+   rows; not yet tested with Orca, focus events untested. ui/core tests
+   SIGSEGV about 1 run in 10 on main too (flaky, not investigated).
+   PAUSED 12-17 22:55Z at the user's ask.
    Left, in order: a group element for components with several roots, the
    other compile-time checks of 30.11 (M2 rest: `ambient<T>()` against its
    providers, child modifiers typed by their parent), Wayland rest
    (clipboard via wl_data_device, text-input-v3, fractional scale, own
    title bar for GNOME; shell-linux/src/wayland.dovy, test needs
    `weston --backend=headless --socket=wayland-dovy` with
-   XDG_RUNTIME_DIR), AT-SPI / UI
-   Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
+   XDG_RUNTIME_DIR), UI Automation on Windows, the macOS shell, complex-script shaping (HarfBuzz-like),
    publishing `ui`/`uishell` where users get them without a clone, then
    GPU rendering (needs hardware the cloud lacks).
 

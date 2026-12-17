@@ -9,6 +9,7 @@
 
 import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View}
 import os
+import fs
 
 class Clicks(pub var n: Int = 0) {}
 
@@ -223,4 +224,101 @@ test "Wayland pointer and key events reach the window as a person's input" {
     }
     assert(until(app) { screen.find(byLabel("Name")).first()?.text == "ada" })
     app.close()
+}
+
+shared class Finished(var done: Bool = false) {
+    pub fun set() {
+        done = true
+    }
+
+    pub fun get(): Bool = done
+}
+
+// What a screen reader does, through the desktop's own client library
+// (pyatspi over libatspi): find the application, walk its elements, then
+// press the button.
+const READER: String = """
+import pyatspi, sys
+desktop = pyatspi.Registry.getDesktop(0)
+app = None
+for i in range(desktop.childCount):
+    a = desktop.getChildAtIndex(i)
+    if a is not None and a.name == "a11y":
+        app = a
+if app is None:
+    print("no application")
+    sys.exit(1)
+def walk(node, depth):
+    print("  " * depth + node.getRoleName() + " " + repr(node.name))
+    for i in range(node.childCount):
+        walk(node.getChildAtIndex(i), depth + 1)
+walk(app, 0)
+button = pyatspi.findDescendant(app, lambda n: n.getRole() == pyatspi.ROLE_PUSH_BUTTON)
+states = button.getState()
+print("focusable", states.contains(pyatspi.STATE_FOCUSABLE))
+print("action", button.queryAction().getName(0))
+c = button.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+print("sized", c.width > 0 and c.height > 0)
+button.queryAction().doAction(0)
+"""
+
+// A Python with pyatspi, the client library screen readers use.
+fun pyatspiPython(): String? {
+    for p in ["python3", "python3.12", "python3.13", "python3.11"] {
+        let r = os.run(p, ["-c", "import pyatspi"], timeout = 10s).ok()
+        if r != null and r.status == 0 {
+            return p
+        }
+    }
+    return null
+}
+
+@Serial
+test "a screen reader finds the window's elements through AT-SPI and presses the button" {
+    let python = pyatspiPython()
+    let registry = "/usr/libexec/at-spi2-registryd"
+    if python == null or not fs.exists(registry) or os.env("DISPLAY") == null {
+        print("no AT-SPI registry or pyatspi: accessibility test skipped")
+        return Ok(())
+    }
+    // A bus of its own for the test, with the registry on it.
+    let bus = os.run("dbus-daemon", ["--session", "--fork", "--print-address=1", "--print-pid=1"], timeout = 10s).ok()
+    if bus == null or bus.status != 0 {
+        print("no dbus-daemon: accessibility test skipped")
+        return Ok(())
+    }
+    let lines = bus.stdout.trim().split("\n")
+    let address = lines[0].trim()
+    let pid = lines[1].trim()
+    test.env.set("AT_SPI_BUS_ADDRESS", address)
+    let reg = os.start(registry, [], stdout = os.Stdio.Null, stderr = os.Stdio.Null)?
+    sleep(500ms)
+    let shown = Clicks()
+    let app = openWindow("a11y", 400, 300, backend = Backend.X11) { Counter(shown) }?
+    let finished = Finished()
+    let reader = async {
+        let out = os.run(python, ["-c", READER], timeout = 30s)
+        finished.set()
+        out
+    }
+    var turns = 0
+    while not finished.get() and turns < 3000 {
+        app.pump()
+        sleep(5ms)
+        turns += 1
+    }
+    let out = (await reader)?
+    print(out.stdout)
+    printError(out.stderr)
+    assert(out.status == 0)
+    assert(out.stdout.contains("frame 'a11y'"))
+    assert(out.stdout.contains("push button 'Clicked 0'"))
+    assert(out.stdout.contains("text 'Name'") or out.stdout.contains("entry 'Name'"))
+    assert(out.stdout.contains("focusable True"))
+    assert(out.stdout.contains("action click"))
+    assert(out.stdout.contains("sized True"))
+    assert(until(app) { shown.n == 1 })
+    app.close()
+    _ = reg.kill()
+    os.run("kill", [pid]).ok()
 }

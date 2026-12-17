@@ -1,0 +1,620 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The window's elements for assistive technology on Linux (30.7): an
+// AT-SPI 2 bridge on the accessibility bus, which Orca and every other
+// Linux screen reader walk. The application is the object at
+// `/org/a11y/atspi/accessible/root`, embedded in the desktop through the
+// registry; its one child is the window's frame, the root element, and
+// each element is an object named by its handle's key. Objects answer the
+// Accessible, Component, Action, Text and Value interfaces from the
+// element's role, label, text, state and bounds as `ui` keeps them, and a
+// change of focus is announced with the events screen readers follow.
+
+import ui.{Handle, Role}
+import os
+
+internal const ATSPI_ROOT: String = "/org/a11y/atspi/accessible/root"
+internal const ATSPI_PREFIX: String = "/org/a11y/atspi/accessible/"
+
+// AT-SPI's numbers for roles and states (atspi-constants.h).
+internal fun atspiRole(r: Role): Int = match r {
+    Role.None         -> 39
+    Role.Text         -> 29
+    Role.Heading      -> 83
+    Role.Button       -> 43
+    Role.Input        -> 79
+    Role.Checkbox     -> 7
+    Role.Image        -> 27
+    Role.Group        -> 99
+    Role.List         -> 31
+    Role.ListItem     -> 32
+    Role.Grid         -> 55
+    Role.Cell         -> 56
+    Role.Tree         -> 65
+    Role.Toolbar      -> 63
+    Role.Tabs         -> 38
+    Role.RadioGroup   -> 99
+    Role.Menu         -> 33
+    Role.ScrollView   -> 49
+    Role.Dialog       -> 16
+    Role.Window       -> 23
+    Role.Alert        -> 2
+    Role.Switch       -> 62
+    Role.Slider       -> 51
+    Role.Radio        -> 44
+    Role.ProgressBar  -> 42
+    Role.Tab          -> 37
+    Role.TabPanel     -> 39
+    Role.Link         -> 88
+    Role.ComboBox     -> 11
+    Role.MenuItem     -> 35
+    Role.Separator    -> 50
+    Role.Table        -> 55
+    Role.Row          -> 90
+    Role.ColumnHeader -> 57
+}
+
+internal fun atspiRoleName(role: Int): String = match role {
+    2   -> "alert"
+    7   -> "check box"
+    11  -> "combo box"
+    16  -> "dialog"
+    23  -> "frame"
+    27  -> "image"
+    29  -> "label"
+    31  -> "list"
+    32  -> "list item"
+    33  -> "menu"
+    35  -> "menu item"
+    37  -> "page tab"
+    38  -> "page tab list"
+    39  -> "panel"
+    42  -> "progress bar"
+    43  -> "push button"
+    44  -> "radio button"
+    49  -> "scroll pane"
+    50  -> "separator"
+    51  -> "slider"
+    55  -> "table"
+    56  -> "table cell"
+    57  -> "table column header"
+    62  -> "toggle button"
+    63  -> "tool bar"
+    65  -> "tree"
+    75  -> "application"
+    79  -> "entry"
+    83  -> "heading"
+    88  -> "link"
+    90  -> "table row"
+    99  -> "grouping"
+    else -> "unknown"
+}
+
+const STATE_ACTIVE: Int = 1
+const STATE_CHECKED: Int = 4
+const STATE_EDITABLE: Int = 7
+const STATE_ENABLED: Int = 8
+const STATE_FOCUSABLE: Int = 11
+const STATE_FOCUSED: Int = 12
+const STATE_MULTI_LINE: Int = 17
+const STATE_SENSITIVE: Int = 24
+const STATE_SHOWING: Int = 25
+const STATE_SINGLE_LINE: Int = 26
+const STATE_VISIBLE: Int = 30
+const STATE_CHECKABLE: Int = 41
+
+// Whether the element is acted on by a click: what the Action interface
+// offers.
+internal fun actionable(r: Role): Bool = match r {
+    Role.Button   -> true
+    Role.Checkbox -> true
+    Role.Switch   -> true
+    Role.Radio    -> true
+    Role.Tab      -> true
+    Role.MenuItem -> true
+    Role.Link     -> true
+    Role.ComboBox -> true
+    Role.ListItem -> true
+    else          -> false
+}
+
+/// The bridge of one window.
+internal class AtSpi(internal var app: AppWindow) {
+    internal var conn: Ptr<u8>? = null
+    internal var name: String = ""
+    // The desktop the application is embedded in: its bus name and path.
+    internal var desktopBus: String = "org.a11y.atspi.Registry"
+    internal var desktopPath: String = ATSPI_ROOT
+    internal var focused: String = ""
+    /// How many requests it answered, for tests.
+    internal var answered: Int = 0
+
+    internal fun pathOf(h: Handle): String = "$ATSPI_PREFIX${h.key}"
+
+    // An object reference, `(so)`.
+    internal fun ref(w: DBusWriter, bus: String, path: String) {
+        w.struct {
+            w.str(bus)
+            w.path(path)
+        }
+    }
+
+    internal fun elementAt(path: String): Handle? {
+        if not path.startsWith(ATSPI_PREFIX) or path == ATSPI_ROOT {
+            return null
+        }
+        return app.ui.elementByKey(path.__slice(ATSPI_PREFIX.byteCount, path.byteCount))
+    }
+
+    // Answers every request waiting, and announces a change of focus.
+    internal fun pump() {
+        let c = conn ?? return
+        unsafe {
+            dbus_connection_read_write(c, 0)
+            while true {
+                let msg = dbus_connection_pop_message(c) ?? break
+                if Int(dbus_message_get_type(msg)) == DBUS_METHOD_CALL {
+                    self.request(msg)
+                }
+                dbus_message_unref(msg)
+            }
+        }
+        let now = app.ui.focusedElement
+        let key = if now == null then "" else self.pathOf(now)
+        if key != focused {
+            focused = key
+            if now != null {
+                self.focusEvent(now)
+            }
+        }
+        unsafe {
+            dbus_connection_flush(c)
+        }
+    }
+
+    internal fun request(msg: Ptr<u8>) {
+        let path = unsafe { cText(dbus_message_get_path(msg)) }
+        let iface = unsafe { cText(dbus_message_get_interface(msg)) }
+        let member = unsafe { cText(dbus_message_get_member(msg)) }
+        let args = dbusArgs(msg)
+        let reply = unsafe { dbus_message_new_method_return(msg) } ?? return
+        let w = DBusWriter(reply)
+        let known = if path == ATSPI_ROOT {
+            self.application(w, iface, member, args)
+        } else if path == "/org/a11y/atspi/cache" {
+            // Readers ask each element as they go: no cache is offered.
+            if member == "GetItems" {
+                w.array("((so)(so)(so)iiassusau)") {}
+            }
+            member == "GetItems"
+        } else {
+            let h = self.elementAt(path)
+            if h == null then false else self.element(w, h, iface, member, args)
+        }
+        w.done()
+        unsafe {
+            if known {
+                dbus_connection_send(conn, reply, null)
+            } else {
+                let err = dbus_message_new_error(msg, "org.freedesktop.DBus.Error.UnknownMethod".toC(), "$iface.$member on $path".toC())
+                dbus_connection_send(conn, err, null)
+                dbus_message_unref(err)
+            }
+            dbus_message_unref(reply)
+        }
+        answered += 1
+    }
+
+    // The application object.
+    internal fun application(w: DBusWriter, iface: String, member: String, args: List<String>): Bool {
+        let title = app.ui.title
+        let frame = app.ui.rootElement
+        if iface == "org.freedesktop.DBus.Properties" and member == "Get" and args.count >= 2 {
+            let prop = args[1]
+            match prop {
+                "Name"        -> w.variant("s") { w.str(title) }
+                "Description" -> w.variant("s") { w.str("") }
+                "Parent"      -> w.variant("(so)") { self.ref(w, desktopBus, desktopPath) }
+                "ChildCount"  -> w.variant("i") { w.putI32(if frame == null then 0 else 1) }
+                "Locale"      -> w.variant("s") { w.str("") }
+                "AccessibleId" -> w.variant("s") { w.str("") }
+                "ToolkitName" -> w.variant("s") { w.str("Dovy-UI") }
+                "Version"     -> w.variant("s") { w.str("0.1") }
+                "AtspiVersion" -> w.variant("s") { w.str("2.1") }
+                "Id"          -> w.variant("i") { w.putI32(0) }
+                else          -> return false
+            }
+            return true
+        }
+        if iface == "org.a11y.atspi.Application" and member == "GetLocale" {
+            w.str("")
+            return true
+        }
+        match member {
+            "GetRole"           -> w.putU32(75)
+            "GetRoleName"       -> w.str("application")
+            "GetLocalizedRoleName" -> w.str("application")
+            "GetState"          -> w.array("u") {
+                w.putU32(0)
+                w.putU32(0)
+            }
+            "GetAttributes"     -> w.array("{ss}") {
+                w.entry {
+                    w.str("toolkit")
+                    w.str("Dovy-UI")
+                }
+            }
+            "GetChildren"       -> w.array("(so)") {
+                if frame != null {
+                    self.ref(w, name, self.pathOf(frame))
+                }
+            }
+            "GetChildAtIndex"   -> {
+                if frame != null and args.count > 0 and args[0] == "0" {
+                    self.ref(w, name, self.pathOf(frame))
+                } else {
+                    self.ref(w, name, "/org/a11y/atspi/null")
+                }
+            }
+            "GetIndexInParent"  -> w.putI32(-1)
+            "GetApplication"    -> self.ref(w, name, ATSPI_ROOT)
+            "GetInterfaces"     -> w.array("s") {
+                w.str("org.a11y.atspi.Accessible")
+                w.str("org.a11y.atspi.Application")
+            }
+            "GetRelationSet"    -> w.array("(ua(so))") {}
+            else                -> return false
+        }
+        return true
+    }
+
+    internal fun nameOf(h: Handle): String {
+        if h.parent == null {
+            return app.ui.title
+        }
+        let l = h.label
+        if l != null and l != "" {
+            return l
+        }
+        return if h.editable then "" else h.text ?? ""
+    }
+
+    internal fun roleOf(h: Handle): Int = if h.parent == null then 23 else atspiRole(h.role)
+
+    internal fun states(h: Handle): List<Int> {
+        var bits: List<Int> = []
+        if h.enabled {
+            bits.add(STATE_ENABLED)
+            bits.add(STATE_SENSITIVE)
+        }
+        if h.visible {
+            bits.add(STATE_VISIBLE)
+            bits.add(STATE_SHOWING)
+        }
+        if h.focusable {
+            bits.add(STATE_FOCUSABLE)
+        }
+        if h.focused {
+            bits.add(STATE_FOCUSED)
+        }
+        let checked = h.checked
+        if checked != null {
+            bits.add(STATE_CHECKABLE)
+            if checked {
+                bits.add(STATE_CHECKED)
+            }
+        }
+        if h.editable {
+            bits.add(STATE_EDITABLE)
+            bits.add(if h.multiline then STATE_MULTI_LINE else STATE_SINGLE_LINE)
+        }
+        if h.parent == null {
+            bits.add(STATE_ACTIVE)
+        }
+        return bits
+    }
+
+    internal fun stateWords(w: DBusWriter, h: Handle) {
+        var lo = 0
+        var hi = 0
+        for b in self.states(h) {
+            if b < 32 {
+                lo = lo | (1 << b)
+            } else {
+                hi = hi | (1 << (b - 32))
+            }
+        }
+        w.array("u") {
+            w.putU32(lo)
+            w.putU32(hi)
+        }
+    }
+
+    internal fun interfaces(h: Handle): List<String> {
+        var out = ["org.a11y.atspi.Accessible", "org.a11y.atspi.Component"]
+        if actionable(h.role) {
+            out.add("org.a11y.atspi.Action")
+        }
+        if h.text != null {
+            out.add("org.a11y.atspi.Text")
+        }
+        if h.value != null {
+            out.add("org.a11y.atspi.Value")
+        }
+        return out
+    }
+
+    internal fun parentRef(w: DBusWriter, h: Handle) {
+        let p = h.parent
+        if p == null {
+            self.ref(w, name, ATSPI_ROOT)
+        } else {
+            self.ref(w, name, self.pathOf(p))
+        }
+    }
+
+    // An element's object.
+    internal fun element(w: DBusWriter, h: Handle, iface: String, member: String, args: List<String>): Bool {
+        let scale = app.scale
+        if iface == "org.freedesktop.DBus.Properties" and member == "Get" and args.count >= 2 {
+            match args[1] {
+                "Name"          -> w.variant("s") { w.str(self.nameOf(h)) }
+                "Description"   -> w.variant("s") { w.str("") }
+                "Parent"        -> w.variant("(so)") { self.parentRef(w, h) }
+                "ChildCount"    -> w.variant("i") { w.putI32(h.children.count) }
+                "Locale"        -> w.variant("s") { w.str("") }
+                "AccessibleId"  -> w.variant("s") { w.str(h.key) }
+                "NActions"      -> w.variant("i") { w.putI32(if actionable(h.role) then 1 else 0) }
+                "CharacterCount" -> w.variant("i") { w.putI32((h.text ?? "").charCount()) }
+                "CaretOffset"   -> w.variant("i") { w.putI32((h.text ?? "").charCount()) }
+                "CurrentValue"  -> w.variant("d") { w.double(h.value ?? 0) }
+                "MinimumValue"  -> w.variant("d") { w.double(0) }
+                "MaximumValue"  -> w.variant("d") { w.double(1) }
+                "MinimumIncrement" -> w.variant("d") { w.double(0) }
+                else            -> return false
+            }
+            return true
+        }
+        match member {
+            "GetRole"              -> w.putU32(self.roleOf(h))
+            "GetRoleName"          -> w.str(atspiRoleName(self.roleOf(h)))
+            "GetLocalizedRoleName" -> w.str(atspiRoleName(self.roleOf(h)))
+            "GetState"             -> self.stateWords(w, h)
+            "GetAttributes"        -> w.array("{ss}") {}
+            "GetChildren"          -> w.array("(so)") {
+                for c in h.children {
+                    self.ref(w, name, self.pathOf(c))
+                }
+            }
+            "GetChildAtIndex"      -> {
+                let kids = h.children
+                let i = if args.isEmpty then -1 else args[0].toInt() ?? -1
+                if i >= 0 and i < kids.count {
+                    self.ref(w, name, self.pathOf(kids[i]))
+                } else {
+                    self.ref(w, name, "/org/a11y/atspi/null")
+                }
+            }
+            "GetIndexInParent"     -> {
+                var at = -1
+                let p = h.parent
+                if p == null {
+                    at = 0
+                } else {
+                    let kids = p.children
+                    for i in 0..<kids.count {
+                        if kids[i].key == h.key {
+                            at = i
+                        }
+                    }
+                }
+                w.putI32(at)
+            }
+            "GetApplication"       -> self.ref(w, name, ATSPI_ROOT)
+            "GetInterfaces"        -> w.array("s") {
+                for i in self.interfaces(h) {
+                    w.str(i)
+                }
+            }
+            "GetRelationSet"       -> w.array("(ua(so))") {}
+            // Component: in the window's pixels, for screen and window
+            // coordinates alike.
+            "GetExtents"           -> {
+                let b = h.bounds
+                w.struct {
+                    w.putI32(Int((b.x * scale).floor()))
+                    w.putI32(Int((b.y * scale).floor()))
+                    w.putI32(Int((b.w * scale).ceil()))
+                    w.putI32(Int((b.h * scale).ceil()))
+                }
+            }
+            "GetPosition"          -> {
+                let b = h.bounds
+                w.putI32(Int((b.x * scale).floor()))
+                w.putI32(Int((b.y * scale).floor()))
+            }
+            "GetSize"              -> {
+                let b = h.bounds
+                w.putI32(Int((b.w * scale).ceil()))
+                w.putI32(Int((b.h * scale).ceil()))
+            }
+            "Contains"             -> {
+                let b = h.bounds
+                let x = f32((args.first ?? "0").toInt() ?? 0) / scale
+                let y = f32((if args.count > 1 then args[1] else "0").toInt() ?? 0) / scale
+                w.putBool(x >= b.x and y >= b.y and x < b.x + b.w and y < b.y + b.h)
+            }
+            "GetLayer"             -> w.putU32(3)
+            "GetMDIZOrder"         -> w.putI16(0)
+            "GetAlpha"             -> w.double(1)
+            "GrabFocus"            -> {
+                h.focus()
+                w.putBool(h.focused)
+            }
+            // Action: the one a click performs.
+            "GetNActions"          -> w.putI32(if actionable(h.role) then 1 else 0)
+            "GetName"              -> w.str("click")
+            "GetLocalizedName"     -> w.str("click")
+            "GetDescription"       -> w.str("")
+            "GetKeyBinding"        -> w.str("")
+            "GetActions"           -> w.array("(sss)") {
+                if actionable(h.role) {
+                    w.struct {
+                        w.str("click")
+                        w.str("")
+                        w.str("")
+                    }
+                }
+            }
+            "DoAction"             -> {
+                let ok = actionable(h.role) and h.enabled
+                if ok {
+                    h.click()
+                }
+                w.putBool(ok)
+            }
+            // Text: the whole text, without attributes.
+            "GetText"              -> {
+                let t = h.text ?? ""
+                let chars = t.chars().toList()
+                let from = clamp((args.first ?? "0").toInt() ?? 0, 0, chars.count)
+                let toArg = (if args.count > 1 then args[1] else "-1").toInt() ?? -1
+                let to = if toArg < 0 or toArg > chars.count then chars.count else max(toArg, from)
+                var out = StringBuilder()
+                for i in from..<to {
+                    out.append("${chars[i]}")
+                }
+                w.str(out.build())
+            }
+            else                   -> return false
+        }
+        return true
+    }
+
+    // Tells screen readers the focus moved to `h`.
+    internal fun focusEvent(h: Handle) {
+        let path = self.pathOf(h)
+        self.signal(path, "org.a11y.atspi.Event.Object", "StateChanged", "focused", 1)
+        self.signal(path, "org.a11y.atspi.Event.Focus", "Focus", "", 0)
+    }
+
+    internal fun signal(path: String, iface: String, member: String, detail: String, detail1: Int) {
+        let c = conn ?? return
+        let msg = unsafe { dbus_message_new_signal(path.toC(), iface.toC(), member.toC()) } ?? return
+        let w = DBusWriter(msg)
+        w.str(detail)
+        w.putI32(detail1)
+        w.putI32(0)
+        w.variant("i") { w.putI32(0) }
+        w.array("{sv}") {}
+        w.done()
+        unsafe {
+            dbus_connection_send(c, msg, null)
+            dbus_message_unref(msg)
+        }
+    }
+
+    internal fun close() {
+        let c = conn ?? return
+        unsafe {
+            dbus_connection_close(c)
+            dbus_connection_unref(c)
+        }
+        conn = null
+    }
+}
+
+// The address of the accessibility bus, asked of the session bus.
+internal fun a11yAddress(): String? {
+    let env = os.env("AT_SPI_BUS_ADDRESS")
+    if env != null and env != "" {
+        return env
+    }
+    unsafe {
+        let err = calloc(1, 64) ?? return null
+        dbus_error_init(err)
+        let session = dbus_bus_get_private(0, err)
+        if session == null {
+            dbus_error_free(err)
+            free(err)
+            return null
+        }
+        dbus_connection_set_exit_on_disconnect(session, 0)
+        let call = dbus_message_new_method_call("org.a11y.Bus".toC(), "/org/a11y/bus".toC(), "org.a11y.Bus".toC(), "GetAddress".toC())
+        let reply = dbus_connection_send_with_reply_and_block(session, call, 1000, err)
+        dbus_message_unref(call)
+        var out: String? = null
+        if reply != null {
+            let args = dbusArgs(reply)
+            out = args.first
+            dbus_message_unref(reply)
+        }
+        dbus_error_free(err)
+        dbus_connection_close(session)
+        dbus_connection_unref(session)
+        free(err)
+        return out
+    }
+}
+
+/// Starts the bridge of `app`: `null` when no accessibility bus runs,
+/// as on a machine without a desktop.
+internal fun startAtSpi(app: AppWindow): AtSpi? {
+    let address = a11yAddress() ?? return null
+    let bridge = AtSpi(app)
+    unsafe {
+        let err = calloc(1, 64) ?? return null
+        dbus_error_init(err)
+        let c = dbus_connection_open_private(address.toC(), err)
+        if c == null {
+            dbus_error_free(err)
+            free(err)
+            return null
+        }
+        dbus_connection_set_exit_on_disconnect(c, 0)
+        if Int(dbus_bus_register(c, err)) == 0 {
+            dbus_error_free(err)
+            free(err)
+            dbus_connection_close(c)
+            dbus_connection_unref(c)
+            return null
+        }
+        bridge.conn = c
+        bridge.name = cText(dbus_bus_get_unique_name(c))
+        // Embedded in the desktop: the registry answers with the desktop's
+        // reference, the application's parent.
+        let call = dbus_message_new_method_call(
+            "org.a11y.atspi.Registry".toC(),
+            ATSPI_ROOT.toC(),
+            "org.a11y.atspi.Socket".toC(),
+            "Embed".toC(),
+        )
+        let msg = call ?? return null
+        let w = DBusWriter(msg)
+        bridge.ref(w, bridge.name, ATSPI_ROOT)
+        w.done()
+        let reply = dbus_connection_send_with_reply_and_block(c, msg, 2000, err)
+        dbus_message_unref(msg)
+        if reply != null {
+            let it = calloc(1, 128) ?? fail("out of memory")
+            let sub = calloc(1, 128) ?? fail("out of memory")
+            let slot = calloc(1, 16) ?? fail("out of memory")
+            if Int(dbus_message_iter_init(reply, it)) != 0 and dbus_message_iter_get_arg_type(it) == T_STRUCT {
+                dbus_message_iter_recurse(it, sub)
+                dbus_message_iter_get_basic(sub, slot)
+                bridge.desktopBus = cText(slot.cast<Ptr<u8>?>().read())
+                dbus_message_iter_next(sub)
+                dbus_message_iter_get_basic(sub, slot)
+                bridge.desktopPath = cText(slot.cast<Ptr<u8>?>().read())
+            }
+            free(it)
+            free(sub)
+            free(slot)
+            dbus_message_unref(reply)
+        }
+        dbus_error_free(err)
+        free(err)
+    }
+    return bridge
+}

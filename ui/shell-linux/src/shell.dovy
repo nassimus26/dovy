@@ -49,6 +49,8 @@ pub class AppWindow(internal var ui: Window) {
     internal var clip: XClipboard? = null
     // The Wayland connection, when the window is on a compositor.
     internal var wl: Wayland? = null
+    // The bridge to screen readers, when an accessibility bus runs.
+    internal var a11y: AtSpi? = null
     /// Pixels per dp: 1 on most screens, 2 on high-density ones.
     pub var scale: f32 = 1
     internal var lastBlink: Instant = Instant.now()
@@ -68,6 +70,7 @@ pub class AppWindow(internal var ui: Window) {
     /// Handles every X event waiting, then draws if anything changed.
     /// Returns false once the window is closed.
     pub fun pump(): Bool {
+        a11y?.pump()
         let way = wl
         if way != null {
             way.pump()
@@ -121,6 +124,8 @@ pub class AppWindow(internal var ui: Window) {
 
     /// Closes the window and its connection.
     pub fun close() {
+        a11y?.close()
+        a11y = null
         let way = wl
         if way != null {
             way.close()
@@ -403,6 +408,7 @@ pub fun openWindow(
                 app.wl = way
                 ui.settle()
                 app.present(true)
+                app.a11y = accessibility(app)
                 return Ok(app)
             }
             Err(e)  -> {
@@ -471,7 +477,17 @@ pub fun openWindow(
     ui.clipboard = cb
     ui.settle()
     app.present(true)
+    app.a11y = accessibility(app)
     return Ok(app)
+}
+
+// The bridge to the desktop's screen readers (AT-SPI), unless
+// `DOVY_UI_ACCESSIBILITY=0` turns it off.
+internal fun accessibility(app: AppWindow): AtSpi? {
+    if os.env("DOVY_UI_ACCESSIBILITY") == "0" {
+        return null
+    }
+    return startAtSpi(app)
 }
 
 /// Opens a window and runs it until the person closes it.
