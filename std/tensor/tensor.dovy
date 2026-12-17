@@ -1140,7 +1140,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let r = batch.count
         // Rows of `a` and columns of `b` that both run along a long `k`
         // (`g @ x.t`, as weight gradients are): dot products.
-        let dotted = dots(m, k, n) and a.steps[r + 1] == 1 and b.steps[r] == 1
+        // So are a few rows by a transposed `b` (`x @ w.t` on one
+        // example), which would otherwise copy `b` whole.
+        let dotted = (dots(m, k, n) or (m < 2 * MR and k >= 32)) and a.steps[r + 1] == 1 and b.steps[r] == 1
         if dotted or packs(m, k, n) {
             // Packing reads each operand through its steps, so views
             // (transposes, heads split out of features) are not copied.
@@ -2363,8 +2365,14 @@ fun dotBlock<T: Add + Sub + Mul + Div>(
             i += 4
         }
         while i < m {
-            for j in 0..<n {
+            var j = 0
+            while j + 4 <= n {
+                dot1x4(a, ao + i * aRow + p0, b, bo + j * bColumn + p0, bColumn, &c, i * n + j, kn, zero)
+                j += 4
+            }
+            while j < n {
                 c[i * n + j] = c[i * n + j] + dotRun(a, ao + i * aRow + p0, b, bo + j * bColumn + p0, kn, zero)
+                j += 1
             }
             i += 1
         }
@@ -2376,6 +2384,28 @@ fun dotBlock<T: Add + Sub + Mul + Div>(
 fun dotRun<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, b: List<T>, bo: Int, k: Int, zero: T): T {
     var s: Simd<T, 8> = Simd.splat(zero)
     var p = 0
+    // Four sums in flight, so that the additions do not wait on each other.
+    if k >= 4 * LANES {
+        var s1: Simd<T, 8> = Simd.splat(zero)
+        var s2: Simd<T, 8> = Simd.splat(zero)
+        var s3: Simd<T, 8> = Simd.splat(zero)
+        while p + 4 * LANES <= k {
+            let x0: Simd<T, 8> = Simd.load(a, ao + p)
+            let y0: Simd<T, 8> = Simd.load(b, bo + p)
+            let x1: Simd<T, 8> = Simd.load(a, ao + p + LANES)
+            let y1: Simd<T, 8> = Simd.load(b, bo + p + LANES)
+            let x2: Simd<T, 8> = Simd.load(a, ao + p + 2 * LANES)
+            let y2: Simd<T, 8> = Simd.load(b, bo + p + 2 * LANES)
+            let x3: Simd<T, 8> = Simd.load(a, ao + p + 3 * LANES)
+            let y3: Simd<T, 8> = Simd.load(b, bo + p + 3 * LANES)
+            s = s + x0 * y0
+            s1 = s1 + x1 * y1
+            s2 = s2 + x2 * y2
+            s3 = s3 + x3 * y3
+            p += 4 * LANES
+        }
+        s = (s + s1) + (s2 + s3)
+    }
     while p + LANES <= k {
         let x: Simd<T, 8> = Simd.load(a, ao + p)
         let y: Simd<T, 8> = Simd.load(b, bo + p)
@@ -2458,6 +2488,36 @@ fun dot4x3<T: Add + Sub + Mul + Div>(
     addDot(&c, at + 3 * n, s30.sum(), a, a3 + p, b, bo + p, rest)
     addDot(&c, at + 3 * n + 1, s31.sum(), a, a3 + p, b, b1 + p, rest)
     addDot(&c, at + 3 * n + 2, s32.sum(), a, a3 + p, b, b2 + p, rest)
+}
+
+// Four dot products of `dotRun`, one row of `a` by columns `j..<j + 4`
+// of `b`, added to `c` from `at`: each element of the row is read once.
+fun dot1x4<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, b: List<T>, bo: Int, bColumn: Int, c: inout List<T>, at: Int, k: Int, zero: T) {
+    var s0: Simd<T, 8> = Simd.splat(zero)
+    var s1: Simd<T, 8> = Simd.splat(zero)
+    var s2: Simd<T, 8> = Simd.splat(zero)
+    var s3: Simd<T, 8> = Simd.splat(zero)
+    let b1 = bo + bColumn
+    let b2 = bo + 2 * bColumn
+    let b3 = bo + 3 * bColumn
+    var p = 0
+    while p + LANES <= k {
+        let x: Simd<T, 8> = Simd.load(a, ao + p)
+        let y0: Simd<T, 8> = Simd.load(b, bo + p)
+        let y1: Simd<T, 8> = Simd.load(b, b1 + p)
+        let y2: Simd<T, 8> = Simd.load(b, b2 + p)
+        let y3: Simd<T, 8> = Simd.load(b, b3 + p)
+        s0 = s0 + x * y0
+        s1 = s1 + x * y1
+        s2 = s2 + x * y2
+        s3 = s3 + x * y3
+        p += LANES
+    }
+    let rest = k - p
+    addDot(&c, at, s0.sum(), a, ao + p, b, bo + p, rest)
+    addDot(&c, at + 1, s1.sum(), a, ao + p, b, b1 + p, rest)
+    addDot(&c, at + 2, s2.sum(), a, ao + p, b, b2 + p, rest)
+    addDot(&c, at + 3, s3.sum(), a, ao + p, b, b3 + p, rest)
 }
 
 // `c[at] += sum + a[ao + p] * b[bo + p]` summed over `p` below `rest`, in
