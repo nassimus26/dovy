@@ -1255,6 +1255,7 @@ that compares their dumps.
    (choose how an annotation names an error kind generically: `retry` already takes `retryOn`),
    `test.conflict(repo)`, composite keys, a filter's condition checked against the schema,
    `groupBy` keys typed as `K`, `phase` on `@On`, mappers in `wire`.
+
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
    compilers: `import go "path"` for Go's standard library and for
    modules of `[go-dependencies]`, `dovy add --go` / `remove --go`,
