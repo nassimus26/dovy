@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Relations to and from rows with a composite key (chapter 24.6): the
+// side that holds the other's key names an `@Embedded` field of the key's
+// type in `by`, and the rows are loaded in one query, by every column of
+// the key.
+
+import sql
+import sql.{Crud, Migration, Rel}
+
+value LineKey(orderId: Int, line: Int)
+
+@Table("lines")
+value OrderLine(
+    @Id @Embedded key: LineKey,
+    product: String,
+    @HasMany(by = "line") notes: Rel<List<LineNote>> = Rel(),
+    @HasOne(by = "line") discount: Rel<Discount?> = Rel(),
+)
+
+@Table("notes")
+value LineNote(
+    @Id id: Int,
+    @Embedded line: LineKey,
+    text: String,
+    @BelongsTo(by = "line") owner: Rel<OrderLine> = Rel(),
+)
+
+@Table("discounts")
+value Discount(@Id id: Int, @Embedded line: LineKey, percent: Int)
+
+@Repository
+trait LineRepo : Crud<OrderLine, LineKey> {
+    @Load("notes", "discount")
+    fun findByProduct(product: String): Result<List<OrderLine>>
+}
+
+@Repository
+trait NoteRepo : Crud<LineNote, Int> {
+    @Load("owner.discount")
+    fun findByTextContaining(part: String): Result<List<LineNote>>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table lines (keyOrderId integer, keyLine integer, product text, primary key (keyOrderId, keyLine)); create table notes (id integer primary key, lineOrderId integer, lineLine integer, text text); create table discounts (id integer primary key, lineOrderId integer, lineLine integer, percent integer)")])?
+    let lines: any LineRepo = LineRepoImpl(db)
+    let notes: any NoteRepo = NoteRepoImpl(db)
+    lines.insertAll([OrderLine(LineKey(1, 1), "pen"), OrderLine(LineKey(1, 2), "pen"), OrderLine(LineKey(2, 1), "pen"), OrderLine(LineKey(2, 2), "ink")])?
+    // Line 2 of order 1 and line 1 of order 2 share their numbers with
+    // other lines: only both columns together pick a line.
+    notes.insertAll([LineNote(1, LineKey(1, 2), "fragile"), LineNote(2, LineKey(1, 2), "gift"), LineNote(3, LineKey(2, 1), "rush"), LineNote(4, LineKey(2, 2), "spare")])?
+    db.execute("insert into discounts (id, lineOrderId, lineLine, percent) values (1, 2, 1, 10)")?
+    for l in lines.findByProduct("pen")? {
+        print("${l.key.orderId}/${l.key.line}: ${l.notes.map { it.text }} ${l.discount?.percent}")
+    }
+    for n in notes.findByTextContaining("r")? {
+        print("${n.text} on ${n.owner.key.orderId}/${n.owner.key.line} ${n.owner.discount?.percent}")
+    }
+    // `load` reads a relation of rows already at hand.
+    let plain = lines.get(LineKey(2, 2))?
+    print(plain.notes.isLoaded)
+    let loaded = lines.load(plain, "notes")?
+    print(loaded.notes.map { it.text })
+    return Ok(())
+}

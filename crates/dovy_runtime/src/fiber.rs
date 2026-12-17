@@ -2984,10 +2984,23 @@ pub extern "C" fn dovy_rt_fiber_join(f: *mut Fiber) {
         return;
     }
     wait(f, false);
+    // Its worker is switching away from it: a few instructions, unless
+    // the system took that thread's processor in between. Spin a little,
+    // then give this thread's processor up, and only now and then let
+    // this carrier's other fibers run: a fiber yield takes `LOCK`, and
+    // with more threads than processors a loop of them (one per join of
+    // a short task) was most of the times `LOCK` was taken.
+    let mut turns = 0u32;
     // SAFETY: `f` is not freed yet.
     while !unsafe { (*f).exited.load(Ordering::Acquire) } {
-        // Its worker is switching away from it.
-        dovy_rt_yield();
+        turns += 1;
+        if turns < 64 {
+            core::hint::spin_loop();
+        } else if turns.is_multiple_of(16) {
+            dovy_rt_yield();
+        } else {
+            sys::yield_thread();
+        }
     }
     // SAFETY: the fiber has finished, and its worker left its stack;
     // `wait` took over its candidates.

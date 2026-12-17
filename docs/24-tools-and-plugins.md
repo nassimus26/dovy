@@ -33,10 +33,10 @@ Releases are pre-1.0 (0.x) and every channel below serves the same binaries, tho
 | Scoop | Windows 10+ (x64, Arm64) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
 | winget | Windows 10+ (x64, Arm64) | `winget install NassimMoualek.Dovy`, once Microsoft has accepted the package |
 | Nix | Linux (x86-64, Arm), macOS (Apple silicon, Intel) | `nix profile install github:nassimus26/dovy-packages` |
-| Docker | any system with Docker (linux/amd64, linux/arm64 images) | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` |
+| Containers | Docker, Podman, Kubernetes (linux/amd64, linux/arm64) | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run`; on Quay.io and Docker Hub too ([images](#container-images)) |
 | By hand | every system | the archives in the [table above](#downloads) |
 
-The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems build `dovy` from source ([Getting started](01-getting-started.md)).
+The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems take `dovy-linux-x64-musl.tar.gz` or `dovy-linux-arm64-musl.tar.gz` (from 0.3.0), a static `dovy` whose programs are static too, or the `dovy:alpine` image.
 
 ### Homebrew
 
@@ -112,14 +112,61 @@ nix run github:nassimus26/dovy-packages -- --version     # without installing
 
 The flake in [nassimus26/dovy-packages](https://github.com/nassimus26/dovy-packages) installs the release's binary, checked against its SHA-256; on Linux it is patched for the Nix store and finds the C compiler it links programs with. `nix profile upgrade` picks up new releases. It needs flakes enabled (`experimental-features = nix-command flakes`).
 
-### Docker
+### Container images
+
+**Every build of Dovy and of its products runs on the smallest Linux image.** Built on musl, `dovy`, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build are fully static: they run on Alpine, or on an empty image (`FROM scratch`) that holds nothing but the program.
+
+Every release, from 0.3.0, is published as container images for linux/amd64 and linux/arm64. They are OCI images, so Docker, Podman, containerd and Kubernetes all run them, and each is on three registries under the same name:
+
+| Registry | Prefix |
+|---|---|
+| GitHub Container Registry | `ghcr.io/nassimus26/` |
+| Quay.io | `quay.io/nassimus26/` |
+| Docker Hub | `docker.io/nassimus26/` |
+
+| Image | What it is | Tags |
+|---|---|---|
+| `dovy` | `dovy` and the C toolchain it links with, on Debian; `dovy` is the entry point and `/work` the working directory | `latest`, each version (`0.3.0`) |
+| `dovy:alpine` | The same on Alpine, with a static `dovy` built on musl; the programs it builds are static | `alpine`, `0.3.0-alpine` |
+| `dovy-db` | [Dovy-DB](../db/docs/README.md), for PostgreSQL clients on 5432, alone or as a cluster | `latest`, each version |
+| `dovy-cache` | [Dovy-Cache](../cache/docs/README.md), for Redis clients on 6379, metrics on 9121 | `latest`, each version |
+| `dovy-stream` | [Dovy-Stream](../stream/docs/README.md), for Kafka clients on 9092, metrics on 9308 | `latest`, each version |
+
+The toolchain image builds and runs a project:
 
 ```sh
 docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
 cd hello && docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run
 ```
 
-The image `ghcr.io/nassimus26/dovy` (tags `latest` and each version, such as `0.2.0`, for linux/amd64 and linux/arm64) is Debian with `dovy` and the C toolchain it links with; `dovy` is its entry point and `/work` its working directory. Use it in CI or as the base of your own build image (`FROM ghcr.io/nassimus26/dovy:0.2.0`).
+A program built on the Alpine image is static, so its own image can be empty:
+
+```dockerfile
+FROM ghcr.io/nassimus26/dovy:alpine AS build
+COPY . /work
+RUN dovy build --release -o /app
+FROM scratch
+COPY --from=build /app /app
+ENTRYPOINT ["/app"]
+```
+
+The servers are static programs on an empty image (`scratch`) with only CA certificates: no shell and no packages. Each runs as an unprivileged user (65532), keeps its data in the volume `/data`, and takes its usual options after the image name, which replace the defaults shown:
+
+```sh
+# Dovy-DB: a password is required to listen beyond the container's loopback.
+docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db
+psql "host=localhost user=dovy password=secret"
+
+# Dovy-Cache: defaults --bind 0.0.0.0 --port 6379 --metrics-port 9121
+docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache --bind 0.0.0.0 --port 6379 --requirepass secret
+
+# Dovy-Stream: defaults --listen 0.0.0.0:9092 --advertise localhost --data /data --metrics 0.0.0.0:9308
+docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream
+```
+
+`dovy-db` takes `DOVY_DB_USER` (default `dovy`) with `DOVY_DB_PASSWORD` or `DOVY_DB_PASSWORD_FILE` (for Docker and Kubernetes secrets), or `--user NAME:FILE` once per user, and `--tls-cert`, `--tls-key` and `--require-tls`. For a cluster, give each node `--node-id N --cluster HOST:7700 --seeds HOST:7700,... --nodes K` (and `--join` for a node added later): ranges keep 3 replicas, split as they grow and move by themselves when a node joins or is lost ([Clusters](../db/docs/clusters.md)). Dovy-Cache and Dovy-Stream clusters take the options of their [operations](../cache/docs/operations.md) [pages](../stream/docs/operations.md).
+
+The same static servers are attached to each release as `dovy-db-linux-x64.tar.gz` (and `-arm64`, and for `dovy-cache` and `dovy-stream`): they run on any Linux, without containers.
 
 ### By hand
 

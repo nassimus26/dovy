@@ -68,7 +68,7 @@ pub fun Card(
     content: () -> Unit,
 ) {
     let w = win()
-    let pal = w.palette()
+    let pal = theme().palette
     var look = Modifier.background(pal.paper) + Modifier.corner(12.dp) + Modifier.padding(padding)
     look = look + (if elevated then Modifier.elevation(4.dp) else Modifier.border(1.dp, pal.surface))
     line(K_COLUMN, gap, Align.Start, look + Modifier.role(Role.Group) + Modifier.component("Card") + modifier, site, content)

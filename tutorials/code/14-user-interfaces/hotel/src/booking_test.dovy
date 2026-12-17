@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "User interfaces with Dovy-UI" (tutorials/14-user-interfaces.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: hotel/src/booking_test.dovy
+import ui.*
+import time.{Date}
+
+test "a booking needs a name and a day" {
+    // Today is 1 January 2026 at noon, in UTC.
+    test.clock.advance(12h)
+    test.env.set("TZ", "UTC")
+    var booked: List<Booking> = []
+    let screen = render(width = 440, height = 560) {
+        BookingForm { booked.add(it) }
+    }
+    expect(screen.find(byLabel("Book"))).toBeDisabled()
+    screen.find(byLabel("Name")).type("Ada")
+    screen.find(byLabel("Room")).click()
+    screen.find(byLabel("Suite")).click()
+    screen.find(byLabel("Arrival")).click()
+    expect(screen.find(byText("January 2026"))).toFindOne()
+    screen.press(Key.PageDown)
+    screen.press(Key.Enter)
+    expect(screen.find(byLabel("Arrival"))).toHaveText("Feb 1, 2026")
+    screen.find(byLabel("Breakfast")).click()
+    screen.find(byLabel("Book")).click()
+    assert(booked == [Booking("Ada", 2, Date(2026, 2, 1), true)])
+}

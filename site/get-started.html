@@ -102,7 +102,7 @@ sudo dnf install dovy</code></pre></div>
           <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
           <p class="how"><strong>Nix</strong><span>flake, Linux and macOS</span></p>
           <div class="code-card small"><pre><code class="sh">nix profile install github:nassimus26/dovy-packages</code></pre></div>
-          <p class="how"><strong>Docker</strong><span>ghcr.io/nassimus26/dovy, amd64 and arm64</span></p>
+          <p class="how"><strong>Containers</strong><span>Docker or Podman, amd64 and arm64, <a href="#images">every image</a></span></p>
           <div class="code-card small"><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
           <p class="how-note">x86-64 and Arm, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10). <code>dovy</code> links programs with <code>gcc</code> or <code>clang</code>.</p>
         </div>
@@ -120,6 +120,18 @@ scoop install dovy</code></pre></div>
         <div class="code-card small"><pre><code class="sh">dovy new hello
 cd hello
 dovy run</code></pre></div>
+        <h3 id="images">Container images</h3>
+        <p><strong>Every build of Dovy and of its products runs on the smallest Linux image.</strong> Built on musl, <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build are fully static: they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing but the program.</p>
+        <p>Each release, from 0.3.0, is published as container images for linux/amd64 and linux/arm64 on the GitHub Container Registry, Quay.io and Docker Hub, under the same names: replace <code>ghcr.io</code> with <code>quay.io</code> or <code>docker.io</code>. They run with Docker, Podman or any OCI runtime. The servers are static programs on an empty image: no shell, no packages, nothing to patch but the server.</p>
+        <ul class="reading images">
+          <li><code>ghcr.io/nassimus26/dovy</code><span>The <code>dovy</code> command and the C toolchain it links with, on Debian</span></li>
+          <li><code>ghcr.io/nassimus26/dovy:alpine</code><span>The same on Alpine; the programs it builds are static, ready for <code>FROM scratch</code></span></li>
+          <li><code>ghcr.io/nassimus26/dovy-db</code><span>Dovy-DB, for PostgreSQL clients on port 5432, alone or as a cluster</span></li>
+          <li><code>ghcr.io/nassimus26/dovy-cache</code><span>Dovy-Cache, for Redis clients on port 6379</span></li>
+          <li><code>ghcr.io/nassimus26/dovy-stream</code><span>Dovy-Stream, for Kafka clients on port 9092</span></li>
+        </ul>
+        <div class="code-card small"><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db</code></pre></div>
+        <p>Tags: <code>latest</code> and each version, such as <code>0.3.0</code> (<code>0.3.0-alpine</code> for the Alpine toolchain). Options and clusters are on the <a href="docs/24-tools-and-plugins.html#container-images">download page</a>.</p>
         <p>Every way to install, the editor plugins and direct downloads are on the <a href="docs/24-tools-and-plugins.html">download page</a>.</p>
         <p>The <a href="tutorials/index.html">tutorials</a> take you from your first program to concurrency, AI and user interfaces in fifteen short lessons, and the <a href="docs/index.html">documentation</a> covers the tools, the build and the guides.</p>
         <p><a href="https://github.com/nassimus26/dovy/blob/main/docs/01-getting-started.md">Getting started</a> covers building from source (Rust 1.97 or newer), checking, cross-platform targets and the debugger.</p>

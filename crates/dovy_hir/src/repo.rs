@@ -114,6 +114,22 @@ impl RowType {
         Key { idx, cols, inner, field: self.composite.clone() }
     }
 
+    /// The columns a relation's `by` names on this row type, with their
+    /// paths: one for a plain field, one per field of an `@Embedded` value
+    /// (which holds a composite key of the related row).
+    fn by_columns(&self, by: &str) -> Vec<(String, String)> {
+        if let Some(f) = self.fields.iter().find(|f| f.path == by) {
+            return vec![(f.name.clone(), f.path.clone())];
+        }
+        let inside = format!("{by}.");
+        self.fields.iter().filter(|f| f.path.starts_with(&inside)).map(|f| (f.name.clone(), f.path.clone())).collect()
+    }
+
+    /// The key's columns with their paths.
+    fn key_columns(&self) -> Vec<(String, String)> {
+        self.fields.iter().filter(|f| f.id).map(|f| (f.name.clone(), f.path.clone())).collect()
+    }
+
     /// The field with this role, if any.
     fn role(&self, role: &str) -> Option<&Field> {
         self.fields.iter().find(|f| f.role == role)
@@ -983,6 +999,13 @@ fn repository(
                 ));
             }
         }
+        // The condition of `@Filter` is SQL on this table: every column it
+        // names must be one of the table's.
+        if let Some((_, c)) = &rt.filter
+            && let Some(m) = crate::schema::check_query(&format!("select * from {table} where {c}"), s).first()
+        {
+            return Err(format!("the condition of `@Filter` on `{row}`, `{c}`: {m}"));
+        }
     }
     let mut loaders = Loaders::default();
     if crud {
@@ -1842,10 +1865,11 @@ fn check_relations(row: &str, rt: &RowType, files: &[Parse]) -> Result<(), Strin
         if t.table.is_none() {
             return Err(format!("the relation `{}` of `{row}` holds `{target}`, which has no `@Table`", r.field));
         }
-        if rt.composite.is_some() || t.composite.is_some() {
+        if (rt.composite.is_some() || t.composite.is_some()) && (r.kind == "ManyToMany" || r.owned) {
             return Err(format!(
-                "the relation `{}` of `{row}` joins a row with a composite key, which relations do not read yet: give the row a plain `@Id` and keep the composite key as `@NaturalId` columns",
-                r.field
+                "the relation `{}` of `{row}` joins a row with a composite key, which `{}` relations do not take yet: give the row a plain `@Id` and keep the composite key as `@NaturalId` columns",
+                r.field,
+                if r.owned { "owned" } else { "@ManyToMany" }
             ));
         }
         let ty = r.ty.replace(' ', "");
@@ -1899,7 +1923,8 @@ fn check_relations(row: &str, rt: &RowType, files: &[Parse]) -> Result<(), Strin
         if r.by.is_empty() {
             return Err(format!("the relation `{}` of `{row}` names its key: `@{}(by = \"...\")`", r.field, r.kind));
         }
-        if !side.fields.iter().any(|f| f.name == r.by) {
+        let by = side.by_columns(&r.by);
+        if by.is_empty() {
             return Err(format!(
                 "the relation `{}` of `{row}` is by `{}`, which is not a field of `{side_name}`",
                 r.field, r.by
@@ -1910,6 +1935,23 @@ fn check_relations(row: &str, rt: &RowType, files: &[Parse]) -> Result<(), Strin
             return Err(format!(
                 "the relation `{}` of `{row}` needs the key of `{}`: mark one field `@Id`",
                 r.field, keyed.1
+            ));
+        }
+        let key = keyed.0.key_columns();
+        if by.len() != key.len() {
+            return Err(format!(
+                "the relation `{}` of `{row}` is by `{}`, {} column{} of `{side_name}`, but the key of `{}` has {}: {}",
+                r.field,
+                r.by,
+                by.len(),
+                if by.len() == 1 { "" } else { "s" },
+                keyed.1,
+                key.len(),
+                if key.len() > 1 {
+                    format!("name an `@Embedded` field of `{side_name}` that holds a key of `{}`", keyed.1)
+                } else {
+                    "name one field".to_string()
+                }
             ));
         }
     }
@@ -2039,6 +2081,70 @@ impl Loaders {
                 by = r.by,
                 to = r.to,
                 through = r.through,
+                args = args.join(", ")
+            ));
+            return Ok(name);
+        }
+        // A composite key on the side the relation reads by: one condition
+        // per row, on each column of the key.
+        let (row_cols, found_cols) = match r.kind {
+            "BelongsTo" => (rt.by_columns(&r.by), t.key_columns()),
+            _ => (rt.key_columns(), t.by_columns(&r.by)),
+        };
+        if row_cols.len() > 1 {
+            let cond = found_cols.iter().map(|(c, _)| format!("{c} = ?")).collect::<Vec<_>>().join(" and ");
+            let adds: String =
+                row_cols.iter().map(|(_, p)| format!("            keys.add(sql.toValue(x.{p}))\n")).collect();
+            let same = row_cols
+                .iter()
+                .zip(&found_cols)
+                .map(|((_, rp), (_, fp))| format!("c.{fp} == x.{rp}"))
+                .collect::<Vec<_>>()
+                .join(" and ");
+            let (init, add, value) = match r.kind {
+                "HasMany" => (format!("var mine: List<{target}> = []"), "mine.add(c)", "mine".to_string()),
+                "HasOne" => (format!("var mine: {target}? = null"), "mine = c", "mine".to_string()),
+                _ => (format!("var mine: {target}? = null"), "mine = c", "one".to_string()),
+            };
+            let found_check = if r.kind == "BelongsTo" {
+                format!(
+                    "            let one = mine ?? return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `{table}` for the `{}` of a `{row}`\"))\n",
+                    r.field
+                )
+            } else {
+                String::new()
+            };
+            let args: Vec<String> = rt
+                .order
+                .iter()
+                .map(|f| if *f == r.field { format!("{f} = sql.loaded({value})") } else { format!("{f} = x.{f}") })
+                .collect();
+            let deeper = deeper.map(|d| format!("        found = {d}(found)?\n")).unwrap_or_default();
+            let name = format!("__load{}", self.functions.len());
+            self.functions.push(format!(
+                r#"    fun {name}(xs: List<{row}>): Result<List<{row}>> {{
+        if xs.count == 0 {{
+            return Ok(xs)
+        }}
+        var conds: List<String> = []
+        var keys: List<sql.SqlValue> = []
+        for x in xs {{
+            conds.add("({cond})")
+{adds}        }}
+        var found = sql.list<{target}>(db, "select {cols} from {table} where (" + conds.join(" or ") + "){live}", keys)?
+{deeper}        var out: List<{row}> = []
+        for x in xs {{
+            {init}
+            for c in found {{
+                if {same} {{
+                    {add}
+                }}
+            }}
+{found_check}            out.add({row}({args}))
+        }}
+        return Ok(out)
+    }}
+"#,
                 args = args.join(", ")
             ));
             return Ok(name);

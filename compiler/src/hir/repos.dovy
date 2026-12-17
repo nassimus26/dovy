@@ -32,6 +32,36 @@ internal value Hook(kind: String, name: String, result: Bool)
 // `@ManyToMany`.
 internal value Relation(field: String, kind: String, by: String, through: String, to: String, ty: String, owned: Bool)
 
+// The columns a relation's `by` names on `rt`, with their paths: one for
+// a plain field, one per field of an `@Embedded` value (which holds a
+// composite key of the related row).
+internal fun byColumns(rt: RowType, by: String): List<(String, String)> {
+    for f in rt.fields {
+        if f.path == by {
+            return [(f.name, f.path)]
+        }
+    }
+    var out: List<(String, String)> = []
+    let inside = "$by."
+    for f in rt.fields {
+        if f.path.startsWith(inside) {
+            out.add((f.name, f.path))
+        }
+    }
+    return out
+}
+
+// The key's columns of `rt` with their paths.
+internal fun keyColumns(rt: RowType): List<(String, String)> {
+    var out: List<(String, String)> = []
+    for f in rt.fields {
+        if f.id {
+            out.add((f.name, f.path))
+        }
+    }
+    return out
+}
+
 // The related row type: `Order` for `Rel<List<Order>>`.
 internal fun relTarget(r: Relation): String {
     var t = r.ty.trim()
@@ -1117,6 +1147,15 @@ fun checkTable(row: String, table: String, rt: RowType, schema: Schema): String 
             return "`$row` has a field `${f.name}`, which the table `$table` has not (its columns, from ${t.from}: ${t.columns.join(", ")})"
         }
     }
+    // The condition of `@Filter` is SQL on this table: every column it
+    // names must be one of the table's.
+    if rt.filterArgs != null {
+        let c = rt.filterCondition
+        let found = checkQuery("select * from $table where $c", schema)
+        if found.count > 0 {
+            return "the condition of `@Filter` on `$row`, `$c`: ${found[0]}"
+        }
+    }
     return ""
 }
 
@@ -1963,15 +2002,6 @@ fun ownedFunctions(w: RepoWriter, row: String, rt: RowType, files: List<Tree>): 
     return ""
 }
 
-fun hasFieldNamed(rt: RowType, name: String): Bool {
-    for f in rt.fields {
-        if f.name == name {
-            return true
-        }
-    }
-    return false
-}
-
 // Check the relations of a row type: an error, or "".
 fun checkRelations(row: String, rt: RowType, files: List<Tree>): String {
     for r in rt.rels {
@@ -1980,8 +2010,8 @@ fun checkRelations(row: String, rt: RowType, files: List<Tree>): String {
         if t.table == null {
             return "the relation `${r.field}` of `$row` holds `$target`, which has no `@Table`"
         }
-        if rt.composite != null or t.composite != null {
-            return "the relation `${r.field}` of `$row` joins a row with a composite key, which relations do not read yet: give the row a plain `@Id` and keep the composite key as `@NaturalId` columns"
+        if (rt.composite != null or t.composite != null) and (r.kind == "ManyToMany" or r.owned) {
+            return "the relation `${r.field}` of `$row` joins a row with a composite key, which `${if r.owned then "owned" else "@ManyToMany"}` relations do not take yet: give the row a plain `@Id` and keep the composite key as `@NaturalId` columns"
         }
         let ty = noSpaces(r.ty)
         if r.owned and r.kind != "HasMany" and r.kind != "HasOne" {
@@ -2024,13 +2054,20 @@ fun checkRelations(row: String, rt: RowType, files: List<Tree>): String {
         if r.by == "" {
             return "the relation `${r.field}` of `$row` names its key: `@${r.kind}(by = \"...\")`"
         }
-        if not hasFieldNamed(side, r.by) {
+        let by = byColumns(side, r.by)
+        if by.count == 0 {
             return "the relation `${r.field}` of `$row` is by `${r.by}`, which is not a field of `$sideName`"
         }
         let keyed = if r.kind == "BelongsTo" then t else rt
         let keyedName = if r.kind == "BelongsTo" then target else row
         if rowKey(keyed) < 0 {
             return "the relation `${r.field}` of `$row` needs the key of `$keyedName`: mark one field `@Id`"
+        }
+        let key = keyColumns(keyed)
+        if by.count != key.count {
+            let plural = if by.count == 1 then "" else "s"
+            let hint = if key.count > 1 then "name an `@Embedded` field of `$sideName` that holds a key of `$keyedName`" else "name one field"
+            return "the relation `${r.field}` of `$row` is by `${r.by}`, ${by.count} column$plural of `$sideName`, but the key of `$keyedName` has ${key.count}: $hint"
         }
     }
     return ""
@@ -2142,6 +2179,46 @@ fun loaderRelation(l: RepoWriter, row: String, rt: RowType, r: Relation, subs: L
         let name = "__load${l.functions.count}"
         l.functions.add("    fun $name(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            keys.add(sql.toValue(x.$id))\n        }\n        let links = db.query(\"select ${r.by}, ${r.to} from ${r.through} where ${r.by} in (?)\", [sql.SqlValue.Many(keys)])?\n        var others: List<sql.SqlValue> = []\n        for link in links.rows {\n            others.add(link[1])\n        }\n        var found: List<$target> = []\n        if others.count > 0 {\n            found = sql.list<$target>(db, \"select $cols from $table where $tid in (?)$live\", [sql.SqlValue.Many(others)])?\n        }\n$deeper        var out: List<$row> = []\n        for x in xs {\n            let mineKey = sql.toValue(x.$id)\n            var mine: List<$target> = []\n            for link in links.rows {\n                if link[0] == mineKey {\n                    for c in found {\n                        if sql.toValue(c.$tpath) == link[1] {\n                            mine.add(c)\n                        }\n                    }\n                }\n            }\n            out.add($row(${args.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
         return RepoText(name, "")
+    }
+    // A composite key on the side the relation reads by: one condition
+    // per row, on each column of the key.
+    let rowCols = if r.kind == "BelongsTo" then byColumns(rt, r.by) else keyColumns(rt)
+    let foundCols = if r.kind == "BelongsTo" then keyColumns(t) else byColumns(t, r.by)
+    if rowCols.count > 1 {
+        var conds: List<String> = []
+        for (c, _) in foundCols {
+            conds.add("$c = ?")
+        }
+        let cond = conds.join(" and ")
+        let adds = StringBuilder()
+        var sames: List<String> = []
+        var k = 0
+        for (_, rp) in rowCols {
+            adds.append("            keys.add(sql.toValue(x.$rp))\n")
+            if k < foundCols.count {
+                sames.add("c.${foundCols[k].1} == x.$rp")
+            }
+            k += 1
+        }
+        let same = sames.join(" and ")
+        var initMany = "var mine: $target? = null"
+        var addMany = "mine = c"
+        var valueMany = "one"
+        if r.kind == "HasMany" {
+            initMany = "var mine: List<$target> = []"
+            addMany = "mine.add(c)"
+            valueMany = "mine"
+        } else if r.kind == "HasOne" {
+            valueMany = "mine"
+        }
+        let check = if r.kind == "BelongsTo" then "            let one = mine ?? return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `$table` for the `${r.field}` of a `$row`\"))\n" else ""
+        var argsMany: List<String> = []
+        for f in rt.order {
+            argsMany.add(if f == r.field then "$f = sql.loaded($valueMany)" else "$f = x.$f")
+        }
+        let nameMany = "__load${l.functions.count}"
+        l.functions.add("    fun $nameMany(xs: List<$row>): Result<List<$row>> {\n        if xs.count == 0 {\n            return Ok(xs)\n        }\n        var conds: List<String> = []\n        var keys: List<sql.SqlValue> = []\n        for x in xs {\n            conds.add(\"($cond)\")\n${adds.build()}        }\n        var found = sql.list<$target>(db, \"select $cols from $table where (\" + conds.join(\" or \") + \")$live\", keys)?\n$deeper        var out: List<$row> = []\n        for x in xs {\n            $initMany\n            for c in found {\n                if $same {\n                    $addMany\n                }\n            }\n$check            out.add($row(${argsMany.join(", ")}))\n        }\n        return Ok(out)\n    }\n")
+        return RepoText(nameMany, "")
     }
     var keyOfRow = ""
     var column = ""

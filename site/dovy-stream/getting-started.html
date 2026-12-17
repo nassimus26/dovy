@@ -107,7 +107,9 @@
 <p class="hero-lead">This page runs the Dovy-Stream broker, then produces and consumes with Kafka's own tools and from a Dovy program with the <code>kafka</code> package.</p>
 </header>
 <h2 id="run-the-broker">Run the broker</h2>
-<p>Build the <code>dovy-stream</code> command from the repository, then start it on a data directory:</p>
+<p>From 0.3.0 the broker is an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream</code></pre></div>
+<p>Or build the <code>dovy-stream</code> command from the repository, then start it on a data directory:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">./build.sh stream
 dovy build stream/server --release -o dovy-stream
 ./dovy-stream --data /var/lib/dovy-stream --listen 127.0.0.1:9092</code></pre></div>

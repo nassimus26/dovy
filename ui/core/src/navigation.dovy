@@ -70,7 +70,7 @@ pub fun InputChip(
     onRemove: () -> Unit,
 ) {
     let w = win()
-    let pal = w.palette()
+    let pal = theme().palette
     let look = Modifier.background(pal.surface) + Modifier.corner(16.dp) + Modifier.paddingEdges(start = 12.dp, end = 4.dp)
         + Modifier.height(32.dp) + Modifier.role(Role.Group) + Modifier.label(label) + Modifier.component("InputChip")
     line(K_ROW, 2.dp, Align.Center, look + modifier, site, {

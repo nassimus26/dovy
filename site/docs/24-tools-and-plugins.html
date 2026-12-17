@@ -144,10 +144,10 @@
 <tr><td>Scoop</td><td>Windows 10+ (x64, Arm64)</td><td><code>scoop bucket add dovy https://github.com/nassimus26/dovy-packages</code> then <code>scoop install dovy</code></td></tr>
 <tr><td>winget</td><td>Windows 10+ (x64, Arm64)</td><td><code>winget install NassimMoualek.Dovy</code>, once Microsoft has accepted the package</td></tr>
 <tr><td>Nix</td><td>Linux (x86-64, Arm), macOS (Apple silicon, Intel)</td><td><code>nix profile install github:nassimus26/dovy-packages</code></td></tr>
-<tr><td>Docker</td><td>any system with Docker (linux/amd64, linux/arm64 images)</td><td><code>docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></td></tr>
+<tr><td>Containers</td><td>Docker, Podman, Kubernetes (linux/amd64, linux/arm64)</td><td><code>docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code>; on Quay.io and Docker Hub too (<a href="#container-images">images</a>)</td></tr>
 <tr><td>By hand</td><td>every system</td><td>the archives in the <a href="#downloads">table above</a></td></tr>
 </table></div>
-<p>The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems build <code>dovy</code> from source (<a href="01-getting-started.html">Getting started</a>).</p>
+<p>The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems take <code>dovy-linux-x64-musl.tar.gz</code> or <code>dovy-linux-arm64-musl.tar.gz</code> (from 0.3.0), a static <code>dovy</code> whose programs are static too, or the <code>dovy:alpine</code> image.</p>
 <h3 id="homebrew">Homebrew</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install nassimus26/dovy/dovy
 brew upgrade dovy                    # later, to update</code></pre></div>
@@ -182,10 +182,45 @@ scoop install dovy</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">nix profile install github:nassimus26/dovy-packages
 nix run github:nassimus26/dovy-packages -- --version     # without installing</code></pre></div>
 <p>The flake in <a href="https://github.com/nassimus26/dovy-packages">nassimus26/dovy-packages</a> installs the release's binary, checked against its SHA-256; on Linux it is patched for the Nix store and finds the C compiler it links programs with. <code>nix profile upgrade</code> picks up new releases. It needs flakes enabled (<code>experimental-features = nix-command flakes</code>).</p>
-<h3 id="docker">Docker</h3>
+<h3 id="container-images">Container images</h3>
+<p><strong>Every build of Dovy and of its products runs on the smallest Linux image.</strong> Built on musl, <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build are fully static: they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing but the program.</p>
+<p>Every release, from 0.3.0, is published as container images for linux/amd64 and linux/arm64. They are OCI images, so Docker, Podman, containerd and Kubernetes all run them, and each is on three registries under the same name:</p>
+<div class="table"><table>
+<tr><th>Registry</th><th>Prefix</th></tr>
+<tr><td>GitHub Container Registry</td><td><code>ghcr.io/nassimus26/</code></td></tr>
+<tr><td>Quay.io</td><td><code>quay.io/nassimus26/</code></td></tr>
+<tr><td>Docker Hub</td><td><code>docker.io/nassimus26/</code></td></tr>
+</table></div>
+<div class="table"><table>
+<tr><th>Image</th><th>What it is</th><th>Tags</th></tr>
+<tr><td><code>dovy</code></td><td><code>dovy</code> and the C toolchain it links with, on Debian; <code>dovy</code> is the entry point and <code>/work</code> the working directory</td><td><code>latest</code>, each version (<code>0.3.0</code>)</td></tr>
+<tr><td><code>dovy:alpine</code></td><td>The same on Alpine, with a static <code>dovy</code> built on musl; the programs it builds are static</td><td><code>alpine</code>, <code>0.3.0-alpine</code></td></tr>
+<tr><td><code>dovy-db</code></td><td><a href="../dovy-db/index.html">Dovy-DB</a>, for PostgreSQL clients on 5432, alone or as a cluster</td><td><code>latest</code>, each version</td></tr>
+<tr><td><code>dovy-cache</code></td><td><a href="../dovy-cache/index.html">Dovy-Cache</a>, for Redis clients on 6379, metrics on 9121</td><td><code>latest</code>, each version</td></tr>
+<tr><td><code>dovy-stream</code></td><td><a href="../dovy-stream/index.html">Dovy-Stream</a>, for Kafka clients on 9092, metrics on 9308</td><td><code>latest</code>, each version</td></tr>
+</table></div>
+<p>The toolchain image builds and runs a project:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
 cd hello &amp;&amp; docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
-<p>The image <code>ghcr.io/nassimus26/dovy</code> (tags <code>latest</code> and each version, such as <code>0.2.0</code>, for linux/amd64 and linux/arm64) is Debian with <code>dovy</code> and the C toolchain it links with; <code>dovy</code> is its entry point and <code>/work</code> its working directory. Use it in CI or as the base of your own build image (<code>FROM ghcr.io/nassimus26/dovy:0.2.0</code>).</p>
+<p>A program built on the Alpine image is static, so its own image can be empty:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">FROM ghcr.io/nassimus26/dovy:alpine AS build
+COPY . /work
+RUN dovy build --release -o /app
+FROM scratch
+COPY --from=build /app /app
+ENTRYPOINT ["/app"]</code></pre></div>
+<p>The servers are static programs on an empty image (<code>scratch</code>) with only CA certificates: no shell and no packages. Each runs as an unprivileged user (65532), keeps its data in the volume <code>/data</code>, and takes its usual options after the image name, which replace the defaults shown:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh"># Dovy-DB: a password is required to listen beyond the container's loopback.
+docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db
+psql "host=localhost user=dovy password=secret"
+
+# Dovy-Cache: defaults --bind 0.0.0.0 --port 6379 --metrics-port 9121
+docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache --bind 0.0.0.0 --port 6379 --requirepass secret
+
+# Dovy-Stream: defaults --listen 0.0.0.0:9092 --advertise localhost --data /data --metrics 0.0.0.0:9308
+docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream</code></pre></div>
+<p><code>dovy-db</code> takes <code>DOVY_DB_USER</code> (default <code>dovy</code>) with <code>DOVY_DB_PASSWORD</code> or <code>DOVY_DB_PASSWORD_FILE</code> (for Docker and Kubernetes secrets), or <code>--user NAME:FILE</code> once per user, and <code>--tls-cert</code>, <code>--tls-key</code> and <code>--require-tls</code>. For a cluster, give each node <code>--node-id N --cluster HOST:7700 --seeds HOST:7700,... --nodes K</code> (and <code>--join</code> for a node added later): ranges keep 3 replicas, split as they grow and move by themselves when a node joins or is lost (<a href="../dovy-db/clusters.html">Clusters</a>). Dovy-Cache and Dovy-Stream clusters take the options of their <a href="../dovy-cache/operations.html">operations</a> <a href="../dovy-stream/operations.html">pages</a>.</p>
+<p>The same static servers are attached to each release as <code>dovy-db-linux-x64.tar.gz</code> (and <code>-arm64</code>, and for <code>dovy-cache</code> and <code>dovy-stream</code>): they run on any Linux, without containers.</p>
 <h3 id="by-hand">By hand</h3>
 <p>Unpack the archive and put <code>dovy</code> on your <code>PATH</code>; <code>~/.dovy/bin</code> is a good place for it, and the IntelliJ plugin looks there even when it is not on the <code>PATH</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">mkdir -p ~/.dovy/bin

@@ -66,6 +66,14 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var toastList: List<Toast> = []
     // The element emitted last, for components that adjust it.
     internal var lastEmitted: u32 = 0
+    // The modifier waiting for the first element emitted into
+    // `rootParent`: a component's root (30.2).
+    internal var rootMods: Modifier? = null
+    // The theme provided around an element, for the elements built under
+    // a `provide(theme) { }`, and the one in force while painting.
+    internal var elTheme: Map<u32, State<Theme>> = [:]
+    internal var paintTheme: Theme? = null
+    internal var rootParent: u32 = 0
     // Whether the last frame drawn holds a spinner, which turns with time.
     internal var spinning: Bool = false
     // When the pointer came over `hovered`, on the window's clock.
@@ -208,6 +216,31 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         keyStack.removeLast()
     }
 
+    // The modifier for the root of a component called with `given`
+    // (30.2): its `modifier` and its `ref`, after those of a component
+    // whose root it is itself, which it takes over.
+    internal fun rootModsOf(given: __ViewArgs?, name: String): Modifier? {
+        var out = Modifier.NONE
+        let m = given?.modifier
+        if m != null {
+            let own = (m as? Modifier) ?? fail("`$name` takes a `Modifier`")
+            out = out + own
+        }
+        let r = given?.ref
+        if r != null {
+            if r.viewTypeName() != name {
+                fail("a `Ref<${r.viewTypeName()}>` is given to `$name`")
+            }
+            out = out + Modifier.id(r.viewKey())
+        }
+        let outer = rootMods
+        if outer != null and cursorParent == rootParent {
+            rootMods = null
+            out = outer + out
+        }
+        return if out.isEmpty then null else out
+    }
+
     // The identity of the next thing named `site` in the composing scope:
     // the scope's identity, the keys around it, and its count among the
     // same sites under those keys.
@@ -267,7 +300,20 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         }
         place(e)
         arena.scope[Int(e)] = composing
-        setMods(e, m)
+        let root = rootMods
+        if root != null and cursorParent == rootParent {
+            rootMods = null
+            setMods(e, m + root)
+        } else {
+            setMods(e, m)
+        }
+        let provided = ambients[THEME_KEY]
+        let st = if provided != null then provided as? State<Theme> else null
+        if st != null and st.provided {
+            elTheme[e] = st
+        } else if not elTheme.isEmpty {
+            elTheme.remove(e)
+        }
         lastEmitted = e
         return e
     }
@@ -361,6 +407,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             c = nx
         }
         arena.detach(e)
+        if not elTheme.isEmpty {
+            elTheme.remove(e)
+        }
         if e == focusedEl {
             removedFocus = true
             focusedEl = 0
@@ -511,7 +560,13 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         tracker.readers.add(sc)
         runCounts[sc.name] = (runCounts[sc.name] ?? 0) + 1
         let body = sc.body ?? fail("a component without a body")
+        let savedRoot = rootMods
+        let savedRootParent = rootParent
+        rootMods = sc.rootMods
+        rootParent = cursorParent
         body()
+        rootMods = savedRoot
+        rootParent = savedRootParent
         tracker.readers.removeLast()
         // Children that did not run or move this time are gone.
         var gone: List<u64> = []

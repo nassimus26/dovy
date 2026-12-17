@@ -908,6 +908,9 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     // its count among the calls of the same function before it (30.2).
     internal var declNode: Int = -1
     internal var siteCounts: Map<Int, Int>? = null
+    // The calls of this body made again by each turn of a loop, outside
+    // any `key(...) { }` inside it, by where they start (30.11).
+    internal var loopCalls: Set<Int>? = null
     // The type whose members are in scope, or -1.
     internal var selfAdt: Int = -1
     // The trait whose members are in scope, or -1.
@@ -7742,6 +7745,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
                     siteCounts = out
                     counts = out
                 }
+                checkKeyed(f, places, start, end)
                 let k = (counts ?? [:])[start] ?? 0
                 var h = -3750763034362895579
                 let name = program.funcs[func].name
@@ -7782,6 +7786,45 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
             i += 1
         }
         return Written(items, places)
+    }
+
+    // A component called again by each turn of a loop needs a key, or its
+    // state jumps between turns when the items change (30.11).
+    internal fun checkKeyed(f: Int, places: List<Int>, start: Int, end: Int) {
+        let params = program.funcs[f].params
+        var view = false
+        var key = -1
+        var i = 0
+        while i < params.count {
+            if params[i].fallback >= 0 and program.funcs[params[i].fallback].name.startsWith("__noView") {
+                view = true
+            }
+            if key < 0 and params[i].name == "key" {
+                key = i
+            }
+            i += 1
+        }
+        if not view or key < 0 or places.contains(key) {
+            return
+        }
+        var calls = loopCalls
+        if calls == null {
+            var out: Set<Int> = []
+            if declNode >= 0 {
+                loopWalk(tree, declNode, false, &out)
+            }
+            loopCalls = out
+            calls = out
+        }
+        if (calls ?? []).contains(start) {
+            let name = program.funcs[f].name
+            error(
+                start,
+                "`$name` is called by each turn of a loop without a key (30.11)",
+                end,
+                "give it one that tells the items apart, `key = item.id`, or put it in `key(item.id) { }`",
+            )
+        }
     }
 
     internal fun matchArgs(fname: String, params: List<Param>, args: List<Int>, at: Int, atEnd: Int, inf: Infer): Written? {
@@ -7839,7 +7882,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         cVarargs = false
         // A wrapped function's hidden call site is never written, so the
         // last parameter is the one before it.
-        let shownCount = if params.count > 0 and params[params.count - 1].name == SITE_PARAM then params.count - 1 else params.count
+        var shownCount = if params.count > 0 and params[params.count - 1].name == SITE_PARAM then params.count - 1 else params.count
+        // So are the parameters a component takes without declaring them
+        // (30.2), just before it.
+        while shownCount > 0 and params[shownCount - 1].fallback >= 0
+            and program.funcs[params[shownCount - 1].fallback].name.startsWith("__noView") {
+            shownCount -= 1
+        }
         if extra >= 0 and variadic < 0 and not cVar and shownCount > 1 {
             let last = shownCount - 1
             var writtenPositional = 0
@@ -8810,6 +8859,43 @@ internal fun defaulted(p: Param): Bool = p.fallback >= 0 or p.name == SITE_PARAM
 // The count of each call in the element `node` of `tree` among the earlier
 // calls of the same callee, as written, the arms of an `if` or a `match`
 // each counted from the count before it (30.2); by where each call starts.
+// The calls under `node` that each turn of a loop makes again (`for` and
+// `while` bodies, the content of components called there included, local
+// functions not), outside any `key(...) { }` inside the loop (30.11).
+internal fun loopWalk(tree: Tree, node: Int, inLoop: Bool, out: inout Set<Int>) {
+    let kids = tree.nodes(node)
+    let kind = tree.kinds[node]
+    var inner = inLoop
+    if kind == Kind.CALL_EXPR {
+        if inLoop {
+            out.add(tree.starts[node])
+        }
+        // The content of a component (`Row { }`, a name with a capital) is
+        // built by each turn; that of a function (`key(id) { }`,
+        // `render { }`) is not this loop's.
+        let callee = if kids.count > 0 then tree.textOf(kids[0]) else ""
+        let parts = callee.split(".")
+        let last = parts[parts.count - 1]
+        let first = if last.byteCount > 0 then last.byteAt(0) else u8(0)
+        if not (first >= 0x41 and first <= 0x5A) {
+            inner = false
+        }
+    }
+    var i = 0
+    while i < kids.count {
+        var looped = inner
+        if kind == Kind.FOR_STMT or kind == Kind.WHILE_STMT {
+            looped = inLoop or i + 1 == kids.count
+        } else if kind == Kind.FUN_DECL {
+            looped = false
+        } else if kind == Kind.CALL_EXPR and i == 0 {
+            looped = inLoop
+        }
+        loopWalk(tree, kids[i], looped, &out)
+        i += 1
+    }
+}
+
 internal fun siteWalk(tree: Tree, node: Int, counts: inout Map<String, Int>, out: inout Map<Int, Int>) {
     let kids = tree.nodes(node)
     var armsFrom = kids.count

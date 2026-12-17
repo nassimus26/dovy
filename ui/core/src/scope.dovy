@@ -13,6 +13,11 @@ internal class Scope(id: u32, window: Window) : Observer {
     internal var name: String = ""
     internal var body: (() -> Unit)? = null
     internal var args: (any Slot)? = null
+    // What the component's `expose { }` block made in its last run.
+    internal var exposed: (any ViewHandle)? = null
+    // The `modifier` and `ref` it was called with, with those of the
+    // components whose root it is, for the first element it emits (30.2).
+    internal var rootMods: Modifier? = null
     internal var slots: List<any Slot> = []
     internal var slotNext: Int = 0
     // Slots inside `key` blocks, by key, and those seen in this run.
@@ -106,13 +111,31 @@ pub annotation View on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
         let w =
             currentWindow.get() ?? fail("`${target.name}` is a component, called outside a window")
+        // `modifier`, `key` and `ref`, which every component takes (30.2).
+        let given = __viewArgs.get()
+        let k = given?.key
+        if k != null {
+            w.pushKey(bitsOf(k.hash()))
+        }
+        let mods = w.rootModsOf(given, target.name)
         let sc = w.enterView(target.qualifiedName, call.site)
-        let same = sameArgs(w.scopeAt(sc), call.args)
+        if k != null {
+            w.popKey()
+        }
+        let scope = w.scopeAt(sc)
+        let same = sameArgs(scope, call.args) and sameMods(scope.rootMods, mods)
+        scope.rootMods = mods
         if same and w.canSkip(sc) {
             w.skipView(sc)
             return
         }
-        w.runView(sc, { call.proceed() })
+        w.runView(sc, {
+            let box = __ExposeBox()
+            __exposing.with(box) {
+                call.proceed()
+            }
+            w.scopeAt(sc).exposed = box.handle
+        })
     }
 }
 
@@ -292,4 +315,12 @@ extend Window {
             sc.keyedDisposers[a.key] = ds
         }
     }
+}
+
+// Whether a component's root keeps the modifier of its last run.
+internal fun sameMods(a: Modifier?, b: Modifier?): Bool {
+    if a == null or b == null {
+        return a == null and b == null
+    }
+    return a.items.count == b.items.count and "$a" == "$b"
 }

@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A mapper is a component (chapters 24.4 and 24.11): `wire` provides the
+// generated `<Trait>Impl` wherever the mapper's trait is asked for, so a
+// service takes `any OrderMapper` and never names the generated class.
+
+value Order(id: Int, customer: String, total: Int)
+
+value OrderDto(id: Int, buyer: String, total: Int, label: String = "")
+
+@Mapper
+trait OrderMapper {
+    @Map("buyer = customer", "label = labelOf()")
+    fun toDto(o: Order): OrderDto
+
+    fun labelOf(o: Order): String = "order #${o.id}"
+}
+
+@Component
+class Orders(mapper: any OrderMapper) {
+    pub fun shown(o: Order): OrderDto = mapper.toDto(o)
+}
+
+@Component
+class Report(orders: Orders) {
+    pub fun lines(all: List<Order>): List<String> = all.map { o -> "${orders.shown(o)}" }
+}
+
+fun main() {
+    let report = wire<Report>()
+    for line in report.lines([Order(1, "Ada", 30), Order(2, "Linus", 12)]) {
+        print(line)
+    }
+    let mapper = wire<any OrderMapper>()
+    print(mapper.toDto(Order(3, "Grace", 7)).label)
+}
