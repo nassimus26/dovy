@@ -51,7 +51,7 @@ extend Window {
             self.paint(d, &ops)
         }
         self.paintOverlays(&ops)
-        if focusedEl != 0 and keyboardModality and roleOf(focusedEl) != Role.MenuItem {
+        if focusedEl != 0 and keyboardModality and roleOf(focusedEl) != Role.MenuItem and roleOf(focusedEl) != Role.Cell {
             let b = boundsOf(focusedEl)
             let r = themeNow().radius
             ops.add(Op.RoundStroke(Rect(b.x - 3, b.y - 3, b.w + 6, b.h + 6), r + 3, pal.ring, 2))

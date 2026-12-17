@@ -176,7 +176,7 @@ extend Window {
         K_CONTROL -> {
             let p = controls.get(arena.props[Int(e)])
             let c = p.choice?.peek() ?? -1
-            if p.style == C_LINK or p.style == C_TAB or p.style == C_MENU_ITEM or p.style == C_BADGE or p.style == C_TABLE_HEAD then p.label else if p.style == C_SELECT and c >= 0 and c < p.options.count then p.options[c] else null
+            if p.style == C_LINK or p.style == C_TAB or p.style == C_MENU_ITEM or p.style == C_NAV_ITEM or p.style == C_CHIP or p.style == C_BADGE or p.style == C_TABLE_HEAD then p.label else if p.style == C_SELECT and c >= 0 and c < p.options.count then p.options[c] else if p.style == C_DATE and not p.hint.isEmpty then p.hint else null
         }
         K_TEXT    -> texts.get(arena.props[Int(e)]).text
         K_BUTTON  -> buttons.get(arena.props[Int(e)]).label
@@ -329,6 +329,9 @@ extend Window {
             "Select"      -> style == Int(C_SELECT)
             "MenuButton"  -> style == Int(C_MENU_BUTTON)
             "MenuItem"    -> style == Int(C_MENU_ITEM)
+            "DatePicker"  -> style == Int(C_DATE)
+            "Chip"        -> style == Int(C_CHIP)
+            "IconButton"  -> style == Int(C_ICON_BUTTON) and not controls.get(arena.props[Int(e)]).flagged
             "Divider"     -> style == Int(C_DIVIDER_LINE)
             "Badge"       -> style == Int(C_BADGE)
             "Avatar"      -> style == Int(C_AVATAR)

@@ -1034,6 +1034,11 @@ pub class Collected(c: Collector) {
     // Whether the body being checked is one the compiler wrote.
     pub var inGenerated = false
 
+    // Whether the body being checked was written by the compiler, or made
+    // for code it wrote: style lints such as large tuples are not the
+    // program's.
+    pub var inGeneratedCode = false
+
     // Whether the body being checked is a `test` block.
     pub var inTestBody = false
 
@@ -1237,7 +1242,11 @@ pub class Collected(c: Collector) {
     }
 
     // The lint on a tuple of `n` elements, from `start` to `end` of `file`.
-    pub fun lintTuple(file: Int, start: Int, end: Int, n: Int): Unit = c.lintTuple(file, start, end, n)
+    pub fun lintTuple(file: Int, start: Int, end: Int, n: Int) {
+        if not inGeneratedCode {
+            c.lintTuple(file, start, end, n)
+        }
+    }
 
     // Whether `adt` derives a format, such as `@Json`, which reads every
     // field.
