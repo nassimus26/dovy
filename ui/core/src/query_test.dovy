@@ -189,3 +189,36 @@ test "bounds are known after layout, in the window's coordinates" {
     let b = (screen.find(byId("t")).first() ?? fail("not found")).bounds
     assert(b.x == 10 and b.y == 10 and b.w == wide("hello"))
 }
+
+@View
+fun Stepper(start: Int) {
+    let n = state(start)
+    expose {
+        fun bump(by: Int) {
+            n.value += by
+        }
+        fun reset() {
+            n.value = start
+        }
+        let count: Int = n.value
+    }
+    Text("count ${n.value}")
+}
+
+test "a component publishes typed actions and values with expose" {
+    let screen = render(width = 200, height = 80) {
+        Column {
+            Stepper(3)
+        }
+    }
+    let s = screen.find(byType<Stepper>()).view<Stepper>() ?? fail("nothing exposed")
+    assert(s.count == 3)
+    s.bump(4)
+    expect(screen.find(byText("count 7"))).toFindOne()
+    let again = screen.find(byType<Stepper>()).view<Stepper>() ?? fail("nothing exposed")
+    assert(again.count == 7)
+    again.reset()
+    expect(screen.find(byText("count 3"))).toFindOne()
+    // A component that exposes nothing gives nothing.
+    assert(screen.find(byType<Stepper>()).view<Vendor>() == null)
+}

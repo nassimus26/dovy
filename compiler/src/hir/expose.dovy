@@ -1,0 +1,214 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What a component publishes in its `expose { }` block (30.2): the members
+// of its handle type, and the body the block's code becomes. The same text
+// as the Rust compiler's `exposed_of`, `view_type_text` and `exposed_body`.
+
+import syntax.{Tree, Kind}
+
+// A function, with its parameters and result, or a value with its type.
+internal value ExposedMember(
+    fn: Bool,
+    name: String,
+    paramNames: List<String>,
+    paramTypes: List<String>,
+    ty: String,
+) {}
+
+// The `expose { }` block of a component's body: the call, the block, what
+// it declares, and the first thing it may not hold (`problemAt` >= 0).
+internal value ExposeBlock(
+    call: Int,
+    lambda: Int,
+    members: List<ExposedMember>,
+    problemAt: Int,
+    problem: String,
+) {}
+
+// The `expose { }` statement at the top of the body of `decl`, if any.
+internal fun exposedOf(tree: Tree, decl: Int): ExposeBlock? {
+    let body = tree.child(decl, Kind.FUN_BODY)
+    if body < 0 {
+        return null
+    }
+    let block = tree.child(body, Kind.BLOCK)
+    if block < 0 {
+        return null
+    }
+    for stmt in tree.nodes(block) {
+        if tree.kinds[stmt] != Kind.EXPR_STMT {
+            continue
+        }
+        let call = tree.child(stmt, Kind.CALL_EXPR)
+        if call < 0 {
+            continue
+        }
+        let callee = tree.child(call, Kind.PATH_EXPR)
+        if callee < 0 or tree.textOf(callee) != "expose" or tree.child(call, Kind.ARG_LIST) >= 0 {
+            continue
+        }
+        let lambda = tree.child(call, Kind.LAMBDA)
+        if lambda < 0 {
+            continue
+        }
+        var members: List<ExposedMember> = []
+        var problemAt = -1
+        var problem = ""
+        for m in tree.nodes(lambda) {
+            if tree.kinds[m] == Kind.FUN_DECL {
+                let at = tree.child(m, Kind.NAME)
+                if at < 0 {
+                    continue
+                }
+                var names: List<String> = []
+                var types: List<String> = []
+                let list = tree.child(m, Kind.PARAM_LIST)
+                if list >= 0 {
+                    for p in tree.nodes(list) {
+                        if tree.kinds[p] != Kind.PARAM {
+                            continue
+                        }
+                        let n = tree.child(p, Kind.NAME)
+                        let t = writtenType(tree, p)
+                        if n >= 0 and t >= 0 {
+                            names.add(tree.textOf(n))
+                            types.add(tree.textOf(t))
+                        } else if problemAt < 0 {
+                            problemAt = p
+                            problem = "a parameter of an exposed function spells out its type"
+                        }
+                    }
+                }
+                var ty = "Unit"
+                let ret = tree.child(m, Kind.RET_TYPE)
+                if ret >= 0 {
+                    for t in tree.nodes(ret) {
+                        if isTypeNode(tree.kinds[t]) {
+                            ty = tree.textOf(t)
+                            break
+                        }
+                    }
+                }
+                members.add(ExposedMember(true, tree.textOf(at), names, types, ty))
+            } else if tree.kinds[m] == Kind.LOCAL_DECL and tree.token(m, Kind.LET_KW) >= 0 {
+                let pat = tree.child(m, Kind.BIND_PAT)
+                let n = if pat >= 0 then tree.child(pat, Kind.NAME) else -1
+                let t = writtenType(tree, m)
+                if n >= 0 and t >= 0 {
+                    members.add(ExposedMember(false, tree.textOf(n), [], [], tree.textOf(t)))
+                } else if problemAt < 0 {
+                    problemAt = m
+                    problem = "an exposed value is a `let` with a name and a written type: `let month: Int = ...`"
+                }
+            } else if problemAt < 0 {
+                problemAt = m
+                problem = "an `expose` block holds only functions and `let` values (30.2)"
+            }
+        }
+        return ExposeBlock(call, lambda, members, problemAt, problem)
+    }
+    return null
+}
+
+// The text of the handle type of the component `name`: a class with a
+// field for each exposed member and a method for each exposed function.
+internal fun viewTypeText(name: String, members: List<ExposedMember>): String {
+    var fields: List<String> = []
+    var methods = ""
+    for m in members {
+        if m.fn {
+            fields.add("internal let __exposed_${m.name}: (${m.paramTypes.join(", ")}) -> ${m.ty}")
+            var header: List<String> = []
+            var i = 0
+            while i < m.paramNames.count {
+                header.add("${m.paramNames[i]}: ${m.paramTypes[i]}")
+                i += 1
+            }
+            methods = methods + "    pub fun ${m.name}(${header.join(", ")}): ${m.ty} = __exposed_${m.name}(${m.paramNames.join(", ")})\n"
+        } else {
+            fields.add("pub let ${m.name}: ${m.ty}")
+        }
+    }
+    let ctor = if fields.isEmpty then "" else "(${fields.join(", ")})"
+    return "class $name$ctor : ViewHandle, ViewType {\n${methods}    static fun fromHandle(h: any ViewHandle): $name? = h as? $name\n}\n"
+}
+
+// Spaces for the text of `[start, end)`, its line breaks kept, one space
+// for each byte.
+fun blanked(text: String): String {
+    var out = ""
+    for c in text.chars() {
+        if c == '\n' {
+            out = out + "\n"
+        } else {
+            out = out + " ".repeat("$c".byteCount)
+        }
+    }
+    return out
+}
+
+// The body of a component with an `expose { }` block, as the function
+// `$body` checks it: the block's braces and keyword taken away, so what it
+// declares is in the body's scope, and the handle made at the body's end.
+// Everything keeps its place in the file.
+internal fun exposedBody(tree: Tree, decl: Int, name: String, e: ExposeBlock): String? {
+    var cuts: List<Int> = []
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] == Kind.ANNOTATION {
+            cuts.add(a)
+        }
+    }
+    let callee = tree.child(e.call, Kind.PATH_EXPR)
+    let open = tree.token(e.lambda, Kind.L_BRACE)
+    let shut = tree.token(e.lambda, Kind.R_BRACE)
+    let body = tree.child(decl, Kind.FUN_BODY)
+    let block = if body >= 0 then tree.child(body, Kind.BLOCK) else -1
+    let close = if block >= 0 then tree.token(block, Kind.R_BRACE) else -1
+    if callee < 0 or open < 0 or shut < 0 or close < 0 {
+        return null
+    }
+    let start = tree.starts[decl]
+    let end = tree.ends[decl]
+    // With a problem in the block, the block is left out whole, so that
+    // only the problem is reported.
+    if e.problemAt >= 0 {
+        cuts.add(e.call)
+        var out = " ".repeat(start)
+        var at = start
+        for c in cuts {
+            let a = tree.starts[c]
+            let b = tree.ends[c]
+            out = out + tree.text.__slice(at, a) + blanked(tree.text.__slice(a, b))
+            at = b
+        }
+        return out + tree.text.__slice(at, end)
+    }
+    cuts.add(callee)
+    cuts.add(open)
+    cuts.add(shut)
+    var args: List<String> = []
+    for m in e.members {
+        if not m.fn {
+            args.add(m.name)
+        } else if m.paramNames.isEmpty {
+            args.add("{ ${m.name}() }")
+        } else {
+            let names = m.paramNames.join(", ")
+            args.add("{ $names -> ${m.name}($names) }")
+        }
+    }
+    let made = "__expose(__dovy_view_$name(${args.join(", ")}))\n"
+    let closeAt = tree.starts[close]
+    var out = " ".repeat(start)
+    var at = start
+    // The cuts are in the order of the text: annotations, then the block.
+    for c in cuts {
+        let a = tree.starts[c]
+        let b = tree.ends[c]
+        out = out + tree.text.__slice(at, a) + blanked(tree.text.__slice(a, b))
+        at = b
+    }
+    out = out + tree.text.__slice(at, closeAt) + made + tree.text.__slice(closeAt, end)
+    return out
+}

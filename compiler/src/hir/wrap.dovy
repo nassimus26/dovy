@@ -587,6 +587,20 @@ extend Collector {
         // The body as written, under a name of its own.
         var next = copied(def, "${def.name}\$body")
         funcSpots[next] = spot
+        // A component's `expose { }` block: its body is checked with the
+        // block opened into it and the handle made at its end (30.2).
+        let view = viewTypes["${pkgs.pkgOf(uf)} ${s.name}"]
+        let e = exposedOf(spot.tree, spot.node)
+        if view != null and s.method < 0 and e != null {
+            let text = exposedBody(spot.tree, spot.node, s.name, e)
+            if text != null {
+                let placed = parse(text)
+                let node = firstFun(placed)
+                if node >= 0 {
+                    funcSpots[next] = Spot(spot.file, placed, node)
+                }
+            }
+        }
         var header: List<String> = []
         var i = 0
         while i < s.paramNames.count {

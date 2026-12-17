@@ -1174,8 +1174,15 @@ that compares their dumps.
    `ui = { path = "../dovy/ui/core" }`; the tutorials test symlinks the
    repo as `dovy` beside them. A `@View` with 4+ params no longer warns
    about the generated args tuple (`in_generated_code` / `inGeneratedCode`).
+   `expose { }` (30.2) done in both compilers: collect.rs `exposed_of`/
+   `view_type_text`/`exposed_body` and compiler/src/hir/expose.dovy make
+   the class `F` with closure fields, and the `$body` is re-parsed with
+   the block opened and `__expose(__dovy_view_F(...))` at its end;
+   prelude `ViewHandle`, `ViewType.fromHandle`, `__exposing`; ui Scope
+   keeps the handle, `Handle.view<F>()`. Tests: run/view_expose,
+   errors/view_expose, query_test.
    Left, in order: `ref`/`key` taken by every @View (hidden params, like
-   `__dovy_site`), `expose { }`, the
+   `__dovy_site`), the
    compile-time checks of 30.11 (M2 rest), `provide(theme)` restyling a
    subtree (paint reads the window's theme only), Wayland, AT-SPI / UI
    Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
