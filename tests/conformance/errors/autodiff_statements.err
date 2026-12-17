@@ -1,0 +1,21 @@
+error: `break` and `continue` in a @Differentiable loop go alone in an `if` at the top level of its body yet
+  --> autodiff_statements.dovy:14:9
+   |
+14 |         if y > 1.0 {
+   |         ^^^^^^^^^^^^
+error: a `var` inside a branch of a @Differentiable function: declare it before the `if`
+  --> autodiff_statements.dovy:26:9
+   |
+26 |         var z = x
+   |         ^^^^^^^^^
+error: a loop inside a branch of a @Differentiable function is not differentiated yet
+  --> autodiff_statements.dovy:36:9
+   |
+36 |         for i in 0..<2 {
+   |         ^^^^^^^^^^^^^^^^
+error: a `return` inside an `if` of a @Differentiable function
+  --> autodiff_statements.dovy:46:9
+   |
+46 |         return x
+   |         ^^^^^^^^
+error: could not compile `autodiff_statements`: 4 errors

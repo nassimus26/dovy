@@ -1239,10 +1239,26 @@ that compares their dumps.
    slivers go straight to `microRows`), and attention uses
    `scaledSoftmax`/`softmaxBackward`. The shared VM's speed swings up to
    2x during a session: compare an old and a new build side by side
-   (alternating runs), never against numbers from earlier. Left, in order: fewer
-   allocations per step (every op allocates its result), the typed
-   `python.sklearn` binding, MLIR and fusion, the `gpu` package with
-   CUDA and Metal, genta.
+   (alternating runs), never against numbers from earlier.
+   17 Dec (thread "Advance Dovy-AI"): the `ml` training step in place
+   (`Parameter.accumulate`/`zeroGrad` in the gradient buffers, Adam fused
+   into `Tensor.adamApply` on Simd lanes, `scaledAddSquares`,
+   `sumOfSquares`, `fill`); `List.__addUnset` (prelude `appendUnset`,
+   lowered as reserve + len += n) so buffers written whole are not
+   zero-filled; `Simd.sqrt` in both compilers (integer lanes too); MIR
+   no longer pins inout lists around `+ N` (`SizeParam` is not a write),
+   which removed atomic retain/release from `microRows`. A/B (alternate
+   runs, /tmp/ab.sh style): LM step -14%, MLP -27%, CNN -5% (CNN is the
+   skinny `gemm`, compute-bound). Autodiff in both modes: `if`
+   statements assigning `var`s (`Part`, `branches`, `bodyRest` in
+   diff.rs / diff.dovy), `let`s in branch arms, `break`/`continue` guards
+   anywhere at the top level of a loop body (a stop flag carried through
+   the loop); tests run/autodiff_statements, errors/autodiff_statements.
+   perf works in the container (`apt-get install linux-tools-generic`,
+   binary under /usr/lib/linux-tools/*/perf). Left, in order: CNN's
+   skinny products, LayerNorm backward temporaries, loops/`var`s inside
+   branches of @Differentiable code, MLIR and fusion, the `gpu` package
+   with CUDA and Metal, genta.
 
 ## Deploying dovy.cc
 

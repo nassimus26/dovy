@@ -245,7 +245,9 @@ language
 - `@MustConsume` on a class makes every instance reach one of its `@Consumes` methods (`commit`, `rollback`) on every normal path out of the local holding it, or be handed on; forgetting one is a compile error.
 - `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
 - `dovy fix` applies the fixes that keep what the program does (class `proven`) and lists those that change it (class `compiles`); `dovy check --json` gives every problem with its fixes and `cause`, the first problem the same change fixes. Apply proven fixes first, then choose once per cause.
-- `Simd` integer lanes fail on overflow like scalars; `a.wrappingAdd(b)`, `wrappingSub`, `wrappingMul` wrap and stay fast. `text.localAlignmentScore`/`globalAlignmentScore` and `math.dtw` are SIMD wavefront kernels: use them instead of hand-written DP loops.
+- `Simd` integer lanes fail on overflow like scalars; `a.wrappingAdd(b)`, `wrappingSub`, `wrappingMul` wrap and stay fast. `v.sqrt()` takes each lane's root in one vector instruction.
+- In a `@Differentiable` function, `if` statements can assign `var`s and declare `let`s, but a `var` is declared before the `if`, and a branch holds no loop and no `return`. `break` and `continue` go alone in an `if` at the top level of a loop's body (`if done { break }`), anywhere among its statements.
+- In `std/tensor` and `ml`, prefer the in-place methods in training loops (`accumulate`, `scaledAdd`, `scaleBy`, `fill`, `adamApply`): a training step should make no new tensor for its parameters and gradients. `text.localAlignmentScore`/`globalAlignmentScore` and `math.dtw` are SIMD wavefront kernels: use them instead of hand-written DP loops.
 - `@NoAlloc` and `@NoFail` make the compiler prove a function never allocates, or never fails, through every call; in a `@NoFail` function use `wrappingAdd` and the like (plain `+` may overflow), loop with `for x in xs` or over a range, and avoid `xs[i]` with an `i` the compiler cannot prove in range.
 
 ## Where to read more

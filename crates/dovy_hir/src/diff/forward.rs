@@ -58,6 +58,9 @@ struct Fwd<'a> {
     /// with them whatever their first value.
     mutable: HashSet<String>,
     next: usize,
+    /// The loops the statement being written is in: `break` and
+    /// `continue` are written as they are inside one.
+    loops: usize,
     /// The `Mesh` parameters.
     mesh_params: HashSet<String>,
 }
@@ -86,7 +89,8 @@ impl Fwd<'_> {
 
     fn statement(&mut self, st: &SyntaxNode) -> Result<Option<Dual>, Fail> {
         use SyntaxKind::*;
-        let only = "forward mode differentiates `let`s, `var`s, assignments, `for` and `while` loops and a `return`";
+        let only =
+            "forward mode differentiates `let`s, `var`s, assignments, `if`s, `for` and `while` loops and a `return`";
         match st.kind() {
             LOCAL_DECL => {
                 let bind = st.children().find(|c| c.kind() == BIND_PAT);
@@ -156,11 +160,13 @@ impl Fwd<'_> {
                 }
                 let saved = self.locals.clone();
                 self.out.push(format!("{} {{", head.trim()));
+                self.loops += 1;
                 for s in body.children() {
                     if self.statement(&s)?.is_some() {
                         return Err((s.text_range(), "a `return` inside a loop".into()));
                     }
                 }
+                self.loops -= 1;
                 self.out.push("}".into());
                 // What the body declared is gone; its `var`s keep their names.
                 self.locals = saved;
@@ -173,10 +179,63 @@ impl Fwd<'_> {
                     };
                     Ok(Some(self.expr(&v)?))
                 }
+                // The values and tangents are `var`s of the function
+                // written out, so a branch or a jump is written as it is.
+                Some(e) if e.kind() == IF_EXPR => {
+                    self.branch_statement(&e)?;
+                    Ok(None)
+                }
+                Some(j) if matches!(j.kind(), BREAK_EXPR | CONTINUE_EXPR) && j.children().next().is_none() => {
+                    if self.loops == 0 {
+                        return Err((j.text_range(), "`break` and `continue` go in a loop".into()));
+                    }
+                    let word = if j.kind() == BREAK_EXPR { "break" } else { "continue" };
+                    self.out.push(word.into());
+                    Ok(None)
+                }
                 _ => Err((st.text_range(), only.into())),
             },
             _ => Err((st.text_range(), only.into())),
         }
+    }
+
+    /// `if cond { ... } else { ... }` as a statement, its `else` left out
+    /// or another `if`: written as it is, each branch's statements with
+    /// their tangents. What a branch declares is gone after it.
+    fn branch_statement(&mut self, e: &SyntaxNode) -> Result<(), Fail> {
+        use SyntaxKind::*;
+        let mut kids = e.children();
+        let (Some(cond), Some(then)) = (kids.next(), kids.next()) else {
+            return Err((e.text_range(), "an `if` without a condition and a block".into()));
+        };
+        let c = self.constant(&cond)?;
+        let saved = self.locals.clone();
+        self.out.push(format!("if {c} {{"));
+        self.branch_block(&then)?;
+        self.locals = saved.clone();
+        if let Some(other) = e.children().find(|c| c.kind() == ELSE_BRANCH).and_then(|b| b.children().next()) {
+            self.out.push("} else {".into());
+            if other.kind() == IF_EXPR {
+                self.branch_statement(&other)?;
+            } else {
+                self.branch_block(&other)?;
+            }
+            self.locals = saved;
+        }
+        self.out.push("}".into());
+        Ok(())
+    }
+
+    fn branch_block(&mut self, block: &SyntaxNode) -> Result<(), Fail> {
+        for st in block.children() {
+            if st.kind() == SyntaxKind::LOCAL_DECL && st.text().to_string().trim_start().starts_with("var") {
+                return Err((st.text_range(), "a `var` inside a branch: declare it before the `if`".into()));
+            }
+            if self.statement(&st)?.is_some() {
+                return Err((st.text_range(), "a `return` inside an `if`".into()));
+            }
+        }
+        Ok(())
     }
 
     fn expr(&mut self, e: &SyntaxNode) -> Result<Dual, Fail> {
@@ -693,14 +752,24 @@ impl Fwd<'_> {
         Ok(Dual { v: r, d: Some(dr), tensor: a.tensor, mesh: false })
     }
 
+    /// The value of a block: `let`s, then the expression it gives.
     fn arm(&mut self, block: &SyntaxNode) -> Result<Dual, Fail> {
         let stmts: Vec<SyntaxNode> = block.children().collect();
-        match stmts.as_slice() {
-            [st] if st.kind() == SyntaxKind::EXPR_STMT => match st.children().next() {
-                Some(e) => self.expr(&e),
-                None => Err((st.text_range(), "an empty branch".into())),
-            },
-            _ => Err((block.text_range(), "a branch of an `if` must be one expression yet".into())),
+        let Some((last, lets)) = stmts.split_last() else {
+            return Err((block.text_range(), "an empty branch".into()));
+        };
+        for st in lets {
+            if st.kind() != SyntaxKind::LOCAL_DECL || st.text().to_string().trim_start().starts_with("var") {
+                return Err((
+                    st.text_range(),
+                    "a branch of an `if` used as a value holds `let`s and then its value".into(),
+                ));
+            }
+            self.statement(st)?;
+        }
+        match last.children().next() {
+            Some(e) if last.kind() == SyntaxKind::EXPR_STMT => self.expr(&e),
+            _ => Err((last.text_range(), "a branch of an `if` used as a value ends with its value".into())),
         }
     }
 }
@@ -731,7 +800,17 @@ pub(super) fn jvp(
         })
         .collect();
     let mesh_params = params.iter().filter(|(_, t)| t.elem == "Mesh").map(|(p, _)| p.clone()).collect();
-    let mut w = Fwd { sigs, returns, forward, out: Vec::new(), locals, mutable: HashSet::new(), next: 0, mesh_params };
+    let mut w = Fwd {
+        sigs,
+        returns,
+        forward,
+        out: Vec::new(),
+        locals,
+        mutable: HashSet::new(),
+        next: 0,
+        loops: 0,
+        mesh_params,
+    };
     let body = f.children().find(|c| c.kind() == SyntaxKind::FUN_BODY).ok_or((range, "no body".to_string()))?;
     let result = match body.children().next() {
         Some(block) if block.kind() == SyntaxKind::BLOCK => {
