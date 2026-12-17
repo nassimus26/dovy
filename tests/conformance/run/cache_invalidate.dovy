@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `cache.invalidate(f)` (24.7): forgets every result `@Cached` keeps for
+// `f`, in the process and in each shared store registered with
+// `cache.useStore`, where it moves the function to a new generation so
+// every process sharing the store stops reading the old results. The
+// argument names the function; `@FunctionName` (13.2) gives its
+// qualified name. Invalidating a function never called is harmless.
+
+import cache
+import cache.{Cached, CacheStore}
+
+shared class MapStore() {
+    var m: Map<Bytes, Bytes> = Map()
+    pub fun get(key: Bytes): Bytes? = m[key]
+    pub fun put(key: Bytes, value: Bytes, ttl: Duration?) {
+        m[key] = value
+    }
+    pub fun remove(key: Bytes): Bool = m.remove(key) != null
+    pub fun size(): Int = m.count
+}
+
+shared class Tally() {
+    var n: Int = 0
+    pub fun bump(): Int {
+        n = n + 1
+        return n
+    }
+    pub fun now(): Int = n
+}
+
+lazy let calls: Tally = Tally()
+
+@Cached
+fun double(x: Int): Int {
+    _ = calls.bump()
+    return x * 2
+}
+
+@Cached(store = "shared")
+fun square(x: Int): Int {
+    _ = calls.bump()
+    return x * x
+}
+
+@Cached(store = "shared")
+fun cube(x: Int): Int {
+    _ = calls.bump()
+    return x * x * x
+}
+
+fun show(f: String, n: String = "") {
+    print("$f $n")
+}
+
+fun main() {
+    print(double(2) + double(2))
+    print("calls ${calls.now()}")
+    cache.invalidate(double)
+    print(double(2))
+    print("calls ${calls.now()}")
+
+    let s = MapStore()
+    cache.useStore("shared", CacheStore({ k -> s.get(k) }, { k, v, t -> s.put(k, v, t) }, { k -> s.remove(k) }))
+    print(square(3) + square(3) + cube(2) + cube(2))
+    print("calls ${calls.now()}")
+    cache.invalidate(square)
+    print(square(3) + cube(2))
+    print("calls ${calls.now()}")
+    cache.invalidateNamed("cube")
+    print(cube(2))
+    print("calls ${calls.now()}")
+    cache.invalidate(show)
+    print("keys ${s.size()}")
+}
