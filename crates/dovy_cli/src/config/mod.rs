@@ -1379,12 +1379,16 @@ pub fn unlisted_subscribers(
             }
             let near = listed.iter().min_by_key(|l| edit_distance(l, n)).filter(|l| edit_distance(l, n) <= 2);
             let help = match near {
-                Some(l) => format!("did you mean `{l}`? Otherwise add `[subscribers.{n}]` with `password = \"${{env:...}}\"` to config/app.toml"),
+                Some(l) => format!(
+                    "did you mean `{l}`? Otherwise add `[subscribers.{n}]` with `password = \"${{env:...}}\"` to config/app.toml"
+                ),
                 None => format!("add `[subscribers.{n}]` with `password = \"${{env:...}}\"` to config/app.toml"),
             };
             out.push(problem(
                 *range,
-                format!("`{ty}` publishes `{name}` version {version} to `{n}`, a database the configuration does not list"),
+                format!(
+                    "`{ty}` publishes `{name}` version {version} to `{n}`, a database the configuration does not list"
+                ),
                 Some(help),
                 Severity::Error,
             ));

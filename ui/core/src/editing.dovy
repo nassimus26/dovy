@@ -151,6 +151,14 @@ extend Window {
             p.lastTyping = false
             repaints += 1
         }
+        // The space bar types a space in a field: shells send it as a key,
+        // since elsewhere it presses buttons and toggles.
+        if k == Key.Space and not m.primary and not m.alt {
+            if editable {
+                insertText(e, " ")
+            }
+            return true
+        }
         match k {
             Key.Left      -> {
                 if p.anchor != p.caret and not m.shift and not word {

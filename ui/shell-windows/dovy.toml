@@ -1,0 +1,20 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's Windows shell (roadmap 5.5, chapter 30.6): a Win32 window
+# showing what `ui/core` draws, with the person's pointer, keys, text,
+# input method and clipboard handed to it. Same API as the Linux shell
+# (package `uishell`), so an application builds for either by naming the
+# shell of its target. Checked under Wine.
+[package]
+name = "uishell"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }
+
+[c-dependencies]
+user32 = { system = "user32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+gdi32 = { system = "gdi32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+imm32 = { system = "imm32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }

@@ -1139,13 +1139,23 @@ that compares their dumps.
    the source's package (nearest dovy.toml), so a dependency embeds its
    own assets (project.rs `embeds`, unit.dovy `embedLines`). Control
    style bytes: controls <7, popups 7-10, widgets 20-25, table 30-31.
-   Roadmap 5.5 = 30%. Typed handles need compiler work: a function and a type may
+   Then: `ui/examples/tasks` (a task tracker app, golden board.png), a
+   bare `Spacer()` takes weight 1, Space types a space in fields, and the
+   Windows shell `ui/shell-windows` (package `uishell`, same API: Win32 +
+   GDI SetDIBitsToDevice, WndProc C callback into a `shared class` inbox
+   with modifiers captured at send time, IMM composition, CF_UNICODETEXT
+   clipboard, SendInput `Driver`). Test it under Wine: memory
+   compiler-tools-state.md has the docker recipe (wine64 + Xvfb :5 in
+   container u26); build with a dovy carrying the Windows runtime
+   (`DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx`,
+   apt gcc-mingw-w64-x86-64), `dovy test --target windows-x64-gnu
+   --no-run`, then `wine64 uishell_test.exe` (4 pass).
+   Roadmap 5.5 = 31%. Typed handles need compiler work: a function and a type may
    not share a name in a package today ("declared twice"), so each
    `@View F` declaring a handle type `F` (spec 30.2) must be added to
    name resolution in both compilers. Left, in order: typed handles
    (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time checks of
-   30.11 (M2 rest), Wayland, AT-SPI for the Linux shell, Windows and
-   macOS shells, complex-script shaping (HarfBuzz-like), DatePicker and
+   30.11 (M2 rest), Wayland, AT-SPI / UI Automation, the macOS shell, complex-script shaping (HarfBuzz-like), DatePicker and
    navigation widgets, docs/tutorial chapter and a showcase app, then
    GPU rendering (needs hardware the cloud lacks).
 

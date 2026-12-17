@@ -62,8 +62,11 @@ fn the_graphql_schema_is_written_in_sdl() {
 /// Writes a project of `files` (path, text) under `root`.
 fn project(root: &std::path::Path, name: &str, files: &[(&str, &str)]) {
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("dovy.toml"), format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nedition = \"2027\"\n"))
-        .unwrap();
+    std::fs::write(
+        root.join("dovy.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nedition = \"2027\"\n"),
+    )
+    .unwrap();
     for (path, text) in files {
         let f = root.join(path);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -80,7 +83,11 @@ fn the_data_map_shows_publications_and_their_copies() {
     let dir = tempfile::tempdir().unwrap();
     let accounts = dir.path().join("accounts");
     let billing = dir.path().join("billing");
-    project(&accounts, "accounts", &[("src/main.dovy", OWNER), ("config/app.toml", "[subscribers.billing]\npassword = \"x\"\n")]);
+    project(
+        &accounts,
+        "accounts",
+        &[("src/main.dovy", OWNER), ("config/app.toml", "[subscribers.billing]\npassword = \"x\"\n")],
+    );
     project(
         &billing,
         "billing",
@@ -121,11 +128,20 @@ fn the_data_map_shows_publications_and_their_copies() {
 #[test]
 fn a_publication_to_an_unlisted_database_does_not_build() {
     let dir = tempfile::tempdir().unwrap();
-    project(dir.path(), "accounts", &[("src/main.dovy", OWNER), ("config/app.toml", "[subscribers.biling]\npassword = \"x\"\n")]);
+    project(
+        dir.path(),
+        "accounts",
+        &[("src/main.dovy", OWNER), ("config/app.toml", "[subscribers.biling]\npassword = \"x\"\n")],
+    );
     let out = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["check"]).current_dir(dir.path()).output().unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("`CustomerV1` publishes `customers` version 1 to `billing`, a database the configuration does not list"), "{err}");
+    assert!(
+        err.contains(
+            "`CustomerV1` publishes `customers` version 1 to `billing`, a database the configuration does not list"
+        ),
+        "{err}"
+    );
     assert!(err.contains("did you mean `biling`?"), "{err}");
     std::fs::write(dir.path().join("config/app.toml"), "[subscribers.billing]\npassword = \"x\"\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_dovy")).args(["check"]).current_dir(dir.path()).output().unwrap();
