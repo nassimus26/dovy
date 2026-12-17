@@ -103,16 +103,16 @@ xychart-beta horizontal
 
 ## Dovy-AI against PyTorch and scikit-learn
 
-The [AI suite](ai/README.md) trains a multilayer perceptron, a convolutional image classifier and a small transformer language model written with Dovy's `ml` package beside their PyTorch 2.16.0 originals and JAX 0.12.1 ports (with optax), on the same data, on the same 4-core cloud machine (17 December 2026; full report in [`results/`](results/2026-12-17-ai-cpu-linux-x64.md)). After training, each program also runs inference: one example at a time, and the whole held-out batch at once.
+The [AI suite](ai/README.md) trains a multilayer perceptron, a convolutional image classifier and a small transformer language model written with Dovy's `ml` package beside their PyTorch 2.16.0 originals and JAX 0.12.1 ports (with optax), on the same data, on the same 4-core cloud machine (17 December 2026, evening run; full report in [`results/`](results/2026-12-17-ai-cpu-linux-x64.md)). After training, each program also runs inference: one example at a time, and the whole held-out batch at once.
 
-- **Memory: Dovy wins.** Its peak memory is 41 to 381 MB, against about 1.1 GB for PyTorch (3 to 28 times more) and 366 to 507 MB for JAX (1.3 to 11 times more). Each Dovy model is one executable of a few megabytes, with no Python runtime to load.
-- **Time to the first step: Dovy wins against JAX.** JAX compiles each step before running it, so its first step takes 0.4 to 1.4 s, 24 to 61 times Dovy's. PyTorch's first step is close to Dovy's: 1.3 times Dovy's on the perceptron, 0.35 to 0.86 times on the other two.
-- **Training speed: Dovy loses.** On every core, PyTorch takes 0.25 to 0.35 times Dovy's step time, and JAX 0.35 to 0.59 times. On one thread PyTorch is still faster, at 0.39 to 0.61 times.
-- **Inference on one example: mixed.** Dovy is 1.75 times faster than JAX on the perceptron and 2.7 times on the image classifier, and on par with PyTorch on the image classifier (0.96 times). PyTorch is about 1.6 times faster on the perceptron, and both libraries are about twice as fast on the language model.
-- **Inference on a whole batch: Dovy loses**, taking 4 to 8 times PyTorch's time on every core.
-- **A whole short run, start-up included:** the perceptron's program ends in 1.6 s under Dovy, against 3.5 s under PyTorch and 4.8 s under JAX, which load their runtimes first. On the longer runs the step time dominates: 6.3 s against 4.7 s for the image classifier and 10.9 s against 5.8 s for the language model.
+- **Memory: Dovy wins.** Its peak memory is 43 to 400 MB, against 770 to 800 MB for PyTorch (2 to 18 times more) and 320 to 470 MB for JAX (1.2 to 9 times more). Each Dovy model is one executable of a few megabytes, with no Python runtime to load.
+- **Time to the first step: Dovy wins against JAX.** JAX compiles each step before running it, so its first step takes 0.4 to 1.2 s, 28 to 80 times Dovy's. PyTorch's first step is close to Dovy's: 1.5 times Dovy's on the perceptron, 0.6 to 0.7 times on the other two.
+- **Training speed: Dovy loses, by less than this morning.** On every core, PyTorch takes 0.29 to 0.49 times Dovy's step time, and JAX 0.41 to 0.73 times. On one thread PyTorch takes 0.50 to 0.81 times. The morning run had 0.25 to 0.35 against PyTorch on every core: unchecked reads in the matrix-product kernels, the bias added inside the product, no input gradient for a model's first layer and an `exp` without a table took Dovy's steps from 5.0 to 3.4 ms, 16.7 to 14.5 ms and 48 to 36 ms.
+- **Inference on one example: mixed.** Dovy is 1.5 times faster than JAX on the perceptron and 3 times on the image classifier, and on par with PyTorch on the image classifier. PyTorch is about 1.5 times faster on the perceptron, and both libraries are about twice as fast on the language model.
+- **Inference on a whole batch: Dovy loses**, taking 3.7 to 7 times PyTorch's time on every core.
+- **A whole short run, start-up included:** the perceptron's program ends in 1.25 s under Dovy, against 3.3 s under PyTorch and 4.9 s under JAX, which load their runtimes first. The image classifier's run ends in 5.8 s against 4.4 s, and the language model's in 8.2 s against 5.2 s.
 
-Nothing in Dovy is fused yet (MLIR), and its matrix products reach about half of what PyTorch's do. Those two account for most of the speed gap.
+What is left is mostly using every core: Dovy splits a matrix product across cores only when each part is large, because each part is computed apart and copied back, and a step of these small models runs almost as fast on one core as on four. PyTorch's threads write their parts in place. Nothing in Dovy is fused yet beyond the bias (MLIR).
 
 <p align="center"><img alt="Training step time relative to Dovy's" src="../assets/bench/ai-step-time.svg" width="760"></p>
 <p align="center"><img alt="Peak memory of training relative to Dovy's" src="../assets/bench/ai-memory.svg" width="760"></p>

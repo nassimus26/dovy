@@ -212,6 +212,11 @@ extend FnLower {
         if name == "load" or name == "loadPartial" {
             return load(name == "loadPartial", lanes)
         }
+        if name == "loadUnchecked" {
+            let out = outTemp()
+            loadWhole(out, lanes, Operand.Copy(simdParam(0)), Operand.Copy(simdParam(1)))
+            return Val.Mem(out)
+        }
         if name == "splat" {
             let x = simdParam(0)
             let v = vecOf(lanes)
@@ -293,6 +298,9 @@ extend FnLower {
         // The rest make a new vector of the return type, lane by lane.
         let ol = lanesOf(retTy) ?? return unported("a vector result")
         let to = l.num(ol.elem)
+        if name == "bits" and ol.size != lanes.size {
+            trapUnless(intOp(0, MTy.I8))
+        }
         let out = outTemp()
         var i = 0
         while i < ol.n {
@@ -308,6 +316,8 @@ extend FnLower {
                 }
             } else if name == "shuffle" {
                 v = laneValue(Operand.Addr(simdParam(0)), Operand.Copy(simdParam(1).field(i * isize, MTy.I64)), lanes)
+            } else if name == "bits" {
+                v = Val.Op(Operand.Copy(simdParam(0).field(i * lanes.size, ol.mty)))
             } else if name == "convert" {
                 let x = Operand.Copy(laneAt(lanes, simdParam(0), i))
                 v = if to == num then Val.Op(x) else Val.Op(compute(numTy(to), Rvalue.Cast(num, to, x, s)))

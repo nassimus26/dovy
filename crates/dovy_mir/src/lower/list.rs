@@ -411,10 +411,12 @@ impl FnLower<'_, '_> {
         };
         let result = match name.rsplit('.').next().unwrap_or(name) {
             "count" => Val::Op(self.list_len(current(self))),
-            "get" => {
+            "get" | "getUnchecked" => {
                 let index = Operand::Copy(param(self, 0));
                 let p = current(self);
-                self.check_index(p, index);
+                if name.ends_with("get") {
+                    self.check_index(p, index);
+                }
                 match self.elem_place(p, index, elem) {
                     Some(place) => self.take(at(place), elem),
                     None => Val::None,

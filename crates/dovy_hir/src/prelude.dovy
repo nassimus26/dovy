@@ -136,6 +136,11 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// `list[index]`. Fails when the index is out of range.
     pub fun get(index: Int): T = intrinsic()
 
+    /// `list[index]` with nothing checked: the caller proves `0 <= index <
+    /// count`, as the inner loops of `std/tensor` do once before the loop
+    /// (10.8). Outside the range it reads whatever memory is there.
+    pub unsafe fun getUnchecked(index: Int): T = intrinsic()
+
     /// `list[index] = element`.
     pub mut fun set(index: Int, element: T): Unit = intrinsic()
 
@@ -1991,6 +1996,10 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     /// `N` elements of `list` from `start`. Fails unless all are there.
     pub static fun load(list: List<T>, start: Int): Simd<T, N> = intrinsic()
 
+    /// `load` with nothing checked: the caller proves the `N` elements are
+    /// all in the list (10.8).
+    pub unsafe static fun loadUnchecked(list: List<T>, start: Int): Simd<T, N> = intrinsic()
+
     /// The elements of `list` from `start` that exist, up to `N`; the
     /// lanes past its end are zero. Reads nothing beyond the list.
     pub static fun loadPartial(list: List<T>, start: Int): Simd<T, N> = intrinsic()
@@ -2009,6 +2018,12 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     /// Every lane converted to `U`, as `U(x)` converts one number: fails
     /// if a lane loses its value.
     pub fun convert<U>(): Simd<U, N> = intrinsic()
+
+    /// Each lane's bits read as a `U` of the same size, unchanged:
+    /// `x.bits<i32>()` gives an `f32`'s representation, and
+    /// `n.shl(23).bits<f32>()` builds a power of two from its exponent.
+    /// Fails when `U` and `T` differ in size.
+    pub fun bits<U>(): Simd<U, N> = intrinsic()
 
     pub fun add(other: Simd<T, N>): Simd<T, N> = intrinsic()
 

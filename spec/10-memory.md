@@ -98,6 +98,7 @@ unsafe {
 - `unsafe` blocks may use raw pointers (`Ptr<T>`), call C functions directly, and reinterpret memory.
 - A function that requires the caller to uphold a condition is declared `unsafe fun` and can be called only inside an `unsafe` block.
 - `unsafe` is meant for bindings and for the lowest layer of the standard library. A lint reports it in application packages.
+- Reads with no checks: `list.getUnchecked(i)` and `Simd.loadUnchecked(list, start)` are `unsafe fun`s that read as `list[i]` and `Simd.load` do, with no bounds check, for inner loops whose indices the code proves in range once before the loop, as `std/tensor`'s matrix-product kernels do with a `require`. Their offsets step with `wrappingAdd`, which is never checked either. Outside the range they read whatever memory is there.
 
 ## 10.9 Controlling layout
 
