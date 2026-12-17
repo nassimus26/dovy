@@ -4038,6 +4038,58 @@ pub fun __clockInPlace(): ClockState? {
 pub shared class TestFakes() {
     var clock: TestClock? = null
     var real = false
+    var env: TestEnv? = null
+    var seeded = false
+    var cryptoToo = false
+    var randomState: u64 = u64(0)
+
+    internal fun envSet(): TestEnv? = env
+
+    internal fun envOf(): TestEnv {
+        let e = env
+        if e != null {
+            return e
+        }
+        let made = TestEnv()
+        env = made
+        return made
+    }
+
+    internal fun seed(seed: Int, crypto: Bool) {
+        seeded = true
+        cryptoToo = crypto
+        randomState = __u64Bits(seed) ^ u64(0x6a09e667f3bcc909)
+    }
+
+    // The next number of the test's seeded sequence (SplitMix64), or null
+    // when the test took no `test.random`.
+    internal fun nextRandom(): u64? {
+        if not seeded {
+            return null
+        }
+        randomState = randomState.wrappingAdd(u64(0x9e3779b97f4a7c15))
+        var z = randomState
+        z = (z ^ (z >> u64(30))).wrappingMul(u64(0xbf58476d1ce4e5b9))
+        z = (z ^ (z >> u64(27))).wrappingMul(u64(0x94d049bb133111eb))
+        return z ^ (z >> u64(31))
+    }
+
+    internal fun randomBytes(count: Int, forCrypto: Bool): Bytes? {
+        if not seeded or (forCrypto and not cryptoToo) {
+            return null
+        }
+        var out: List<u8> = []
+        out.reserve(count)
+        var word = u64(0)
+        for i in 0..<count {
+            if i % 8 == 0 {
+                word = nextRandom() ?? u64(0)
+            }
+            out.add(u8(Int(word & u64(255))))
+            word = word >> u64(8)
+        }
+        return Bytes(out)
+    }
 
     internal fun clockOf(): TestClock {
         let c = clock
@@ -4080,7 +4132,115 @@ pub value TestKit() {
     pub fun realClock() {
         __fakesOfTest().useReal()
     }
+
+    /// The test's environment variables: what `os.env` and the
+    /// configuration sources read once the test changes one.
+    pub get env: TestEnv = __fakesOfTest().envOf()
+
+    /// Makes the test's randomness repeat: from here on, generators made
+    /// without a seed (`math.Random()`) and `Uuid.v4()` draw from one
+    /// sequence started by `seed`, and with `crypto = true`
+    /// `crypto.random` too. The same seed gives the same numbers.
+    pub fun random(seed: Int, crypto: Bool = false) {
+        __fakesOfTest().seed(seed, crypto)
+    }
 }
+
+/// The environment of one test (`test.env`, 19.7): variables set or
+/// removed here hide the process's own, for this test alone; the rest
+/// are read from the process until `clear()`.
+pub shared class TestEnv() {
+    var given: Map<String, String> = Map<String, String>()
+    var hidden: Map<String, Bool> = Map<String, Bool>()
+    var cleared = false
+
+    /// Sets `name` to `value` for the rest of the test.
+    pub fun set(name: String, value: String) {
+        given[name] = value
+        hidden.remove(name)
+    }
+
+    /// Makes `name` unset for the rest of the test.
+    pub fun remove(name: String) {
+        given.remove(name)
+        hidden[name] = true
+    }
+
+    /// Makes every variable the test did not set unset.
+    pub fun clear() {
+        given = Map<String, String>()
+        hidden = Map<String, Bool>()
+        cleared = true
+    }
+
+    internal fun has(name: String): Bool = cleared or given.containsKey(name) or hidden.containsKey(name)
+
+    internal fun read(name: String): String? = given.get(name)
+
+    internal fun isCleared(): Bool = cleared
+
+    // What a child process must be told: each name set, and each removed
+    // as null.
+    internal fun changes(): Map<String, String?> {
+        var out: Map<String, String?> = [:]
+        for (name, value) in given {
+            out[name] = value
+        }
+        for (name, _) in hidden {
+            out[name] = null
+        }
+        return out
+    }
+}
+
+/// The environment changes a program started by `os.run` or `os.start`
+/// gets: the running test's `test.env`, then `env` on top.
+pub fun __childEnv(env: Map<String, String?>): Map<String, String?> {
+    let faked = __testFakes.get()?.envSet()
+    if faked == null {
+        return env
+    }
+    var out = faked.changes()
+    for (name, value) in env {
+        out[name] = value
+    }
+    return out
+}
+
+/// Whether a started program begins with an empty environment: asked
+/// for, or the running test's `test.env.clear()`.
+pub fun __childEnvCleared(clearEnv: Bool): Bool = clearEnv or (__testFakes.get()?.envSet()?.isCleared() ?? false)
+
+/// The environment variable `name` (`os.env`), as the test running sees
+/// it under `test.env`, or the process's own.
+pub fun __envVar(name: String): String? {
+    let fakes = __testFakes.get()
+    if fakes != null {
+        let env = fakes.envSet()
+        if env != null and env.has(name) {
+            return env.read(name)
+        }
+    }
+    let v = __fs(21, name, "")
+    return if __fsStatus() == 0 { v } else { null }
+}
+
+/// The 64 bits of `x`, two's complement, as a `u64`.
+pub fun __u64Bits(x: Int): u64 = if x >= 0 { u64(x) } else { u64((x + 0x7fffffffffffffff) + 1) | (u64(1) << u64(63)) }
+
+/// The `Int` whose two's complement bits are `v`.
+pub fun __intBits(v: u64): Int = if v < (u64(1) << u64(63)) { Int(v) } else { Int(v & u64(0x7fffffffffffffff)) - 0x7fffffffffffffff - 1 }
+
+/// A seed from the test's `test.random`, or null: what an unseeded
+/// generator starts from in a test that asked for repeatable numbers.
+pub fun __seedOfTest(): Int? {
+    let n = __testFakes.get()?.nextRandom()
+    return if n == null { null } else { __intBits(n) }
+}
+
+/// `count` bytes from the test's `test.random`, or null; `crypto` for
+/// `crypto.random`, which follows it only when the test asked.
+pub fun __randomOfTest(count: Int, crypto: Bool): Bytes? = __testFakes.get()?.randomBytes(count, crypto)
 
 /// The fakes of the test running, or a failure outside a test.
 pub fun __fakesOfTest(): TestFakes = __testFakes.get() ?? fail("`test` drives the fakes of a test: it is for code that `dovy test` runs")

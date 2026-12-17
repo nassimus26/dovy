@@ -1756,7 +1756,7 @@ impl<'p> Machine<'p> {
                     self.new_str(arg(0)?, b"0")?;
                     return Ok(None);
                 }
-                if (40..1000).contains(&op) {
+                if (40..1000).contains(&op) && op != 56 {
                     return unsupported("sockets");
                 }
                 let a = String::from_utf8_lossy(&self.str_bytes(arg(2)?)?).into_owned();
@@ -2811,6 +2811,16 @@ fn fs_op(op: i64, a: &str, b: &[u8]) -> (i64, Vec<u8>) {
         28 => run_process(a, b),
         // The target: the interpreter runs the program where it is.
         29 => (0, host_target().as_bytes().to_vec()),
+        // Entropy for an unseeded generator: the standard library's
+        // randomly keyed hasher, over the time.
+        56 => {
+            use std::hash::{BuildHasher, Hasher};
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u128(
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()),
+            );
+            (0, (h.finish() >> 1).to_string().into_bytes())
+        }
         30 => (0, std::thread::available_parallelism().map_or(1, |n| n.get()).to_string().into_bytes()),
         // The interpreter runs the program: its own path stands for it.
         26 => match std::env::current_exe() {

@@ -82,6 +82,10 @@ const SHUTDOWN_ASKED: i64 = 54;
 /// Nothing waits: the result is "1", or "0" when another open file holds
 /// the lock.
 const LOCK: i64 = 55;
+/// 63 bits from the system's secure random source, in decimal:
+/// the seed of a generator made without one (`math.Random()`). Programs
+/// that do not import `crypto` get it without AWS-LC.
+const ENTROPY: i64 = 56;
 /// A symbolic link at `a` to the path in `b` after its first byte, which is
 /// `d` when the link leads to a directory (Windows needs to be told).
 const SYMLINK: i64 = 32;
@@ -343,6 +347,16 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     } else if op == LOCK {
         // One call that never waits: on this fiber.
         imp::lock(&mut job);
+    } else if op == ENTROPY {
+        let mut bytes = [0u8; 8];
+        let word = if sys::random_bytes(&mut bytes) {
+            u64::from_le_bytes(bytes)
+        } else {
+            // No secure source: the clock and where this call's frame sits.
+            let here = 0u8;
+            sys::now() ^ (&here as *const u8 as u64).rotate_left(29)
+        };
+        job.push_int((word >> 1) as i64);
     } else if op == HUGE_PAGES {
         let advised = huge_pages(a);
         job.push(if advised { b"1" } else { b"0" });

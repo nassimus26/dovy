@@ -1255,12 +1255,33 @@ that compares their dumps.
    `CacheLink.handOff` (leaders, metadata included, moved before close),
    `cache/tests/rolling_restart.py` (three processes, redis-py writer; give
    each node the OTHER nodes as `--seeds`: a node whose only seed is itself
-   does not find the cluster again), cache/docs/operations.md. Left, in
-   order: replica-only nodes (a node that keeps replicas and leads nothing,
-   for ioredis's last 3 cluster tests and dedicated read replicas), a
-   mixed-release cluster during an upgrade, Sentinel and PSYNC, `SCAN`
-   across nodes, rerun redis-py's suite after the pub/sub changes, faster
-   writes (runtime wake-ups dominate).
+   does not find the cluster again), cache/docs/operations.md.
+   17 Dec, later: replica-only nodes (`--replica-only`; Raft learners:
+   `MetaCommand.Readers` appended LAST to the enum so old nodes decode
+   the others, `LearnersRequest` on mesh entry `cache.learners`,
+   `placeReaders` in reconcile; `changeHere` now keeps the learners when
+   it changes voters; label `dovy-cache-role=replica`, RaftPeer.learner).
+   Readers keep no logs and join like `--join`. `--sentinel-master NAME`
+   (CacheLink.sentinel/single: one group, no group per joining node,
+   CROSSSLOT skipped, `SENTINEL` commands, `+switch-master` fiber, ROLE on
+   cluster nodes). MIGRATE, WATCH answers MOVED, PUBSUB NUMSUB flat array,
+   DEBUG ERROR, stream lag trusted only from the first entry on.
+   `rolling_restart.py --old-bin`: v0.2.0's dovy-cache is built from tag
+   v0.2.0 with the v0.2.0 `dovy` release binary (gh api asset download).
+   "SCAN across nodes" in redis-py only needed replicas. Test runs:
+   redis-py (six nodes: 3 + 3 `--replica-only` on 16379-16384, plus a
+   single node on 6379 for ioredis's global hooks): 989 pass, 6 fail;
+   Sentinel suite `--sentinels=localhost:26379,... --master-service
+   redis-py-test` 53 pass. PSYNC (single node only): empty RDB, then
+   the keyspace as commands (`Store.startFeed`), then each write
+   (`feedWrite`: verbatim when `sameOnReplica`, else the key's state as
+   MULTI/DEL/rebuild/PEXPIREAT/EXEC; evictions and expiry as DEL; HLL in
+   Redis dense format via `redisDenseHll`). Acks subtract each replica's
+   snapshot bytes (`feedSnapshots`). Trial: redis-server 7.0 with
+   `--replicaof`, script kept as the server_test "a Redis replica
+   attaches with PSYNC...". 5.2 is 100%. Left (not on the roadmap):
+   partial resync, CLUSTER ADDSLOTS/DELSLOTS, faster writes (runtime
+   wake-ups dominate).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
@@ -1349,9 +1370,15 @@ that compares their dumps.
    `publishNow` opts out; `run/transactional_events.dovy`). Composite keys (`@Id @Embedded`,
    `run/orm_composite_key.dovy`; the in-memory driver reads `primary key (a, b)`) and
    `@Retry(on = ["Conflict"])` through the new `Error.kindName` (`run/retry_on.dovy`,
-   `run/transactional_retry.dovy`), both compilers. Left, in order: `test.conflict(repo)`
-   (needs a home for `test.*` helpers: none exists in std yet), relations to or from a
-   composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
+   `run/transactional_retry.dovy`), both compilers. Test fakes (spec 19.7): the prelude's
+   `test` (`TestKit`, per test through the `__testFakes` context key that both runners set
+   with `__withTestFakes`): `test.clock`, `test.realClock()`, `test.env` (`TestEnv`, read by
+   `__envVar` in os/config/term/zone and `__childEnv` in os.run/start), `test.random(seed)`
+   (seeds `math.Random()` and UUIDs; `crypto.random` only with `crypto = true`); `sql` adds
+   `test.database()` and `test.conflict(db)` (`build.rs` `dovy_test_gives_each_test_its_fakes`).
+   New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
+   Left for 19.7: `test.http`, `test.network` (refuse by default), `test.fs`, `select`
+   deadlines. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
    as `K`, `phase` on `@On`, mappers in `wire`.
 
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both

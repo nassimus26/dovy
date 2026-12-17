@@ -798,6 +798,35 @@ true
 0.125
 ```
 
+## Random numbers
+
+`math.Random` gives numbers for simulations, sampling, games and tests. Given a seed, it gives the same numbers on every machine and in every build (it is xoshiro256**, a fixed algorithm); without one it draws a seed from the system and keeps it in `startSeed`, so a run that went wrong can be repeated. It is never for secrets: keys and tokens come from `crypto.random`.
+
+```kotlin dovy
+import math.{Random}
+
+fun main() {
+    let dice = Random(seed = 7)
+    print([dice.between(1, 7), dice.between(1, 7), dice.between(1, 7)])
+    print(dice.shuffled(["ada", "bob", "cy"]))
+    print(dice.pick(List<String>()))
+    let again = Random(seed = 7)
+    print(again.between(1, 7))
+    let any = Random()
+    print(Random(seed = any.startSeed).long() == any.long())
+}
+```
+
+```text
+[1, 3, 1]
+[cy, ada, bob]
+null
+1
+true
+```
+
+`below(n)` and `between(from, until)` give every whole number of the range as often, `double()` a number in [0, 1), `bool(chance)`, `gaussian(mean, deviation)`, `sample(items, count)` and `bytes(count)` the rest. In a test, `test.random(seed)` seeds every `Random()` made without a seed ([Testing](14-testing.md)).
+
 ## Python libraries
 
 When a model or library only exists in Python, Dovy calls it directly with a pinned interpreter: see [Interoperability](15-interoperability.md). For NumPy, the `python.numpy` package gives a typed `NdArray`: a `Tensor` goes to NumPy without a copy with `numpy.fromTensor(t)`, and comes back with `numpy.toTensor<f64>(a)` (see [Typed NumPy](15-interoperability.md#typed-numpy)). `dovy migrate --from python` translates Python code into Dovy.
