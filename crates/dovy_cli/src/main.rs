@@ -22,6 +22,7 @@ mod docexamples;
 mod fingerprint;
 mod fix;
 mod fmt;
+mod gobridge;
 mod jupyter;
 mod link;
 mod lockfile;
@@ -172,8 +173,12 @@ enum Command {
     /// Write the registry entry of the version in dovy.toml, from its
     /// pushed tag, and give the link that proposes it to the registry.
     Publish(publish::PublishArgs),
-    /// Remove a dependency.
-    Remove { name: String },
+    /// Remove a dependency; with `--go`, a Go module of `[go-dependencies]`.
+    Remove {
+        name: String,
+        #[arg(long)]
+        go: bool,
+    },
     /// Move dependencies to the newest versions their requirements allow,
     /// and follow branches; only the named ones when given.
     Update { names: Vec<String> },
@@ -530,7 +535,9 @@ fn command(cli: Cli) -> ExitCode {
         Command::Search { words, registry } => done(publish::search(&words, registry.as_deref(), cli.offline)),
         Command::Release(args) => done(publish::release(&args)),
         Command::Publish(args) => done(publish::publish(&args, cli.offline)),
-        Command::Remove { name } => done(deps::remove(&name, cli.offline)),
+        Command::Remove { name, go } => {
+            done(if go { deps::remove_go(&name) } else { deps::remove(&name, cli.offline) })
+        }
         Command::Update { names } => done(deps::update(&names, cli.offline)),
         Command::Outdated => done(deps::outdated()),
         Command::Tree { json } => done(deps::tree(json, cli.offline)),
@@ -1603,8 +1610,11 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
             )
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
         }
-        return Ok(clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs)
-            .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?);
+        let mut written = clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs)
+            .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
+        let go = gobridge::go_package(unit.root.as_deref(), &unit.name, &written, &out, &libs)?;
+        written.extend(go);
+        return Ok(written);
     }
     let exe = args.output.clone().unwrap_or(unit.executable.clone());
     emit(&unit, &program, &exe, args.release, &extra)?;

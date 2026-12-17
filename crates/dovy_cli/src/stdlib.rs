@@ -131,6 +131,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("learn", "learn/tree.dovy", include_str!("../../../std/learn/tree.dovy")),
     ("learn", "learn/cluster.dovy", include_str!("../../../std/learn/cluster.dovy")),
     ("learn", "learn/select.dovy", include_str!("../../../std/learn/select.dovy")),
+    ("golang", "golang/golang.dovy", include_str!("../../../std/golang/golang.dovy")),
     ("python", "python/python.dovy", include_str!("../../../std/python/python.dovy")),
     ("python.numpy", "python/numpy.dovy", include_str!("../../../std/python/numpy.dovy")),
     ("python.pandas", "python/pandas.dovy", include_str!("../../../std/python/pandas.dovy")),

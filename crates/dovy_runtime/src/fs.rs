@@ -352,6 +352,8 @@ pub unsafe extern "C" fn dovy_rt_fs(out: *mut Str, op: i64, a: *const Str, b: *c
     } else if op >= crate::net::FIRST && !crate::net::blocks(op) {
         // Sockets wait in the scheduler, on this fiber.
         crate::net::run(&mut job);
+    } else if matches!(op, WRITE_FD | WRITE_AT) && !job.direct && job.b_len <= INLINE_WRITE_BYTES && write_inline(&mut job) {
+        // A small write into the page cache: run on this fiber.
     } else {
         fiber::offload(run, (&raw mut job).cast());
     }
@@ -411,6 +413,20 @@ fn huge_pages(text: &[u8]) -> bool {
     {
         false
     }
+}
+
+/// The largest buffered file write run on the calling carrier rather than
+/// on an I/O thread (see `write_inline`).
+const INLINE_WRITE_BYTES: usize = 1 << 20;
+
+#[cfg(unix)]
+fn write_inline(job: &mut Job) -> bool {
+    imp::write_inline(job)
+}
+
+#[cfg(not(unix))]
+fn write_inline(_: &mut Job) -> bool {
+    false
 }
 
 /// The status of the fiber's last `dovy_rt_fs`.
@@ -482,6 +498,7 @@ mod imp {
         fn closedir(dir: *mut c_void) -> c_int;
         #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "stat$INODE64")]
         fn stat(path: *const c_char, buf: *mut u8) -> c_int;
+        fn fstat(fd: c_int, buf: *mut u8) -> c_int;
         #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "lstat$INODE64")]
         fn lstat(path: *const c_char, buf: *mut u8) -> c_int;
         #[cfg_attr(any(target_os = "macos", target_os = "ios"), link_name = "__error")]
@@ -1012,6 +1029,26 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// Run the buffered write `job` (`WRITE_FD` or `WRITE_AT`) on the
+    /// calling carrier if its descriptor is a regular file: the system
+    /// copies it into the page cache and returns, in about the time an I/O
+    /// thread takes to be woken, and the fiber then needs no switch away
+    /// and back. Pipes, sockets and terminals may wait for a reader, so
+    /// they still go to an I/O thread. False when the write was not run.
+    pub fn write_inline(job: &mut Job) -> bool {
+        let Some((_, _, _, mode, mode_n, _, _)) = STAT_LAYOUT else { return false };
+        let [fd, _] = numbers::<2>(job.a);
+        let Ok(fd) = c_int::try_from(fd) else { return false };
+        let mut buf = [0u8; 256];
+        // SAFETY: `buf` is larger than any `struct stat` of STAT_LAYOUT.
+        if unsafe { fstat(fd, buf.as_mut_ptr()) } != 0 || field(&buf, mode, mode_n) & 0o170000 != 0o100000 {
+            return false;
+        }
+        // SAFETY: `fd` is a descriptor the package opened.
+        unsafe { on_fd(job) };
+        true
     }
 
     /// The operations on an open file.

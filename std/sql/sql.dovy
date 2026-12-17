@@ -19,6 +19,7 @@ import json
 import crypto
 import cache
 import encoding.binary
+import events
 pub import time.{Instant}
 pub import data.{Repository, Crud, Paging, Page, Slice, PageOf, SortOrder, Sort, patch}
 
@@ -579,7 +580,9 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         // A failure inside (a bug, a timeout) rolls back too, then goes on
         // failing: left open, the transaction would hold the failed work,
         // and the next call on this connection would join it and commit it.
-        let caught = catchFailure { body() }
+        // Events published inside wait for the commit (24.9).
+        let held = events.Held()
+        let caught = catchFailure { events.holding(held) { body() } }
         depth = 0
         let out = match caught {
             Ok(r) -> r
@@ -587,6 +590,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
                 reading = false
                 _ = current().execute("rollback", [])
                 ended()
+                events.dropHeld(held)
                 let hooks = onRollback
                 onCommit = []
                 onRollback = []
@@ -605,6 +609,11 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         let hooks = if committed { onCommit } else { onRollback }
         onCommit = []
         onRollback = []
+        if committed {
+            events.deliverHeld(held)
+        } else {
+            events.dropHeld(held)
+        }
         for h in hooks {
             h()
         }

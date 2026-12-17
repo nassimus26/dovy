@@ -650,6 +650,24 @@ mod imp {
                 let report: fn(usize, usize) -> ! = unsafe { core::mem::transmute(report) };
                 report(pc, fp);
             }
+            // A handler that was there before, such as the Go runtime's of
+            // a Go archive linked into the program (chapter 15.11), which
+            // turns a fault in Go code into a Go panic: it gets the fault.
+            let prev = if sig == SIGSEGV { &PREV_SEGV } else { &PREV_BUS };
+            let handler = prev[0].load(Ordering::Relaxed);
+            if handler > 1 {
+                // SAFETY: the handler and its flags as `sigaction` gave them.
+                unsafe {
+                    if prev[1].load(Ordering::Relaxed) as c_int & os::SA_SIGINFO != 0 {
+                        let f: unsafe extern "C" fn(c_int, *const u8, *const u8) = core::mem::transmute(handler);
+                        f(sig, info, ctx);
+                    } else {
+                        let f: unsafe extern "C" fn(c_int) = core::mem::transmute(handler);
+                        f(sig);
+                    }
+                }
+                return;
+            }
             // Any other fault, or the signal sent by something else, ends
             // the program as it would have without this handler: with the
             // default action back, the signal is raised again, and it
@@ -699,6 +717,11 @@ mod imp {
             }
         }
 
+        /// The handler of `SIGSEGV` and of `SIGBUS` before the runtime's,
+        /// and its flags: faults that are not overflows go to it.
+        static PREV_SEGV: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        static PREV_BUS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
         /// Report stack overflows of the program's threads with `report`.
         pub fn init(report: fn(usize, usize) -> !) {
             REPORT.store(report as usize, Ordering::Relaxed);
@@ -706,10 +729,14 @@ mod imp {
             let mut action = os::DEFAULT;
             action.handler = on_fault as *const () as usize;
             action.flags = os::SA_SIGINFO | os::SA_ONSTACK;
-            // SAFETY: `action` is a complete `struct sigaction`.
-            unsafe {
-                sigaction(SIGSEGV, &action, core::ptr::null_mut());
-                sigaction(os::SIGBUS, &action, core::ptr::null_mut());
+            for (sig, prev) in [(SIGSEGV, &PREV_SEGV), (os::SIGBUS, &PREV_BUS)] {
+                let mut old = os::DEFAULT;
+                // SAFETY: `action` and `old` are complete `struct sigaction`s.
+                unsafe { sigaction(sig, &action, &mut old) };
+                if old.handler != action.handler {
+                    prev[1].store(old.flags as usize, Ordering::Relaxed);
+                    prev[0].store(old.handler, Ordering::Relaxed);
+                }
             }
         }
     }

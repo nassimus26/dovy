@@ -825,6 +825,10 @@ pub struct Worker {
     sim: *mut Sim,
     /// The next worker outside the pool, for searches of every timer.
     next_pinned: *mut Worker,
+    /// How long this carrier looks for work before it sleeps, in
+    /// nanoseconds: doubled when a spin found work, halved when it did
+    /// not ([`spin`]).
+    spin_nanos: u64,
 }
 
 /// A deterministic simulation (chapter 19.9): a carrier of its own whose
@@ -1144,6 +1148,7 @@ unsafe fn new_worker(w: *mut Worker) {
             pinned: false,
             sim: null_mut(),
             next_pinned: null_mut(),
+            spin_nanos: SPIN_NANOS,
         });
         (*w).base.worker = w;
         (*w).current = &raw mut (*w).base;
@@ -2398,34 +2403,62 @@ unsafe fn first_run(f: *mut Fiber) {
 /// carrier may take it, in nanoseconds.
 const STEAL_AFTER_NANOS: u64 = 200_000;
 
-/// How long a carrier with nothing to run looks for work before it
+/// The longest a carrier with nothing to run looks for work before it
 /// sleeps, in nanoseconds.
 const SPIN_NANOS: u64 = 50_000;
+
+/// The shortest such look, once spins keep finding nothing.
+const SPIN_MIN_NANOS: u64 = 2_000;
+
+/// Carriers looking for work without `LOCK` right now ([`spin`]).
+static SPINNING: AtomicUsize = AtomicUsize::new(0);
 
 /// Look for work without `LOCK` for a short while before sleeping: a fiber
 /// woken on another carrier (a channel hand-off) usually is, within
 /// microseconds, and a carrier that has not gone to sleep needs no system
 /// call to wake. Called with `LOCK` held, which it holds again on return.
+///
+/// Spinning burns a core that other carriers, or other processes on the
+/// machine, could use, so it is kept in proportion, as Go's scheduler
+/// does: at most half as many carriers spin as there are carriers running
+/// fibers, and each carrier's spin adapts, doubling (up to `SPIN_NANOS`)
+/// after a spin that found work and halving (down to `SPIN_MIN_NANOS`)
+/// after one that found none. A carrier that may not spin goes straight
+/// to sleep; whoever makes a fiber ready wakes it as before.
 fn spin(w: *mut Worker) {
-    stats::count(Stat::Spin);
-    unlock();
-    let start = sys::now();
-    'spin: loop {
-        for _ in 0..64 {
-            // SAFETY: racy reads of the queues, only as a hint: what is
-            // found is taken under `LOCK`.
-            unsafe {
+    // SAFETY: `LOCK` is held, which guards `RUNNING`; only this thread
+    // touches its worker's `spin_nanos`.
+    unsafe {
+        let running = RUNNING;
+        let spinning = SPINNING.load(Ordering::Relaxed);
+        if spinning * 2 >= running.max(1) {
+            stats::count(Stat::SpinSkipped);
+            return;
+        }
+        SPINNING.fetch_add(1, Ordering::Relaxed);
+        stats::count(Stat::Spin);
+        let budget = (*w).spin_nanos;
+        unlock();
+        let start = sys::now();
+        let mut found = false;
+        'spin: loop {
+            for _ in 0..64 {
+                // Racy reads of the queues, only as a hint: what is found
+                // is taken under `LOCK`.
                 if !core::ptr::read_volatile(&raw const (*w).ready_head).is_null() {
+                    found = true;
                     break 'spin;
                 }
+                core::hint::spin_loop();
             }
-            core::hint::spin_loop();
+            if sys::now().saturating_sub(start) > budget {
+                break;
+            }
         }
-        if sys::now().saturating_sub(start) > SPIN_NANOS {
-            break;
-        }
+        SPINNING.fetch_sub(1, Ordering::Relaxed);
+        (*w).spin_nanos = if found { (budget * 2).min(SPIN_NANOS) } else { (budget / 2).max(SPIN_MIN_NANOS) };
+        lock();
     }
-    lock();
 }
 
 #[track_caller]

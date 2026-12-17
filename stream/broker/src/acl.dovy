@@ -1,12 +1,15 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// ACLs, as Kafka's StandardAuthorizer keeps them with
-// `allow.everyone.if.no.acl.found=true`: a resource no ACL names is open
-// to everyone; once ACLs name it, a request needs an ALLOW that matches
-// and no DENY that matches. Clients connect without authentication, so
-// every request comes from `User:ANONYMOUS` at its address. The ACLs are
-// kept in Dovy-DB, and in a cluster changed through the metadata group.
+// ACLs, as Kafka's StandardAuthorizer keeps them: a resource no ACL names
+// is open to everyone when `StreamOptions.allowIfNoAcl` is set (Kafka's
+// `allow.everyone.if.no.acl.found`) and closed otherwise; once ACLs name
+// it, a request needs an ALLOW that matches and no DENY that matches.
+// Super users (`StreamOptions.superUsers`, Kafka's `super.users`) may do
+// everything. A request comes from the principal its connection
+// authenticated as with SASL (`User:NAME`), or from `User:ANONYMOUS`
+// without SASL, at its address. The ACLs are kept in Dovy-DB, and in a
+// cluster changed through the metadata group.
 
 import encoding.binary
 import dovydb.{Database, Change, DbError}
@@ -42,6 +45,7 @@ internal const PERM_ALLOW: Int = 3
 internal const ERR_TOPIC_AUTHORIZATION_FAILED: Int = 29
 internal const ERR_GROUP_AUTHORIZATION_FAILED: Int = 30
 internal const ERR_CLUSTER_AUTHORIZATION_FAILED: Int = 31
+internal const ERR_TRANSACTIONAL_ID_AUTHORIZATION_FAILED: Int = 53
 
 internal const PRINCIPAL: String = "User:ANONYMOUS"
 
@@ -124,10 +128,11 @@ internal shared class AclStore(internal db: Database) {
         items = list
     }
 
-    // Whether `User:ANONYMOUS` at `host` may do `op` on the resource.
-    internal fun allows(resourceType: Int, name: String, op: Int, host: String): Bool {
+    // Whether `principal` at `host` may do `op` on the resource; a
+    // resource no ACL names is open when `openIfUnnamed`.
+    internal fun allows(resourceType: Int, name: String, op: Int, host: String, principal: String = PRINCIPAL, openIfUnnamed: Bool = true): Bool {
         if items.isEmpty {
-            return true
+            return openIfUnnamed
         }
         var named = false
         var allowed = false
@@ -136,7 +141,7 @@ internal shared class AclStore(internal db: Database) {
                 continue
             }
             named = true
-            if (a.principal != "User:*" and a.principal != PRINCIPAL) or (a.host != "*" and a.host != host) {
+            if (a.principal != "User:*" and a.principal != principal) or (a.host != "*" and a.host != host) {
                 continue
             }
             // Implied operations come from ALLOW ACLs only: a DENY of Read
@@ -148,7 +153,7 @@ internal shared class AclStore(internal db: Database) {
                 allowed = true
             }
         }
-        return allowed or not named
+        return allowed or (not named and openIfUnnamed)
     }
 }
 
@@ -195,13 +200,29 @@ internal fun updateAcls(b: Broker, added: List<Acl>, removed: List<Acl>): Int {
 }
 
 // Whether the request `h` may do `op` on a resource.
-internal fun permits(b: Broker, h: Header, resourceType: Int, name: String, op: Int): Bool = b.acls.allows(resourceType, name, op, h.peer)
+internal fun permits(b: Broker, h: Header, resourceType: Int, name: String, op: Int): Bool {
+    if b.options.superUsers.contains(h.principal) {
+        return true
+    }
+    return b.acls.allows(resourceType, name, op, h.peer, h.principal, b.options.allowIfNoAcl)
+}
+
+// The cluster resource's name, as Kafka's ACLs name it.
+internal const CLUSTER_NAME: String = "kafka-cluster"
+
+// Whether the request `h` may do `op` on the cluster.
+internal fun permitsCluster(b: Broker, h: Header, op: Int): Bool = permits(b, h, RES_CLUSTER, CLUSTER_NAME, op)
 
 // --- DescribeAcls (29), CreateAcls (30), DeleteAcls (31) ---
 
 internal fun describeAcls(b: Broker, h: Header, r: Reader): Bytes {
     let v = h.version
     let req = readDescribeAclsRequest(r, v)
+    if not permitsCluster(b, h, OP_DESCRIBE) {
+        let w = Writer()
+        writeDescribeAclsResponse(w, v, DescribeAclsResponse(errorCode = ERR_CLUSTER_AUTHORIZATION_FAILED, errorMessage = "Cluster authorization failed.", resources = []))
+        return w.toBytes()
+    }
     let f = AclFilter(req.resourceTypeFilter, req.resourceNameFilter, req.patternTypeFilter, req.principalFilter, req.hostFilter, req.operation, req.permissionType)
     var byResource: Map<String, List<Acl>> = Map()
     var order = List<String>()
@@ -260,6 +281,11 @@ internal fun createAcls(b: Broker, h: Header, r: Reader): Bytes {
     let req = readCreateAclsRequest(r, v)
     var results = List<CreateAclsResponseAclCreationResult>()
     var good = List<Acl>()
+    if not permitsCluster(b, h, OP_ALTER) {
+        let w = Writer()
+        writeCreateAclsResponse(w, v, CreateAclsResponse(results = req.creations.map({ c -> CreateAclsResponseAclCreationResult(errorCode = ERR_CLUSTER_AUTHORIZATION_FAILED, errorMessage = "Cluster authorization failed.") })))
+        return w.toBytes()
+    }
     for c in req.creations {
         let a = Acl(c.resourceType, c.resourceName, c.resourcePatternType, c.principal, c.host, c.operation, c.permissionType)
         let problem = aclProblem(a)
@@ -284,6 +310,11 @@ internal fun deleteAcls(b: Broker, h: Header, r: Reader): Bytes {
     let req = readDeleteAclsRequest(r, v)
     var gone = List<Acl>()
     var results = List<DeleteAclsResponseDeleteAclsFilterResult>()
+    if not permitsCluster(b, h, OP_ALTER) {
+        let w = Writer()
+        writeDeleteAclsResponse(w, v, DeleteAclsResponse(filterResults = req.filters.map({ f -> DeleteAclsResponseDeleteAclsFilterResult(errorCode = ERR_CLUSTER_AUTHORIZATION_FAILED, errorMessage = "Cluster authorization failed.") })))
+        return w.toBytes()
+    }
     for f in req.filters {
         let filter = AclFilter(f.resourceTypeFilter, f.resourceNameFilter, f.patternTypeFilter, f.principalFilter, f.hostFilter, f.operation, f.permissionType)
         let matched = b.acls.all().filter({ a -> filter.matches(a) })

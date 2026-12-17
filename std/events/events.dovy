@@ -88,7 +88,23 @@ pub shared class Topic<T>() {
     // Runs every handler on its own fiber with `event`, in the current
     // task scope (`TaskScope.current`), and returns at once. A failing
     // handler does not stop the others and is counted in `failed`.
+    // Inside a database transaction (24.6) the event waits for it: it is
+    // delivered once the transaction commits, and never if it rolls back.
     pub fun publish(event: T) {
+        let held = heldKey.get()
+        if held != null {
+            let me = self
+            let deliver: shared () -> Unit = { me.publishNow(event) }
+            let kept = held.add(deliver)
+            if kept {
+                return
+            }
+        }
+        publishNow(event)
+    }
+
+    // As `publish`, but at once, even inside a transaction.
+    pub fun publishNow(event: T) {
         let all = handlers.all()
         let tally = handlers
         let scope = TaskScope.current
@@ -141,6 +157,55 @@ pub shared class Topic<T>() {
     }
 }
 
+// Events published inside a transaction (24.6), held until it ends.
+// A transaction makes one with `holding`, then gives it to `deliverHeld`
+// once it commits, or to `dropHeld` once it rolls back. Once it is over,
+// it takes nothing more: a task the transaction started that publishes
+// later delivers at once.
+pub shared class Held() {
+    var waiting: List<shared () -> Unit> = []
+    var open = true
+
+    // Keeps `deliver` for later; false once the transaction is over.
+    internal fun add(deliver: shared () -> Unit): Bool {
+        if not open {
+            return false
+        }
+        waiting.add(deliver)
+        return true
+    }
+
+    // What is held, closing it.
+    internal fun take(): List<shared () -> Unit> {
+        open = false
+        let out = waiting
+        waiting = []
+        return out
+    }
+
+    // How many events wait.
+    pub get count: Int = waiting.count
+}
+
+lazy let heldKey: ContextKey<Held> = ContextKey<Held>()
+
+// Runs `body` with the events that `publish` is given in it, on this
+// fiber and the tasks it starts, kept in `held`.
+pub fun holding<R>(held: Held, body: () -> R): R = heldKey.with(held, body)
+
+// Publishes what `held` kept, in the order it was published, outside any
+// lock: the transaction committed.
+pub fun deliverHeld(held: Held) {
+    for deliver in held.take() {
+        deliver()
+    }
+}
+
+// Forgets what `held` kept: the transaction rolled back.
+pub fun dropHeld(held: Held) {
+    _ = held.take()
+}
+
 // The program's topics, one per event type, for `@On` handlers and
 // `events.publish`. Topics of every type are kept as `Topic<Unit>`: a
 // topic's layout does not depend on its event type.
@@ -188,9 +253,14 @@ pub fun topic<T>(): Topic<T> = bus.topic<T>(__typeKey<T>())
 
 // Runs every handler of events of `event`'s type (its `@On` functions and
 // the subscribers of `topic<T>()`) on its own fiber, in the current task
-// scope, and returns at once.
+// scope, and returns at once; inside a transaction, once it commits.
 pub fun publish<T>(event: T) {
     topic<T>().publish(event)
+}
+
+// As `publish`, but at once, even inside a transaction.
+pub fun publishNow<T>(event: T) {
+    topic<T>().publishNow(event)
 }
 
 // As `publish`, but returns when every handler has finished, with the

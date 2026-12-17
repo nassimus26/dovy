@@ -410,7 +410,7 @@ fn foreign_import(
         python_import(cx, file, f, range);
         return;
     }
-    if f.lang != "c" && f.lang != "openapi" && f.lang != "proto" {
+    if f.lang != "c" && f.lang != "openapi" && f.lang != "proto" && f.lang != "go" {
         let what = match f.lang.as_str() {
             "java" => "Java",
             "js" => "JavaScript",
@@ -421,7 +421,7 @@ fn foreign_import(
                     file,
                     range,
                     format!("Dovy does not import from `{}`", f.lang),
-                    Some("the languages are `c`, `cpp`, `py`, `java`, `rust` and `js` (chapter 15), and schemas are imported with `openapi` and `proto` (chapter 18.8)".into()),
+                    Some("the languages are `c`, `cpp`, `go`, `py`, `java`, `rust` and `js` (chapter 15), and schemas are imported with `openapi` and `proto` (chapter 18.8)".into()),
                 );
                 return;
             }
@@ -450,6 +450,8 @@ fn foreign_import(
                             format!("the C header \"{}\"", f.target)
                         } else if f.lang == "proto" {
                             format!("the Protocol Buffers file \"{}\"", f.target)
+                        } else if f.lang == "go" {
+                            format!("the Go package \"{}\"", f.target)
                         } else {
                             format!("the OpenAPI document \"{}\"", f.target)
                         },
@@ -471,6 +473,12 @@ fn foreign_import(
             f.target_range,
             format!("the Protocol Buffers file `{}` was not read", f.target),
             Some("`import proto` is compiled by the `dovy` command, which reads the file".into()),
+        ),
+        None if f.lang == "go" => cx.error(
+            file,
+            f.target_range,
+            format!("the Go package `{}` was not read", f.target),
+            Some("`import go` is compiled by the `dovy` command, which reads the package with the Go toolchain".into()),
         ),
         None if f.lang == "openapi" => cx.error(
             file,
