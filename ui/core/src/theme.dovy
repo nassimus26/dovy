@@ -96,6 +96,9 @@ pub value Theme(
 }
 
 // The name ambient values of `T` are kept under.
+// The name a provided theme is kept under among the ambient values.
+internal const THEME_KEY: String = "Theme"
+
 internal fun ambientName<T>(): String {
     comptime if T.name == "" {
         fail("a type without a name")
@@ -112,6 +115,7 @@ pub fun provide<T>(value: T, content: () -> Unit) {
     }
     let w = currentWindow.get() ?? fail("`provide` is called outside a component")
     let st = state(value)
+    st.provided = true
     st.provideValue(value)
     let saved = w.ambients
     w.ambients[T.name] = st
@@ -155,9 +159,11 @@ extend Window {
         needsLayout = true
     }
 
-    internal fun palette(): Palette = themeState.peek().palette
+    internal fun palette(): Palette = themeNow().palette
 
-    internal fun themeNow(): Theme = themeState.peek()
+    // The theme in force where painting is: one provided around the
+    // element being painted (`provide(Theme.dark) { }`), or the window's.
+    internal fun themeNow(): Theme = paintTheme ?? themeState.peek()
 }
 
 /// Shows `fallback` in place of `content` when building `content` fails

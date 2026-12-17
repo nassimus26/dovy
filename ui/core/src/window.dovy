@@ -69,6 +69,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // The modifier waiting for the first element emitted into
     // `rootParent`: a component's root (30.2).
     internal var rootMods: Modifier? = null
+    // The theme provided around an element, for the elements built under
+    // a `provide(theme) { }`, and the one in force while painting.
+    internal var elTheme: Map<u32, State<Theme>> = [:]
+    internal var paintTheme: Theme? = null
     internal var rootParent: u32 = 0
     // Whether the last frame drawn holds a spinner, which turns with time.
     internal var spinning: Bool = false
@@ -303,6 +307,13 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         } else {
             setMods(e, m)
         }
+        let provided = ambients[THEME_KEY]
+        let st = if provided != null then provided as? State<Theme> else null
+        if st != null and st.provided {
+            elTheme[e] = st
+        } else if not elTheme.isEmpty {
+            elTheme.remove(e)
+        }
         lastEmitted = e
         return e
     }
@@ -396,6 +407,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
             c = nx
         }
         arena.detach(e)
+        if not elTheme.isEmpty {
+            elTheme.remove(e)
+        }
         if e == focusedEl {
             removedFocus = true
             focusedEl = 0
