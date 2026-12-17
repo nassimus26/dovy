@@ -9,7 +9,9 @@
 // A command: `arity` counts the name, negative for "at least"; the keys
 // are the arguments from `first` to `last` (negative from the end) by
 // `step`, or found by `keysOf` when the flags say `movablekeys`.
-pub value CommandSpec(pub name: String, pub arity: Int, pub flags: String, pub first: Int, pub last: Int, pub step: Int, pub flagList: List<String> = [], pub writes: Bool = false, pub blocking: Bool = false, pub denyoom: Bool = false, pub movable: Bool = false) {
+// A class, not a value: the hot path passes one reference around instead
+// of retaining each of its fields on every copy.
+pub shared class CommandSpec(pub name: String, pub arity: Int, pub flags: String, pub first: Int, pub last: Int, pub step: Int, pub flagList: List<String> = [], pub writes: Bool = false, pub blocking: Bool = false, pub denyoom: Bool = false, pub movable: Bool = false, pub skipSlowlog: Bool = false, pub connection: Bool = false, pub number: Int = -1, pub storesStrings: Bool = false, pub countsHits: Bool = false) {
     pub fun has(flag: String): Bool = if flagList.isEmpty { flags.split(",").contains(flag) } else { flagList.contains(flag) }
 
     pub get isWrite: Bool = if flagList.isEmpty { has("write") } else { writes }
@@ -264,9 +266,11 @@ lazy let commandIndex: Map<String, CommandSpec> = indexCommands()
 
 fun indexCommands(): Map<String, CommandSpec> {
     var m: Map<String, CommandSpec> = Map()
+    var n = 0
     for c in commandTable() {
         let list = c.flags.split(",")
-        m[c.name] = c.copy(flagList = list, writes = list.contains("write"), blocking = list.contains("blocking"), denyoom = list.contains("denyoom"), movable = list.contains("movablekeys"))
+        m[c.name] = CommandSpec(c.name, c.arity, c.flags, c.first, c.last, c.step, flagList = list, writes = list.contains("write"), blocking = list.contains("blocking"), denyoom = list.contains("denyoom"), movable = list.contains("movablekeys"), skipSlowlog = list.contains("skip_slowlog"), connection = isConnectionCommand(c.name), number = n, storesStrings = ["set", "setnx", "setex", "psetex", "getset", "mset", "msetnx"].contains(c.name), countsHits = ["get", "hget", "getex", "getdel"].contains(c.name))
+        n += 1
     }
     return m
 }
