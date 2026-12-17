@@ -25,6 +25,7 @@ internal const K_DIALOG: u16 = 17
 internal const K_LAZY: u16 = 18
 internal const K_LAZY_ITEM: u16 = 19
 internal const K_CONTROL: u16 = 20
+internal const K_POPUP: u16 = 21
 
 internal fun kindName(k: u16): String = match k {
     K_ROOT      -> "Window"
@@ -47,6 +48,7 @@ internal fun kindName(k: u16): String = match k {
     K_LAZY      -> "Lazy"
     K_LAZY_ITEM -> "LazyItem"
     K_CONTROL   -> "Control"
+    K_POPUP     -> "Popup"
     else        -> "?"
 }
 
@@ -94,7 +96,22 @@ internal class FieldProps(
     internal var label: String,
     internal var secure: Bool,
     internal var enabled: Bool,
-) {}
+) {
+    // Editing (editing.dovy): positions in characters.
+    internal var caret: Int = 0
+    internal var anchor: Int = 0
+    // The text the caret was last placed in.
+    internal var seen: String = ""
+    internal var composing: String = ""
+    internal var multiline: Bool = false
+    internal var rows: Int = 1
+    internal var scrollX: f32 = 0
+    internal var scrollLine: Int = 0
+    internal var onSubmit: (() -> Unit)? = null
+    internal var undo: List<Undo> = []
+    internal var redo: List<Undo> = []
+    internal var lastTyping: Bool = false
+}
 
 internal class CheckProps(
     internal var value: State<Bool>,

@@ -63,6 +63,7 @@ test "cut, copy and paste between text fields through the clipboard" {
     screen.pressKeys(Mod + Key.V)
     screen.pressKeys(Mod + Key.V)
     expect(screen.find(byLabel("To"))).toHaveText("AdaAda")
+    screen.pressKeys(Mod + Key.A)
     screen.pressKeys(Mod + Key.X)
     expect(screen.find(byLabel("To"))).toHaveText("")
     screen.find(byLabel("Pin")).focus()

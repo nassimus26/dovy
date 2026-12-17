@@ -1112,19 +1112,42 @@ that compares their dumps.
    Cross-package pitfall: `extend Window { }` members are not visible
    from another package, so shell-facing API is class members of
    Window (`send`, `drawn`, `frameCount`, `elementAt`). Roadmap 5.5 =
-   23% (row 4 shells 12%, row 6 40%). Also in: `Reach.Scroll`
+   23% then (row 4 shells 12%, row 6 40%). Also in: `Reach.Scroll`
    (query.dovy `reaching`, lazy.dovy `reachByScroll`; test actions use
    it by default), `window.clipboard` (trait `Clipboard`,
    `MemoryClipboard`; Mod+X/C/V in text fields) and the X11 clipboard
    (`ui/shell-linux/src/clipboard.dovy`, tested against `xclip`; apt
-   xclip). Typed handles need compiler work: a function and a type may
+   xclip). 17 Dec (thread "Finish Dovy-UI", branch
+   claude/project-thread-tdyptf): real text and a modern look. `ttf.dovy`
+   reads TrueType (cmap 4/12, glyf simple+composite, hmtx, GPOS pair
+   kerning incl. extension lookups, old kern); `raster.dovy` is an exact
+   signed-area coverage rasterizer (Path: lines, quads, round rects,
+   circles); `typeface.dovy` bundles Inter Regular/SemiBold (subset, OFL,
+   `ui/core/fonts/`, embedded with `embedBytes`), caches glyph masks at
+   quarter-pixel pens, `addFont` for other scripts, `textWidth` measures
+   as drawn. New Ops: Text, Round, RoundStroke, Shadow, Polygon, Icon,
+   Picture; `rasterize(scale)` for HiDPI. `editing.dovy`: caret,
+   selection, IME composition, word moves, undo/redo, drag select,
+   `TextArea`. `overlays.dovy`: `Select`, `MenuButton`/`MenuItem`/
+   `MenuDivider` in popups (K_POPUP, laid out after the tree), tooltips
+   (`Modifier.tooltip`, 500ms hover), `toast()`, `window.tick(d)`.
+   `widgets.dovy`: Card, Divider, Badge, Avatar, Spinner, Icon (30
+   `Icons`), Picture. `table.dovy`: `DataTable<T,K>` with `TableColumn`
+   (sort by header, End align, selection, onOpen) over LazyColumn. Shell:
+   scale from DOVY_UI_SCALE/GDK_SCALE/Xft.dpi, XIM input method, hover,
+   caret blink, real clock. Embedded files may now come from anywhere in
+   the source's package (nearest dovy.toml), so a dependency embeds its
+   own assets (project.rs `embeds`, unit.dovy `embedLines`). Control
+   style bytes: controls <7, popups 7-10, widgets 20-25, table 30-31.
+   Roadmap 5.5 = 30%. Typed handles need compiler work: a function and a type may
    not share a name in a package today ("declared twice"), so each
    `@View F` declaring a handle type `F` (spec 30.2) must be added to
    name resolution in both compilers. Left, in order: typed handles
    (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time checks of
-   30.11 (M2 rest), Wayland,
-   IME/clipboard/menus and AT-SPI for the Linux shell, text shaping,
-   then GPU rendering (needs hardware the cloud lacks).
+   30.11 (M2 rest), Wayland, AT-SPI for the Linux shell, Windows and
+   macOS shells, complex-script shaping (HarfBuzz-like), DatePicker and
+   navigation widgets, docs/tutorial chapter and a showcase app, then
+   GPU rendering (needs hardware the cloud lacks).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

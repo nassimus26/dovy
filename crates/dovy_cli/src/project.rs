@@ -983,7 +983,9 @@ pub fn create(dir: &Path) -> Result<(), String> {
 
 /// The files the unit's sources embed (`embed("path")`, chapter 13.4), by
 /// each source's index and the path as written. A path is read from the
-/// source's own directory, and must stay inside the project.
+/// source's own directory, and must stay inside the package that holds
+/// the source (the nearest directory above it with a `dovy.toml`, so a
+/// dependency embeds its own files), or inside the project.
 pub fn embeds(unit: &Unit) -> std::collections::HashMap<(usize, String), Result<Vec<u8>, String>> {
     let mut out = std::collections::HashMap::new();
     let inside = unit.root.as_ref().and_then(|r| r.canonicalize().ok());
@@ -996,7 +998,12 @@ pub fn embeds(unit: &Unit) -> std::collections::HashMap<(usize, String), Result<
             let read = match base.join(&path).canonicalize() {
                 Err(e) => Err(format!("{e}")),
                 Ok(full) => {
-                    let limit = inside.clone().or_else(|| base.canonicalize().ok());
+                    // In a project, a dependency's file reads inside its
+                    // own package; a single file reads beside itself.
+                    let package = inside.as_ref().and_then(|_| base.canonicalize().ok()).and_then(|b| {
+                        b.ancestors().find(|d| d.join("dovy.toml").is_file()).map(Path::to_path_buf)
+                    });
+                    let limit = package.or_else(|| inside.clone()).or_else(|| base.canonicalize().ok());
                     if limit.is_some_and(|l| !full.starts_with(&l)) {
                         Err("it is outside the project".to_string())
                     } else {

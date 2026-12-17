@@ -86,10 +86,12 @@ test "hide takes an element out of layout and the Tab order, and keeps it findab
     }
     screen.find(byLabel("A")).hide()
     expect(screen.find(byLabel("A"))).toBeHidden()
-    expect(screen.find(byLabel("B"))).toHaveBounds(0, 0, 39, 36)
+    let a = textWidth("A", 14, Weight.SemiBold).ceil() + 32
+    let b = textWidth("B", 14, Weight.SemiBold).ceil() + 32
+    expect(screen.find(byLabel("B"))).toHaveBounds(0, 0, b, 36)
     assert(screen.tabOrder().labels() == ["B"])
     screen.find(byLabel("A")).reveal()
-    expect(screen.find(byLabel("B"))).toHaveBounds(39, 0, 39, 36)
+    expect(screen.find(byLabel("B"))).toHaveBounds(a, 0, b, 36)
 }
 
 test "a handle follows its element's identity across a rebuild, and is null once it is gone" {
@@ -139,5 +141,5 @@ test "bounds are known after layout, in the window's coordinates" {
         }
     }
     let b = (screen.find(byId("t")).first() ?? fail("not found")).bounds
-    assert(b.x == 10 and b.y == 10 and b.w == 35)
+    assert(b.x == 10 and b.y == 10 and b.w == wide("hello"))
 }
