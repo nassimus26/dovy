@@ -36,9 +36,20 @@ dovy-cache --port 6379 --node-id 1 --cluster 127.0.0.1:7379 --nodes 1 --replicas
 
 Every write is then synced to disk before it is acknowledged, like Redis's `appendfsync always`. Started without `--node-id`, a server keeps its data in memory only.
 
+## When writes reach the disk
+
+`--appendfsync` chooses, as Redis's option of that name does:
+
+| Value | What it means |
+|---|---|
+| `always` (the default) | A write is synced to disk on a majority of its group's replicas before it is answered |
+| `everysec` | A write is written at once and synced every second. A crash of the process, or of any minority of the nodes, loses nothing, since the other replicas hold the write; a power cut of every replica at once may lose the last second |
+| `no` | Synced when the system flushes its buffers |
+
+With `everysec` and `no`, a group's log is still synced whenever its term changes (its votes), and every log is synced when the node stops. `CacheOptions.fsync` is the same setting for a node started from a program.
+
 ## Not yet
 
-- **Syncing once a second.** Every acknowledged write is on disk today; a mode that syncs once a second, like Redis's default `appendfsync everysec`, trading the last second of writes for speed, is not there yet.
 - **Snapshots in the background.** The copy of a group's keys holds the store's lock while it is made.
 
 ## Why the Raft log and not an append-only file

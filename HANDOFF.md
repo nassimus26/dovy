@@ -1228,13 +1228,39 @@ that compares their dumps.
    without the store lock; Interp.step sleeps 0 ms every 65536 steps so
    other fibers run, since the runtime does not preempt), SLOWLOG,
    COMMAND key specs (src/key_specs.dovy, generated from Redis 7.4's
-   src/commands/*.json), GETKEYSANDFLAGS, ROLE. Left, in order:
-   `cache.invalidate(f)` (needs a registry from a @Cached function to
-   its cache, in std/cache and both compilers), another client's suite
-   (ioredis cloned in /tmp/ior; auto mode blocked running it, asked
-   Nassim),
-   a sync-once-a-second mode for `--dir`, faster writes (runtime
-   wake-ups dominate; the Stream lane works on fiber switching).
+   src/commands/*.json), GETKEYSANDFLAGS, ROLE.
+   17 Dec (thread "Finish Dovy-Cache", 5.2 at 99%): `cache.invalidate(f)`
+   (std/cache: `KeptCaches` by qualified name, `storeKey` puts the
+   function's generation from the store in every key, `invalidate` writes a
+   new generation into every registered store; new prelude parameter
+   annotation `@FunctionName`, filled in check.rs `fill_function_name` and
+   checker.dovy `fillFunctionNames`; dovyc's `target.qualifiedName` now has
+   the package as Rust's; tests run/ and errors/cache_invalidate). ioredis
+   5.11.1 (clone tag v5.11.1 to /tmp/ior, `npm install`, a dovy-cache on
+   6379, `TS_NODE_TRANSPILE_ONLY=true NODE_ENV=test npx mocha
+   --no-experimental-strip-types "test/helpers/*.ts" "test/unit/**/*.ts"
+   "test/functional/**/*.ts"`): 620 pass, 0 fail; cluster suite
+   (`test/cluster/**/*.ts`, three nodes on 3000-3002, cluster ports
+   4000-4002): 14 of 17, the rest expect replica-only nodes 3003-3005.
+   Fixed on the way: `waitFor` keeps reading a blocked client so a hangup
+   after pipelined commands frees it without an answer; MONITOR shows
+   commands that fail when run (`refusedBeforeRunning` in resp.dovy);
+   PUBLISH crosses nodes (`PublishRelay`, a queue and fiber per peer, mesh
+   entry `cache.publish`); SSUBSCRIBE/SPUBLISH route by slot; PUBLISH in
+   MULTI on a cluster; `CLUSTER SETSLOT` (NODE moves the slot via
+   MOVESLOTS and waits). Production: `--metrics-port` (prometheus.dovy,
+   read at scrape time via `Store.infoQuietly`), `--appendfsync
+   always|everysec|no` (std `RaftService.start(syncEvery)` + `SyncAll`,
+   logs synced on stop), SIGTERM -> `CacheServer.shutdown()` ->
+   `CacheLink.handOff` (leaders, metadata included, moved before close),
+   `cache/tests/rolling_restart.py` (three processes, redis-py writer; give
+   each node the OTHER nodes as `--seeds`: a node whose only seed is itself
+   does not find the cluster again), cache/docs/operations.md. Left, in
+   order: replica-only nodes (a node that keeps replicas and leads nothing,
+   for ioredis's last 3 cluster tests and dedicated read replicas), a
+   mixed-release cluster during an upgrade, Sentinel and PSYNC, `SCAN`
+   across nodes, rerun redis-py's suite after the pub/sub changes, faster
+   writes (runtime wake-ups dominate).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws

@@ -68,6 +68,16 @@ pub fun isError(r: Reply): Bool = match r {
     else -> false
 }
 
+// Whether `r` is an error given before the command ran (unknown command,
+// arity, authentication, permissions, routing in a cluster, memory,
+// loading): MONITOR does not show those, as Redis feeds its monitors only
+// from commands it called. Errors a command itself answers (NOSCRIPT,
+// WRONGTYPE, a syntax error in its arguments) are shown.
+pub fun refusedBeforeRunning(r: Reply): Bool = match r {
+    Error(m) -> m.startsWith("ERR unknown command") or m.startsWith("ERR unknown subcommand") or m.startsWith("ERR wrong number of arguments") or m.startsWith("NOAUTH") or m.startsWith("NOPERM") or m.startsWith("WRONGPASS") or m.startsWith("MOVED") or m.startsWith("ASK ") or m.startsWith("CROSSSLOT") or m.startsWith("CLUSTERDOWN") or m.startsWith("TRYAGAIN") or m.startsWith("OOM") or m.startsWith("READONLY") or m.startsWith("LOADING") or m.startsWith("MISCONF") or m.startsWith("EXECABORT") or m.startsWith("BUSY") or m.startsWith("NOREPLICAS")
+    else -> false
+}
+
 // Writes `r` in RESP2 (`proto` 2) or RESP3 (`proto` 3).
 pub fun encode(out: ByteBuffer, r: Reply, proto: Int) {
     match r {

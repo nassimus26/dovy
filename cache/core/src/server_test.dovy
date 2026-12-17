@@ -474,3 +474,57 @@ test "TLS: clients connect with TLS 1.3, and a subscriber gets what others publi
     conn.close()
     s.close()
 }
+
+test "a blocked client that pipelines more and hangs up is freed without an answer; MONITOR shows commands that fail when run" {
+    let s = started()
+    let c = connect(s)
+    let raw = TcpStream.connect("127.0.0.1", s.port).ok() ?? fail("connect")
+    // BLPOP blocks; the SET behind it waits; then the client half-closes.
+    _ = raw.write(request(["BLPOP", "nothing", "0"]) + request(["SET", "after", "1"]))
+    sleep(100ms)
+    assert c.call(["INFO", "clients"]).contains("blocked_clients:1")
+    _ = raw.shutdownWrite()
+    var freed = false
+    for _ in 0..<200 {
+        if c.call(["INFO", "clients"]).contains("blocked_clients:0") {
+            freed = true
+            break
+        }
+        sleep(10ms)
+    }
+    assert freed
+    // Nothing was answered, and the server closed its side.
+    let rest = raw.read(65536).ok() ?? Bytes.empty()
+    assert rest.count == 0
+    raw.close()
+
+    let m = connect(s)
+    assert m.call(["MONITOR"]) == "OK"
+    assert c.call(["EVALSHA", "0000000000000000000000000000000000000000", "0"]).startsWith("(error) NOSCRIPT")
+    assert c.call(["NOSUCHCOMMAND"]).startsWith("(error) ERR unknown command")
+    assert c.call(["PING"]) == "PONG"
+    let first = showReply(m.next())
+    assert first.contains("\"EVALSHA\""), "monitor showed: $first"
+    assert showReply(m.next()).contains("\"PING\"")
+    s.close()
+}
+
+test "the figures Prometheus scrapes: INFO's, command by command, without counting the scrape" {
+    let s = started()
+    let c = connect(s)
+    assert c.call(["SET", "a", "1"]) == "OK"
+    assert c.call(["GET", "a"]) == "\"1\""
+    assert c.call(["GET", "b"]) == "(nil)"
+    _ = c.call(["NOSUCH"])
+    let text = prometheusText(s)
+    assert text.contains("dovy_cache_up 1\n")
+    assert text.contains("# TYPE dovy_cache_commands_total counter\n")
+    assert text.contains("dovy_cache_commands_total{cmd=\"get\"} 2\n")
+    assert text.contains("dovy_cache_keyspace_hits_total 1\n")
+    assert text.contains("dovy_cache_keyspace_misses_total 1\n")
+    assert text.contains("dovy_cache_db_keys{db=\"db0\"} 1\n")
+    assert text.contains("dovy_cache_connected_clients 1\n")
+    assert not text.contains("cmd=\"info\"")
+    assert not text.contains("dovy_cache_cluster_state")
+    s.close()
+}

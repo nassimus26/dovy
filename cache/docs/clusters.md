@@ -54,6 +54,7 @@ A write that meets a slot during its move waits until the move ends, then goes t
 | `CLUSTER MOVESLOTSRANGE group start end [start end ...]` | The same, by ranges |
 | `CLUSTER REBALANCE` | Spreads the slots evenly over the groups |
 | `CLUSTER GROUPS` | Each group, how many slots it owns, and its leader |
+| `CLUSTER SETSLOT slot NODE node-id` | Redis's way, as `redis-cli --cluster reshard` and client tests drive it: moves the slot, with its keys, to a group the node leads, and answers once clients are sent there. `IMPORTING`, `MIGRATING` and `STABLE` check their arguments and answer `OK`: the move above carries the keys itself, so there is nothing to prepare and no `MIGRATE` to run |
 
 `CLUSTER INFO` shows `cluster_slots_migrating` while a move is under way.
 
@@ -73,13 +74,17 @@ A Redis node is a primary or a replica, never both, and clients keep one role pe
 
 After `READONLY`, a node answers reads of every slot whose group it keeps a replica of, as a Redis replica does, and `DBSIZE`, `KEYS` and `SCAN` see every group it keeps. A client that sends `READONLY` to any node can spread its reads; clients that pick replicas from `CLUSTER SLOTS` (redis-py's `read_from_replicas`, Lettuce's `ReadFrom.REPLICA`) do so only for the nodes listed as replicas. A replica may be a moment behind its leader; writes still get `MOVED` to the leader, and `READWRITE` sends reads back there too.
 
+## Pub/sub
+
+`PUBLISH` on any node reaches the subscribers of every node, as in Redis Cluster: each node passes its messages on to every other node, in the order they were published, through a queue per node, so a slow or lost node delays no other (a queue that fills while its node is away drops what does not fit, as Redis drops a lost bus link's backlog). Its answer counts the receivers on the node it was sent to, as Redis Cluster's does. Shard channels live with their slot: `SSUBSCRIBE` and `SPUBLISH` go to the leader of the channel's slot and get `MOVED` elsewhere, and the channels of one `SSUBSCRIBE` must share a slot (`CROSSSLOT`). Tested by `cluster_test.dovy` and ioredis's cluster suite.
+
 ## Tested under faults
 
 `cache/core/src/sim_test.dovy` runs a three-node cluster inside one process on the simulated network and disks of `cluster.simulate`: messages dropped and delayed, writes torn by a crash. Two clients write while a node is cut off and healed; the node then crashes and a new node takes its place, and the cluster moves its replicas over; then another node crashes and restarts from what its disk kept. Every write a client was told succeeded must read back, the shared list must hold each value at most once and on every replica alike, and a run with the same seed must give the same result. Eight seeds run with the tests; 230 seeds ran clean on 2026-12-16. The runs found two bugs, fixed: a group's new log directory was not yet durable in its parent when a crash came, and a metadata leader that had never seen a dead node did not replace it.
 
 ## Not yet
 
-- `cache.invalidate(f)` across the nodes of a cluster.
+- Sentinel, and replication to a stock Redis replica (`PSYNC`).
 
 ---
 
