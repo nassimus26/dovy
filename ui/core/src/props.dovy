@@ -94,7 +94,22 @@ internal class FieldProps(
     internal var label: String,
     internal var secure: Bool,
     internal var enabled: Bool,
-) {}
+) {
+    // Editing (editing.dovy): positions in characters.
+    internal var caret: Int = 0
+    internal var anchor: Int = 0
+    // The text the caret was last placed in.
+    internal var seen: String = ""
+    internal var composing: String = ""
+    internal var multiline: Bool = false
+    internal var rows: Int = 1
+    internal var scrollX: f32 = 0
+    internal var scrollLine: Int = 0
+    internal var onSubmit: (() -> Unit)? = null
+    internal var undo: List<Undo> = []
+    internal var redo: List<Undo> = []
+    internal var lastTyping: Bool = false
+}
 
 internal class CheckProps(
     internal var value: State<Bool>,

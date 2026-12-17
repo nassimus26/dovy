@@ -107,29 +107,7 @@ extend Window {
                 Op.Text(b.x + ((b.w - s.w) / 2).floor(), b.y + ((b.h - s.h) / 2).floor(), label, 14, Weight.SemiBold, ink),
             )
         } else if k == K_FIELD {
-            let p = fields.get(arena.props[Int(e)])
-            let focused = focusedEl == e
-            ops.add(Op.Round(b, radius, if enabled then pal.paper else pal.surface))
-            ops.add(
-                Op.RoundStroke(
-                    b,
-                    radius,
-                    if focused then pal.accent else if enabled then pal.line else pal.surface,
-                    if focused then 2 else 1,
-                ),
-            )
-            let v = p.value.peek()
-            let shown =
-                if v.isEmpty then p.label else if p.secure then "\u{2022}".repeat(v.charCount()) else v
-            let textY = b.y + ((b.h - 17.5) / 2).floor()
-            ops.add(Op.Clip(Rect(b.x + 2, b.y + 2, b.w - 4, b.h - 4)))
-            ops.add(Op.Glyphs(b.x + 12, textY, shown, 14, if v.isEmpty then pal.muted else pal.ink))
-            if focused and caretOn {
-                let before = if p.secure then "\u{2022}".repeat(v.charCount()) else v
-                let cx = b.x + 12 + textWidth(before, 14, Weight.Regular).round()
-                ops.add(Op.Fill(Rect(cx, textY + 1, 1.5, 15.5), pal.accent))
-            }
-            ops.add(Op.Unclip)
+            self.paintField(e, b, &ops)
         } else if k == K_CHECK {
             let p = checks.get(arena.props[Int(e)])
             let box = Rect(b.x + 3, b.y + ((b.h - 18) / 2).floor(), 18, 18)

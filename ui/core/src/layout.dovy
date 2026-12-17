@@ -101,7 +101,10 @@ extend Window {
     internal fun measureKind(e: u32, c: Constraints): Size = match arena.kind[Int(e)] {
         K_TEXT     -> measureText(e, c)
         K_BUTTON   -> measureButton(e, c)
-        K_FIELD    -> Size(c.clampW(200), c.clampH(40))
+        K_FIELD    -> {
+            let p = fields.get(arena.props[Int(e)])
+            if p.multiline then Size(c.clampW(240), c.clampH(f32(p.rows) * 17.5 + 20)) else Size(c.clampW(200), c.clampH(40))
+        }
         K_CHECK    -> measureCheck(e, c)
         K_CONTROL  -> self.measureControl(e, c)
         K_ROW      -> measureLine(e, c, true)

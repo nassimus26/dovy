@@ -14,6 +14,9 @@ pub enum InputEvent {
     Wheel(x: f32, y: f32, dy: f32)
     KeyDown(key: Key, mods: KeyMods)
     TextInput(text: String)
+    /// The input method's composition, shown at the caret until it is
+    /// committed by `TextInput`; empty when it is cancelled.
+    Compose(text: String)
     Resize(width: f32, height: f32)
 }
 
@@ -36,6 +39,9 @@ extend Window {
                     if isFocusable(t) {
                         focusElement(t, false)
                     }
+                    if arena.kind[Int(t)] == K_FIELD {
+                        self.fieldPointer(t, x, y, false)
+                    }
                     self.dragTo(t, x)
                 }
             }
@@ -46,6 +52,9 @@ extend Window {
                     repaints += 1
                 }
                 if pressed != 0 {
+                    if arena.kind[Int(pressed)] == K_FIELD {
+                        self.fieldPointer(pressed, x, y, true)
+                    }
                     self.dragTo(pressed, x)
                 }
             }
@@ -70,13 +79,8 @@ extend Window {
                 }
             }
             KeyDown(key, mods) -> pressShortcut(Shortcut(key, mods))
-            TextInput(text)    -> {
-                let e = focusedEl
-                if e != 0 and arena.kind[Int(e)] == K_FIELD and isEnabled(e) {
-                    let p = fields.get(arena.props[Int(e)])
-                    p.value.value = p.value.peek() + text
-                }
-            }
+            TextInput(text)    -> self.insertText(focusedEl, text)
+            Compose(text)      -> self.compose(focusedEl, text)
             Resize(w, h)       -> {
                 width = w
                 height = h

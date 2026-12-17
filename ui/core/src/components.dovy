@@ -51,15 +51,33 @@ pub fun Button(
 }
 
 /// A text field bound two ways to `value`: typing writes the state, and
-/// writing the state shows in the field.
+/// writing the state shows in the field. Enter runs `onSubmit` when one
+/// is given.
 pub fun TextField(
     value: State<String>,
     label: String,
     enabled: Bool = true,
     modifier: Modifier = Modifier.NONE,
+    onSubmit: (() -> Unit)? = null,
     @CallSite site: Int = 0,
 ) {
-    field(value, label, false, enabled, modifier, site)
+    let p = field(value, label, false, enabled, modifier, site)
+    p.onSubmit = onSubmit
+}
+
+/// A text field of several lines, `rows` of them shown: Enter starts a
+/// new line, long lines wrap, and the arrows move by line.
+pub fun TextArea(
+    value: State<String>,
+    label: String,
+    rows: Int = 4,
+    enabled: Bool = true,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let p = field(value, label, false, enabled, modifier, site)
+    p.multiline = true
+    p.rows = max(1, rows)
 }
 
 /// A text field whose text is not shown, and is never readable through a
@@ -81,19 +99,21 @@ internal fun field(
     enabled: Bool,
     modifier: Modifier,
     site: Int,
-) {
+): FieldProps {
     let w = win()
     let e = w.emit(K_FIELD, modifier, site)
     let p = w.fields.find(w.arena.props[Int(e)])
-    if p == null {
-        w.arena.props[Int(e)] = w.fields.put(FieldProps(value, label, secure, enabled))
-    } else {
-        p.value = value
-        p.label = label
-        p.secure = secure
-        p.enabled = enabled
-    }
     w.arena.set(e, F_FOCUSABLE, true)
+    if p == null {
+        let np = FieldProps(value, label, secure, enabled)
+        w.arena.props[Int(e)] = w.fields.put(np)
+        return np
+    }
+    p.value = value
+    p.label = label
+    p.secure = secure
+    p.enabled = enabled
+    return p
 }
 
 /// A checkbox bound two ways to `value`.

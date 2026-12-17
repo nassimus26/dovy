@@ -26,6 +26,11 @@ pub class AppWindow(internal var ui: Window) {
     internal var event: Ptr<u8>? = null
     internal var keysym: Ptr<u8>? = null
     internal var chars: Ptr<u8>? = null
+    // The input method (XIM: IBus, Fcitx...) and its context, when the
+    // desktop runs one.
+    internal var im: Ptr<Unit>? = null
+    internal var ic: Ptr<Unit>? = null
+    internal var status: Ptr<u8>? = null
     // The frame on the screen, and its pixels' memory.
     internal var image: Ptr<u8>? = null
     internal var pixels: Ptr<u8>? = null
@@ -54,6 +59,10 @@ pub class AppWindow(internal var ui: Window) {
         unsafe {
             while open and Int(XPending(display)) > 0 {
                 XNextEvent(display, event)
+                // The input method takes the keys it composes with.
+                if Int(XFilterEvent(event, 0)) != 0 {
+                    continue
+                }
                 self.handle(event ?? fail("no event buffer"))
             }
         }
@@ -87,6 +96,14 @@ pub class AppWindow(internal var ui: Window) {
                     XFree(image)
                     free(pixels)
                     image = null
+                }
+                if ic != null {
+                    XDestroyIC(ic)
+                    ic = null
+                }
+                if im != null {
+                    XCloseIM(im)
+                    im = null
                 }
                 XDestroyWindow(display, xid)
                 XCloseDisplay(display)
@@ -143,7 +160,11 @@ pub class AppWindow(internal var ui: Window) {
     }
 
     internal fun key(ev: Ptr<u8>) {
-        let n = unsafe { Int(XLookupString(ev, chars, 32, keysym, null)) }
+        // Through the input method when there is one: it gives UTF-8 text,
+        // composed characters included.
+        let n = unsafe {
+            if ic != null then Int(Xutf8LookupString(ic, ev, chars, 255, keysym, status)) else Int(XLookupString(ev, chars, 255, keysym, null))
+        }
         let sym = u64At(keysym ?? fail("no keysym buffer"), 0)
         let state = u32At(ev, 80)
         let mods =
@@ -331,7 +352,27 @@ pub fun openWindow(
         free(atom)
         app.event = calloc(1, 192)
         app.keysym = calloc(1, 8)
-        app.chars = calloc(1, 32)
+        app.chars = calloc(1, 256)
+        app.status = calloc(1, 8)
+        // The desktop's input method, for composed scripts and dead keys.
+        setlocale(LC_CTYPE, "".toC())
+        XSetLocaleModifiers("".toC())
+        app.im = XOpenIM(d, null, null, null)
+        if app.im != null {
+            app.ic = XCreateIC(
+                app.im,
+                "inputStyle".toC(),
+                XIM_PREEDIT_NOTHING | XIM_STATUS_NOTHING,
+                "clientWindow".toC(),
+                app.xid,
+                "focusWindow".toC(),
+                app.xid,
+                0,
+            )
+            if app.ic != null {
+                XSetICFocus(app.ic)
+            }
+        }
         XMapWindow(d, app.xid)
         XSync(d, 0)
     }

@@ -129,6 +129,8 @@ test "copy and paste go through the X clipboard, to and from other programs" {
     d.control(0x76)
     assert(until(app) { screen.find(byLabel("Name")).first()?.text == "from xclip" })
     d.type("x")
+    // Select everything, then copy it.
+    d.control(0x61)
     d.control(0x63)
     assert(until(app) { screen.find(byLabel("Name")).first()?.text == "from xclipx" })
     app.pump()
