@@ -1272,10 +1272,16 @@ that compares their dumps.
    redis-py (six nodes: 3 + 3 `--replica-only` on 16379-16384, plus a
    single node on 6379 for ioredis's global hooks): 989 pass, 6 fail;
    Sentinel suite `--sentinels=localhost:26379,... --master-service
-   redis-py-test` 53 pass. Left: PSYNC to a stock Redis replica (needs an
-   RDB writer or empty RDB + a command rewrite of the keyspace, then
-   effects of each write), CLUSTER ADDSLOTS/DELSLOTS, faster writes
-   (runtime wake-ups dominate).
+   redis-py-test` 53 pass. PSYNC (single node only): empty RDB, then
+   the keyspace as commands (`Store.startFeed`), then each write
+   (`feedWrite`: verbatim when `sameOnReplica`, else the key's state as
+   MULTI/DEL/rebuild/PEXPIREAT/EXEC; evictions and expiry as DEL; HLL in
+   Redis dense format via `redisDenseHll`). Acks subtract each replica's
+   snapshot bytes (`feedSnapshots`). Trial: redis-server 7.0 with
+   `--replicaof`, script kept as the server_test "a Redis replica
+   attaches with PSYNC...". 5.2 is 100%. Left (not on the roadmap):
+   partial resync, CLUSTER ADDSLOTS/DELSLOTS, faster writes (runtime
+   wake-ups dominate).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws

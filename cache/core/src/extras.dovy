@@ -13,7 +13,31 @@ const HLL_BITS: Int = 14
 const HLL_Q: Int = 50
 const HLL_HEADER: Int = 4
 
-fun isHll(b: Bytes): Bool = b.count == HLL_HEADER + HLL_REGISTERS and b[0] == 0x48 and b[1] == 0x59 and b[2] == 0x4C and b[3] == 0x4C
+internal fun isHll(b: Bytes): Bool = b.count == HLL_HEADER + HLL_REGISTERS and b[0] == 0x48 and b[1] == 0x59 and b[2] == 0x4C and b[3] == 0x4C
+
+// A HyperLogLog in Redis's own dense form, for a Redis replica: a 16-byte
+// header (`HYLL`, dense, a cached count marked stale) and the registers in
+// 6 bits each, least significant bits first.
+pub fun redisDenseHll(b: Bytes): Bytes {
+    var out: List<u8> = [0x48, 0x59, 0x4C, 0x4C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80]
+    for _ in 0..<(HLL_REGISTERS * 6 / 8) {
+        out.add(0)
+    }
+    for i in 0..<HLL_REGISTERS {
+        let v = Int(b[HLL_HEADER + i]) & 63
+        if v == 0 {
+            continue
+        }
+        let bit = i * 6
+        let at = 16 + bit / 8
+        let shift = bit % 8
+        out[at] = u8((Int(out[at]) | (v << shift)) & 255)
+        if shift > 2 {
+            out[at + 1] = u8((Int(out[at + 1]) | (v >> (8 - shift))) & 255)
+        }
+    }
+    return Bytes.of(out)
+}
 
 fun emptyHll(): List<u8> {
     var out: List<u8> = [0x48, 0x59, 0x4C, 0x4C]

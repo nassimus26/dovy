@@ -528,3 +528,73 @@ test "the figures Prometheus scrapes: INFO's, command by command, without counti
     assert not text.contains("dovy_cache_cluster_state")
     s.close()
 }
+
+// Reads the snapshot that follows +FULLRESYNC: `$len`, then len bytes with no CRLF.
+fun takeRdb(c: Client): Int {
+    while true {
+        let end = c.buf.indexOfAny("\n".bytes()) ?? -1
+        if end > 0 {
+            let len = parseInt(c.buf.slice(1, end - 1)) ?? fail("rdb length")
+            if c.buf.count >= end + 1 + len {
+                c.buf = c.buf.drop(end + 1 + len)
+                return len
+            }
+        }
+        let more = c.tcp.read(65536).ok() ?? fail("connection closed")
+        if more.count == 0 {
+            fail("connection closed")
+        }
+        c.buf = c.buf + more
+    }
+    return 0
+}
+
+test "a Redis replica attaches with PSYNC, gets the keyspace, then every write, and is counted by WAIT" {
+    let s = started()
+    let c = connect(s)
+    _ = c.call(["SET", "before", "1"])
+    _ = c.call(["SELECT", "2"])
+    _ = c.call(["RPUSH", "l", "a", "b"])
+    let r = connect(s)
+    assert r.call(["REPLCONF", "listening-port", "7001"]) == "OK"
+    assert r.call(["REPLCONF", "capa", "eof", "capa", "psync2"]) == "OK"
+    _ = r.tcp.write(request(["PSYNC", "?", "-1"]))
+    let full = showReply(r.next())
+    assert full.startsWith("FULLRESYNC ")
+    assert takeRdb(r) == 18
+    // The keyspace arrives as commands, database by database.
+    var seen: List<String> = []
+    while not seen.contains("[SET, before, 1]") or not seen.contains("[RPUSH, l, a, b]") {
+        seen.add(showWords(r.next()))
+    }
+    _ = c.call(["SET", "after", "2"])
+    var live = ""
+    while live != "[SET, after, 2]" {
+        live = showWords(r.next())
+    }
+    let role = c.call(["ROLE"])
+    assert role.contains("7001")
+    assert c.call(["INFO", "replication"]).contains("connected_slaves:1")
+    // WAIT asks the replica for its offset; the replica answers with REPLCONF ACK.
+    let c2 = connect(s)
+    _ = c2.tcp.write(request(["WAIT", "1", "5000"]))
+    var getack = ""
+    while getack != "[REPLCONF, GETACK, *]" {
+        getack = showWords(r.next())
+    }
+    let offset = full.split(" ")[2]
+    _ = r.tcp.write(request(["REPLCONF", "ACK", "${(parseInt(offset.bytes()) ?? 0) + 1000000}"]))
+    assert showReply(c2.next()) == "(integer) 1"
+    r.tcp.close()
+    s.close()
+}
+
+fun showWords(r: Reply): String = match r {
+    Array(items) -> "[" + items.map<String> { replyWord(it) }.join(", ") + "]"
+    else -> showReply(r)
+}
+
+fun replyWord(r: Reply): String = match r {
+    Bulk(b) -> b.decodeUtf8() ?? "?"
+    else -> showReply(r)
+}
