@@ -759,7 +759,19 @@ const PRODUCTS: &[Product] = &[
         groups: &[
             ("Start here", &["overview", "getting-started", "building"]),
             ("Concepts", &["data-models", "transactions", "storage-format"]),
-            ("Guides", &["reactive", "history", "backup-and-restore", "security", "replication", "cross-database-replication", "clusters", "operations"]),
+            (
+                "Guides",
+                &[
+                    "reactive",
+                    "history",
+                    "backup-and-restore",
+                    "security",
+                    "replication",
+                    "cross-database-replication",
+                    "clusters",
+                    "operations",
+                ],
+            ),
             ("Reference", &["sql-reference", "api-reference", "testing", "status"]),
         ],
     },
@@ -805,7 +817,17 @@ const PRODUCTS: &[Product] = &[
         groups: &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["tensors", "automatic-differentiation", "layers-and-models"]),
-            ("Guides", &["training", "memory", "parallel-and-distributed", "classical-machine-learning", "from-pytorch-and-python", "gpu"]),
+            (
+                "Guides",
+                &[
+                    "training",
+                    "memory",
+                    "parallel-and-distributed",
+                    "classical-machine-learning",
+                    "from-pytorch-and-python",
+                    "gpu",
+                ],
+            ),
             ("Reference", &["api-reference", "status"]),
         ],
     },

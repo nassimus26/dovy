@@ -2188,7 +2188,7 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
             ("native", &["--cpu", "native"][..], None),
         ] {
             // A processor without AVX2 cannot run what is built for it.
-            if name.starts_with("v3") && !std::arch::is_x86_feature_detected!("avx2") {
+            if name.starts_with("v3") && !has_avx2() {
                 continue;
             }
             let (a, b) = (lanes("rust", name, more), lanes("dovy", name, more));
@@ -3640,7 +3640,6 @@ fn programs_end_in_order_when_asked() {
         return;
     }
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::os::unix::process::ExitStatusExt;
     use std::process::Stdio;
     let dir = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(dir.path()).unwrap();
@@ -3739,13 +3738,13 @@ fn programs_end_in_order_when_asked() {
         send("TERM", child.id());
         reader.read_to_string(&mut seen).unwrap();
         let status = child.wait().unwrap();
-        assert_eq!(status.signal(), Some(15), "{who} asked twice: {seen}");
+        assert_eq!(signal_of(status), Some(15), "{who} asked twice: {seen}");
         assert_eq!(seen, "true\ntrue\nready\nthe system asked\ntrue\ntrue\ntrue\nhanging\n", "{who}");
         // A program that does not listen ends at the first request.
         let (mut child, mut reader, mut seen) = started(&ending, &["deaf"], "ready");
         send("TERM", child.id());
         reader.read_to_string(&mut seen).unwrap();
-        assert_eq!(child.wait().unwrap().signal(), Some(15), "{who} deaf");
+        assert_eq!(signal_of(child.wait().unwrap()), Some(15), "{who} deaf");
         assert_eq!(seen, "ready\n", "{who}");
 
         // Signals as events: each arrival is told to the fiber that
@@ -4581,4 +4580,30 @@ fn tree_of(dir: &Path) -> Vec<(String, String)> {
     walk(dir, dir, &mut out);
     out.sort();
     out
+}
+
+/// Whether this processor runs code built for x86-64-v3 (AVX2).
+fn has_avx2() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
+/// The signal that ended a process, where the system has signals.
+fn signal_of(status: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
 }

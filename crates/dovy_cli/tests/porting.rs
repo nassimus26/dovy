@@ -36,7 +36,10 @@ fn python_pairs_print_the_same() {
         // only where that library is installed.
         let source = std::fs::read_to_string(&original).unwrap();
         let missing = source.lines().filter_map(|l| l.strip_prefix("# requires: ")).find(|module| {
-            !Command::new(&python).args(["-I", "-c", &format!("import {module}")]).output().is_ok_and(|o| o.status.success())
+            !Command::new(&python)
+                .args(["-I", "-c", &format!("import {module}")])
+                .output()
+                .is_ok_and(|o| o.status.success())
         });
         if let Some(module) = missing {
             eprintln!("skipped {}: no {module}", original.display());
