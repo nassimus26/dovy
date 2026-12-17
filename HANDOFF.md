@@ -1414,7 +1414,15 @@ that compares their dumps.
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
    optax install from PyPI into /opt/torchenv. Dovy wins memory (3-28x
    less than PyTorch) and first step vs JAX; loses training speed (PyTorch
-   3-4x faster) and batch inference (4-8x). Then: LayerNorm backward temporaries, loops/`var`s inside
+   3-4x faster) and batch inference (4-8x). Evening: unsafe
+   `getUnchecked`/`Simd.loadUnchecked` (both compilers) in microRows,
+   micro and dot kernels (packed kernel 51 -> 82 GMAC/s), `Simd.bits`
+   (exp without table/convert), `matmulAdd` (bias in the product),
+   `Layer.backwardParameters`, gathers for transposed packB, TASK_WORK
+   (4M MACs per task): steps 5.0->3.4, 16.7->14.5, 48->36 ms; PyTorch 4
+   threads now 0.29-0.49x. Next for speed: in-place parallel writes
+   (tasks copy their parts back; one core is nearly as fast as four),
+   fusion. Then: LayerNorm backward temporaries, loops/`var`s inside
    branches of @Differentiable code, MLIR and fusion, the `gpu` package
    with CUDA and Metal, genta.
 
