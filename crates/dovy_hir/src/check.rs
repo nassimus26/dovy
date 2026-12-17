@@ -7799,6 +7799,46 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// A `@FunctionName` parameter left out of a call gets the qualified
+    /// name of the function its previous argument names (13.2), as a
+    /// wrapping annotation sees it in `target.qualifiedName`; an argument
+    /// that names no function is an error.
+    fn fill_function_name(&mut self, func: FuncId, i: usize, written: &mut Vec<(usize, ExprId)>, range: TextRange) {
+        let named = written.iter().find(|(k, _)| *k == i - 1).map(|(_, e)| *e).and_then(|e| {
+            let ExprKind::Lambda { body, ref params, .. } = self.body.exprs[e.0 as usize].kind else { return None };
+            let ExprKind::Call { func: f, receiver: None, ref args, .. } = self.body.exprs[body.0 as usize].kind else {
+                return None;
+            };
+            let direct = args.len() == params.len()
+                && args
+                    .iter()
+                    .zip(params)
+                    .all(|((_, a), p)| matches!(self.body.exprs[a.0 as usize].kind, ExprKind::Local(l) if l == *p));
+            direct.then_some(f)
+        });
+        let text = match named {
+            Some(f) => {
+                let def = &self.cx.hir.funcs[f.0 as usize];
+                let name = def.name.strip_suffix("$body").unwrap_or(&def.name).to_string();
+                let pkg = self.cx.pkgs.pkg_of(def.span.file);
+                let pkg = &self.cx.pkgs.names[pkg];
+                if pkg.is_empty() { name } else { format!("{pkg}.{name}") }
+            }
+            None => {
+                let callee = self.cx.hir.funcs[func.0 as usize].name.clone();
+                let prev = self.cx.hir.funcs[func.0 as usize].params[i - 1].name.clone();
+                self.error_help(
+                    range,
+                    format!("`{callee}` takes a function by its name as `{prev}`"),
+                    "name a top-level function there, such as `exchangeRate`, not a lambda or a variable".to_string(),
+                );
+                String::new()
+            }
+        };
+        let e = self.alloc(ExprKind::Lit(Lit::Str(text)), Ty::Str, range);
+        written.push((i, e));
+    }
+
     /// A `@CallSite` parameter left out of a call gets the call's site
     /// (13.2): a number that tells this call apart from every other call
     /// in the same function, the same each time the program is built.
@@ -7807,6 +7847,13 @@ impl<'a> BodyCk<'a> {
     fn fill_call_sites(&mut self, func: FuncId, written: &mut Vec<(usize, ExprId)>, range: TextRange) {
         let n = self.cx.hir.funcs[func.0 as usize].params.len();
         for i in 0..n {
+            if i > 0
+                && !written.iter().any(|(k, _)| *k == i)
+                && self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "FunctionName")
+            {
+                self.fill_function_name(func, i, written, range);
+                continue;
+            }
             let hidden = self.cx.hir.funcs[func.0 as usize].params[i].name == crate::wrap::SITE_PARAM;
             if written.iter().any(|(k, _)| *k == i)
                 || !(hidden || self.cx.hir.has_builtin(crate::Annotated::Param(func, i), "CallSite"))

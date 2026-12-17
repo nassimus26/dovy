@@ -511,9 +511,19 @@ test "@Cached keeps its results in the cluster, shared by every process that use
     assert slowSquare(12) == 144
     assert computed.count() == 4
     assert other.connections() <= 3
-    cache.dropStore("ring")
+    // Invalidating moves the function to a new generation in the cluster:
+    // every process stops reading the old result, which expires.
+    cache.invalidate(slowSquare)
     assert slowSquare(12) == 144
     assert computed.count() == 5
+    assert slowSquare(12) == 144
+    assert computed.count() == 5
+    assert rate("EUR", "USD").ok() == 1.25
+    assert computed.count() == 5
+    assert soon({ d.call(["DBSIZE"]) == "(integer) 4" })
+    cache.dropStore("ring")
+    assert slowSquare(12) == 144
+    assert computed.count() == 6
     disconnect(other)
     _ = c
     closeRing(r)

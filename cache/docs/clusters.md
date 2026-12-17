@@ -79,7 +79,7 @@ After `READONLY`, a node answers reads of every slot whose group it keeps a repl
 
 ## Not yet
 
-- `cache.invalidate(f)` across the nodes of a cluster.
+- Sentinel, and replication to a stock Redis replica (`PSYNC`).
 
 ---
 

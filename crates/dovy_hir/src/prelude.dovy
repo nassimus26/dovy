@@ -5188,6 +5188,13 @@ pub annotation Hidden on Field, Parameter
 /// (30.2).
 pub annotation CallSite on Parameter
 
+/// A `String` parameter, with a default, that a call leaving it out fills
+/// with the qualified name of the function its previous argument names,
+/// as a wrapping annotation sees it (`target.qualifiedName`, 13.6):
+/// `cache.invalidate(exchangeRate)` finds the cache `@Cached` made for
+/// `exchangeRate`. That argument must name a top-level function (13.2).
+pub annotation FunctionName on Parameter
+
 /// What a wrapping annotation (chapter 13.6) knows of the function it
 /// wraps, when the program runs: `target.name` inside `target.wrap { }`.
 pub value WrapTarget(pub name: String, pub qualifiedName: String, pub params: List<String>)
