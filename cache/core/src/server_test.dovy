@@ -508,3 +508,23 @@ test "a blocked client that pipelines more and hangs up is freed without an answ
     assert showReply(m.next()).contains("\"PING\"")
     s.close()
 }
+
+test "the figures Prometheus scrapes: INFO's, command by command, without counting the scrape" {
+    let s = started()
+    let c = connect(s)
+    assert c.call(["SET", "a", "1"]) == "OK"
+    assert c.call(["GET", "a"]) == "\"1\""
+    assert c.call(["GET", "b"]) == "(nil)"
+    _ = c.call(["NOSUCH"])
+    let text = prometheusText(s)
+    assert text.contains("dovy_cache_up 1\n")
+    assert text.contains("# TYPE dovy_cache_commands_total counter\n")
+    assert text.contains("dovy_cache_commands_total{cmd=\"get\"} 2\n")
+    assert text.contains("dovy_cache_keyspace_hits_total 1\n")
+    assert text.contains("dovy_cache_keyspace_misses_total 1\n")
+    assert text.contains("dovy_cache_db_keys{db=\"db0\"} 1\n")
+    assert text.contains("dovy_cache_connected_clients 1\n")
+    assert not text.contains("cmd=\"info\"")
+    assert not text.contains("dovy_cache_cluster_state")
+    s.close()
+}

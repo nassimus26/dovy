@@ -26,7 +26,7 @@ internal fun soon(ready: () -> Bool, tries: Int = 400): Bool {
 
 internal value Ring(nodes: List<Cluster>, servers: List<CacheServer>)
 
-internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Duration = 10s, logs: String? = null, snapshotEvery: Int = 100000) : Ring {
+internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Duration = 10s, logs: String? = null, snapshotEvery: Int = 100000, fsync: String = "always") : Ring {
     let first = cluster.join(ClusterConfig(name = "$name-1", labels = cacheLabels(1))).ok() ?? fail("node 1")
     let seed = "127.0.0.1:${first.node.port}"
     var nodes = [first]
@@ -41,7 +41,7 @@ internal fun ring(name: String, count: Int = 3, replicas: Int = 3, lostAfter: Du
     }
     var servers = List<CacheServer>()
     for i in 0..<count {
-        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas, logs = if logs != null { "$logs/node-${i + 1}" } else { null }, lostAfter = lostAfter, snapshotEvery = snapshotEvery), RaftConfig(seed = i + 1)) {
+        let s = match CacheServer.startCluster(nodes[i], i + 1, peers, CacheOptions(port = 0, replicas = replicas, logs = if logs != null { "$logs/node-${i + 1}" } else { null }, lostAfter = lostAfter, snapshotEvery = snapshotEvery, fsync = fsync), RaftConfig(seed = i + 1)) {
             Ok(s) -> s
             Err(e) -> fail(e.detail)
         }
@@ -339,8 +339,9 @@ test "a cluster restarted from its Raft logs keeps its keys" {
     assert soon({ settledEverywhere(r0) and l1.slots.groupOf(hot) == to })
     assert c.call(["RPUSH", "{q}list", "c"]) == "(integer) 3"
     closeRing(r)
-    // Every node stops; the cluster starts again from the logs alone.
-    let r2 = ring("cache-restart-again", logs = dir)
+    // Every node stops; the cluster starts again from the logs alone (now
+    // synced once a second: a stop syncs what is left).
+    let r2 = ring("cache-restart-again", logs = dir, fsync = "everysec")
     let c2 = Follower(r2)
     for i in 0..<50 {
         assert c2.call(["GET", "key$i"]) == "\"v$i\""
@@ -587,4 +588,37 @@ test "PUBLISH reaches every node's subscribers; shard channels and SETSLOT follo
     assert src.call(["CLUSTER", "SETSLOT", "$slot", "NODE", "0000000000000000000000000000000000000009"]).contains("don't know about node")
     assert src.call(["CLUSTER", "SETSLOT", "99999", "STABLE"]).contains("out of range")
     closeRing(r)
+}
+
+test "a node that stops hands its groups to the others first; its figures are served for Prometheus" {
+    let r = ring("cache-handoff")
+    let c = Follower(r)
+    for i in 0..<20 {
+        assert c.call(["SET", "key$i", "v$i"]) == "OK"
+    }
+    let text = prometheusText(r.servers[0])
+    assert text.contains("dovy_cache_up 1\n")
+    assert text.contains("dovy_cache_cluster_state 1\n")
+    assert text.contains("dovy_cache_cluster_nodes 3\n")
+    assert text.contains("# TYPE dovy_cache_cluster_group_leader gauge")
+    assert text.contains("dovy_cache_cluster_group_keys{group=\"")
+    let l = r.servers[0].link ?? fail("link")
+    assert soon({ l.slots.groups().any({ l.leaderOf(it) == 1 }) })
+    assert l.handOff(10s) == 0
+    for g in l.slots.groups() {
+        assert l.leaderOf(g) != 1
+    }
+    r.servers[0].shutdown()
+    r.nodes[0].close()
+    // The others serve every slot at once: no group waits for an election.
+    let other = Client(TcpStream.connect("127.0.0.1", r.servers[1].port).ok() ?? fail("connect"))
+    assert other.call(["CLUSTER", "INFO"]).contains("cluster_state:ok")
+    let f = Follower(Ring(r.nodes.drop(1), r.servers.drop(1)))
+    for i in 0..<20 {
+        assert f.call(["GET", "key$i"]) == "\"v$i\""
+    }
+    for i in 1..<3 {
+        r.servers[i].close()
+        r.nodes[i].close()
+    }
 }

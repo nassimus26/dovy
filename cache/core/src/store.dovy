@@ -1712,6 +1712,12 @@ pub shared class Store(databases: Int = 16) {
     }
 
     // `INFO [section...]`
+    // `INFO everything` and a database's key count, for Prometheus's
+    // scrapes, which are not commands and are not counted as ones.
+    internal fun infoQuietly(): String = info(["INFO".bytes(), "everything".bytes()], nowMillis())
+
+    internal fun keyCount(db: Int): Int = if db >= 0 and db < dbs.count { dbs[db].count } else { 0 }
+
     fun info(a: List<Bytes>, now: Int): String {
         let wanted = a.drop(1).map { text(it).lower() }
         let all = wanted.count == 0 or wanted.contains("all") or wanted.contains("everything") or wanted.contains("default")

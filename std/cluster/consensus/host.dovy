@@ -48,6 +48,9 @@ pub class RaftHost(pub node: Int, internal config: RaftConfig = RaftConfig()) {
 
     pub fun group(id: Int): Raft? = groups.get(id)
 
+    // The groups this host runs.
+    pub fun ids(): List<Int> = groups.keys.sorted()
+
     // Each group's leader and term as this node knows them.
     pub fun leaders(): List<GroupLeader> {
         var out = List<GroupLeader>()

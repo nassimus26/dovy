@@ -49,7 +49,17 @@ pub value CacheOptions(
     // (0 picks a free one); null serves no TLS.
     pub tls: TlsServerConfig? = null,
     pub tlsPort: Int = 0,
+    // With `logs`: when a write reaches the disk, as Redis's `appendfsync`.
+    // "always": every write is synced on a majority of its replicas before
+    // it is answered. "everysec": written at once, synced every second, so
+    // a power cut of every replica at once loses at most the last second
+    // (a crash of the process or of a minority loses nothing: the other
+    // replicas hold it). "no": synced when the system flushes.
+    pub fsync: String = "always",
 )
+
+// Whether `v` names an fsync policy (`CacheOptions.fsync`).
+pub fun fsyncPolicy(v: String): Bool = v == "always" or v == "everysec" or v == "no"
 
 // Where the cluster's state is, once the node has joined it.
 internal shared class LinkCell() {
@@ -131,7 +141,7 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         store.addScripts(options.scripts)
         let server = CacheServer(listener, store, Hub(), options.host, options.password, tlsListener, options.tls)
         let groups = if options.groups > 0 { options.groups } else { peers.count }
-        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter, options.snapshotEvery) {
+        let link = match startLink(store, server.scope, on, id, peers, groups, options.replicas, config, options.logs, options.join, options.lostAfter, options.snapshotEvery, options.fsync) {
             Ok(l) -> l
             Err(e) -> {
                 listener?.close()
@@ -250,6 +260,17 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
     }
 
     // Stops accepting, closes the connections, and waits for their fibers.
+    // Stops the node in order, for an upgrade or a reboot: in a cluster it
+    // first hands the groups it leads to other nodes (`CacheLink.handOff`),
+    // so clients move on at once instead of waiting for an election.
+    pub fun shutdown(limit: Duration = 5s) {
+        let l = link
+        if l != null {
+            _ = l.handOff(limit)
+        }
+        close()
+    }
+
     pub fun close() {
         if not open.close() {
             return
