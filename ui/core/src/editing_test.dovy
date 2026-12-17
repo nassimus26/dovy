@@ -12,7 +12,9 @@ fun EditorForm(name: State<String>, notes: State<String>, sent: State<Int>) {
     }
 }
 
-fun editor(text: String = "", notes: String = ""): (Screen, State<String>, State<String>, State<Int>) {
+value Edited(screen: Screen, name: State<String>, notes: State<String>, sent: State<Int>)
+
+fun editor(text: String = "", notes: String = ""): Edited {
     var name: State<String>? = null
     var body: State<String>? = null
     var count: State<Int>? = null
@@ -25,11 +27,11 @@ fun editor(text: String = "", notes: String = ""): (Screen, State<String>, State
         count = c
         EditorForm(n, b, c)
     }
-    return (screen, name ?? fail("no state"), body ?? fail("no state"), count ?? fail("no state"))
+    return Edited(screen, name ?? fail("no state"), body ?? fail("no state"), count ?? fail("no state"))
 }
 
 test "a field reached by the keyboard has its text selected, and typing replaces it" {
-    let (screen, name, _, _) = editor("Ada")
+    let Edited(screen, name, _, _) = editor("Ada")
     screen.find(byLabel("Name")).focus()
     assert(screen.find(byLabel("Name")).first()?.selection == TextRange(0, 3))
     screen.dispatch(InputEvent.TextInput("Grace"))
@@ -38,7 +40,7 @@ test "a field reached by the keyboard has its text selected, and typing replaces
 }
 
 test "the arrows move the caret, Shift selects, and Backspace and Delete remove" {
-    let (screen, name, _, _) = editor("Lovelace")
+    let Edited(screen, name, _, _) = editor("Lovelace")
     screen.find(byLabel("Name")).focus()
     screen.press(Key.End)
     screen.press(Key.Left)
@@ -57,7 +59,7 @@ test "the arrows move the caret, Shift selects, and Backspace and Delete remove"
 }
 
 test "words: Mod or Alt with the arrows and Backspace" {
-    let (screen, name, _, _) = editor("one two three")
+    let Edited(screen, name, _, _) = editor("one two three")
     screen.find(byLabel("Name")).focus()
     screen.press(Key.End)
     screen.pressKeys(Mod + Key.Left)
@@ -69,7 +71,7 @@ test "words: Mod or Alt with the arrows and Backspace" {
 }
 
 test "undo and redo, typing undone as one step" {
-    let (screen, name, _, _) = editor("")
+    let Edited(screen, name, _, _) = editor("")
     screen.find(byLabel("Name")).focus()
     for c in ["a", "d", "a"] {
         screen.dispatch(InputEvent.TextInput(c))
@@ -85,7 +87,7 @@ test "undo and redo, typing undone as one step" {
 }
 
 test "writing the state puts the caret at the end of the new text" {
-    let (screen, name, _, _) = editor("Ada")
+    let Edited(screen, name, _, _) = editor("Ada")
     screen.find(byLabel("Name")).focus()
     name.value = "Ada Lovelace"
     screen.idle()
@@ -93,7 +95,7 @@ test "writing the state puts the caret at the end of the new text" {
 }
 
 test "the input method composes at the caret, and committing inserts it" {
-    let (screen, name, _, _) = editor("ab")
+    let Edited(screen, name, _, _) = editor("ab")
     screen.find(byLabel("Name")).focus()
     screen.press(Key.End)
     screen.press(Key.Left)
@@ -108,7 +110,7 @@ test "the input method composes at the caret, and committing inserts it" {
 }
 
 test "Enter submits a one-line field and starts a line in a text area" {
-    let (screen, _, notes, sent) = editor("Ada")
+    let Edited(screen, _, notes, sent) = editor("Ada")
     screen.find(byLabel("Name")).focus()
     screen.press(Key.Enter)
     assert(sent.value == 1)
@@ -125,7 +127,7 @@ test "Enter submits a one-line field and starts a line in a text area" {
 }
 
 test "a click places the caret and a drag selects" {
-    let (screen, _, _, _) = editor("Hello world")
+    let Edited(screen, _, _, _) = editor("Hello world")
     let b = screen.find(byLabel("Name")).first()?.bounds ?? fail("no field")
     let x = b.x + 12 + textWidth("Hello", 14)
     screen.dispatch(InputEvent.PointerDown(x, b.y + 20))
@@ -150,7 +152,7 @@ test "a secure field copies nothing and shows dots" {
 }
 
 test "a field with a selection and a text area of several lines, as drawn" {
-    let (screen, _, _, _) = editor("Selected text", "A text area wraps its long lines at its width.\nAnd keeps new lines.")
+    let Edited(screen, _, _, _) = editor("Selected text", "A text area wraps its long lines at its width.\nAnd keeps new lines.")
     screen.find(byLabel("Name")).focus()
     screen.find(byLabel("Name")).first()?.selectText(0, 8)
     expect(screen).toMatchGolden("editing.png")
