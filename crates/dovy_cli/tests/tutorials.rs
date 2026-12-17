@@ -503,7 +503,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
     };
     let crumb = match product {
         Some(p) => {
-            format!("<a href=\"../ecosystem.html\">Ecosystem</a> / <a href=\"index.html\">{} documentation</a>", p.name)
+            format!("<a href=\"../ecosystem.html\">Ecosystem</a> / <a href=\"../{}.html\">{}</a> / <a href=\"index.html\">Documentation</a>", p.slug, p.name)
         }
         None => format!("<a href=\"index.html\">{section_title}</a>"),
     };
@@ -550,7 +550,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
       <a href="../ecosystem.html"{eco}>Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -581,7 +581,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
       <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
       <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
@@ -1007,6 +1007,347 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
     out
 }
 
+// ------------------------------------------------------------ section pages
+
+/// A section of a hand-written page that also has a page of its own, so
+/// that it has a readable address to share and to be found by (dovy.cc/dovy-db.html
+/// rather than dovy.cc/ecosystem.html#db). The page is generated from the
+/// section, so the two never drift apart: edit the section, then bless.
+struct SectionPage {
+    file: &'static str,
+    source: &'static str,
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    /// The product whose documentation the page lists, if any.
+    product: Option<&'static str>,
+}
+
+const SECTION_PAGES: &[SectionPage] = &[
+    SectionPage {
+        file: "dovy-db.html",
+        source: "ecosystem.html",
+        id: "db",
+        title: "Dovy-DB: a distributed multi-model SQL database written in Dovy",
+        description: "Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series in one SQL transaction, on one node, embedded or across a self-balancing Raft cluster. PostgreSQL drivers connect unchanged.",
+        product: Some("dovy-db"),
+    },
+    SectionPage {
+        file: "dovy-cache.html",
+        source: "ecosystem.html",
+        id: "cache",
+        title: "Dovy-Cache: a Redis-compatible distributed cache written in Dovy",
+        description: "Dovy-Cache is an in-memory data store written in Dovy that Redis clients connect to: sharded and rebalanced by itself, online resharding, failover, persistence and scripts in Dovy, benchmarked against Redis.",
+        product: Some("dovy-cache"),
+    },
+    SectionPage {
+        file: "dovy-stream.html",
+        source: "ecosystem.html",
+        id: "stream",
+        title: "Dovy-Stream: a Kafka-compatible event-streaming broker written in Dovy",
+        description: "Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.",
+        product: Some("dovy-stream"),
+    },
+    SectionPage {
+        file: "dovy-ai.html",
+        source: "ecosystem.html",
+        id: "ai",
+        title: "Dovy-AI: a native deep-learning stack written in Dovy",
+        description: "Dovy-AI is Dovy's own deep-learning stack, not a PyTorch wrapper: native tensors, compiled automatic differentiation, layers, optimizers and GPU kernels, shipped as one native binary and benchmarked against PyTorch.",
+        product: Some("dovy-ai"),
+    },
+    SectionPage {
+        file: "dovy-ui.html",
+        source: "ecosystem.html",
+        id: "ui",
+        title: "Dovy-UI: one native UI toolkit for desktop, web and mobile",
+        description: "Dovy-UI is a reactive UI toolkit written in Dovy that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility.",
+        product: Some("dovy-ui"),
+    },
+    SectionPage {
+        file: "cross-platform.html",
+        source: "index.html",
+        id: "cross-platform",
+        title: "Native cross-platform: write Dovy once, run it on every platform",
+        description: "One Dovy codebase builds native executables for macOS, Windows and Linux on x64 and arm64, cross-compiled from any machine, one small file each with the same behaviour everywhere; WebAssembly, iOS, Android and embedded next.",
+        product: None,
+    },
+    SectionPage {
+        file: "language.html",
+        source: "index.html",
+        id: "language",
+        title: "The Dovy language: concise as a script, native speed, fibers on every core",
+        description: "What Dovy gives you: type inference and null safety, native code through Cranelift and LLVM, memory without garbage-collector pauses, millions of fibers, C at full speed, services in a few lines, tensors and GPU kernels.",
+        product: None,
+    },
+    SectionPage {
+        file: "benchmarks.html",
+        source: "index.html",
+        id: "benchmarks",
+        title: "Dovy benchmarks: the same programs in Dovy, C, Rust, Go, Java, Python and five more",
+        description: "Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python: run time, peak memory and build time, with every result and every loss published.",
+        product: None,
+    },
+    SectionPage {
+        file: "roadmap.html",
+        source: "index.html",
+        id: "status",
+        title: "Dovy roadmap: where the language stands, phase by phase",
+        description: "Where Dovy stands on its way to 1.0: the core language, the tools, services, the compiler written in Dovy, the ecosystem products and what comes next, with the progress of each phase.",
+        product: None,
+    },
+    SectionPage {
+        file: "get-started.html",
+        source: "index.html",
+        id: "start",
+        title: "Get started with Dovy: install it on macOS, Linux or Windows",
+        description: "Install the dovy command with Homebrew, apt, dnf, Scoop, Nix, Docker or the install script, create your first project and find the tutorials, guides and specification.",
+        product: None,
+    },
+    SectionPage {
+        file: "why-dovy.html",
+        source: "index.html",
+        id: "why",
+        title: "Why Dovy: as easy to write as Python, as fast as C",
+        description: "Why another language: easy languages are slow and fast languages are hard. Dovy compiles to native code with no garbage-collector pauses, catches bugs at compile time and ships one small file. Watch Dovy in 24 seconds.",
+        product: None,
+    },
+    SectionPage {
+        file: "newsletter.html",
+        source: "index.html",
+        id: "newsletter",
+        title: "The Dovy newsletter: release notes, benchmarks and tutorials",
+        description: "Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.",
+        product: None,
+    },
+];
+
+/// The old addresses of the sections above, and links to them, with the
+/// page that now has each; no page of the site links to the old ones.
+fn section_links() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = SECTION_PAGES
+        .iter()
+        .map(|s| (format!("{}#{}", s.source, s.id), s.file.to_string()))
+        .collect();
+    out.push(("ecosystem.html#interop".to_string(), "interop.html".to_string()));
+    out
+}
+
+/// Every link in `html` to an old section address, rewritten to its page.
+fn relink(html: &str) -> String {
+    let mut out = html.to_string();
+    for (old, new) in section_links() {
+        for quote in ['"', '/'] {
+            out = out.replace(&format!("{quote}{old}\""), &format!("{quote}{new}\""));
+        }
+    }
+    out.replace("https://dovy.cc/#short_video", "https://dovy.cc/why-dovy.html")
+}
+
+/// The `<section>` element whose id is `id`, whole.
+fn section_of<'a>(html: &'a str, id: &str) -> &'a str {
+    let at = html.find(&format!("id=\"{id}\"")).unwrap_or_else(|| panic!("no section #{id}"));
+    let start = html[..at].rfind("<section").unwrap();
+    let mut depth = 0;
+    let mut i = start;
+    loop {
+        let open = html[i + 1..].find("<section").map(|o| o + i + 1);
+        let close = html[i + 1..].find("</section>").map(|c| c + i + 1).unwrap();
+        match open {
+            Some(o) if o < close => {
+                depth += 1;
+                i = o;
+            }
+            _ if depth > 0 => {
+                depth -= 1;
+                i = close;
+            }
+            _ => return &html[start..close + "</section>".len()],
+        }
+    }
+}
+
+/// `html` with the value of the attribute that follows `lead` replaced.
+fn set_value(html: &str, lead: &str, value: &str) -> String {
+    match html.find(lead) {
+        Some(at) => {
+            let from = at + lead.len();
+            let to = from + html[from..].find('"').unwrap();
+            format!("{}{}{}", &html[..from], attr(value), &html[to..])
+        }
+        None => html.to_string(),
+    }
+}
+
+/// `html` without the text from `open` to `close`, both included.
+fn without(html: &str, open: &str, close: &str) -> String {
+    match html.find(open) {
+        Some(at) => {
+            let end = at + html[at..].find(close).unwrap() + close.len();
+            let end = if html[end..].starts_with('\n') { end + 1 } else { end };
+            format!("{}{}", &html[..at], &html[end..])
+        }
+        None => html.to_string(),
+    }
+}
+
+/// The page of a section: the head, header and footer of the page it is
+/// from, its own title, description and address, and the section with its
+/// heading made the page's `h1`.
+fn section_page(s: &SectionPage) -> String {
+    let source = std::fs::read_to_string(repo().join("site").join(s.source)).unwrap();
+    let url = format!("{SITE}{}", s.file);
+    let main = source.find("<main").unwrap();
+    let end = source.find("</main>").unwrap();
+    let mut head = source[..main].to_string();
+    head = without(&head, "<!-- old section links -->", "<!-- /old section links -->");
+    head = without(&head, "<meta name=\"keywords\"", ">");
+    head = without(&head, "<script type=\"application/ld+json\">", "</script>");
+    head = without(&head, "<link rel=\"sitemap\"", ">");
+    let og = s.title.split(": ").next().unwrap();
+    head = head.replace(
+        &head[head.find("<title>").unwrap()..head.find("</title>").unwrap() + 8],
+        &format!("<title>{}</title>", esc(s.title)),
+    );
+    head = set_value(&head, "<meta name=\"description\" content=\"", s.description);
+    head = set_value(&head, "<meta property=\"og:title\" content=\"", s.title);
+    head = set_value(&head, "<meta property=\"og:description\" content=\"", s.description);
+    head = set_value(&head, "<meta property=\"og:url\" content=\"", &url);
+    head = set_value(&head, "<meta name=\"twitter:title\" content=\"", s.title);
+    head = set_value(&head, "<meta name=\"twitter:description\" content=\"", s.description);
+    head = set_value(&head, "<link rel=\"canonical\" href=\"", &url);
+    let crumbs = if s.source == "ecosystem.html" {
+        format!(
+            "{{\"@type\": \"ListItem\", \"position\": 1, \"name\": \"Dovy\", \"item\": \"{SITE}\"}}, \
+             {{\"@type\": \"ListItem\", \"position\": 2, \"name\": \"Ecosystem\", \"item\": \"{SITE}ecosystem.html\"}}, \
+             {{\"@type\": \"ListItem\", \"position\": 3, \"name\": \"{}\", \"item\": \"{url}\"}}",
+            json(og)
+        )
+    } else {
+        format!(
+            "{{\"@type\": \"ListItem\", \"position\": 1, \"name\": \"Dovy\", \"item\": \"{SITE}\"}}, \
+             {{\"@type\": \"ListItem\", \"position\": 2, \"name\": \"{}\", \"item\": \"{url}\"}}",
+            json(og)
+        )
+    };
+    let ld = format!(
+        "<script type=\"application/ld+json\">\n{{\n  \"@context\": \"https://schema.org\",\n  \"@graph\": [{{\n  \
+         \"@type\": \"WebPage\",\n  \"name\": \"{t}\",\n  \"description\": \"{d}\",\n  \"url\": \"{url}\",\n  \"inLanguage\": \"en\",\n  \
+         \"isPartOf\": {{\"@type\": \"WebSite\", \"name\": \"Dovy\", \"url\": \"{SITE}\"}}\n  }}, {{\n  \
+         \"@type\": \"BreadcrumbList\",\n  \"itemListElement\": [{crumbs}]\n  }}]\n}}\n</script>\n",
+        t = json(s.title),
+        d = json(s.description),
+    );
+    let icon = head.find("<link rel=\"icon\"").unwrap();
+    head.insert_str(icon, &ld);
+    // The header's links to the other sections of the page it is from.
+    head = head.replace("href=\"#top\"", "href=\"index.html\"");
+    head = head.replace("href=\"#", &format!("href=\"{}#", s.source));
+    head = relink(&head);
+    head = head.replace(&format!("href=\"{}\"", s.file), &format!("href=\"{}\" aria-current=\"page\"", s.file));
+
+    let section = section_of(&source, s.id);
+    let mut body: String = section
+        .lines()
+        .filter(|l| !l.contains("more-page"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let h2 = body.find("<h2").unwrap();
+    body.replace_range(h2..h2 + 3, "<h1 class=\"as-h2\"");
+    let close = body.find("</h2>").unwrap();
+    body.replace_range(close..close + 5, "</h1>");
+    // Links within the section to the rest of the page it is from.
+    let mut linked = String::new();
+    let mut rest = body.as_str();
+    while let Some(at) = rest.find("href=\"#") {
+        let target = &rest[at + 7..at + 7 + rest[at + 7..].find('"').unwrap()];
+        linked.push_str(&rest[..at]);
+        if body.contains(&format!("id=\"{target}\"")) {
+            linked.push_str("href=\"#");
+        } else {
+            linked.push_str(&format!("href=\"{}#", s.source));
+        }
+        rest = &rest[at + 7..];
+    }
+    linked.push_str(rest);
+    let mut body = relink(&linked);
+    if let Some(slug) = s.product {
+        let p = product(slug).unwrap();
+        body.push_str(&format!(
+            "\n  <section class=\"band product-guides\">\n    <div class=\"wrap\">\n      <h2>The {name} documentation</h2>\n      \
+             <p class=\"section-lead\">{tagline} Every guide, in reading order; the <a href=\"{slug}/index.html\">documentation's home</a> has them all on one page.</p>\n",
+            name = esc(p.name),
+            tagline = esc(p.tagline),
+        ));
+        let mut list = pages(p.dir);
+        list.sort_by_key(|g| (group_in(p.groups, &g.file), g.file.clone()));
+        let mut group = usize::MAX;
+        for g in &list {
+            let (at, _) = group_in(p.groups, &g.file);
+            if at != group {
+                if group != usize::MAX {
+                    body.push_str("      </div>\n");
+                }
+                group = at;
+                let name = p.groups.get(at).map(|(n, _)| *n).unwrap_or("More");
+                body.push_str(&format!("      <h3>{}</h3>\n      <div class=\"cards three\">\n", esc(name)));
+            }
+            body.push_str(&format!(
+                "        <a class=\"card\" href=\"{slug}/{}.html\"><strong>{}</strong><span>{}</span></a>\n",
+                g.file,
+                esc(&g.title),
+                esc(&sentence(&g.lead))
+            ));
+        }
+        body.push_str("      </div>\n    </div>\n  </section>\n");
+    }
+    let tail = relink(&source[end..]);
+    format!("{head}<main id=\"top\" class=\"section-page\">\n  {}{tail}", body.trim_start())
+}
+
+/// The site's pages for language models to start from.
+fn site_pages_for_llms() -> String {
+    let mut out = String::from("\n## The site\n\n");
+    for s in SECTION_PAGES {
+        out.push_str(&format!("- [{}]({SITE}{}): {}\n", s.title.split(": ").next().unwrap(), s.file, s.description));
+    }
+    out
+}
+
+/// No page of the site links to the old address of a section that has a
+/// page of its own.
+#[test]
+fn no_page_links_to_a_section_that_has_its_own_page() {
+    let mut found = Vec::new();
+    let mut files = Vec::new();
+    web_files(&repo().join("site"), &mut files);
+    for path in files {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let path = path.to_string_lossy().to_string();
+        let page = path.rsplit('/').next().unwrap();
+        for (old, _) in section_links() {
+            let (source, id) = old.split_once('#').unwrap();
+            let own = page == source && text.contains(&format!("href=\"#{id}\""));
+            if own || text.contains(&format!("{old}\"")) {
+                found.push(format!("{path}: {old}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "links to a section's old address, give its page instead: {found:?}");
+}
+
+/// The site's pages and scripts under `dir`.
+fn web_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = e.path();
+        if path.is_dir() {
+            web_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "html" || x == "php" || x == "js") {
+            out.push(path);
+        }
+    }
+}
+
 fn generated() -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (name, text) in site(
@@ -1035,6 +1376,9 @@ fn generated() -> Vec<(String, String)> {
             out.push((format!("site/{}/{name}", product.slug), text));
         }
     }
+    for s in SECTION_PAGES {
+        out.push((format!("site/{}", s.file), section_page(s)));
+    }
     // The sitemap: the home page, then every generated page.
     let mut map = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -1054,7 +1398,7 @@ fn generated() -> Vec<(String, String)> {
     );
     for (path, _) in &out {
         let served = path.trim_start_matches("site/");
-        let priority = if served.ends_with("index.html") { "0.9" } else { "0.7" };
+        let priority = if served.ends_with("index.html") || !served.contains('/') { "0.9" } else { "0.7" };
         map.push_str(&format!(
             "<url><loc>{SITE}{served}</loc><changefreq>weekly</changefreq><priority>{priority}</priority></url>\n"
         ));
@@ -1236,6 +1580,7 @@ fn llms_txt() -> String {
     for p in &docs {
         out.push_str(&format!("- [{}]({SITE}docs/{}.md): {}\n", p.title, p.file, sentence(&p.lead)));
     }
+    out.push_str(&site_pages_for_llms());
     out.push_str("\n## Tutorials\n\n");
     for p in pages("tutorials") {
         out.push_str(&format!("- [{}]({SITE}tutorials/{}.md): {}\n", p.title, p.file, sentence(&p.lead)));

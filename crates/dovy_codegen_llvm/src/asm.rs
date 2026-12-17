@@ -116,8 +116,7 @@ pub fn dot_features(cpu: Option<&str>, triple: &Triple) -> DotFeatures {
 /// baseline if clang cannot be asked.
 pub fn cpu_features(cpu: Option<&str>, triple: &Triple) -> Vec<String> {
     let arm = matches!(triple.architecture, target_lexicon::Architecture::Aarch64(_));
-    let baseline: Vec<String> =
-        if arm { vec!["neon".into(), "fma".into()] } else { vec!["sse".into(), "sse2".into()] };
+    let baseline: Vec<String> = if arm { vec!["neon".into(), "fma".into()] } else { vec!["sse".into(), "sse2".into()] };
     let Ok(clang) = find_clang() else { return baseline };
     let mut command = Command::new(clang);
     command.args(["-target", &super::llvm_triple(triple), "-E", "-dM", "-x", "c"]).args(cpu_flag(cpu, triple));

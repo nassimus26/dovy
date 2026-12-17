@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Dovy newsletter: release notes, benchmarks and tutorials</title>
+<meta name="description" content="Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.">
+<meta property="og:title" content="The Dovy newsletter: release notes, benchmarks and tutorials">
+<meta property="og:description" content="Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:url" content="https://dovy.cc/newsletter.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="The Dovy newsletter: release notes, benchmarks and tutorials">
+<meta name="twitter:description" content="Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.">
+<link rel="canonical" href="https://dovy.cc/newsletter.html">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "WebPage",
+  "name": "The Dovy newsletter: release notes, benchmarks and tutorials",
+  "description": "Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.",
+  "url": "https://dovy.cc/newsletter.html",
+  "inLanguage": "en",
+  "isPartOf": {"@type": "WebSite", "name": "Dovy", "url": "https://dovy.cc/"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "The Dovy newsletter", "item": "https://dovy.cc/newsletter.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  // Dark by default; the reader's choice is remembered.
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="style.css?v=20261217pages">
+<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+</script>
+<link rel="stylesheet" href="ecosystem.css?v=20261217pages">
+</head>
+<body>
+<header class="top">
+  <nav class="wrap nav home-nav">
+    <a class="brand" href="index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="home-links" hidden>Menu</button>
+    <div class="links" id="home-links">
+      <a href="docs/index.html">Documentation</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="cross-platform.html">Cross-platform</a>
+      <a href="language.html">Language</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="ecosystem.html">Ecosystem</a>
+      <a href="interop.html">Interop</a>
+      <a href="faq.html">FAQ</a>
+      <a href="roadmap.html">Status</a>
+      <a href="/community/">Community</a>
+      <a href="get-started.html">Get started</a>
+      <a href="docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+    </div>
+    <button type="button" class="theme" id="theme" aria-label="Switch to light theme" title="Switch to light theme">☀</button>
+  </nav>
+</header>
+
+<main id="top" class="section-page">
+  <section id="newsletter" class="newsletter" aria-labelledby="newsletter-title">
+    <div class="wrap news-grid">
+      <div>
+        <p class="eyebrow">Dovy newsletter</p>
+        <h1 class="as-h2" id="newsletter-title">Follow Dovy’s development</h1>
+        <p>Get release notes, benchmark results and practical Dovy tutorials in your inbox.</p>
+      </div>
+      <form method="post" action="newsletter.php">
+        <label for="newsletter-email">Email address</label>
+        <div class="news-row">
+          <input id="newsletter-email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="you@example.com" required>
+          <button class="btn primary" type="submit">Subscribe</button>
+        </div>
+        <small>Confirm by email. <a href="newsletter.php?unsubscribe">Unsubscribe</a> at any time.</small>
+      </form>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="/community/">Community</a>
+      <a href="interop.html">Interoperability</a>
+      <a href="faq.html">FAQ</a>
+      <a href="newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="llms.txt">llms.txt</a>
+      <a class="bmc" href="https://buymeacoffee.com/mknassim"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V8Z" fill="currentColor"/><path d="M17 9.5h1.5a2.5 2.5 0 0 1 0 5H17" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 2.5c-.8 1 .8 1.8 0 3M11.5 2.5c-.8 1 .8 1.8 0 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M3 20.5h15" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span>Buy me a coffee</span></a>
+    </div>
+  </div>
+</footer>
+<script src="common.js?v=20261215nav" defer></script>
+<script src="app.js?v=20261217pages" defer></script>
+<script src="code-hints.js?v=20261216a" defer></script>
+</body>
+</html>

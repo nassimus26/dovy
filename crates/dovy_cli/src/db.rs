@@ -104,13 +104,17 @@ pub fn run(action: &DbAction) -> Result<(), String> {
                 "# The publications `{name}` offers this program, written by\n# `dovy db contracts pull {name}`: pull again to update.\n[package]\nname = \"{package}\"\nversion = \"0.1.0\"\n"
             )).map_err(|e| e.to_string())?;
             std::fs::write(dir.join("src").join("lib.dovy"), &text.0).map_err(|e| e.to_string())?;
-            println!("wrote contracts/{name}: {} publication version(s); depend on it with `{package} = {{ path = \"contracts/{name}\" }}`", text.1);
+            println!(
+                "wrote contracts/{name}: {} publication version(s); depend on it with `{package} = {{ path = \"contracts/{name}\" }}`",
+                text.1
+            );
             Ok(())
         }
         DbAction::Contracts { action: ContractsAction::Check { name, url, password_env } } => {
             let (now, _) = contracts(name, url, password_env.as_deref())?;
             let path = root.join("contracts").join(name).join("src").join("lib.dovy");
-            let held = std::fs::read_to_string(&path).map_err(|_| format!("there is no contracts/{name}: run `dovy db contracts pull {name}` first"))?;
+            let held = std::fs::read_to_string(&path)
+                .map_err(|_| format!("there is no contracts/{name}: run `dovy db contracts pull {name}` first"))?;
             let offered: Vec<&str> = now.split("\n\n").filter(|b| b.contains("@Published")).collect();
             let mut gone = Vec::new();
             for block in held.split("\n\n").filter(|b| b.contains("@Published")) {
@@ -130,7 +134,8 @@ pub fn run(action: &DbAction) -> Result<(), String> {
 
 /// `accounts` -> `accounts_contracts`.
 fn contracts_package(name: &str) -> String {
-    let clean: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+    let clean: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
     format!("{clean}_contracts")
 }
 
@@ -160,7 +165,8 @@ fn contracts(name: &str, url: &str, password_env: Option<&str>) -> Result<(Strin
         None => None,
     };
     let mut c = crate::pgclient::Client::connect(&u, password.as_deref())?;
-    let (_, rows) = c.query("select name, version, key, columns, grants from dovy_publications order by name, version")?;
+    let (_, rows) =
+        c.query("select name, version, key, columns, grants from dovy_publications order by name, version")?;
     let mut out = format!(
         "// Copyright and licence: those of `{name}`'s owner.\n//\n// The publications `{name}` offers this program's role, written by\n// `dovy db contracts pull {name}`. Do not edit: pull again to update.\n// Columns other than the key may be null.\n"
     );
@@ -172,7 +178,8 @@ fn contracts(name: &str, url: &str, password_env: Option<&str>) -> Result<(Strin
         if !granted.contains(&u.user.as_str()) && !granted.contains(&"public") {
             continue;
         }
-        let keys: Vec<String> = key.trim_matches(|c| c == '{' || c == '}').split(',').map(|k| k.trim().to_lowercase()).collect();
+        let keys: Vec<String> =
+            key.trim_matches(|c| c == '{' || c == '}').split(',').map(|k| k.trim().to_lowercase()).collect();
         let mut fields = Vec::new();
         for col in columns.split(", ").filter(|c| !c.is_empty()) {
             let (cname, ty) = col.split_once(' ').unwrap_or((col, "text"));
@@ -186,10 +193,17 @@ fn contracts(name: &str, url: &str, password_env: Option<&str>) -> Result<(Strin
             // The column's own name, so that the SQL written from a
             // `@Replicated` type names it as the source does.
             let field = cname.to_string();
-            fields.push(format!("    {}{field}: {dovy}{},", if is_key { "@Id " } else { "" }, if is_key { "" } else { "?" }));
+            fields.push(format!(
+                "    {}{field}: {dovy}{},",
+                if is_key { "@Id " } else { "" },
+                if is_key { "" } else { "?" }
+            ));
         }
         let ty = format!("{}V{version}", camel(&publication));
-        out.push_str(&format!("\n@Published(\"{publication}\", version = {version})\npub value {ty}(\n{}\n)\n", fields.join("\n")));
+        out.push_str(&format!(
+            "\n@Published(\"{publication}\", version = {version})\npub value {ty}(\n{}\n)\n",
+            fields.join("\n")
+        ));
         count += 1;
     }
     Ok((out, count))
