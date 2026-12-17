@@ -910,6 +910,10 @@ pub fun sendHttp2(
     tls: TlsConfig = TlsConfig(),
     timeout: Duration? = null
 ): Result<Response, HttpError> {
+    let faked = fakedResponse(method, url, headers, body)
+    if faked != null {
+        return faked
+    }
     if timeout == null {
         return exchange(method, url, body, headers, maxBody, tls, true, true)
     }
@@ -931,10 +935,36 @@ pub fun send(
     http2: Bool = true,
     timeout: Duration? = null
 ): Result<Response, HttpError> {
+    let faked = fakedResponse(method, url, headers, body)
+    if faked != null {
+        return faked
+    }
     if timeout == null {
         return exchange(method, url, body, headers, maxBody, tls, http2)
     }
     return within(timeout, method, url, body, headers, maxBody, tls, http2)
+}
+
+// The answer of the running test's `test.http` to a request, or null
+// when no rule of it matches (19.7).
+internal fun fakedResponse(method: String, url: String, headers: Headers, body: Bytes): Result<Response, HttpError>? {
+    var sent: List<(String, String)> = []
+    for h in headers.entries {
+        sent.add((h.name, h.value))
+    }
+    let a = __httpOfTest(method, url, sent, body)
+    if a == null {
+        return null
+    }
+    let failure = a.failure
+    if failure != null {
+        return Err(HttpError(HttpErrorKind.Network, "$method $url: $failure"))
+    }
+    var hs = Headers()
+    for (name, value) in a.headers {
+        hs = hs.with(name, value)
+    }
+    return Ok(Response(a.status, hs, if method.upper() == "HEAD" { Bytes.empty() } else { a.body }))
 }
 
 internal fun within(

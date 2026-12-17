@@ -223,6 +223,17 @@ test "the port comes from the environment" {
 }
 ```
 
+A test never reaches another machine by accident: connections and name lookups for anything but the test's own machine are refused unless `test.network.allow("host:port")` lets them through, and `test.network.refuse(...)` takes down one more, to test what happens when a service is gone. `test.http.on(method, url)` answers HTTP requests in place of the server, for `http.send`, `http.Client` and the typed clients of `@HttpClient`, and `test.http.requests` lists what the code sent. With `import fs.{disk, realDisk}`, `test.disk` gives the test an empty disk in memory, so files it writes are its own:
+
+```kotlin dovy no-run
+test "rates come from the provider" {
+    test.http.on("GET", "https://rates.example.com/eur").returns(200, "{\"usd\": 1.1}")
+    test.disk.write("conf/app.toml", "currency = \"EUR\"\n")
+    assert currentRate()? == 1.1
+    assert test.http.requests.count == 1
+}
+```
+
 ## Running a subset
 
 A name on the command line runs the tests whose names contain it, which is how an editor runs the test under the cursor:
