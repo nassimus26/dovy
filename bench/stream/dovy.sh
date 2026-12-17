@@ -6,7 +6,14 @@
 set -e
 B=${DOVY_STREAM:-/tmp/dovy-stream}
 if [ "$1" = stop ]; then
+  # SIGTERM: each node hands its leadership to the others and stops in
+  # order (up to --drain-timeout); wait for that, then make sure.
   pkill -f "^$B --data /tmp/dbench" || true
+  for i in $(seq 1 40); do
+    pgrep -f "^$B --data /tmp/dbench" > /dev/null || exit 0
+    sleep 1
+  done
+  pkill -9 -f "^$B --data /tmp/dbench" || true
   exit 0
 fi
 N=$1

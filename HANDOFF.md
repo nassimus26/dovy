@@ -1027,6 +1027,43 @@ that compares their dumps.
    24-52%, consume 91% / 137%; nosync 1 node 60-110%, 3 nodes 31-65%. Quick 3-node check script: two runs of p100-all and
    p1k-all on 8-partition RF 3 topics with Kafka's perf tools against
    bench/stream/dovy.sh 3 (DOVY_STREAM picks the binary).
+   **17 Dec (thread "Finish Dovy-Stream", new account).** Runtime: a
+   carrier spins for work only while fewer than half the running carriers
+   spin, for an adaptive 2-50 us (`spin`, `SPINNING`, `Worker.spin_nanos`,
+   stat "spins skipped"); park_locked's idle spin had been 15% of a
+   leader's CPU. Small buffered writes to regular files (WRITE_FD/WRITE_AT,
+   <= 1 MiB, fstat S_ISREG) run on the carrier instead of an I/O thread
+   (`fs::write_inline`). 3 nodes: 213k -> ~270k rec/s (100 B), 25k -> 32k
+   (1 KiB); 1 node 1 KiB 64k -> 80k. What is left on 3 nodes is OS thread
+   wake-ups (futex, ~20%: io threads for fsync, epoll poller, cond
+   signals), memmove of Bytes copies (~10%: Db.write/flush, Raft
+   FileLog.write, ByteBuffer.addBytes, fs text API copies), and fsync
+   waits; next ideas: one shared Raft WAL per node (group commit across
+   partitions, as TiKV's raft-engine), fewer copies in the fs API.
+   Security: `--tls-cert/--tls-key` (TLS 1.3 on the client port, one
+   listener), `--sasl` (sasl.dovy: SaslHandshake 0-1 with v0 bare frames,
+   SaslAuthenticate 0-2; SCRAM-SHA-256/512 against the SCRAM store, PLAIN
+   checked by PBKDF2 against the same credentials; final nonce accepted if
+   it ENDS with the server's, as Kafka does, since librdkafka <= 2.3 repeats
+   its part), `--super-users`, `--acl-default` (deny by default with SASL),
+   `--scram-user NAME:FILE` (StreamServer.addScramUser). ACLs are checked on
+   every API as Kafka's authorizer does (table in stream/docs/operations.md),
+   for `Header.principal`. Metrics (metrics.dovy): `--metrics HOST:PORT`,
+   `/metrics` in Prometheus text, `StreamServer.metricsText()`. Orderly stop:
+   SIGTERM -> `StreamServer.drain` (Raft transferLeader of every led group to
+   a live voter) -> close -> db.close; a node stopped under 5,000 rec/s
+   gave no producer error. Tests: security_test.dovy (broker suite 39/39);
+   by hand confluent-kafka over SASL_PLAINTEXT and SASL_SSL, kcat (librdkafka
+   2.3). Found and fixed in std: `TlsServerConfig.fromPem` (moved from
+   Dovy-Cache), `http.Listening.close` wakes its accept loop. Found, NOT
+   fixed (runtime/structured concurrency): `TaskScope.close()` cancelling a
+   task while it awaits its own `async` children (an http `serve` that is
+   shutting down) reports "deadlock: every fiber is waiting"; repro: spawn
+   `listening.serve(router)` in a scope, `listening.close()`, then at once
+   `scope.close()`; `join()` instead works. Not offered still: topic IDs
+   (Fetch 13+, Produce 12+), KIP-890 txn v2, KIP-848, KIP-932, TLS and a
+   secret on the cluster port (std/cluster: affects DB and cache too),
+   mutual TLS, OAUTHBEARER.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
