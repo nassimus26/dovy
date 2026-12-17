@@ -1217,10 +1217,28 @@ that compares their dumps.
    `__viewArgs`); checker skips them for trailing lambdas; ui
    `rootModsOf`, `Window.rootMods` given to the first element emitted at
    the component's level. Test run/view_params, components_test.
+   `provide(Theme.x) { }` restyles its subtree: emit records the provided
+   State per element (`elTheme`), paint sets `paintTheme`.
+   30.11 loop keys: check.rs `check_keyed`/`loop_walk`, checker.dovy
+   `checkKeyed`/`loopWalk` (errors/view_key).
+   AT-SPI (Linux screen readers): shell-linux/src/dbus.dovy (libdbus
+   @Foreign, DBusWriter) and atspi.dovy (application root, one object per
+   element named by Handle.key, Accessible/Component/Action/Text, focus
+   events, empty Cache.GetItems); started by openWindow on both backends
+   when AT_SPI_BUS_ADDRESS or org.a11y.Bus answers (DOVY_UI_ACCESSIBILITY=0
+   turns it off). Window.rootElement/focusedElement/elementByKey in ui.
+   Test: own dbus-daemon + at-spi2-registryd, pyatspi (python3.12 here)
+   walks the tree and presses the button. Not yet in status.md/roadmap
+   rows; not yet tested with Orca, focus events untested. ui/core tests
+   SIGSEGV about 1 run in 10 on main too (flaky, not investigated).
+   PAUSED 12-17 22:55Z at the user's ask.
    Left, in order: a group element for components with several roots, the
-   compile-time checks of 30.11 (M2 rest), `provide(theme)` restyling a
-   subtree (paint reads the window's theme only), Wayland, AT-SPI / UI
-   Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
+   other compile-time checks of 30.11 (M2 rest: `ambient<T>()` against its
+   providers, child modifiers typed by their parent), Wayland rest
+   (clipboard via wl_data_device, text-input-v3, fractional scale, own
+   title bar for GNOME; shell-linux/src/wayland.dovy, test needs
+   `weston --backend=headless --socket=wayland-dovy` with
+   XDG_RUNTIME_DIR), UI Automation on Windows, the macOS shell, complex-script shaping (HarfBuzz-like),
    publishing `ui`/`uishell` where users get them without a clone, then
    GPU rendering (needs hardware the cloud lacks).
 
@@ -1476,9 +1494,35 @@ that compares their dumps.
    (exp without table/convert), `matmulAdd` (bias in the product),
    `Layer.backwardParameters`, gathers for transposed packB, TASK_WORK
    (4M MACs per task): steps 5.0->3.4, 16.7->14.5, 48->36 ms; PyTorch 4
-   threads now 0.29-0.49x. Next for speed: in-place parallel writes
-   (tasks copy their parts back; one core is nearly as fast as four),
-   fusion. Then: LayerNorm backward temporaries, loops/`var`s inside
+   threads now 0.29-0.49x. Then (17 Dec night) why four cores were no
+   faster than one: a new task waited 200 µs on its creator's carrier
+   before another could steal it, and sleeping carriers took longer to
+   wake than a product's work. fiber.rs now lets an idle carrier take a
+   fresh task at once (`ready` wakes one, `steal` checks
+   `has_new_task`) and keeps carriers spinning for `BURST_NANOS` (1 ms)
+   after a task starts (`NEW_TASKS`, `BURST_UNTIL`; spec 11.1). Batched
+   products are shared out by whole products (`stacksShared`,
+   `stackProducts`), exp/tanh/gelu/gelu' of large tensors in parts
+   (`lanesShared`), and parts are joined with the new
+   `List.__setRun(at, from, start, n)` (one memcpy; intrinsic
+   `copyRunRaw` in list.rs and lists.dovy; run/list_set_run). A/B: LM
+   35 -> 27.6 ms, MLP 3.35 -> 2.59, CNN 14.1 -> 12.8, same losses.
+   GOTCHA: passing `Tensor<T>` into a new generic helper widened the
+   effect checker's type-parameter sets so that `ContextKey.get` "may
+   park" through a lambda (9 autodiff programs failed to build with a
+   lock error): pass the lists, starts and steps instead. Fused Q/K/V
+   projections gave nothing measurable (dropped). Next for speed: writes
+   in place from tasks (they still build parts), single-thread kernel
+   efficiency (PyTorch on one thread is still ~1.6x faster on LM),
+   LayerNorm/softmax in parts. Benchmark rerun 17 Dec 23:00Z
+   (bench/results/2026-12-17-ai-cpu-linux-x64.*, overwritten): Dovy step
+   2.52/12.16/27.14 ms vs PyTorch 4 threads 1.76/5.05/9.93 and JAX
+   2.12/7.99/13.53 (MLP/CNN/LM); assets/bench/ai-*.svg redrawn; bench/README.md AI text and the
+   PNGs in project files ai-benchmark/ still show the earlier numbers.
+   PAUSED 17 Dec 22:55Z at the user's request (all lanes but the
+   Cartocrypt video). Next when resumed: refresh bench/README + charts,
+   then the all-reduce of gradients between DataParallel workers
+   (persistent replicas on nodes, mesh-style reduceScatter+allGather). Then: LayerNorm backward temporaries, loops/`var`s inside
    branches of @Differentiable code, MLIR and fusion, the `gpu` package
    with CUDA and Metal, genta.
 
@@ -1660,8 +1704,25 @@ has no shell function for that reason. Check it with `brew style` before pushing
 | Scoop (Windows) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` | `bucket/dovy.json` in dovy-packages |
 | winget (Windows) | `winget install NassimMoualek.Dovy` | manifests in dovy-packages `winget/`; **not yet submitted** to microsoft/winget-pkgs (needs a PR from the owner's account, then the optional `WINGET_TOKEN` secret automates updates with komac) |
 | Nix (macOS, Linux) | `nix profile install github:nassimus26/dovy-packages` | `flake.nix` + `nix/sources.json` in dovy-packages |
-| Docker | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` | release.yml `docker` job, `tools/packaging/Dockerfile` |
+| Containers | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run`; also `dovy:alpine`, `dovy-db`, `dovy-cache`, `dovy-stream` | release.yml `musl` + `images` jobs, `tools/packaging/{Dockerfile,Dockerfile.alpine,server.Dockerfile,build-musl.sh}` |
 | By hand | archives on the release page | `.github/workflows/release.yml` |
+
+Container images (from 0.3.0; added 12-17): the `musl` job builds on
+rust:alpine (x64 and arm64 runners) a static `dovy` for musl
+(`dovy-linux-*-musl.tar.gz`) and the servers `dovy-db` (db/node, new on
+12-17), `dovy-cache`, `dovy-stream` as static programs
+(`*-linux-{x64,arm64}.tar.gz`, attached to the release); the `images` job
+packs them, without compiling, into `dovy` (Debian), `dovy:alpine` and the
+three servers on `scratch`, multi-arch, pushed to ghcr.io always, and to
+quay.io / docker.io when the secrets QUAY_USERNAME+QUAY_TOKEN /
+DOCKERHUB_USERNAME+DOCKERHUB_TOKEN exist (namespace variables
+QUAY_NAMESPACE / DOCKERHUB_NAMESPACE, default nassimus26). New GHCR
+packages start private: make each public in its package settings. The list
+of images is on dovy.cc Get started (#images) and in
+docs/24-tools-and-plugins.md "Container images". Locally, Alpine's apk
+mirrors are blocked in the cloud container: run build-musl.sh with
+DOVY_NO_APK=1 (rust:alpine already has gcc and musl-dev) and pass the
+proxy and its CA (CARGO_HTTP_CAINFO).
 
 All docs that list these: README Quick start, `docs/01-getting-started.md`
 section 1, `docs/24-tools-and-plugins.md` "Install the dovy command",

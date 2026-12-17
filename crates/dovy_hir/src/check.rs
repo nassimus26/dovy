@@ -619,6 +619,9 @@ struct BodyCk<'a> {
     /// calls of the same function before it, arms of one `if` or `match`
     /// counted from the same number (30.2).
     site_counts: Option<std::collections::HashMap<u32, u64>>,
+    /// The calls of this body made again by each turn of a loop, outside
+    /// any `key(...) { }` inside it, by where they start (30.11).
+    loop_calls: Option<std::collections::HashSet<u32>>,
     /// The `lazy` parameters of the function: a read runs `Lazy.get`.
     lazy_locals: Vec<LocalId>,
     /// The `let`s declared without a value, with their written types.
@@ -739,6 +742,7 @@ impl<'a> BodyCk<'a> {
             call_sites: 0,
             decl: None,
             site_counts: None,
+            loop_calls: None,
             view_tail: 0,
             lazy_locals: Vec::new(),
             deferred: Vec::new(),
@@ -7885,6 +7889,7 @@ impl<'a> BodyCk<'a> {
                     }
                     self.site_counts = Some(out);
                 }
+                self.check_keyed(func, written, range);
                 let k = self.site_counts.as_ref().and_then(|m| m.get(&u32::from(range.start())).copied()).unwrap_or(0);
                 let mut h: u64 = 0xcbf2_9ce4_8422_2325;
                 for b in self.cx.hir.funcs[self.func.0 as usize].name.bytes() {
@@ -7909,6 +7914,34 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// A component called again by each turn of a loop needs a key, or
+    /// its state jumps between turns when the items change (30.11).
+    fn check_keyed(&mut self, func: FuncId, written: &[(usize, ExprId)], range: TextRange) {
+        let params = &self.cx.hir.funcs[func.0 as usize].params;
+        if !params.iter().any(|p| crate::wrap::is_view_param(self.cx, p)) {
+            return;
+        }
+        let Some(key) = params.iter().position(|p| p.name == "key") else { return };
+        if written.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        if self.loop_calls.is_none() {
+            let mut out = std::collections::HashSet::new();
+            if let Some(d) = self.decl.clone() {
+                loop_walk(&d, false, &mut out);
+            }
+            self.loop_calls = Some(out);
+        }
+        if self.loop_calls.as_ref().is_some_and(|m| m.contains(&u32::from(range.start()))) {
+            let name = self.cx.hir.funcs[func.0 as usize].name.clone();
+            self.error_help(
+                range,
+                format!("`{name}` is called by each turn of a loop without a key (30.11)"),
+                "give it one that tells the items apart, `key = item.id`, or put it in `key(item.id) { }`".to_string(),
+            );
+        }
+    }
+
     /// The arguments matched to `params` (name, type, has a default), in
     /// the order written; `None` after reporting a mismatch.
     fn match_args(
@@ -7927,6 +7960,8 @@ impl<'a> BodyCk<'a> {
         let mut ok = true;
         let extra = self.extra_arg.take();
         let modes = std::mem::take(&mut self.arg_modes);
+        // Taken now: checking an argument that is itself a call resets it.
+        let c_varargs = std::mem::take(&mut self.c_varargs);
         let variadic = modes.iter().position(|m| m.1);
         // The variadic parameter's arguments: single values and spread
         // lists, and where in `written` the list goes.
@@ -7957,7 +7992,7 @@ impl<'a> BodyCk<'a> {
         let sited = params.last().is_some_and(|p| p.0 == crate::wrap::SITE_PARAM);
         let view_tail = std::mem::take(&mut self.view_tail);
         let shown_len = if sited { params.len() - 1 } else { params.len() } - view_tail;
-        let to_last = extra.is_some() && variadic.is_none() && !self.c_varargs && shown_len > 1 && {
+        let to_last = extra.is_some() && variadic.is_none() && !c_varargs && shown_len > 1 && {
             let last = shown_len - 1;
             let written_positional = list.iter().filter(|x| x.0.is_none()).count();
             let named_seen = list.iter().any(|x| x.0.is_some());
@@ -8034,7 +8069,7 @@ impl<'a> BodyCk<'a> {
                         spread.push((e, is_spread));
                         continue;
                     }
-                    if positional > params.len() && self.c_varargs && !amp {
+                    if positional > params.len() && c_varargs && !amp {
                         let e = self.expr(&expr, Expect::Infer);
                         ok &= self.c_vararg(e, a.text_range());
                         written.push((positional - 1, e));
@@ -9491,6 +9526,36 @@ fn empty_literal(node: &SyntaxNode) -> bool {
 /// The count of each call in `node` among the earlier calls of the same
 /// callee, as written, the arms of an `if` or a `match` each counted from
 /// the count before it (30.2); by where each call starts.
+/// The calls under `node` that each turn of a loop makes again (`for` and
+/// `while` bodies, the content of components called there included, local
+/// functions not), outside any `key(...) { }` inside the loop (30.11).
+fn loop_walk(node: &SyntaxNode, in_loop: bool, out: &mut std::collections::HashSet<u32>) {
+    let kids: Vec<SyntaxNode> = node.children().collect();
+    let mut inner = in_loop;
+    if node.kind() == CALL_EXPR {
+        if in_loop {
+            out.insert(u32::from(node.text_range().start()));
+        }
+        // The content of a component (`Row { }`, a name with a capital) is
+        // built by each turn; that of a function (`key(id) { }`,
+        // `render { }`) is not this loop's.
+        let callee = kids.first().map(|c| c.text().to_string()).unwrap_or_default();
+        let last = callee.rsplit('.').next().unwrap_or("");
+        if !last.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            inner = false;
+        }
+    }
+    for (i, kid) in kids.iter().enumerate() {
+        let looped = match node.kind() {
+            FOR_STMT | WHILE_STMT => in_loop || i + 1 == kids.len(),
+            FUN_DECL => false,
+            CALL_EXPR if i == 0 => in_loop,
+            _ => inner,
+        };
+        loop_walk(kid, looped, out);
+    }
+}
+
 fn site_walk(
     node: &SyntaxNode,
     counts: &mut std::collections::HashMap<String, u64>,
