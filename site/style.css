@@ -191,7 +191,7 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .ph-steps code { font-size: .8rem; }
 .ph-steps.ph-poc { grid-template-columns: 1fr; }
 .bar { height: 8px; background: var(--band); border-radius: 999px; margin-top: 10px; overflow: hidden; }
-.bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #00e8f2, #00a8f0); }
+.bar i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #ac5319, #05bd75); }
 
 /* Benchmarks */
 .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
