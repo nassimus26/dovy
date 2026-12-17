@@ -38,6 +38,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     pub var rtl: Bool = false
     // The element a pointer pressed and still holds, or 0.
     internal var pressed: u32 = 0
+    // The element under the pointer, or 0.
+    internal var hovered: u32 = 0
+    // Whether a focused text field shows its caret (it blinks in a shell).
+    internal var caretOn: Bool = true
     pub var density: f32 = 1
     // Property pools, one per kind.
     internal let texts: Slab<TextProps> = Slab<TextProps>()

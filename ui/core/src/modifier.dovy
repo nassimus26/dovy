@@ -69,6 +69,10 @@ internal enum ModItem {
     OnLayout(f: (Rect) -> Unit)
     Span(columns: Int, rows: Int)
     GridAt(row: Int, column: Int)
+    Corner(r: f32)
+    Border(width: f32, c: Color?)
+    Elevation(v: f32)
+    Ink(c: Color)
 }
 
 /// Styling, identity, focus and semantics of an element.
@@ -117,6 +121,17 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
     /// The cell a child of a `Grid` starts in (indices from 0).
     pub static fun cellAt(row: Int, column: Int): Modifier = Modifier([ModItem.GridAt(row, column)])
 
+    /// Rounds the corners of the background, border and shadow.
+    pub static fun corner(r: Dp): Modifier = Modifier([ModItem.Corner(r.v)])
+    /// A border inside the element's edge, in the theme's line colour
+    /// unless one is given.
+    pub static fun border(width: Dp = Dp(1), color: Color? = null): Modifier =
+        Modifier([ModItem.Border(width.v, color)])
+    /// Lifts the element above what is behind it with a soft shadow.
+    pub static fun elevation(v: Dp): Modifier = Modifier([ModItem.Elevation(v.v)])
+    /// The colour of text inside the element.
+    pub static fun ink(c: Color): Modifier = Modifier([ModItem.Ink(c)])
+
     internal get isEmpty: Bool = items.isEmpty
 }
 
@@ -143,6 +158,11 @@ internal value Mods(
     spanR: Int = 1,
     atRow: Int = -1,
     atColumn: Int = -1,
+    corner: f32 = 0,
+    borderWidth: f32 = 0,
+    border: Color? = null,
+    elevation: f32 = 0,
+    ink: Color? = null,
 )
 
 internal fun layoutCallback(m: Modifier): ((Rect) -> Unit)? {
@@ -215,6 +235,19 @@ internal fun resolveMods(m: Modifier): Mods {
             GridAt(row, col)     -> {
                 r.atRow = row
                 r.atColumn = col
+            }
+            Corner(v)            -> {
+                r.corner = v
+            }
+            Border(wd, c)        -> {
+                r.borderWidth = wd
+                r.border = c
+            }
+            Elevation(v)         -> {
+                r.elevation = v
+            }
+            Ink(c)               -> {
+                r.ink = c
             }
         }
     }

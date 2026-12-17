@@ -7,7 +7,6 @@
 // element's modifiers. `FocusGroup` is transparent to layout: its children
 // are laid out as children of its parent.
 
-internal const TEXT_ADVANCE: f32 = 0.5
 internal const LINE_HEIGHT: f32 = 1.25
 
 extend Window {
@@ -120,51 +119,49 @@ extend Window {
 
     // ---- leaves ----
 
-    // Text is measured with a fixed advance per character until the text
-    // package's shaping lands: deterministic, the same on every machine.
-    internal fun textSize(text: String, size: f32, maxW: f32): Size {
-        let adv = size * TEXT_ADVANCE
+    // Text is measured with the bundled fonts' advances and kerning
+    // (`typeface.dovy`), the same numbers the rasterizer draws with.
+    internal fun textSize(text: String, size: f32, maxW: f32, weight: Weight = Weight.Regular): Size {
         let lineH = size * LINE_HEIGHT
-        let chars = f32(text.charCount())
-        if chars * adv <= maxW or maxW >= INF {
-            return Size(chars * adv, lineH)
+        // Whole dp, so that what follows text stays on the pixel grid.
+        let whole = textWidth(text, size, weight).ceil()
+        if whole <= maxW or maxW >= INF {
+            return Size(whole, lineH)
         }
-        let lines = textLines(text, size, maxW)
-        var widest = 0
+        let lines = textLines(text, size, maxW, weight)
+        var widest: f32 = 0
         for l in lines {
-            widest = max(widest, l.charCount())
+            widest = max(widest, textWidth(l, size, weight))
         }
-        return Size(min(maxW, f32(widest) * adv), f32(lines.count) * lineH)
+        return Size(min(maxW, widest.ceil()), f32(lines.count) * lineH)
     }
 
     // The lines `text` is wrapped into within `maxW`: at spaces, greedily,
     // and inside a word longer than a line.
-    internal fun textLines(text: String, size: f32, maxW: f32): List<String> {
-        let adv = size * TEXT_ADVANCE
-        if f32(text.charCount()) * adv <= maxW or maxW >= INF {
+    internal fun textLines(text: String, size: f32, maxW: f32, weight: Weight = Weight.Regular): List<String> {
+        if maxW >= INF or textWidth(text, size, weight) <= maxW {
             return [text]
         }
-        let perLine = max(1, Int((maxW / adv).floor()))
         var out: List<String> = []
         var cur = ""
-        var col = 0
         for word in text.split(" ") {
-            let n = word.charCount()
-            if col == 0 {
-                cur = word
-                col = n
-            } else if col + 1 + n <= perLine {
-                cur = "$cur $word"
-                col += 1 + n
-            } else {
-                out.add(cur)
-                cur = word
-                col = n
+            let joined = if cur.isEmpty then word else "$cur $word"
+            if textWidth(joined, size, weight) <= maxW {
+                cur = joined
+                continue
             }
-            while col > perLine {
-                out.add(cur.take(perLine))
-                cur = cur.drop(perLine)
-                col -= perLine
+            if not cur.isEmpty {
+                out.add(cur)
+            }
+            cur = word
+            // A word wider than a line is cut where it overflows.
+            while textWidth(cur, size, weight) > maxW and cur.charCount() > 1 {
+                var n = 1
+                while n < cur.charCount() and textWidth(cur.take(n + 1), size, weight) <= maxW {
+                    n += 1
+                }
+                out.add(cur.take(n))
+                cur = cur.drop(n)
             }
         }
         out.add(cur)
@@ -173,13 +170,13 @@ extend Window {
 
     internal fun measureText(e: u32, c: Constraints): Size {
         let p = texts.get(arena.props[Int(e)])
-        let s = textSize(p.text, p.size, c.maxW)
+        let s = textSize(p.text, p.size, c.maxW, if p.heading then Weight.SemiBold else Weight.Regular)
         return Size(c.clampW(s.w), c.clampH(s.h))
     }
 
     internal fun measureButton(e: u32, c: Constraints): Size {
         let p = buttons.get(arena.props[Int(e)])
-        let s = textSize(p.label, 14, INF)
+        let s = textSize(p.label, 14, INF, Weight.SemiBold)
         return Size(c.clampW(s.w + 32), c.clampH(max(36, s.h + 16)))
     }
 
