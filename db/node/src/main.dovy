@@ -1,0 +1,268 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy-db --data DIR [--listen HOST:PORT]`: serve the database kept in
+// DIR over PostgreSQL's wire protocol, to `psql` and any PostgreSQL driver.
+//
+//   --listen HOST:PORT     where to listen (default 127.0.0.1:5432)
+//   --data DIR             where the database is kept (required)
+//   --user NAME:FILE       a user, with the password in FILE (repeatable);
+//                          clients then authenticate with SCRAM-SHA-256
+//   --tls-cert FILE        serve TLS with this PEM chain (leaf first)
+//   --tls-key FILE         and this PKCS#8 PEM key
+//   --require-tls          refuse connections that do not ask for TLS
+//
+// The environment can give one user instead, as the PostgreSQL images do:
+// DOVY_DB_USER (default "dovy") with DOVY_DB_PASSWORD, or
+// DOVY_DB_PASSWORD_FILE. With no user at all, any user name is let in
+// without a password, which only suits the loopback interface: the server
+// refuses to listen elsewhere without users unless --trust is given.
+//
+// A cluster: each node gets an id, its own cluster address and the seeds,
+// and waits for `--nodes` nodes before it serves. Ranges are kept on
+// `--replicas` nodes (3, or fewer with fewer nodes), split as they grow,
+// and moved by themselves as nodes join and are lost (clusters.md).
+//
+//   --node-id N            this node's id (1, 2, 3...)
+//   --cluster HOST:PORT    where the node talks to the others (:7700)
+//   --seeds HOST:PORT,...  nodes already running, to join through
+//   --nodes K              how many nodes the cluster starts with (3)
+//   --replicas R           on how many nodes each range is kept (3)
+//   --join                 join a cluster already running, as a new node
+//   --lost-after SECS      how long a node may be missing before its
+//                          ranges get new replicas on the others (10)
+//
+// SIGTERM or Ctrl-C stops the server in order: no new connections, the
+// database's log synced.
+
+import fs
+import os
+import net.tls.{TlsServerConfig}
+import cluster
+import cluster.{ClusterConfig}
+import cluster.consensus.{RaftPeer, RaftConfig}
+import dovydb.{Database}
+import dovydb_cluster.{ClusterDatabase, Layout, databaseLabels}
+import dovydb_server.{PgServer, PgUser}
+
+value UsageError(text: String) : Error {
+    get message = text
+}
+
+fun usage(): String = "usage: dovy-db --data DIR [--listen HOST:PORT] [--user NAME:PASSWORD_FILE]... [--trust] [--tls-cert FILE --tls-key FILE [--require-tls]] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--join] [--lost-after SECS]]"
+
+fun hostPort(option: String, text: String): Result<(String, Int)> {
+    let parts = text.split(":")
+    if parts.count != 2 {
+        return Err(UsageError("$option takes HOST:PORT"))
+    }
+    let port = parts[1].toInt() ?? return Err(UsageError("not a port: $text"))
+    return Ok((if parts[0].isEmpty { "0.0.0.0" } else { parts[0] }, port))
+}
+
+fun readSecret(file: String): Result<String> {
+    let text = (fs.readText(file).ok() ?? return Err(UsageError("cannot read $file"))).trim()
+    if text.isEmpty {
+        return Err(UsageError("$file holds no password"))
+    }
+    return Ok(text)
+}
+
+fun main(args: List<String>): Result<Unit> {
+    var host = "127.0.0.1"
+    var port = 5432
+    var data: String? = null
+    var users = List<PgUser>()
+    var trust = false
+    var tlsCert: String? = null
+    var tlsKey: String? = null
+    var requireTls = false
+    var nodeId = 0
+    var clusterHost = "0.0.0.0"
+    var clusterPort = 7700
+    var seeds = List<String>()
+    var expected = 3
+    var replicas = 3
+    var join = false
+    var lostAfter = 10
+    var i = 0
+    while i < args.count {
+        let a = args[i]
+        let next = if i + 1 < args.count { args[i + 1] } else { "" }
+        match a {
+            "--listen" -> {
+                (host, port) = hostPort(a, next)?
+                i += 1
+            }
+            "--data" -> {
+                data = next
+                i += 1
+            }
+            "--user" -> {
+                let parts = next.split(":")
+                if parts.count != 2 or parts[0].isEmpty {
+                    return Err(UsageError("--user takes NAME:PASSWORD_FILE"))
+                }
+                users.add(PgUser(parts[0], readSecret(parts[1])?))
+                i += 1
+            }
+            "--trust" -> {
+                trust = true
+            }
+            "--tls-cert" -> {
+                tlsCert = next
+                i += 1
+            }
+            "--tls-key" -> {
+                tlsKey = next
+                i += 1
+            }
+            "--require-tls" -> {
+                requireTls = true
+            }
+            "--node-id" -> {
+                nodeId = next.toInt() ?? return Err(UsageError("not a node id: $next"))
+                i += 1
+            }
+            "--cluster" -> {
+                (clusterHost, clusterPort) = hostPort(a, next)?
+                i += 1
+            }
+            "--seeds" -> {
+                seeds = next.split(",").map({ it.trim() }).filter({ not it.isEmpty })
+                i += 1
+            }
+            "--nodes" -> {
+                expected = next.toInt() ?? return Err(UsageError("not a number: $next"))
+                i += 1
+            }
+            "--replicas" -> {
+                replicas = next.toInt() ?? return Err(UsageError("not a number: $next"))
+                i += 1
+            }
+            "--join" -> {
+                join = true
+            }
+            "--lost-after" -> {
+                lostAfter = next.toInt() ?? return Err(UsageError("not a number of seconds: $next"))
+                i += 1
+            }
+            "--help" | "-h" -> {
+                print(usage())
+                return Ok(())
+            }
+            "--version" -> {
+                print("dovy-db 0.1.0")
+                return Ok(())
+            }
+            else -> return Err(UsageError("unknown option: $a\n${usage()}"))
+        }
+        i += 1
+    }
+    let dir = data ?? return Err(UsageError(usage()))
+    // One user from the environment, as the PostgreSQL images take it.
+    var password = os.env("DOVY_DB_PASSWORD") ?? ""
+    let passwordFile = os.env("DOVY_DB_PASSWORD_FILE") ?? ""
+    if password.isEmpty and not passwordFile.isEmpty {
+        password = readSecret(passwordFile)?
+    }
+    if not password.isEmpty {
+        let name = os.env("DOVY_DB_USER") ?? ""
+        users.add(PgUser(if name.isEmpty { "dovy" } else { name }, password))
+    }
+    if users.isEmpty and not trust and host != "127.0.0.1" and host != "localhost" and host != "::1" {
+        return Err(UsageError("refusing to serve $host without users: give --user NAME:FILE or DOVY_DB_PASSWORD, or --trust to let anyone in"))
+    }
+    var tls: TlsServerConfig? = null
+    if tlsCert != null or tlsKey != null {
+        let certFile = tlsCert ?? return Err(UsageError("--tls-key needs --tls-cert"))
+        let keyFile = tlsKey ?? return Err(UsageError("--tls-cert needs --tls-key"))
+        let certs = fs.readText(certFile).ok() ?? return Err(UsageError("cannot read $certFile"))
+        let key = fs.readText(keyFile).ok() ?? return Err(UsageError("cannot read $keyFile"))
+        tls = match TlsServerConfig.fromPem(certs, key) {
+            Ok(c) -> c
+            Err(e) -> return Err(UsageError("TLS: $e"))
+        }
+    } else if requireTls {
+        return Err(UsageError("--require-tls needs --tls-cert and --tls-key"))
+    }
+    _ = fs.createDir(dir, parents = true)
+    // From here the first SIGTERM or Ctrl-C asks for an orderly stop.
+    _ = os.shutdownAsked()
+    let secured = if tls != null { if requireTls { " (TLS required)" } else { " (TLS)" } } else { "" }
+    if nodeId == 0 {
+        let db = Database.open(dir)?
+        let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls) {
+            Ok(s) -> s
+            Err(e) -> {
+                db.close()
+                return Err(UsageError(e.message))
+            }
+        }
+        print("dovy-db listening on $host:${server.port}$secured, data in $dir")
+        _ = os.awaitShutdown()
+        print("stopping")
+        server.close()
+        db.close()
+        print("stopped")
+        return Ok(())
+    }
+    let on = match cluster.join(ClusterConfig(name = "dovy-db-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = databaseLabels(nodeId))) {
+        Ok(c) -> c
+        Err(e) -> return Err(UsageError("could not join the cluster: ${e.message}"))
+    }
+    // The first nodes wait for one another; a node that joins a running
+    // cluster waits for the nodes it can see.
+    let wanted = if join { 1 } else { expected }
+    print("node $nodeId waiting for $wanted nodes on ${on.node.host}:${on.node.port}")
+    var peers = List<RaftPeer>()
+    while peers.count < wanted + (if join { 1 } else { 0 }) {
+        peers = []
+        for n in on.nodes() {
+            for l in n.labels {
+                if l.startsWith("dovydb-id:") {
+                    let id = l.drop(10).toInt() ?? 0
+                    if id > 0 and not peers.any({ it.id == id }) {
+                        peers.add(RaftPeer(id, n))
+                    }
+                }
+            }
+        }
+        if not peers.any({ it.id == nodeId }) {
+            peers.add(RaftPeer(nodeId, on.node))
+        }
+        if peers.count < wanted + (if join { 1 } else { 0 }) {
+            sleep(200ms)
+        }
+    }
+    // The first nodes start with one range on `replicas` of them, split as
+    // it grows; a joining node starts with none and is given its share.
+    let ids = peers.map({ it.id }).sorted()
+    let first = if join { Layout([]) } else { Layout.spread([], ids, factor = if replicas < ids.count { replicas } else { ids.count }) }
+    let db = match ClusterDatabase.start(dir, on, nodeId, peers, first, config = RaftConfig(seed = nodeId), splitAbove = 100000, splitLoad = 2000) {
+        Ok(d) -> d
+        Err(e) -> {
+            on.close()
+            return Err(UsageError("could not start the database: ${e.message}"))
+        }
+    }
+    let watch = db.rebalanceOnMembership(grace = Duration(lostAfter * 1000000000))
+    let server = match PgServer.start(db, host = host, port = port, users = users, tls = tls, requireTls = requireTls) {
+        Ok(s) -> s
+        Err(e) -> {
+            watch.close()
+            db.close()
+            on.close()
+            return Err(UsageError(e.message))
+        }
+    }
+    print("dovy-db node $nodeId listening on $host:${server.port}$secured, data in $dir")
+    _ = os.awaitShutdown()
+    print("stopping")
+    server.close()
+    watch.close()
+    db.close()
+    on.close()
+    print("stopped")
+    return Ok(())
+}

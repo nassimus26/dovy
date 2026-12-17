@@ -4,7 +4,13 @@ This page runs the Dovy-Stream broker, then produces and consumes with Kafka's o
 
 ## Run the broker
 
-Build the `dovy-stream` command from the repository, then start it on a data directory:
+From 0.3.0 the broker is an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):
+
+```sh
+docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream
+```
+
+Or build the `dovy-stream` command from the repository, then start it on a data directory:
 
 ```sh
 ./build.sh stream

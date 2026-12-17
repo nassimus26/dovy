@@ -154,6 +154,11 @@ let server = PgServer.start(db, host = "0.0.0.0", port = 5432,
     users = [PgUser("app", password)],
     tls = TlsServerConfig(certificateChain, key), requireTls = true)?</code></pre></div>
 <p>With no users, any user name is let in without a password. That suits tests on the loopback interface. With users, each must authenticate with SCRAM-SHA-256. The server keeps only each password's salted keys, and an unknown user goes through the same exchange as a known one, so nobody can learn which user names exist. With <code>requireTls</code>, a connection that does not ask for TLS is refused.</p>
+<h2 id="the-dovy-db-command">The <code>dovy-db</code> command</h2>
+<p><code>db/node</code> is that server as a command, and from 0.3.0 an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db
+dovy build --release db/node -o dovy-db &amp;&amp; ./dovy-db --data data      # the same, from the repository</code></pre></div>
+<p>It listens on <code>--listen HOST:PORT</code> (127.0.0.1:5432 by default; the image listens on 0.0.0.0) and keeps the database in <code>--data DIR</code>. Users come from <code>--user NAME:PASSWORD_FILE</code> or from <code>DOVY_DB_USER</code> (default <code>dovy</code>) with <code>DOVY_DB_PASSWORD</code> or <code>DOVY_DB_PASSWORD_FILE</code>; without one it serves only the loopback interface, unless given <code>--trust</code>. <code>--tls-cert</code>, <code>--tls-key</code> and <code>--require-tls</code> turn on TLS. Each node of a cluster gets <code>--node-id N --cluster HOST:PORT --seeds HOST:PORT,... --nodes K</code> (<code>--join</code> for a node added to a running cluster, <code>--replicas R</code>, <code>--lost-after SECS</code>): ranges are split as they grow and move by themselves as nodes join and are lost (<a href="clusters.html">Clusters</a>). SIGTERM stops it in order.</p>
 <h2 id="connecting">Connecting</h2>
 <p>Any PostgreSQL client connects, for example:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">psql "host=localhost port=5432 user=app sslmode=require"</code></pre></div>
@@ -168,6 +173,7 @@ let server = PgServer.start(db, host = "0.0.0.0", port = 5432,
 <ul>
 <li><a href="#embedding-the-database">Embedding the database</a></li>
 <li><a href="#running-the-server">Running the server</a></li>
+<li><a href="#the-dovy-db-command">The <code>dovy-db</code> command</a></li>
 <li><a href="#connecting">Connecting</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
