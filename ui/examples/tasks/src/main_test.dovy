@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The task tracker, driven as a person would, without a screen.
+
+import ui.*
+
+fun board(): (Screen, State<List<Task>>) {
+    var kept: State<List<Task>>? = null
+    let screen = render(width = 860, height = 540) {
+        let tasks = state(sampleTasks())
+        kept = tasks
+        TaskBoard(tasks)
+    }
+    return (screen, kept ?? fail("no state"))
+}
+
+test "the board lists the tasks and counts the open ones" {
+    let (screen, _) = board()
+    expect(screen.find(byText("3 open"))).toFindOne()
+    expect(screen.find(byText("Review the cache patch"))).toFindOne()
+}
+
+test "the form adds a task with its owner and priority" {
+    let (screen, tasks) = board()
+    screen.find(byLabel("Title")).click()
+    screen.find(byLabel("Title")).type("Ship Dovy-UI")
+    screen.find(byLabel("Priority") + byRole(Role.ComboBox)).click()
+    screen.tap(screen.find(byLabel("High") + byRole(Role.MenuItem)))
+    screen.find(byLabel("Add")).click()
+    let added = tasks.value.last ?? fail("no task")
+    assert(added.title == "Ship Dovy-UI")
+    assert(added.priority == 2)
+    expect(screen.find(byText("4 open"))).toFindOne()
+    expect(screen.find(byLabel("Title"))).toHaveText("")
+}
+
+test "the menu marks every task done" {
+    let (screen, tasks) = board()
+    screen.find(byLabel("Board")).click()
+    screen.tap(screen.find(byLabel("Mark all done")))
+    assert(tasks.value.all { it.done })
+    expect(screen.find(byText("0 open"))).toFindOne()
+}
+
+test "the board as drawn" {
+    let (screen, _) = board()
+    expect(screen).toMatchGolden("board.png")
+}

@@ -2451,6 +2451,17 @@ fn spin(w: *mut Worker) {
                 }
                 core::hint::spin_loop();
             }
+            // Sockets that became ready: their fibers run here, with no
+            // hand-off through the poller thread and no wake-up of a
+            // sleeping carrier.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if POLLER >= 0 && (*w).sim.is_null() && !(*w).pinned {
+                let mut events = [(0usize, false, false); 64];
+                let n = crate::net::poll::wait_now(POLLER, &mut events);
+                if n > 0 {
+                    deliver_to(&events[..n], w);
+                }
+            }
             if sys::now().saturating_sub(start) > budget {
                 break;
             }
@@ -3893,10 +3904,12 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
     // SAFETY: guaranteed by the caller.
     unsafe {
         let m = monitor(obj);
-        if try_take(m, me) {
-            (*m).depth = 1;
-        } else if owner(m).load(Ordering::Relaxed) == me {
+        // A nested call first: only this fiber can have made itself the
+        // owner, and it costs no failing compare-and-swap.
+        if owner(m).load(Ordering::Relaxed) == me {
             (*m).depth += 1;
+        } else if try_take(m, me) {
+            (*m).depth = 1;
         } else if spin_take(m, me) {
             (*m).depth = 1;
         } else {
@@ -4712,6 +4725,12 @@ fn poller_main(handle: *mut u8) {
 /// Make the fibers waiting on what became ready ready; keep readiness
 /// that came with none waiting.
 fn deliver(events: &[(usize, bool, bool)]) {
+    deliver_to(events, null_mut());
+}
+
+/// As [`deliver`]; with `here` a carrier of the pool that found the events
+/// itself, the fibers that can move run there rather than wake their own.
+fn deliver_to(events: &[(usize, bool, bool)], here: *mut Worker) {
     lock();
     // SAFETY: `LOCK` is held.
     unsafe {
@@ -4734,6 +4753,16 @@ fn deliver(events: &[(usize, bool, bool)]) {
                     *waiter = null_mut();
                     (*f).parked = Park::None;
                     FD_WAITING -= 1;
+                    if !here.is_null()
+                        && !(*here).pinned
+                        && !(*(*f).worker).pinned
+                        && (*f).worker != here
+                        && off_cpu(f).load(Ordering::SeqCst)
+                        && (!(*f).stack.is_null() || (*f).fresh)
+                        && (*f).pins == 0
+                    {
+                        (*f).worker = here;
+                    }
                     make_ready(f);
                 }
             }

@@ -37,6 +37,12 @@ internal class CDep(pub key: String, pub kind: String) {
     // The libraries to link, by name.
     pub var libs: List<String> = []
     pub var features: List<String> = []
+    // The targets that link it (`windows-x64`...): every target when
+    // empty. A build for another target leaves it out (12.11).
+    pub var targets: List<String> = []
+
+    // Whether a build for `target` (a name such as `linux-x64`) links it.
+    pub fun forTarget(target: String): Bool = targets.isEmpty or targets.contains(target)
 }
 
 fun isHexDigit(b: Int): Bool = isAsciiDigit(b) or (b >= 97 and b <= 102) or (b >= 65 and b <= 70)
@@ -183,6 +189,17 @@ internal fun parseCDep(key: String, value: JsonValue): Result<CDep, String> {
     if libs != null {
         d.libs = stringList(libs, ctx, "libs")?
     }
+    let targets = memberOf(t, "targets")
+    if targets != null {
+        match targets {
+            JsonValue.Array(items) -> {
+                for item in items {
+                    d.targets.add(stringOf(item) ?? return Err("$ctx: `targets` lists names as strings"))
+                }
+            }
+            else                   -> return Err("$ctx: `targets` must be a list like `[\"windows-x64\"]`")
+        }
+    }
     let install = memberOf(t, "install")
     if install != null {
         let i = tableOf(install) ?? return Err(
@@ -247,12 +264,15 @@ internal fun cLibraries(
 internal fun cLibrariesLocked(
     root: String,
     lockPath: String,
-    deps: List<CDep>,
+    declared: List<CDep>,
     how: Fetching,
     // The keys of the libraries this build leaves out, with the optional
     // dependencies that declare them (12.7): their pins are kept.
     leftOut: List<String> = [],
 ): Result<CLibs, String> {
+    // A library declared for other targets only is left out (12.11).
+    let target = targetName(how.triple)
+    let deps = declared.filter { it.forTarget(target) }
     let libs = systemLibs(deps, how.triple)?
     var all = true
     for d in deps {

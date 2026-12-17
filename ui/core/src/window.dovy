@@ -38,6 +38,12 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     pub var rtl: Bool = false
     // The element a pointer pressed and still holds, or 0.
     internal var pressed: u32 = 0
+    // The element under the pointer, or 0.
+    internal var hovered: u32 = 0
+    // Changes to what is shown that are not frames.
+    internal var repaints: Int = 0
+    // Whether a focused text field shows its caret (it blinks in a shell).
+    internal var caretOn: Bool = true
     pub var density: f32 = 1
     // Property pools, one per kind.
     internal let texts: Slab<TextProps> = Slab<TextProps>()
@@ -52,6 +58,16 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal let groups: Slab<GroupProps> = Slab<GroupProps>()
     internal let adaptives: Slab<AdaptiveProps> = Slab<AdaptiveProps>()
     internal let dialogs: Slab<DialogProps> = Slab<DialogProps>()
+    internal let popups: Slab<PopupProps> = Slab<PopupProps>()
+    // While a menu's content runs: how to close it, for its items.
+    internal var menuClosers: List<() -> Unit> = []
+    internal var toastList: List<Toast> = []
+    // The element emitted last, for components that adjust it.
+    internal var lastEmitted: u32 = 0
+    // Whether the last frame drawn holds a spinner, which turns with time.
+    internal var spinning: Bool = false
+    // When the pointer came over `hovered`, on the window's clock.
+    internal var hoverSince: Int = 0
     internal let lazies: Slab<LazyProps> = Slab<LazyProps>()
     // Lazy items being built, and the keyed slots made inside them, which
     // outlive their item's recycling (30.10).
@@ -248,6 +264,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         place(e)
         arena.scope[Int(e)] = composing
         setMods(e, m)
+        lastEmitted = e
         return e
     }
 
@@ -364,6 +381,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
                 adaptives.drop(p)
             }
             K_LAZY     -> lazies.drop(p)
+            K_POPUP    -> popups.drop(p)
             K_DIALOG   -> {
                 dialogs.drop(p)
                 let opener = trapOpeners[e] ?? 0
@@ -770,11 +788,41 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         self.dispatch(event)
     }
 
-    /// The frame as the reference rasterizer draws it, for a shell.
-    pub fun drawn(): Image = self.rasterize()
+    /// The frame as the reference rasterizer draws it, for a shell, at
+    /// `scale` pixels per dp.
+    pub fun drawn(scale: f32 = 1): Image = self.rasterize(scale)
 
     /// How many frames the window has run.
     pub get frameCount: Int = frames
+
+    /// Grows whenever what the window shows changed: a new frame, the
+    /// pointer over another element, the caret blinking. A shell draws
+    /// again when it moved.
+    pub get paintCount: Int = frames + repaints
+
+    /// Moves the window's clock by `d`, the real time since the last
+    /// call, for a shell: animations, tooltips and toasts follow it.
+    pub fun tick(d: Duration) {
+        if d.nanos > 0 {
+            let before = toastList.count
+            self.advance(d)
+            toastList = toastList.filter { it.until > clock }
+            if toastList.count != before or hovered != 0 or spinning {
+                repaints += 1
+            }
+        }
+    }
+
+    /// Shows or hides the caret of the focused text field; a shell blinks
+    /// it about twice a second.
+    pub fun setCaret(on: Bool) {
+        if caretOn != on {
+            caretOn = on
+            if focusedEl != 0 and arena.kind[Int(focusedEl)] == K_FIELD {
+                repaints += 1
+            }
+        }
+    }
 
     /// The element a pointer at (x, y) would act on, if any.
     pub fun elementAt(x: f32, y: f32): Handle? {

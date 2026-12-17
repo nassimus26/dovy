@@ -452,7 +452,8 @@ fn publication(decl: &SyntaxNode, a: &SyntaxNode) -> Result<String, String> {
     // the version, changes its query, and sets exactly the databases of
     // `to` (one left out is revoked); a changed contract is refused.
     let to_sql = if to.is_empty() { String::new() } else { format!(" to {}", to.join(", ")) };
-    let sql = format!("create or replace publication {name} version {version} (key {}){to_sql} as {select}", key.join(", "));
+    let sql =
+        format!("create or replace publication {name} version {version} (key {}){to_sql} as {select}", key.join(", "));
     let f = lower_first(&ty);
     let list = to.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
     Ok(format!(
@@ -489,12 +490,7 @@ fn json_columns(cols: &[Col]) -> String {
         .iter()
         .map(|c| {
             let computed = c.computed.as_deref().map(json).unwrap_or_else(|| "null".into());
-            format!(
-                "{{\"name\":{},\"type\":{},\"key\":{},\"computed\":{computed}}}",
-                json(&c.name),
-                json(&c.ty),
-                c.id
-            )
+            format!("{{\"name\":{},\"type\":{},\"key\":{},\"computed\":{computed}}}", json(&c.name), json(&c.ty), c.id)
         })
         .collect();
     format!("[{}]", items.join(","))

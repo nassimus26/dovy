@@ -124,6 +124,49 @@ pub shared class SimDisk(pub faults: DiskFaults = DiskFaults()) {
     }
 
     internal fun apply(op: Int, a: String, b: String): FsReply = state.apply(op, a, b)
+
+    // Writes `text` to the file at `path` on this disk, making the
+    // directories above it: how a test lays out the files it starts with.
+    pub fun write(path: String, text: String) {
+        let parent = parentOf(path)
+        let made = run {
+            if parent != "" and not isRoot(parent) {
+                let _ = createDir(parent, parents = true)
+            }
+            writeText(path, text)
+        }
+        match made {
+            Ok(_) -> {}
+            Err(e) -> fail("test.disk could not write $path: ${e.message}")
+        }
+    }
+
+    // The text of the file at `path` on this disk, or null when there is
+    // none.
+    pub fun read(path: String): String? = run { readText(path).ok() }
+
+    // Whether `path` names a file or directory on this disk.
+    pub fun has(path: String): Bool = run { exists(path) }
+}
+
+// The test's file system (`test.disk`, chapter 19.7): an empty simulated
+// disk of its own, in place for the rest of the test from the first time
+// it is asked for, for the test and the tasks it starts. Paths are names
+// on that disk; nothing reaches the real file system until
+// `test.realDisk()`.
+pub get TestKit.disk: SimDisk {
+    let held = simulatedDisk.get()
+    if held != null {
+        return held
+    }
+    let made = SimDisk()
+    simulatedDisk.setForTest(made)
+    return made
+}
+
+// Back to the real file system for the rest of the test.
+pub fun TestKit.realDisk() {
+    simulatedDisk.setForTest(null)
 }
 
 // The files of a simulated disk.

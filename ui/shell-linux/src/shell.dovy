@@ -8,6 +8,8 @@
 // path that runs everywhere, a headless X server in the cloud included.
 
 import ui.{Window, InputEvent, Key, KeyMods}
+import os
+import time.{Instant}
 
 /// Why a window could not be opened.
 pub value ShellError(pub message: String) : Error {}
@@ -24,6 +26,11 @@ pub class AppWindow(internal var ui: Window) {
     internal var event: Ptr<u8>? = null
     internal var keysym: Ptr<u8>? = null
     internal var chars: Ptr<u8>? = null
+    // The input method (XIM: IBus, Fcitx...) and its context, when the
+    // desktop runs one.
+    internal var im: Ptr<Unit>? = null
+    internal var ic: Ptr<Unit>? = null
+    internal var status: Ptr<u8>? = null
     // The frame on the screen, and its pixels' memory.
     internal var image: Ptr<u8>? = null
     internal var pixels: Ptr<u8>? = null
@@ -31,6 +38,11 @@ pub class AppWindow(internal var ui: Window) {
     internal var imageH: Int = 0
     internal var drawnFrame: Int = -1
     internal var clip: XClipboard? = null
+    /// Pixels per dp: 1 on most screens, 2 on high-density ones.
+    pub var scale: f32 = 1
+    internal var lastBlink: Instant = Instant.now()
+    internal var caretShown: Bool = true
+    internal var lastTick: Instant = Instant.now()
     /// False once the person closed the window.
     pub var open: Bool = true
     /// How many frames were put on the screen.
@@ -48,11 +60,27 @@ pub class AppWindow(internal var ui: Window) {
         unsafe {
             while open and Int(XPending(display)) > 0 {
                 XNextEvent(display, event)
+                // The input method takes the keys it composes with.
+                if Int(XFilterEvent(event, 0)) != 0 {
+                    continue
+                }
                 self.handle(event ?? fail("no event buffer"))
             }
         }
         if open {
+            // The window's clock follows real time, at most 100 ms a step.
+            let now = Instant.now()
+            let step = now - lastTick
+            lastTick = now
+            ui.tick(if step > 100ms then 100ms else step)
             ui.settle()
+            // The caret blinks: shown for 530 ms, hidden for 530 ms.
+            let since = Instant.now() - lastBlink
+            if since >= 530ms {
+                lastBlink = Instant.now()
+                ui.setCaret(not caretShown)
+                caretShown = not caretShown
+            }
             self.present(false)
         }
         return open
@@ -75,6 +103,14 @@ pub class AppWindow(internal var ui: Window) {
                     free(pixels)
                     image = null
                 }
+                if ic != null {
+                    XDestroyIC(ic)
+                    ic = null
+                }
+                if im != null {
+                    XCloseIM(im)
+                    im = null
+                }
                 XDestroyWindow(display, xid)
                 XCloseDisplay(display)
                 display = null
@@ -88,8 +124,8 @@ pub class AppWindow(internal var ui: Window) {
         match {
             kind == BUTTON_PRESS     -> {
                 let button = u32At(ev, 84)
-                let x = f32(intAt(ev, 64))
-                let y = f32(intAt(ev, 68))
+                let x = f32(intAt(ev, 64)) / scale
+                let y = f32(intAt(ev, 68)) / scale
                 if button == 1 {
                     ui.send(InputEvent.PointerDown(x, y))
                 } else if button == 4 or button == 5 {
@@ -98,18 +134,18 @@ pub class AppWindow(internal var ui: Window) {
             }
             kind == BUTTON_RELEASE   -> {
                 if u32At(ev, 84) == 1 {
-                    ui.send(InputEvent.PointerUp(f32(intAt(ev, 64)), f32(intAt(ev, 68))))
+                    ui.send(InputEvent.PointerUp(f32(intAt(ev, 64)) / scale, f32(intAt(ev, 68)) / scale))
                 }
             }
             kind == MOTION_NOTIFY    -> ui.send(
-                InputEvent.PointerMove(f32(intAt(ev, 64)), f32(intAt(ev, 68))),
+                InputEvent.PointerMove(f32(intAt(ev, 64)) / scale, f32(intAt(ev, 68)) / scale),
             )
             kind == KEY_PRESS        -> self.key(ev)
             kind == CONFIGURE_NOTIFY -> {
-                let w = intAt(ev, 56)
-                let h = intAt(ev, 60)
-                if f32(w) != ui.width or f32(h) != ui.height {
-                    ui.send(InputEvent.Resize(f32(w), f32(h)))
+                let w = f32(intAt(ev, 56)) / scale
+                let h = f32(intAt(ev, 60)) / scale
+                if w != ui.width or h != ui.height {
+                    ui.send(InputEvent.Resize(w, h))
                 }
             }
             kind == EXPOSE           -> self.present(true)
@@ -130,7 +166,11 @@ pub class AppWindow(internal var ui: Window) {
     }
 
     internal fun key(ev: Ptr<u8>) {
-        let n = unsafe { Int(XLookupString(ev, chars, 32, keysym, null)) }
+        // Through the input method when there is one: it gives UTF-8 text,
+        // composed characters included.
+        let n = unsafe {
+            if ic != null then Int(Xutf8LookupString(ic, ev, chars, 255, keysym, status)) else Int(XLookupString(ev, chars, 255, keysym, null))
+        }
         let sym = u64At(keysym ?? fail("no keysym buffer"), 0)
         let state = u32At(ev, 80)
         let mods =
@@ -155,11 +195,11 @@ pub class AppWindow(internal var ui: Window) {
 
     // Puts the frame on the screen when it changed, or when `always`.
     internal fun present(always: Bool) {
-        if not always and drawnFrame == ui.frameCount {
+        if not always and drawnFrame == ui.paintCount {
             return
         }
-        drawnFrame = ui.frameCount
-        let img = ui.drawn()
+        drawnFrame = ui.paintCount
+        let img = ui.drawn(scale)
         let bytes = img.bgra()
         unsafe {
             if image == null or imageW != img.width or imageH != img.height {
@@ -198,8 +238,8 @@ pub class AppWindow(internal var ui: Window) {
         var out: List<u8> = []
         unsafe {
             XSync(display, 0)
-            let w = Int(ui.width)
-            let h = Int(ui.height)
+            let w = Int((ui.width * scale).ceil())
+            let h = Int((ui.height * scale).ceil())
             let got =
                 XGetImage(display, xid, 0, 0, u32(w), u32(h), 0xffffffff, Z_PIXMAP) ?? return out
             let data = got.offset(16).cast<Ptr<u8>>().read()
@@ -253,12 +293,35 @@ internal fun keyOf(sym: u64): Key? = match Int(sym) {
     else   -> null
 }
 
+// Pixels per dp on display `d`: `DOVY_UI_SCALE`, then `GDK_SCALE`, then
+// the `Xft.dpi` resource desktops set (96 dpi is 1), else 1.
+internal fun scaleOf(d: Ptr<Unit>?): f32 {
+    for name in ["DOVY_UI_SCALE", "GDK_SCALE"] {
+        let v = os.env(name)?.toFloat()
+        if v != null and v >= 0.5 and v <= 4 {
+            return f32(v)
+        }
+    }
+    let dpi = unsafe {
+        let p = XGetDefault(d, "Xft".toC(), "dpi".toC())
+        if p == null then "" else String.fromC(p)
+    }
+    let v = dpi.toFloat() ?? 96
+    if v < 48 or v > 384 {
+        return 1
+    }
+    // Quarter steps, as desktops offer them.
+    return f32((v / 96 * 4).round() / 4)
+}
+
 /// Opens a window titled `title` showing `content`, on the X display
-/// named by `DISPLAY`.
+/// named by `DISPLAY`, `width` by `height` dp. `scale` is the pixels per
+/// dp; 0 reads it from the desktop (`scaleOf`).
 pub fun openWindow(
     title: String,
     width: Int = 800,
     height: Int = 600,
+    scale: f32 = 0,
     content: () -> Unit,
 ): Result<AppWindow, ShellError> {
     let ui = Window(title, content)
@@ -270,6 +333,7 @@ pub fun openWindow(
             ShellError("no X display: set DISPLAY, or run under Xvfb"),
         )
         app.display = d
+        app.scale = if scale > 0 then scale else scaleOf(d)
         app.screen = XDefaultScreen(d)
         app.visual = XDefaultVisual(d, app.screen)
         app.depth = Int(XDefaultDepth(d, app.screen))
@@ -279,8 +343,8 @@ pub fun openWindow(
             XRootWindow(d, app.screen),
             0,
             0,
-            u32(width),
-            u32(height),
+            u32(Int((f32(width) * app.scale).ceil())),
+            u32(Int((f32(height) * app.scale).ceil())),
             0,
             0,
             0xffffff,
@@ -294,7 +358,27 @@ pub fun openWindow(
         free(atom)
         app.event = calloc(1, 192)
         app.keysym = calloc(1, 8)
-        app.chars = calloc(1, 32)
+        app.chars = calloc(1, 256)
+        app.status = calloc(1, 8)
+        // The desktop's input method, for composed scripts and dead keys.
+        setlocale(LC_CTYPE, "".toC())
+        XSetLocaleModifiers("".toC())
+        app.im = XOpenIM(d, null, null, null)
+        if app.im != null {
+            app.ic = XCreateIC(
+                app.im,
+                "inputStyle".toC(),
+                XIM_PREEDIT_NOTHING | XIM_STATUS_NOTHING,
+                "clientWindow".toC(),
+                app.xid,
+                "focusWindow".toC(),
+                app.xid,
+                0,
+            )
+            if app.ic != null {
+                XSetICFocus(app.ic)
+            }
+        }
         XMapWindow(d, app.xid)
         XSync(d, 0)
     }
@@ -313,7 +397,7 @@ pub fun run(
     height: Int = 600,
     content: () -> Unit,
 ): Result<Unit, ShellError> {
-    let app = openWindow(title, width, height, content)?
+    let app = openWindow(title, width, height, content = content)?
     app.run()
     return Ok(())
 }

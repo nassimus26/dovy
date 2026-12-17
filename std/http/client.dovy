@@ -47,6 +47,30 @@ pub class Client(
         if requests.isEmpty {
             return Ok([])
         }
+        // Requests that the running test's `test.http` answers never
+        // reach a connection (19.7).
+        var answers: List<Result<Response, HttpError>?> = []
+        var anyFaked = false
+        for r in requests {
+            let f = fakedResponse(r.method, r.url, r.headers, r.body)
+            if f != null {
+                anyFaked = true
+            }
+            answers.add(f)
+        }
+        if anyFaked {
+            var out: List<Response> = []
+            for (i, r) in requests.indexed() {
+                let f = answers[i]
+                if f != null {
+                    out.add(f?)
+                } else {
+                    let one = sendAll([r])?
+                    out.add(one[0])
+                }
+            }
+            return Ok(out)
+        }
         let u = Url.parse(requests[0].url)?
         let origin = originOf(u)
         for r in requests {

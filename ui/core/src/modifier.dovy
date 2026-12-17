@@ -36,6 +36,12 @@ pub enum Role {
     Tab
     TabPanel
     Link
+    ComboBox
+    MenuItem
+    Separator
+    Table
+    Row
+    ColumnHeader
 }
 
 /// Whether a role is a composite control: one Tab stop with arrows inside
@@ -69,6 +75,12 @@ internal enum ModItem {
     OnLayout(f: (Rect) -> Unit)
     Span(columns: Int, rows: Int)
     GridAt(row: Int, column: Int)
+    Corner(r: f32)
+    Border(width: f32, c: Color?)
+    Elevation(v: f32)
+    Ink(c: Color)
+    Tooltip(text: String)
+    Component(name: String)
 }
 
 /// Styling, identity, focus and semantics of an element.
@@ -87,6 +99,10 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
         Modifier([ModItem.Padding(all.v, all.v, all.v, all.v)])
     pub static fun paddingXY(horizontal: Dp, vertical: Dp): Modifier =
         Modifier([ModItem.Padding(horizontal.v, vertical.v, horizontal.v, vertical.v)])
+    /// Padding on each edge on its own; `start` and `end` follow the
+    /// reading direction.
+    pub static fun paddingEdges(start: Dp = Dp(0), top: Dp = Dp(0), end: Dp = Dp(0), bottom: Dp = Dp(0)): Modifier =
+        Modifier([ModItem.Padding(start.v, top.v, end.v, bottom.v)])
     pub static fun width(v: Dp): Modifier = Modifier([ModItem.Width(v.v)])
     pub static fun height(v: Dp): Modifier = Modifier([ModItem.Height(v.v)])
     pub static fun size(w: Dp, h: Dp): Modifier =
@@ -99,6 +115,9 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
     pub static fun background(c: Color): Modifier = Modifier([ModItem.Background(c)])
     /// A name that `byId` finds, unique in its window.
     pub static fun id(name: String): Modifier = Modifier([ModItem.Id(name)])
+    /// Attaches `r` to this element: `r.handle` reaches it (30.10). It
+    /// takes the element's id, so give an element either an id or a ref.
+    pub static fun ref<T>(r: Ref<T>): Modifier = Modifier([ModItem.Id(r.key)])
     /// A part a package stands behind, found with `byPart` (30.10).
     pub static fun part(name: String): Modifier = Modifier([ModItem.Part(name)])
     /// The label read by assistive technology and `byLabel`.
@@ -116,6 +135,23 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
         Modifier([ModItem.Span(columns, rows)])
     /// The cell a child of a `Grid` starts in (indices from 0).
     pub static fun cellAt(row: Int, column: Int): Modifier = Modifier([ModItem.GridAt(row, column)])
+
+    /// Rounds the corners of the background, border and shadow.
+    pub static fun corner(r: Dp): Modifier = Modifier([ModItem.Corner(r.v)])
+    /// A border inside the element's edge, in the theme's line colour
+    /// unless one is given.
+    pub static fun border(width: Dp = Dp(1), color: Color? = null): Modifier =
+        Modifier([ModItem.Border(width.v, color)])
+    /// Lifts the element above what is behind it with a soft shadow.
+    pub static fun elevation(v: Dp): Modifier = Modifier([ModItem.Elevation(v.v)])
+    /// A tooltip: `text` shown under the element when the pointer rests
+    /// on it half a second, or when the keyboard focuses it; read by
+    /// assistive technology as the element's description, and found with
+    /// `byTooltip`.
+    pub static fun tooltip(text: String): Modifier = Modifier([ModItem.Tooltip(text)])
+    internal static fun component(name: String): Modifier = Modifier([ModItem.Component(name)])
+    /// The colour of text inside the element.
+    pub static fun ink(c: Color): Modifier = Modifier([ModItem.Ink(c)])
 
     internal get isEmpty: Bool = items.isEmpty
 }
@@ -143,6 +179,15 @@ internal value Mods(
     spanR: Int = 1,
     atRow: Int = -1,
     atColumn: Int = -1,
+    corner: f32 = 0,
+    borderWidth: f32 = 0,
+    border: Color? = null,
+    elevation: f32 = 0,
+    ink: Color? = null,
+    tooltip: String? = null,
+    // The built-in component whose root this is, where its kind alone does
+    // not say (`Card` is a column), for `byType<Card>()`.
+    component: String = "",
 )
 
 internal fun layoutCallback(m: Modifier): ((Rect) -> Unit)? {
@@ -215,6 +260,25 @@ internal fun resolveMods(m: Modifier): Mods {
             GridAt(row, col)     -> {
                 r.atRow = row
                 r.atColumn = col
+            }
+            Corner(v)            -> {
+                r.corner = v
+            }
+            Border(wd, c)        -> {
+                r.borderWidth = wd
+                r.border = c
+            }
+            Elevation(v)         -> {
+                r.elevation = v
+            }
+            Ink(c)               -> {
+                r.ink = c
+            }
+            Tooltip(t)           -> {
+                r.tooltip = t
+            }
+            Component(n)         -> {
+                r.component = n
             }
         }
     }

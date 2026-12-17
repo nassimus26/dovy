@@ -62,6 +62,14 @@ pub fn tests_in(files: &[Parse]) -> Vec<TestDecl> {
     out
 }
 
+/// The `test` blocks of `files` that this build keeps: a test that
+/// `@When` leaves out (`@When(os = "windows")` on Linux) is not compiled,
+/// so the runner does not name it (12.7).
+pub fn tests_kept(files: &[Parse]) -> Vec<TestDecl> {
+    let (kept, _) = crate::when::without_excluded(files, &crate::when::Build::current(true));
+    tests_in(kept.as_deref().unwrap_or(files))
+}
+
 pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
     let name = decl
         .children()
@@ -99,6 +107,8 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
             ("Ignore", []) => t.ignore = Some(String::new()),
             ("Ignore", [r]) if string(r).is_some() => t.ignore = string(r),
             ("Serial", []) => t.serial = true,
+            // Read before tests are, by the `@When` pass (12.7).
+            ("When", _) => {}
             ("Tag", tags) if !tags.is_empty() && tags.iter().all(|n| string(n).is_some()) => {
                 t.tags.extend(tags.iter().filter_map(string));
             }
@@ -113,7 +123,7 @@ pub(crate) fn read(file: usize, decl: &SyntaxNode) -> TestDecl {
             (other, _) => t.problems.push((
                 range,
                 format!(
-                    "`@{other}` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Tag` and `@Timeout`"
+                    "`@{other}` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Tag`, `@Timeout` and `@When`"
                 ),
             )),
         }

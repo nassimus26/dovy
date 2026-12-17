@@ -14,6 +14,9 @@ pub enum InputEvent {
     Wheel(x: f32, y: f32, dy: f32)
     KeyDown(key: Key, mods: KeyMods)
     TextInput(text: String)
+    /// The input method's composition, shown at the caret until it is
+    /// committed by `TextInput`; empty when it is cancelled.
+    Compose(text: String)
     Resize(width: f32, height: f32)
 }
 
@@ -31,16 +34,37 @@ extend Window {
         match event {
             PointerDown(x, y)  -> {
                 let t = self.targetAt(x, y)
+                // A click outside the open popups closes them, and does
+                // nothing else; on a popup's own control it toggles it.
+                if not openPopups().isEmpty and popupAt(x, y) == 0 {
+                    let owner = t != 0 and arena.kind[Int(t)] == K_CONTROL and controls.get(arena.props[Int(t)]).style >= C_SELECT
+                    if not owner {
+                        dismissPopups()
+                        return
+                    }
+                }
                 pressed = t
                 if t != 0 {
                     if isFocusable(t) {
                         focusElement(t, false)
                     }
+                    if arena.kind[Int(t)] == K_FIELD {
+                        self.fieldPointer(t, x, y, false)
+                    }
                     self.dragTo(t, x)
                 }
             }
-            PointerMove(x, _)  -> {
+            PointerMove(x, y)  -> {
+                let over = self.targetAt(x, y)
+                if over != hovered {
+                    hovered = over
+                    hoverSince = clock
+                    repaints += 1
+                }
                 if pressed != 0 {
+                    if arena.kind[Int(pressed)] == K_FIELD {
+                        self.fieldPointer(pressed, x, y, true)
+                    }
                     self.dragTo(pressed, x)
                 }
             }
@@ -65,13 +89,8 @@ extend Window {
                 }
             }
             KeyDown(key, mods) -> pressShortcut(Shortcut(key, mods))
-            TextInput(text)    -> {
-                let e = focusedEl
-                if e != 0 and arena.kind[Int(e)] == K_FIELD and isEnabled(e) {
-                    let p = fields.get(arena.props[Int(e)])
-                    p.value.value = p.value.peek() + text
-                }
-            }
+            TextInput(text)    -> self.insertText(focusedEl, text)
+            Compose(text)      -> self.compose(focusedEl, text)
             Resize(w, h)       -> {
                 width = w
                 height = h
@@ -101,7 +120,8 @@ extend Window {
     /// The element a pointer at (x, y) acts on: the innermost element
     /// there that takes focus or presses, or 0.
     pub fun targetAt(x: f32, y: f32): u32 {
-        var c = self.hitAt(root, x, y)
+        let pop = popupAt(x, y)
+        var c = if pop != 0 then self.hitAt(pop, x, y) else self.hitAt(root, x, y)
         while c != 0 {
             let k = arena.kind[Int(c)]
             if isFocusable(c) or k == K_BUTTON or k == K_CHECK or k == K_CONTROL {

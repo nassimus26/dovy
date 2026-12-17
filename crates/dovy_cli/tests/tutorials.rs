@@ -842,8 +842,9 @@ const PRODUCTS: &[Product] = &[
         name: "Dovy-UI",
         tagline: "The reactive UI toolkit that draws the same interface on macOS, Windows, Linux, the web, iOS and Android.",
         intro: "Dovy-UI is the <code>ui</code> package: one declarative toolkit that lays out and draws the same interface on macOS, Windows, \
-                Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility. It is specified and planned: \
-                these pages describe the design it is being built to, and say so on each page.",
+                Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility. It is being built: components, \
+                state, layout, focus, real fonts, text editing and the standard components run today, in tests and in a Linux window; \
+                each page says what works and what is planned.",
         groups: &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["components-and-state", "focus-and-keyboard", "layout", "styling-and-animation"]),

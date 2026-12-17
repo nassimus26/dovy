@@ -1112,19 +1112,61 @@ that compares their dumps.
    Cross-package pitfall: `extend Window { }` members are not visible
    from another package, so shell-facing API is class members of
    Window (`send`, `drawn`, `frameCount`, `elementAt`). Roadmap 5.5 =
-   23% (row 4 shells 12%, row 6 40%). Also in: `Reach.Scroll`
+   23% then (row 4 shells 12%, row 6 40%). Also in: `Reach.Scroll`
    (query.dovy `reaching`, lazy.dovy `reachByScroll`; test actions use
    it by default), `window.clipboard` (trait `Clipboard`,
    `MemoryClipboard`; Mod+X/C/V in text fields) and the X11 clipboard
    (`ui/shell-linux/src/clipboard.dovy`, tested against `xclip`; apt
-   xclip). Typed handles need compiler work: a function and a type may
-   not share a name in a package today ("declared twice"), so each
-   `@View F` declaring a handle type `F` (spec 30.2) must be added to
-   name resolution in both compilers. Left, in order: typed handles
-   (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time checks of
-   30.11 (M2 rest), Wayland,
-   IME/clipboard/menus and AT-SPI for the Linux shell, text shaping,
-   then GPU rendering (needs hardware the cloud lacks).
+   xclip). 17 Dec (thread "Finish Dovy-UI", branch
+   claude/project-thread-tdyptf): real text and a modern look. `ttf.dovy`
+   reads TrueType (cmap 4/12, glyf simple+composite, hmtx, GPOS pair
+   kerning incl. extension lookups, old kern); `raster.dovy` is an exact
+   signed-area coverage rasterizer (Path: lines, quads, round rects,
+   circles); `typeface.dovy` bundles Inter Regular/SemiBold (subset, OFL,
+   `ui/core/fonts/`, embedded with `embedBytes`), caches glyph masks at
+   quarter-pixel pens, `addFont` for other scripts, `textWidth` measures
+   as drawn. New Ops: Text, Round, RoundStroke, Shadow, Polygon, Icon,
+   Picture; `rasterize(scale)` for HiDPI. `editing.dovy`: caret,
+   selection, IME composition, word moves, undo/redo, drag select,
+   `TextArea`. `overlays.dovy`: `Select`, `MenuButton`/`MenuItem`/
+   `MenuDivider` in popups (K_POPUP, laid out after the tree), tooltips
+   (`Modifier.tooltip`, 500ms hover), `toast()`, `window.tick(d)`.
+   `widgets.dovy`: Card, Divider, Badge, Avatar, Spinner, Icon (30
+   `Icons`), Picture. `table.dovy`: `DataTable<T,K>` with `TableColumn`
+   (sort by header, End align, selection, onOpen) over LazyColumn. Shell:
+   scale from DOVY_UI_SCALE/GDK_SCALE/Xft.dpi, XIM input method, hover,
+   caret blink, real clock. Embedded files may now come from anywhere in
+   the source's package (nearest dovy.toml), so a dependency embeds its
+   own assets (project.rs `embeds`, unit.dovy `embedLines`). Control
+   style bytes: controls <7, popups 7-10, widgets 20-25, table 30-31.
+   Then: `ui/examples/tasks` (a task tracker app, golden board.png), a
+   bare `Spacer()` takes weight 1, Space types a space in fields, and the
+   Windows shell `ui/shell-windows` (package `uishell`, same API: Win32 +
+   GDI SetDIBitsToDevice, WndProc C callback into a `shared class` inbox
+   with modifiers captured at send time, IMM composition, CF_UNICODETEXT
+   clipboard, SendInput `Driver`). Test it under Wine: memory
+   compiler-tools-state.md has the docker recipe (wine64 + Xvfb :5 in
+   container u26); build with a dovy carrying the Windows runtime
+   (`DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx`,
+   apt gcc-mingw-w64-x86-64), `dovy test --target windows-x64-gnu
+   --no-run`, then `wine64 uishell_test.exe` (4 pass).
+   Roadmap 5.5 = 31%. Typed handles: both compilers declare, for each
+   `@View fun F` (annotation recognised by its name, like @Builder), an
+   empty class `F` with the types (collect.rs `declare_view_type` /
+   collect.dovy `declareViewType`), kept in `view_types`; the function then
+   takes the name in value positions and `func_views` maps it back, so `F`
+   in a type position resolves to the class (test
+   run/view_handle_type.dovy). ui: `byType<T>()` = byView(T.name),
+   `ref<T>()` + `Modifier.ref(r)` (uses the element's id). Built-ins
+   are marked `@Component` (a marker annotation both compilers also
+   recognise), and `byType<TextField>()` matches them by kind/style or the
+   `Modifier.component` tag (query.dovy `isBuiltin`).
+   Left, in order: `ref`/`key` taken by every @View (hidden params, like
+   `__dovy_site`), `expose { }`, the
+   compile-time checks of 30.11 (M2 rest), Wayland, AT-SPI / UI
+   Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
+   DatePicker and navigation widgets, docs/tutorial refresh, then
+   GPU rendering (needs hardware the cloud lacks).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -1282,6 +1324,16 @@ that compares their dumps.
    attaches with PSYNC...". 5.2 is 100%. Left (not on the roadmap):
    partial resync, CLUSTER ADDSLOTS/DELSLOTS, faster writes (runtime
    wake-ups dominate).
+   17 Dec, night (speed lane, user's priority): the Redis comparison is
+   kept OFF dovy.cc and the cache docs at the user's request (raw numbers
+   in bench/results/2026-12-17-cache-vs-redis-linux-x64.json and
+   bench/cache/raw-2026-12-17; Redis 8.12.2 binaries come from the
+   docker image redis:8.12.2, `docker cp` of /usr/local/bin). Done: idle
+   carriers poll epoll before sleeping (fiber.rs spin, `deliver_to`),
+   clock fast path without context frames (prelude), cheaper command
+   path. Limits found: one store lock caps one node near 600k cmd/s;
+   cluster writes cost ~150 us CPU each over 3 nodes (refcounting,
+   allocation, Raft messages). perf: apt linux-tools-6.8.0-1003-gke.
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
@@ -1383,8 +1435,9 @@ that compares their dumps.
    (seeds `math.Random()` and UUIDs; `crypto.random` only with `crypto = true`); `sql` adds
    `test.database()` and `test.conflict(db)` (`build.rs` `dovy_test_gives_each_test_its_fakes`).
    New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
-   Left for 19.7: `test.http`, `test.network` (refuse by default), `test.fs`, `select`
-   deadlines. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
+   Then `test.network` (only loopback by default), `test.http` (rules answered in
+   `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
+   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
    as `K`, `phase` on `@On`, mappers in `wire`.
 
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
