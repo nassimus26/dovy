@@ -305,6 +305,8 @@ pub value RaftStatus(
     pub lastIndex: Int,
     pub membership: Membership,
     pub quiesced: Bool,
+    // Ticks since a follower last heard from its leader.
+    pub heardTicks: Int = 0,
 )
 
 internal enum Flow { Probe, Replicate, Snapshot }
@@ -439,7 +441,7 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
     // --- Inspection -------------------------------------------------
 
     pub fun status(): RaftStatus =
-        RaftStatus(id, role, term, leader, commit, applied, store.lastIndex(), membership, quiet)
+        RaftStatus(id, role, term, leader, commit, applied, store.lastIndex(), membership, quiet, if role == Role.Follower { electionElapsed } else { 0 })
 
     pub get isLeader: Bool = role == Role.Leader
     pub get currentLeader: Int = leader

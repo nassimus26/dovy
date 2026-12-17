@@ -304,7 +304,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.6 Failure | run/cluster_rebalancing.dovy |
 | 29.7 Channels across machines | run/cluster_channels.dovy |
 | 29.8 Code identity and rolling upgrades | none |
-| 29.9 Agreement: leases, leaders and replicated state | run/raft_compact_bytes.dovy, run/raft_consensus.dovy, run/raft_file_log.dovy, run/raft_lease.dovy, run/raft_replicated.dovy, run/raft_service.dovy |
+| 29.9 Agreement: leases, leaders and replicated state | run/raft_compact_bytes.dovy, run/raft_consensus.dovy, run/raft_replicated_moves.dovy, run/raft_file_log.dovy, run/raft_lease.dovy, run/raft_replicated.dovy, run/raft_service.dovy |
 | 29.10 Data-parallel work on a cluster | run/autodiff_mesh.dovy, run/cluster_distributed.dovy, run/cluster_mesh.dovy, run/cluster_sources.dovy, run/cluster_text_files.dovy, run/ml_distributed.dovy, errors/autodiff_mesh.dovy, errors/distributed.dovy |
 | 29.11 Observability, debugging and testing | run/cluster_clock_drift.dovy, run/cluster_measured_drift.dovy, run/cluster_deterministic.dovy, run/cluster_simulation.dovy |
 | 29.12 WebAssembly and other targets | none |

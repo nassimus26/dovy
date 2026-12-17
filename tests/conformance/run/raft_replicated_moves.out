@@ -1,0 +1,15 @@
+true
+replicas: 3
+total 15
+true
+effects carried out: true
+follower read 15, bounded staleness 15
+follower read 15, bounded staleness 15
+follower read 15, bounded staleness 15
+spare becomes a replica: true
+the lost node left the set: true
+[25, 25, 25]
+the new replica caught up: true
+a new group on the newer build applies it: [2]
+mixed builds that keep behaviour 1 stay on it: [1, 1] total 2
+the newer build refuses: true
