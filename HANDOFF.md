@@ -1349,9 +1349,15 @@ that compares their dumps.
    `publishNow` opts out; `run/transactional_events.dovy`). Composite keys (`@Id @Embedded`,
    `run/orm_composite_key.dovy`; the in-memory driver reads `primary key (a, b)`) and
    `@Retry(on = ["Conflict"])` through the new `Error.kindName` (`run/retry_on.dovy`,
-   `run/transactional_retry.dovy`), both compilers. Left, in order: `test.conflict(repo)`
-   (needs a home for `test.*` helpers: none exists in std yet), relations to or from a
-   composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
+   `run/transactional_retry.dovy`), both compilers. Test fakes (spec 19.7): the prelude's
+   `test` (`TestKit`, per test through the `__testFakes` context key that both runners set
+   with `__withTestFakes`): `test.clock`, `test.realClock()`, `test.env` (`TestEnv`, read by
+   `__envVar` in os/config/term/zone and `__childEnv` in os.run/start), `test.random(seed)`
+   (seeds `math.Random()` and UUIDs; `crypto.random` only with `crypto = true`); `sql` adds
+   `test.database()` and `test.conflict(db)` (`build.rs` `dovy_test_gives_each_test_its_fakes`).
+   New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
+   Left for 19.7: `test.http`, `test.network` (refuse by default), `test.fs`, `select`
+   deadlines. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
    as `K`, `phase` on `@On`, mappers in `wire`.
 
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both

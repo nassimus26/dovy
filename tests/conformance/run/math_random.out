@@ -1,0 +1,14 @@
+start 42
+next 1546998764402558742 6990951692964543102
+long -5902157311460992607
+below 3 0 between 1 -5
+double 0.8500084439109727 2.7613743810057634
+bool false false true
+gaussian -0.28895871677945806 10
+shuffled [5, 3, 4, 1, 2]
+pick b null
+sample [3, 2] 2
+bytes 5
+same seed same numbers: true, other seed: true
+each near 10000: true, mean near 0.5: true
+drawn seed replays: true
