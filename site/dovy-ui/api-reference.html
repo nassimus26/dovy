@@ -108,7 +108,7 @@
 <h1>API reference</h1>
 <p class="hero-lead">The <code>ui</code> package as it is specified in <a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a> and used in the <a href="../docs/19-user-interfaces.html">user interfaces guide</a>. Names may still change while it is built, and the full set of components is settled as the toolkit is.</p>
 </header>
-<div class="note"><strong>Being built.</strong> The core of Dovy-UI runs headless today: components, state, layout, focus, finding and acting on elements, and component tests (<a href="status.html">Status</a>). Windows, drawing and the GPU come next. Examples on this page that use parts not built yet are marked in <a href="status.html">Status</a>.</div>
+<div class="note"><strong>Being built.</strong> Dovy-UI runs today headless and in a Linux window (X11): components, state, layout, focus, text editing, the standard components below, finding and acting on elements, the CPU renderer with real fonts, and component and application tests (<a href="status.html">Status</a>). The GPU renderers, the other platforms' shells and the web come next. Examples on this page that use parts not built yet are marked in <a href="status.html">Status</a>.</div>
 <h2 id="running">Running</h2>
 <div class="table"><table>
 <tr><th>Declaration</th><th>What it does</th></tr>
@@ -134,20 +134,22 @@
 <tr><td><code>commands { }</code>, <code>Command(name, keys, enabled) { }</code>, <code>Key</code>, <code>Mod</code></td><td>Keyboard shortcuts and menu commands</td></tr>
 <tr><td><code>ref&lt;T&gt;()</code>, <code>.current</code></td><td>A typed handle to a component on screen</td></tr>
 <tr><td><code>ui.find(byId, byRole, byLabel, byText, byType&lt;T&gt;())</code>, <code>and</code>, <code>inside</code>, <code>near</code>, <code>handle.find(...)</code>, <code>Modifier.id(name)</code></td><td>Any element on screen, from any package</td></tr>
-<tr><td><code>focus()</code>, <code>scrollIntoView()</code>, <code>show()</code>, <code>hide()</code>, <code>enable()</code>, <code>disable()</code>, <code>click()</code>, <code>bounds</code>, <code>style { }</code>; typed actions per element (<code>text</code>, <code>insert</code>, <code>value</code>, <code>scrollTo</code>, <code>open</code>, <code>play</code>); <code>item(index)</code>, <code>item(key)</code>, <code>cell(row, column)</code>; <code>override { }</code>, <code>clearOverrides()</code></td><td>Acting on any element directly</td></tr>
+<tr><td><code>focus()</code>, <code>scrollIntoView()</code>, <code>show()</code>, <code>hide()</code>, <code>enable()</code>, <code>disable()</code>, <code>click()</code>, <code>bounds</code>, <code>style { }</code>; typed actions per element (<code>text</code>, <code>selection</code>, <code>selectText(start, end)</code>, <code>insert</code>, <code>value</code>, <code>scrollTo</code>, <code>open</code>, <code>play</code>); <code>item(index)</code>, <code>item(key)</code>, <code>cell(row, column)</code>; <code>override { }</code>, <code>clearOverrides()</code></td><td>Acting on any element directly</td></tr>
 <tr><td><code>Modifier.onLayout { bounds -&gt; }</code>, <code>measure</code>, <code>place</code></td><td>Sizes after layout and custom layouts</td></tr>
 </table></div>
 <h2 id="components">Components</h2>
 <div class="table"><table>
 <tr><th>Group</th><th>Components</th></tr>
-<tr><td>Text and input</td><td><code>Text</code>, <code>TextField</code>, <code>SecureField</code>, <code>Button</code></td></tr>
-<tr><td>Layout</td><td><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Grid</code>, <code>Flow</code>, <code>Scroll</code>, <code>Split</code>, <code>Adaptive</code></td></tr>
-<tr><td>Lists</td><td><code>LazyColumn</code>, <code>LazyRow</code>, <code>LazyGrid</code></td></tr>
-<tr><td>Navigation</td><td><code>NavRail</code>, <code>NavDrawer</code>, bottom bars, sheets, dialogs and menus that adapt to the space</td></tr>
-<tr><td>Feedback</td><td><code>Spinner</code></td></tr>
+<tr><td>Text and input</td><td><code>Text</code>, <code>TextField</code> (with <code>onSubmit</code>), <code>SecureField</code>, <code>TextArea</code>, <code>Button</code>, <code>Checkbox</code>, <code>Switch</code>, <code>Slider</code>, <code>RadioGroup</code>, <code>Select</code>, <code>Link</code></td></tr>
+<tr><td>Layout</td><td><code>Row</code>, <code>Column</code>, <code>Stack</code>, <code>Box</code>, <code>Grid</code>, <code>Flow</code>, <code>Scroll</code>, <code>Split</code>, <code>Adaptive</code>, <code>Spacer</code>, <code>Card</code>, <code>Divider</code></td></tr>
+<tr><td>Lists and tables</td><td><code>LazyColumn</code>, <code>LazyRow</code>, <code>LazyGrid</code>, <code>DataTable</code> with <code>TableColumn</code> (sortable columns, a chosen row)</td></tr>
+<tr><td>Menus and surfaces</td><td><code>MenuButton</code>, <code>MenuItem</code> (with its keys shown), <code>MenuDivider</code>, <code>Dialog</code>, <code>Modifier.tooltip(text)</code>, <code>toast(message)</code></td></tr>
+<tr><td>Navigation</td><td><code>Tabs</code>, the router (<code>router</code>, <code>Routes</code>, <code>go</code>, <code>back</code>); <code>NavRail</code>, <code>NavDrawer</code>, bottom bars and sheets that adapt to the space are specified</td></tr>
+<tr><td>Images and status</td><td><code>Icon</code> with the built-in <code>Icons</code> (30 of them), <code>Picture</code> (an <code>Image</code>, from PNG or drawn), <code>Avatar</code>, <code>Badge</code>, <code>Spinner</code>, <code>ProgressBar</code></td></tr>
+<tr><td>Text and fonts</td><td><code>Weight</code>, <code>textWidth(text, size)</code>, <code>addFont(name, bytes)</code> for scripts the bundled Inter lacks</td></tr>
 </table></div>
 <h2 id="layout-and-units">Layout and units</h2>
-<p><code>dp</code>, <code>sp</code>, <code>Align</code>, <code>SizeClass.Compact</code>, <code>Medium</code>, <code>Expanded</code>, <code>Modifier</code> (padding, background, scale and the rest).</p>
+<p><code>dp</code>, <code>sp</code>, <code>Align</code>, <code>SizeClass.Compact</code>, <code>Medium</code>, <code>Expanded</code>, <code>Modifier</code> (<code>padding</code>, <code>paddingXY</code>, <code>paddingEdges</code>, <code>width</code>, <code>height</code>, <code>size</code>, <code>fillWidth</code>, <code>weight</code>, <code>background</code>, <code>corner</code>, <code>border</code>, <code>elevation</code>, <code>ink</code>, <code>tooltip</code>, <code>id</code>, <code>part</code>, <code>label</code>, <code>role</code> and the rest).</p>
 <h2 id="styling">Styling</h2>
 <p><code>Theme</code> (<code>colors</code>, <code>type</code>, <code>shapes</code>, spacing, motion), <code>Tokens</code>, <code>Type</code>, <code>Color</code>, <code>Shapes</code>, <code>ui.theme.cupertino</code>, <code>ui.theme.material</code>, <code>animate(value, spec)</code>, <code>Spring</code>.</p>
 <h2 id="testing">Testing</h2>

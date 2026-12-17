@@ -15,9 +15,9 @@
 // while the tests run, through a pipe from the runner (`os.start`), so
 // `--format teamcity` fills an IDE's tree live.
 
-import driver.{loadUnit, shownOf, workspaceMembers, settleWorkspace, removeTree, BuildUnit, SourceFile, changedTests, docExamples, onPath, targetName, targetOs, toolchainFor, blankSeparated}
+import driver.{loadUnit, shownOf, workspaceMembers, settleWorkspace, removeTree, BuildUnit, SourceFile, changedTests, docExamples, onPath, targetName, targetOs, targetArch, toolchainFor, layoutOf, blankSeparated}
 import fs
-import hir.{testsIn, testFnName, TestDecl, DEFAULT_TEST_TIMEOUT}
+import hir.{testsKept, testFnName, TestDecl, DEFAULT_TEST_TIMEOUT}
 import os
 import syntax.{parse, Tree, Kind}
 
@@ -438,7 +438,17 @@ fun runTests(args: TestRequest, dir: String): Result<Int, String> {
         testFiles.add(isTestCode(unit, f))
         trees.add(parse(f.text))
     }
-    let tests = testsIn(trees)
+    // What `@When` reads: the target, the features and the profile of
+    // this build, with tests.
+    let viewed = layoutOf(unit)
+    viewed.features = unit.features
+    if unit.target != os.target() {
+        viewed.targetOs = targetOs(unit.target)
+        viewed.targetArch = targetArch(unit.target)
+    }
+    viewed.release = request.release
+    viewed.tests = true
+    let tests = testsKept(trees, viewed)
     let jobs = if args.jobs > 0 then args.jobs else if os.cpuCount() > 0 then os.cpuCount() else 4
     var affected: List<Bool>? = null
     if args.changed {

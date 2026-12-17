@@ -8,14 +8,15 @@
 // class's part into one document and prints it.
 
 import driver.{loadUnit, BuildUnit, SourceFile}
+import hir.{dataModel, modelJson}
 import fs
 import json.{JsonValue}
 import os
-import syntax.{parse, Kind}
+import syntax.{parse, Kind, Tree}
 import toml
 
 const DOC_USAGE =
-    "usage: dovyc doc [PATH] (--openapi | --graphql) [--out FILE] [--title TITLE] [--offline]"
+    "usage: dovyc doc [PATH] (--openapi | --graphql | --data [--with PATH]...) [--out FILE] [--title TITLE] [--offline]"
 
 // `dovyc doc ...`: the exit status.
 internal fun docCommand(args: List<String>): Int {
@@ -23,6 +24,8 @@ internal fun docCommand(args: List<String>): Int {
     var named = false
     var openapi = false
     var graphql = false
+    var data = false
+    var with: List<String> = []
     var out = ""
     var title: String? = null
     var build: List<String> = []
@@ -33,6 +36,11 @@ internal fun docCommand(args: List<String>): Int {
             openapi = true
         } else if a == "--graphql" {
             graphql = true
+        } else if a == "--data" {
+            data = true
+        } else if a == "--with" and i + 1 < args.count {
+            i += 1
+            with.add(args[i])
         } else if a == "--offline" {
             build.add(a)
         } else if (
@@ -57,7 +65,8 @@ internal fun docCommand(args: List<String>): Int {
         }
         i += 1
     }
-    match documented(path, openapi, graphql, title, build) {
+    let made = if data then dataMap(path, with, title, build) else documented(path, openapi, graphql, title, build)
+    match made {
         Ok(text) -> {
             if out == "" {
                 let _ = fs.stdout().write(text)
@@ -83,7 +92,7 @@ internal fun docCommand(args: List<String>): Int {
 
 fun documented(path: String, openapi: Bool, graphql: Bool, title: String?, build: List<String>): Result<String, String> {
     if openapi == graphql {
-        return Err("`dovy doc` writes HTML documentation in Phase 2; `dovy doc --openapi` writes the OpenAPI document of the project's controllers, and `dovy doc --graphql` the GraphQL schema of its `@GraphQL` classes")
+        return Err("`dovy doc` writes HTML documentation in Phase 2; `dovy doc --openapi` writes the OpenAPI document of the project's controllers, `dovy doc --graphql` the GraphQL schema of its `@GraphQL` classes, and `dovy doc --data` the map of its data and replication")
     }
     var buildArgs = ["build", path, "-o", "-"]
     buildArgs.addAll(build)
@@ -237,4 +246,46 @@ fun schemaWriter(classes: List<(String, String)>): String {
         i += 1
     }
     return "$imports\nfun __main() {\n$calls}\n"
+}
+
+// `dovyc doc --data`: the data map of the project at `path` and of each
+// project of `with`, as `data_map` of doc.rs: an HTML page, with zoom, of
+// each service's tables, what it publishes and to whom, and what it
+// copies and from where (24.6). The page is std/doc/datamap.html.
+fun dataMap(path: String, with: List<String>, title: String?, build: List<String>): Result<String, String> {
+    var buildArgs = ["build", path, "-o", "-"]
+    buildArgs.addAll(build)
+    let request = buildRequest(buildArgs)?
+    let page = fs.readText(fs.join(fs.join(request.std, "doc"), "datamap.html")).ok() ?? return Err("no doc/datamap.html in the standard library at ${request.std}")
+    var paths = [path]
+    paths.addAll(with)
+    var services: List<String> = []
+    var names: List<String> = []
+    for p in paths {
+        let unit = loadUnit(p, request.std, false, fetching(request.offline))?
+        let root = unit.root
+        if root == "" {
+            return Err("`dovy doc --data` runs in a project")
+        }
+        var trees: List<Tree> = []
+        var deps: List<Tree> = []
+        let own = StringBuilder()
+        for (i, f) in unit.files.indexed() {
+            if f.generated or f.path.endsWith("_test.dovy") or insideOf(f.path, fs.join(root, "tests")) {
+                continue
+            }
+            if (if i < unit.fileScope.count then unit.fileScope[i] else 0) == 0 and insideOf(f.path, root) {
+                own.append(f.text)
+                own.append("\n")
+                trees.add(parse(f.text))
+            } else if f.text.contains("@Published") {
+                deps.add(parse(f.text))
+            }
+        }
+        services.add(dataModel(unit.name, trees, deps, own.build()))
+        names.add(unit.name)
+    }
+    let shown = title ?? names.join(", ")
+    let model = "{\"title\":${modelJson(shown)},\"services\":[${services.join(",")}]}"
+    return Ok(page.replace("/*DOVY_MODEL*/", model))
 }

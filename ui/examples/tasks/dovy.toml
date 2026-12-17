@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# A small task tracker built with Dovy-UI's standard components: a table
+# with sortable columns, a form with a text field, a select and a switch,
+# menus, tooltips, toasts, cards, badges and avatars. `dovy run` opens it
+# in a window on Linux (X11); `dovy test` checks it without a screen.
+[package]
+name = "tasks"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../../core" }
+uishell = { path = "../../shell-linux" }

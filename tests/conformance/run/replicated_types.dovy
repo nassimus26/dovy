@@ -4,11 +4,12 @@
 // Replications declared on types (chapter 24.6): the owner's `@Published`
 // type writes its publication, the consumer's `@Replicated` row type,
 // checked against it, writes its subscription; its repository reads. A
-// field `placedAt` is the column `placed_at`.
+// field `placedAt` is the column `placed_at`. The owner names the
+// databases it publishes to (`to`).
 
 import sql
 
-@Published("customers", version = 1)
+@Published("customers", version = 1, to = ["billing", "shipping"])
 @Table("accounts")
 value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active: Bool)
 
@@ -35,7 +36,9 @@ trait BillingCustomers : sql.Repository<BillingCustomer, Int> {
 
 fun main() {
     print(customerV1Publication())
+    print(customerV1Subscribers())
     print(shippableV2Publication())
+    print(shippableV2Subscribers().count)
     print(billingCustomerSubscription("postgresql://billing@accounts-db:5432/accounts", "password_from = 'env:ACCOUNTS'"))
     print(parcelSubscription("postgresql://o'neil@orders-db/orders"))
     let r = billingCustomerReplication()

@@ -85,6 +85,9 @@ pub fun run(
     err: Redirect? = null,
     group: Bool = false,
 ): Result<Output, IoError> {
+    // A test's `test.env` reaches the programs it starts.
+    let env = __childEnv(env)
+    let clearEnv = __childEnvCleared(clearEnv)
     var millis = -1
     if timeout != null {
         millis = if timeout.nanos <= 0 { 0 } else { (timeout.nanos + 999999) / 1000000 }
@@ -188,6 +191,9 @@ pub fun start(
     stderr: Stdio = Stdio.Inherit,
     group: Bool = false,
 ): Result<Process, IoError> {
+    // A test's `test.env` reaches the programs it starts.
+    let env = __childEnv(env)
+    let clearEnv = __childEnvCleared(clearEnv)
     for s in [stdin, stdout, stderr] {
         if s.code == 2 and s.file == "" {
             return Err(IoError(IoErrorKind.InvalidData, program))

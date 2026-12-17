@@ -359,7 +359,7 @@ fn dovy_home(dir: &Path, home: &Path, args: &[&str]) -> Output {
         .args(args)
         .current_dir(dir)
         .env("NO_COLOR", "1")
-        .env("DOVY_HOME", home)
+        .env("DOVY_PATH", home)
         .output()
         .expect("dovy runs")
 }
@@ -502,11 +502,24 @@ fn dovy_test_gives_each_test_its_fakes() {
                 "src/main.dovy",
                 "import sql\nimport sql.{database, conflict}\nimport time.{Instant}\n\nfun main() {}\n\ntest \"the clock is virtual once asked for\" {\n    let clock = test.clock\n    let start = Instant.now()\n    assert start == Instant.parse(\"2026-01-01T00:00:00Z\")\n    let done = async {\n        sleep(1h)\n        Instant.now()\n    }\n    clock.advance(1h)\n    let end = await done\n    assert end - start == 1h\n}\n\ntest \"a test that never asks keeps the real clock\" {\n    let a = Instant.now()\n    sleep(5ms)\n    assert Instant.now() - a >= 5ms\n}\n\ntest \"each test has its own database, with the migrations\" {\n    let db = test.database()\n    db.execute(\"insert into items (id, name) values (1, 'a')\", [])?\n    assert sql.number(db, \"select count(*) from items\", [])? == 1\n    let other = test.database()\n    assert sql.number(other, \"select count(*) from items\", [])? == 0\n}\n\ntest \"a forced conflict\" {\n    let db = test.database()\n    test.conflict(db)\n    let r = db.execute(\"insert into items (id, name) values (2, 'b')\", [])\n    assert r.ok() == null\n    assert db.execute(\"insert into items (id, name) values (2, 'b')\", []).ok() != null\n}\n",
             ),
+            (
+                "src/fakes_test.dovy",
+                "import math.{Random}\nimport os\nimport uuid.{Uuid}\nimport crypto\n\ntest \"the environment of a test\" {\n    assert os.env(\"PATH\") != null\n    test.env.set(\"PORT\", \"9090\")\n    test.env.remove(\"PATH\")\n    assert os.env(\"PORT\") == \"9090\"\n    assert os.env(\"PATH\") == null\n    let seen = async { os.env(\"PORT\") }\n    assert await seen == \"9090\"\n    test.env.set(\"PATH\", \"/x\")\n    test.env.clear()\n    assert os.env(\"PORT\") == null\n    assert os.env(\"PATH\") == null\n}\n\ntest \"another test sees the real environment\" {\n    assert os.env(\"PORT\") == null\n    assert os.env(\"PATH\") != null\n}\n\ntest \"a seeded test repeats its numbers\" {\n    test.random(seed = 42)\n    let a = Random().long()\n    let id = Uuid.v4()\n    test.random(seed = 42)\n    assert Random().long() == a\n    assert Uuid.v4() == id\n    assert crypto.random(16) != crypto.random(16)\n    test.random(seed = 42, crypto = true)\n    let key = crypto.random(16)\n    test.random(seed = 42, crypto = true)\n    assert crypto.random(16) == key\n}\n\ntest \"an unseeded test draws from the system\" {\n    assert Uuid.v4() != Uuid.v4()\n    assert Random().startSeed != Random().startSeed\n}\n",
+            ),
         ],
     );
+    if cfg!(unix) {
+        // A program the test starts sees the test's environment.
+        std::fs::write(
+            root.join("src/child_env_test.dovy"),
+            "import os\n\ntest \"a started program gets the test's environment\" {\n    test.env.set(\"GREETING\", \"hi\")\n    let out = os.run(\"sh\", [\"-c\", \"echo \\$GREETING\"])?\n    assert out.stdout == \"hi\\n\"\n}\n",
+        )
+        .unwrap();
+    }
     let t = dovy(root, &["test"]);
     assert!(t.status.success(), "{}", stderr(&t));
-    assert!(stderr(&t).contains("4 passed, 0 failed"), "{}", stderr(&t));
+    let passed = if cfg!(unix) { "9 passed, 0 failed" } else { "8 passed, 0 failed" };
+    assert!(stderr(&t).contains(passed), "{}", stderr(&t));
 }
 
 #[test]
@@ -866,7 +879,7 @@ fn c_libraries_are_built_from_git_and_locked() {
             .args(args)
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_HOME", &home)
+            .env("DOVY_PATH", &home)
             .output()
             .unwrap()
     };
@@ -935,7 +948,7 @@ fn c_libraries_come_from_conan() {
         let o = Command::new("conan")
             .args(args)
             .current_dir(root.join("recipe"))
-            .env("CONAN_HOME", &conan_home)
+            .env("CONAN_PATH", &conan_home)
             .output()
             .unwrap();
         assert!(o.status.success(), "conan {args:?}: {}", stderr(&o));
@@ -949,8 +962,8 @@ fn c_libraries_come_from_conan() {
             .args(args)
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_HOME", &home)
-            .env_remove("CONAN_HOME")
+            .env("DOVY_PATH", &home)
+            .env_remove("CONAN_PATH")
             .output()
             .unwrap()
     };
@@ -1009,7 +1022,7 @@ fn c_libraries_come_from_vcpkg() {
             .args(args)
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_HOME", root.join("home"))
+            .env("DOVY_PATH", root.join("home"))
             .env("VCPKG_ROOT", &vcpkg)
             .env("VCPKG_OVERLAY_PORTS", root.join("ports"))
             .output()
@@ -1070,7 +1083,7 @@ fn c_libraries_are_built_from_archives() {
             .arg("run")
             .current_dir(&app)
             .env("NO_COLOR", "1")
-            .env("DOVY_HOME", root.join("home"))
+            .env("DOVY_PATH", root.join("home"))
             .output()
             .unwrap()
     };
@@ -1143,7 +1156,7 @@ fn c_libraries_on_windows() {
         .arg("run")
         .current_dir(root.join("app"))
         .env("NO_COLOR", "1")
-        .env("DOVY_HOME", root.join("home"))
+        .env("DOVY_PATH", root.join("home"))
         .output()
         .unwrap();
     assert!(run.status.success(), "{}", stderr(&run));

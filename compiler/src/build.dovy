@@ -38,7 +38,9 @@ import driver.{BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked}
-import configfiles.{checkProject, projectFiles, Severity}
+import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
+import hir.{publishedTo}
+import syntax
 import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
 import syntax.Tree
@@ -1542,6 +1544,38 @@ internal fun configReported(checked: Checked, unit: BuildUnit, shown: StringBuil
                 let text = renderWarning(d, color)
                 shown.append(text)
                 printRendered(text)
+            }
+        }
+    }
+    // Each database a `@Published` type of the project names in `to` is
+    // listed in its configuration (24.6).
+    let listed = listedSubscribers(unit.root)
+    let ownText = StringBuilder()
+    for (i, f) in unit.files.indexed() {
+        if (if i < unit.fileScope.count then unit.fileScope[i] else 0) == 0 {
+            ownText.append(f.text)
+            ownText.append("\n")
+        }
+    }
+    let owned = ownText.build()
+    for (i, f) in unit.files.indexed() {
+        // A dependency's type is this project's publication when its code
+        // creates it (`<type>Publication()`), as main.rs checks.
+        let own = (if i < unit.fileScope.count then unit.fileScope[i] else 0) == 0
+        if f.generated or not f.text.contains("@Published") {
+            continue
+        }
+        let prefix = if unit.root.endsWith("/") then unit.root else unit.root + "/"
+        let path = if f.path.startsWith(prefix) then f.path.__slice(prefix.byteCount, f.path.byteCount) else f.path
+        for p in publishedTo(syntax.parse(f.text)) {
+            let fname = if p.ty == "" then "" else p.ty.__slice(0, 1).lower() + p.ty.__slice(1, p.ty.byteCount)
+            if not own and not owned.contains("${fname}Publication(") {
+                continue
+            }
+            for n in p.to {
+                let (message, help) = unlistedSubscriber(p.ty, p.name, p.version, n, listed) ?? continue
+                errors += 1
+                printRendered(render(Diagnostic(path, f.text, p.start, p.end, message, help), color))
             }
         }
     }

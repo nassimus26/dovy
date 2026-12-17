@@ -22,6 +22,14 @@ pub struct DocArgs {
     /// Write the GraphQL schema of the project's `@GraphQL` classes, in SDL.
     #[arg(long)]
     graphql: bool,
+    /// Write the data map: an HTML page, with zoom, of the project's
+    /// tables, what it publishes and to whom, and what it copies and from
+    /// where (24.6); `--with` adds the other services of the system.
+    #[arg(long)]
+    data: bool,
+    /// Another service's project to draw on the data map (repeatable).
+    #[arg(long = "with", value_name = "PATH")]
+    with: Vec<PathBuf>,
     /// Where to write it; standard output by default.
     #[arg(long, short)]
     out: Option<PathBuf>,
@@ -31,8 +39,11 @@ pub struct DocArgs {
 }
 
 pub fn run(args: &DocArgs, offline: bool) -> Result<ExitCode, Failure> {
+    if args.data {
+        return data_map(args, offline);
+    }
     if args.openapi == args.graphql {
-        return Err("`dovy doc` writes HTML documentation in Phase 2; `dovy doc --openapi` writes the OpenAPI document of the project's controllers, and `dovy doc --graphql` the GraphQL schema of its `@GraphQL` classes".to_string().into());
+        return Err("`dovy doc` writes HTML documentation in Phase 2; `dovy doc --openapi` writes the OpenAPI document of the project's controllers, `dovy doc --graphql` the GraphQL schema of its `@GraphQL` classes, and `dovy doc --data` the map of its data and replication".to_string().into());
     }
     let deps = project::DepOptions { offline, ..Default::default() };
     let tmp = std::env::temp_dir().join("dovy-doc");
@@ -157,4 +168,67 @@ fn schema_writer(classes: &[(String, String)]) -> String {
         }
     }
     format!("{imports}\nfun __main() {{\n{calls}}}\n")
+}
+
+/// A service of the data map: its package's name, its own files, the
+/// files of its dependencies that declare publications, and its own text.
+pub struct Project {
+    pub name: String,
+    pub files: Vec<dovy_syntax::Parse>,
+    pub deps: Vec<dovy_syntax::Parse>,
+    pub own_text: String,
+}
+
+/// The page `dovy doc --data` fills in.
+const DATA_MAP: &str = include_str!("../../../std/doc/datamap.html");
+
+/// The model of the data map: each project's service (its package's
+/// name), from the `@Table`, `@Published` and `@Replicated` types of its
+/// own files, tests left out.
+pub fn data_model(projects: &[Project], title: &str) -> String {
+    let services: Vec<String> =
+        projects.iter().map(|p| dovy_hir::replicated::data_model(&p.name, &p.files, &p.deps, &p.own_text)).collect();
+    format!("{{\"title\":{},\"services\":[{}]}}", dovy_hir::replicated::json(title), services.join(","))
+}
+
+/// The page, with `model` in it.
+pub fn data_page(model: &str) -> String {
+    DATA_MAP.replace("/*DOVY_MODEL*/", model)
+}
+
+fn data_map(args: &DocArgs, offline: bool) -> Result<ExitCode, Failure> {
+    let deps = project::DepOptions { offline, ..Default::default() };
+    let tmp = std::env::temp_dir().join("dovy-doc");
+    let mut paths: Vec<Option<&Path>> = vec![args.path.as_deref()];
+    paths.extend(args.with.iter().map(|p| Some(p.as_path())));
+    let mut projects = Vec::new();
+    for path in paths {
+        let unit = project::load(path, crate::targets::host_triple(), &tmp, &deps)?;
+        let Some(root) = unit.root.clone() else {
+            return Err("`dovy doc --data` runs in a project".to_string().into());
+        };
+        let mut p = Project { name: unit.name.clone(), files: Vec::new(), deps: Vec::new(), own_text: String::new() };
+        for (i, f) in unit.files.iter().enumerate() {
+            let stem = f.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if f.generated || stem.ends_with("_test") || f.path.starts_with(root.join("tests")) {
+                continue;
+            }
+            if unit.file_scope.get(i).copied().unwrap_or(0) == 0 && f.path.starts_with(&root) {
+                p.own_text.push_str(&f.text);
+                p.own_text.push('\n');
+                p.files.push(f.parse());
+            } else if f.text.contains("@Published") {
+                p.deps.push(f.parse());
+            }
+        }
+        projects.push(p);
+    }
+    let title =
+        args.title.clone().unwrap_or_else(|| projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
+    let text = data_page(&data_model(&projects, &title));
+    match &args.out {
+        Some(path) => std::fs::write(path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))?,
+        None => print!("{text}"),
+    }
+    Ok(ExitCode::SUCCESS)
 }

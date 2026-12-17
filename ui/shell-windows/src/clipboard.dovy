@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Windows clipboard, as Unicode text (CF_UNICODETEXT).
+
+@When(os = "windows")
+import ui.{Clipboard}
+
+@When(os = "windows")
+internal class WinClipboard(internal var app: AppWindow) : Clipboard {
+    fun write(text: String) {
+        let units = utf16(text)
+        unsafe {
+            if Int(OpenClipboard(app.hwnd)) == 0 {
+                return
+            }
+            EmptyClipboard()
+            let mem = GlobalAlloc(GMEM_MOVEABLE, u64((units.count + 1) * 2))
+            let p = GlobalLock(mem)
+            if p != null {
+                let q = p.cast<u16>()
+                for i in 0..<units.count {
+                    q.offset(i).write(units[i])
+                }
+                q.offset(units.count).write(u16(0))
+                GlobalUnlock(mem)
+                SetClipboardData(CF_UNICODETEXT, mem)
+            }
+            CloseClipboard()
+        }
+    }
+
+    fun read(): String? {
+        unsafe {
+            if Int(OpenClipboard(app.hwnd)) == 0 {
+                return null
+            }
+            var out: String? = null
+            let mem = GetClipboardData(CF_UNICODETEXT)
+            let p = GlobalLock(mem)
+            if p != null {
+                let q = p.cast<u16>()
+                var n = 0
+                while q.offset(n).read() != 0 {
+                    n += 1
+                }
+                out = fromUtf16(q, n)
+                GlobalUnlock(mem)
+            }
+            CloseClipboard()
+            return out
+        }
+    }
+}

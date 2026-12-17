@@ -1,0 +1,6 @@
+# The shipping service.
+data = "target/data/shipping"
+
+[sources.accounts]
+url = "postgresql://shipping@127.0.0.1:5541/accounts?sslmode=disable"
+password-from = "env:ACCOUNTS_SYNC_PASSWORD"

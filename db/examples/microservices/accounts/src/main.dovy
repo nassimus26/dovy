@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The accounts service: it owns `customers`, publishes them to billing
+// and shipping (accounts_contracts), and serves the publication with its
+// subscribers' passwords. Then it changes a few customers so the copies
+// have something to follow.
+
+import config
+import dovydb.*
+import dovydb_sql.*
+import dovydb_server.{PgServer}
+import dovydb_replicate.{Publisher, Subscriber, subscriberUsers}
+import accounts_contracts.{customerV1Publication, customerV1Subscribers}
+
+@Derive(Config)
+value AccountsConfig(
+    pub port: Int = 5541,
+    pub data: String = "target/data/accounts",
+    /// The databases this one publishes to (step 1).
+    pub subscribers: Map<String, Subscriber> = [:],
+    /// How long to serve, for the demo.
+    pub seconds: Int = 20,
+)
+
+fun run(s: Session, sql: String) {
+    match s.execute(sql) {
+        Ok(_) -> {}
+        Err(e) -> fail("$sql: ${e.message}")
+    }
+}
+
+fun main() {
+    let cfg = match config.load<AccountsConfig>() {
+        Ok(c) -> c
+        Err(e) -> fail("configuration: $e")
+    }
+    let db = match Database.open(cfg.data) {
+        Ok(d) -> d
+        Err(e) -> fail(e.detail)
+    }
+    let s = Session(db)
+    run(s, "create table if not exists customers (id int primary key, name text, email text, city text, active boolean)")
+    run(s, "delete from customers")
+    run(s, "insert into customers values (1, 'Ada', 'ADA@EXAMPLE.ORG', 'Paris', true), (2, 'Bob', 'bob@example.org', null, true), (3, 'Cy', 'cy@example.org', 'Lyon', false)")
+    // Step 2, at every start: `create or replace publication customers
+    // version 1 (key id) to billing, shipping as select ...`.
+    run(s, customerV1Publication())
+    print("accounts: publishes customers v1 to ${customerV1Subscribers().join(", ")}")
+    let server = match PgServer.start(db, port = cfg.port, users = subscriberUsers(cfg.subscribers), replication = { Publisher() }) {
+        Ok(v) -> v
+        Err(e) -> fail(e.detail)
+    }
+    print("accounts: serving on port ${server.port}")
+    sleep(3s)
+    run(s, "insert into customers values (4, 'Di', 'Di@Example.org', 'Nantes', true)")
+    run(s, "update customers set city = 'Lille' where id = 2")
+    run(s, "update customers set active = false where id = 1")
+    print("accounts: 1 customer added, 2 changed")
+    sleep(Duration(nanos = cfg.seconds * 1000000000))
+    server.close()
+    db.close()
+}
