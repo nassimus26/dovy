@@ -2337,13 +2337,22 @@ fun packB<T: Add + Sub + Mul + Div, N: Int>(b: List<T>, bo: Int, rowStep: Int, c
     let nr = 2 * N
     let panels = (n + nr - 1) / nr
     let width = panels * nr
-    var out = repeated(zero, k * width)
+    // Every element is written: the columns of `b`, then zeros past its
+    // last column in the last panel.
+    var out = unset(zero, k * width)
     var pk = 0
     while pk < k {
         let kn = if k - pk < KC { k - pk } else { KC }
         for j in 0..<panels {
             let cols = if n - j * nr < nr { n - j * nr } else { nr }
             let to0 = pk * width + j * kn * nr
+            if cols < nr {
+                for p in 0..<kn {
+                    for q in cols..<nr {
+                        out[to0 + p * nr + q] = zero
+                    }
+                }
+            }
             if columnStep == 1 {
                 for p in 0..<kn {
                     let from = bo + (pk + p) * rowStep + j * nr

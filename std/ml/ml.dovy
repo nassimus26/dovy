@@ -220,9 +220,19 @@ pub class Sequential(layers: List<any Layer>) : Layer {
 // `x + inner(x)`: a residual connection around `inner`, whose output has
 // the shape of its input. Its parameters keep `inner`'s names.
 pub class Residual(inner: any Layer) : Layer {
-    pub fun forward(x: Tensor<f32>): Tensor<f32> = x + inner.forward(x)
+    // The sum is written into the inner layer's result, in place when
+    // nothing else holds it: no new tensor per step.
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        var y = inner.forward(x)
+        y.accumulate(x)
+        return y
+    }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad + inner.backward(grad)
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        var d = inner.backward(grad)
+        d.accumulate(grad)
+        return d
+    }
 
     pub fun named(): List<(String, Parameter)> = inner.named()
 
