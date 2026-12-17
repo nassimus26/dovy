@@ -61,6 +61,7 @@ const FILES: &[(&str, &str, &str)] = &[
         include_str!("../../../std/cluster/consensus/service.dovy"),
     ),
     ("cluster.consensus", "cluster/consensus/wire.dovy", include_str!("../../../std/cluster/consensus/wire.dovy")),
+    ("cluster.consensus", "cluster/consensus/clock.dovy", include_str!("../../../std/cluster/consensus/clock.dovy")),
     (
         "cluster.consensus",
         "cluster/consensus/replicated.dovy",
@@ -114,6 +115,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("math.diff", "math/diff.dovy", include_str!("../../../std/math/diff.dovy")),
     ("cache", "cache/cache.dovy", include_str!("../../../std/cache/cache.dovy")),
     ("events", "events/events.dovy", include_str!("../../../std/events/events.dovy")),
+    ("fencing", "fencing/fencing.dovy", include_str!("../../../std/fencing/fencing.dovy")),
     ("log", "log/log.dovy", include_str!("../../../std/log/log.dovy")),
     ("os", "os/os.dovy", include_str!("../../../std/os/os.dovy")),
     ("os", "os/process.dovy", include_str!("../../../std/os/process.dovy")),

@@ -29,8 +29,9 @@ import sync.{ConcurrentMap}
 // is the most a node's clock runs fast or slow, in parts per million:
 // each node gets its own rate within it, drawn from `seed`, which its
 // clock reads (`__monotonicNanos`, and so leases and timeouts measured
-// by the runtime) and its sleeps follow.
-pub value Faults(pub drop: f64 = 0.0, pub delay: Duration = Duration(0), pub jitter: Duration = Duration(0), pub seed: Int = 1, pub drift: Int = 0) {
+// by the runtime) and its sleeps follow. `drifts` gives the rate of each
+// node index itself instead, for tests of one clock that runs away.
+pub value Faults(pub drop: f64 = 0.0, pub delay: Duration = Duration(0), pub jitter: Duration = Duration(0), pub seed: Int = 1, pub drift: Int = 0, pub drifts: List<Int> = []) {
     // No faults: every message arrives at once, in order.
     pub static fun none(): Faults = Faults()
 
@@ -191,6 +192,10 @@ pub shared class Simulation(pub net: SimNet, config: ClusterConfig, diskFaults: 
     /// million off true time (slow below zero): the same for an index
     /// across restarts, and within `faults.drift`.
     pub fun drift(index: Int): Int {
+        let given = net.faults.drifts
+        if index < given.count {
+            return given[index]
+        }
         let bound = net.faults.drift
         if bound <= 0 {
             return 0

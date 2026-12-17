@@ -35,6 +35,17 @@ pub enum LiveEvent {
     Removed(Int, Int)
 }
 
+// What a live query reads: its events, from one database (`LiveQuery`)
+// or from a cluster (`ClusterLiveQuery` in `db/cluster`); `LiveTopN`
+// and `LiveAggregate` are built on any of them.
+pub trait LiveRows : Closeable {
+    // The next event, waiting for one; null once closed.
+    fun next(): Result<LiveEvent, DbError>?
+
+    // The token of the last event given (the snapshot's before any).
+    fun liveToken(): Int
+}
+
 // The commit token of the newest commit, as a new snapshot sees it.
 internal fun currentToken(db: Database): Int {
     let t = db.begin(Isolation.ReadCommitted)
@@ -112,11 +123,13 @@ pub class TableWatch(internal table: Table, internal db: Database, internal feed
 
 // A live query over one table: the rows whose columns fall in all of
 // `ranges`, with the columns of `select` (all when null).
-pub class LiveQuery(internal watch: TableWatch, internal ranges: List<Range>, internal select: List<Int>?, internal first: List<Row>, internal start: Int) : Closeable {
+pub class LiveQuery(internal watch: TableWatch, internal ranges: List<Range>, internal select: List<Int>?, internal first: List<Row>, internal start: Int) : LiveRows {
     internal var ids = Set<Int>()
     internal var started = false
 
     pub get token: Int = if started { watch.token } else { start }
+
+    pub fun liveToken(): Int = token
 
     internal fun project(id: Int, values: List<Datum>): Row {
         let cols = select ?? return Row(id, values)
@@ -266,10 +279,10 @@ internal fun Table.rowChangesIn(kv: any Kv, commit: Int, base: Bytes, mine: List
 // then one for each row a commit brings into the result, changes or takes
 // out of it, with that commit's token. Each value is folded again from
 // the rows in the result, which the live aggregate keeps.
-pub class LiveAggregate(internal live: LiveQuery, internal query: AggQuery) : Closeable {
+pub class LiveAggregate(internal live: any LiveRows, internal query: AggQuery) : Closeable {
     internal var rows = Map<Int, List<Datum>>()
 
-    pub get token: Int = live.token
+    pub get token: Int = live.liveToken()
 
     internal fun folded(): List<AggGroup> {
         let folder = AggFolder(query)
@@ -317,3 +330,210 @@ pub class LiveAggregate(internal live: LiveQuery, internal query: AggQuery) : Cl
 // A live aggregate of the rows in all of `ranges`.
 pub fun Table.liveAggregate(db: Database, query: AggQuery, ranges: List<Range> = [], capacity: Int = 1024): Result<LiveAggregate, DbError> =
     Ok(LiveAggregate(live(db, null, ranges, capacity)?, query))
+
+// An order of a live top-n: a column and its direction. Nulls sort after
+// every value, so they come last ascending and first descending, as in
+// PostgreSQL.
+pub value LiveOrder(pub column: Int, pub descending: Bool = false)
+
+// A live top-n: the rows of a live query in `order` (ties by row id), from
+// place `offset` and at most `limit` of them, kept up to date. The first
+// event is that window at one snapshot, in order; then each commit gives
+// the rows that came into the window, changed in it or left it, which a
+// row also does when others push it out. Applying the events in order
+// gives the window the query gives at each commit token; a reader that
+// shows the rows in order sorts them by `order` (`rows()` gives them so).
+//
+// It keeps every matching row in memory, in order, so that a row leaving
+// the window lets the next one in without reading the table again.
+pub class LiveTopN(internal live: any LiveRows, internal order: List<LiveOrder>, internal limit: Int, internal offset: Int, internal select: List<Int>?) : LiveRows {
+    // Every row in the result, in order, with all its columns.
+    internal var sorted = List<Row>()
+    internal var values = Map<Int, List<Datum>>()
+    // The rows in the window, with all their columns.
+    internal var window = Map<Int, List<Datum>>()
+    internal var queue = List<LiveEvent>()
+    internal var at = 0
+
+    pub get token: Int = live.liveToken()
+
+    pub fun liveToken(): Int = token
+
+    internal fun project(id: Int, all: List<Datum>): Row {
+        let cols = select ?? return Row(id, all)
+        return Row(id, cols.map { all[it] })
+    }
+
+    // The window now, in order.
+    pub fun rows(): List<Row> {
+        var out = List<Row>()
+        let end = if offset + limit < sorted.count { offset + limit } else { sorted.count }
+        var i = offset
+        while i < end {
+            out.add(project(sorted[i].id, sorted[i].values))
+            i += 1
+        }
+        return out
+    }
+
+    internal fun compare(a: Row, b: Row): Int {
+        for o in order {
+            let x = a.values[o.column]
+            let y = b.values[o.column]
+            let c = match x {
+                Datum.Null -> match y {
+                    Datum.Null -> 0
+                    else -> 1
+                }
+                else -> match y {
+                    Datum.Null -> -1
+                    else -> compareDatums(x, y)
+                }
+            }
+            if c != 0 {
+                return if o.descending { -c } else { c }
+            }
+        }
+        return if a.id < b.id { -1 } else if a.id > b.id { 1 } else { 0 }
+    }
+
+    // The first place whose row sorts at or after `r`.
+    internal fun place(r: Row): Int {
+        var lo = 0
+        var hi = sorted.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if compare(sorted[mid], r) < 0 {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
+    internal fun take(id: Int) {
+        let old = values.remove(id) ?? return
+        let i = place(Row(id, old))
+        if i < sorted.count and sorted[i].id == id {
+            _ = sorted.removeAt(i)
+        }
+    }
+
+    internal fun put(r: Row) {
+        values[r.id] = r.values
+        sorted.insert(place(r), r)
+    }
+
+    // Moves the window to where the rows now put it, queueing what changed
+    // for the reader; `touched` is the row the commit wrote.
+    internal fun settle(touched: Int, token: Int) {
+        var next = Map<Int, List<Datum>>()
+        let end = if offset + limit < sorted.count { offset + limit } else { sorted.count }
+        var i = offset
+        while i < end {
+            next[sorted[i].id] = sorted[i].values
+            i += 1
+        }
+        for (id, _) in window.entries {
+            if not next.containsKey(id) {
+                queue.add(LiveEvent.Removed(id, token))
+            }
+        }
+        i = offset
+        while i < end {
+            let r = sorted[i]
+            if not window.containsKey(r.id) {
+                queue.add(LiveEvent.Added(project(r.id, r.values), token))
+            } else if r.id == touched {
+                queue.add(LiveEvent.Changed(project(r.id, r.values), token))
+            }
+            i += 1
+        }
+        window = next
+    }
+
+    pub fun next(): Result<LiveEvent, DbError>? {
+        while at >= queue.count {
+            queue = List<LiveEvent>()
+            at = 0
+            let r = live.next() ?? return null
+            let e = match r {
+                Ok(v) -> v
+                Err(err) -> return Err(err)
+            }
+            match e {
+                LiveEvent.Snapshot(all, t) -> {
+                    for row in all {
+                        values[row.id] = row.values
+                    }
+                    sorted = all.sortedWith({ a, b -> compare(a, b) })
+                    let shown = rows()
+                    for row in shown {
+                        window[row.id] = values[row.id] ?? row.values
+                    }
+                    return Ok(LiveEvent.Snapshot(shown, t))
+                }
+                LiveEvent.Added(row, t) -> {
+                    put(row)
+                    settle(row.id, t)
+                }
+                LiveEvent.Changed(row, t) -> {
+                    take(row.id)
+                    put(row)
+                    settle(row.id, t)
+                }
+                LiveEvent.Removed(id, t) -> {
+                    take(id)
+                    settle(id, t)
+                }
+            }
+        }
+        let e = queue[at]
+        at += 1
+        return Ok(e)
+    }
+
+    pub fun events(): Seq<LiveEvent, DbError> = Seq<LiveEvent, DbError>.pulling({ -> pullOf(next()) })
+
+    pub fun close() {
+        live.close()
+    }
+}
+
+// A live top-n of the rows in all of `ranges`: the window of `limit` rows
+// from place `offset` in `order`, with the columns of `select`.
+pub fun Table.liveTop(db: Database, order: List<LiveOrder>, limit: Int, offset: Int = 0, select: List<Int>? = null, ranges: List<Range> = [], capacity: Int = 1024): Result<LiveTopN, DbError> {
+    if limit < 0 or offset < 0 {
+        return Err(DbError(DbErrorKind.Schema, "a live top-n takes a limit and an offset of 0 or more", "2201W"))
+    }
+    return Ok(LiveTopN(live(db, null, ranges, capacity)?, order, limit, offset, select))
+}
+
+// A live top-n over any live rows (all columns), such as a cluster's.
+pub fun liveTopOf(rows: any LiveRows, order: List<LiveOrder>, limit: Int, offset: Int = 0, select: List<Int>? = null): Result<LiveTopN, DbError> {
+    if limit < 0 or offset < 0 {
+        return Err(DbError(DbErrorKind.Schema, "a live top-n takes a limit and an offset of 0 or more", "2201W"))
+    }
+    return Ok(LiveTopN(rows, order, limit, offset, select))
+}
+
+// A live aggregate over any live rows (all columns), such as a cluster's.
+pub fun liveAggregateOf(rows: any LiveRows, query: AggQuery): LiveAggregate = LiveAggregate(rows, query)
+
+// The row changes of commit `e`, whose keys are this table's as `kv`
+// reads them (a cluster node's view of its ranges): sealed values are
+// opened and column marks resolved through `kv`.
+pub fun Table.rowChangesFrom(kv: any Kv, e: ChangeEvent): Result<List<RowChange>, DbError> {
+    let base = prefix("")
+    let mine = e.writes.filter { it.key.startsWith(base) }
+    var out = List<RowChange>()
+    if mine.isEmpty {
+        return Ok(out)
+    }
+    rowChangesIn(kv, e.commit, base, mine, &out)?
+    return Ok(out)
+}
+
+// Whether `v` falls in `r`, as a live query's filter decides it.
+pub fun rangeHolds(v: Datum, r: Range): Bool = inRange(v, r)
