@@ -1064,6 +1064,22 @@ const SECTION_PAGES: &[SectionPage] = &[
         product: Some("dovy-ui"),
     },
     SectionPage {
+        file: "cross-platform.html",
+        source: "index.html",
+        id: "cross-platform",
+        title: "Native cross-platform: write Dovy once, run it on every platform",
+        description: "One Dovy codebase builds native executables for macOS, Windows and Linux on x64 and arm64, cross-compiled from any machine, one small file each with the same behaviour everywhere; WebAssembly, iOS, Android and embedded next.",
+        product: None,
+    },
+    SectionPage {
+        file: "language.html",
+        source: "index.html",
+        id: "language",
+        title: "The Dovy language: concise as a script, native speed, fibers on every core",
+        description: "What Dovy gives you: type inference and null safety, native code through Cranelift and LLVM, memory without garbage-collector pauses, millions of fibers, C at full speed, services in a few lines, tensors and GPU kernels.",
+        product: None,
+    },
+    SectionPage {
         file: "benchmarks.html",
         source: "index.html",
         id: "benchmarks",
