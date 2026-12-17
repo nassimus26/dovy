@@ -55,7 +55,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -102,7 +102,7 @@
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-Cache documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-cache.html">Dovy-Cache</a> / <a href="index.html">Documentation</a></p>
 <h1>Status</h1>
 <p class="hero-lead">Dovy-Cache, step 5.2 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, is about 95% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 979 tests against a three-node cluster (Lua scripts, ACLs, client-side caching and TLS included), and the cluster spreads slots over Raft groups, moves them online, fails over, grows and heals by itself, restarts from its Raft logs, and backs <code>@Cached</code>.</p>
 </header>
@@ -147,7 +147,7 @@
 <li>One node, 16 commands pipelined: 30 to 47%. Redis runs one event loop on one thread; each Dovy connection is a lightweight thread, and waking and parking them costs more than the commands. Pipelined commands run in batches under one hold of the store's lock, found by name without making a new string, with one clock reading per batch.</li>
 <li>Three nodes: reads at 44 to 50% of Redis; writes at 8 to 9% one at a time and 12 to 14% pipelined. Dovy commits every write to three replicas through Raft before it answers, so a write survives the loss of a node; the Redis masters measured had no replicas and answer before replicating. Pipelined writes to one group go into one Raft entry (21,000 to 114,000 writes a second), and every write proposed in one round shares one append per follower, sent without waiting for a reply.</li>
 </ul>
-<p>The chart is on the <a href="https://dovy.cc/ecosystem.html#cache">ecosystem page</a>; the figures, the raw output and the scripts are in <code>bench/cache</code> and <code>bench/results/2026-12-16-cache-vs-redis-linux-x64.json</code>.</p>
+<p>The chart is on the <a href="https://dovy.cc/dovy-cache.html">Dovy-Cache page</a>; the figures, the raw output and the scripts are in <code>bench/cache</code> and <code>bench/results/2026-12-16-cache-vs-redis-linux-x64.json</code>.</p>
 <h2 id="done-when">Done when</h2>
 <p>Existing Redis clients run their own test suites against a three-node cluster that loses a node and keeps serving, and gains a node and rebalances onto it without stopping; simulated fault runs pass; the benchmarks against Redis are published.</p>
 <aside class="licence" aria-label="Licence">
@@ -173,7 +173,7 @@
       <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
       <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>

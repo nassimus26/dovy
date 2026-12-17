@@ -1258,6 +1258,16 @@ that compares their dumps.
   work that isn't committed (`site/newsletter.php`, `site/videos/`, pages that
   embed the video). A deploy from main deletes those from dovy.cc, so after
   one, re-upload them add-only until they are committed.
+- Sections with a page of their own (owner, 17 Dec: readable addresses for
+  SEO and sharing, no `page.html#section` links): `dovy-db.html`,
+  `dovy-cache.html`, `dovy-stream.html`, `dovy-ai.html`, `dovy-ui.html` (from
+  the sections of `ecosystem.html`, plus each product's guide list) and
+  `benchmarks.html`, `roadmap.html`, `get-started.html`, `why-dovy.html`,
+  `newsletter.html` (from the sections of `index.html`). They are generated
+  (`SECTION_PAGES` in `crates/dovy_cli/tests/tutorials.rs`): edit the section
+  in `index.html` or `ecosystem.html`, then bless. Old anchors redirect by a
+  small script in those two pages; the test
+  `no_page_links_to_a_section_that_has_its_own_page` rejects new links to them.
 - Site pages under `site/docs/` are generated from `docs/` with
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
 

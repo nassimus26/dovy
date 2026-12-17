@@ -39,6 +39,19 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Dovy for Python developers](https://dovy.cc/docs/05-dovy-for-python-developers.md): This guide is for people who write Python and want to read or write Dovy.
 - [Building by module](https://dovy.cc/docs/03-building-by-module.md): Dovy is one repository with several products in it: the language (the dovy tool and its standard library), and projects written in Dovy on top of it, such as the database (Dovy-DB), the user interface toolkit (Dovy-UI) and the AI framework (Dovy-AI).
 
+## The site
+
+- [Dovy-DB](https://dovy.cc/dovy-db.html): Dovy-DB is a transactional database written in Dovy: relational, document, key-value, vector, geospatial, graph and time series in one SQL transaction, on one node, embedded or across a self-balancing Raft cluster. PostgreSQL drivers connect unchanged.
+- [Dovy-Cache](https://dovy.cc/dovy-cache.html): Dovy-Cache is an in-memory data store written in Dovy that Redis clients connect to: sharded and rebalanced by itself, online resharding, failover, persistence and scripts in Dovy, benchmarked against Redis.
+- [Dovy-Stream](https://dovy.cc/dovy-stream.html): Dovy-Stream is an event-streaming broker written in Dovy that Kafka producers and consumers connect to unchanged: Raft-replicated partitions, exactly-once delivery and tiered storage, benchmarked against Apache Kafka.
+- [Dovy-AI](https://dovy.cc/dovy-ai.html): Dovy-AI is Dovy's own deep-learning stack, not a PyTorch wrapper: native tensors, compiled automatic differentiation, layers, optimizers and GPU kernels, shipped as one native binary and benchmarked against PyTorch.
+- [Dovy-UI](https://dovy.cc/dovy-ui.html): Dovy-UI is a reactive UI toolkit written in Dovy that draws the same responsive interface on macOS, Windows, Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility.
+- [Dovy benchmarks](https://dovy.cc/benchmarks.html): Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, JavaScript, PHP and Python: run time, peak memory and build time, with every result and every loss published.
+- [Dovy roadmap](https://dovy.cc/roadmap.html): Where Dovy stands on its way to 1.0: the core language, the tools, services, the compiler written in Dovy, the ecosystem products and what comes next, with the progress of each phase.
+- [Get started with Dovy](https://dovy.cc/get-started.html): Install the dovy command with Homebrew, apt, dnf, Scoop, Nix, Docker or the install script, create your first project and find the tutorials, guides and specification.
+- [Why Dovy](https://dovy.cc/why-dovy.html): Why another language: easy languages are slow and fast languages are hard. Dovy compiles to native code with no garbage-collector pauses, catches bugs at compile time and ships one small file. Watch Dovy in 24 seconds.
+- [The Dovy newsletter](https://dovy.cc/newsletter.html): Subscribe to the Dovy newsletter to follow the language's development: release notes, benchmark results and practical Dovy tutorials in your inbox.
+
 ## Tutorials
 
 - [Hello, Dovy](https://dovy.cc/tutorials/01-hello-dovy.md): You install the dovy tool, create a project, run your first program, and learn how a Dovy program starts.

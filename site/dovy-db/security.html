@@ -55,7 +55,7 @@
       <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
       <a href="../interop.html">Interop</a>
       <a href="../faq.html">FAQ</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
+      <a href="../benchmarks.html">Benchmarks</a>
       <a href="../docs/24-tools-and-plugins.html">Download</a>
       <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
       <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
@@ -109,7 +109,7 @@
 </aside>
 <main class="doc">
 <header class="hero-card">
-<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="index.html">Dovy-DB documentation</a></p>
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Security: encryption at rest</h1>
 <p class="hero-lead"><strong>Blind indexes.</strong> An index on an encrypted table or collection, or on a column or field sealed <code>deterministic</code>, keeps in its keys a token of each value, 16 bytes of HMAC-SHA-256 under a key of the index's own (<code>FieldKey.token</code>), never the value. It finds rows by equality (<code>=</code>, <code>in</code>, a plain value, <code>$eq</code>, <code>$in</code>) and keeps unique constraints; ranges and ordering run as filters after the read. It reveals which rows share a value, as deterministic sealing does. A column or field sealed <code>randomized</code> refuses an index (<code>0A000</code>), since it promises that equal values look different. Dropping the index erases its key.</p>
 </header>
@@ -184,7 +184,7 @@ let people = createCollection(catalog, t, "people", fields = [EncryptedField("ss
       <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
-      <a href="../index.html#newsletter">Newsletter</a>
+      <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
       <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
