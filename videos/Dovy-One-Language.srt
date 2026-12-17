@@ -56,32 +56,56 @@ Train with automatic differentiation, and
 run on the GPU.
 
 14
-00:00:43,999 --> 00:00:47,270
+00:00:44,319 --> 00:00:47,314
+Define the layers, then train, in a dozen
+lines.
+
+15
+00:00:48,564 --> 00:00:51,101
+Train one model across a cluster of
+machines.
+
+16
+00:00:52,031 --> 00:00:55,301
 One language for math, AI, and web
 services.
 
-15
-00:00:47,789 --> 00:00:51,459
+17
+00:00:55,821 --> 00:00:59,491
 Its database, cache, and event streaming
 are written in Dovy too.
 
-16
-00:00:52,299 --> 00:00:53,389
+18
+00:01:00,331 --> 00:01:01,421
 And the interface?
 
-17
-00:00:53,439 --> 00:00:55,409
+19
+00:01:01,471 --> 00:01:03,441
 Dovy-UI is designed for desktop,
 
-18
-00:00:55,409 --> 00:00:57,489
+20
+00:01:03,441 --> 00:01:05,521
 mobile, and the web.
 
-19
-00:00:57,989 --> 00:01:00,016
+21
+00:01:06,221 --> 00:01:11,319
+Extensive documentation: many tutorials,
+guides, and a full specification.
+
+22
+00:01:12,569 --> 00:01:16,790
+Open to contributions. Join the community
+on dovy.cc.
+
+23
+00:01:17,840 --> 00:01:19,867
 Readable code. Native speed.
 
-20
-00:01:00,816 --> 00:01:02,039
+24
+00:01:20,090 --> 00:01:21,294
+Large ecosystem.
+
+25
+00:01:22,067 --> 00:01:23,290
 Try Dovy.
 
