@@ -51,9 +51,45 @@ pub fun byRole(role: Role): Finder = Finder([Cond.RoleIs(role)])
 pub fun byLabel(text: String): Finder = Finder([Cond.Label(text)])
 pub fun byText(text: String): Finder = Finder([Cond.Text(text)])
 pub fun byPart(name: String): Finder = Finder([Cond.Part(name)])
-/// The elements a component emits, by the component's name: the form
-/// `byType<T>()` takes once components declare handle types (30.2).
+/// The elements a component emits, by the component's name: what
+/// `byType<T>()` finds, for a name known only at run time.
 pub fun byView(name: String): Finder = Finder([Cond.View(name)])
+/// The roots of the components `T` emits: each `@View` function `F`
+/// declares a handle type `F` (30.2), so `byType<DatePicker>()` finds every
+/// `DatePicker` on the screen, checked by the compiler.
+pub fun byType<T>(): Finder = Finder([Cond.View(T.name)])
+/// A typed reference to an element the program builds itself (30.10):
+/// made by `ref<T>()` in a component and attached to the element with
+/// `Modifier.ref(r)`; `T` names what it refers to, such as a component's
+/// handle type (30.2). It follows the element's identity across reruns.
+pub class Ref<T>(internal window: Window, internal key: String) : Slot {
+    /// The element, while it is in the tree.
+    pub get handle: Handle? = window.find(Finder([Cond.Id(key)])).first()
+
+    /// Whether the element is in the tree.
+    pub get attached: Bool = handle != null
+}
+
+/// A reference kept at this place in the component, for an element it
+/// builds: `let field = ref<TextField>()`, then
+/// `TextField(..., modifier = Modifier.ref(field))` and
+/// `field.handle?.focus()`.
+pub fun ref<T>(): Ref<T> {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    let w = currentWindow.get() ?? fail("`ref` is called outside a component")
+    let at = w.claimSlot()
+    let old = w.slotAt(at)
+    if old != null {
+        let r = old as? Ref<T>
+        return r ?? fail("the ref at this place in `${w.scopeAt(w.composing).name}` changed its type")
+    }
+    let r = Ref<T>(w, "ref#${w.nextObserverKey()}")
+    w.putSlot(at, r)
+    return r
+}
+
 /// A string finds by label, then by text (Patrol's short finders).
 pub fun by(text: String): Finder = Finder([Cond.LabelOrText(text)])
 
