@@ -7839,7 +7839,13 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         cVarargs = false
         // A wrapped function's hidden call site is never written, so the
         // last parameter is the one before it.
-        let shownCount = if params.count > 0 and params[params.count - 1].name == SITE_PARAM then params.count - 1 else params.count
+        var shownCount = if params.count > 0 and params[params.count - 1].name == SITE_PARAM then params.count - 1 else params.count
+        // So are the parameters a component takes without declaring them
+        // (30.2), just before it.
+        while shownCount > 0 and params[shownCount - 1].fallback >= 0
+            and program.funcs[params[shownCount - 1].fallback].name.startsWith("__noView") {
+            shownCount -= 1
+        }
         if extra >= 0 and variadic < 0 and not cVar and shownCount > 1 {
             let last = shownCount - 1
             var writtenPositional = 0

@@ -606,6 +606,10 @@ struct BodyCk<'a> {
     /// While a call's arguments are matched: for each parameter, whether
     /// it is `lazy` and whether it is variadic.
     arg_modes: Vec<(bool, bool)>,
+    /// While a call's arguments are matched: how many of the last
+    /// parameters, before a wrapped function's site, are those a
+    /// component takes without declaring them (30.2).
+    view_tail: usize,
     /// The `@CallSite` arguments filled in this body so far.
     call_sites: u64,
     /// The function's declaration, read for the sites of its calls of
@@ -735,6 +739,7 @@ impl<'a> BodyCk<'a> {
             call_sites: 0,
             decl: None,
             site_counts: None,
+            view_tail: 0,
             lazy_locals: Vec::new(),
             deferred: Vec::new(),
             loops: Vec::new(),
@@ -7649,6 +7654,13 @@ impl<'a> BodyCk<'a> {
         }
         self.c_varargs = self.cx.hir.c_variadic.contains(&func);
         self.arg_modes = self.cx.hir.funcs[func.0 as usize].params.iter().map(|p| (p.lazy, p.variadic)).collect();
+        self.view_tail = self.cx.hir.funcs[func.0 as usize]
+            .params
+            .iter()
+            .rev()
+            .filter(|p| p.name != crate::wrap::SITE_PARAM)
+            .take_while(|p| crate::wrap::is_view_param(self.cx, p))
+            .count();
         let written = self.match_args(&fname, &params, args, range, &mut inf, &inout);
         self.arg_modes.clear();
         self.c_varargs = false;
@@ -7943,7 +7955,8 @@ impl<'a> BodyCk<'a> {
         // A wrapped function's hidden call site is never written, so the
         // last parameter is the one before it.
         let sited = params.last().is_some_and(|p| p.0 == crate::wrap::SITE_PARAM);
-        let shown_len = if sited { params.len() - 1 } else { params.len() };
+        let view_tail = std::mem::take(&mut self.view_tail);
+        let shown_len = if sited { params.len() - 1 } else { params.len() } - view_tail;
         let to_last = extra.is_some() && variadic.is_none() && !self.c_varargs && shown_len > 1 && {
             let last = shown_len - 1;
             let written_positional = list.iter().filter(|x| x.0.is_none()).count();

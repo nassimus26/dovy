@@ -1212,8 +1212,12 @@ that compares their dumps.
    prelude `ViewHandle`, `ViewType.fromHandle`, `__exposing`; ui Scope
    keeps the handle, `Handle.view<F>()`. Tests: run/view_expose,
    errors/view_expose, query_test.
-   Left, in order: `ref`/`key` taken by every @View (hidden params, like
-   `__dovy_site`), the
+   `modifier`/`key`/`ref` on every @View: wrap.rs / wrap.dovy add them
+   (VIEW_PARAMS, defaults prelude `__noView*`, `__withView` sets
+   `__viewArgs`); checker skips them for trailing lambdas; ui
+   `rootModsOf`, `Window.rootMods` given to the first element emitted at
+   the component's level. Test run/view_params, components_test.
+   Left, in order: a group element for components with several roots, the
    compile-time checks of 30.11 (M2 rest), `provide(theme)` restyling a
    subtree (paint reads the window's theme only), Wayland, AT-SPI / UI
    Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
