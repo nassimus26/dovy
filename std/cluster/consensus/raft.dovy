@@ -221,6 +221,13 @@ pub enum Message {
     // failure it is the follower's last index, a hint for back-off.
     AppendReply(term: Int, success: Bool, index: Int, seq: Int)
     InstallSnapshot(term: Int, snapshot: Snapshot, seq: Int)
+    // A snapshot larger than `snapshotChunkBytes`, streamed: the bytes
+    // `offset ..< offset + data.count` of the snapshot at `index`, of
+    // `total` bytes. The follower acknowledges each with `SnapshotAck`
+    // and installs the snapshot once it holds every byte.
+    SnapshotChunk(term: Int, index: Int, snapshotTerm: Int, membership: Membership, offset: Int, total: Int, data: Bytes, seq: Int)
+    // The follower holds the snapshot at `index` up to byte `offset`.
+    SnapshotAck(term: Int, index: Int, offset: Int, seq: Int)
     TimeoutNow(term: Int)
     // The leader goes quiet: nothing to send until something happens.
     Quiesce(term: Int, commit: Int)
@@ -283,6 +290,9 @@ pub value RaftConfig(
     // first, as `Ready.snapshot`, for a state machine kept only in memory;
     // off for one that keeps its own state on disk.
     pub replaySnapshot: Bool = false,
+    // A snapshot larger than this goes to a follower in chunks of this
+    // size, `maxInflight` at a time, rather than in one message.
+    pub snapshotChunkBytes: Int = 1048576,
 )
 
 pub value RaftStatus(
@@ -307,6 +317,8 @@ internal class Progress(internal var next: Int) {
     internal var ackSeq = 0
     internal var active = false
     internal var snapshotIndex = 0
+    // A snapshot streamed in chunks: the next byte to send.
+    internal var snapshotSent = 0
     // The tick `matched` last grew, or a snapshot was sent.
     internal var progressedAt = 0
 }
@@ -380,6 +392,9 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
     var roundInTick = 0
     var lastRound = 0
     var pendingSnapshot: Snapshot? = null
+    // A snapshot arriving in chunks: the bytes so far, and its index.
+    var receiving: ByteBuffer? = null
+    var receivingIndex = 0
     var dirty = false
     var pendingConfig = 0
     var transferee = 0
@@ -912,6 +927,15 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
                 followLeader(from)
                 stepSnapshot(from, snapshot, seq)
             }
+            Message.SnapshotChunk(_, index, snapshotTerm, members, offset, total, data, seq) -> {
+                followLeader(from)
+                stepSnapshotChunk(from, index, snapshotTerm, members, offset, total, data, seq)
+            }
+            Message.SnapshotAck(_, index, offset, seq) -> {
+                if role == Role.Leader {
+                    stepSnapshotAck(from, index, offset, seq)
+                }
+            }
             Message.AppendReply(_, success, index, seq) -> {
                 if role == Role.Leader {
                     stepAppendReply(from, success, index, seq)
@@ -983,6 +1007,73 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
             saveHardState()
         }
         send(from, Message.AppendReply(term, true, lastNew, seq))
+    }
+
+    // A chunk of a streamed snapshot: kept when it follows the bytes held
+    // (a first chunk starts again), acknowledged with the bytes held so
+    // the leader resends from there, installed once complete.
+    internal fun stepSnapshotChunk(from: Int, index: Int, snapshotTerm: Int, members: Membership, offset: Int, total: Int, data: Bytes, seq: Int) {
+        if index <= commit {
+            send(from, Message.AppendReply(term, true, commit, seq))
+            return
+        }
+        if offset == 0 or receiving == null or receivingIndex != index {
+            receiving = ByteBuffer()
+            receivingIndex = index
+        }
+        let buffer = receiving ?? return
+        if offset == buffer.count {
+            buffer.addBytes(data)
+        }
+        if buffer.count < total {
+            send(from, Message.SnapshotAck(term, index, buffer.count, seq))
+            return
+        }
+        let whole = buffer.toBytes()
+        receiving = null
+        receivingIndex = 0
+        stepSnapshot(from, Snapshot(index, snapshotTerm, members, whole), seq)
+    }
+
+    // A follower holds a streamed snapshot up to `offset`: send what is
+    // next, `maxInflight` chunks ahead.
+    internal fun stepSnapshotAck(from: Int, index: Int, offset: Int, seq: Int) {
+        let p = progress.get(from) ?? return
+        p.active = true
+        if seq > p.ackSeq {
+            p.ackSeq = seq
+        }
+        if p.flow != Flow.Snapshot or p.snapshotIndex != index {
+            return
+        }
+        p.progressedAt = now + config.electionTicks
+        if p.inflight > 0 {
+            p.inflight -= 1
+        }
+        if offset < p.snapshotSent and p.inflight == 0 {
+            // A chunk was lost: start again from what the follower holds.
+            p.snapshotSent = offset
+        }
+        sendChunks(from, seq)
+    }
+
+    internal fun sendChunks(to: Int, seq: Int) {
+        let p = progress.get(to) ?? return
+        let snap = store.snapshot() ?? return
+        if snap.index != p.snapshotIndex {
+            // Compacted again meanwhile: the probe starts over with the new one.
+            p.flow = Flow.Probe
+            p.inflight = 0
+            return
+        }
+        let size = if config.snapshotChunkBytes > 0 { config.snapshotChunkBytes } else { 1048576 }
+        let total = snap.data.count
+        while p.inflight < config.maxInflight and p.snapshotSent < total {
+            let end = if p.snapshotSent + size < total { p.snapshotSent + size } else { total }
+            send(to, Message.SnapshotChunk(term, snap.index, snap.term, snap.membership, p.snapshotSent, total, snap.data.slice(p.snapshotSent, end), seq))
+            p.snapshotSent = end
+            p.inflight += 1
+        }
     }
 
     internal fun stepSnapshot(from: Int, snapshot: Snapshot, seq: Int) {
@@ -1151,8 +1242,14 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
             let snap = store.snapshot() ?? return
             p.flow = Flow.Snapshot
             p.snapshotIndex = snap.index
-            p.inflight = 1
             p.progressedAt = now + config.electionTicks
+            if config.snapshotChunkBytes > 0 and snap.data.count > config.snapshotChunkBytes {
+                p.inflight = 0
+                p.snapshotSent = 0
+                sendChunks(to, seq)
+                return
+            }
+            p.inflight = 1
             send(to, Message.InstallSnapshot(term, snap, seq))
             return
         }
@@ -1306,6 +1403,8 @@ internal fun termOf(m: Message): Int = match m {
     Message.Append(t, _, _, _, _, _) -> t
     Message.AppendReply(t, _, _, _) -> t
     Message.InstallSnapshot(t, _, _) -> t
+    Message.SnapshotChunk(t, _, _, _, _, _, _, _) -> t
+    Message.SnapshotAck(t, _, _, _) -> t
     Message.TimeoutNow(t) -> t
     Message.Quiesce(t, _) -> t
     Message.Alive(_) -> 0
@@ -1314,6 +1413,7 @@ internal fun termOf(m: Message): Int = match m {
 internal fun isLeaderMessage(m: Message): Bool = match m {
     Message.Append(_, _, _, _, _, _) -> true
     Message.InstallSnapshot(_, _, _) -> true
+    Message.SnapshotChunk(_, _, _, _, _, _, _, _) -> true
     Message.TimeoutNow(_) -> true
     else -> false
 }
