@@ -42,36 +42,39 @@ Train with automatic differentiation, and run on the GPU.
 00:00:44.319 --> 00:00:47.314
 Define the layers, then train, in a dozen lines.
 
-00:00:48.564 --> 00:00:51.101
-Train one model across a cluster of machines.
+00:00:48.564 --> 00:00:52.048
+Train across a cluster. Nodes can fail or join mid-run.
 
-00:00:52.031 --> 00:00:55.301
-One language for math, AI, and web services.
+00:00:52.978 --> 00:00:56.248
+One language for math, AI, web services, and user interfaces.
 
-00:00:55.821 --> 00:00:59.491
-Its database, cache, and event streaming are written in Dovy too.
+00:00:57.498 --> 00:00:59.468
+Dovy-UI runs on desktop,
 
-00:01:00.331 --> 00:01:01.421
-And the interface?
-
-00:01:01.471 --> 00:01:03.441
-Dovy-UI is designed for desktop,
-
-00:01:03.441 --> 00:01:05.521
+00:00:59.468 --> 00:01:01.548
 mobile, and the web.
 
-00:01:06.221 --> 00:01:11.319
+00:01:02.248 --> 00:01:05.917
+Its database, cache, and event streaming are written in Dovy too.
+
+00:01:07.167 --> 00:01:15.450
+Dovy-DB: every data model, multi-node. Sync tables across databases with one annotation; Dovy handles the rest.
+
+00:01:16.700 --> 00:01:19.435
+Dovy's cryptography is already post-quantum.
+
+00:01:20.685 --> 00:01:25.783
 Extensive documentation: many tutorials, guides, and a full specification.
 
-00:01:12.569 --> 00:01:16.790
+00:01:27.033 --> 00:01:31.254
 Open to contributions. Join the community on dovy.cc.
 
-00:01:17.840 --> 00:01:19.867
+00:01:32.304 --> 00:01:34.331
 Readable code. Native speed.
 
-00:01:20.090 --> 00:01:21.294
+00:01:34.554 --> 00:01:35.757
 Large ecosystem.
 
-00:01:22.067 --> 00:01:23.290
+00:01:36.531 --> 00:01:37.754
 Try Dovy.
 

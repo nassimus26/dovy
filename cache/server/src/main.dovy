@@ -35,8 +35,11 @@ import cluster
 import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer}
 import fs
+import http
+import http.{Router, Response}
+import os
 
-fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--groups G] [--join] [--lost-after SECS] [--dir DIR] [--snapshot-every N]] [--tls-port N --tls-cert-file FILE --tls-key-file FILE]"
+fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--groups G] [--join] [--lost-after SECS] [--dir DIR] [--appendfsync always|everysec|no] [--snapshot-every N]] [--tls-port N --tls-cert-file FILE --tls-key-file FILE] [--metrics-port N]"
 
 fun main(args: List<String>): Result<Unit> {
     var options = CacheOptions()
@@ -48,6 +51,7 @@ fun main(args: List<String>): Result<Unit> {
     var tlsPort = -1
     var certFile = ""
     var keyFile = ""
+    var metricsPort = -1
     var i = 0
     while i < args.count {
         let opt = args[i]
@@ -113,6 +117,15 @@ fun main(args: List<String>): Result<Unit> {
             "--dir" -> {
                 options = options.copy(logs = value)
             }
+            "--appendfsync" -> {
+                if not fsyncPolicy(value) {
+                    return Err(BadOption(opt))
+                }
+                options = options.copy(fsync = value)
+            }
+            "--metrics-port" -> {
+                metricsPort = value.toInt() ?? return Err(BadOption(opt))
+            }
             "--snapshot-every" -> {
                 options = options.copy(snapshotEvery = value.toInt() ?? return Err(BadOption(opt)))
             }
@@ -148,9 +161,7 @@ fun main(args: List<String>): Result<Unit> {
     if nodeId == 0 {
         let server = CacheServer.start(options)?
         print("Dovy-Cache $DOVY_CACHE_VERSION ready on ${options.host}:${server.port}${if server.tlsPort > 0 { ", TLS on ${server.tlsPort}" } else { "" }}")
-        while true {
-            sleep(1h)
-        }
+        return runUntilShutdown(server, options.host, metricsPort)
     }
     let on = match cluster.join(ClusterConfig(name = "dovy-cache-$nodeId", host = clusterHost, port = clusterPort, seeds = seeds, labels = cacheLabels(nodeId))) {
         Ok(c) -> c
@@ -181,9 +192,34 @@ fun main(args: List<String>): Result<Unit> {
         Err(e) -> return Err(BadOption("cluster (${e.detail})"))
     }
     print("Dovy-Cache $DOVY_CACHE_VERSION node $nodeId ready on ${options.host}:${server.port}")
-    while true {
-        sleep(1h)
+    let r = runUntilShutdown(server, options.host, metricsPort)
+    on.close()
+    return r
+}
+
+// Serves until the system asks the program to end (Ctrl-C, SIGTERM), with
+// Prometheus's `/metrics` on `metricsPort` when given; then stops in
+// order: a cluster node first hands the groups it leads to other nodes.
+fun runUntilShutdown(server: CacheServer, host: String, metricsPort: Int): Result<Unit> {
+    var metrics: http.Listening? = null
+    if metricsPort >= 0 {
+        let s = server
+        let router = Router().get("/metrics") { _ ->
+            Response(200, http.Headers().with("Content-Type", "text/plain; version=0.0.4; charset=utf-8"), prometheusText(s).bytes())
+        }
+        let listening = match http.Server(host = host, port = metricsPort, workers = 4).bind() {
+            Ok(l) -> l
+            Err(e) -> return Err(BadOption("--metrics-port (${e.message})"))
+        }
+        metrics = listening
+        print("Metrics on http://$host:${listening.port}/metrics")
+        let serving = async { listening.serve(router) }
+        _ = serving
     }
+    let by = os.awaitShutdown()
+    printError("Dovy-Cache stopping ($by)")
+    metrics?.close()
+    server.shutdown()
     return Ok(())
 }
 

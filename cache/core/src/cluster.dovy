@@ -548,6 +548,38 @@ internal value SubmitRequest(group: Int, data: Bytes)
 
 internal value LeaderNotice(node: Int, groups: List<Int>)
 
+// A PUBLISH passed on to the other nodes of the cluster.
+internal value PublishNotice(channel: Bytes, message: Bytes)
+
+// PUBLISH in a cluster reaches the subscribers of every node, as Redis
+// Cluster passes it on over its bus. Each other node gets this node's
+// messages in the order they were published here, through a queue and a
+// fiber of its own, so a slow or lost node holds up no other; a queue that
+// fills while its node is away drops what does not fit, as Redis drops a
+// lost bus link's backlog.
+internal shared class PublishRelay() {
+    var queues: Map<Int, Channel<Bytes>> = Map()
+
+    // The queue to `node`, and whether it was just made (its fiber is then
+    // to start, outside this lock).
+    internal fun queueFor(node: Int): (Channel<Bytes>, Bool) {
+        let q = queues[node]
+        if q != null {
+            return (q, false)
+        }
+        let made = Channel<Bytes>(capacity = 65536)
+        queues[node] = made
+        return (made, true)
+    }
+
+    internal fun close() {
+        for q in queues.values {
+            q.close()
+        }
+        queues = Map()
+    }
+}
+
 internal value Heard(internal node: Int, internal at: Int)
 
 // Who leads the groups this node is not a replica of, as their leaders
@@ -623,6 +655,8 @@ pub shared class CacheLink(
     internal board: LeaderBoard = LeaderBoard(),
     internal local: Local = Local(true),
     internal members: MemberLog = MemberLog(),
+    internal relay: PublishRelay = PublishRelay(),
+    internal relayScope: TaskScope = TaskScope(),
 ) {
     internal get peers: List<RaftPeer> = book.all()
 
@@ -819,7 +853,31 @@ pub shared class CacheLink(
     }
 
     internal fun close() {
+        relay.close()
         service.close()
+    }
+
+    // Pass a PUBLISH on to every other node (see `PublishRelay`).
+    internal fun relayPublish(channel: Bytes, message: Bytes) {
+        let others = peers.filter { it.id != id }
+        if others.isEmpty {
+            return
+        }
+        let payload = binary.encode(PublishNotice(channel, message))
+        for p in others {
+            let (q, made) = relay.queueFor(p.id)
+            if made {
+                let mesh = on
+                let target = p.node
+                relayScope.spawn {
+                    while true {
+                        let b = q.receive() ?? return
+                        _ = mesh.call(target, "cache.publish", b, 1s)
+                    }
+                }
+            }
+            _ = q.trySend(payload)
+        }
     }
 
     // The leader of `group`: add or remove one voter, waiting until the
@@ -1066,6 +1124,47 @@ pub shared class CacheLink(
         }
     }
 
+    // Before this node stops (an upgrade, a reboot): hand every group it
+    // leads to a live replica, so writes go on without waiting for an
+    // election, and wait until it leads none or `limit` has passed. The
+    // groups it still leads then.
+    pub fun handOff(limit: Duration = 5s): Int {
+        let deadline = __monotonicNanos() + limit.nanos
+        while true {
+            let live = members.live()
+            var mine: List<Int> = []
+            var led: Map<Int, Int> = Map()
+            for g in slots.groups() {
+                let l = leaderOf(g)
+                led[l] = (led[l] ?? 0) + 1
+                if l == id {
+                    mine.add(g)
+                }
+            }
+            if leads(META_GROUP) {
+                mine.add(META_GROUP)
+            }
+            if mine.isEmpty or __monotonicNanos() > deadline {
+                return mine.count
+            }
+            for g in mine {
+                let voters = if g == META_GROUP { slots.nodes() } else { slots.replicasOf(g) }
+                var best = 0
+                for r in voters {
+                    if r != id and live.contains(r) and (best == 0 or (led[r] ?? 0) < (led[best] ?? 0)) {
+                        best = r
+                    }
+                }
+                if best != 0 {
+                    service.transferLeader(g, best)
+                    led[best] = (led[best] ?? 0) + 1
+                }
+            }
+            sleep(100ms)
+        }
+        return 0
+    }
+
     // Where clients reach the leader of `group`, if known.
     pub fun leaderAddress(group: Int): (Int, String, Int)? {
         let l = leaderOf(group)
@@ -1125,7 +1224,7 @@ internal fun firstLayout(nodes: List<Int>, groups: Int, replicas: Int): MetaComm
 
 // Start this node's part of a cluster on `on`: the metadata group and the
 // data groups, on every peer, applying what commits to `store`.
-internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, groups: Int, replicas: Int, config: RaftConfig, logs: String?, join: Bool = false, grace: Duration = 10s, snapshotEvery: Int = 100000): Result<CacheLink, String> {
+internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, peers: List<RaftPeer>, groups: Int, replicas: Int, config: RaftConfig, logs: String?, join: Bool = false, grace: Duration = 10s, snapshotEvery: Int = 100000, fsync: String = "always"): Result<CacheLink, String> {
     let nodes = peers.map { it.id }.sorted()
     let first = firstLayout(nodes, groups, replicas)
     var groupIds = [META_GROUP]
@@ -1165,7 +1264,7 @@ internal fun startLink(store: Store, scope: TaskScope, on: Cluster, id: Int, pee
     let feed = Channel<Committed>(capacity = 1024)
     // The keys live only in memory: a restarted replica gets its snapshot
     // back first.
-    let service = match RaftService.start(on, id, peers, groupIds, feed, config.copy(replaySnapshot = true), logs = logs, join = join, layout = layout, entry = "cache.raft") {
+    let service = match RaftService.start(on, id, peers, groupIds, feed, config.copy(replaySnapshot = true), logs = logs, join = join, layout = layout, entry = "cache.raft", syncEntries = fsync == "always", syncEvery = if fsync == "everysec" { 1s } else { null }) {
         Ok(s) -> s
         Err(e) -> return Err("the node's Raft logs: ${e.message}")
     }

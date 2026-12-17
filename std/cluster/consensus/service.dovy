@@ -48,6 +48,8 @@ internal enum ServiceCommand {
     Compact(group: Int, index: Int, data: Bytes)
     CompactKeeping(group: Int, index: Int, keepBytes: Int)
     Transfer(group: Int, to: Int)
+    // Sync every group's log (`syncEvery`).
+    SyncAll
     Stop
 }
 
@@ -125,6 +127,11 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // memory survives any minority of crashes, but a whole-cluster
         // power cut may lose the last acknowledged entries.
         syncEntries: Bool = true,
+        // Without `syncEntries`: also sync every group's log this often, as
+        // Redis's `appendfsync everysec` does, so a whole-cluster power cut
+        // loses at most this much of the acknowledged writes; null leaves
+        // it to the system.
+        syncEvery: Duration? = null,
     ): Result<RaftService, IoError> {
         let inbox = Channel<ServiceCommand>(capacity = 1024)
         let service = RaftService(inbox, id, logs, entry, syncEntries)
@@ -161,6 +168,10 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
             service.serve(on, host, peers, committed)
         }
         service.scope.every(tick) { _ = inbox.trySend(ServiceCommand.Tick) }
+        let period = syncEvery
+        if not syncEntries and period != null and files {
+            service.scope.every(period) { _ = inbox.trySend(ServiceCommand.SyncAll) }
+        }
         return Ok(service)
     }
 
@@ -225,6 +236,12 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         let raft = host.group(group)
                         if raft != null {
                             _ = raft.compactKeeping(index, keepBytes, Bytes.empty())
+                        }
+                    }
+                    ServiceCommand.SyncAll -> {
+                        for g in host.ids() {
+                            let raft = host.group(g) ?? continue
+                            raft.store.sync()
                         }
                     }
                     ServiceCommand.Transfer(group, to) -> {
@@ -325,6 +342,14 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                 next = inbox.tryReceive()
             }
             if stopping {
+                // What was written but not yet synced is made durable
+                // before the node goes (a stop for an upgrade or a reboot).
+                if not syncEntries {
+                    for g in host.ids() {
+                        let raft = host.group(g) ?? continue
+                        raft.store.sync()
+                    }
+                }
                 break
             }
             let ready = host.ready()
