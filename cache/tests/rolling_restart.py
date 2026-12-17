@@ -11,6 +11,12 @@ succeeded must read back afterwards.
     pip install redis
     python3 cache/tests/rolling_restart.py --bin ./dovy-cache --fsync everysec
 
+With --old-bin, the cluster starts on that build and each node comes back
+on --bin: an upgrade from one release to the next, with nodes of both
+releases in the cluster in between.
+
+    python3 cache/tests/rolling_restart.py --old-bin ./dovy-cache-0.2.0 --bin ./dovy-cache
+
 Exits with status 1 if an acknowledged write is missing.
 """
 
@@ -29,6 +35,7 @@ from redis.exceptions import RedisError
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--bin", default="dovy-cache")
+ap.add_argument("--old-bin", default=None, help="the build the cluster starts on; nodes restart on --bin")
 ap.add_argument("--fsync", default="everysec", choices=["always", "everysec", "no"])
 ap.add_argument("--port", type=int, default=17300, help="client ports are PORT..PORT+2, cluster ports PORT+100..")
 ap.add_argument("--rounds", type=int, default=1)
@@ -38,11 +45,14 @@ data = tempfile.mkdtemp(prefix="dovy-cache-roll-")
 procs = {}
 
 
-def start(i):
+def start(i, binary=None):
     seeds = ",".join(f"127.0.0.1:{opts.port + 100 + j}" for j in range(3) if j != i)
-    cmd = [opts.bin, "--port", str(opts.port + i), "--node-id", str(i + 1),
+    cmd = [binary or opts.bin, "--port", str(opts.port + i), "--node-id", str(i + 1),
            "--cluster", f"127.0.0.1:{opts.port + 100 + i}", "--seeds", seeds, "--nodes", "3",
-           "--dir", f"{data}/n{i}", "--appendfsync", opts.fsync]
+           "--dir", f"{data}/n{i}"]
+    # 0.2.0 has no --appendfsync: it always syncs.
+    if "0.2.0" not in (binary or opts.bin):
+        cmd += ["--appendfsync", opts.fsync]
     procs[i] = subprocess.Popen(cmd, stdout=open(f"{data}/n{i}.log", "a"), stderr=subprocess.STDOUT)
 
 
@@ -81,8 +91,8 @@ def writer():
 
 try:
     for i in range(3):
-        start(i)
-    if not all(wait_ready(i) for i in range(3)):
+        start(i, opts.old_bin)
+    if not all(wait_ready(i, 120) for i in range(3)):
         sys.exit("the cluster did not start")
     t = threading.Thread(target=writer)
     t.start()
@@ -96,6 +106,14 @@ try:
             start(i)
             if not wait_ready(i):
                 sys.exit(f"node {i + 1} did not come back")
+            # In the middle of an upgrade the releases serve side by side:
+            # every write so far reads back through the mixed cluster.
+            if opts.old_bin and i < 2:
+                mixed = RedisCluster(startup_nodes=[ClusterNode("127.0.0.1", opts.port + i)])
+                lost = [k for k, v in list(acked.items()) if mixed.get(k) != v.encode()]
+                mixed.close()
+                if lost:
+                    sys.exit(f"{len(lost)} writes missing with {i + 1} of 3 nodes upgraded")
             print(f"node {i + 1}: stopped in {stopped:.1f} s, serving again after {time.time() - began:.1f} s; "
                   f"{len(acked)} writes acknowledged, {errors[0]} client errors", flush=True)
             time.sleep(2)

@@ -105,7 +105,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Caching in services](https://dovy.cc/dovy-cache/caching-in-services.md): Most caching in an application is a function whose results are worth keeping.
 - [Commands](https://dovy.cc/dovy-cache/commands.md): The Redis commands Dovy-Cache answers, by group.
 - [API reference](https://dovy.cc/dovy-cache/api-reference.md): The cache package of the standard library, which works today.
-- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is about 99% done (checked on 2026-12-17): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 979 tests against a three-node cluster and ioredis's passes with no failure against one node, and the cluster spreads slots over Raft groups,…
+- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is done (checked on 2026-12-17): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 989 tests against a cluster of three nodes and three replica-only nodes and ioredis's passes with no failure against one node, and the cluster spreads…
 - [Operations](https://dovy.cc/dovy-cache/operations.md): Running Dovy-Cache in production: what it exposes to monitoring, how a node stops, and how a cluster is upgraded without stopping.
 
 ## Dovy-Stream documentation
