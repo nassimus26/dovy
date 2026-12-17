@@ -998,7 +998,9 @@ pub fn embeds(unit: &Unit) -> std::collections::HashMap<(usize, String), Result<
             let read = match base.join(&path).canonicalize() {
                 Err(e) => Err(format!("{e}")),
                 Ok(full) => {
-                    let package = base.canonicalize().ok().and_then(|b| {
+                    // In a project, a dependency's file reads inside its
+                    // own package; a single file reads beside itself.
+                    let package = inside.as_ref().and_then(|_| base.canonicalize().ok()).and_then(|b| {
                         b.ancestors().find(|d| d.join("dovy.toml").is_file()).map(Path::to_path_buf)
                     });
                     let limit = package.or_else(|| inside.clone()).or_else(|| base.canonicalize().ok());

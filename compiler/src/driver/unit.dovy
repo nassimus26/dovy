@@ -171,7 +171,7 @@ internal fun embedLines(unit: BuildUnit): List<String> {
             if not fs.exists(full) {
                 read = "-${notFound(full)}"
             } else {
-                let own = packageDirOf(absolute(base))
+                let own = if inside != "" then packageDirOf(absolute(base)) else ""
                 let limit = if own != "" then own else if inside != "" then inside else absolute(base)
                 if full != limit and not full.startsWith(limit + SEP) {
                     read = "-it is outside the project"
