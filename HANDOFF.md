@@ -1514,6 +1514,10 @@ that compares their dumps.
   in `index.html` or `ecosystem.html`, then bless. Old anchors redirect by a
   small script in those two pages; the test
   `no_page_links_to_a_section_that_has_its_own_page` rejects new links to them.
+- No Redis or Kafka comparison charts on dovy.cc (owner, 17 Dec: Dovy loses
+  those). The Dovy-Stream vs Kafka 4.4.0 chart was taken off `ecosystem.html`
+  and `dovy-stream.html`; its numbers stay in `bench/` and the docs' status
+  page. Don't put either chart back.
 - Site pages under `site/docs/` are generated from `docs/` with
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
 
