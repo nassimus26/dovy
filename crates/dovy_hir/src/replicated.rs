@@ -66,9 +66,44 @@ fn columns_of(decl: &SyntaxNode) -> Vec<Col> {
 
 /// Words of SQL that are not columns.
 const SQL_WORDS: &[&str] = &[
-    "and", "or", "not", "null", "true", "false", "is", "in", "like", "ilike", "between", "case", "when", "then", "else",
-    "end", "as", "cast", "distinct", "interval", "int", "integer", "bigint", "text", "boolean", "float", "double",
-    "precision", "real", "numeric", "varchar", "date", "timestamp", "escape", "similar", "to", "asc", "desc",
+    "and",
+    "or",
+    "not",
+    "null",
+    "true",
+    "false",
+    "is",
+    "in",
+    "like",
+    "ilike",
+    "between",
+    "case",
+    "when",
+    "then",
+    "else",
+    "end",
+    "as",
+    "cast",
+    "distinct",
+    "interval",
+    "int",
+    "integer",
+    "bigint",
+    "text",
+    "boolean",
+    "float",
+    "double",
+    "precision",
+    "real",
+    "numeric",
+    "varchar",
+    "date",
+    "timestamp",
+    "escape",
+    "similar",
+    "to",
+    "asc",
+    "desc",
 ];
 
 /// The columns an SQL expression reads: its words that are not SQL's own
@@ -200,7 +235,8 @@ fn check_repository(decl: &SyntaxNode, files: &[Parse], errors: &mut Vec<(TextRa
 
 fn subscription(decl: &SyntaxNode, a: &SyntaxNode, files: &[Parse]) -> Result<String, String> {
     let ty = name_of(decl).unwrap_or_default();
-    let from = named_string(a, "from").ok_or_else(|| format!("`@Replicated` of `{ty}` needs `from`, the database it copies"))?;
+    let from = named_string(a, "from")
+        .ok_or_else(|| format!("`@Replicated` of `{ty}` needs `from`, the database it copies"))?;
     let publication = named_string(a, "publication")
         .ok_or_else(|| format!("`@Replicated` of `{ty}` needs `publication`, the publication it copies"))?;
     let version = named_int(a, "version", 1);
@@ -222,7 +258,9 @@ fn subscription(decl: &SyntaxNode, a: &SyntaxNode, files: &[Parse]) -> Result<St
             Some(c) => format!("; did you mean `{c}`?"),
             None => String::new(),
         };
-        format!("{what} reads `{word}`, which is not a column of the publication `{publication}` (`{pty}`: {listed}){hint}")
+        format!(
+            "{what} reads `{word}`, which is not a column of the publication `{publication}` (`{pty}`: {listed}){hint}"
+        )
     };
     let fields = columns_of(decl);
     let mut items = Vec::new();

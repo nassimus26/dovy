@@ -245,17 +245,20 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                     continue;
                 };
                 let Some(fname) = name_of(&fun) else { continue };
-                let ret = fun.children().find(|n| n.kind() == RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default();
+                let ret =
+                    fun.children().find(|n| n.kind() == RET_TYPE).map(|r| r.text().to_string()).unwrap_or_default();
                 let result = ret.trim().trim_start_matches(':').trim().starts_with("Result");
                 hooks.push(Hook { kind, name: fname, result });
             }
             let history = annotation_named(&decl, "History").is_some();
             let cached = annotation_named(&decl, "CachedRows").map(|a| {
-                let list = a.children().find(|n| n.kind() == ARG_LIST).map(|l| l.text().to_string()).unwrap_or_default();
+                let list =
+                    a.children().find(|n| n.kind() == ARG_LIST).map(|l| l.text().to_string()).unwrap_or_default();
                 list.trim().trim_start_matches('(').trim_end_matches(')').trim().to_string()
             });
             let filter = annotation_named(&decl, "Filter").and_then(|a| {
-                let list = a.children().find(|n| n.kind() == ARG_LIST).map(|l| l.text().to_string()).unwrap_or_default();
+                let list =
+                    a.children().find(|n| n.kind() == ARG_LIST).map(|l| l.text().to_string()).unwrap_or_default();
                 let args = list.trim().trim_start_matches('(').trim_end_matches(')').trim().to_string();
                 let strings = string_literals(&args);
                 strings.get(1).map(|c| (args, c.clone()))
@@ -718,7 +721,9 @@ fn named_params(sql: &str) -> (String, Vec<String>, usize) {
 /// a trait.
 fn crud_signatures(row: &str, key: &str, soft: bool, history: bool) -> String {
     let mut soft = if soft {
-        format!("    fun restore(id: {key}): Result<Bool>\n    fun purge(id: {key}): Result<Bool>\n    fun allDeleted(): Result<List<{row}>>\n")
+        format!(
+            "    fun restore(id: {key}): Result<Bool>\n    fun purge(id: {key}): Result<Bool>\n    fun allDeleted(): Result<List<{row}>>\n"
+        )
     } else {
         String::new()
     };
@@ -796,7 +801,9 @@ pub(crate) fn repository_classes(parse: &Parse, files: &[Parse], errors: &mut Ve
                 let soft = row_type(files, &row).is_some_and(|t| t.soft);
                 let history = row_type(files, &row).is_some_and(|t| t.history);
                 let mut sigs = crud_signatures(&row, &key, soft, history);
-                if let Some(n) = row_type(files, &row).and_then(|t| t.role("NaturalId").map(|f| f.ty.trim().to_string())) {
+                if let Some(n) =
+                    row_type(files, &row).and_then(|t| t.role("NaturalId").map(|f| f.ty.trim().to_string()))
+                {
                     sigs = sigs.replacen(
                         "}\n",
                         &format!("    fun findByNaturalId(v: {n}): Result<{row}?>\n    fun getByNaturalId(v: {n}): Result<{row}>\n}}\n"),
@@ -1184,13 +1191,23 @@ fn check_roles(row: &str, rt: &RowType) -> Result<(), String> {
     }
     if let Some(v) = versions.first() {
         if v.path.contains('.') {
-            return Err(format!("the `@Version` field `{}` of `{row}` is inside an `@Embedded` value: put it on the row", v.path));
+            return Err(format!(
+                "the `@Version` field `{}` of `{row}` is inside an `@Embedded` value: put it on the row",
+                v.path
+            ));
         }
         if v.id {
-            return Err(format!("the `@Version` field `{}` of `{row}` is its key: a version is a field of its own", v.path));
+            return Err(format!(
+                "the `@Version` field `{}` of `{row}` is its key: a version is a field of its own",
+                v.path
+            ));
         }
         if v.ty.trim() != "Int" {
-            return Err(format!("the `@Version` field `{}` of `{row}` has the type `{}`: a version is an `Int`", v.path, v.ty.trim()));
+            return Err(format!(
+                "the `@Version` field `{}` of `{row}` has the type `{}`: a version is an `Int`",
+                v.path,
+                v.ty.trim()
+            ));
         }
     }
     for role in ROLES {
@@ -1200,12 +1217,17 @@ fn check_roles(row: &str, rt: &RowType) -> Result<(), String> {
         }
         let Some(f) = with.first() else { continue };
         if f.path.contains('.') {
-            return Err(format!("the `@{role}` field `{}` of `{row}` is inside an `@Embedded` value: put it on the row", f.path));
+            return Err(format!(
+                "the `@{role}` field `{}` of `{row}` is inside an `@Embedded` value: put it on the row",
+                f.path
+            ));
         }
         let ty = f.ty.trim();
         let want = match role {
             "CreatedAt" | "UpdatedAt" => (ty.trim_end_matches('?').trim() != "Instant").then_some("an `Instant`"),
-            "CreatedBy" | "UpdatedBy" => (ty.trim_end_matches('?').trim() != "String").then_some("a `String` or `String?`"),
+            "CreatedBy" | "UpdatedBy" => {
+                (ty.trim_end_matches('?').trim() != "String").then_some("a `String` or `String?`")
+            }
             "DeletedAt" => (ty != "Instant?").then_some("an `Instant?`, null until the row is deleted"),
             _ => None,
         };
