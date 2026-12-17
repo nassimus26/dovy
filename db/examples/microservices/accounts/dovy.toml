@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# The accounts service: it owns the customers and publishes them.
+[package]
+name = "accounts"
+version = "1.0.0"
+edition = "2027"
+
+[dependencies]
+accounts_contracts = { path = "../accounts_contracts" }
+dovydb = { path = "../../../core" }
+dovydb_sql = { path = "../../../sql" }
+dovydb_server = { path = "../../../server" }
+dovydb_replicate = { path = "../../../replicate" }

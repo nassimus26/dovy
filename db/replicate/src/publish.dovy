@@ -15,9 +15,28 @@
 
 import dovydb.*
 import dovydb_sql.*
-import dovydb_server.{CatalogSession, snapshotToken, lsnText, ReplicationService, ReplicationLink, CatalogAnswer}
+import dovydb_server.{CatalogSession, snapshotToken, lsnText, ReplicationService, ReplicationLink, CatalogAnswer, PgUser}
 
-// Serve `db`'s publications: `PgServer.start(db, replication = { Publisher() })`.
+// A database this one publishes to, as the owner's configuration lists
+// it: `[subscribers.billing]` with `password = "${env:BILLING_SYNC_PASSWORD}"`.
+// Its name is the role its subscriber connects as, and the name a
+// `@Published(to = [...])` gives it.
+pub value Subscriber(@Hidden pub password: String)
+
+// The users a server that publishes authenticates: one per database of
+// the owner's configuration (`subscribers: Map<String, Subscriber>`), so
+// a publication granted to `billing` is served only to a client that
+// proves, by SCRAM-SHA-256, that it is `billing`.
+pub fun subscriberUsers(subscribers: Map<String, Subscriber>): List<PgUser> {
+    var out = List<PgUser>()
+    for (name, s) in subscribers {
+        out.add(PgUser(name, s.password))
+    }
+    return out.sortedBy { it.name }
+}
+
+// Serve `db`'s publications:
+// `PgServer.start(db, users = subscriberUsers(config.subscribers), replication = { Publisher() })`.
 pub class Publisher() : ReplicationService {
     pub fun createSlot(db: any Store, slot: String): Result<Int, SqlError> {
         let one = db.oneDatabase() ?? return Err(SqlError("publications are served from one database", "0A000"))
@@ -48,8 +67,14 @@ pub class Publisher() : ReplicationService {
             Ok(v) -> v ?? return Err(SqlError("publication \"${names[0]}\" does not exist", "42704"))
             Err(e) -> return Err(SqlError(e.detail, e.sqlState))
         }
-        if not mayDescribe(d, user) {
-            return Err(SqlError("role \"$user\" may not subscribe to publication \"${names[0]}\"", "42501"))
+        // Only a role the owner published this version to, and that
+        // proved it is that role.
+        match refusal(d, user, link.authenticated) {
+            null -> {}
+            why -> {
+                printError("dovydb: refused subscription to ${names[0]}: ${why.detail}")
+                return Err(why)
+            }
         }
         let projection = match options["dovy_query"] {
             null -> null
@@ -71,6 +96,8 @@ pub class Publisher() : ReplicationService {
         }
         let stop = StopFlag()
         let target = WireTarget(link, from, d, projection)
+        target.source = one
+        target.role = user
         let r = Replication(d, one, target, fromCatalog = true, stop = stop)
         r.entry = PUBLICATION_ENTRY
         r.slotOverride = publicationSlot(slot)
@@ -88,7 +115,12 @@ pub class Publisher() : ReplicationService {
         state.stop()
         scope.join()
         scope.close()
-        return Ok(Unit)
+        // Revoked (or dropped) while streaming: the stream ends with why,
+        // and its slot goes, so the source no longer keeps changes for it.
+        let why = target.revoked ?? return Ok(Unit)
+        printError("dovydb: ended subscription of \"$user\" to ${names[0]}: ${why.detail}")
+        _ = one.dropSlot(publicationSlot(slot))
+        return Err(why)
     }
 
     // What PostgreSQL's subscriber and Debezium's PostgreSQL connector ask
@@ -186,7 +218,7 @@ pub class Publisher() : ReplicationService {
         let all = publicationDefs(t)
         t.rollback()
         let defs = match all {
-            Ok(v) -> v.filter { mayDescribe(it, user) }.sortedBy { it.name }
+            Ok(v) -> v.filter { mayDescribe(it, user, conn.authenticated) }.sortedBy { it.name }
             Err(e) -> return Err(SqlError(e.detail, e.sqlState))
         }
         let named = inList(q)
@@ -487,6 +519,34 @@ pub fun relationOid(name: String): Int {
 // A replication target that is a subscriber's connection.
 internal class WireTarget(internal link: ReplicationLink, internal start: Int, internal def: ReplicationDef, internal projection: Projection?) : ReplicationTarget {
     internal var sentColumns = ""
+    // The source database and the subscribing role, whose grant is
+    // checked again before each batch and at least once a second while
+    // idle; `revoked` holds why the stream ended when it no longer holds.
+    internal var source: Database? = null
+    internal var role = ""
+    internal var revoked: SqlError? = null
+    internal var checkedAt = 0
+
+    // Err once the role may no longer subscribe (revoked, or the
+    // version dropped); the stream then stops.
+    internal fun stillGranted(): Result<Unit, ReplicateError> {
+        let db = source ?? return Ok(Unit)
+        checkedAt = __wallNanos() / 1000000
+        let t = db.begin(Isolation.ReadCommitted)
+        let found = publicationDef(t, def.name)
+        t.rollback()
+        let why = match found {
+            Ok(v) -> match v {
+                null -> SqlError("publication ${def.option("publication", def.name)} version ${def.option("version", "?")} was dropped", "42704")
+                d -> refusal(d, role, link.authenticated) ?? return Ok(Unit)
+            }
+            // The catalog could not be read now: the next batch checks again.
+            Err(_) -> return Ok(Unit)
+        }
+        revoked = why
+        link.state.stop()
+        return Err(ReplicateError(why.detail, why.code, retry = false))
+    }
 
     pub fun targetName(): String = "subscriber"
 
@@ -516,6 +576,9 @@ internal class WireTarget(internal link: ReplicationLink, internal start: Int, i
     pub override fun confirmed(token: Int): Int = link.state.flushedToken
 
     pub override fun idle(token: Int) {
+        if __wallNanos() / 1000000 - checkedAt >= 1000 and stillGranted() is Err {
+            return
+        }
         _ = link.keepalive(token)
     }
 
@@ -529,6 +592,7 @@ internal class WireTarget(internal link: ReplicationLink, internal start: Int, i
     }
 
     pub fun apply(given: Batch): Result<Unit, ReplicateError> {
+        stillGranted()?
         let token = given.state.token
         if given.upserts.isEmpty and given.deletes.isEmpty and not given.clear {
             if not link.keepalive(token) {
