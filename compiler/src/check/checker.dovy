@@ -480,6 +480,8 @@ pub class Checker(pub cx: Collected) {
         let outerTrait = cx.inTrait()
         cx.setInTrait(if program.funcs[f].kind == FuncKind.Member then program.funcs[f].owner else -1)
         cx.inGenerated = cx.source(f).kind == SOURCE_GENERATED
+        let outerCode = cx.inGeneratedCode
+        cx.inGeneratedCode = cx.generatedAt(f, false) >= 0
         cx.inTestBody = cx.source(f).kind == SOURCE_TEST
         let errorsBefore = errors.count
         // This body's errors, apart from those of bodies it makes check,
@@ -489,6 +491,7 @@ pub class Checker(pub cx: Collected) {
         let body = ck.run()
         bodyStart = outerStart
         cx.inGenerated = outerGenerated
+        cx.inGeneratedCode = outerCode
         cx.inTestBody = outerTest
         cx.setInTrait(outerTrait)
         // Generated code has the position of what asked for it.

@@ -1,6 +1,6 @@
 # Replicating between databases
 
-> Status: `create replication` runs (package `dovydb_replicate`, 2026-12-16): whole tables, columns, computed columns, filters, joins and groups, to another Dovy-DB database in the same program or to a Dovy-DB or PostgreSQL server; exactly once through crashes of either side (a kill -9 loop in `dovydb_stress replicate`) and through backups restored on either side; rows that fail stop it or are quarantined (`on_row_error`); a slot held back past `max_retention` or `max_retained_size` is released and the replication marked `lost`. Publications and subscriptions run over PostgreSQL's logical replication protocol (`pgoutput`, the server started with `PgServer.start(db, replication = { Publisher() })`): a Dovy-DB subscriber runs its select at the source and may join several publications of one source, **PostgreSQL 16's own `CREATE SUBSCRIPTION`** copies and follows a Dovy-DB publication, and **Debezium's PostgreSQL connector** captures it (its snapshot, then each change), checked by `dovydb_stress pgsub` against a real PostgreSQL and `dovydb_stress debezium` against Debezium 3.7. A replication can also write a Dovy-Stream (or Kafka) topic, one record per key, each batch one Kafka transaction with its state (package `dovydb_replicate_stream`). `@Replicated` and `@Published` declare both sides on types, checked against each other at compile time, keep the subscription equal to the type (`create or replace subscription`) and report its health against `maxLag`; `dovy db contracts pull` writes a source's contracts package. [Status](status.md) keeps the list.
+> Status: `create replication` runs (package `dovydb_replicate`, 2026-12-16): whole tables, columns, computed columns, filters, joins and groups, to another Dovy-DB database in the same program or to a Dovy-DB or PostgreSQL server; exactly once through crashes of either side (a kill -9 loop in `dovydb_stress replicate`) and through backups restored on either side; rows that fail stop it or are quarantined (`on_row_error`); a slot held back past `max_retention` or `max_retained_size` is released and the replication marked `lost`. Publications and subscriptions run over PostgreSQL's logical replication protocol (`pgoutput`, the server started with `PgServer.start(db, replication = { Publisher() })`): a Dovy-DB subscriber runs its select at the source and may join several publications of one source, **PostgreSQL 16's own `CREATE SUBSCRIPTION`** copies and follows a Dovy-DB publication, and **Debezium's PostgreSQL connector** captures it (its snapshot, then each change), checked by `dovydb_stress pgsub` against a real PostgreSQL and `dovydb_stress debezium` against Debezium 3.7. A replication can also write a Dovy-Stream (or Kafka) topic, one record per key, each batch one Kafka transaction with its state (package `dovydb_replicate_stream`). `@Replicated` and `@Published` declare both sides on types, checked against each other at compile time, the owner naming the databases each publication goes to (`@Published(to = [...])`, [Sharing a table between services](sharing-tables-between-services.md)), keep the subscription equal to the type (`create or replace subscription`) and report its health against `maxLag`; `dovy db contracts pull` writes a source's contracts package. [Status](status.md) keeps the list.
 
 A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service. With one database per service, the same table ends up copied into several databases, and each team writes its own copier: a job that polls for changes, a queue that loses an event when a consumer crashes, a nightly full copy. Dovy-DB does this once, inside the database: a **replication** keeps a table of another database equal to the result of a query over this one, continuously, without losing or repeating a change.
 
@@ -110,6 +110,7 @@ Nothing is ever skipped silently. Every failure either waits and tries again on 
 | **A row the target refuses** (a constraint of the target, a value too long, a type it cannot hold) or **a row the query or transform cannot compute** (a division by zero, a failed conversion, a transform that fails) or **a key given twice** | With `on_row_error = 'stop'` (the default): the whole batch is undone and the replication stops at that commit with state `failed`, naming the key, the commit and the error. With `on_row_error = 'quarantine'`: the batch is applied without the rows that failed, and each one is written, in the same target transaction, to the table `dovy_replication_rejects` (replication, key, source token, the row as computed when it could be, the error, when); the other keys go on. A later change of a quarantined key tries it again, and a success removes its reject row | `stop`: fix the cause (the target's constraint, the query with `alter replication ... as`, the source's data), then `alter replication r resume`. `quarantine`: read `dovy_replication_rejects`, fix, then `alter replication r retry rejects` recomputes those keys at the current commit |
 | **The source's schema changes under a replication** (a column or table its query reads is dropped or renamed) | The replication stops at that commit with state `failed` and the error; the slot keeps everything after it | `alter replication r as select ...` with a query that runs: the target is resynced at that commit and it goes on |
 | **The owner changes a publication** | A new query with the same columns and types: subscribers see nothing. A change of columns or types is refused for that version: the owner must publish a new version, so no subscriber is broken by a change it did not ask for. Dropping a version that has subscribers needs `drop publication p version n force`, after which those subscriptions are `failed` with a message naming the version | Subscribers move to the new version (`alter subscription s publication p version 2`, or the version in `@Replicated`), which resyncs their copy |
+| **The owner stops publishing to a database** (removed from `to`, or `revoke`) | Its stream ends before the next batch, within a second when idle, with "may not subscribe"; the subscription is `failed`, its copy stays as it was, and its slot on the source is dropped. A role that is not granted, or not authenticated, is refused the same way when it starts | Granted again: `alter subscription s resume`, which refills the copy |
 | **The target is restored from an old backup** | The target's `dovy_replication` row comes back with the token of the backup, older than the token the replication had reached. At start the replication sees that the target is behind its slot's last confirmed token. If the source still holds the commits after the target's token (the slot keeps a margin of `restore_margin`, 1 day by default, after each confirmed token), it simply applies them again from there: writing rows, not deltas, makes that safe. If it no longer does, it **reconciles**: it computes the whole result at the source's current commit, writes every row that differs from the target's and deletes every key the target holds that the result does not, in one transaction, then follows the source as before. A target restored to before the replication existed has no row in `dovy_replication` and is backfilled with `initial = 'merge'` | Nothing: it heals itself. `dovy_replications` shows `reconciling` while it runs |
 | **The source is restored from an old backup**, or to a point in time | Every Dovy-DB database has a **history id**, a random number made when it is created and made again by every restore and every point-in-time recovery, like PostgreSQL's timelines. The target stores the source's history id beside the token, and each batch carries it. A batch from another history, or a target token newer than the source's newest commit, means the source went back in time: the copy may hold rows the source has lost and miss rows it has again. The replication **reconciles** at the source's current commit as above (rows the source no longer has are deleted, rows that differ are written again), records the new history id, and follows the restored source from there. A subscriber over the wire sees the same through the history id the source sends when the subscription starts | Nothing. The rows that disappear are the ones the source lost: the copy never holds data its source does not have. With `on_source_restore = 'stop'`, it stops with state `failed` instead, for a team that wants to look first |
 | **The subscriber's own schema drifts** (someone alters or drops the target table by hand) | The next batch fails on the target; state `failed` | `refresh` refills it, `alter ... set (create_target = true)` makes it again |
@@ -169,10 +170,11 @@ drop replication name [keep slot]
 
 select * from dovy_replications
 
-create publication name version n (key column, ...) as select ...
-alter publication name version n as select ...
+create [or replace] publication name version n (key column, ...) [to role, ...] as select ...
+alter publication name version n [to role, ...] as select ...
 drop publication name version n
-grant subscribe on publication name to role
+grant subscribe on publication name [version n] to role, ...
+revoke subscribe on publication name [version n] from role, ...
 select * from dovy_publications
 
 create subscription [if not exists] name from 'url' publication name version n
@@ -213,19 +215,19 @@ A query over the source's tables needs someone who knows them. Between teams tha
 
 ```sql
 -- in the accounts database
-create publication customers version 1 (key id) as
+create or replace publication customers version 1 (key id) to billing, shipping as
   select c.id, c.name, c.email, a.city, a.country, c.active
   from customers c left join addresses a on a.id = c.address_id;
-
-grant subscribe on publication customers to billing_sync;
 ```
 
-Its columns, their types and its key are the contract. The query behind it is the owner's business: when the accounts team splits `customers` into two tables, it changes the publication's query (`alter publication customers version 1 as select ...`), and as long as the columns and types stay the same, no subscriber notices; a changed query whose columns differ is refused for that version. A change of the contract is a new version (`create publication customers version 2 ...`), published beside the old one until no subscriber uses it (`dovy_publications` shows each version's subscribers). Only the publications a role was granted are visible to it: a subscriber never reads the owner's tables.
+`to` names the databases that may subscribe to this version: each connects as that role and must prove it (the server authenticates it by SCRAM-SHA-256; one that authenticates nobody serves only what is granted to `public`). `create or replace` runs at every start of the owner: it creates the version, takes a new query behind the same columns, and sets exactly the roles of `to`, revoking the others. `grant subscribe on publication customers [version 1] to billing` and `revoke ... from billing` change the roles one at a time.
+
+Its columns, their types and its key are the contract. The query behind it is the owner's business: when the accounts team splits `customers` into two tables, it changes the publication's query (`alter publication customers version 1 as select ...`), and as long as the columns and types stay the same, no subscriber notices; a changed query whose columns differ is refused for that version. A change of the contract is a new version (`create publication customers version 2 ...`), published beside the old one until no subscriber uses it (`dovy_publications` shows each version's subscribers). Only the publications a role was granted are visible to it: a subscriber never reads the owner's tables. A role removed from a version is cut off before its next batch (within a second when nothing changes), and its slot is dropped.
 
 **The consumer discovers and subscribes.** A subscriber needs only the source's address and the publication's name. The source lists what it offers to a role:
 
 ```sql
--- over a connection to the accounts database, as billing_sync
+-- over a connection to the accounts database, as billing
 select name, version, key, columns from dovy_publications;
 --  customers | 1 | {id} | id bigint, name text, email text, city text, country text, active boolean
 ```
@@ -235,7 +237,7 @@ and the consumer subscribes from its own database, taking the publication as it 
 ```sql
 -- in the billing database
 create subscription billing_customers
-  from 'postgresql://billing_sync@accounts-db:5432/accounts'
+  from 'postgresql://billing@accounts-db:5432/accounts'
   publication customers version 1
   into customers (key id)
   as select id, name, lower(email) as email, city
@@ -249,7 +251,7 @@ The `select` names only the publication and its columns. The consumer's database
 
 ```sql
 create subscription billing_contracts
-  from 'postgresql://billing_sync@accounts-db:5432/accounts'
+  from 'postgresql://billing@accounts-db:5432/accounts'
   publication customers version 1, contracts version 2
   into customer_contracts (key contract_id)
   as select k.id as contract_id, c.name, k.plan, k.renews_on
@@ -279,7 +281,7 @@ Each publication version is seen as a relation of schema `public` named like the
 -- in a PostgreSQL 16 database
 create table customers_v1 (id bigint primary key, name text, email text, city text, active boolean);
 create subscription customers_from_accounts
-  connection 'host=accounts-db port=5432 user=billing_sync password=... dbname=accounts'
+  connection 'host=accounts-db port=5432 user=billing password=... dbname=accounts'
   publication customers_v1;
 ```
 
@@ -291,7 +293,7 @@ PostgreSQL creates the slot on the Dovy-DB server, copies the publication's rows
 connector.class=io.debezium.connector.postgresql.PostgresConnector
 database.hostname=accounts-db
 database.port=5432
-database.user=billing_sync
+database.user=billing
 database.password=...
 database.dbname=accounts
 topic.prefix=accounts
@@ -322,14 +324,16 @@ Both sides can declare their part in their own code instead of in SQL, on the ty
 The **owner** declares each publication version on the type that describes it: its fields are the publication's columns, `@Id` its key, and its rows those of `query`, or of the type's `@Table` when there is no query (then checked against the owner's migrations, when it has some):
 
 ```dovy
-@Published("customers", version = 1)
+@Published("customers", version = 1, to = ["billing", "shipping"])
 @Table("accounts")
 value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active: Bool)
 ```
 
+`to` names the databases that may copy it; each is listed in the owner's configuration, `[subscribers.billing]` with the password it authenticates with, and the build fails on a name that is not ([Sharing a table between services](sharing-tables-between-services.md) walks through the three steps).
+
 The owner ships these types as a package of its own, its **contracts** (`accounts-contracts`), versioned like any package. A consumer depends on a version of it, as a typed API client depends on an API's description: the compiler needs the publication's contract, never the source's schema.
 
-When the owner ships no such package, the consumer pulls one from a running source: `dovy db contracts pull accounts --url postgresql://billing_sync@accounts-db:5432/accounts --password-env ACCOUNTS_SYNC_PASSWORD` asks the source which publications the role may subscribe to (`dovy_publications`, over the PostgreSQL protocol) and writes `contracts/accounts`, a package `accounts_contracts` with one `@Published` type per publication version (`CustomersV1`, `CustomersV2`...), its columns and key as the source states them. Pull again to update it; `dovy db contracts check accounts` fails when the source no longer offers a version the package holds, which suits a CI step.
+When the owner ships no such package, the consumer pulls one from a running source: `dovy db contracts pull accounts --url postgresql://billing@accounts-db:5432/accounts --password-env ACCOUNTS_SYNC_PASSWORD` asks the source which publications the role may subscribe to (`dovy_publications`, over the PostgreSQL protocol) and writes `contracts/accounts`, a package `accounts_contracts` with one `@Published` type per publication version (`CustomersV1`, `CustomersV2`...), its columns and key as the source states them. Pull again to update it; `dovy db contracts check accounts` fails when the source no longer offers a version the package holds, which suits a CI step.
 
 The **consumer** declares its copy on the row type it reads: its fields are the columns kept, `@Id` is the key, and a field computed from the publication's columns says how with `@Computed`:
 
@@ -360,7 +364,7 @@ What the compiler checks, so a mistake is an error in the editor and not a faile
 - **The key is the publication's.** The `@Id` fields are the publication's key, so each row of the copy is one row of the publication.
 - **Read-only rows.** The rows of a `@Replicated` type are written by its subscription only: its repositories extend `sql.Repository<T, K>`, which reads, and not `Crud`, and an `@Query` that inserts, updates or deletes is a compile error. Reading and derived queries work as for any table.
 
-Each type gets functions that write its SQL: `customerV1Publication()` gives the owner's `create publication customers version 1 (key id) as select id, name, email, city, active from accounts`, and `billingCustomerSubscription(url, options)` the consumer's `create or replace subscription customers_from_accounts from '<url>' publication customers version 1 into customers (key id) as select id, name, lower(email) as email, city from customers where active with (<options>)`. The program runs it at startup, with the URL of `from` in its configuration ([24.3](../../spec/24-conveniences.md), `db.accounts.url`):
+Each type gets functions that write its SQL: `customerV1Publication()` gives the owner's `create or replace publication customers version 1 (key id) to billing, shipping as select id, name, email, city, active from accounts` (and `customerV1Subscribers()` the list of `to`), and `billingCustomerSubscription(url, options)` the consumer's `create or replace subscription customers_from_accounts from '<url>' publication customers version 1 into customers (key id) as select id, name, lower(email) as email, city from customers where active with (<options>)`. The program runs it at startup, with the URL of `from` in its configuration ([24.3](../../spec/24-conveniences.md), `db.accounts.url`):
 
 ```dovy
 session.execute(billingCustomerSubscription(config.db.accounts.url, "password_from = 'env:ACCOUNTS_SYNC_PASSWORD'"))?
@@ -390,16 +394,15 @@ create table products (
   price_cents bigint not null, stock int not null, supplier_cost_cents bigint
 );
 
-create publication products version 1 (key id) as
+create or replace publication products version 1 (key id) to shop as
   select id, sku, name, price_cents, stock from products;   -- the supplier's cost stays private
-
-grant subscribe on publication products to shop_sync;
 ```
 
 or, in the catalogue's Dovy code:
 
 ```dovy
-@Published("products", version = 1)
+@Published("products", version = 1, to = ["shop"])
+@Table("products")
 value ProductV1(@Id id: Int, sku: String, name: String, priceCents: Int, stock: Int)
 ```
 
@@ -408,7 +411,7 @@ In the **shop** service, the consumer depends on the catalogue's contracts packa
 ```sql
 -- shop database (consumer)
 create subscription products_from_catalogue
-  from 'postgresql://shop_sync@catalogue-db:5432/catalogue'
+  from 'postgresql://shop@catalogue-db:5432/catalogue'
   publication products version 1
   into products
   with (password_from = 'env:CATALOGUE_SYNC_PASSWORD');
@@ -437,7 +440,7 @@ In the **orders** service, the owner publishes what shipping may see, one row pe
 
 ```sql
 -- orders database (owner)
-create publication shippable_orders version 1 (key order_id) as
+create or replace publication shippable_orders version 1 (key order_id) to shipping as
   select o.id as order_id, o.status, o.placed_at,
          c.id as customer_id, c.first_name, c.last_name, c.phone,
          a.street, a.postcode, a.city, a.country,
@@ -448,8 +451,6 @@ create publication shippable_orders version 1 (key order_id) as
   join order_lines l on l.order_id = o.id
   group by o.id, o.status, o.placed_at, c.id, c.first_name, c.last_name, c.phone,
            a.street, a.postcode, a.city, a.country;
-
-grant subscribe on publication shippable_orders to shipping_sync;
 ```
 
 In the **shipping** service, the consumer keeps only what it ships, computes its own columns, and names them its way:
@@ -457,7 +458,7 @@ In the **shipping** service, the consumer keeps only what it ships, computes its
 ```sql
 -- shipping database (consumer)
 create subscription to_ship
-  from 'postgresql://shipping_sync@orders-db:5432/orders'
+  from 'postgresql://shipping@orders-db:5432/orders'
   publication shippable_orders version 1
   into parcels (key order_id)
   as select order_id,

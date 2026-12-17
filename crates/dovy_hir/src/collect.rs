@@ -252,6 +252,9 @@ pub(crate) struct Cx {
     /// While a body the compiler wrote is checked: it sees the prelude's
     /// private helpers, such as `__programArgs`.
     pub in_generated_body: bool,
+    /// Checking code an annotation generated, or a declaration made for
+    /// it: style lints such as large tuples are not the program's.
+    pub in_generated_code: bool,
     /// The length of each file as written: what lies after it was
     /// generated, and draws no style lints.
     pub written: Vec<usize>,
@@ -278,6 +281,11 @@ pub(crate) struct Cx {
     pub builders: Vec<(AdtId, AdtId, TextRange)>,
     /// The columns declared for each `@Soa` type, as `builders`.
     pub soas: Vec<(AdtId, AdtId, TextRange)>,
+    /// The handle type each `@View` function `F` declares, also named `F`
+    /// (chapter 30.2): by package and name until the function is declared,
+    /// then by the function, which holds the name in value positions.
+    pub view_types: HashMap<(usize, String), AdtId>,
+    pub func_views: HashMap<FuncId, AdtId>,
     /// Functions of generated declarations, with the position their code
     /// takes.
     pub synthetic: HashMap<FuncId, TextRange>,
@@ -562,7 +570,7 @@ impl Cx {
             return None;
         }
         let generated = self.written.get(file).is_some_and(|&end| usize::from(range.start()) >= end);
-        if n > 3 && self.pkgs.pkg_of(file) != self.pkgs.prelude && !generated {
+        if n > 3 && self.pkgs.pkg_of(file) != self.pkgs.prelude && !generated && !self.in_generated_code {
             self.hir.warnings.push(crate::Diagnostic {
                 file,
                 range,
@@ -929,6 +937,11 @@ impl Cx {
                         }
                         let subst: Vec<(ParamId, Ty)> = generics.into_iter().zip(args).collect();
                         self.hir.subst(t, &subst)
+                    }
+                    // The handle type of a `@View` function (30.2).
+                    Some(Item::Func(f)) if self.func_views.contains_key(f) => {
+                        let id = self.func_views[f];
+                        self.hir.app(id, Vec::new())
                     }
                     Some(_) => {
                         self.error(file, node.text_range(), format!("`{name}` is not a type"), None);
@@ -1654,6 +1667,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         tests: layout.tests.cloned(),
         in_test_body: false,
         in_generated_body: false,
+        in_generated_code: false,
         written,
         remote_tasks: Vec::new(),
         held_diags: Vec::new(),
@@ -1664,6 +1678,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         adt_spans: HashMap::new(),
         builders: Vec::new(),
         soas: Vec::new(),
+        view_types: HashMap::new(),
+        func_views: HashMap::new(),
         synthetic: HashMap::new(),
         reflect: Default::default(),
         trait_extends: Vec::new(),
@@ -1737,6 +1753,10 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 VALUE_DECL => AdtKind::Value,
                 CLASS_DECL => AdtKind::Class,
                 ENUM_DECL => AdtKind::Enum,
+                FUN_DECL => {
+                    declare_view_type(&mut cx, file, &decl, &mut adts);
+                    continue;
+                }
                 _ => continue,
             };
             let Some(id) = declare_adt(&mut cx, file, &decl, kind) else { continue };
@@ -1830,12 +1850,16 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                         }
                         continue;
                     }
-                    if !declare(&mut cx, file, &name, range) {
+                    let view = cx.view_types.get(&(cx.pkgs.pkg_of(file), name.clone())).copied();
+                    if view.is_none() && !declare(&mut cx, file, &name, range) {
                         continue;
                     }
                     if let Some(id) = fun_signature(&mut cx, file, &decl, name.clone(), FuncKind::Free, None, false) {
                         annotations::note(&mut cx, file, &decl, Annotated::Func(id), Target::Function);
                         cx.insert_item(file, name.clone(), Item::Func(id));
+                        if let Some(adt) = view {
+                            cx.func_views.insert(id, adt);
+                        }
                         let runner = cx.tests.as_ref().and_then(|t| t.runner);
                         let entry = match runner {
                             Some(r) => file == r && name == "__main",
@@ -2426,6 +2450,34 @@ fn declare_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind) -> Op
     cx.pkgs.vis[pkg].entry(name.clone()).or_insert((vis_of(decl), file));
     cx.insert_item(file, name, Item::Adt(id));
     Some(id)
+}
+
+/// A `@View` function `F` declares a handle type `F` too (chapter 30.2),
+/// and so does a built-in component marked `@Component`:
+/// a class without fields, named in type positions (`byType<F>()`,
+/// `ref<F>()`) while `F` in a value position stays the function. It is
+/// declared with the types, so a signature may name it before the
+/// function is declared.
+fn declare_view_type(cx: &mut Cx, file: usize, decl: &SyntaxNode, adts: &mut Vec<AdtSyntax>) {
+    let view = decl.children().filter(|n| n.kind() == ANNOTATION).any(|a| {
+        a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "View" || p.text() == "Component")
+    });
+    if !view || child(decl, RECEIVER).is_some() {
+        return;
+    }
+    let Some((name, range)) = name_of(decl) else { return };
+    if !declare(cx, file, &name, range) {
+        return;
+    }
+    let text = format!("class {name} {{}}\n");
+    let parse = dovy_syntax::parse(&text);
+    let Some(node) = parse.tree().decls().find(|d| d.kind() == CLASS_DECL) else { return };
+    let id = push_adt(cx, file, &node, AdtKind::Class, name.clone());
+    let pkg = cx.pkgs.pkg_of(file);
+    cx.pkgs.vis[pkg].entry(name.clone()).or_insert((vis_of(decl), file));
+    cx.insert_item(file, name.clone(), Item::Adt(id));
+    cx.view_types.insert((pkg, name), id);
+    adts.push(AdtSyntax { id, file, node });
 }
 
 /// The types declared in the body of `decl`, the type `outer` (chapter

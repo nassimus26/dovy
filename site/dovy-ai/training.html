@@ -162,10 +162,11 @@ true
 for step in 0..&lt;total {
     adam.rate = cosineRate(step, total, f32(0.001), warmup = 100)
     let loss = crossEntropy(net.forward(x), labels)
-    net.backward(loss.grad)
+    net.backwardParameters(loss.grad)
     clipGradients(net.parameters(), maxNorm = f32(1.0))
     adam.step()
 }</code></pre></div>
+<p><code>backwardParameters</code> is <code>backward</code> without the gradient of the model's input, which a training step never uses: a first <code>Linear</code> or <code>Conv2d</code> layer skips the matrix product that computes it, as PyTorch skips the gradient of a tensor that does not require one.</p>
 <h2 id="mixed-precision">Mixed precision</h2>
 <p><code>layer.autocast(Precision.Bf16)</code> (or <code>F16</code>) runs a layer's matrix products on operands rounded to half precision, accumulates in <code>f32</code> and rounds the result once, while parameters and gradients stay <code>f32</code>. A <code>LossScaler</code> keeps small <code>f16</code> gradients from flushing to zero. Attention and convolution compute their products in half precision too:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, randn}

@@ -125,6 +125,16 @@ pub struct CDep {
     pub libs: Vec<String>,
     /// For vcpkg: the port's features to build.
     pub features: Vec<String>,
+    /// The targets that link it (`windows-x64`, `linux-arm64`...): every
+    /// target when empty. A build for another target leaves it out.
+    pub targets: Vec<String>,
+}
+
+impl CDep {
+    /// Whether a build for `target` (a name such as `linux-x64`) links it.
+    pub fn for_target(&self, target: &str) -> bool {
+        self.targets.is_empty() || self.targets.iter().any(|t| t == target)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1017,6 +1027,14 @@ pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
             .collect::<Result<_, _>>()?,
         Some(_) => return Err(format!("{ctx}: `libs` must be a list like `[\"zstd\"]`")),
     };
+    let targets = match t.get("targets") {
+        None => Vec::new(),
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|v| v.as_str().map(str::to_string).ok_or_else(|| format!("{ctx}: `targets` lists names as strings")))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(format!("{ctx}: `targets` must be a list like `[\"windows-x64\"]`")),
+    };
     let install = match t.get("install") {
         None => Vec::new(),
         Some(toml::Value::Table(i)) => i
@@ -1038,6 +1056,7 @@ pub fn parse_c_dep(key: &str, value: &toml::Value) -> Result<CDep, String> {
         options,
         libs,
         features,
+        targets,
     })
 }
 

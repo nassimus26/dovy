@@ -1,9 +1,12 @@
 # AI suite: Dovy-AI against PyTorch
 
 The AI suite of [27.9](../../spec/27-performance.md#279-benchmark-gates):
-three reference models written twice, with Dovy's `ml` package
-(`dovy/`) and with PyTorch (`torch/`, the originals), trained on the same
-data with the same optimizer, batch size and number of steps.
+three reference models written three times, with Dovy's `ml` package
+(`dovy/`), with PyTorch (`torch/`, the originals) and with JAX and optax
+(`jax/`, each step one jitted function), trained on the same data with the
+same optimizer, batch size and number of steps. After training, each
+program times inference: a forward pass on one example (median of 200)
+and on the whole held-out batch (median of 20).
 
 | Model | Shape | Data | Steps |
 |---|---|---|---|
@@ -19,7 +22,7 @@ peak memory of each process, and writes the JSON and Markdown in
 `bench/results/` and the charts in `assets/bench/ai-*.svg`.
 
 ```sh
-python3 -m venv /opt/torchenv && /opt/torchenv/bin/pip install torch numpy
+python3 -m venv /opt/torchenv && /opt/torchenv/bin/pip install torch numpy jax optax
 cargo build --release -p dovy_cli
 python3 bench/ai/run.py --python /opt/torchenv/bin/python --runs 3 \
     --out bench/results/$(date +%F)-ai-cpu-linux-x64
@@ -27,7 +30,8 @@ python3 bench/ai/run.py --python /opt/torchenv/bin/python --runs 3 \
 
 Dovy builds with `--cpu native` (PyTorch chooses AVX-512 at run time;
 `--cpu` is the build-time choice, 23.4). PyTorch runs twice: on one thread
-and on every core. Its peak memory includes the libraries it loads, which
+and on every core. JAX runs on every core; its first step includes
+compiling the step, which is what a JAX program waits for. Its peak memory includes the libraries it loads, which
 is what a training process costs. Runs happen in the cloud, never on a
 developer's machine.
 

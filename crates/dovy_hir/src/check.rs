@@ -697,6 +697,7 @@ impl<'a> BodyCk<'a> {
         };
         let outer_test = std::mem::replace(&mut cx.in_test_body, matches!(source, Source::Test { .. }));
         let outer_generated = std::mem::replace(&mut cx.in_generated_body, matches!(source, Source::Generated { .. }));
+        let outer_code = std::mem::replace(&mut cx.in_generated_code, generated_at.is_some());
         let outer_trait = std::mem::replace(&mut cx.in_trait, self_trait);
         let mut ck = BodyCk {
             cx,
@@ -842,6 +843,7 @@ impl<'a> BodyCk<'a> {
         }
         ck.cx.in_test_body = outer_test;
         ck.cx.in_generated_body = outer_generated;
+        ck.cx.in_generated_code = outer_code;
         ck.cx.in_trait = outer_trait;
         // Generated code has the position of what asked for it.
         if let Some(at) = generated_at {

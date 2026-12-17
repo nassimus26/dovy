@@ -22,7 +22,7 @@ The two meet in services: `@Cached` keeps its entries in the program by default,
 
 ## Competes with
 
-Redis and Valkey. Every benchmark against Redis is run on the same machines and published with the cases Dovy loses.
+Redis and Valkey.
 
 ---
 

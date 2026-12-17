@@ -96,6 +96,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("math", "math/constants.dovy"),
     StdFile("math", "math/decimal.dovy"),
     StdFile("math", "math/dtw.dovy"),
+    StdFile("math", "math/random.dovy"),
     StdFile("math.diff", "math/diff.dovy"),
     StdFile("cache", "cache/cache.dovy"),
     StdFile("events", "events/events.dovy"),

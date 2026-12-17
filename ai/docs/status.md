@@ -10,7 +10,7 @@ Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 49% done (ch
 | Training memory: pullbacks that keep only what they read, `wrt`, `valueAndStep`, `@Checkpoint`, `@MemoryBudget`, in-place updates, fused backward kernels | 95% | 8% |
 | Migration from Python: profiling, the porting kit, `compat.py`, the PyTorch mapping, `dovy migrate --from python` | Done | 2% |
 | Classical machine learning: the native `learn` package (done, checked against scikit-learn), its porting pair and benchmark, and the typed `python.sklearn` binding | Done | 7% |
-| Benchmark against PyTorch on the reference models: run and published on the CPU, with the largest batch that fits; CUDA and Metal left | 50% | 6% |
+| Benchmark against PyTorch on the reference models: run and published on the CPU against PyTorch and JAX, training and inference, with the largest batch that fits; CUDA and Metal left | 55% | 6% |
 | genta rewritten in Dovy, its results matched and its step time measured against PyTorch | 0%, planned | 7% |
 
 The weights are the roadmap's; the roadmap is the authority when the two differ.

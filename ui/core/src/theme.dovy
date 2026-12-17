@@ -18,6 +18,7 @@ pub value Palette(
     ring: Color,
     scrim: Color,
     error: Color,
+    shadow: Color = Color(16, 24, 40, 28),
 ) {}
 
 /// A theme: colours, the sizes of the type scale and the spacing unit.
@@ -28,6 +29,7 @@ pub value Theme(
     headline: f32 = 28,
     caption: f32 = 12,
     spacing: Dp = Dp(8),
+    radius: f32 = 8,
 ) {
     /// Dovy-UI's own look, light.
     pub static const light: Theme = Theme(
@@ -154,6 +156,8 @@ extend Window {
     }
 
     internal fun palette(): Palette = themeState.peek().palette
+
+    internal fun themeNow(): Theme = themeState.peek()
 }
 
 /// Shows `fallback` in place of `content` when building `content` fails

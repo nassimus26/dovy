@@ -1131,19 +1131,75 @@ that compares their dumps.
    Cross-package pitfall: `extend Window { }` members are not visible
    from another package, so shell-facing API is class members of
    Window (`send`, `drawn`, `frameCount`, `elementAt`). Roadmap 5.5 =
-   23% (row 4 shells 12%, row 6 40%). Also in: `Reach.Scroll`
+   23% then (row 4 shells 12%, row 6 40%). Also in: `Reach.Scroll`
    (query.dovy `reaching`, lazy.dovy `reachByScroll`; test actions use
    it by default), `window.clipboard` (trait `Clipboard`,
    `MemoryClipboard`; Mod+X/C/V in text fields) and the X11 clipboard
    (`ui/shell-linux/src/clipboard.dovy`, tested against `xclip`; apt
-   xclip). Typed handles need compiler work: a function and a type may
-   not share a name in a package today ("declared twice"), so each
-   `@View F` declaring a handle type `F` (spec 30.2) must be added to
-   name resolution in both compilers. Left, in order: typed handles
-   (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time checks of
-   30.11 (M2 rest), Wayland,
-   IME/clipboard/menus and AT-SPI for the Linux shell, text shaping,
-   then GPU rendering (needs hardware the cloud lacks).
+   xclip). 17 Dec (thread "Finish Dovy-UI", branch
+   claude/project-thread-tdyptf): real text and a modern look. `ttf.dovy`
+   reads TrueType (cmap 4/12, glyf simple+composite, hmtx, GPOS pair
+   kerning incl. extension lookups, old kern); `raster.dovy` is an exact
+   signed-area coverage rasterizer (Path: lines, quads, round rects,
+   circles); `typeface.dovy` bundles Inter Regular/SemiBold (subset, OFL,
+   `ui/core/fonts/`, embedded with `embedBytes`), caches glyph masks at
+   quarter-pixel pens, `addFont` for other scripts, `textWidth` measures
+   as drawn. New Ops: Text, Round, RoundStroke, Shadow, Polygon, Icon,
+   Picture; `rasterize(scale)` for HiDPI. `editing.dovy`: caret,
+   selection, IME composition, word moves, undo/redo, drag select,
+   `TextArea`. `overlays.dovy`: `Select`, `MenuButton`/`MenuItem`/
+   `MenuDivider` in popups (K_POPUP, laid out after the tree), tooltips
+   (`Modifier.tooltip`, 500ms hover), `toast()`, `window.tick(d)`.
+   `widgets.dovy`: Card, Divider, Badge, Avatar, Spinner, Icon (30
+   `Icons`), Picture. `table.dovy`: `DataTable<T,K>` with `TableColumn`
+   (sort by header, End align, selection, onOpen) over LazyColumn. Shell:
+   scale from DOVY_UI_SCALE/GDK_SCALE/Xft.dpi, XIM input method, hover,
+   caret blink, real clock. Embedded files may now come from anywhere in
+   the source's package (nearest dovy.toml), so a dependency embeds its
+   own assets (project.rs `embeds`, unit.dovy `embedLines`). Control
+   style bytes: controls <7, popups 7-10, widgets 20-25, table 30-31.
+   Then: `ui/examples/tasks` (a task tracker app, golden board.png), a
+   bare `Spacer()` takes weight 1, Space types a space in fields, and the
+   Windows shell `ui/shell-windows` (package `uishell`, same API: Win32 +
+   GDI SetDIBitsToDevice, WndProc C callback into a `shared class` inbox
+   with modifiers captured at send time, IMM composition, CF_UNICODETEXT
+   clipboard, SendInput `Driver`). Test it under Wine: memory
+   compiler-tools-state.md has the docker recipe (wine64 + Xvfb :5 in
+   container u26); build with a dovy carrying the Windows runtime
+   (`DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx`,
+   apt gcc-mingw-w64-x86-64), `dovy test --target windows-x64-gnu
+   --no-run`, then `wine64 uishell_test.exe` (4 pass).
+   Roadmap 5.5 = 31%. Typed handles: both compilers declare, for each
+   `@View fun F` (annotation recognised by its name, like @Builder), an
+   empty class `F` with the types (collect.rs `declare_view_type` /
+   collect.dovy `declareViewType`), kept in `view_types`; the function then
+   takes the name in value positions and `func_views` maps it back, so `F`
+   in a type position resolves to the class (test
+   run/view_handle_type.dovy). ui: `byType<T>()` = byView(T.name),
+   `ref<T>()` + `Modifier.ref(r)` (uses the element's id). Built-ins
+   are marked `@Component` (a marker annotation both compilers also
+   recognise), and `byType<TextField>()` matches them by kind/style or the
+   `Modifier.component` tag (query.dovy `isBuiltin`).
+   17 Dec late: `DatePicker` (datepicker.dovy, styles 11-14: a popup
+   month, days are Role.Cell named by full date, today from
+   `Instant.now()` in `TimeZone.system()`, so tests use `test.clock` +
+   `test.env.set("TZ", "UTC")`), `NavigationRail`/`Chip`/`InputChip`/
+   `IconButton` (navigation.dovy, styles 15-17; popup-range styles
+   7..19 all dispatch through overlays.dovy popupKey/paint/measure),
+   `toBeChecked`, strict `Query.setText/setValue/select`. Components that
+   read colours while composing must read `w.themeState.value` (tracked),
+   not `w.palette()` (peek), or a theme change leaves them stale.
+   Tutorial 14 and docs/19 are real projects (`hotel`, `mail`) with
+   `ui = { path = "../dovy/ui/core" }`; the tutorials test symlinks the
+   repo as `dovy` beside them. A `@View` with 4+ params no longer warns
+   about the generated args tuple (`in_generated_code` / `inGeneratedCode`).
+   Left, in order: `ref`/`key` taken by every @View (hidden params, like
+   `__dovy_site`), `expose { }`, the
+   compile-time checks of 30.11 (M2 rest), `provide(theme)` restyling a
+   subtree (paint reads the window's theme only), Wayland, AT-SPI / UI
+   Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
+   publishing `ui`/`uishell` where users get them without a clone, then
+   GPU rendering (needs hardware the cloud lacks).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -1301,6 +1357,16 @@ that compares their dumps.
    attaches with PSYNC...". 5.2 is 100%. Left (not on the roadmap):
    partial resync, CLUSTER ADDSLOTS/DELSLOTS, faster writes (runtime
    wake-ups dominate).
+   17 Dec, night (speed lane, user's priority): the Redis comparison is
+   kept OFF dovy.cc and the cache docs at the user's request (raw numbers
+   in bench/results/2026-12-17-cache-vs-redis-linux-x64.json and
+   bench/cache/raw-2026-12-17; Redis 8.12.2 binaries come from the
+   docker image redis:8.12.2, `docker cp` of /usr/local/bin). Done: idle
+   carriers poll epoll before sleeping (fiber.rs spin, `deliver_to`),
+   clock fast path without context frames (prelude), cheaper command
+   path. Limits found: one store lock caps one node near 600k cmd/s;
+   cluster writes cost ~150 us CPU each over 3 nodes (refcounting,
+   allocation, Raft messages). perf: apt linux-tools-6.8.0-1003-gke.
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
@@ -1375,7 +1441,21 @@ that compares their dumps.
    types it captures or returns must be imported in its file (generated
    task text names them unqualified). Left, in order: all-reduce between
    workers instead of gathering on the caller, buffers (BatchNorm stats)
-   from workers, LayerNorm backward temporaries, loops/`var`s inside
+   from workers. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
+   (`inference` in torch/common.py and jax/common.py, a function in each
+   .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
+   optax install from PyPI into /opt/torchenv. Dovy wins memory (3-28x
+   less than PyTorch) and first step vs JAX; loses training speed (PyTorch
+   3-4x faster) and batch inference (4-8x). Evening: unsafe
+   `getUnchecked`/`Simd.loadUnchecked` (both compilers) in microRows,
+   micro and dot kernels (packed kernel 51 -> 82 GMAC/s), `Simd.bits`
+   (exp without table/convert), `matmulAdd` (bias in the product),
+   `Layer.backwardParameters`, gathers for transposed packB, TASK_WORK
+   (4M MACs per task): steps 5.0->3.4, 16.7->14.5, 48->36 ms; PyTorch 4
+   threads now 0.29-0.49x. Next for speed: in-place parallel writes
+   (tasks copy their parts back; one core is nearly as fast as four),
+   fusion. Then: LayerNorm backward temporaries, loops/`var`s inside
    branches of @Differentiable code, MLIR and fusion, the `gpu` package
    with CUDA and Metal, genta.
 
@@ -1389,9 +1469,16 @@ that compares their dumps.
    `publishNow` opts out; `run/transactional_events.dovy`). Composite keys (`@Id @Embedded`,
    `run/orm_composite_key.dovy`; the in-memory driver reads `primary key (a, b)`) and
    `@Retry(on = ["Conflict"])` through the new `Error.kindName` (`run/retry_on.dovy`,
-   `run/transactional_retry.dovy`), both compilers. Left, in order: `test.conflict(repo)`
-   (needs a home for `test.*` helpers: none exists in std yet), relations to or from a
-   composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
+   `run/transactional_retry.dovy`), both compilers. Test fakes (spec 19.7): the prelude's
+   `test` (`TestKit`, per test through the `__testFakes` context key that both runners set
+   with `__withTestFakes`): `test.clock`, `test.realClock()`, `test.env` (`TestEnv`, read by
+   `__envVar` in os/config/term/zone and `__childEnv` in os.run/start), `test.random(seed)`
+   (seeds `math.Random()` and UUIDs; `crypto.random` only with `crypto = true`); `sql` adds
+   `test.database()` and `test.conflict(db)` (`build.rs` `dovy_test_gives_each_test_its_fakes`).
+   New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
+   Then `test.network` (only loopback by default), `test.http` (rules answered in
+   `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
+   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
    as `K`, `phase` on `@On`, mappers in `wire`.
 
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
@@ -1421,6 +1508,28 @@ that compares their dumps.
    wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
    (link.exe cannot link Go's c-archive); dependency projects' Go modules
    are found by walking up to the nearest `dovy.toml`.
+14. **Dovy-DB: who may copy a table** (cloud thread, 17 Dec; owner's ask:
+   the owner of a table decides who gets a copy, each consumer where it
+   goes). Done, in both compilers: `@Published(..., to = ["billing"])`,
+   each name listed in the owner's `config/app.toml` as
+   `[subscribers.billing]` (checked at build time, also for dependency
+   types whose `<type>Publication()` the project calls), SQL `create or
+   replace publication ... to ...`, `grant/revoke ... [version n]`,
+   grants per version served only to an authenticated role (a server
+   without users serves only `public`), re-checked before each batch and
+   once a second idle, so a revoked database is cut off (42501) and its
+   slot dropped. `dovy doc --data [--with PATH]...` writes a zoomable
+   HTML map (template `std/doc/datamap.html`, model from
+   `data_model` in replicated.rs and `dataModel` in replicated.dovy,
+   byte-identical). Guide: `db/docs/sharing-tables-between-services.md`;
+   runnable: `db/examples/microservices/run.sh` (3 processes). Tests:
+   `db/replicate` (`dovy test` there; `pubsub_test` has the grant,
+   refusal, revocation and no-auth cases), conformance
+   `replicated_types` (run and errors), `doc_openapi.rs`. Left: a view of
+   refused and active subscribers per role on the owner (today: logs and
+   `pg_replication_slots`), dropping a revoked role's slot when it never
+   reconnects (today: retention limits), slot commands open to any
+   client on a server without users, TLS client certificates as identity.
 
 ## Deploying dovy.cc
 
@@ -1446,6 +1555,10 @@ that compares their dumps.
   in `index.html` or `ecosystem.html`, then bless. Old anchors redirect by a
   small script in those two pages; the test
   `no_page_links_to_a_section_that_has_its_own_page` rejects new links to them.
+- No Redis or Kafka comparison charts on dovy.cc (owner, 17 Dec: Dovy loses
+  those). The Dovy-Stream vs Kafka 4.4.0 chart was taken off `ecosystem.html`
+  and `dovy-stream.html`; its numbers stay in `bench/` and the docs' status
+  page. Don't put either chart back.
 - Site pages under `site/docs/` are generated from `docs/` with
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
 

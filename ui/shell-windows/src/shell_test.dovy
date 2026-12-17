@@ -1,0 +1,126 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Application tests (30.12): the real Win32 window, driven through
+// `SendInput`. Run on Windows, or under Wine:
+// `dovy test --target windows-x64-gnu`.
+
+@When(os = "windows")
+import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View}
+
+@When(os = "windows")
+class Clicks(pub var n: Int = 0) {}
+
+@When(os = "windows")
+@View
+fun Counter(shown: Clicks) {
+    let n = state(0)
+    let name = state("")
+    let on = state(false)
+    Column {
+        Button("Clicked ${n.value}") {
+            n.value += 1
+            shown.n = n.value
+        }
+        TextField(name, label = "Name")
+        Switch(on, label = "Lights")
+    }
+}
+
+// Pumps the window until `done` holds, at most three seconds.
+@When(os = "windows")
+fun until(app: AppWindow, done: () -> Bool): Bool {
+    for _ in 0..<300 {
+        app.pump()
+        if done() {
+            return true
+        }
+        sleep(10ms)
+    }
+    return false
+}
+
+@Serial
+@When(os = "windows")
+test "what the person sees is what the reference renderer drew" {
+    let shown = Clicks()
+    let app = openWindow("pixels", 400, 300, scale = 1) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    let seen = app.screenshot()
+    let drawn = app.window.drawn().rgba()
+    assert(seen.count == drawn.count)
+    var differ = 0
+    var i = 0
+    while i < seen.count {
+        if seen[i] != drawn[i] and i % 4 != 3 {
+            differ += 1
+        }
+        i += 1
+    }
+    assert(differ == 0)
+    app.close()
+}
+
+@Serial
+@When(os = "windows")
+test "a click reaches the button, and typing, emoji included, reaches the field" {
+    let shown = Clicks()
+    let app = openWindow("counter", 400, 300, scale = 1) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    let f = screen.find(byLabel("Name")).first()?.bounds ?? fail("no field")
+    d.click(Int((f.x + 10).floor()), Int((f.y + 10).floor()))
+    assert(until(app) { screen.find(byLabel("Name")).first()?.focused == true })
+    d.type("Ada é 🙂")
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "Ada é 🙂" })
+    // Backspace takes the whole emoji; the space bar types a space.
+    d.press(0x08)
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "Ada é " })
+    d.press(0x20)
+    d.type("x")
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "Ada é  x" })
+    app.close()
+}
+
+@Serial
+@When(os = "windows")
+test "copy and paste go through the Windows clipboard" {
+    let shown = Clicks()
+    let app = openWindow("clipboard", 400, 300, scale = 1) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    let clip = app.window.clipboard
+    clip.write("from Windows ✓")
+    assert(clip.read() == "from Windows ✓")
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let f = screen.find(byLabel("Name")).first()?.bounds ?? fail("no field")
+    d.click(Int((f.x + 10).floor()), Int((f.y + 10).floor()))
+    assert(until(app) { screen.find(byLabel("Name")).first()?.focused == true })
+    d.control(0x56)
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "from Windows ✓" })
+    d.type("!")
+    d.control(0x41)
+    d.control(0x43)
+    assert(until(app) { clip.read() == "from Windows ✓!" })
+    app.close()
+}
+
+@Serial
+@When(os = "windows")
+test "at 200% the window has twice the pixels, and clicks land in dp" {
+    let shown = Clicks()
+    let app = openWindow("hidpi", 400, 300, scale = 2) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    assert(app.window.width == 400)
+    assert(app.screenshot().count == 800 * 600 * 4)
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2) * 2), Int((b.y + b.h / 2) * 2))
+    assert(until(app) { shown.n == 1 })
+    app.close()
+}

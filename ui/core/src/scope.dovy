@@ -97,6 +97,11 @@ internal fun sameArgs<A>(sc: Scope, args: A): Bool {
 /// so a call keeps its state when a sibling call before it comes or goes;
 /// calls from one site in a loop are told apart by their count, or by
 /// `key`.
+/// Marks a built-in component: like `@View`, its name is also its handle
+/// type (30.2), for `byType<TextField>()` and `ref<TextField>()`, without
+/// the wrapping that gives a component of the program its own scope.
+pub annotation Component on Function
+
 pub annotation View on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
         let w =
@@ -121,6 +126,11 @@ pub fun key<K: Hash>(k: K, content: () -> Unit) {
     w.pushKey(bitsOf(k.hash()))
     content()
     w.popKey()
+}
+
+// `key`, for components with a parameter of that name.
+internal fun keyed(k: Int, content: () -> Unit) {
+    key(k, content)
 }
 
 /// A value kept at this place in the tree across runs (30.2). Inside a

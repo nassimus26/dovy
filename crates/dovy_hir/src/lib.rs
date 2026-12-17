@@ -41,7 +41,7 @@ mod mapper;
 mod names;
 mod packages;
 mod reflect;
-mod replicated;
+pub mod replicated;
 mod repo;
 pub mod schema;
 pub mod testing;

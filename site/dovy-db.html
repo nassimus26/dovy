@@ -128,6 +128,7 @@
         <a class="card" href="dovy-db/backup-and-restore.html"><strong>Backup and restore</strong><span>Backups are taken while the database runs, without stopping writers.</span></a>
         <a class="card" href="dovy-db/security.html"><strong>Security: encryption at rest</strong><span>Blind indexes.</span></a>
         <a class="card" href="dovy-db/replication.html"><strong>Replication and distribution</strong><span>How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (Transaction.prepare), proposes its writes to the group, and once a majority holds them every replica applies them in log order (Database.applyWrites).</span></a>
+        <a class="card" href="dovy-db/sharing-tables-between-services.html"><strong>Sharing a table between services</strong><span>One service owns a table.</span></a>
         <a class="card" href="dovy-db/cross-database-replication.html"><strong>Replicating between databases</strong><span>A service that owns its database often needs data that another service owns: the billing service needs the customers of the accounts service, the search service needs the products of the catalogue service.</span></a>
         <a class="card" href="dovy-db/clusters.html"><strong>Clusters</strong><span>A Dovy-DB cluster keeps one database on several nodes.</span></a>
         <a class="card" href="dovy-db/operations.html"><strong>Operations</strong><span>What there is to set, watch and plan for when Dovy-DB runs for real, on one node or a cluster.</span></a>

@@ -1192,10 +1192,21 @@ pub mod poll {
         }
 
         pub fn wait(handle: i64, out: &mut [(usize, bool, bool)]) -> usize {
+            wait_timeout(handle, out, -1)
+        }
+
+        /// What is ready now, without waiting: a carrier with nothing to
+        /// run looks here before it sleeps, as Go's scheduler does. Each
+        /// edge goes to one caller of `epoll_wait`, this one or the poller.
+        pub fn wait_now(handle: i64, out: &mut [(usize, bool, bool)]) -> usize {
+            wait_timeout(handle, out, 0)
+        }
+
+        fn wait_timeout(handle: i64, out: &mut [(usize, bool, bool)], timeout: c_int) -> usize {
             let mut events = [EpollEvent { events: 0, data: 0 }; 64];
             let m = out.len().min(64) as c_int;
-            // SAFETY: room for `m` events; no timeout.
-            let n = unsafe { epoll_wait(handle as c_int, events.as_mut_ptr(), m, -1) };
+            // SAFETY: room for `m` events.
+            let n = unsafe { epoll_wait(handle as c_int, events.as_mut_ptr(), m, timeout) };
             let n = n.max(0) as usize;
             for i in 0..n {
                 let e = events[i];
@@ -1341,6 +1352,8 @@ pub mod poll {
 
     #[cfg(not(windows))]
     pub use imp::wait;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub use imp::wait_now;
     pub use imp::{add, create};
     #[cfg(windows)]
     pub use imp::{wait_for, wake};

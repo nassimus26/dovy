@@ -1082,9 +1082,11 @@ extend FnLower {
         var result = Val.None
         if name == "count" {
             result = Val.Op(listLen(current))
-        } else if name == "get" {
+        } else if name == "get" or name == "getUnchecked" {
             let index = Operand.Copy(params[0])
-            checkIndex(current, index)
+            if name == "get" {
+                checkIndex(current, index)
+            }
             let place = elemPlace(current, index, elem)
             if place != null {
                 result = take(at(place), elem)

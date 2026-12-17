@@ -21,6 +21,18 @@ internal fun openDb(name: String): Database {
     }
 }
 
+// A file holding `password`, for a subscription's `password_from`.
+internal fun passwordFile(name: String, password: String): String {
+    let dir = ".dovy-build/replicate-test-secrets"
+    _ = fs.createDir(dir, parents = true)
+    let path = "$dir/$name-${__wallNanos()}"
+    match fs.writeText(path, password) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.message)
+    }
+    return path
+}
+
 internal fun show(d: Datum): String = match d {
     Datum.Null -> "null"
     Datum.B(v) -> if v { "t" } else { "f" }

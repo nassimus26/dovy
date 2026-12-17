@@ -771,6 +771,7 @@ const PRODUCTS: &[Product] = &[
                     "backup-and-restore",
                     "security",
                     "replication",
+                    "sharing-tables-between-services",
                     "cross-database-replication",
                     "clusters",
                     "operations",
@@ -841,8 +842,9 @@ const PRODUCTS: &[Product] = &[
         name: "Dovy-UI",
         tagline: "The reactive UI toolkit that draws the same interface on macOS, Windows, Linux, the web, iOS and Android.",
         intro: "Dovy-UI is the <code>ui</code> package: one declarative toolkit that lays out and draws the same interface on macOS, Windows, \
-                Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility. It is specified and planned: \
-                these pages describe the design it is being built to, and say so on each page.",
+                Linux, the web, iOS and Android, on its own GPU renderer, with each platform's accessibility. It is being built: components, \
+                state, layout, focus, real fonts, text editing and the standard components run today, in tests and in a Linux window; \
+                each page says what works and what is planned.",
         groups: &[
             ("Start here", &["overview", "getting-started"]),
             ("Concepts", &["components-and-state", "focus-and-keyboard", "layout", "styling-and-animation"]),
@@ -1737,8 +1739,10 @@ fn files_under(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
                 files_under(&path, base, out);
             }
         } else if name != "dovy.lock" && !name.starts_with('.') {
+            // What a program wrote, such as an image, is not code.
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
             let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
-            out.push((rel, std::fs::read_to_string(&path).unwrap()));
+            out.push((rel, text));
         }
     }
 }
@@ -1806,6 +1810,17 @@ fn run_tutorial(file: &Path) {
     }
     let blocks = parse(&md);
     let work = tempfile::tempdir().unwrap();
+    // A tutorial whose projects use packages of the Dovy repository
+    // (`path = "../dovy/ui/core"`) finds the repository cloned beside them.
+    if md.contains("\"../dovy/") {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(repo(), work.path().join("dovy")).unwrap();
+        #[cfg(not(unix))]
+        {
+            eprintln!("skipped {}: it links the repository beside its projects", file.display());
+            return;
+        }
+    }
     let mut examples = 0;
     let mut code: Vec<(String, String)> = Vec::new();
     let mut projects: Vec<String> = Vec::new();

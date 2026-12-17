@@ -72,6 +72,8 @@ def main():
     env = dict(os.environ, AI_DATA=os.path.abspath(args.data), PYTHONPATH=os.path.join(HERE, "torch"))
     torch_version = subprocess.run([args.python, "-c", "import torch; print(torch.__version__)"],
                                    capture_output=True, text=True, check=True).stdout.strip()
+    jax_version = subprocess.run([args.python, "-c", "import jax; print(jax.__version__)"],
+                                 capture_output=True, text=True).stdout.strip()
     dovy_version = subprocess.run([args.dovy, "--version"], capture_output=True, text=True).stdout.strip()
     cores = os.cpu_count()
     results = {
@@ -79,7 +81,7 @@ def main():
         "machine": f"{platform.machine()} Linux, {cores} cores, shared cloud machine",
         "cpu": cpu_name(),
         "dovy_cpu": args.cpu,
-        "versions": {"dovy": dovy_version, "pytorch": torch_version, "python": platform.python_version()},
+        "versions": {"dovy": dovy_version, "pytorch": torch_version, "jax": jax_version, "python": platform.python_version()},
         "runs": args.runs,
         "models": [],
     }
@@ -90,18 +92,25 @@ def main():
         t0 = time.perf_counter()
         subprocess.run([args.dovy, "build", "--release", "--cpu", args.cpu, os.path.join(HERE, "dovy", f"{name}.dovy"), "-o", exe], check=True)
         build_s = time.perf_counter() - t0
-        entry = {"name": name, "title": title, "unit": unit, "dovy_build_s": build_s, "results": {}}
-        for label, cmd, extra in [
+        entry = {"name": name, "title": title, "unit": unit, "dovy_build_s": build_s,
+                 "dovy_binary_mb": os.path.getsize(exe) / 1e6, "results": {}}
+        jax_env = dict(env, PYTHONPATH=os.path.join(HERE, "jax"))
+        runs = [
             ("Dovy", [exe], {}),
             ("PyTorch, 1 thread", [args.python, os.path.join(HERE, "torch", f"{name}.py")], {"AI_THREADS": "1"}),
             (f"PyTorch, {cores} threads", [args.python, os.path.join(HERE, "torch", f"{name}.py")], {"AI_THREADS": str(cores)}),
-        ]:
+        ]
+        if jax_version:
+            runs.append((f"JAX, {cores} threads", [args.python, os.path.join(HERE, "jax", f"{name}.py")], {"PYTHONPATH": jax_env["PYTHONPATH"]}))
+        for label, cmd, extra in runs:
             rows = [run(cmd, dict(env, **extra)) for _ in range(args.runs)]
             m = median_of(rows)
             m["items_per_s"] = m["items_per_step"] / (m["step_ms"] / 1000)
             entry["results"][label] = m
             print(f"{name:4} {label:22} step {m['step_ms']:9.2f} ms  first {m['first_step_ms']:9.2f} ms  "
-                  f"peak {m['peak_mb']:7.1f} MB  loss {m['loss']:.4f}  acc {m['accuracy']:.4f}", flush=True)
+                  f"peak {m['peak_mb']:7.1f} MB  infer1 {m.get('infer_one_ms', 0):7.3f} ms  "
+                  f"inferN {m.get('infer_batch_ms', 0):8.2f} ms  wall {m['wall_s']:6.2f} s  "
+                  f"loss {m['loss']:.4f}  acc {m['accuracy']:.4f}", flush=True)
         results["models"].append(entry)
     with open(args.out + ".json", "w") as f:
         json.dump(results, f, indent=2)
@@ -123,15 +132,21 @@ def cpu_name():
 def markdown(r):
     v = r["versions"]
     out = [f"# AI suite on the CPU, {r['date']}", "",
-           f"Machine: {r['machine']} ({r['cpu']}). {v['dovy']}; PyTorch {v['pytorch']} (Python {v['python']}). "
+           f"Machine: {r['machine']} ({r['cpu']}). {v['dovy']}; PyTorch {v['pytorch']}"
+           + (f", JAX {v['jax']}" if v.get('jax') else "") + f" (Python {v['python']}). "
            f"Median of {r['runs']} runs. Programs: `bench/ai/`.", ""]
     for m in r["models"]:
         out += [f"## {m['title']}", "",
-                f"| Runtime | Step (ms) | {m['unit'].capitalize()}/s | First step (ms) | Peak memory (MB) | Last loss | Held-out accuracy |",
-                "|---|---|---|---|---|---|---|"]
+                f"| Runtime | Step (ms) | {m['unit'].capitalize()}/s | First step (ms) | Peak memory (MB) | "
+                f"Inference, one example (ms) | Inference, {m['results']['Dovy'].get('infer_batch_items', 0):.0f} examples (ms) | "
+                "Whole run (s) | Last loss | Held-out accuracy |",
+                "|---|---|---|---|---|---|---|---|---|---|"]
         for label, x in m["results"].items():
             out.append(f"| {label} | {x['step_ms']:.2f} | {x['items_per_s']:.0f} | {x['first_step_ms']:.2f} | "
-                       f"{x['peak_mb']:.0f} | {x['loss']:.4f} | {x['accuracy']:.4f} |")
+                       f"{x['peak_mb']:.0f} | {x.get('infer_one_ms', 0):.3f} | {x.get('infer_batch_ms', 0):.2f} | "
+                       f"{x['wall_s']:.2f} | {x['loss']:.4f} | {x['accuracy']:.4f} |")
+        out.append("")
+        out.append(f"Dovy's program is one {m.get('dovy_binary_mb', 0):.1f} MB executable.")
         out.append("")
     return "\n".join(out)
 

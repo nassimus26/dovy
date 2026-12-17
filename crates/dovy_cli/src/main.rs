@@ -1101,6 +1101,45 @@ fn check_and_lower(
             if config_problems(&config::check_project(&meta, root), root) > 0 {
                 return Err(Failure::Reported);
             }
+            // Each database a `@Published` type of this project names in
+            // `to` is listed in its configuration (24.6), and so is each
+            // one of a dependency's type that it publishes (its contracts
+            // package's type whose `<type>Publication()` it calls).
+            let listed = config::listed_subscribers(root);
+            let own_text: String = unit
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| unit.file_scope.get(*i).copied().unwrap_or(0) == 0)
+                .map(|(_, f)| f.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut found = Vec::new();
+            for (i, f) in unit.files.iter().enumerate() {
+                if !f.text.contains("@Published") {
+                    continue;
+                }
+                let own = unit.file_scope.get(i).copied().unwrap_or(0) == 0;
+                // A dependency's type is this project's publication when
+                // its code creates it (`<type>Publication()`).
+                let published: Vec<_> = dovy_hir::replicated::published_to(std::slice::from_ref(&parses[i]))
+                    .into_iter()
+                    .filter(|p| {
+                        let mut f = p.0.clone();
+                        if let Some(c) = f.get(0..1) {
+                            f.replace_range(0..1, &c.to_lowercase());
+                        }
+                        own || own_text.contains(&format!("{f}Publication("))
+                    })
+                    .collect();
+                let problems = config::unlisted_subscribers(&published, &listed);
+                if !problems.is_empty() {
+                    found.push((PathBuf::from(&f.display), f.text.clone(), problems));
+                }
+            }
+            if config_problems(&found, root) > 0 {
+                return Err(Failure::Reported);
+            }
         }
         // Lowering asks for the position of every expression: each file's
         // line starts are found once, then searched.

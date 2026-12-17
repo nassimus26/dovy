@@ -136,6 +136,11 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// `list[index]`. Fails when the index is out of range.
     pub fun get(index: Int): T = intrinsic()
 
+    /// `list[index]` with nothing checked: the caller proves `0 <= index <
+    /// count`, as the inner loops of `std/tensor` do once before the loop
+    /// (10.8). Outside the range it reads whatever memory is there.
+    pub unsafe fun getUnchecked(index: Int): T = intrinsic()
+
     /// `list[index] = element`.
     pub mut fun set(index: Int, element: T): Unit = intrinsic()
 
@@ -1991,6 +1996,10 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     /// `N` elements of `list` from `start`. Fails unless all are there.
     pub static fun load(list: List<T>, start: Int): Simd<T, N> = intrinsic()
 
+    /// `load` with nothing checked: the caller proves the `N` elements are
+    /// all in the list (10.8).
+    pub unsafe static fun loadUnchecked(list: List<T>, start: Int): Simd<T, N> = intrinsic()
+
     /// The elements of `list` from `start` that exist, up to `N`; the
     /// lanes past its end are zero. Reads nothing beyond the list.
     pub static fun loadPartial(list: List<T>, start: Int): Simd<T, N> = intrinsic()
@@ -2009,6 +2018,12 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     /// Every lane converted to `U`, as `U(x)` converts one number: fails
     /// if a lane loses its value.
     pub fun convert<U>(): Simd<U, N> = intrinsic()
+
+    /// Each lane's bits read as a `U` of the same size, unchanged:
+    /// `x.bits<i32>()` gives an `f32`'s representation, and
+    /// `n.shl(23).bits<f32>()` builds a power of two from its exponent.
+    /// Fails when `U` and `T` differ in size.
+    pub fun bits<U>(): Simd<U, N> = intrinsic()
 
     pub fun add(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
@@ -3070,6 +3085,8 @@ shared class ContextValues<T>() {
 
     internal fun find(frame: Int): T? = values[frame]
 
+    internal fun any(): Bool = values.count > 0
+
     internal fun forget(frame: Int) {
         let _ = values.remove(frame)
     }
@@ -3089,8 +3106,25 @@ class ContextRestore(saved: ContextFrame?) : Closeable {
 pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
     let id: Int = __contextIds.next()
     let store: ContextValues<T> = ContextValues<T>()
+    // Values set for the rest of a test, by the frame of its fakes.
+    let perTest: ContextValues<T> = ContextValues<T>()
 
     internal fun keyNumber(): Int = id
+
+    /// Sets this key to `value` for the rest of the running test, in it and
+    /// the tasks it starts (19.7): how a package gives a test a fake of its
+    /// own, as `test.fs` does. A `with` inside the test still hides it;
+    /// null takes it away. It fails outside `dovy test`.
+    pub fun setForTest(value: T?) {
+        let frame = __testFrame() ?? fail("`setForTest` sets a context value for a test: it is for code that `dovy test` runs")
+        let values = perTest
+        if value == null {
+            values.forget(frame)
+        } else {
+            values.put(frame, value)
+            __fakesOfTest().onEnd({ values.forget(frame) })
+        }
+    }
 
     // The value set by the `with` that made frame `frame`.
     internal fun frameValue(frame: Int): T? = store.find(frame)
@@ -3118,6 +3152,12 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
             let f = cur ?? return null
             if f.keyId() == id {
                 return store.find(f.frameId())
+            }
+            if perTest.any() and f.keyId() == __testFakes.keyNumber() {
+                let v = perTest.find(f.frameId())
+                if v != null {
+                    return v
+                }
             }
             let t = travel
             if t != null {
@@ -3542,7 +3582,10 @@ fun nowNanos(): Int = intrinsic()
 /// The time on a clock that only goes forward, in nanoseconds, for the
 /// packages that measure durations and wait (`resilience`, `schedule`,
 /// `cache`, `metrics`, `trace`); the test clock's when one is set.
-pub fun __monotonicNanos(): Int = match __clockInPlace() {
+pub fun __monotonicNanos(): Int = if __contextGet() == null { nowNanos() } else { __monotonicInContext() }
+
+// With context frames on the fiber: a test clock or a drifting clock may be set.
+fun __monotonicInContext(): Int = match __clockInPlace() {
     null -> match __clockDrift.get() {
         null -> nowNanos()
         d -> d.anchor + __drifted(nowNanos() - d.anchor, d.ppm)
@@ -3580,7 +3623,9 @@ pub fun __cpuNanos(): Int = intrinsic()
 
 /// `__wallNanos()`, or the test clock's when one is set: what
 /// `Instant.now()` reads.
-pub fun __clockWallNanos(): Int = match __clockInPlace() {
+pub fun __clockWallNanos(): Int = if __contextGet() == null { __wallNanos() } else { __wallInContext() }
+
+fun __wallInContext(): Int = match __clockInPlace() {
     null -> __wallNanos()
     c -> c.wallBase + c.now
 }
@@ -4038,6 +4083,96 @@ pub fun __clockInPlace(): ClockState? {
 pub shared class TestFakes() {
     var clock: TestClock? = null
     var real = false
+    var env: TestEnv? = null
+    var seeded = false
+    var cryptoToo = false
+    var randomState: u64 = u64(0)
+
+    internal fun envSet(): TestEnv? = env
+
+    var network: TestNetwork? = null
+    var http: TestHttp? = null
+    var cleanups: List<shared () -> Unit> = []
+
+    internal fun onEnd(f: shared () -> Unit) {
+        cleanups.add(f)
+    }
+
+    internal fun ended(): List<shared () -> Unit> {
+        let out = cleanups
+        cleanups = []
+        return out
+    }
+
+    internal fun networkSet(): TestNetwork? = network
+
+    internal fun networkOf(): TestNetwork {
+        let n = network
+        if n != null {
+            return n
+        }
+        let made = TestNetwork()
+        network = made
+        return made
+    }
+
+    internal fun httpSet(): TestHttp? = http
+
+    internal fun httpOf(): TestHttp {
+        let h = http
+        if h != null {
+            return h
+        }
+        let made = TestHttp()
+        http = made
+        return made
+    }
+
+    internal fun envOf(): TestEnv {
+        let e = env
+        if e != null {
+            return e
+        }
+        let made = TestEnv()
+        env = made
+        return made
+    }
+
+    internal fun seed(seed: Int, crypto: Bool) {
+        seeded = true
+        cryptoToo = crypto
+        randomState = __u64Bits(seed) ^ u64(0x6a09e667f3bcc909)
+    }
+
+    // The next number of the test's seeded sequence (SplitMix64), or null
+    // when the test took no `test.random`.
+    internal fun nextRandom(): u64? {
+        if not seeded {
+            return null
+        }
+        randomState = randomState.wrappingAdd(u64(0x9e3779b97f4a7c15))
+        var z = randomState
+        z = (z ^ (z >> u64(30))).wrappingMul(u64(0xbf58476d1ce4e5b9))
+        z = (z ^ (z >> u64(27))).wrappingMul(u64(0x94d049bb133111eb))
+        return z ^ (z >> u64(31))
+    }
+
+    internal fun randomBytes(count: Int, forCrypto: Bool): Bytes? {
+        if not seeded or (forCrypto and not cryptoToo) {
+            return null
+        }
+        var out: List<u8> = []
+        out.reserve(count)
+        var word = u64(0)
+        for i in 0..<count {
+            if i % 8 == 0 {
+                word = nextRandom() ?? u64(0)
+            }
+            out.add(u8(Int(word & u64(255))))
+            word = word >> u64(8)
+        }
+        return Bytes(out)
+    }
 
     internal fun clockOf(): TestClock {
         let c = clock
@@ -4063,7 +4198,33 @@ lazy let __testFakes: ContextKey<TestFakes> = ContextKey<TestFakes>()
 
 /// Runs `body` with a fresh set of fakes: what `dovy test` does around
 /// each test.
-pub fun __withTestFakes<R>(body: () -> R): R = __testFakes.with(TestFakes(), body)
+pub fun __withTestFakes<R>(body: () -> R): R {
+    let fakes = TestFakes()
+    use _ends = TestEnd(fakes)
+    return __testFakes.with(fakes, body)
+}
+
+// Forgets what the test set with `setForTest` when it ends.
+class TestEnd(fakes: TestFakes) : Closeable {
+    pub fun close() {
+        for f in fakes.ended() {
+            f()
+        }
+    }
+}
+
+// The frame of the running test's fakes, or null outside a test.
+fun __testFrame(): Int? {
+    let key = __testFakes.keyNumber()
+    var cur = __contextGet()
+    while true {
+        let f = cur ?? return null
+        if f.keyId() == key {
+            return f.frameId()
+        }
+        cur = f.outer()
+    }
+}
 
 /// What a test drives the outside world with (chapter 19.7), written
 /// `test.clock`, `test.realClock()` and, from other packages,
@@ -4080,7 +4241,292 @@ pub value TestKit() {
     pub fun realClock() {
         __fakesOfTest().useReal()
     }
+
+    /// The test's environment variables: what `os.env` and the
+    /// configuration sources read once the test changes one.
+    pub get env: TestEnv = __fakesOfTest().envOf()
+
+    /// The test's network: outgoing connections to other machines are
+    /// refused unless `test.network.allow(...)` lets them through, and
+    /// `refuse` closes one more, loopback included.
+    pub get network: TestNetwork = __fakesOfTest().networkOf()
+
+    /// The test's HTTP: answers given with `test.http.on(method, url)`
+    /// take the place of the server for `http.send`, `get`, `post` and
+    /// `http.Client`, and `test.http.requests` lists what was sent.
+    pub get http: TestHttp = __fakesOfTest().httpOf()
+
+    /// Makes the test's randomness repeat: from here on, generators made
+    /// without a seed (`math.Random()`) and `Uuid.v4()` draw from one
+    /// sequence started by `seed`, and with `crypto = true`
+    /// `crypto.random` too. The same seed gives the same numbers.
+    pub fun random(seed: Int, crypto: Bool = false) {
+        __fakesOfTest().seed(seed, crypto)
+    }
 }
+
+/// The environment of one test (`test.env`, 19.7): variables set or
+/// removed here hide the process's own, for this test alone; the rest
+/// are read from the process until `clear()`.
+pub shared class TestEnv() {
+    var given: Map<String, String> = Map<String, String>()
+    var hidden: Map<String, Bool> = Map<String, Bool>()
+    var cleared = false
+
+    /// Sets `name` to `value` for the rest of the test.
+    pub fun set(name: String, value: String) {
+        given[name] = value
+        hidden.remove(name)
+    }
+
+    /// Makes `name` unset for the rest of the test.
+    pub fun remove(name: String) {
+        given.remove(name)
+        hidden[name] = true
+    }
+
+    /// Makes every variable the test did not set unset.
+    pub fun clear() {
+        given = Map<String, String>()
+        hidden = Map<String, Bool>()
+        cleared = true
+    }
+
+    internal fun has(name: String): Bool = cleared or given.containsKey(name) or hidden.containsKey(name)
+
+    internal fun read(name: String): String? = given.get(name)
+
+    internal fun isCleared(): Bool = cleared
+
+    // What a child process must be told: each name set, and each removed
+    // as null.
+    internal fun changes(): Map<String, String?> {
+        var out: Map<String, String?> = [:]
+        for (name, value) in given {
+            out[name] = value
+        }
+        for (name, _) in hidden {
+            out[name] = null
+        }
+        return out
+    }
+}
+
+/// The environment changes a program started by `os.run` or `os.start`
+/// gets: the running test's `test.env`, then `env` on top.
+pub fun __childEnv(env: Map<String, String?>): Map<String, String?> {
+    let faked = __testFakes.get()?.envSet()
+    if faked == null {
+        return env
+    }
+    var out = faked.changes()
+    for (name, value) in env {
+        out[name] = value
+    }
+    return out
+}
+
+/// Whether a started program begins with an empty environment: asked
+/// for, or the running test's `test.env.clear()`.
+pub fun __childEnvCleared(clearEnv: Bool): Bool = clearEnv or (__testFakes.get()?.envSet()?.isCleared() ?? false)
+
+/// Where a test may connect (`test.network`, 19.7). By default the
+/// test's own machine (loopback addresses, `localhost`, Unix sockets) and
+/// nothing else, so a test never reaches a production service by
+/// accident.
+pub shared class TestNetwork() {
+    var allowed: List<String> = []
+    var refused: List<String> = []
+
+    /// Lets connections to `target` through: `"host:port"`, `"host"` for
+    /// any port, or `"*"` for every machine.
+    pub fun allow(target: String) {
+        allowed.add(target)
+        refused = refused.filter { it != target }
+    }
+
+    /// Refuses connections to `target` (as for `allow`), the test's own
+    /// machine included: for testing what happens when a service is down.
+    pub fun refuse(target: String) {
+        refused.add(target)
+        allowed = allowed.filter { it != target }
+    }
+
+    internal fun verdict(host: String, port: Int): Bool {
+        for t in refused {
+            if __targetMatches(t, host, port) {
+                return false
+            }
+        }
+        if __isLoopback(host) {
+            return true
+        }
+        for t in allowed {
+            if __targetMatches(t, host, port) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+fun __targetMatches(target: String, host: String, port: Int): Bool {
+    if target == "*" {
+        return true
+    }
+    let h = if host.contains(":") and not host.startsWith("[") { "[$host]" } else { host }
+    return target == host or target == h or target == "$h:$port" or target == "*:$port"
+}
+
+/// Whether `host` names the machine the program runs on.
+pub fun __isLoopback(host: String): Bool {
+    let h = if host.startsWith("[") and host.endsWith("]") { host.drop(1).take(host.charCount() - 2) } else { host }
+    return h == "localhost" or h.endsWith(".localhost") or h.startsWith("127.") or h == "::1" or h == "0.0.0.0" or h == "::" or h == ""
+}
+
+/// Null when a connection to `host` and `port` may go out, else why not:
+/// the running test's `test.network` refuses it. Outside a test,
+/// everything may go out. `port` is -1 for a name being resolved.
+pub fun __networkRefusal(host: String, port: Int): String? {
+    let fakes = __testFakes.get()
+    if fakes == null {
+        return null
+    }
+    let net = fakes.networkSet()
+    let ok = if net != null { net.verdict(host, port) } else { __isLoopback(host) }
+    if ok {
+        return null
+    }
+    let shown = if port < 0 { host } else if host.contains(":") { "[$host]:$port" } else { "$host:$port" }
+    return "$shown, refused in a test (`test.network.allow(\"${if port < 0 { host } else { shown }}\")` lets it through)"
+}
+
+/// One answer of `test.http`: what a request matching `method` and `url`
+/// gets back.
+pub shared class TestHttpRule(internal method: String, internal url: String) {
+    var answerStatus = 200
+    var answerHeaders: List<(String, String)> = []
+    var answerBody = Bytes.empty()
+    var failure: String? = null
+    var used = 0
+
+    /// Answer with `status` and `body` (text), and these headers.
+    pub fun returns(status: Int, body: String = "", headers: Map<String, String> = [:]) {
+        returnsBytes(status, body.bytes(), headers)
+    }
+
+    /// Answer with `status` and `body`, and these headers.
+    pub fun returnsBytes(status: Int, body: Bytes, headers: Map<String, String> = [:]) {
+        answerStatus = status
+        answerBody = body
+        var hs: List<(String, String)> = []
+        for (name, value) in headers {
+            hs.add((name, value))
+        }
+        answerHeaders = hs
+        failure = null
+    }
+
+    /// Fail the request as the network would, with `message`.
+    pub fun fails(message: String = "connection reset") {
+        failure = message
+    }
+
+    /// How many requests it answered.
+    pub get calls: Int = used
+
+    internal fun matches(m: String, u: String): Bool {
+        if method != "*" and method.upper() != m.upper() {
+            return false
+        }
+        if url.endsWith("*") {
+            return u.startsWith(url.take(url.charCount() - 1))
+        }
+        return u == url
+    }
+
+    internal fun answer(): TestHttpAnswer {
+        used += 1
+        return TestHttpAnswer(answerStatus, answerHeaders, answerBody, failure)
+    }
+}
+
+/// What a faked request gets back, for the `http` package.
+pub value TestHttpAnswer(pub status: Int, pub headers: List<(String, String)>, pub body: Bytes, pub failure: String?)
+
+/// A request a test sent through `test.http`.
+pub value TestHttpRequest(pub method: String, pub url: String, pub headers: List<(String, String)>, pub body: Bytes) {
+    /// The body as text.
+    pub get text: String = body.decodeUtf8() ?? ""
+}
+
+/// The HTTP of one test (`test.http`, 19.7): requests that a rule
+/// matches are answered here and never reach the network; the others go
+/// out under `test.network`'s rules.
+pub shared class TestHttp() {
+    var rules: List<TestHttpRule> = []
+    var sent: List<TestHttpRequest> = []
+
+    /// The rule for `method` (`"GET"`, ..., or `"*"`) and `url` (exact,
+    /// or a prefix ending in `*`); the last rule that matches answers.
+    pub fun on(method: String, url: String): TestHttpRule {
+        let rule = TestHttpRule(method, url)
+        rules.add(rule)
+        return rule
+    }
+
+    /// Every request a rule answered, in order.
+    pub get requests: List<TestHttpRequest> = sent
+
+    internal fun answer(method: String, url: String, headers: List<(String, String)>, body: Bytes): TestHttpAnswer? {
+        var i = rules.count - 1
+        while i >= 0 {
+            let rule = rules[i]
+            if rule.matches(method, url) {
+                sent.add(TestHttpRequest(method.upper(), url, headers, body))
+                return rule.answer()
+            }
+            i -= 1
+        }
+        return null
+    }
+}
+
+/// The running test's answer to a request, or null when no `test.http`
+/// rule matches it (or no test runs).
+pub fun __httpOfTest(method: String, url: String, headers: List<(String, String)>, body: Bytes): TestHttpAnswer? =
+    __testFakes.get()?.httpSet()?.answer(method, url, headers, body)
+
+/// The environment variable `name` (`os.env`), as the test running sees
+/// it under `test.env`, or the process's own.
+pub fun __envVar(name: String): String? {
+    let fakes = __testFakes.get()
+    if fakes != null {
+        let env = fakes.envSet()
+        if env != null and env.has(name) {
+            return env.read(name)
+        }
+    }
+    let v = __fs(21, name, "")
+    return if __fsStatus() == 0 { v } else { null }
+}
+
+/// The 64 bits of `x`, two's complement, as a `u64`.
+pub fun __u64Bits(x: Int): u64 = if x >= 0 { u64(x) } else { u64((x + 0x7fffffffffffffff) + 1) | (u64(1) << u64(63)) }
+
+/// The `Int` whose two's complement bits are `v`.
+pub fun __intBits(v: u64): Int = if v < (u64(1) << u64(63)) { Int(v) } else { Int(v & u64(0x7fffffffffffffff)) - 0x7fffffffffffffff - 1 }
+
+/// A seed from the test's `test.random`, or null: what an unseeded
+/// generator starts from in a test that asked for repeatable numbers.
+pub fun __seedOfTest(): Int? {
+    let n = __testFakes.get()?.nextRandom()
+    return if n == null { null } else { __intBits(n) }
+}
+
+/// `count` bytes from the test's `test.random`, or null; `crypto` for
+/// `crypto.random`, which follows it only when the test asked.
+pub fun __randomOfTest(count: Int, crypto: Bool): Bytes? = __testFakes.get()?.randomBytes(count, crypto)
 
 /// The fakes of the test running, or a failure outside a test.
 pub fun __fakesOfTest(): TestFakes = __testFakes.get() ?? fail("`test` drives the fakes of a test: it is for code that `dovy test` runs")
@@ -5681,8 +6127,11 @@ pub value ReplicatedTable(pub subscription: String, pub table: String, pub maxLa
 
 /// A type whose fields are the columns of a publication of this database
 /// (24.6), the rows of `query`, or of the type's `@Table` when there is
-/// no query.
-pub annotation Published(name: String, version: Int = 1, query: String = "") on Type
+/// no query. `to` names the databases that may copy it, each listed in
+/// the owner's configuration (`[subscribers.<name>]`, with the password
+/// it authenticates with); a database left out cannot subscribe, and one
+/// removed is cut off at its next batch.
+pub annotation Published(name: String, version: Int = 1, query: String = "", to: List<String> = []) on Type
 
 /// A field of a `@Replicated` row type computed from the publication's
 /// columns, in SQL: `@Computed("lower(email)")`.

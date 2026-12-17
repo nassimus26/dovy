@@ -1,0 +1,12 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: CC-BY-NC-SA-4.0
+# From the tutorial "User interfaces with Dovy-UI" (tutorials/14-user-interfaces.md), licensed like the documentation (LICENSE-DOCS).
+
+# file: hotel/dovy.toml
+[package]
+name = "hotel"
+version = "0.1.0"
+edition = "2027"
+
+[dependencies]
+ui = { path = "../dovy/ui/core" }

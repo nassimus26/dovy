@@ -151,16 +151,8 @@
 <tr><th>Item</th><th>Weight</th><th>Done</th></tr>
 <tr><td>The server: RESP2 and RESP3; strings, hashes, lists, sets, sorted sets and streams; expiry and eviction (LRU and LFU) under a memory budget; pub/sub; <code>MULTI</code>/<code>EXEC</code>; scripts as Dovy functions. Done since: Lua scripts, <code>ACL</code>, <code>CLIENT TRACKING</code>, TLS, keyspace notifications, <code>MONITOR</code>, <code>CLIENT KILL</code> filters, <code>SCRIPT KILL</code> and <code>FUNCTION KILL</code> (a long script lets other clients in, who get <code>BUSY</code> past <code>busy-reply-threshold</code>). This item is done</td><td>40%</td><td>100%</td></tr>
 <tr><td>The cluster: hash slots resharded online, a Raft group per slot range with failover, rebalancing when a node joins or is lost with <code>MOVED</code> redirects, optional persistence on Dovy-DB's log, a <code>cache</code> store for <code>@Cached</code>. Done since: group logs compacted into snapshots, which restarts and joining nodes start from; reads from replicas after <code>READONLY</code>; <code>cache.invalidate(f)</code> across processes; pub/sub across nodes; <code>--appendfsync</code>; stopping in order and rolling upgrades; Prometheus metrics. This item is done</td><td>40%</td><td>100%</td></tr>
-<tr><td>Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis published with the cases Dovy loses; this documentation completed. Done: Redis's suite on one node, the benchmark (below), seeded fault simulations, redis-py's own suite (989 pass) and its Sentinel suite, ioredis's suite (620 pass, none fail on one node; 16 of 17 on a cluster), a rolling upgrade from 0.2.0 and back under writes, a stock Redis replica attached with <code>PSYNC</code></td><td>20%</td><td>100%</td></tr>
+<tr><td>Simulated fault runs replayable from a seed; Redis clients' test suites run against it; benchmarks against Redis; this documentation completed. Done: Redis's suite on one node, the benchmark (raw results in <code>bench/results</code>), seeded fault simulations, redis-py's own suite (989 pass) and its Sentinel suite, ioredis's suite (620 pass, none fail on one node; 16 of 17 on a cluster), a rolling upgrade from 0.2.0 and back under writes, a stock Redis replica attached with <code>PSYNC</code></td><td>20%</td><td>100%</td></tr>
 </table></div>
-<h2 id="against-redis">Against Redis</h2>
-<p>Measured on 2026-12-16: Redis 8.12.2 (the latest release) and <code>dovy-cache</code> built by dovy 0.1.1 side by side on one 4-core x86-64 cloud machine, with Redis's own <code>redis-benchmark</code>, 50 clients and 200,000 requests, median of three runs. Dovy loses every case today:</p>
-<ul>
-<li>One node, one command at a time: 69 to 91% of Redis's throughput.</li>
-<li>One node, 16 commands pipelined: 30 to 47%. Redis runs one event loop on one thread; each Dovy connection is a lightweight thread, and waking and parking them costs more than the commands. Pipelined commands run in batches under one hold of the store's lock, found by name without making a new string, with one clock reading per batch.</li>
-<li>Three nodes: reads at 44 to 50% of Redis; writes at 8 to 9% one at a time and 12 to 14% pipelined. Dovy commits every write to three replicas through Raft before it answers, so a write survives the loss of a node; the Redis masters measured had no replicas and answer before replicating. Pipelined writes to one group go into one Raft entry (21,000 to 114,000 writes a second), and every write proposed in one round shares one append per follower, sent without waiting for a reply.</li>
-</ul>
-<p>The chart is on the <a href="https://dovy.cc/dovy-cache.html">Dovy-Cache page</a>; the figures, the raw output and the scripts are in <code>bench/cache</code> and <code>bench/results/2026-12-16-cache-vs-redis-linux-x64.json</code>.</p>
 <h2 id="done-when">Done when</h2>
 <p>Existing Redis clients run their own test suites against a three-node cluster that loses a node and keeps serving, and gains a node and rebalances onto it without stopping; simulated fault runs pass; the benchmarks against Redis are published.</p>
 <aside class="licence" aria-label="Licence">
@@ -173,7 +165,6 @@
 <ul>
 <li><a href="#works-today">Works today</a></li>
 <li><a href="#left-in-order">Left, in order</a></li>
-<li><a href="#against-redis">Against Redis</a></li>
 <li><a href="#done-when">Done when</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
