@@ -56,7 +56,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261217swap">
+<link rel="stylesheet" href="style.css?v=20261217side">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -108,8 +108,18 @@
         </div>
         <p class="poc-chips"><span>Built in Dovy:</span><a class="poc-chip p-db" href="dovy-db.html">Dovy-DB</a><a class="poc-chip p-cache" href="dovy-cache.html">Dovy-Cache</a><a class="poc-chip p-stream" href="dovy-stream.html">Dovy-Stream</a><a class="poc-chip p-ai" href="dovy-ai.html">Dovy-AI</a><a class="poc-chip p-ui" href="dovy-ui.html">Dovy-UI</a></p>
       </div>
-      <div class="hero-swap" data-swap>
-        <div class="code-card swap-pane on" data-swap-name="Code">
+      <div class="hero-side">
+        <figure id="full_video" class="mini-video" aria-label="Dovy presentation video">
+          <video controls playsinline preload="none" width="1920" height="1080" poster="videos/presentation.webp" aria-label="Dovy presentation">
+            <source src="videos/presentation.mp4" type="video/mp4">
+          </video>
+          <figcaption>
+            <button type="button" class="mv-btn" data-fullscreen="full_video" aria-label="Watch full screen"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>Full screen</button>
+            <a class="mv-btn share-link" href="https://dovy.cc/#full_video" data-share-title="Dovy presentation" data-label="Share">Share</a>
+            <a class="mv-btn" href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=44ho_0Y_0oaQMKAY" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" width="15" height="11" viewBox="0 0 24 18"><rect y="1" width="24" height="16" rx="5" fill="#f03"/><path d="M10 5.5v7L16 9z" fill="#fff"/></svg>More on YouTube</a>
+          </figcaption>
+        </figure>
+        <div class="code-card">
           <div class="code-head"><span></span><span></span><span></span><em>shapes.dovy</em></div>
 <pre><code class="dovy">enum Shape {
     Circle(r: f64)
@@ -136,16 +146,6 @@ fun main() {
           <div class="code-out"><span class="prompt">$ dovy run</span>
 2 shapes, total area 9.14159</div>
         </div>
-        <figure id="full_video" class="mini-video swap-pane" data-swap-name="Video" aria-label="Dovy presentation video">
-          <video controls playsinline preload="none" width="1920" height="1080" poster="videos/presentation.webp" aria-label="Dovy presentation">
-            <source src="videos/presentation.mp4" type="video/mp4">
-          </video>
-          <figcaption>
-            <button type="button" class="mv-btn" data-fullscreen="full_video" aria-label="Watch full screen"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>Full screen</button>
-            <a class="mv-btn share-link" href="https://dovy.cc/#full_video" data-share-title="Dovy presentation" data-label="Share">Share</a>
-            <a class="mv-btn" href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=44ho_0Y_0oaQMKAY" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true" width="15" height="11" viewBox="0 0 24 18"><rect y="1" width="24" height="16" rx="5" fill="#f03"/><path d="M10 5.5v7L16 9z" fill="#fff"/></svg>More on YouTube</a>
-          </figcaption>
-        </figure>
       </div>
     </div>
   </section>
@@ -689,7 +689,7 @@ dovy run</code></pre></div>
   </div>
 </footer>
 <script src="common.js?v=20261215nav" defer></script>
-<script src="app.js?v=20261217swap" defer></script>
+<script src="app.js?v=20261217side" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
 </body>
 </html>
