@@ -1223,7 +1223,11 @@ that compares their dumps.
    `checkKeyed`/`loopWalk` (errors/view_key).
    Left, in order: a group element for components with several roots, the
    other compile-time checks of 30.11 (M2 rest: `ambient<T>()` against its
-   providers, child modifiers typed by their parent), Wayland, AT-SPI / UI
+   providers, child modifiers typed by their parent), Wayland rest
+   (clipboard via wl_data_device, text-input-v3, fractional scale, own
+   title bar for GNOME; shell-linux/src/wayland.dovy, test needs
+   `weston --backend=headless --socket=wayland-dovy` with
+   XDG_RUNTIME_DIR), AT-SPI / UI
    Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
    publishing `ui`/`uishell` where users get them without a clone, then
    GPU rendering (needs hardware the cloud lacks).

@@ -16,3 +16,5 @@ ui = { path = "../core" }
 [c-dependencies]
 x11 = { system = "x11", install = { apt = "libx11-dev", dnf = "libX11-devel" } }
 xtst = { system = "xtst", install = { apt = "libxtst-dev", dnf = "libXtst-devel" } }
+wayland = { system = "wayland-client", install = { apt = "libwayland-dev", dnf = "wayland-devel" } }
+xkbcommon = { system = "xkbcommon", install = { apt = "libxkbcommon-dev", dnf = "libxkbcommon-devel" } }

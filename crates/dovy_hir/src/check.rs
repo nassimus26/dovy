@@ -7960,6 +7960,8 @@ impl<'a> BodyCk<'a> {
         let mut ok = true;
         let extra = self.extra_arg.take();
         let modes = std::mem::take(&mut self.arg_modes);
+        // Taken now: checking an argument that is itself a call resets it.
+        let c_varargs = std::mem::take(&mut self.c_varargs);
         let variadic = modes.iter().position(|m| m.1);
         // The variadic parameter's arguments: single values and spread
         // lists, and where in `written` the list goes.
@@ -7990,7 +7992,7 @@ impl<'a> BodyCk<'a> {
         let sited = params.last().is_some_and(|p| p.0 == crate::wrap::SITE_PARAM);
         let view_tail = std::mem::take(&mut self.view_tail);
         let shown_len = if sited { params.len() - 1 } else { params.len() } - view_tail;
-        let to_last = extra.is_some() && variadic.is_none() && !self.c_varargs && shown_len > 1 && {
+        let to_last = extra.is_some() && variadic.is_none() && !c_varargs && shown_len > 1 && {
             let last = shown_len - 1;
             let written_positional = list.iter().filter(|x| x.0.is_none()).count();
             let named_seen = list.iter().any(|x| x.0.is_some());
@@ -8067,7 +8069,7 @@ impl<'a> BodyCk<'a> {
                         spread.push((e, is_spread));
                         continue;
                     }
-                    if positional > params.len() && self.c_varargs && !amp {
+                    if positional > params.len() && c_varargs && !amp {
                         let e = self.expr(&expr, Expect::Infer);
                         ok &= self.c_vararg(e, a.text_range());
                         written.push((positional - 1, e));

@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Application tests (30.12): the real window on an X server (Xvfb in the
-// cloud: `Xvfb :99 & DISPLAY=:99 dovy test`), driven through the X server.
-// Without a display they say so and pass.
+// cloud: `Xvfb :99 & DISPLAY=:99 dovy test`), driven through the X server,
+// and on a Wayland compositor (`weston --backend=headless
+// --socket=wayland-dovy`, then `WAYLAND_DISPLAY=wayland-dovy`). Without a
+// display they say so and pass.
 
 import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View}
 import os
@@ -40,7 +42,7 @@ fun until(app: AppWindow, done: () -> Bool): Bool {
 @Serial
 test "a click through the X server reaches the button, and typing reaches the field" {
     let shown = Clicks()
-    let app = openWindow("counter", 400, 300) { Counter(shown) }.ok()
+    let app = openWindow("counter", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -62,7 +64,7 @@ test "a click through the X server reaches the button, and typing reaches the fi
 @Serial
 test "what the person sees is what the reference renderer drew" {
     let shown = Clicks()
-    let app = openWindow("pixels", 400, 300) { Counter(shown) }.ok()
+    let app = openWindow("pixels", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -86,7 +88,7 @@ test "what the person sees is what the reference renderer drew" {
 @Serial
 test "on a high-density screen the window has twice the pixels, and clicks land in dp" {
     let shown = Clicks()
-    let app = openWindow("hidpi", 400, 300, scale = 2) { Counter(shown) }.ok()
+    let app = openWindow("hidpi", 400, 300, scale = 2, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -109,7 +111,7 @@ test "on a high-density screen the window has twice the pixels, and clicks land 
 @Serial
 test "copy and paste go through the X clipboard, to and from other programs" {
     let shown = Clicks()
-    let app = openWindow("clipboard", 400, 300) { Counter(shown) }.ok()
+    let app = openWindow("clipboard", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -142,5 +144,83 @@ test "copy and paste go through the X clipboard, to and from other programs" {
     let out = (await reader)?
     assert(out.stdout == "from xclipx")
     d.close()
+    app.close()
+}
+
+@Serial
+test "on a Wayland compositor the window maps and shows what the renderer drew" {
+    let shown = Clicks()
+    let app = openWindow("wayland", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    assert(until(app) { app.presented > 0 })
+    let seen = app.screenshot()
+    let drawn = app.window.drawn().rgba()
+    assert(seen.count == 400 * 300 * 4)
+    assert(seen.count == drawn.count)
+    var differ = 0
+    var i = 0
+    while i < seen.count {
+        if seen[i] != drawn[i] and i % 4 != 3 {
+            differ += 1
+        }
+        i += 1
+    }
+    assert(differ == 0)
+    // A change is drawn and given to the compositor again.
+    let before = app.presented
+    shown.n = 0
+    let screen = Screen(app.window)
+    screen.find(byText("Clicked 0")).click()
+    assert(until(app) { app.presented > before })
+    assert(screen.find(byText("Clicked 1")).all().count == 1)
+    app.close()
+    assert(not app.open)
+}
+
+// The arguments of a Wayland event, as libwayland hands them over.
+fun wlArgs(values: List<Int>): Ptr<u8> = unsafe {
+    let p = calloc(u64(values.count + 1), 8) ?? fail("out of memory")
+    for i in 0..<values.count {
+        p.offset(i * 8).cast<i32>().write(i32(values[i]))
+    }
+    p
+}
+
+@Serial
+test "Wayland pointer and key events reach the window as a person's input" {
+    let shown = Clicks()
+    let app = openWindow("wayland input", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    let screen = Screen(app.window)
+    // Motion (x and y in 24.8 fixed point), then the left button.
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    let x = Int((b.x + b.w / 2).floor()) * 256
+    let y = Int((b.y + b.h / 2).floor()) * 256
+    way.pointerEvent(2, wlArgs([0, x, y]))
+    way.pointerEvent(3, wlArgs([1, 0, 0x110, 1]))
+    way.pointerEvent(3, wlArgs([2, 0, 0x110, 0]))
+    assert(until(app) { shown.n == 1 })
+    // Keys go through the compositor's keymap, when its seat has one.
+    if way.xkbState == null {
+        print("no keyboard on this seat: key test skipped")
+        app.close()
+        return Ok(())
+    }
+    let f = screen.find(byLabel("Name")).first() ?? fail("no field")
+    f.focus()
+    // Evdev's KEY_A is 30, KEY_D 32.
+    for code in [30, 32, 30] {
+        way.keyboardEvent(3, wlArgs([0, 0, code, 1]))
+        way.keyboardEvent(3, wlArgs([0, 0, code, 0]))
+    }
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "ada" })
     app.close()
 }
