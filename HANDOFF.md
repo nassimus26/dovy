@@ -1274,7 +1274,7 @@ that compares their dumps.
   SEO and sharing, no `page.html#section` links): `dovy-db.html`,
   `dovy-cache.html`, `dovy-stream.html`, `dovy-ai.html`, `dovy-ui.html` (from
   the sections of `ecosystem.html`, plus each product's guide list) and
-  `benchmarks.html`, `roadmap.html`, `get-started.html`, `why-dovy.html`,
+  `cross-platform.html`, `language.html`, `benchmarks.html`, `roadmap.html`, `get-started.html`, `why-dovy.html`,
   `newsletter.html` (from the sections of `index.html`). They are generated
   (`SECTION_PAGES` in `crates/dovy_cli/tests/tutorials.rs`): edit the section
   in `index.html` or `ecosystem.html`, then bless. Old anchors redirect by a
