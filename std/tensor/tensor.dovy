@@ -199,7 +199,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     fun gathered(): List<T> {
         let (d, s, _) = merged(dims, steps, steps)
         let n = count
-        var out = repeated(kind.zero, n)
+        var out = unset(kind.zero, n)
         let r = d.count
         if n == 0 or r == 0 {
             if n == 1 {
@@ -789,7 +789,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             let c = input.contiguous()
             let x = __as<List<T>, List<f32>>(c.data)
             let n = count
-            var out = repeated(f32(0), n)
+            var out = unset(f32(0), n)
             geluSlopeRun(&out, x, c.start, n)
             let s = contiguous().start
             var i = 0
@@ -814,7 +814,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let c = contiguous()
         let x = __as<List<T>, List<f32>>(c.data)
         let n = count
-        var out = repeated(f32(0), n)
+        var out = unset(f32(0), n)
         match fn {
             0 -> expRun(&out, x, c.start, n)
             1 -> tanhRun(&out, x, c.start, n)
@@ -1086,7 +1086,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if __sameType<T, f32>() and isContiguous and grad.isContiguous and n > 0 {
             let p = __as<List<T>, List<f32>>(data)
             let g = __as<List<T>, List<f32>>(grad.data)
-            var out = repeated(f32(0), count)
+            var out = unset(f32(0), count)
             softmaxBackwardRows(&out, p, start, g, grad.start, count / n, n, f32(kind.toFloat(scale)))
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
@@ -1362,7 +1362,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if __sameType<T, f32>() and a == dims.count - 1 {
             let x = __as<List<T>, List<f32>>(data)
             let n = dims[a]
-            var out = repeated(f32(0), count)
+            var out = unset(f32(0), count)
             softmaxRows(&out, x, start, count / n, n)
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
@@ -1421,7 +1421,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let shape = broadcast(dims, other.dims)
         let n = product(shape)
         let (d, a, b) = merged(shape, expandedSteps(dims, steps, shape), expandedSteps(other.dims, other.steps, shape))
-        var out = repeated(kind.zero, n)
+        var out = unset(kind.zero, n)
         let r = d.count
         if r == 0 {
             if n == 1 {
@@ -1442,7 +1442,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     fun withScalar(k: T, op: Int): Tensor<T> {
         let n = count
-        var out = repeated(kind.zero, n)
+        var out = unset(kind.zero, n)
         if n > 0 {
             if isContiguous {
                 combineRun(&out, 0, data, start, 1, [k], 0, 0, n, op)
@@ -1482,6 +1482,14 @@ fun repeated<T>(value: T, n: Int): List<T> {
     return out
 }
 
+// `n` numbers that the caller writes, every one, before reading any: a
+// buffer with no fill of memory (`filler` only for other types).
+fun unset<T>(filler: T, n: Int): List<T> {
+    var out: List<T> = []
+    out.__addUnset(n, filler)
+    return out
+}
+
 // Elements `from..<until` of `list`, copied.
 internal fun segment<T: Add + Sub + Mul + Div>(list: List<T>, from: Int, until: Int): List<T> {
     // The whole list is shared, copy-on-write, not copied.
@@ -1491,7 +1499,7 @@ internal fun segment<T: Add + Sub + Mul + Div>(list: List<T>, from: Int, until: 
     if until <= from {
         return []
     }
-    var out = repeated(list[from], until - from)
+    var out = unset(list[from], until - from)
     copyRun(&out, 0, list, from, until - from)
     return out
 }
@@ -2164,7 +2172,7 @@ fun total<T: Add + Sub + Mul + Div>(values: List<T>, zero: T): T {
 // `a[i] op b[i]` for every `i`, eight lanes at a time.
 fun lanewise<T: Add + Sub + Mul + Div>(a: List<T>, b: List<T>, op: Int, zero: T): List<T> {
     let n = a.count
-    var out = repeated(zero, n)
+    var out = unset(zero, n)
     var i = 0
     while i + LANES <= n {
         let u: Simd<T, 8> = Simd.load(a, i)

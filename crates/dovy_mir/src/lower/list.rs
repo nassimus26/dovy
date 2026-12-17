@@ -687,6 +687,26 @@ impl FnLower<'_, '_> {
                 self.term_to(Terminator::Goto(done), done);
                 Val::None
             }
+            "appendUnset" => {
+                // `n` elements of a number type, not written: one
+                // reservation, then the length moves.
+                let n = Operand::Copy(param(self, 0));
+                let site = self.l.program.add_data(Vec::new());
+                let num = Num::Int { bits: 64, signed: true };
+                let zero = self.int(0, MTy::I64);
+                let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, n, zero, site));
+                let (go, done) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: positive, then: go, els: done }, go);
+                self.reserve_op(slot, lt, n);
+                let p = current(self);
+                let block = self.ptr_local(p);
+                let len = Place { base: Base::Deref(block), offset: LIST_LEN, ty: MTy::I64 };
+                let start = self.compute(MTy::I64, Rvalue::Use(Operand::Copy(len)));
+                let end = self.compute(MTy::I64, Rvalue::Bin(BinOp::Add, num, start, n, site));
+                self.assign(len, Rvalue::Use(end));
+                self.term_to(Terminator::Goto(done), done);
+                Val::None
+            }
             "reserveExtra" => {
                 let extra = Operand::Copy(param(self, 0));
                 self.reserve_op(slot, lt, extra);
