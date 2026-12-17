@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Events inside a transaction (chapters 24.6 and 24.9): what
+// `events.publish` is given inside a transaction waits for it, delivered
+// once the outermost one commits and never if it rolls back, also from a
+// transaction a call joins; `publishNow` delivers at once; outside a
+// transaction `publish` delivers at once, as before.
+
+import sql
+import sql.{Migration, DbError, DbErrorKind}
+import events
+import events.{On}
+import sync.{CopyOnWriteList}
+
+value OrderPlaced(pub id: Int)
+value Audit(pub text: String)
+
+lazy let seen: CopyOnWriteList<String> = CopyOnWriteList<String>()
+
+@On
+fun mail(e: OrderPlaced) {
+    seen.add("mail ${e.id}")
+}
+
+@On
+fun audit(e: Audit) {
+    seen.add("audit ${e.text}")
+}
+
+class Orders(db: sql.Database) {
+    @Transactional
+    pub fun place(id: Int, fail: Bool): Result<Unit> {
+        db.execute("insert into orders (id) values (?)", [sql.toValue(id)])?
+        events.publish(OrderPlaced(id))
+        events.publishNow(Audit("tried $id"))
+        reserve(id)?
+        if fail {
+            return Err(DbError(DbErrorKind.Constraint, "refused"))
+        }
+        return Ok(())
+    }
+
+    // Joins the caller's transaction: its event waits for that one.
+    @Transactional
+    pub fun reserve(id: Int): Result<Unit> {
+        events.publish(Audit("reserved $id"))
+        return Ok(())
+    }
+}
+
+// Waits for the handlers started so far, then shows what they saw.
+fun settle(scope: TaskScope, label: String) {
+    scope.join()
+    let all = seen.snapshot().sorted()
+    print("$label: $all")
+    seen.clear()
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table orders (id integer primary key)")])?
+    let orders = Orders(db)
+    let scope = TaskScope()
+    scope.within {
+        orders.place(1, false).ok() != null
+    }
+    settle(scope, "committed")
+    let again = TaskScope()
+    again.within {
+        orders.place(2, true).ok() == null
+    }
+    settle(again, "rolled back")
+    let outside = TaskScope()
+    outside.within {
+        events.publish(OrderPlaced(3))
+    }
+    settle(outside, "no transaction")
+    print(sql.number(db, "select count(*) from orders", [])?)
+    return Ok(())
+}

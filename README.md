@@ -286,7 +286,7 @@ Thirty programs written the same way in Dovy, C, Rust, Go, Zig, Mk, Java, C#, Ja
 - 🎯 **Operator overloading** through a fixed set of traits, `@` for matrix products and multi-dimensional slicing, for mathematics and AI.
 - 🎯 **Native AI and numerics.** Portable `Simd<T, N>` vectors from the first release; `Tensor` on CPU and GPU with fusion; `@Kernel` functions compiled for CUDA, ROCm, Metal, Vulkan and WebGPU; `@Differentiable` for gradients; direct bindings to cuBLAS, cuDNN, Metal Performance Shaders and the other vendor libraries.
 - 🎯 **Compile-time code** instead of runtime reflection or macros: annotations, compile-time reflection and `@Derive`.
-- 🎯 **Interoperability** with C, C++, Rust, Python and Java libraries, with the C ABI as the hub.
+- 🎯 **Interoperability** with C, C++, Rust, Go, Python and Java libraries, with the C ABI as the hub.
 - 🎯 **Migration** from Java first, then Python, then PHP and Rust.
 - 🔄 **Single or modular builds.** One static executable by default (✅); any dependency can instead be a dynamic library, loaded at startup or lazily on first call, changed with one line in `dovy.toml`; plugins with stable, versioned interfaces ([23.9](spec/23-targets-and-execution.md#239-libraries-dynamic-linking-and-plugins)).
 - 🔄 **Collections and streams.** `List`, `Map` and `Set` work today; persistent and concurrent variants, pipelines fused into single loops, and one `Seq` type for lazy, asynchronous, parallel, push-based and I/O streams with backpressure are coming ([chapter 28](spec/28-collections-and-streams.md)).
@@ -312,9 +312,9 @@ Estimates are calibrated on the measured pace: Phases 0 and 1 took about 30 hour
 | 5.4 Deep learning: Dovy-AI | 2 to 4 weeks | 🔄 48% | Dovy's own deep-learning stack, with native tensors, CUDA and Metal kernels and compiled autodiff, benchmarked against PyTorch |
 | 5.5 User interfaces: Dovy-UI | 3 to 5 weeks | 🔄 23% | One UI toolkit drawing the same responsive interface on macOS, Windows, Linux, iOS, Android and the web ([chapter 30](spec/30-user-interfaces.md)) |
 | 6. Migration demo | 4 to 7 days | ⬜ 0% | A real Java service migrated, tests passing, benchmarks published |
-| 7. Usable 0.x | 2 to 4 weeks | 🔄 11% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
+| 7. Usable 0.x | 2 to 4 weeks | 🔄 15% | WebAssembly, embedded targets, Rust crates and Python packages added in one step, native Dovy libraries first, JavaScript interop, scripts run by a live app without a rebuild ([chapter 31](spec/31-scripting.md)), performance in depth, stable APIs, outside users. Done: the package registry, serverless on Git (the package manager itself came with Phase 1); Go interop, both ways; most of configuration in depth (find usages and rename into config files, quick fixes, values per profile, background reload) |
 | 8. Stable release: every platform | 2 to 4 weeks | 🔄 8% | Every GPU backend, distributed pipelines and training, migration from PHP and Rust, full conformance suite, long-term support |
-| **Total to 1.0, code complete** | **about 6 to 7 months** | **about 63%** | Outside users and an outside security review set the final date |
+| **Total to 1.0, code complete** | **about 6 to 7 months** | **about 64%** | Outside users and an outside security review set the final date |
 
 Phase 1 so far: the type checker, the Cranelift backend and `dovy run`; debug information and a debug adapter on every OS; enums, `match`, nullable types, `Result`, generics and traits; reference counting, strings, lists, maps, sets, weak references and a cycle collector; the runtime, with fibers on a multi-threaded scheduler, `async`/`await` with cancellation and timeouts, channels and `select`, `shared class`, failures that unwind, and console input; lambdas and closures. Percentages are weighted by each phase's estimated effort, and work counts only once it is on `main` with its tests passing.
 
@@ -327,7 +327,7 @@ Start with [SPEC.md](SPEC.md). It links to:
 - The language chapters, 1 to 14, and [distributed execution](spec/29-distributed-execution.md)
 - The ecosystem chapters: interoperability, migration, standard library, tooling, testing, debugging and [built-in conveniences](spec/24-conveniences.md)
 - [Semantic rules and conformance](spec/25-semantics.md), [versions, evolution and governance](spec/26-evolution.md) and [performance goals and benchmark gates](spec/27-performance.md)
-- [Tutorials](tutorials/README.md): fourteen lessons, one level each, from your first program to concurrency, AI and user interfaces, every example tested
+- [Tutorials](tutorials/README.md): fifteen lessons, one level each, from your first program to concurrency, AI, user interfaces and calling Go, every example tested
 - [Getting started](docs/01-getting-started.md): build the tool, then create, build, run, check and debug a program today
 - [Memory without a garbage collector](docs/02-memory-model.md): reference counting, moves, `inout`, cycles and arenas, compared with ownership and borrowing
 - [Building by module](docs/03-building-by-module.md): the language, the database, the UI and the AI framework build separately, so you build only what you use

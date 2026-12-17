@@ -785,7 +785,18 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
     let lib = memberOf(table, "lib")
     if lib != null {
         let t = tableOf(lib) ?? return Err("[lib] must be a table, like `[lib]` then `type = \"c\"`")
-        onlyKeys(t, ["type"], "[lib]", "`type`")?
+        onlyKeys(t, ["type", "go"], "[lib]", "`type` and `go`")?
+        // `go`: the Go module path of the package a C library writes for
+        // Go programs (chapter 15.11).
+        let goPath = memberOf(t, "go")
+        if goPath != null {
+            if stringOf(goPath) == null {
+                return Err("[lib] go is a Go module path, like \"example.com/mathlib\"")
+            }
+            if stringOf(memberOf(t, "type")) != "c" {
+                return Err("[lib] go writes a Go package for a C library; it goes with type = \"c\"")
+            }
+        }
         let ty = memberOf(t, "type") ?? return Err("[lib] needs a `type`: \"c\", \"python\", \"dynamic\" or \"plugin\"")
         let s = stringOf(ty)
         if s == null or not ["c", "python", "dynamic", "plugin"].contains(s) {
