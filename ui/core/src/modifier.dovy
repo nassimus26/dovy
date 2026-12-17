@@ -114,6 +114,9 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
     pub static fun background(c: Color): Modifier = Modifier([ModItem.Background(c)])
     /// A name that `byId` finds, unique in its window.
     pub static fun id(name: String): Modifier = Modifier([ModItem.Id(name)])
+    /// Attaches `r` to this element: `r.handle` reaches it (30.10). It
+    /// takes the element's id, so give an element either an id or a ref.
+    pub static fun ref<T>(r: Ref<T>): Modifier = Modifier([ModItem.Id(r.key)])
     /// A part a package stands behind, found with `byPart` (30.10).
     pub static fun part(name: String): Modifier = Modifier([ModItem.Part(name)])
     /// The label read by assistive technology and `byLabel`.

@@ -77,6 +77,54 @@ test "an override changes what a package's element does without its code" {
     expect(screen.find(byView("Vendor"))).toFindOne()
 }
 
+// A function that takes the handle type of a component (30.2).
+fun countOf<T>(screen: Screen): Int = screen.find(byType<T>()).all().count
+
+test "a component's name is also its handle type, which byType finds by" {
+    let screen = render {
+        Column {
+            Vendor()
+            Vendor()
+            Button("Mine") {}
+        }
+    }
+    expect(screen.find(byType<Vendor>())).toFind(2)
+    // `Vendor` in a value position is still the function.
+    assert(countOf<Vendor>(screen) == 2)
+    let handle: Vendor? = null
+    assert(handle == null)
+}
+
+@View
+fun NameField(name: State<String>, modifier: Modifier = Modifier.NONE) {
+    TextField(name, label = "Name", modifier = modifier)
+}
+
+@View
+fun RefForm(focusName: State<Bool>) {
+    let name = state("")
+    let field = ref<NameField>()
+    Column {
+        NameField(name, modifier = Modifier.ref(field))
+        Button("Edit name") {
+            field.handle?.focus()
+            focusName.value = field.attached
+        }
+    }
+}
+
+test "a ref reaches the element the component built, across reruns" {
+    var seen: State<Bool>? = null
+    let screen = render {
+        let s = state(false)
+        seen = s
+        RefForm(s)
+    }
+    screen.find(byLabel("Edit name")).click()
+    assert(seen?.value == true)
+    expect(screen.find(byLabel("Name"))).toBeFocused()
+}
+
 test "hide takes an element out of layout and the Tab order, and keeps it findable" {
     let screen = render {
         Row {

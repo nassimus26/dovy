@@ -236,6 +236,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     internal var builders: List<BuilderOf> = []
     // The columns declared for each `@Soa` type, as `builders`.
     internal var soas: List<BuilderOf> = []
+    // The handle type each `@View` function `F` declares, also named `F`
+    // (30.2): by package and name until the function is declared, then by
+    // the function, which holds the name in value positions.
+    internal var viewTypes: Map<String, Int> = [:]
+    internal var funcViews: Map<Int, Int> = [:]
     // The types declared `pub(read)`.
     internal var readOnly: List<Int> = []
     // The members of each type that are not public, with how far they
@@ -1014,6 +1019,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         for file in order() {
             let tree = files[file]
             for decl in decls(file) {
+                if tree.kinds[decl] == Kind.FUN_DECL {
+                    self.declareViewType(file, tree, decl)
+                    continue
+                }
                 let kind = match tree.kinds[decl] {
                     Kind.VALUE_DECL -> AdtKind.Value
                     Kind.CLASS_DECL -> AdtKind.Class
@@ -1030,6 +1039,47 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 }
                 self.declareNested(file, tree, decl, id)
                 self.declareSoa(file, tree, decl, id, kind)
+            }
+        }
+    }
+
+    // A `@View` function `F` declares a handle type `F` too (30.2): a
+    // class without fields, named in type positions (`byType<F>()`) while
+    // `F` in a value position stays the function. It is declared with the
+    // types, so a signature may name it before the function is declared.
+    fun declareViewType(file: Int, tree: Tree, decl: Int) {
+        var view = false
+        for a in tree.nodes(decl) {
+            if tree.kinds[a] == Kind.ANNOTATION {
+                let path = tree.child(a, Kind.PATH)
+                if path >= 0 and tree.textOf(path) == "View" {
+                    view = true
+                }
+            }
+        }
+        if not view or tree.child(decl, Kind.RECEIVER) >= 0 {
+            return
+        }
+        let at = tree.child(decl, Kind.NAME)
+        if at < 0 {
+            return
+        }
+        let name = tree.textOf(at)
+        if not declare(file, tree, name, at) {
+            return
+        }
+        let written = parse("class $name {}\n")
+        for node in written.nodes(0) {
+            if written.kinds[node] == Kind.CLASS_DECL {
+                let id = self.pushAdt(file, written, node, AdtKind.Class, name)
+                let names = namesOf(file)
+                if not names.declared.containsKey(name) {
+                    names.declared[name] = Declared(visOf(tree, decl), file)
+                }
+                names.items[name] = Item(ADT, id)
+                viewTypes["${pkgs.pkgOf(file)} $name"] = id
+                program.generated.add(written)
+                return
             }
         }
     }
@@ -1288,7 +1338,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
             }
             return
         }
-        if not declare(file, tree, name, at) {
+        let view = viewTypes["${pkgs.pkgOf(file)} $name"]
+        if view == null and not declare(file, tree, name, at) {
             return
         }
         let id = funSignature(file, tree, decl, name, FuncKind.Free, -1)
@@ -1297,6 +1348,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         self.note(file, tree, decl, ON_FUNC, id, 0, "Function")
         namesOf(file).items[name] = Item(FUNC, id)
+        if view != null {
+            funcViews[id] = view
+        }
         // The program starts at `main` of the root package.
         // With the runner of `dovy test`, at its `__main`.
         let entry = if layout.runner >= 0 then file == layout.runner and name == "__main" else name == "main" and pkgs.names[pkgs.pkgOf(file)] == ""
