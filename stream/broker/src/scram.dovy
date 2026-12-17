@@ -16,6 +16,8 @@ internal const SCRAM_SHA_256: Int = 1
 internal const SCRAM_SHA_512: Int = 2
 internal const SCRAM_MIN_ITERATIONS: Int = 4096
 internal const SCRAM_MAX_ITERATIONS: Int = 16384
+// What `addScramUser` uses, as Kafka's tools do.
+internal const SCRAM_DEFAULT_ITERATIONS: Int = 8192
 
 internal const ERR_UNSUPPORTED_SASL_MECHANISM: Int = 33
 internal const ERR_RESOURCE_NOT_FOUND: Int = 91
