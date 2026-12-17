@@ -487,3 +487,13 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
   color: #e6ecff; background: #16204a; border: 1px solid rgba(0, 168, 240, .45); box-shadow: 0 14px 34px -12px rgba(0, 0, 0, .6); }
 .hint-tip b { color: #7fd8ff; font-family: var(--mono); font-weight: 600; }
 .hint-tip a { display: inline-block; margin-top: 6px; color: #00c8ff; font-weight: 600; }
+
+/* Home: small presentation video beside the ecosystem heading */
+.poc-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 32px; align-items: start; }
+.poc-head .section-lead { margin-bottom: 24px; }
+.mini-video { margin: 0; width: 320px; scroll-margin-top: 32px; }
+.mini-video video { width: 100%; height: auto; display: block; aspect-ratio: 16 / 9; border-radius: 10px; background: #061324; border: 1px solid var(--line); }
+.mini-video figcaption { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.mini-video .mv-btn { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--ink); font: inherit; font-size: .74rem; line-height: 1.7; white-space: nowrap; cursor: pointer; text-decoration: none; }
+.mini-video .mv-btn:hover { border-color: var(--ink-2); }
+@media (max-width: 860px) { .poc-head { grid-template-columns: 1fr; } .mini-video { width: min(100%, 340px); margin-bottom: 20px; } }
