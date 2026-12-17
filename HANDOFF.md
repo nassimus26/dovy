@@ -1244,6 +1244,18 @@ that compares their dumps.
    `python.sklearn` binding, MLIR and fusion, the `gpu` package with
    CUDA and Metal, genta.
 
+12. **ORM, spec 24.6** (cloud threads, 16-17 Dec; `std/sql`, `crates/dovy_hir/src/repo.rs` and
+   `mapper.rs` with their mirrors `compiler/src/hir/repos.dovy` and `mappers.dovy`, which change
+   together). Done: see the 24.6 status in spec/24-conveniences.md (`@Version`, audit stamps,
+   `@SoftDelete`, `@TenantId`, hooks, bulk writes, aggregates and `groupBy`, `scroll`, `@Filter`,
+   converters, `@Encrypted`, `@History`, `@CachedRows`, read replicas, `@Mapper`, `@NaturalId`).
+   17 Dec: events published inside a transaction wait for its commit, dropped on rollback
+   (`events.Held`, `holding`, `deliverHeld`, `dropHeld`; `sql.Database.transaction` holds them;
+   `publishNow` opts out; `run/transactional_events.dovy`). Left, in order: `@Retry(on = ...)`
+   (choose how an annotation names an error kind generically: `retry` already takes `retryOn`),
+   `test.conflict(repo)`, composite keys, a filter's condition checked against the schema,
+   `groupBy` keys typed as `K`, `phase` on `@On`, mappers in `wire`.
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
