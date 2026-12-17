@@ -289,6 +289,32 @@ pub fun parseInt(b: Bytes): Int? {
     return v.checkedMul(-1)
 }
 
+// A request's count or length, read in place: digits only, at most 18 of
+// them (no sign, so no overflow), which is all a request may hold.
+fun lengthAt(b: Bytes, from: Int, until: Int): Int? {
+    let n = until - from
+    if n <= 0 or n > 18 {
+        return if n > 18 { parseInt(b.slice(from, until)) } else { null }
+    }
+    if b[from] == 0x2D {
+        return parseInt(b.slice(from, until))
+    }
+    if b[from] == 0x30 and n > 1 {
+        return null
+    }
+    var v = 0
+    var i = from
+    while i < until {
+        let c = Int(b[i])
+        if c < 0x30 or c > 0x39 {
+            return null
+        }
+        v = v * 10 + (c - 0x30)
+        i += 1
+    }
+    return v
+}
+
 // What reading a request from a buffer gave.
 pub enum Parsed {
     // A command and its arguments, and where the next request starts.
@@ -322,12 +348,15 @@ pub fun parseRequest(buf: Bytes, at: Int): Parsed {
     if first + 1 >= buf.count {
         return Parsed.Incomplete
     }
-    let count = parseInt(buf.slice(at + 1, first)) ?? return Parsed.Malformed("Protocol error: invalid multibulk length")
+    let count = lengthAt(buf, at + 1, first) ?? return Parsed.Malformed("Protocol error: invalid multibulk length")
     if count > MAX_ARGS {
         return Parsed.Malformed("Protocol error: invalid multibulk length")
     }
     var p = first + 2
     var args: List<Bytes> = []
+    if count > 0 and count < 64 {
+        args.reserve(count)
+    }
     for _ in 0..<count {
         if p >= buf.count {
             return Parsed.Incomplete
@@ -341,7 +370,7 @@ pub fun parseRequest(buf: Bytes, at: Int): Parsed {
             }
             return Parsed.Incomplete
         }
-        let size = parseInt(buf.slice(p + 1, end)) ?? return Parsed.Malformed("Protocol error: invalid bulk length")
+        let size = lengthAt(buf, p + 1, end) ?? return Parsed.Malformed("Protocol error: invalid bulk length")
         if size < 0 or size > MAX_BULK {
             return Parsed.Malformed("Protocol error: invalid bulk length")
         }

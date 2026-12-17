@@ -899,9 +899,40 @@ pub shared class Store(databases: Int = 16) {
     var errorStats: Map<String, Int> = [:]
     var errorReplies = 0
 
-    fun countCommand(name: String, call: Int, usec: Int, rejected: Int, failed: Int) {
-        let st = commandStats[name] ?? CommandStat(0, 0, 0, 0)
-        commandStats[name] = CommandStat(st.calls + call, st.usec + usec, st.rejected + rejected, st.failed + failed)
+    // Counted by the command's number, in a list: no hashing of its name on
+    // every call. `statOrder` keeps the order commands were first seen.
+    var statsByNumber: List<CommandStat> = []
+    var statOrder: List<CommandSpec> = []
+
+    fun countCommand(spec: CommandSpec, call: Int, usec: Int, rejected: Int, failed: Int) {
+        let n = spec.number
+        if n < 0 {
+            let st = commandStats[spec.name] ?? CommandStat(0, 0, 0, 0)
+            commandStats[spec.name] = CommandStat(st.calls + call, st.usec + usec, st.rejected + rejected, st.failed + failed)
+            return
+        }
+        while statsByNumber.count <= n {
+            statsByNumber.add(CommandStat(-1, 0, 0, 0))
+        }
+        let st = statsByNumber[n]
+        if st.calls < 0 {
+            statOrder.add(spec)
+            statsByNumber[n] = CommandStat(call, usec, rejected, failed)
+        } else {
+            statsByNumber[n] = CommandStat(st.calls + call, st.usec + usec, st.rejected + rejected, st.failed + failed)
+        }
+    }
+
+    // Every command's statistics, in the order the commands were first seen.
+    fun allCommandStats(): List<(String, CommandStat)> {
+        var out: List<(String, CommandStat)> = []
+        for spec in statOrder {
+            out.add((spec.name, statsByNumber[spec.number]))
+        }
+        for (name, st) in commandStats {
+            out.add((name, st))
+        }
+        return out
     }
 
     fun countError(r: Reply) {
@@ -928,7 +959,7 @@ pub shared class Store(databases: Int = 16) {
         let name = spec.name
         if not arityOk(spec, a.count) {
             let r = wrongArity(name)
-            countCommand(name, 0, 0, 1, 0)
+            countCommand(spec, 0, 0, 1, 0)
             countError(r)
             return r
         }
@@ -937,7 +968,7 @@ pub shared class Store(databases: Int = 16) {
         }
         if spec.denyoom and maxMemory > 0 and not freeMemory(now) {
             let r = Reply.Error("OOM command not allowed when used memory > 'maxmemory'.")
-            countCommand(name, 0, 0, 1, 0)
+            countCommand(spec, 0, 0, 1, 0)
             countError(r)
             return r
         }
@@ -949,11 +980,11 @@ pub shared class Store(databases: Int = 16) {
             countError(reply)
         }
         let micros = (__monotonicNanos() - t0) / 1000
-        if not waiting and not spec.has("skip_slowlog") {
+        if not waiting and not spec.skipSlowlog {
             noteSlow(a, micros)
         }
         if not waiting or not rerun {
-            countCommand(name, if rerun { 0 } else { 1 }, (__monotonicNanos() - t0) / 1000, 0, if failed { 1 } else { 0 })
+            countCommand(spec, if rerun { 0 } else { 1 }, micros, 0, if failed { 1 } else { 0 })
         }
         return reply
     }
@@ -964,7 +995,7 @@ pub shared class Store(databases: Int = 16) {
         let cx = Cx(dbs[db], now, proto, limits)
         let watching = notifyFlags != 0 and not quiet and (spec.isWrite or notifyFlags & NOTIFY_KEY_MISS != 0)
         let named = if watching { keysOf(spec, a) } else { [] }
-        let before = named.map { dbs[db].find(it, now) >= 0 }
+        let before = if watching { named.map { dbs[db].find(it, now) >= 0 } } else { [] }
         let reply = runKeyed(cx, a, name) ?? runServer(db, a, name, proto, now, engine)
         if watching {
             if spec.isWrite {
@@ -984,9 +1015,12 @@ pub shared class Store(databases: Int = 16) {
         if spec.isWrite {
             let keys = keysOf(spec, a)
             let d = dbs[db]
-            for k in keys {
-                let o = d.refreshed(k) ?? continue
-                promote(o, limits)
+            // Commands that store whole strings sized them as they stored them.
+            if not spec.storesStrings {
+                for k in keys {
+                    let o = d.refreshed(k) ?? continue
+                    promote(o, limits)
+                }
             }
             // SORT writes only with STORE, to its last key.
             let changed = if name == "sort" { keys.drop(1) } else { keys }
@@ -1005,12 +1039,12 @@ pub shared class Store(databases: Int = 16) {
             // Scripts: the keys they name, as they now stand.
             feedWrite(db, a, name, keysOf(spec, a), now)
         }
-        countHits(name, reply)
+        countHits(spec, reply)
         return reply
     }
 
-    fun countHits(name: String, reply: Reply) {
-        if name == "get" or name == "hget" or name == "getex" or name == "getdel" {
+    fun countHits(spec: CommandSpec, reply: Reply) {
+        if spec.countsHits {
             match reply {
                 Nil -> {
                     misses += 1
@@ -1518,6 +1552,8 @@ pub shared class Store(databases: Int = 16) {
             }
             "RESETSTAT" -> {
                 commandStats = [:]
+                statsByNumber = []
+                statOrder = []
                 errorStats = [:]
                 errorReplies = 0
                 commands = 0
@@ -2023,7 +2059,7 @@ pub shared class Store(databases: Int = 16) {
         let more = wanted.contains("all") or wanted.contains("everything")
         if more or wanted.contains("commandstats") {
             let cs = StringBuilder()
-            for (name, st) in commandStats {
+            for (name, st) in allCommandStats() {
                 let calls = st.calls
                 let usec = st.usec
                 let rejected = st.rejected
