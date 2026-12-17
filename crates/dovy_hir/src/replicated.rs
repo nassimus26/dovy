@@ -32,6 +32,71 @@ fn named_arg(a: &SyntaxNode, name: &str) -> Option<SyntaxNode> {
         .find(|arg| arg.children().find(|n| n.kind() == NAME).is_some_and(|n| n.text() == name))
 }
 
+/// The strings of the list given to `name` (`to = ["billing", "shipping"]`),
+/// or null when it is not written.
+fn named_strings(a: &SyntaxNode, name: &str) -> Option<Vec<String>> {
+    named_arg(a, name).map(|arg| {
+        arg.descendants()
+            .filter(|n| n.kind() == STRING_LIT)
+            .map(|l| unescape(l.text().to_string().trim_matches('"')))
+            .collect()
+    })
+}
+
+/// The databases a `@Published` type is published to (`to`), checked:
+/// each a plain name (the role its subscriber authenticates as), given
+/// once, and never `public`.
+fn subscribers_of(ty: &str, a: &SyntaxNode) -> Result<Vec<String>, String> {
+    let Some(to) = named_strings(a, "to") else { return Ok(Vec::new()) };
+    if to.is_empty() {
+        return Err(format!(
+            "`@Published` of `{ty}` has an empty `to`: name the databases that may copy it, or leave `to` out and grant it in SQL"
+        ));
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for n in &to {
+        let plain = n.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+            && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !plain {
+            return Err(format!(
+                "`to` of `{ty}` names `{n}`: a database is named in lower case, letters, digits and `_` (the name its configuration entry and its subscriber's role have)"
+            ));
+        }
+        if n == "public" {
+            return Err(format!(
+                "`to` of `{ty}` names `public`, which would let anyone who reaches the server copy it: name the databases, or grant `public` in SQL if that is meant"
+            ));
+        }
+        if seen.contains(n) {
+            return Err(format!("`to` of `{ty}` names `{n}` twice"));
+        }
+        seen.push(n.clone());
+    }
+    Ok(seen)
+}
+
+/// The databases each `@Published` type of `files` is published to, as
+/// (type, publication, version, databases): what `dovy check` compares
+/// with the owner's configuration and what the data model's documentation
+/// shows.
+pub fn published_to(files: &[Parse]) -> Vec<(String, String, i64, Vec<String>, TextRange)> {
+    let mut out = Vec::new();
+    for parse in files {
+        for decl in parse.tree().decls() {
+            if !matches!(decl.kind(), VALUE_DECL | CLASS_DECL) {
+                continue;
+            }
+            let Some(a) = annotation_named(&decl, "Published") else { continue };
+            let Some(to) = named_strings(&a, "to") else { continue };
+            let ty = name_of(&decl).unwrap_or_default();
+            let name = named_string(&a, "name").or_else(|| annotation_string(&a)).unwrap_or_default();
+            let range = named_arg(&a, "to").map(|n| n.text_range()).unwrap_or(a.text_range());
+            out.push((ty, name, named_int(&a, "version", 1), to, range));
+        }
+    }
+    out
+}
+
 /// The whole number given to `name`, or `otherwise`.
 fn named_int(a: &SyntaxNode, name: &str, otherwise: i64) -> i64 {
     let Some(arg) = named_arg(a, name) else { return otherwise };
@@ -343,6 +408,7 @@ fn publication(decl: &SyntaxNode, a: &SyntaxNode) -> Result<String, String> {
         .ok_or_else(|| format!("`@Published` of `{ty}` needs the publication's name"))?;
     let version = named_int(a, "version", 1);
     let query = named_string(a, "query").unwrap_or_default();
+    let to = subscribers_of(&ty, a)?;
     let fields = columns_of(decl);
     if fields.is_empty() {
         return Err(format!("`{ty}` has no fields: they are the columns of the publication `{name}`"));
@@ -352,6 +418,12 @@ fn publication(decl: &SyntaxNode, a: &SyntaxNode) -> Result<String, String> {
         // Neither: a contract of another database's publication, which
         // this program reads but does not create.
         let Some(table) = annotation_named(decl, "Table").and_then(|t| annotation_string(&t)) else {
+            if !to.is_empty() {
+                return Err(format!(
+                    "`{ty}` is published `to` {}, but has neither `query` nor `@Table`: say which rows it publishes",
+                    to.join(", ")
+                ));
+            }
             return Ok(String::new());
         };
         if let Some(Ok(s)) = crate::schema::current() {
@@ -376,10 +448,15 @@ fn publication(decl: &SyntaxNode, a: &SyntaxNode) -> Result<String, String> {
     if key.is_empty() {
         return Err(format!("`{ty}` needs the publication's key: mark it `@Id`"));
     }
-    let sql = format!("create publication {name} version {version} (key {}) as {select}", key.join(", "));
+    // `create or replace`: run at every start of the owner, it creates
+    // the version, changes its query, and sets exactly the databases of
+    // `to` (one left out is revoked); a changed contract is refused.
+    let to_sql = if to.is_empty() { String::new() } else { format!(" to {}", to.join(", ")) };
+    let sql = format!("create or replace publication {name} version {version} (key {}){to_sql} as {select}", key.join(", "));
     let f = lower_first(&ty);
+    let list = to.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
     Ok(format!(
-        "\n/// The SQL that creates the publication `{name}` version {version} (`@Published` on `{ty}`).\npub fun {f}Publication(): String = \"{}\"\n",
+        "\n/// The SQL that creates or updates the publication `{name}` version {version} (`@Published` on `{ty}`), with the databases it is published to.\npub fun {f}Publication(): String = \"{}\"\n\n/// The databases `{ty}` is published to (`to` of its `@Published`).\npub fun {f}Subscribers(): List<String> = [{list}]\n",
         literal(&sql)
     ))
 }

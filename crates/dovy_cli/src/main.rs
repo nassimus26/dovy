@@ -1101,6 +1101,25 @@ fn check_and_lower(
             if config_problems(&config::check_project(&meta, root), root) > 0 {
                 return Err(Failure::Reported);
             }
+            // Each database a `@Published` type of this project names in
+            // `to` is listed in its configuration (24.6).
+            let listed = config::listed_subscribers(root);
+            let mut found = Vec::new();
+            for (i, f) in unit.files.iter().enumerate() {
+                if unit.file_scope.get(i).copied().unwrap_or(0) != 0 {
+                    continue;
+                }
+                let problems = config::unlisted_subscribers(
+                    &dovy_hir::replicated::published_to(std::slice::from_ref(&parses[i])),
+                    &listed,
+                );
+                if !problems.is_empty() {
+                    found.push((PathBuf::from(&f.display), f.text.clone(), problems));
+                }
+            }
+            if config_problems(&found, root) > 0 {
+                return Err(Failure::Reported);
+            }
         }
         // Lowering asks for the position of every expression: each file's
         // line starts are found once, then searched.

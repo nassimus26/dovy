@@ -34,6 +34,58 @@ fun namedString(tree: Tree, a: Int, name: String): String? {
     return if lit >= 0 then unescape(trimQuotes(tree.textOf(lit))) else null
 }
 
+// The strings of the list given to `name` (`to = ["billing", "shipping"]`),
+// or null when it is not written.
+fun namedStrings(tree: Tree, a: Int, name: String): List<String>? {
+    let arg = namedArg(tree, a, name)
+    if arg < 0 {
+        return null
+    }
+    var out: List<String> = []
+    var at = arg + 1
+    while at < tree.afters[arg] {
+        if not tree.isToken(at) and tree.kinds[at] == Kind.STRING_LIT {
+            out.add(unescape(trimQuotes(tree.textOf(at))))
+        }
+        at += 1
+    }
+    return out
+}
+
+// The databases a `@Published` type is published to (`to`), checked as
+// replicated.rs checks them: plain names, each once, never `public`.
+// Err holds the message.
+fun subscribersOf(ty: String, tree: Tree, a: Int): Result<List<String>, String> {
+    let to = namedStrings(tree, a, "to") ?? return Ok([])
+    if to.isEmpty {
+        return Err("`@Published` of `$ty` has an empty `to`: name the databases that may copy it, or leave `to` out and grant it in SQL")
+    }
+    var seen: List<String> = []
+    for n in to {
+        var plain = n != ""
+        var i = 0
+        for b in n.bytes() {
+            let lower = b >= 0x61 and b <= 0x7A
+            let digit = b >= 0x30 and b <= 0x39
+            if not (lower or b == 0x5F or (digit and i > 0)) {
+                plain = false
+            }
+            i += 1
+        }
+        if not plain {
+            return Err("`to` of `$ty` names `$n`: a database is named in lower case, letters, digits and `_` (the name its configuration entry and its subscriber's role have)")
+        }
+        if n == "public" {
+            return Err("`to` of `$ty` names `public`, which would let anyone who reaches the server copy it: name the databases, or grant `public` in SQL if that is meant")
+        }
+        if seen.contains(n) {
+            return Err("`to` of `$ty` names `$n` twice")
+        }
+        seen.add(n)
+    }
+    return Ok(seen)
+}
+
 // The whole number given to `name`, or `otherwise`.
 fun namedInt(tree: Tree, a: Int, name: String, otherwise: Int): Int {
     let arg = namedArg(tree, a, name)
@@ -308,6 +360,10 @@ fun publicationFunction(tree: Tree, decl: Int, a: Int, schema: Schema): RepoText
     let name = namedString(tree, a, "name") ?? annotationString(tree, a) ?? return repoError("`@Published` of `$ty` needs the publication's name")
     let version = namedInt(tree, a, "version", 1)
     let query = namedString(tree, a, "query") ?? ""
+    let to = match subscribersOf(ty, tree, a) {
+        Ok(v) -> v
+        Err(m) -> return repoError(m)
+    }
     let fields = repColumns(tree, decl)
     if fields.isEmpty {
         return repoError("`$ty` has no fields: they are the columns of the publication `$name`")
@@ -318,7 +374,11 @@ fun publicationFunction(tree: Tree, decl: Int, a: Int, schema: Schema): RepoText
         let tableAt = annotationNamed(tree, decl, "Table")
         // Neither: a contract of another database's publication, which
         // this program reads but does not create.
-        let table = (if tableAt >= 0 then annotationString(tree, tableAt) else null) ?? return RepoText("", "")
+        let found = if tableAt >= 0 then annotationString(tree, tableAt) else null
+        if found == null and not to.isEmpty {
+            return repoError("`$ty` is published `to` ${to.join(", ")}, but has neither `query` nor `@Table`: say which rows it publishes")
+        }
+        let table = found ?? return RepoText("", "")
         if schema.given and schema.error == "" {
             let t = schema.table(table) ?? return repoError("`$ty` publishes the table `$table`, which no migration creates")
             for c in cols {
@@ -333,7 +393,35 @@ fun publicationFunction(tree: Tree, decl: Int, a: Int, schema: Schema): RepoText
     if key.isEmpty {
         return repoError("`$ty` needs the publication's key: mark it `@Id`")
     }
-    let sql = "create publication $name version $version (key ${key.join(", ")}) as $select"
+    // `create or replace`: run at every start of the owner (replicated.rs).
+    let toSql = if to.isEmpty then "" else " to ${to.join(", ")}"
+    let sql = "create or replace publication $name version $version (key ${key.join(", ")})$toSql as $select"
     let f = lowerFirst(ty)
-    return RepoText("\n/// The SQL that creates the publication `$name` version $version (`@Published` on `$ty`).\npub fun ${f}Publication(): String = \"${literal(sql)}\"\n", "")
+    let list = to.map { "\"$it\"" }.join(", ")
+    return RepoText("\n/// The SQL that creates or updates the publication `$name` version $version (`@Published` on `$ty`), with the databases it is published to.\npub fun ${f}Publication(): String = \"${literal(sql)}\"\n\n/// The databases `$ty` is published to (`to` of its `@Published`).\npub fun ${f}Subscribers(): List<String> = [$list]\n", "")
+}
+
+// A `@Published` type's `to`, where it is written: what `dovyc check`
+// compares with the owner's configuration (`published_to` of
+// replicated.rs).
+pub value PublishedTo(pub ty: String, pub name: String, pub version: Int, pub to: List<String>, pub start: Int, pub end: Int)
+
+pub fun publishedTo(tree: Tree): List<PublishedTo> {
+    var out: List<PublishedTo> = []
+    for decl in tree.nodes(0) {
+        if tree.kinds[decl] != Kind.VALUE_DECL and tree.kinds[decl] != Kind.CLASS_DECL {
+            continue
+        }
+        let a = annotationNamed(tree, decl, "Published")
+        if a < 0 {
+            continue
+        }
+        let to = namedStrings(tree, a, "to") ?? continue
+        let ty = nameOf(tree, decl) ?? ""
+        let name = namedString(tree, a, "name") ?? annotationString(tree, a) ?? ""
+        let at = namedArg(tree, a, "to")
+        let place = if at >= 0 then at else a
+        out.add(PublishedTo(ty, name, namedInt(tree, a, "version", 1), to, tree.starts[place], tree.ends[place]))
+    }
+    return out
 }
