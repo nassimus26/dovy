@@ -123,6 +123,11 @@ pub fun key<K: Hash>(k: K, content: () -> Unit) {
     w.popKey()
 }
 
+// `key`, for components with a parameter of that name.
+internal fun keyed(k: Int, content: () -> Unit) {
+    key(k, content)
+}
+
 /// A value kept at this place in the tree across runs (30.2). Inside a
 /// `key` block it belongs to that key, so it follows its element when the
 /// order changes.

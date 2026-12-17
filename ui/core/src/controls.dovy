@@ -40,6 +40,8 @@ internal class ControlProps(
     internal var icon: Icons? = null
     internal var tint: Color? = null
     internal var picture: Image? = null
+    // A table row: what Enter runs.
+    internal var onOpen: (() -> Unit)? = null
 }
 
 // Emits a control of `style` at the cursor, its record made or updated.
@@ -187,6 +189,8 @@ extend Window {
         C_SPINNER  -> Role.ProgressBar
         C_ICON     -> Role.None
         C_PICTURE  -> Role.Image
+        C_TABLE_ROW -> Role.Row
+        C_TABLE_HEAD -> Role.ColumnHeader
         else       -> Role.Link
     }
 
@@ -265,6 +269,8 @@ extend Window {
         } else if p.style == C_LINK or p.style == C_MENU_ITEM {
             let action = p.onClick ?? return
             inWindow(action)
+        } else if p.style >= C_TABLE_ROW {
+            self.activateTablePart(e, p)
         } else if p.style == C_SELECT or p.style == C_MENU_BUTTON {
             if p.popupOpen?.peek() ?? false {
                 openStateOf(self, p).value = false
@@ -285,6 +291,9 @@ extend Window {
                 activateControl(e)
                 return true
             }
+        }
+        if p.style >= C_TABLE_ROW {
+            return self.tableKey(e, p, k)
         }
         if p.style >= C_DIVIDER_LINE {
             return false
@@ -340,6 +349,9 @@ extend Window {
 
     internal fun measureControl(e: u32, c: Constraints): Size {
         let p = controls.get(arena.props[Int(e)])
+        if p.style >= C_TABLE_ROW {
+            return self.measureTablePart(e, p, c)
+        }
         if p.style >= C_DIVIDER_LINE {
             return self.measureWidget(p, c)
         }
@@ -364,7 +376,9 @@ extend Window {
         let ink = if enabled then pal.ink else pal.muted
         let label = labelOf(e) ?? p.label
         let textY = b.y + ((b.h - 17.5) / 2).floor()
-        if p.style >= C_DIVIDER_LINE {
+        if p.style >= C_TABLE_ROW {
+            self.paintTablePart(e, p, b, &ops)
+        } else if p.style >= C_DIVIDER_LINE {
             self.paintWidget(e, p, b, &ops)
         } else if p.style >= C_SELECT {
             self.paintPopupControl(e, p, b, &ops)

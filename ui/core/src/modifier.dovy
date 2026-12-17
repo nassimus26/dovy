@@ -39,6 +39,9 @@ pub enum Role {
     ComboBox
     MenuItem
     Separator
+    Table
+    Row
+    ColumnHeader
 }
 
 /// Whether a role is a composite control: one Tab stop with arrows inside
