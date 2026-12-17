@@ -67,6 +67,37 @@ struct Made {
 /// at each call like a `@CallSite` parameter, never written.
 pub(crate) const SITE_PARAM: &str = "__dovy_site";
 
+/// The parameters every component takes without declaring them (30.2),
+/// each with the prelude function giving its default.
+pub(crate) const VIEW_PARAMS: [(&str, &str); 3] =
+    [("modifier", "__noViewModifier"), ("key", "__noViewKey"), ("ref", "__noViewRef")];
+
+/// Whether a parameter is one of those a component takes without
+/// declaring it: its default is one of the prelude's `__noView...`.
+pub(crate) fn is_view_param(cx: &Cx, p: &crate::Param) -> bool {
+    p.default.is_some_and(|d| cx.hir.funcs[d.0 as usize].name.starts_with("__noView"))
+}
+
+fn view_param_text(name: &str) -> &'static str {
+    match name {
+        "modifier" => "(any ViewModifier)?",
+        "key" => "(any Hash)?",
+        _ => "(any ViewRef)?",
+    }
+}
+
+/// The type of a component's undeclared parameter, from the prelude.
+fn view_param_type(cx: &mut Cx, file: usize, name: &str) -> Option<crate::Ty> {
+    let tr = match name {
+        "modifier" => "ViewModifier",
+        "key" => "Hash",
+        _ => "ViewRef",
+    };
+    let Some(Item::Trait(id)) = cx.lookup(file, tr) else { return None };
+    let d = cx.hir.dyn_(crate::TraitRef { trait_: id, args: Vec::new() });
+    Some(cx.hir.nullable(d))
+}
+
 /// `comptime let name = Registry<E>()`.
 #[derive(Debug, Clone)]
 pub(crate) struct RegistryDecl {
@@ -505,6 +536,32 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     // The outermost annotation reading `call.site`: the function takes
     // its call's site as a hidden last parameter.
     let sited = made[0].sites;
+    // A component takes `modifier`, `key` and `ref` without declaring
+    // them (30.2): optional parameters before the site, handed to the
+    // wrap through `__withView`.
+    let mut extras: Vec<(&str, bool)> = Vec::new();
+    if view && s.method.is_none() {
+        for (name, fallback) in VIEW_PARAMS {
+            let declared = s.params.iter().any(|(n, _)| n == name);
+            let ty = view_param_type(cx, uf, name);
+            let default = match cx.lookup(uf, fallback) {
+                Some(Item::Func(d)) => Some(d),
+                _ => None,
+            };
+            let (Some(ty), Some(default)) = (ty, default) else { break };
+            if !declared {
+                cx.hir.funcs[f.0 as usize].params.push(crate::Param {
+                    name: name.to_string(),
+                    ty,
+                    default: Some(default),
+                    inout: false,
+                    lazy: false,
+                    variadic: false,
+                });
+            }
+            extras.push((name, !declared));
+        }
+    }
     if sited {
         cx.hir.funcs[f.0 as usize].params.push(crate::Param {
             name: SITE_PARAM.to_string(),
@@ -562,11 +619,20 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
             String::new()
         };
         let site = if level == 0 && sited { format!(", site = {SITE_PARAM}") } else { String::new() };
-        let call = format!(
+        let mut call = format!(
             "{template}({target}, WrappedCall({args}{shown}{site}) {{ {inner}({}) }}{states}{annargs})",
             names.join(", ")
         );
         let mut header = header.clone();
+        if level == 0 && extras.len() == VIEW_PARAMS.len() {
+            let given: Vec<&str> = extras.iter().map(|(n, added)| if *added { *n } else { "null" }).collect();
+            call = format!("__withView<{}>({}) {{ {call} }}", s.ret, given.join(", "));
+            for (name, added) in &extras {
+                if *added {
+                    header.push(format!("{name}: {}", view_param_text(name)));
+                }
+            }
+        }
         if level == 0 && sited {
             header.push(format!("{SITE_PARAM}: Int"));
         }

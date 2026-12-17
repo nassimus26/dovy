@@ -105,7 +105,10 @@ fn repositories_are_checked_against_the_migrations() {
     // The condition of a named filter is SQL on the row's table.
     write_tree(
         root,
-        &[("src/main.dovy", &MAIN.replace("@Table(\"todos\")", "@Filter(\"open\", \"doen = false\")\n@Table(\"todos\")"))],
+        &[(
+            "src/main.dovy",
+            &MAIN.replace("@Table(\"todos\")", "@Filter(\"open\", \"doen = false\")\n@Table(\"todos\")"),
+        )],
     );
     let err = stderr(&dovy(root, &["check"]));
     assert!(

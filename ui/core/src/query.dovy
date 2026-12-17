@@ -62,7 +62,17 @@ pub fun byType<T>(): Finder = Finder([Cond.View(T.name)])
 /// made by `ref<T>()` in a component and attached to the element with
 /// `Modifier.ref(r)`; `T` names what it refers to, such as a component's
 /// handle type (30.2). It follows the element's identity across reruns.
-pub class Ref<T>(internal window: Window, internal key: String) : Slot {
+pub class Ref<T>(
+    internal window: Window,
+    internal key: String,
+    internal typeName: String,
+) : Slot, ViewRef {
+    /// The identity it gives the element (30.2).
+    pub fun viewKey(): String = key
+
+    /// The type it refers to, checked when it is given to a component.
+    pub fun viewTypeName(): String = typeName
+
     /// The element, while it is in the tree.
     pub get handle: Handle? = window.find(Finder([Cond.Id(key)])).first()
 
@@ -87,7 +97,7 @@ pub fun ref<T>(): Ref<T> {
             "the ref at this place in `${w.scopeAt(w.composing).name}` changed its type",
         )
     }
-    let r = Ref<T>(w, "ref#${w.nextObserverKey()}")
+    let r = Ref<T>(w, "ref#${w.nextObserverKey()}", T.name)
     w.putSlot(at, r)
     return r
 }
