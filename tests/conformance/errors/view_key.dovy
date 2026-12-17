@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A component called by each turn of a loop needs a key (30.11): given as
+// `key = ...`, or by a `key(...) { }` around it inside the loop. The
+// content of a component (a name with a capital) is built by each turn;
+// that of a function (`key`, `render`) is not the loop's.
+
+annotation View on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        print(call.site)
+        call.proceed()
+    }
+}
+
+fun key(k: Int, content: () -> Unit) {
+    content()
+}
+
+fun run(content: () -> Unit) {
+    content()
+}
+
+fun Row(content: () -> Unit) {
+    content()
+}
+
+@View
+fun Tally(name: String) {
+    print(name)
+}
+
+fun main() {
+    let names = ["a", "b"]
+    for n in names {
+        Tally(n)
+    }
+    var i = 0
+    while i < 2 {
+        Row {
+            Tally("x")
+        }
+        i += 1
+    }
+    for n in names {
+        Tally(n, key = n)
+        key(1) {
+            Tally(n)
+        }
+        fun local() {
+            Tally(n)
+        }
+        local()
+        run {
+            Tally(n)
+        }
+    }
+    Tally("once")
+}
