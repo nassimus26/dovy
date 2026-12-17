@@ -1435,8 +1435,9 @@ that compares their dumps.
    (seeds `math.Random()` and UUIDs; `crypto.random` only with `crypto = true`); `sql` adds
    `test.database()` and `test.conflict(db)` (`build.rs` `dovy_test_gives_each_test_its_fakes`).
    New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
-   Left for 19.7: `test.http`, `test.network` (refuse by default), `test.fs`, `select`
-   deadlines. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
+   Then `test.network` (only loopback by default), `test.http` (rules answered in
+   `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
+   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
    as `K`, `phase` on `@On`, mappers in `wire`.
 
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
@@ -1513,6 +1514,10 @@ that compares their dumps.
   in `index.html` or `ecosystem.html`, then bless. Old anchors redirect by a
   small script in those two pages; the test
   `no_page_links_to_a_section_that_has_its_own_page` rejects new links to them.
+- No Redis or Kafka comparison charts on dovy.cc (owner, 17 Dec: Dovy loses
+  those). The Dovy-Stream vs Kafka 4.4.0 chart was taken off `ecosystem.html`
+  and `dovy-stream.html`; its numbers stay in `bench/` and the docs' status
+  page. Don't put either chart back.
 - Site pages under `site/docs/` are generated from `docs/` with
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
 

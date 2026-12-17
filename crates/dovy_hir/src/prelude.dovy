@@ -3070,6 +3070,8 @@ shared class ContextValues<T>() {
 
     internal fun find(frame: Int): T? = values[frame]
 
+    internal fun any(): Bool = values.count > 0
+
     internal fun forget(frame: Int) {
         let _ = values.remove(frame)
     }
@@ -3089,8 +3091,25 @@ class ContextRestore(saved: ContextFrame?) : Closeable {
 pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
     let id: Int = __contextIds.next()
     let store: ContextValues<T> = ContextValues<T>()
+    // Values set for the rest of a test, by the frame of its fakes.
+    let perTest: ContextValues<T> = ContextValues<T>()
 
     internal fun keyNumber(): Int = id
+
+    /// Sets this key to `value` for the rest of the running test, in it and
+    /// the tasks it starts (19.7): how a package gives a test a fake of its
+    /// own, as `test.fs` does. A `with` inside the test still hides it;
+    /// null takes it away. It fails outside `dovy test`.
+    pub fun setForTest(value: T?) {
+        let frame = __testFrame() ?? fail("`setForTest` sets a context value for a test: it is for code that `dovy test` runs")
+        let values = perTest
+        if value == null {
+            values.forget(frame)
+        } else {
+            values.put(frame, value)
+            __fakesOfTest().onEnd({ values.forget(frame) })
+        }
+    }
 
     // The value set by the `with` that made frame `frame`.
     internal fun frameValue(frame: Int): T? = store.find(frame)
@@ -3118,6 +3137,12 @@ pub shared class ContextKey<T>(travel: ContextTravel<T>? = null) {
             let f = cur ?? return null
             if f.keyId() == id {
                 return store.find(f.frameId())
+            }
+            if perTest.any() and f.keyId() == __testFakes.keyNumber() {
+                let v = perTest.find(f.frameId())
+                if v != null {
+                    return v
+                }
             }
             let t = travel
             if t != null {
@@ -4050,6 +4075,44 @@ pub shared class TestFakes() {
 
     internal fun envSet(): TestEnv? = env
 
+    var network: TestNetwork? = null
+    var http: TestHttp? = null
+    var cleanups: List<shared () -> Unit> = []
+
+    internal fun onEnd(f: shared () -> Unit) {
+        cleanups.add(f)
+    }
+
+    internal fun ended(): List<shared () -> Unit> {
+        let out = cleanups
+        cleanups = []
+        return out
+    }
+
+    internal fun networkSet(): TestNetwork? = network
+
+    internal fun networkOf(): TestNetwork {
+        let n = network
+        if n != null {
+            return n
+        }
+        let made = TestNetwork()
+        network = made
+        return made
+    }
+
+    internal fun httpSet(): TestHttp? = http
+
+    internal fun httpOf(): TestHttp {
+        let h = http
+        if h != null {
+            return h
+        }
+        let made = TestHttp()
+        http = made
+        return made
+    }
+
     internal fun envOf(): TestEnv {
         let e = env
         if e != null {
@@ -4120,7 +4183,33 @@ lazy let __testFakes: ContextKey<TestFakes> = ContextKey<TestFakes>()
 
 /// Runs `body` with a fresh set of fakes: what `dovy test` does around
 /// each test.
-pub fun __withTestFakes<R>(body: () -> R): R = __testFakes.with(TestFakes(), body)
+pub fun __withTestFakes<R>(body: () -> R): R {
+    let fakes = TestFakes()
+    use _ends = TestEnd(fakes)
+    return __testFakes.with(fakes, body)
+}
+
+// Forgets what the test set with `setForTest` when it ends.
+class TestEnd(fakes: TestFakes) : Closeable {
+    pub fun close() {
+        for f in fakes.ended() {
+            f()
+        }
+    }
+}
+
+// The frame of the running test's fakes, or null outside a test.
+fun __testFrame(): Int? {
+    let key = __testFakes.keyNumber()
+    var cur = __contextGet()
+    while true {
+        let f = cur ?? return null
+        if f.keyId() == key {
+            return f.frameId()
+        }
+        cur = f.outer()
+    }
+}
 
 /// What a test drives the outside world with (chapter 19.7), written
 /// `test.clock`, `test.realClock()` and, from other packages,
@@ -4141,6 +4230,16 @@ pub value TestKit() {
     /// The test's environment variables: what `os.env` and the
     /// configuration sources read once the test changes one.
     pub get env: TestEnv = __fakesOfTest().envOf()
+
+    /// The test's network: outgoing connections to other machines are
+    /// refused unless `test.network.allow(...)` lets them through, and
+    /// `refuse` closes one more, loopback included.
+    pub get network: TestNetwork = __fakesOfTest().networkOf()
+
+    /// The test's HTTP: answers given with `test.http.on(method, url)`
+    /// take the place of the server for `http.send`, `get`, `post` and
+    /// `http.Client`, and `test.http.requests` lists what was sent.
+    pub get http: TestHttp = __fakesOfTest().httpOf()
 
     /// Makes the test's randomness repeat: from here on, generators made
     /// without a seed (`math.Random()`) and `Uuid.v4()` draw from one
@@ -4215,6 +4314,173 @@ pub fun __childEnv(env: Map<String, String?>): Map<String, String?> {
 /// Whether a started program begins with an empty environment: asked
 /// for, or the running test's `test.env.clear()`.
 pub fun __childEnvCleared(clearEnv: Bool): Bool = clearEnv or (__testFakes.get()?.envSet()?.isCleared() ?? false)
+
+/// Where a test may connect (`test.network`, 19.7). By default the
+/// test's own machine (loopback addresses, `localhost`, Unix sockets) and
+/// nothing else, so a test never reaches a production service by
+/// accident.
+pub shared class TestNetwork() {
+    var allowed: List<String> = []
+    var refused: List<String> = []
+
+    /// Lets connections to `target` through: `"host:port"`, `"host"` for
+    /// any port, or `"*"` for every machine.
+    pub fun allow(target: String) {
+        allowed.add(target)
+        refused = refused.filter { it != target }
+    }
+
+    /// Refuses connections to `target` (as for `allow`), the test's own
+    /// machine included: for testing what happens when a service is down.
+    pub fun refuse(target: String) {
+        refused.add(target)
+        allowed = allowed.filter { it != target }
+    }
+
+    internal fun verdict(host: String, port: Int): Bool {
+        for t in refused {
+            if __targetMatches(t, host, port) {
+                return false
+            }
+        }
+        if __isLoopback(host) {
+            return true
+        }
+        for t in allowed {
+            if __targetMatches(t, host, port) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+fun __targetMatches(target: String, host: String, port: Int): Bool {
+    if target == "*" {
+        return true
+    }
+    let h = if host.contains(":") and not host.startsWith("[") { "[$host]" } else { host }
+    return target == host or target == h or target == "$h:$port" or target == "*:$port"
+}
+
+/// Whether `host` names the machine the program runs on.
+pub fun __isLoopback(host: String): Bool {
+    let h = if host.startsWith("[") and host.endsWith("]") { host.drop(1).take(host.charCount() - 2) } else { host }
+    return h == "localhost" or h.endsWith(".localhost") or h.startsWith("127.") or h == "::1" or h == "0.0.0.0" or h == "::" or h == ""
+}
+
+/// Null when a connection to `host` and `port` may go out, else why not:
+/// the running test's `test.network` refuses it. Outside a test,
+/// everything may go out. `port` is -1 for a name being resolved.
+pub fun __networkRefusal(host: String, port: Int): String? {
+    let fakes = __testFakes.get()
+    if fakes == null {
+        return null
+    }
+    let net = fakes.networkSet()
+    let ok = if net != null { net.verdict(host, port) } else { __isLoopback(host) }
+    if ok {
+        return null
+    }
+    let shown = if port < 0 { host } else if host.contains(":") { "[$host]:$port" } else { "$host:$port" }
+    return "$shown, refused in a test (`test.network.allow(\"${if port < 0 { host } else { shown }}\")` lets it through)"
+}
+
+/// One answer of `test.http`: what a request matching `method` and `url`
+/// gets back.
+pub shared class TestHttpRule(internal method: String, internal url: String) {
+    var answerStatus = 200
+    var answerHeaders: List<(String, String)> = []
+    var answerBody = Bytes.empty()
+    var failure: String? = null
+    var used = 0
+
+    /// Answer with `status` and `body` (text), and these headers.
+    pub fun returns(status: Int, body: String = "", headers: Map<String, String> = [:]) {
+        returnsBytes(status, body.bytes(), headers)
+    }
+
+    /// Answer with `status` and `body`, and these headers.
+    pub fun returnsBytes(status: Int, body: Bytes, headers: Map<String, String> = [:]) {
+        answerStatus = status
+        answerBody = body
+        var hs: List<(String, String)> = []
+        for (name, value) in headers {
+            hs.add((name, value))
+        }
+        answerHeaders = hs
+        failure = null
+    }
+
+    /// Fail the request as the network would, with `message`.
+    pub fun fails(message: String = "connection reset") {
+        failure = message
+    }
+
+    /// How many requests it answered.
+    pub get calls: Int = used
+
+    internal fun matches(m: String, u: String): Bool {
+        if method != "*" and method.upper() != m.upper() {
+            return false
+        }
+        if url.endsWith("*") {
+            return u.startsWith(url.take(url.charCount() - 1))
+        }
+        return u == url
+    }
+
+    internal fun answer(): TestHttpAnswer {
+        used += 1
+        return TestHttpAnswer(answerStatus, answerHeaders, answerBody, failure)
+    }
+}
+
+/// What a faked request gets back, for the `http` package.
+pub value TestHttpAnswer(pub status: Int, pub headers: List<(String, String)>, pub body: Bytes, pub failure: String?)
+
+/// A request a test sent through `test.http`.
+pub value TestHttpRequest(pub method: String, pub url: String, pub headers: List<(String, String)>, pub body: Bytes) {
+    /// The body as text.
+    pub get text: String = body.decodeUtf8() ?? ""
+}
+
+/// The HTTP of one test (`test.http`, 19.7): requests that a rule
+/// matches are answered here and never reach the network; the others go
+/// out under `test.network`'s rules.
+pub shared class TestHttp() {
+    var rules: List<TestHttpRule> = []
+    var sent: List<TestHttpRequest> = []
+
+    /// The rule for `method` (`"GET"`, ..., or `"*"`) and `url` (exact,
+    /// or a prefix ending in `*`); the last rule that matches answers.
+    pub fun on(method: String, url: String): TestHttpRule {
+        let rule = TestHttpRule(method, url)
+        rules.add(rule)
+        return rule
+    }
+
+    /// Every request a rule answered, in order.
+    pub get requests: List<TestHttpRequest> = sent
+
+    internal fun answer(method: String, url: String, headers: List<(String, String)>, body: Bytes): TestHttpAnswer? {
+        var i = rules.count - 1
+        while i >= 0 {
+            let rule = rules[i]
+            if rule.matches(method, url) {
+                sent.add(TestHttpRequest(method.upper(), url, headers, body))
+                return rule.answer()
+            }
+            i -= 1
+        }
+        return null
+    }
+}
+
+/// The running test's answer to a request, or null when no `test.http`
+/// rule matches it (or no test runs).
+pub fun __httpOfTest(method: String, url: String, headers: List<(String, String)>, body: Bytes): TestHttpAnswer? =
+    __testFakes.get()?.httpSet()?.answer(method, url, headers, body)
 
 /// The environment variable `name` (`os.env`), as the test running sees
 /// it under `test.env`, or the process's own.
