@@ -1309,7 +1309,13 @@ that compares their dumps.
    types it captures or returns must be imported in its file (generated
    task text names them unqualified). Left, in order: all-reduce between
    workers instead of gathering on the caller, buffers (BatchNorm stats)
-   from workers, LayerNorm backward temporaries, loops/`var`s inside
+   from workers. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
+   (`inference` in torch/common.py and jax/common.py, a function in each
+   .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
+   optax install from PyPI into /opt/torchenv. Dovy wins memory (3-28x
+   less than PyTorch) and first step vs JAX; loses training speed (PyTorch
+   3-4x faster) and batch inference (4-8x). Then: LayerNorm backward temporaries, loops/`var`s inside
    branches of @Differentiable code, MLIR and fusion, the `gpu` package
    with CUDA and Metal, genta.
 
