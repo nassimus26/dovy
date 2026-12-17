@@ -907,7 +907,8 @@ internal class FnLower(pub l: Lower, pub owner: Int, pub targs: List<Type>, pub 
     internal fun mayWrite(e: Int): Bool {
         let x = body.exprs[e]
         let k = x.kind
-        if k == E_LIT or k == E_LOCAL or k == E_LAMBDA {
+        // A size parameter `N` is a constant of the instance.
+        if k == E_LIT or k == E_LOCAL or k == E_LAMBDA or k == E_SIZE_PARAM {
             return false
         }
         if k == E_FIELD or k == E_UNARY or k == E_LIFT or k == E_NON_NULL or k == E_UPCAST or k == E_IS_NULL {

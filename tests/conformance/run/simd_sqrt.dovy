@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Simd.sqrt` (14.4) takes the square root of each lane, correctly
+// rounded as IEEE 754 requires, so each lane equals the scalar `sqrt` of
+// the same value in every build mode: `f32` and `f64` lanes, two lanes,
+// halves through `f32`, and integer lanes
+// through `f64`, truncated. A negative float lane gives NaN.
+
+fun main() {
+    let values: List<f32> = [f32(2), f32(0.5), f32(1e-30), f32(3e38), f32(0), f32(16), f32(7), f32(1.0e-3)]
+    let v: Simd<f32, 8> = Simd.load(values, 0)
+    let r = v.sqrt().toArray()
+    var same = true
+    for i in 0..<8 {
+        if r[i] != values[i].sqrt() {
+            same = false
+        }
+    }
+    print(same)
+    print(r[0])
+
+    let d: Simd<f64, 4> = Simd.of([2.0, 10.0, 1e300, 0.25])
+    print(d.sqrt().toArray())
+    let two: Simd<f64, 2> = Simd.of([9.0, -1.0])
+    let t = two.sqrt().toArray()
+    print("${t[0]} ${t[1].isNaN}")
+
+    let h: Simd<f16, 4> = Simd.of([f16(4), f16(2), f16(0.25), f16(100)])
+    print(h.sqrt().toArray())
+
+    let n: Simd<Int, 4> = Simd.of([0, 15, 16, 1000000])
+    print(n.sqrt().toArray())
+}

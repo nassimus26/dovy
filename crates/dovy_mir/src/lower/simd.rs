@@ -275,6 +275,40 @@ impl FnLower<'_, '_> {
                     Val::Op(f.compute(num.mty(), Rvalue::Un(UnOp::Neg, num, o, site)))
                 })
             }
+            "sqrt" => {
+                let a = self.param_place(0);
+                if let Some(v) = arith {
+                    let out = self.temp(self.func.ret.unwrap());
+                    self.assign(out.field(0, v), Rvalue::Un(UnOp::Sqrt, num, Operand::Copy(a.field(0, v)), site));
+                    return Val::Mem(out);
+                }
+                let wide = Num::Float { bits: 64 };
+                self.build(|f, i| {
+                    let o = f.op(at(lanes.at(a, i)), num.mty());
+                    if let Num::Float { .. } | Num::Half { .. } = num {
+                        return Val::Op(f.compute(num.mty(), Rvalue::Un(UnOp::Sqrt, num, o, site)));
+                    }
+                    // An integer lane: the root through `f64`, rounded to
+                    // the nearest whole number by adding and taking away
+                    // 2^52, then one less when that rounded up, so the
+                    // conversion back is exact. A negative lane is NaN,
+                    // which the conversion refuses.
+                    let x = f.compute(MTy::F64, Rvalue::Cast { from: num, to: wide, value: o, site });
+                    let y = f.compute(MTy::F64, Rvalue::Un(UnOp::Sqrt, wide, x, site));
+                    let big = Operand::Const(crate::Const::F64(4_503_599_627_370_496.0));
+                    let up = f.compute(MTy::F64, Rvalue::Bin(BinOp::Add, wide, y.clone(), big.clone(), site));
+                    let near = f.compute(MTy::F64, Rvalue::Bin(BinOp::Sub, wide, up, big, site));
+                    let over = f.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, wide, near.clone(), y, site));
+                    let t = f.temp(MTy::F64);
+                    f.assign(t, Rvalue::Use(near.clone()));
+                    let (yes, done) = (f.new_block(), f.new_block());
+                    f.term_to(Terminator::Branch { cond: over, then: yes, els: done }, yes);
+                    let one = Operand::Const(crate::Const::F64(1.0));
+                    f.assign(t, Rvalue::Bin(BinOp::Sub, wide, near, one, site));
+                    f.term_to(Terminator::Goto(done), done);
+                    Val::Op(f.compute(num.mty(), Rvalue::Cast { from: wide, to: num, value: Operand::Copy(t), site }))
+                })
+            }
             "fma" => {
                 let (a, b, c) = (self.param_place(0), self.param_place(1), self.param_place(2));
                 // Fused, rounded once (27.5). Integer lanes are exact

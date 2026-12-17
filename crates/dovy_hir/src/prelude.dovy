@@ -216,6 +216,25 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         }
     }
 
+    // `n` elements at the end whose values are whatever the memory held:
+    // one reservation and no store. For numbers only (`__addUnset`).
+    internal mut fun appendUnset(n: Int): Unit = intrinsic()
+
+    /// `n` numbers at the end that the caller overwrites before reading:
+    /// no fill of memory, as the tensors of `std/tensor` need for buffers
+    /// they write whole. Their values are unspecified until written; for
+    /// a type other than a number or `Bool`, `n` copies of `filler`.
+    pub mut fun __addUnset(n: Int, filler: T) {
+        if n <= 0 {
+            return
+        }
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+            appendUnset(n)
+            return
+        }
+        __addCopies(filler, n)
+    }
+
     /// Adds every element of `elements` at the end, in order.
     pub mut fun addAll(elements: List<T>) {
         for e in elements {
@@ -2044,6 +2063,11 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     pub fun max(other: Simd<T, N>): Simd<T, N> = intrinsic()
 
     pub fun abs(): Simd<T, N> = intrinsic()
+
+    /// The square root of each lane, correctly rounded (IEEE 754): one
+    /// vector instruction where the target has it. An integer lane's root
+    /// is its `f64` root, truncated; a negative integer lane fails.
+    pub fun sqrt(): Simd<T, N> = intrinsic()
 
     /// The sum of the lanes, added in a fixed order.
     pub fun sum(): T = intrinsic()
