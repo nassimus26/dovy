@@ -1150,13 +1150,20 @@ that compares their dumps.
    (`DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx`,
    apt gcc-mingw-w64-x86-64), `dovy test --target windows-x64-gnu
    --no-run`, then `wine64 uishell_test.exe` (4 pass).
-   Roadmap 5.5 = 31%. Typed handles need compiler work: a function and a type may
-   not share a name in a package today ("declared twice"), so each
-   `@View F` declaring a handle type `F` (spec 30.2) must be added to
-   name resolution in both compilers. Left, in order: typed handles
-   (`byType<T>()`, `ref<T>()`, `expose`) and the compile-time checks of
-   30.11 (M2 rest), Wayland, AT-SPI / UI Automation, the macOS shell, complex-script shaping (HarfBuzz-like), DatePicker and
-   navigation widgets, docs/tutorial chapter and a showcase app, then
+   Roadmap 5.5 = 31%. Typed handles: both compilers declare, for each
+   `@View fun F` (annotation recognised by its name, like @Builder), an
+   empty class `F` with the types (collect.rs `declare_view_type` /
+   collect.dovy `declareViewType`), kept in `view_types`; the function then
+   takes the name in value positions and `func_views` maps it back, so `F`
+   in a type position resolves to the class (test
+   run/view_handle_type.dovy). ui: `byType<T>()` = byView(T.name),
+   `ref<T>()` + `Modifier.ref(r)` (uses the element's id). Built-ins
+   (TextField...) are not @View, so `ref<TextField>()` does not resolve yet.
+   Left, in order: `ref`/`key` taken by every @View (hidden params, like
+   `__dovy_site`), `expose { }`, handle types for built-ins, the
+   compile-time checks of 30.11 (M2 rest), Wayland, AT-SPI / UI
+   Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
+   DatePicker and navigation widgets, docs/tutorial refresh, then
    GPU rendering (needs hardware the cloud lacks).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
