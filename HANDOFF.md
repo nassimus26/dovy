@@ -1161,11 +1161,25 @@ that compares their dumps.
    are marked `@Component` (a marker annotation both compilers also
    recognise), and `byType<TextField>()` matches them by kind/style or the
    `Modifier.component` tag (query.dovy `isBuiltin`).
+   17 Dec late: `DatePicker` (datepicker.dovy, styles 11-14: a popup
+   month, days are Role.Cell named by full date, today from
+   `Instant.now()` in `TimeZone.system()`, so tests use `test.clock` +
+   `test.env.set("TZ", "UTC")`), `NavigationRail`/`Chip`/`InputChip`/
+   `IconButton` (navigation.dovy, styles 15-17; popup-range styles
+   7..19 all dispatch through overlays.dovy popupKey/paint/measure),
+   `toBeChecked`, strict `Query.setText/setValue/select`. Components that
+   read colours while composing must read `w.themeState.value` (tracked),
+   not `w.palette()` (peek), or a theme change leaves them stale.
+   Tutorial 14 and docs/19 are real projects (`hotel`, `mail`) with
+   `ui = { path = "../dovy/ui/core" }`; the tutorials test symlinks the
+   repo as `dovy` beside them. A `@View` with 4+ params no longer warns
+   about the generated args tuple (`in_generated_code` / `inGeneratedCode`).
    Left, in order: `ref`/`key` taken by every @View (hidden params, like
    `__dovy_site`), `expose { }`, the
-   compile-time checks of 30.11 (M2 rest), Wayland, AT-SPI / UI
+   compile-time checks of 30.11 (M2 rest), `provide(theme)` restyling a
+   subtree (paint reads the window's theme only), Wayland, AT-SPI / UI
    Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
-   DatePicker and navigation widgets, docs/tutorial refresh, then
+   publishing `ui`/`uishell` where users get them without a clone, then
    GPU rendering (needs hardware the cloud lacks).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
