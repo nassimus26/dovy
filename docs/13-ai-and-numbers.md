@@ -584,7 +584,7 @@ true
 
 ## Parallel and distributed training
 
-`dataParallel` splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training on the whole batch. The `ml.distributed` package does the same across the nodes of a cluster.
+`dataParallel` splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training on the whole batch. The `ml.distributed` package does the same across the nodes of a cluster, and `ml.cluster.DataParallel` is the trainer built on it: every node's share runs at once, the rows of a node lost during a step run again on the others, a node that joins takes a share from the next step, and `save` and `resume` checkpoint the run ([Parallel and distributed](../ai/docs/parallel-and-distributed.md)).
 
 ```kotlin dovy preview
 import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
