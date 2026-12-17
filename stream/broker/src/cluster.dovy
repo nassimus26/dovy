@@ -42,7 +42,6 @@
 // the tiered part from the tier store, so a move copies only the recent
 // batches. Not yet: reads from followers.
 
-import fs
 import cluster
 import cluster.{Cluster, Node, Request, MemberChange}
 import cluster.consensus.{RaftService, RaftPeer, RaftConfig, Committed}
@@ -723,17 +722,17 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
             let me = link.id
             let gained = replicas.contains(me) and not before.contains(me)
             let lost = before.contains(me) and not replicas.contains(me)
-            if lost {
-                link.service.drop(p.group)
-            }
             if gained or lost {
+                // The node's Raft service drops the group and erases its
+                // log (in the node's shared log file too), in order with
+                // the open below.
+                link.service.drop(p.group, erase = true)
                 // What an earlier stay left behind goes: a new replica
                 // starts empty and replays the group's whole log.
                 writes.addAll(keysOf(b.db, topic, partition))
                 writes.add(Change(appliedKey(p.group), null))
                 p.forgetAll()
                 link.state.forget(p.group)
-                removeGroupLog(link.raftDir, p.group)
             }
             _ = b.db.applyWrites(writes)
             if gained {
@@ -746,18 +745,6 @@ internal fun applyMeta(b: Broker, link: Replication, c: Committed): Bytes {
 
 // Where a topic's partitions are now.
 internal fun placementOf(t: Topic): Placement = Placement(t.partitions.map { it.group }, t.partitions.map { it.replicaList() }, t.factor)
-
-// Delete the Raft log a node kept of `group`.
-internal fun removeGroupLog(raftDir: String, group: Int) {
-    let d = "$raftDir/group-$group"
-    if not fs.exists(d) {
-        return
-    }
-    for name in fs.list(d).ok() ?? [] {
-        _ = fs.remove("$d/$name")
-    }
-    _ = fs.removeDir(d)
-}
 
 // The answer of an append: the error and base offset of each batch.
 internal fun encodeAppended(list: List<Appended>): Bytes {

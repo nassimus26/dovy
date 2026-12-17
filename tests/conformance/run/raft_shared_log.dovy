@@ -1,0 +1,100 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// cluster.consensus (29.9): `SharedLog`, the Raft logs of every group a
+// node runs in one file, synced once for all. Two groups of three run on
+// three nodes' shared logs; node 3 starts group 2 from a log of its own
+// (`FileLog`), which moves into the shared file; node 1 rewrites its file
+// often (a small `rewriteBytes`) and compacts group 1 behind a snapshot.
+// Every log is closed and node 2's file gets a torn record at its tail;
+// reopened, each replica of each group has kept its term, commit and
+// entries, and both groups go on. An erased group comes back empty.
+
+import cluster.consensus.*
+import fs
+
+fun run(nodes: List<Raft>, logs: List<SharedLog>, ticks: Int, propose: Int) {
+    var t = 0
+    // Proposals made in each group.
+    var p = [0, 0]
+    while t < ticks {
+        for n in nodes { n.tick() }
+        var j = 0
+        while j < nodes.count {
+            let g = j / 3
+            if nodes[j].isLeader and p[g] < propose {
+                _ = nodes[j].propose("c${p[g]}".bytes())
+                p[g] += 1
+            }
+            j += 1
+        }
+        var moving = true
+        while moving {
+            moving = false
+            var i = 0
+            while i < nodes.count {
+                let r = nodes[i].ready()
+                if r.mustSync { logs[i % 3].sync() }
+                for e in r.messages {
+                    moving = true
+                    nodes[(e.to - 1) + (i / 3) * 3].step(e)
+                }
+                i += 1
+            }
+        }
+        t += 1
+    }
+}
+
+fun open(base: String, i: Int): SharedLog =
+    SharedLog.open("$base/n$i", rewriteBytes = if i == 1 { 4096 } else { 67108864 }).ok() ?? fail("open")
+
+fun main() {
+    let base = "/tmp/dovy-shared-${__wallNanos()}"
+    // Node 3's group 2 first had a log of its own.
+    let own = FileLog.open("$base/n3/group-2", [1, 2, 3]).ok() ?? fail("own log")
+    own.close()
+
+    var logs = List<SharedLog>()
+    for i in [1, 2, 3] { logs.add(open(base, i)) }
+    // Nodes of group 1 at 0..2, of group 2 at 3..5.
+    var nodes = List<Raft>()
+    for g in [1, 2] {
+        for i in [1, 2, 3] {
+            nodes.add(Raft.open(i, 1, logs[i - 1].group(g, [1, 2, 3]).ok() ?? fail("group")))
+        }
+    }
+    print("node 3's own log moved: ${not fs.exists("$base/n3/group-2/log")}")
+    run(nodes, logs, 60, 30)
+    let before = nodes.map { it.status() }
+    _ = nodes[0].compact(nodes[0].status().applied - 5, "snap".bytes())
+    for l in logs { l.close() }
+    _ = fs.appendText("$base/n2/shared.log", "a torn record")
+
+    logs = List()
+    for i in [1, 2, 3] { logs.add(open(base, i)) }
+    nodes = List()
+    for g in [1, 2] {
+        for i in [1, 2, 3] {
+            nodes.add(Raft.open(i, 1, logs[i - 1].group(g).ok() ?? fail("regroup")))
+        }
+    }
+    var k = 0
+    while k < 6 {
+        let a = before[k]
+        let b = nodes[k].status()
+        print("group ${k / 3 + 1} node ${k % 3 + 1}: term kept ${a.term == b.term}, commit kept ${a.commit == b.commit}, last kept ${a.lastIndex == b.lastIndex}")
+        k += 1
+    }
+    print("node 1 starts group 1 after its snapshot: ${(logs[0].group(1).ok() ?? fail("g")).firstIndex() > 1}")
+    run(nodes, logs, 40, 10)
+    print("group 1 commits after the restart: ${nodes.take(3).all({ it.status().commit >= before[0].commit + 10 })}")
+    print("group 2 commits after the restart: ${nodes.drop(3).all({ it.status().commit >= before[3].commit + 10 })}")
+
+    logs[0].erase(2)
+    for l in logs { l.close() }
+    let again = open(base, 1)
+    print("an erased group comes back empty: ${(again.group(2).ok() ?? fail("erased")).lastIndex() == 0}")
+    print("the other group is kept: ${(again.group(1).ok() ?? fail("kept")).lastIndex() == nodes[0].status().lastIndex}")
+    again.close()
+}

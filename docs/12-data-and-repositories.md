@@ -263,6 +263,8 @@ Alan: [5]
 
 Relations are declared on fields: `@HasMany(by = "customerId") orders: Rel<List<Order>>`, `@HasOne`, `@BelongsTo`, `@ManyToMany` and `@Embedded`. Which relations a query loads is tracked by the type checker, so reading a relation that was not loaded is a compile error.
 
+A key of several columns is an `@Embedded` value marked `@Id`: `@Id @Embedded key: LineKey` makes `Crud<OrderLine, LineKey>` read and write by every column of `LineKey`. A relation to such a row names in `by` an `@Embedded` field of the key's type on the side holding the other's key: the line has `@HasMany(by = "line") notes: Rel<List<LineNote>>`, the note `@Embedded line: LineKey` and `@BelongsTo(by = "line") owner: Rel<OrderLine>`, and both load in one query.
+
 ## Paging and streaming
 
 `Paging(page, size)` reads one page; a derived query can return a `Slice` (a page and whether there is a next one) or a `PageOf` (with the total count, which costs a `count` query). A `Sort` is checked against the row type when it runs, so a client-supplied sort field that does not exist is an error, not SQL. For large results, a `RowStream` reads rows in batches instead of holding them all:
@@ -753,6 +755,8 @@ fun main() {
 7 Ada 2 none [2 x pen, 1 x ink]
 call first
 ```
+
+A mapper is a component: `wire` provides its generated class wherever the trait is asked for, so a service takes `any OrderMapper` and never names `OrderMapperImpl`.
 
 ## Transactions
 

@@ -1064,6 +1064,37 @@ that compares their dumps.
    (Fetch 13+, Produce 12+), KIP-890 txn v2, KIP-848, KIP-932, TLS and a
    secret on the cluster port (std/cluster: affects DB and cache too),
    mutual TLS, OAUTHBEARER.
+   17 Dec evening (same thread): produce() proposes each partition's
+   Append to its Raft group with `async` and awaits them together
+   (`PendingAppend`, `produced`), was one after another; Dovy-DB's
+   `writeTable` (memtable flush) now goes through the streaming
+   `TableWriter` (1 MiB writes, block cache warmed in `endBlock`); the
+   runtime's `dovy_rt_fiber_join` spins then `yield_thread`s while the
+   finished fiber's carrier leaves its stack (its fiber-yield loop took
+   LOCK 1.5M times a run). Rerun: 3 nodes 100 B 369k (57% of Kafka),
+   1 KiB 37k (32%), acks=1 346k (46%), consume 1.33M (81%, machine
+   variance: morning binary measures the same); 1 node 70/37/52/58%.
+   Left on 3 nodes: per-partition fdatasync (~14% CPU, one file per
+   group), thread wake-ups, copies (Raft log + DB WAL + table). Tools in
+   the thread: A/B one case with two binaries alternately (3M records),
+   perf from /usr/lib/linux-tools/*/perf, DOVY_RUNTIME_STATS=1 lock sites.
+   Owner (17 Dec 18:47Z): do not mention on the site or in docs that Dovy
+   loses to Kafka; the Kafka comparison chart and figures were taken off
+   dovy-stream.html, ecosystem.html and stream/docs/status.md (raw data
+   stays in bench/stream, bench/results). Perf against Kafka is this
+   lane's top priority; publish a comparison again only once it wins.
+   17 Dec 21Z: SharedLog (std/cluster/consensus/sharedlog.dovy): every
+   Raft group of a node in one file `<raft>/shared.log`, synced once per
+   round (RaftService dedupes DataSync by path), snapshots stay in
+   group-N/, old per-group logs migrate on first open; group erase goes
+   through `service.drop(g, erase = true)` (broker and cache no longer
+   delete group dirs themselves). Test run/raft_shared_log.dovy. A/B:
+   3 nodes 1 KiB +13%, 100 B within noise. LANE STOPPED here by the owner
+   (token budget, 17 Dec 20:54Z). Next when resumed: thread wake-ups
+   (futex ~20%: io threads for fsync, poller) and copies (Raft entry
+   bytes copied into the DB WAL and tables). Release/mixed conformance was
+   not run in full on this last round (only dev raft_* and the broker,
+   cache, db/cluster, db/replica suites): CI on main covers it.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
@@ -1466,8 +1497,12 @@ that compares their dumps.
    New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
    Then `test.network` (only loopback by default), `test.http` (rules answered in
    `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
-   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
-   as `K`, `phase` on `@On`, mappers in `wire`.
+   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Relations to and from composite-key rows (`by` names an `@Embedded` field;
+   `run/orm_composite_relations.dovy`; owned/@ManyToMany still refused). `@Filter` conditions checked against the migrations; `@On(phase = Phase.X)`
+   (`run/events_phases.dovy`). Mappers are components of `wire` (`run/mappers_wire.dovy`). Left for the ORM: `groupBy` keys typed as `K`
+   (tried 17 Dec: blocked on `fromValue<K>` inside a generic type's method, "expanded for each
+   type", and on inferring K from a typed-query lambda: the lambda gets no hint while K is
+   unknown).
 
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
    compilers: `import go "path"` for Go's standard library and for

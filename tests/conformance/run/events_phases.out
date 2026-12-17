@@ -1,0 +1,10 @@
+true
+committed: [log 1, mail 1, stock 1]
+orders 1
+true
+rolled back: [log 2, sorry 2]
+orders 1
+a handler run before the commit failed: no stock for order 13
+refused before the commit: [log 13, sorry 13]
+orders 1
+no transaction: [log 4, mail 4, stock 4]

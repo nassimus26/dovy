@@ -1,0 +1,8 @@
+1/1: [] null
+1/2: [fragile, gift] null
+2/1: [rush] 10
+fragile on 1/2 null
+rush on 2/1 10
+spare on 2/2 null
+false
+[spare]
