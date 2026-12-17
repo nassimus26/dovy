@@ -349,6 +349,7 @@ select id, name, addressStreet, addressCity, vip, credit, nickname from customer
 Ada: [10, 20]
 Alan: [5]</div></div>
 <p>Relations are declared on fields: <code>@HasMany(by = "customerId") orders: Rel&lt;List&lt;Order&gt;&gt;</code>, <code>@HasOne</code>, <code>@BelongsTo</code>, <code>@ManyToMany</code> and <code>@Embedded</code>. Which relations a query loads is tracked by the type checker, so reading a relation that was not loaded is a compile error.</p>
+<p>A key of several columns is an <code>@Embedded</code> value marked <code>@Id</code>: <code>@Id @Embedded key: LineKey</code> makes <code>Crud&lt;OrderLine, LineKey&gt;</code> read and write by every column of <code>LineKey</code>. A relation to such a row names in <code>by</code> an <code>@Embedded</code> field of the key's type on the side holding the other's key: the line has <code>@HasMany(by = "line") notes: Rel&lt;List&lt;LineNote&gt;&gt;</code>, the note <code>@Embedded line: LineKey</code> and <code>@BelongsTo(by = "line") owner: Rel&lt;OrderLine&gt;</code>, and both load in one query.</p>
 <h2 id="paging-and-streaming">Paging and streaming</h2>
 <p><code>Paging(page, size)</code> reads one page; a derived query can return a <code>Slice</code> (a page and whether there is a next one) or a <code>PageOf</code> (with the total count, which costs a <code>count</code> query). A <code>Sort</code> is checked against the row type when it runs, so a client-supplied sort field that does not exist is an error, not SQL. For large results, a <code>RowStream</code> reads rows in batches instead of holding them all:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql
@@ -778,6 +779,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 7 Ada 2 none [2 x pen, 1 x ink]
 call first</div></div>
+<p>A mapper is a component: <code>wire</code> provides its generated class wherever the trait is asked for, so a service takes <code>any OrderMapper</code> and never names <code>OrderMapperImpl</code>.</p>
 <h2 id="transactions">Transactions</h2>
 <p><code>@Transactional</code> on a method commits when it returns <code>Ok</code> and rolls back on <code>Err</code>. A transactional method called inside another joins it; <code>Propagation.Nested</code> makes a savepoint, <code>readOnly = true</code> refuses writes, and <code>Propagation.Mandatory</code> requires a transaction around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql

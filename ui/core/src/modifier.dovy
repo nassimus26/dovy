@@ -84,7 +84,7 @@ internal enum ModItem {
 }
 
 /// Styling, identity, focus and semantics of an element.
-pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
+pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier {
     pub static const NONE: Modifier = Modifier([])
 
     pub fun add(other: Modifier): Modifier {

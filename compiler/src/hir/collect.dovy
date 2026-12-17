@@ -1069,7 +1069,16 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         if not declare(file, tree, name, at) {
             return
         }
-        let written = parse("class $name {}\n")
+        var exposed: List<ExposedMember> = []
+        let block = exposedOf(tree, decl)
+        if block != null {
+            if block.problemAt >= 0 {
+                problem(file, tree, block.problemAt, block.problem)
+            } else {
+                exposed = block.members
+            }
+        }
+        let written = parse(viewTypeText(name, exposed))
         for node in written.nodes(0) {
             if written.kinds[node] == Kind.CLASS_DECL {
                 let id = self.pushAdt(file, written, node, AdtKind.Class, name)
@@ -1078,6 +1087,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                     names.declared[name] = Declared(visOf(tree, decl), file)
                 }
                 names.items[name] = Item(ADT, id)
+                // The name the code of an `expose { }` block makes the handle by.
+                names.items["__dovy_view_$name"] = Item(ADT, id)
                 viewTypes["${pkgs.pkgOf(file)} $name"] = id
                 program.generated.add(written)
                 return

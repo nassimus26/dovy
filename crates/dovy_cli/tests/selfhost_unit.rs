@@ -2797,6 +2797,11 @@ fn dovyc_manages_migrations_as_dovy_does() {
         ),
         ("done: Bool)", "done: Bool, due: Int)", "`Todo` has a field `due`, which the table `todos` has not"),
         ("@Table(\"todos\")", "@Table(\"tasks\")", "`Todo` is mapped to the table `tasks`, which no migration creates"),
+        (
+            "@Table(\"todos\")",
+            "@Filter(\"open\", \"doen = false\")\n@Table(\"todos\")",
+            "the condition of `@Filter` on `Todo`, `doen = false`: the table `todos` has no column `doen`; did you mean `done`?",
+        ),
     ] {
         let changed = TODOS.replace(from, to);
         assert_ne!(changed, TODOS);

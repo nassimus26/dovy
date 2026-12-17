@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// When a handler runs for an event published inside a transaction
+// (chapters 24.6 and 24.9): `@On(phase = ...)` picks after the commit
+// (the default), just before it (inside: its failure rolls it back),
+// after a rollback, or after either.
+
+import sql
+import sql.{Migration, DbError, DbErrorKind}
+import events
+import events.{On, Phase}
+import sync.{CopyOnWriteList}
+
+value OrderPlaced(pub id: Int)
+
+lazy let seen: CopyOnWriteList<String> = CopyOnWriteList<String>()
+
+@On
+fun mail(e: OrderPlaced) {
+    seen.add("mail ${e.id}")
+}
+
+// Runs inside the transaction, before it commits: its failure rolls it
+// back.
+@On(phase = Phase.BeforeCommit)
+fun stock(e: OrderPlaced) {
+    if e.id == 13 {
+        fail("no stock for order 13")
+    }
+    seen.add("stock ${e.id}")
+}
+
+@On(phase = Phase.AfterRollback)
+fun apologize(e: OrderPlaced) {
+    seen.add("sorry ${e.id}")
+}
+
+@On(phase = Phase.AfterCompletion)
+fun log(e: OrderPlaced) {
+    seen.add("log ${e.id}")
+}
+
+fun place(store: sql.Database, id: Int, refuse: Bool): Result<Unit> = store.transaction {
+    store.execute("insert into orders (id) values (?)", [sql.toValue(id)])?
+    events.publish(OrderPlaced(id))
+    if refuse {
+        return Err(DbError(DbErrorKind.Constraint, "refused"))
+    }
+    Ok(())
+}
+
+fun settle(scope: TaskScope, label: String) {
+    scope.join()
+    print("$label: ${seen.snapshot().sorted()}")
+    seen.clear()
+}
+
+fun counts(store: sql.Database): String = "orders ${sql.number(store, "select count(*) from orders", []).ok()}"
+
+fun main(): Result<Unit> {
+    let store = sql.memory()
+    store.apply([Migration("0001.sql", "create table orders (id integer primary key)")])?
+    let a = TaskScope()
+    a.within {
+        print(place(store, 1, false).ok() != null)
+    }
+    settle(a, "committed")
+    print(counts(store))
+    let b = TaskScope()
+    b.within {
+        print(place(store, 2, true).ok() == null)
+    }
+    settle(b, "rolled back")
+    print(counts(store))
+    // A before-commit handler that fails rolls the transaction back.
+    let c = TaskScope()
+    c.within {
+        match place(store, 13, false) {
+            Ok(_) -> print("committed?")
+            Err(e) -> print(e.message)
+        }
+    }
+    settle(c, "refused before the commit")
+    print(counts(store))
+    // Outside a transaction every handler but those of a rollback runs.
+    let d = TaskScope()
+    d.within {
+        events.publish(OrderPlaced(4))
+    }
+    settle(d, "no transaction")
+    return Ok(())
+}

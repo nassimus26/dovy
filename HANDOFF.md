@@ -1205,8 +1205,19 @@ that compares their dumps.
    `ui = { path = "../dovy/ui/core" }`; the tutorials test symlinks the
    repo as `dovy` beside them. A `@View` with 4+ params no longer warns
    about the generated args tuple (`in_generated_code` / `inGeneratedCode`).
-   Left, in order: `ref`/`key` taken by every @View (hidden params, like
-   `__dovy_site`), `expose { }`, the
+   `expose { }` (30.2) done in both compilers: collect.rs `exposed_of`/
+   `view_type_text`/`exposed_body` and compiler/src/hir/expose.dovy make
+   the class `F` with closure fields, and the `$body` is re-parsed with
+   the block opened and `__expose(__dovy_view_F(...))` at its end;
+   prelude `ViewHandle`, `ViewType.fromHandle`, `__exposing`; ui Scope
+   keeps the handle, `Handle.view<F>()`. Tests: run/view_expose,
+   errors/view_expose, query_test.
+   `modifier`/`key`/`ref` on every @View: wrap.rs / wrap.dovy add them
+   (VIEW_PARAMS, defaults prelude `__noView*`, `__withView` sets
+   `__viewArgs`); checker skips them for trailing lambdas; ui
+   `rootModsOf`, `Window.rootMods` given to the first element emitted at
+   the component's level. Test run/view_params, components_test.
+   Left, in order: a group element for components with several roots, the
    compile-time checks of 30.11 (M2 rest), `provide(theme)` restyling a
    subtree (paint reads the window's theme only), Wayland, AT-SPI / UI
    Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
@@ -1490,8 +1501,12 @@ that compares their dumps.
    New `math.Random` (xoshiro256**, `run/math_random.dovy`; runtime op 56 = entropy).
    Then `test.network` (only loopback by default), `test.http` (rules answered in
    `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
-   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Left for the ORM, in order: relations to or from a composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
-   as `K`, `phase` on `@On`, mappers in `wire`.
+   `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Relations to and from composite-key rows (`by` names an `@Embedded` field;
+   `run/orm_composite_relations.dovy`; owned/@ManyToMany still refused). `@Filter` conditions checked against the migrations; `@On(phase = Phase.X)`
+   (`run/events_phases.dovy`). Mappers are components of `wire` (`run/mappers_wire.dovy`). Left for the ORM: `groupBy` keys typed as `K`
+   (tried 17 Dec: blocked on `fromValue<K>` inside a generic type's method, "expanded for each
+   type", and on inferring K from a typed-query lambda: the lambda gets no hint while K is
+   unknown).
 
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
    compilers: `import go "path"` for Go's standard library and for

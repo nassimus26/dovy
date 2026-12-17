@@ -621,7 +621,7 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
         // and the next call on this connection would join it and commit it.
         // Events published inside wait for the commit (24.9).
         let held = events.Held()
-        let caught = catchFailure { events.holding(held) { body() } }
+        let caught = catchFailure { events.holding(held) { withBeforeCommit(held, body) } }
         depth = 0
         let out = match caught {
             Ok(r) -> r
@@ -684,6 +684,21 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             d.execute("update dovy_fences set token = ? where name = ?", [SqlValue.Integer(f.token), SqlValue.Text(f.name)])?
         }
         return Ok(Unit)
+    }
+
+    // `body`, then, when it succeeded, the handlers of `Phase.BeforeCommit`
+    // for the events it published, still inside: their failure rolls the
+    // transaction back.
+    fun withBeforeCommit<R>(held: events.Held, body: () -> Result<R>): Result<R> {
+        let r = body()
+        if r.ok() == null {
+            return r
+        }
+        let failed = events.beforeCommit(held)
+        if failed != null {
+            return Err(DbError(DbErrorKind.Driver, "a handler run before the commit failed: ${failed.message}"))
+        }
+        return r
     }
 
     // Run `action` once the outermost transaction open commits, outside

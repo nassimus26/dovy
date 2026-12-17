@@ -3,7 +3,8 @@
 
 // What relations refuse at compile time (chapter 24.6): @Load paths that
 // name no relation, a relation of the wrong type or by a missing key, and
-// a relation read from a parameter not marked @Loaded.
+// a relation read from a parameter not marked @Loaded, and a composite
+// key reached by one column.
 
 import sql
 import sql.{Crud, Rel}
@@ -35,6 +36,18 @@ value Store(@Id id: Int, @HasMany(by = "storeId") books: Rel<List<Book>> = Rel()
 
 @Repository
 trait StoreRepo : Crud<Store, Int> {
+}
+
+value ShelfKey(aisle: Int, slot: Int)
+
+@Table("bays")
+value Bay(@Id @Embedded key: ShelfKey, @HasMany(by = "aisle") parts: Rel<List<Part>> = Rel())
+
+@Table("parts")
+value Part(@Id id: Int, aisle: Int, slot: Int)
+
+@Repository
+trait BayRepo : Crud<Bay, ShelfKey> {
 }
 
 fun count(a: Author): Int = a.books.value.count
