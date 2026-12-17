@@ -86,7 +86,7 @@ fun main(): Result<Unit> {
         }
         let (x, next) = windows(ids, starts)
         let l = crossEntropy(model.forward(x).reshaped([batch * LENGTH, VOCAB]), next)
-        model.backward(l.grad.reshaped([batch, LENGTH, VOCAB]))
+        model.backwardParameters(l.grad.reshaped([batch, LENGTH, VOCAB]))
         clipGradients(parameters, f32(1))
         optimizer.step()
         times.add(started.elapsed().toSeconds() * 1000.0)

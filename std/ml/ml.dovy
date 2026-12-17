@@ -41,6 +41,13 @@ pub trait Layer {
     // From the gradient of the output, the gradient of the input; the
     // parameters' gradients grow by theirs.
     fun backward(grad: Tensor<f32>): Tensor<f32>
+    // `backward` when nothing needs the input's gradient, as for a
+    // model's input: the parameters' gradients only. Layers whose input
+    // gradient costs a product (`Linear`, `Conv2d`) skip it, as PyTorch
+    // skips the gradient of a tensor that does not require one.
+    fun backwardParameters(grad: Tensor<f32>) {
+        _ = backward(grad)
+    }
     // The parameters with their names, as checkpoints store them:
     // `weight`, `bias`, and `0.weight` for the first layer of a
     // `Sequential`, as PyTorch names them.
@@ -91,7 +98,7 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         shape = x.shape
         input = if x.rank == 2 { x } else { x.reshaped([-1, inputs]) }
-        let y = product(input, weight.value.t, precision) + bias.value
+        let y = if precision == Precision.F32 { input.matmulAdd(weight.value.t, bias.value) } else { product(input, weight.value.t, precision) + bias.value }
         if x.rank == 2 {
             return y
         }
@@ -106,6 +113,12 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
         bias.accumulate(g.sum(0))
         let dx = product(g, weight.value, precision)
         return if shape.count == 2 { dx } else { dx.reshaped(shape) }
+    }
+
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
+        weight.accumulate(product(g.t, input, precision))
+        bias.accumulate(g.sum(0))
     }
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
@@ -182,6 +195,20 @@ pub class Sequential(layers: List<any Layer>) : Layer {
             i -= 1
         }
         return g
+    }
+
+    // The layers' gradients, back to the first one, whose input gradient
+    // is not computed.
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        var g = grad
+        var i = layers.count - 1
+        while i > 0 {
+            g = layers[i].backward(g)
+            i -= 1
+        }
+        if layers.count > 0 {
+            layers[0].backwardParameters(g)
+        }
     }
 
     pub fun named(): List<(String, Parameter)> {
