@@ -1292,8 +1292,24 @@ that compares their dumps.
    anywhere at the top level of a loop body (a stop flag carried through
    the loop); tests run/autodiff_statements, errors/autodiff_statements.
    perf works in the container (`apt-get install linux-tools-generic`,
-   binary under /usr/lib/linux-tools/*/perf). Left, in order: CNN's
-   skinny products, LayerNorm backward temporaries, loops/`var`s inside
+   binary under /usr/lib/linux-tools/*/perf). Then: `dotProducts`
+   (tensor.dovy) for long-k products whose rows of `a` and columns of
+   `b` run along k (weight gradients `g @ x.t`, Linear forward), k in
+   fixed groups of 4096 summed in order so results do not depend on the
+   worker count; `gemmColumns` splits a packed product with fewer row
+   slivers than workers by columns (each task packs its own panels):
+   CNN step -31%, LM unchanged (splitting by columns whenever n >= m
+   made LM 4% slower: not kept). Multi-node training:
+   `ml.cluster.DataParallel` (std/ml/cluster/trainer.dovy, module
+   `ml.cluster`, listed in stdlib.rs and driver/stdlib.dovy), trait
+   `ml.Optimizer` (stateTensors/restoreState on SGD and Adam),
+   `ml.checkedState`/`applyState`/`stateTensorsOf`; test
+   run/ml_data_parallel (crash, restart, checkpoint, resume; same output
+   from dovyc). A remote block cannot capture function values, and the
+   types it captures or returns must be imported in its file (generated
+   task text names them unqualified). Left, in order: all-reduce between
+   workers instead of gathering on the caller, buffers (BatchNorm stats)
+   from workers, LayerNorm backward temporaries, loops/`var`s inside
    branches of @Differentiable code, MLIR and fusion, the `gpu` package
    with CUDA and Metal, genta.
 
