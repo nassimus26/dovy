@@ -114,6 +114,8 @@ The flake in [nassimus26/dovy-packages](https://github.com/nassimus26/dovy-packa
 
 ### Container images
 
+**Every build of Dovy and of its products runs on the smallest Linux image.** Built on musl, `dovy`, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build are fully static: they run on Alpine, or on an empty image (`FROM scratch`) that holds nothing but the program.
+
 Every release, from 0.3.0, is published as container images for linux/amd64 and linux/arm64. They are OCI images, so Docker, Podman, containerd and Kubernetes all run them, and each is on three registries under the same name:
 
 | Registry | Prefix |
