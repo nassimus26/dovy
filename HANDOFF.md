@@ -1217,11 +1217,13 @@ that compares their dumps.
    `__viewArgs`); checker skips them for trailing lambdas; ui
    `rootModsOf`, `Window.rootMods` given to the first element emitted at
    the component's level. Test run/view_params, components_test.
+   `provide(Theme.x) { }` restyles its subtree: emit records the provided
+   State per element (`elTheme`), paint sets `paintTheme`.
    30.11 loop keys: check.rs `check_keyed`/`loop_walk`, checker.dovy
    `checkKeyed`/`loopWalk` (errors/view_key).
    Left, in order: a group element for components with several roots, the
-   other compile-time checks of 30.11 (M2 rest), `provide(theme)` restyling a
-   subtree (paint reads the window's theme only), Wayland, AT-SPI / UI
+   other compile-time checks of 30.11 (M2 rest: `ambient<T>()` against its
+   providers, child modifiers typed by their parent), Wayland, AT-SPI / UI
    Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
    publishing `ui`/`uishell` where users get them without a clone, then
    GPU rendering (needs hardware the cloud lacks).
