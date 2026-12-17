@@ -8,6 +8,7 @@
 internal fun win(): Window = currentWindow.get() ?? fail("a component is called outside a window")
 
 /// A run of text.
+@Component
 pub fun Text(
     text: String,
     style: Type = Type.Body,
@@ -28,6 +29,7 @@ pub fun Text(
 }
 
 /// A button that runs `onClick` when pressed by pointer, touch or keys.
+@Component
 pub fun Button(
     label: String,
     enabled: Bool = true,
@@ -53,6 +55,7 @@ pub fun Button(
 /// A text field bound two ways to `value`: typing writes the state, and
 /// writing the state shows in the field. Enter runs `onSubmit` when one
 /// is given.
+@Component
 pub fun TextField(
     value: State<String>,
     label: String,
@@ -67,6 +70,7 @@ pub fun TextField(
 
 /// A text field of several lines, `rows` of them shown: Enter starts a
 /// new line, long lines wrap, and the arrows move by line.
+@Component
 pub fun TextArea(
     value: State<String>,
     label: String,
@@ -82,6 +86,7 @@ pub fun TextArea(
 
 /// A text field whose text is not shown, and is never readable through a
 /// found handle (30.10).
+@Component
 pub fun SecureField(
     value: State<String>,
     label: String,
@@ -117,6 +122,7 @@ internal fun field(
 }
 
 /// A checkbox bound two ways to `value`.
+@Component
 pub fun Checkbox(
     value: State<Bool>,
     label: String,
@@ -167,6 +173,7 @@ internal fun line(
 }
 
 /// Children side by side; arrows Left and Right move focus along it.
+@Component
 pub fun Row(
     gap: Dp = 0.dp,
     align: Align = Align.Start,
@@ -178,6 +185,7 @@ pub fun Row(
 }
 
 /// Children one under the other; arrows Up and Down move focus along it.
+@Component
 pub fun Column(
     gap: Dp = 0.dp,
     align: Align = Align.Start,
@@ -189,6 +197,7 @@ pub fun Column(
 }
 
 /// Children on top of each other, the last on top.
+@Component
 pub fun Stack(
     align: Align = Align.Start,
     modifier: Modifier = Modifier.NONE,
@@ -199,6 +208,7 @@ pub fun Stack(
 }
 
 /// Children left to right, wrapping into lines.
+@Component
 pub fun Flow(
     gap: Dp = 0.dp,
     modifier: Modifier = Modifier.NONE,
@@ -209,12 +219,14 @@ pub fun Flow(
 }
 
 /// A container with no layout of its own: its children are stacked.
+@Component
 pub fun Box(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0, content: () -> Unit) {
     line(K_BOX, 0.dp, Align.Start, modifier, site, content)
 }
 
 /// Children in columns of fixed, fraction or automatic size; arrows move
 /// focus by row and column.
+@Component
 pub fun Grid(
     columns: List<Track>,
     gap: Dp = 0.dp,
@@ -239,6 +251,7 @@ pub fun Grid(
 }
 
 /// Content larger than the space given, scrolled.
+@Component
 pub fun Scroll(
     vertical: Bool = true,
     modifier: Modifier = Modifier.NONE,
@@ -258,6 +271,7 @@ pub fun Scroll(
 }
 
 /// Two panes sharing the space by `ratio`.
+@Component
 pub fun Split(
     ratio: f32 = 0.5,
     vertical: Bool = false,
@@ -331,6 +345,7 @@ pub fun Adaptive(
 /// A modal surface (30.9): it traps focus, so Tab cycles inside it and
 /// nothing behind it can be reached, and gives focus back to what opened
 /// it when it closes. Escape calls `onDismiss`.
+@Component
 pub fun Dialog(
     title: String,
     onDismiss: () -> Unit,

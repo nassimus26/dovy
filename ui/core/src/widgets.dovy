@@ -58,6 +58,7 @@ internal fun decor(style: u8, label: String, modifier: Modifier, site: Int): Con
 /// A surface that groups content: the theme's paper colour, rounded
 /// corners, a thin border and `padding` inside. `elevated` lifts it with
 /// a shadow instead of the border.
+@Component
 pub fun Card(
     padding: Dp = Dp(16),
     gap: Dp = Dp(8),
@@ -70,27 +71,31 @@ pub fun Card(
     let pal = w.palette()
     var look = Modifier.background(pal.paper) + Modifier.corner(12.dp) + Modifier.padding(padding)
     look = look + (if elevated then Modifier.elevation(4.dp) else Modifier.border(1.dp, pal.surface))
-    line(K_COLUMN, gap, Align.Start, look + Modifier.role(Role.Group) + modifier, site, content)
+    line(K_COLUMN, gap, Align.Start, look + Modifier.role(Role.Group) + Modifier.component("Card") + modifier, site, content)
 }
 
 /// A thin line between groups of content, across its container.
+@Component
 pub fun Divider(vertical: Bool = false, modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0) {
     let p = decor(C_DIVIDER_LINE, "", modifier, site)
     p.flagged = vertical
 }
 
 /// A small count or word on a coloured pill, such as unread messages.
+@Component
 pub fun Badge(text: String, modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0) {
     decor(C_BADGE, text, modifier, site)
 }
 
 /// A person's initials in a circle of `size`, coloured from the name.
+@Component
 pub fun Avatar(name: String, size: Dp = Dp(40), modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0) {
     let p = decor(C_AVATAR, name, Modifier.role(Role.Image) + modifier, site)
     p.fixed = f64(size.v)
 }
 
 /// Shows that work is going on, for as long as it is in the tree.
+@Component
 pub fun Spinner(label: String = "Loading", size: Dp = Dp(24), modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0) {
     let p = decor(C_SPINNER, label, Modifier.role(Role.ProgressBar) + modifier, site)
     p.fixed = f64(size.v)
@@ -99,6 +104,7 @@ pub fun Spinner(label: String = "Loading", size: Dp = Dp(24), modifier: Modifier
 /// An icon of `size`, in the text colour unless `color` is given. With a
 /// `label` it is an image for assistive technology; without one it is
 /// decoration.
+@Component
 pub fun Icon(
     icon: Icons,
     size: Dp = Dp(20),
@@ -116,6 +122,7 @@ pub fun Icon(
 
 /// A picture: `image` scaled to the box (its own size unless the
 /// modifier gives one), smoothly, keeping its proportions when `fit`.
+@Component
 pub fun Picture(
     image: Image,
     label: String,

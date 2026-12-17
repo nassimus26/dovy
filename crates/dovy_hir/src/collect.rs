@@ -2448,16 +2448,16 @@ fn declare_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind) -> Op
     Some(id)
 }
 
-/// A `@View` function `F` declares a handle type `F` too (chapter 30.2):
+/// A `@View` function `F` declares a handle type `F` too (chapter 30.2),
+/// and so does a built-in component marked `@Component`:
 /// a class without fields, named in type positions (`byType<F>()`,
 /// `ref<F>()`) while `F` in a value position stays the function. It is
 /// declared with the types, so a signature may name it before the
 /// function is declared.
 fn declare_view_type(cx: &mut Cx, file: usize, decl: &SyntaxNode, adts: &mut Vec<AdtSyntax>) {
-    let view = decl
-        .children()
-        .filter(|n| n.kind() == ANNOTATION)
-        .any(|a| a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "View"));
+    let view = decl.children().filter(|n| n.kind() == ANNOTATION).any(|a| {
+        a.children().find(|n| n.kind() == PATH).is_some_and(|p| p.text() == "View" || p.text() == "Component")
+    });
     if !view || child(decl, RECEIVER).is_some() {
         return;
     }

@@ -1158,9 +1158,11 @@ that compares their dumps.
    in a type position resolves to the class (test
    run/view_handle_type.dovy). ui: `byType<T>()` = byView(T.name),
    `ref<T>()` + `Modifier.ref(r)` (uses the element's id). Built-ins
-   (TextField...) are not @View, so `ref<TextField>()` does not resolve yet.
+   are marked `@Component` (a marker annotation both compilers also
+   recognise), and `byType<TextField>()` matches them by kind/style or the
+   `Modifier.component` tag (query.dovy `isBuiltin`).
    Left, in order: `ref`/`key` taken by every @View (hidden params, like
-   `__dovy_site`), `expose { }`, handle types for built-ins, the
+   `__dovy_site`), `expose { }`, the
    compile-time checks of 30.11 (M2 rest), Wayland, AT-SPI / UI
    Automation, the macOS shell, complex-script shaping (HarfBuzz-like),
    DatePicker and navigation widgets, docs/tutorial refresh, then

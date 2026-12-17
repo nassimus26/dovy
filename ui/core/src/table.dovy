@@ -21,6 +21,7 @@ pub class TableColumn<T>(
 
 /// Rows of `rows` under `columns`. `selected` holds the key of the chosen
 /// row, if any; `onOpen` runs on Enter or a click on the chosen row.
+@Component
 pub fun DataTable<T, K: Hash>(
     rows: List<T>,
     columns: List<TableColumn<T>>,
@@ -46,7 +47,7 @@ pub fun DataTable<T, K: Hash>(
         }
     }
     let first = if columns.isEmpty then null else columns[0].text
-    line(K_COLUMN, 0.dp, Align.Stretch, Modifier.role(Role.Table) + Modifier.label(label) + modifier, site, {
+    line(K_COLUMN, 0.dp, Align.Stretch, Modifier.role(Role.Table) + Modifier.label(label) + Modifier.component("DataTable") + modifier, site, {
         // The header.
         Grid(columns = tracks, gap = 16.dp, modifier = Modifier.role(Role.Row) + Modifier.paddingXY(12.dp, 0.dp)) {
             for (i, c) in columns.indexed() {
