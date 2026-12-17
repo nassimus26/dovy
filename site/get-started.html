@@ -102,7 +102,7 @@ sudo dnf install dovy</code></pre></div>
           <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
           <p class="how"><strong>Nix</strong><span>flake, Linux and macOS</span></p>
           <div class="code-card small"><pre><code class="sh">nix profile install github:nassimus26/dovy-packages</code></pre></div>
-          <p class="how"><strong>Containers</strong><span>Docker or Podman, amd64 and arm64, <a href="#images">every image</a></span></p>
+          <p class="how"><strong>Containers</strong><span>Docker or Podman, amd64 and arm64, <a href="#containers">every image</a></span></p>
           <div class="code-card small"><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
           <p class="how-note">x86-64 and Arm, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10). <code>dovy</code> links programs with <code>gcc</code> or <code>clang</code>.</p>
         </div>
@@ -120,23 +120,37 @@ scoop install dovy</code></pre></div>
         <div class="code-card small"><pre><code class="sh">dovy new hello
 cd hello
 dovy run</code></pre></div>
-        <h3 id="images">Container images</h3>
-        <p><strong>Every build of Dovy and of its products runs on the smallest Linux image.</strong> Built on musl, <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build are fully static: they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing but the program.</p>
-        <p>Each release, from 0.3.0, is published as container images for linux/amd64 and linux/arm64 on the GitHub Container Registry, Quay.io and Docker Hub, under the same names: replace <code>ghcr.io</code> with <code>quay.io</code> or <code>docker.io</code>. They run with Docker, Podman or any OCI runtime. The servers are static programs on an empty image: no shell, no packages, nothing to patch but the server.</p>
-        <ul class="reading images">
-          <li><code>ghcr.io/nassimus26/dovy</code><span>The <code>dovy</code> command and the C toolchain it links with, on Debian</span></li>
-          <li><code>ghcr.io/nassimus26/dovy:alpine</code><span>The same on Alpine; the programs it builds are static, ready for <code>FROM scratch</code></span></li>
-          <li><code>ghcr.io/nassimus26/dovy-db</code><span>Dovy-DB, for PostgreSQL clients on port 5432, alone or as a cluster</span></li>
-          <li><code>ghcr.io/nassimus26/dovy-cache</code><span>Dovy-Cache, for Redis clients on port 6379</span></li>
-          <li><code>ghcr.io/nassimus26/dovy-stream</code><span>Dovy-Stream, for Kafka clients on port 9092</span></li>
-        </ul>
-        <div class="code-card small"><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db</code></pre></div>
-        <p>Tags: <code>latest</code> and each version, such as <code>0.3.0</code> (<code>0.3.0-alpine</code> for the Alpine toolchain). Options, registries and clusters are on the <a href="docs/25-container-images.html">Container images</a> page.</p>
         <p>Every way to install, the editor plugins and direct downloads are on the <a href="docs/24-tools-and-plugins.html">download page</a>.</p>
         <p>The <a href="tutorials/index.html">tutorials</a> take you from your first program to concurrency, AI and user interfaces in fifteen short lessons, and the <a href="docs/index.html">documentation</a> covers the tools, the build and the guides.</p>
         <p><a href="https://github.com/nassimus26/dovy/blob/main/docs/01-getting-started.md">Getting started</a> covers building from source (Rust 1.97 or newer), checking, cross-platform targets and the debugger.</p>
       </div>
-      <div>
+      <div class="containers">
+        <h2 id="containers">Containers</h2>
+        <p class="images-lede" id="images"><strong>The smallest Linux image.</strong> Dovy and every product are static programs: they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing else.</p>
+        <div class="seg reg-tabs" role="group" aria-label="Registry"><button type="button" data-reg="ghcr" aria-pressed="true">GitHub</button><button type="button" data-reg="quay" aria-pressed="false">Quay.io</button><button type="button" data-reg="docker" aria-pressed="false">Docker Hub</button></div>
+        <div class="table-wrap"><table class="images"><thead><tr><th>Image</th><th>What it is</th><th>Port</th></tr></thead><tbody>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy</code></td><td>The toolchain, on Debian</td><td>&mdash;</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy:alpine</code></td><td>The toolchain on Alpine; builds static programs</td><td>&mdash;</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-db</code></td><td>Dovy-DB, PostgreSQL protocol</td><td>5432</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-cache</code></td><td>Dovy-Cache, Redis protocol</td><td>6379</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-stream</code></td><td>Dovy-Stream, Kafka protocol</td><td>9092</td></tr>
+        </tbody></table></div>
+        <p class="how"><strong>Dovy-DB</strong><span>PostgreSQL clients, data in a volume</span></p>
+        <div class="code-card small" data-reg="ghcr"><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db</code></pre></div>
+        <div class="code-card small" data-reg="quay" hidden><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data quay.io/nassimus26/dovy-db</code></pre></div>
+        <div class="code-card small" data-reg="docker" hidden><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data docker.io/nassimus26/dovy-db</code></pre></div>
+        <p class="how"><strong>Dovy-Cache</strong><span>Redis clients</span></p>
+        <div class="code-card small" data-reg="ghcr"><pre><code class="sh">docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache --bind 0.0.0.0 --requirepass secret</code></pre></div>
+        <div class="code-card small" data-reg="quay" hidden><pre><code class="sh">docker run -d -p 6379:6379 quay.io/nassimus26/dovy-cache --bind 0.0.0.0 --requirepass secret</code></pre></div>
+        <div class="code-card small" data-reg="docker" hidden><pre><code class="sh">docker run -d -p 6379:6379 docker.io/nassimus26/dovy-cache --bind 0.0.0.0 --requirepass secret</code></pre></div>
+        <p class="how"><strong>Dovy-Stream</strong><span>Kafka clients, data in a volume</span></p>
+        <div class="code-card small" data-reg="ghcr"><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream</code></pre></div>
+        <div class="code-card small" data-reg="quay" hidden><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data quay.io/nassimus26/dovy-stream</code></pre></div>
+        <div class="code-card small" data-reg="docker" hidden><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data docker.io/nassimus26/dovy-stream</code></pre></div>
+        <p class="how-note">linux/amd64 and linux/arm64, from 0.3.0; tags <code>latest</code> and each version. Options, clusters and your own program on an empty image: <a href="docs/25-container-images.html">Container images</a>.</p>
+      </div>
+    </div>
+    <div class="wrap read-more">
         <h2>Read more</h2>
         <ul class="reading">
           <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/00-tour.md">A tour of Dovy</a><span>The language in fifteen minutes</span></li>
@@ -152,7 +166,6 @@ dovy run</code></pre></div>
           <li><a href="docs/20-cross-platform.html">Cross-platform</a><span>One codebase, a native executable for every target</span></li>
           <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">Roadmap and status</a><span>What works today, what is being finished, and what comes next</span></li>
         </ul>
-      </div>
     </div>
   </section>
 </main>
