@@ -140,85 +140,101 @@ Define a model's layers, then train it
 with Adam, in a dozen lines.
 
 30
-00:01:54,268 --> 00:02:03,206
+00:01:54,268 --> 00:02:03,400
 Train one model across a cluster of
-machines: each node trains on its share of
-the batch, and the gradients are gathered.
-Same losses as one machine.
+machines. If a node is lost, its work runs
+again on the others, new nodes join, and
+checkpoints resume the run.
 
 31
-00:02:04,106 --> 00:02:05,374
+00:02:04,300 --> 00:02:05,568
 Build web APIs.
 
 32
-00:02:05,539 --> 00:02:09,271
+00:02:05,733 --> 00:02:09,465
 Dovy checks SQL against your schema at
 compile time.
 
 33
-00:02:10,159 --> 00:02:14,072
+00:02:10,353 --> 00:02:14,266
 And the screen your customer sees? Here's
-the design for Dovy-UI.
+Dovy-UI.
 
 34
-00:02:14,302 --> 00:02:19,389
+00:02:14,496 --> 00:02:19,583
 One interface adapts to desktop and
 mobile, and reaches the browser through
 WebAssembly.
 
 35
-00:02:20,189 --> 00:02:28,507
+00:02:20,383 --> 00:02:28,701
 Around the language, a whole ecosystem is
 written in Dovy: a database, a cache,
 event streaming, AI, and user interfaces.
 
 36
-00:02:29,407 --> 00:02:35,465
+00:02:29,951 --> 00:02:45,834
+Dovy-DB puts tables, documents, vectors,
+graphs and time series in one transaction,
+across a self-balancing cluster. To keep a
+table or a view in sync across databases,
+add one simple annotation, and Dovy
+handles everything for you.
+
+37
+00:02:47,084 --> 00:02:55,937
+Dovy's cryptography is already
+post-quantum: ML-KEM and ML-DSA, and TLS
+prefers the post-quantum hybrid by
+default.
+
+38
+00:02:56,837 --> 00:03:02,895
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
-37
-00:02:36,157 --> 00:02:42,424
+39
+00:03:03,587 --> 00:03:09,854
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
-38
-00:02:43,282 --> 00:02:48,692
+40
+00:03:10,712 --> 00:03:16,122
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
-39
-00:02:49,224 --> 00:02:51,441
+41
+00:03:16,654 --> 00:03:18,871
 AI can write the next thousand lines.
 
-40
-00:02:51,821 --> 00:02:53,803
+42
+00:03:19,251 --> 00:03:21,233
 Your team still owns every one of them.
 
-41
-00:02:54,541 --> 00:03:05,955
+43
+00:03:21,971 --> 00:03:33,386
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
-42
-00:03:07,205 --> 00:03:15,395
+44
+00:03:34,636 --> 00:03:42,826
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
-43
-00:03:16,462 --> 00:03:18,488
+45
+00:03:43,893 --> 00:03:45,919
 Readable code. Native speed.
 
-44
-00:03:18,695 --> 00:03:19,899
+46
+00:03:46,126 --> 00:03:47,329
 Large ecosystem.
 
-45
-00:03:20,688 --> 00:03:21,668
+47
+00:03:48,119 --> 00:03:49,099
 Try Dovy.
 

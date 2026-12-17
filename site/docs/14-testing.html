@@ -285,6 +285,19 @@ test "a hold lapses after 15 minutes" {
 }</code></pre></div>
 <div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy test</span>
 test result: ok. 5 passed, 0 failed</div></div>
+<p>Each test also has <code>test</code>, its own set of fakes. <code>test.clock</code> is a <code>TestClock</code> already in place for the whole test, from the first time the test asks for it, so <code>let clock = test.clock</code> at the top does what <code>TestClock().run { }</code> does without the block; <code>test.realClock()</code> puts the real one back. A test that never asks keeps the real clock. With <code>import sql.{database, conflict}</code>, <code>test.database()</code> gives the test a database of its own, in memory, with the project's migrations applied, and <code>test.conflict(db)</code> makes the next write through it fail with a conflict, so the code that retries or reports it is tested:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "a lapsed hold frees the stock" {
+    let clock = test.clock
+    let db = test.database()
+    // ... hold stock, then:
+    clock.advance(16min)
+}</code></pre></div>
+<p><code>test.env</code> changes the environment the test sees: <code>set</code>, <code>remove</code> and <code>clear</code> hide the process's variables from <code>os.env</code>, configuration sources and the programs the test starts, for this test alone. <code>test.random(seed = 42)</code> makes the test's randomness repeat: <code>math.Random()</code> without a seed, <code>Uuid.v4()</code> and <code>Uuid.v7()</code> draw from one sequence started by the seed (and <code>crypto.random</code> too with <code>crypto = true</code>), so a test that fails fails the same way next time:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">test "the port comes from the environment" {
+    test.env.set("PORT", "9090")
+    test.random(seed = 42)
+    assert loadSettings().port == 9090
+}</code></pre></div>
 <h2 id="running-a-subset">Running a subset</h2>
 <p>A name on the command line runs the tests whose names contain it, which is how an editor runs the test under the cursor:</p>
 <div class="code-card"><div class="code-out"><span class="prompt">shop $ dovy test lapses</span>

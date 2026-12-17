@@ -105,6 +105,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("math", "math/constants.dovy", include_str!("../../../std/math/constants.dovy")),
     ("math", "math/decimal.dovy", include_str!("../../../std/math/decimal.dovy")),
     ("math", "math/dtw.dovy", include_str!("../../../std/math/dtw.dovy")),
+    ("math", "math/random.dovy", include_str!("../../../std/math/random.dovy")),
     ("math.diff", "math/diff.dovy", include_str!("../../../std/math/diff.dovy")),
     ("cache", "cache/cache.dovy", include_str!("../../../std/cache/cache.dovy")),
     ("events", "events/events.dovy", include_str!("../../../std/events/events.dovy")),

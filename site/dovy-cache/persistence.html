@@ -91,6 +91,10 @@
 <li><a href="api-reference.html">API reference</a></li>
 <li><a href="status.html">Status</a></li>
 </ul>
+<p class="side-group">More</p>
+<ul>
+<li><a href="operations.html">Operations</a></li>
+</ul>
 <p class="side-group">Ecosystem products</p>
 <ul>
 <li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
@@ -121,9 +125,17 @@
 <p>A single server keeps its data on disk the same way, as a cluster of one:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-cache --port 6379 --node-id 1 --cluster 127.0.0.1:7379 --nodes 1 --replicas 1 --dir /var/lib/dovy-cache</code></pre></div>
 <p>Every write is then synced to disk before it is acknowledged, like Redis's <code>appendfsync always</code>. Started without <code>--node-id</code>, a server keeps its data in memory only.</p>
+<h2 id="when-writes-reach-the-disk">When writes reach the disk</h2>
+<p><code>--appendfsync</code> chooses, as Redis's option of that name does:</p>
+<div class="table"><table>
+<tr><th>Value</th><th>What it means</th></tr>
+<tr><td><code>always</code> (the default)</td><td>A write is synced to disk on a majority of its group's replicas before it is answered</td></tr>
+<tr><td><code>everysec</code></td><td>A write is written at once and synced every second. A crash of the process, or of any minority of the nodes, loses nothing, since the other replicas hold the write; a power cut of every replica at once may lose the last second</td></tr>
+<tr><td><code>no</code></td><td>Synced when the system flushes its buffers</td></tr>
+</table></div>
+<p>With <code>everysec</code> and <code>no</code>, a group's log is still synced whenever its term changes (its votes), and every log is synced when the node stops. <code>CacheOptions.fsync</code> is the same setting for a node started from a program.</p>
 <h2 id="not-yet">Not yet</h2>
 <ul>
-<li><strong>Syncing once a second.</strong> Every acknowledged write is on disk today; a mode that syncs once a second, like Redis's default <code>appendfsync everysec</code>, trading the last second of writes for speed, is not there yet.</li>
 <li><strong>Snapshots in the background.</strong> The copy of a group's keys holds the store's lock while it is made.</li>
 </ul>
 <h2 id="why-the-raft-log-and-not-an-append-only-file">Why the Raft log and not an append-only file</h2>
@@ -140,6 +152,7 @@
 <li><a href="#snapshots">Snapshots</a></li>
 <li><a href="#restarting">Restarting</a></li>
 <li><a href="#one-node">One node</a></li>
+<li><a href="#when-writes-reach-the-disk">When writes reach the disk</a></li>
 <li><a href="#not-yet">Not yet</a></li>
 <li><a href="#why-the-raft-log-and-not-an-append-only-file">Why the Raft log and not an append-only file</a></li>
 </ul>

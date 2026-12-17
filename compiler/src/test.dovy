@@ -788,7 +788,7 @@ const RUNNER_HEAD: String = r"""fun __describe(e: any Error): String {
 
 fun __run(k: Int, limit: Int, body: () -> String): Bool {
     let start = nowNanos()
-    let caught = catchFailure { timeout(Duration(limit)) { body() } }
+    let caught = catchFailure { __withTestFakes { timeout(Duration(limit)) { body() } } }
     let ms = (nowNanos() - start) / 1000000
     var text = ""
     match caught {

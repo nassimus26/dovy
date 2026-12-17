@@ -751,7 +751,7 @@ bulkhead full: 2 running
 true
 ```
 
-Only errors whose `isTransient` is true are retried. Put the breaker outside the retry, so that a retried call counts once, and give a retry a total time limit with `withTimeout` around it.
+Only errors whose `isTransient` is true are retried, unless you name the kinds to retry: `@Retry(on = ["Conflict"])` retries an error whose `kindName` is listed, transient or not, and nothing else. The standard library's errors name the variant of their `kind` field (`DbErrorKind.Conflict` is `"Conflict"`); your own error type names its kinds by overriding `kindName`. Put the breaker outside the retry, so that a retried call counts once, and give a retry a total time limit with `withTimeout` around it.
 
 ## Scheduling
 

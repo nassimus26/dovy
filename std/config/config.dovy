@@ -983,8 +983,7 @@ fun envVar(sources: Sources, name: String): String? {
     if given != null {
         return given[name]
     }
-    let v = __fs(21, name, "")
-    return if __fsStatus() == 0 { v } else { null }
+    return __envVar(name)
 }
 
 // `NAME=value` lines; `#` starts a comment, and quotes around a value are

@@ -485,7 +485,9 @@ extend Collector {
             return null
         }
         let name = lastPart(def.name)
-        return Shape(spot.file, method, def.kind == FuncKind.MutMethod, name, def.name, names, types, ret)
+        let pkg = pkgs.names[pkgs.pkgOf(spot.file)]
+        let qualified = if pkg == "" then def.name else "$pkg.${def.name}"
+        return Shape(spot.file, method, def.kind == FuncKind.MutMethod, name, qualified, names, types, ret)
     }
 
     // Report a problem at a function's declaration, when it has one.
