@@ -31,6 +31,8 @@ The `ui` package as it is specified in [chapter 30 of the specification](../../s
 | `focused()` | Whether this component has focus, as state |
 | `commands { }`, `Command(name, keys, enabled) { }`, `Key`, `Mod` | Keyboard shortcuts and menu commands |
 | `ref<T>()`, `.current` | A typed handle to a component on screen |
+| `F(..., modifier = ..., key = ..., ref = ...)` | Taken by every `@View` without declaring them, for its root |
+| `expose { fun open(); let month: Int = ... }`, `handle.view<F>()`, `query.view<F>()` | A component's own typed actions and values, read from any package |
 | `ui.find(byId, byRole, byLabel, byText, byType<T>())`, `and`, `inside`, `near`, `handle.find(...)`, `Modifier.id(name)` | Any element on screen, from any package |
 | `focus()`, `scrollIntoView()`, `show()`, `hide()`, `enable()`, `disable()`, `click()`, `bounds`, `style { }`; typed actions per element (`text`, `selection`, `selectText(start, end)`, `insert`, `value`, `scrollTo`, `open`, `play`); `item(index)`, `item(key)`, `cell(row, column)`; `override { }`, `clearOverrides()` | Acting on any element directly |
 | `Modifier.onLayout { bounds -> }`, `measure`, `place` | Sizes after layout and custom layouts |

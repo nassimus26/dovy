@@ -62,7 +62,17 @@ pub fun byType<T>(): Finder = Finder([Cond.View(T.name)])
 /// made by `ref<T>()` in a component and attached to the element with
 /// `Modifier.ref(r)`; `T` names what it refers to, such as a component's
 /// handle type (30.2). It follows the element's identity across reruns.
-pub class Ref<T>(internal window: Window, internal key: String) : Slot {
+pub class Ref<T>(
+    internal window: Window,
+    internal key: String,
+    internal typeName: String,
+) : Slot, ViewRef {
+    /// The identity it gives the element (30.2).
+    pub fun viewKey(): String = key
+
+    /// The type it refers to, checked when it is given to a component.
+    pub fun viewTypeName(): String = typeName
+
     /// The element, while it is in the tree.
     pub get handle: Handle? = window.find(Finder([Cond.Id(key)])).first()
 
@@ -83,9 +93,11 @@ pub fun ref<T>(): Ref<T> {
     let old = w.slotAt(at)
     if old != null {
         let r = old as? Ref<T>
-        return r ?? fail("the ref at this place in `${w.scopeAt(w.composing).name}` changed its type")
+        return r ?? fail(
+            "the ref at this place in `${w.scopeAt(w.composing).name}` changed its type",
+        )
     }
-    let r = Ref<T>(w, "ref#${w.nextObserverKey()}")
+    let r = Ref<T>(w, "ref#${w.nextObserverKey()}", T.name)
     w.putSlot(at, r)
     return r
 }
@@ -482,6 +494,8 @@ pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder, reach: 
     pub fun setText(text: String) {
         one("setText")?.setText(text)
     }
+    /// What the one component found publishes, typed (30.2).
+    pub fun view<T: ViewType>(): T? = one("view")?.view<T>()
     pub fun setValue(v: f64) {
         one("setValue")?.setValue(v)
     }
@@ -515,6 +529,29 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
     pub fun show(): String {
         let e = live()
         return if e == 0 then "Handle(gone)" else "Handle(${window.describe(e)})"
+    }
+
+    /// What the component `T` that built this element publishes in its
+    /// `expose { }` block (30.2), typed: `find(byType<Picker>()).first()?.view<Picker>()?.open()`.
+    /// `null` when no enclosing `T` exposes anything.
+    pub fun view<T: ViewType>(): T? {
+        let e = live()
+        if e == 0 {
+            return null
+        }
+        var s = window.arena.scope[Int(e)]
+        while s != 0 {
+            let sc = window.scopes[Int(s)] ?? return null
+            let h = sc.exposed
+            if h != null {
+                let t = T.fromHandle(h)
+                if t != null {
+                    return t
+                }
+            }
+            s = sc.parent
+        }
+        return null
     }
 
     /// The element now, or `null` while it is not in the tree.
