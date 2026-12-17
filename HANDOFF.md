@@ -1315,6 +1315,16 @@ that compares their dumps.
    attaches with PSYNC...". 5.2 is 100%. Left (not on the roadmap):
    partial resync, CLUSTER ADDSLOTS/DELSLOTS, faster writes (runtime
    wake-ups dominate).
+   17 Dec, night (speed lane, user's priority): the Redis comparison is
+   kept OFF dovy.cc and the cache docs at the user's request (raw numbers
+   in bench/results/2026-12-17-cache-vs-redis-linux-x64.json and
+   bench/cache/raw-2026-12-17; Redis 8.12.2 binaries come from the
+   docker image redis:8.12.2, `docker cp` of /usr/local/bin). Done: idle
+   carriers poll epoll before sleeping (fiber.rs spin, `deliver_to`),
+   clock fast path without context frames (prelude), cheaper command
+   path. Limits found: one store lock caps one node near 600k cmd/s;
+   cluster writes cost ~150 us CPU each over 3 nodes (refcounting,
+   allocation, Raft messages). perf: apt linux-tools-6.8.0-1003-gke.
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
