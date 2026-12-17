@@ -1256,6 +1256,34 @@ that compares their dumps.
    `test.conflict(repo)`, composite keys, a filter's condition checked against the schema,
    `groupBy` keys typed as `K`, `phase` on `@On`, mappers in `wire`.
 
+13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
+   compilers: `import go "path"` for Go's standard library and for
+   modules of `[go-dependencies]`, `dovy add --go` / `remove --go`,
+   `[go] version`, `dovy-go.sum`, and Go calling Dovy through `[lib] go`
+   (a Go package beside a C library). The bridge generator is one Go
+   program, `compiler/src/driver/gobridge.go`, embedded by both
+   compilers (`crates/dovy_cli/src/gobridge.rs`, `include_str!`;
+   `compiler/src/driver/gobridge.dovy`, `embed()`); a change to it must
+   bump `generatorVersion`, which invalidates the stamp in
+   `target/<profile>/go/stamp`. It reads APIs with `go list -export` and
+   the gc importer, and writes `bind_N.go`, `dovyrt.go` and one
+   `__go_<path>.dovy` per package; the std side is `std/golang`. Calling
+   convention: bridge functions return 0 ok, 1 Go error (slots: message,
+   type, error handle), 2 panic (text, stack); results in 8-byte slots.
+   Dovy's SIGSEGV/SIGBUS handler (`dovy_runtime/src/sys.rs`) now chains
+   to the previous handler for faults that are not stack overflows, so
+   Go turns nil dereferences into panics. Tests: `selfhost_go` (skips
+   without `go`; the cloud container has Go 1.24.7) and the tutorial
+   `tutorials/15-calling-go.md` (skipped by `tutorials.rs` without Go or
+   on MSVC). Left: Dovy closures as Go func values; generic functions and
+   types; channels as Dovy channels; `[]byte` parameters Go writes into
+   (they are copies, so `Reader.Read` fills a copy); `--offline` and
+   `dovy vendor` (GOPROXY=off, GOFLAGS=-mod=vendor); `[[foreign]]`
+   entries in `dovy.lock` instead of `dovy-go.sum`; cross builds are
+   wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
+   (link.exe cannot link Go's c-archive); dependency projects' Go modules
+   are found by walking up to the nearest `dovy.toml`.
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,

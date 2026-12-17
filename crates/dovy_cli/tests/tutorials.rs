@@ -336,6 +336,7 @@ fn render(blocks: &[Block], dir: &str) -> String {
                 let class = match lang.as_str() {
                     "kotlin dovy" | "dovy" | "kotlin dovy preview" => "dovy",
                     "bash" | "sh" | "toml" => "sh",
+                    "go" | "gomod" => "go",
                     _ => "",
                 };
                 let first = code.lines().next().unwrap_or("");
@@ -1353,7 +1354,7 @@ fn generated() -> Vec<(String, String)> {
         "tutorials",
         "tutorials",
         "Tutorials",
-        "Learn Dovy step by step: fourteen short lessons, from your first program to concurrency, multithreading, AI and user interfaces. \
+        "Learn Dovy step by step: fifteen short lessons, from your first program to concurrency, multithreading, AI, user interfaces and calling Go. \
          Every example on these pages is run against the compiler by its test suite, and their code is in \
          <a href=\"https://github.com/nassimus26/dovy/tree/main/tutorials\">tutorials/</a> on GitHub.",
     ) {
@@ -1389,6 +1390,7 @@ fn generated() -> Vec<(String, String)> {
          <url><loc>https://dovy.cc/interop/c.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
          <url><loc>https://dovy.cc/interop/python.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
          <url><loc>https://dovy.cc/interop/rust.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
+         <url><loc>https://dovy.cc/interop/go.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
          <url><loc>https://dovy.cc/interop/java.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
          <url><loc>https://dovy.cc/interop/cpp.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
          <url><loc>https://dovy.cc/interop/javascript.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
@@ -1789,8 +1791,22 @@ fn conformance_output(body: &str) -> Option<String> {
     None
 }
 
+/// Whether the Go toolchain that `import go` needs is installed, and the
+/// target links Go's archives (not with the MSVC tools).
+fn go_usable() -> bool {
+    !cfg!(target_env = "msvc")
+        && Command::new(std::env::var_os("DOVY_GO").unwrap_or_else(|| "go".into()))
+            .arg("version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+}
+
 fn run_tutorial(file: &Path) {
     let md = std::fs::read_to_string(file).unwrap();
+    if md.contains("import go \"") && !go_usable() {
+        eprintln!("skipped {}: the Go toolchain is not installed", file.display());
+        return;
+    }
     let blocks = parse(&md);
     let work = tempfile::tempdir().unwrap();
     let mut examples = 0;
@@ -1799,7 +1815,7 @@ fn run_tutorial(file: &Path) {
     for (i, b) in blocks.iter().enumerate() {
         let Block::Code { lang, body } = b else { continue };
         let first = body.lines().next().unwrap_or("");
-        if let (Some(path), true) = (named(body).0, lang == "kotlin dovy" || lang == "toml") {
+        if let (Some(path), true) = (named(body).0, matches!(lang.as_str(), "kotlin dovy" | "toml" | "go" | "gomod")) {
             let project = path.split('/').next().unwrap();
             if !work.path().join(project).exists() {
                 dovy(work.path(), &["new", project]);
