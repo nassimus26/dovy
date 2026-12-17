@@ -27,6 +27,18 @@ fun weighted() {
     }
 }
 
+test "a bare spacer pushes what follows it to the end of the row" {
+    let ab = wide("ab")
+    let screen = render(width = 300, height = 100) {
+        Row(modifier = Modifier.fillWidth()) {
+            Text("ab", modifier = Modifier.id("start"))
+            Spacer()
+            Text("ab", modifier = Modifier.id("end"))
+        }
+    }
+    expect(screen.find(byId("end"))).toHaveBounds(300 - ab, 0, ab, 17.5)
+}
+
 test "weights share what a row leaves, and right-to-left mirrors it" {
     let ab = wide("ab")
     let ltr = render(width = 400 + ab, height = 100, content = weighted)
