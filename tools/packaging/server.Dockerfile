@@ -13,10 +13,10 @@
 #
 # The build context holds NAME-linux-x64.tar.gz and NAME-linux-arm64.tar.gz
 # from the release, and this file.
+# Alpine carries the CA bundle (ca-certificates-bundle) already.
 FROM --platform=$BUILDPLATFORM alpine:3.21 AS files
 ARG TARGETARCH
 ARG NAME
-RUN apk add --no-cache ca-certificates >/dev/null
 COPY *.tar.gz /tmp/
 RUN case "$TARGETARCH" in amd64) t=x64 ;; arm64) t=arm64 ;; *) echo "no $NAME for $TARGETARCH" >&2; exit 1 ;; esac \
  && mkdir -p /out/usr/local/bin /out/usr/share/doc/$NAME /out/data /out/tmp /out/etc/ssl/certs \

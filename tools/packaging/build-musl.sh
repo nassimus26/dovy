@@ -46,12 +46,15 @@ for server in db/node:dovy-db cache/server:dovy-cache stream/server:dovy-stream;
   dir=${server%%:*}
   name=${server#*:}
   "$dovy" build --release "$dir" -o "$stage/$name"
+  # The debug information stays out of the image; the SBOM beside it is
+  # attached with the archive.
+  strip "$stage/$name"
   # Static: no interpreter, so it runs in an empty image.
   if readelf -l "$stage/$name" | grep -q 'INTERP'; then
     echo "$name is not static" >&2
     exit 1
   fi
   "$stage/$name" --help >/dev/null 2>&1 || true
-  pack "$name-linux-$arch" "$stage/$name"
+  pack "$name-linux-$arch" "$stage/$name" "$stage/$name.sbom.json"
 done
 ls -l "$out"
