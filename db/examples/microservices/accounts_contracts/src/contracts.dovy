@@ -1,0 +1,13 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The contracts of the accounts service: each publication version it
+// offers, its columns, its key, and the databases it is published to.
+// The accounts service compiles them to create its publications; billing
+// and shipping compile against them to check their copies.
+
+/// Customers, version 1. Step 2 of 3: the owner names the databases that
+/// may copy it (`to`); each is listed in the owner's configuration.
+@Published("customers", version = 1, to = ["billing", "shipping"])
+@Table("customers")
+pub value CustomerV1(@Id pub id: Int, pub name: String, pub email: String, pub city: String?, pub active: Bool)

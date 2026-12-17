@@ -9,7 +9,7 @@
 // the accuracy on the held-out set.
 
 import tensor.{Tensor, loadNpy}
-import ml.{Sequential, Linear, ReLU, Conv2d, MaxPool2d, Flatten, Adam, crossEntropy}
+import ml.{Layer, Sequential, Linear, ReLU, Conv2d, MaxPool2d, Flatten, Adam, crossEntropy}
 import os
 import time.{Instant}
 
@@ -18,6 +18,25 @@ fun labels(y: Tensor<f32>): List<Int> = y.toList().map { Int(it) }
 fun median(xs: List<f64>): f64 {
     let s = xs.sortedBy { it }
     return s[s.count / 2]
+}
+
+// Inference: the median time of a forward pass on one example (one row
+// of `x`), over 200 of them, and on all of `x` at once, over 20 runs.
+fun inference(model: any Layer, x: Tensor<f32>): (f64, f64) {
+    var one: List<f64> = []
+    for i in 0..<200 {
+        let row = x.slice(0, i % x.shape[0], i % x.shape[0] + 1)
+        let started = Instant.now()
+        _ = model.forward(row)
+        one.add(started.elapsed().toSeconds() * 1000.0)
+    }
+    var all: List<f64> = []
+    for _ in 0..<20 {
+        let started = Instant.now()
+        _ = model.forward(x)
+        all.add(started.elapsed().toSeconds() * 1000.0)
+    }
+    return (median(one), median(all))
 }
 
 fun main(): Result<Unit> {
@@ -59,6 +78,10 @@ fun main(): Result<Unit> {
             right += 1
         }
     }
+    let (single, batched) = inference(model, tx)
+    print("infer_one_ms ${single}")
+    print("infer_batch_ms ${batched}")
+    print("infer_batch_items ${tx.shape[0]}")
     print("first_step_ms ${times[0]}")
     print("step_ms ${median(times.drop(1))}")
     print("items_per_step ${batch}")

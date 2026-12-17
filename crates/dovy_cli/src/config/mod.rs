@@ -1345,3 +1345,54 @@ mod tests {
         assert_eq!((u32::from(e[0].2.start()), e[0].3.as_str()), (5, "largest"));
     }
 }
+
+/// The databases the project's configuration lists under `subscribers`
+/// (`[subscribers.billing]`, `subscribers.billing.password = ...`): those
+/// a `@Published(to = [...])` of the program may name.
+pub fn listed_subscribers(root: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in project_files(root) {
+        let Some(format) = Format::of(&p) else { continue };
+        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        for e in files::read(&text, format).entries {
+            let path = norm_path(&e.path);
+            if path.len() >= 2 && path[0] == "subscribers" && !out.contains(&path[1]) {
+                out.push(path[1].clone());
+            }
+        }
+    }
+    out
+}
+
+/// A `@Published(to = [...])` that names a database the configuration
+/// does not list: the owner lists each database it publishes to, with the
+/// password it authenticates with, before an annotation may name it.
+pub fn unlisted_subscribers(
+    published: &[(String, String, i64, Vec<String>, TextRange)],
+    listed: &[String],
+) -> Vec<Problem> {
+    let mut out = Vec::new();
+    for (ty, name, version, to, range) in published {
+        for n in to {
+            if listed.iter().any(|l| norm(l) == norm(n)) {
+                continue;
+            }
+            let near = listed.iter().min_by_key(|l| edit_distance(l, n)).filter(|l| edit_distance(l, n) <= 2);
+            let help = match near {
+                Some(l) => format!(
+                    "did you mean `{l}`? Otherwise add `[subscribers.{n}]` with `password = \"${{env:...}}\"` to config/app.toml"
+                ),
+                None => format!("add `[subscribers.{n}]` with `password = \"${{env:...}}\"` to config/app.toml"),
+            };
+            out.push(problem(
+                *range,
+                format!(
+                    "`{ty}` publishes `{name}` version {version} to `{n}`, a database the configuration does not list"
+                ),
+                Some(help),
+                Severity::Error,
+            ));
+        }
+    }
+    out
+}

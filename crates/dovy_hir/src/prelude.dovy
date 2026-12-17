@@ -3567,7 +3567,10 @@ fun nowNanos(): Int = intrinsic()
 /// The time on a clock that only goes forward, in nanoseconds, for the
 /// packages that measure durations and wait (`resilience`, `schedule`,
 /// `cache`, `metrics`, `trace`); the test clock's when one is set.
-pub fun __monotonicNanos(): Int = match __clockInPlace() {
+pub fun __monotonicNanos(): Int = if __contextGet() == null { nowNanos() } else { __monotonicInContext() }
+
+// With context frames on the fiber: a test clock or a drifting clock may be set.
+fun __monotonicInContext(): Int = match __clockInPlace() {
     null -> match __clockDrift.get() {
         null -> nowNanos()
         d -> d.anchor + __drifted(nowNanos() - d.anchor, d.ppm)
@@ -3605,7 +3608,9 @@ pub fun __cpuNanos(): Int = intrinsic()
 
 /// `__wallNanos()`, or the test clock's when one is set: what
 /// `Instant.now()` reads.
-pub fun __clockWallNanos(): Int = match __clockInPlace() {
+pub fun __clockWallNanos(): Int = if __contextGet() == null { __wallNanos() } else { __wallInContext() }
+
+fun __wallInContext(): Int = match __clockInPlace() {
     null -> __wallNanos()
     c -> c.wallBase + c.now
 }
@@ -6107,8 +6112,11 @@ pub value ReplicatedTable(pub subscription: String, pub table: String, pub maxLa
 
 /// A type whose fields are the columns of a publication of this database
 /// (24.6), the rows of `query`, or of the type's `@Table` when there is
-/// no query.
-pub annotation Published(name: String, version: Int = 1, query: String = "") on Type
+/// no query. `to` names the databases that may copy it, each listed in
+/// the owner's configuration (`[subscribers.<name>]`, with the password
+/// it authenticates with); a database left out cannot subscribe, and one
+/// removed is cut off at its next batch.
+pub annotation Published(name: String, version: Int = 1, query: String = "", to: List<String> = []) on Type
 
 /// A field of a `@Replicated` row type computed from the publication's
 /// columns, in SQL: `@Computed("lower(email)")`.

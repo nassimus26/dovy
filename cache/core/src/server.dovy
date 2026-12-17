@@ -740,7 +740,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                                     if more.count == 0 {
                                         break
                                     }
-                                    let spec = batchable(more) ?? break
+                                    let spec = batchSpec(more) ?? break
                                     batch.add(more)
                                     specs.add(spec)
                                     at = after
@@ -861,11 +861,37 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
     // The spec of a command that may run in a batch, or null.
     fun batchable(a: List<Bytes>): CommandSpec? {
-        if link != null or inMulti or subscriptions > 0 or not authenticated or tracker != null or not aclFree() or store.monitorFeed.active.load() > 0 {
+        if not batchOpen() {
             return null
         }
-        let spec = lookupCommand(a[0]) ?? return null
-        if isConnectionCommand(spec.name) or not arityOk(spec, a.count) or spec.blocking {
+        return batchSpec(a)
+    }
+
+    // The last command looked up: a pipeline mostly repeats one.
+    var lastWord = Bytes.empty()
+    var lastSpec: CommandSpec? = null
+
+    fun specOf(word: Bytes): CommandSpec? {
+        let known = lastSpec
+        if known != null and word == lastWord {
+            return known
+        }
+        let spec = lookupCommand(word)
+        if spec != null {
+            lastWord = word
+            lastSpec = spec
+        }
+        return spec
+    }
+
+    // Whether this connection's state lets plain commands run in a batch:
+    // read once per batch, not per command.
+    fun batchOpen(): Bool = link == null and not inMulti and subscriptions == 0 and authenticated and tracker == null and aclFree() and store.monitorFeed.active.load() == 0
+
+    // The spec of a plain command that may join a batch, once `batchOpen`.
+    fun batchSpec(a: List<Bytes>): CommandSpec? {
+        let spec = specOf(a[0]) ?? return null
+        if spec.connection or spec.blocking or not arityOk(spec, a.count) {
             return null
         }
         return spec
@@ -3041,7 +3067,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 }
 
 // The commands a connection answers itself rather than the store.
-fun isConnectionCommand(cmd: String): Bool = match cmd {
+internal fun isConnectionCommand(cmd: String): Bool = match cmd {
     "ping" | "quit" | "reset" | "monitor" | "select" | "hello" | "cluster" | "migrate" | "sentinel" | "role" | "psync" | "sync" | "replconf" | "wait" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
     "subscribe" | "psubscribe" | "ssubscribe" | "unsubscribe" | "punsubscribe" | "sunsubscribe" | "publish" | "spublish" | "pubsub" -> true
     else -> false

@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A function marked `@View` also declares a handle type of its name
+// (30.2): `Badge` in a type position is that type, in a value position
+// the function. A signature may name the type before the function is
+// declared.
+
+annotation View on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        call.proceed()
+    }
+}
+
+fun nameOf<T>(): String = T.name
+
+class Found<T>(pub count: Int) {}
+
+fun found(n: Int): Found<Badge> = Found<Badge>(n)
+
+@View
+fun Badge(text: String): String = "[$text]"
+
+fun main() {
+    print(Badge("new"))
+    print(nameOf<Badge>())
+    print(found(2).count)
+    let none: Badge? = null
+    print(none == null)
+}

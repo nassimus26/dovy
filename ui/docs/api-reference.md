@@ -2,7 +2,7 @@
 
 The `ui` package as it is specified in [chapter 30 of the specification](../../spec/30-user-interfaces.md) and used in the [user interfaces guide](../../docs/19-user-interfaces.md). Names may still change while it is built, and the full set of components is settled as the toolkit is.
 
-> **Being built.** The core of Dovy-UI runs headless today: components, state, layout, focus, finding and acting on elements, and component tests ([Status](status.md)). Windows, drawing and the GPU come next. Examples on this page that use parts not built yet are marked in [Status](status.md).
+> **Being built.** Dovy-UI runs today headless and in a Linux window (X11): components, state, layout, focus, text editing, the standard components below, finding and acting on elements, the CPU renderer with real fonts, and component and application tests ([Status](status.md)). The GPU renderers, the other platforms' shells and the web come next. Examples on this page that use parts not built yet are marked in [Status](status.md).
 
 ## Running
 
@@ -32,22 +32,24 @@ The `ui` package as it is specified in [chapter 30 of the specification](../../s
 | `commands { }`, `Command(name, keys, enabled) { }`, `Key`, `Mod` | Keyboard shortcuts and menu commands |
 | `ref<T>()`, `.current` | A typed handle to a component on screen |
 | `ui.find(byId, byRole, byLabel, byText, byType<T>())`, `and`, `inside`, `near`, `handle.find(...)`, `Modifier.id(name)` | Any element on screen, from any package |
-| `focus()`, `scrollIntoView()`, `show()`, `hide()`, `enable()`, `disable()`, `click()`, `bounds`, `style { }`; typed actions per element (`text`, `insert`, `value`, `scrollTo`, `open`, `play`); `item(index)`, `item(key)`, `cell(row, column)`; `override { }`, `clearOverrides()` | Acting on any element directly |
+| `focus()`, `scrollIntoView()`, `show()`, `hide()`, `enable()`, `disable()`, `click()`, `bounds`, `style { }`; typed actions per element (`text`, `selection`, `selectText(start, end)`, `insert`, `value`, `scrollTo`, `open`, `play`); `item(index)`, `item(key)`, `cell(row, column)`; `override { }`, `clearOverrides()` | Acting on any element directly |
 | `Modifier.onLayout { bounds -> }`, `measure`, `place` | Sizes after layout and custom layouts |
 
 ## Components
 
 | Group | Components |
 |---|---|
-| Text and input | `Text`, `TextField`, `SecureField`, `Button` |
-| Layout | `Row`, `Column`, `Stack`, `Grid`, `Flow`, `Scroll`, `Split`, `Adaptive` |
-| Lists | `LazyColumn`, `LazyRow`, `LazyGrid` |
-| Navigation | `NavRail`, `NavDrawer`, bottom bars, sheets, dialogs and menus that adapt to the space |
-| Feedback | `Spinner` |
+| Text and input | `Text`, `TextField` (with `onSubmit`), `SecureField`, `TextArea`, `Button`, `Checkbox`, `Switch`, `Slider`, `RadioGroup`, `Select`, `Link` |
+| Layout | `Row`, `Column`, `Stack`, `Box`, `Grid`, `Flow`, `Scroll`, `Split`, `Adaptive`, `Spacer`, `Card`, `Divider` |
+| Lists and tables | `LazyColumn`, `LazyRow`, `LazyGrid`, `DataTable` with `TableColumn` (sortable columns, a chosen row) |
+| Menus and surfaces | `MenuButton`, `MenuItem` (with its keys shown), `MenuDivider`, `Dialog`, `Modifier.tooltip(text)`, `toast(message)` |
+| Navigation | `Tabs`, the router (`router`, `Routes`, `go`, `back`); `NavRail`, `NavDrawer`, bottom bars and sheets that adapt to the space are specified |
+| Images and status | `Icon` with the built-in `Icons` (30 of them), `Picture` (an `Image`, from PNG or drawn), `Avatar`, `Badge`, `Spinner`, `ProgressBar` |
+| Text and fonts | `Weight`, `textWidth(text, size)`, `addFont(name, bytes)` for scripts the bundled Inter lacks |
 
 ## Layout and units
 
-`dp`, `sp`, `Align`, `SizeClass.Compact`, `Medium`, `Expanded`, `Modifier` (padding, background, scale and the rest).
+`dp`, `sp`, `Align`, `SizeClass.Compact`, `Medium`, `Expanded`, `Modifier` (`padding`, `paddingXY`, `paddingEdges`, `width`, `height`, `size`, `fillWidth`, `weight`, `background`, `corner`, `border`, `elevation`, `ink`, `tooltip`, `id`, `part`, `label`, `role` and the rest).
 
 ## Styling
 
