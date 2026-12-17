@@ -58,6 +58,7 @@ fun names(screen: Screen): List<String> {
 
 test "a table shows its rows under its header" {
     let (screen, _, _) = planetsScreen()
+    expect(screen.find(byType<DataTable>())).toFindOne()
     expect(screen.find(byRole(Role.Table) + byLabel("Planets"))).toFindOne()
     expect(screen.find(byRole(Role.ColumnHeader))).toFind(3)
     assert(names(screen) == ["Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn"])

@@ -96,16 +96,11 @@ test "a component's name is also its handle type, which byType finds by" {
 }
 
 @View
-fun NameField(name: State<String>, modifier: Modifier = Modifier.NONE) {
-    TextField(name, label = "Name", modifier = modifier)
-}
-
-@View
 fun RefForm(focusName: State<Bool>) {
     let name = state("")
-    let field = ref<NameField>()
+    let field = ref<TextField>()
     Column {
-        NameField(name, modifier = Modifier.ref(field))
+        TextField(name, label = "Name", modifier = Modifier.ref(field))
         Button("Edit name") {
             field.handle?.focus()
             focusName.value = field.attached
@@ -123,6 +118,9 @@ test "a ref reaches the element the component built, across reruns" {
     screen.find(byLabel("Edit name")).click()
     assert(seen?.value == true)
     expect(screen.find(byLabel("Name"))).toBeFocused()
+    // Built-in components are types too.
+    expect(screen.find(byType<TextField>())).toFindOne()
+    expect(screen.find(byType<Button>())).toFindOne()
 }
 
 test "hide takes an element out of layout and the Tab order, and keeps it findable" {
