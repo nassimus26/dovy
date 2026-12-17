@@ -501,3 +501,36 @@ document.querySelectorAll(".share-link").forEach((link) => {
     }
   });
 });
+
+// Home hero: the code sample and the video take turns every few seconds,
+// until the visitor picks one or plays the video.
+document.querySelectorAll("[data-swap]").forEach((box) => {
+  const panes = [...box.querySelectorAll(":scope > .swap-pane")];
+  if (panes.length < 2) return;
+  const tabs = document.createElement("div");
+  tabs.className = "swap-tabs";
+  tabs.setAttribute("role", "tablist");
+  let current = 0, timer = null;
+  const buttons = panes.map((pane, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "tab");
+    b.textContent = pane.dataset.swapName || String(i + 1);
+    b.addEventListener("click", () => { stop(); show(i); });
+    tabs.appendChild(b);
+    return b;
+  });
+  box.prepend(tabs);
+  function show(i) {
+    current = i;
+    panes.forEach((p, n) => { p.classList.toggle("on", n === i); p.setAttribute("aria-hidden", n === i ? "false" : "true"); });
+    buttons.forEach((b, n) => b.setAttribute("aria-selected", n === i ? "true" : "false"));
+  }
+  function stop() { clearInterval(timer); timer = null; }
+  show(location.hash === "#full_video" ? panes.findIndex((p) => p.id === "full_video") : 0);
+  const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!reduce && location.hash !== "#full_video") timer = setInterval(() => show((current + 1) % panes.length), 8000);
+  box.querySelectorAll("video").forEach((v) => v.addEventListener("play", stop));
+  box.addEventListener("pointerenter", () => { if (timer) { clearInterval(timer); timer = "paused"; } });
+  box.addEventListener("pointerleave", () => { if (timer === "paused") timer = setInterval(() => show((current + 1) % panes.length), 8000); });
+});
