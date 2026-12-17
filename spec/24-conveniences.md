@@ -1014,7 +1014,7 @@ let dto = mapper.toDto(order)
 - **Strictness.** By default a source field no target field uses is allowed; `@Mapper(strict = true)` makes it an error too, unless `@IgnoreSource("field")` says it is left out on purpose, so a field added to an entity cannot be forgotten in its DTO.
 - **No reflection at run time, no framework.** The generated class `OrderMapperImpl` is plain Dovy, shown in the editor's generated-code view, with one constructor call per mapped value. A mapper is a component (24.4): `wire` provides it, and its methods may be `@Transactional` or call repositories, since they are ordinary methods.
 
-Status (2026-12-16): implemented in both compilers: `@Mapper` traits with `@Map` rules (paths and methods), `@Ignore`, fields by name, several sources, conversion through the mapper's methods for values, lists, sets and nullables, enums by variant name and to `String`, `@Target` updates, `@InverseOf` and `strict` with `@IgnoreSource`, with the errors above (`run/mappers.dovy`, `errors/mappers.dovy`). Not yet: mappers as components of `wire`.
+Status (2026-12-16): implemented in both compilers: `@Mapper` traits with `@Map` rules (paths and methods), `@Ignore`, fields by name, several sources, conversion through the mapper's methods for values, lists, sets and nullables, enums by variant name and to `String`, `@Target` updates, `@InverseOf` and `strict` with `@IgnoreSource`, with the errors above (`run/mappers.dovy`, `errors/mappers.dovy`). The generated `<Trait>Impl` is a `@Component`, so `wire` provides it wherever the trait is asked for (`run/mappers_wire.dovy`, 2026-12-17). It takes no constructor parameters: a repository a mapping needs is passed to the method that uses it.
 
 ---
 
