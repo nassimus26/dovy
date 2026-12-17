@@ -101,6 +101,17 @@ fn repositories_are_checked_against_the_migrations() {
     write_tree(root, &[("src/main.dovy", &MAIN.replace("@Table(\"todos\")", "@Table(\"tasks\")"))]);
     let err = stderr(&dovy(root, &["check"]));
     assert!(err.contains("`Todo` is mapped to the table `tasks`, which no migration creates"), "{err}");
+
+    // The condition of a named filter is SQL on the row's table.
+    write_tree(
+        root,
+        &[("src/main.dovy", &MAIN.replace("@Table(\"todos\")", "@Filter(\"open\", \"doen = false\")\n@Table(\"todos\")"))],
+    );
+    let err = stderr(&dovy(root, &["check"]));
+    assert!(
+        err.contains("the condition of `@Filter` on `Todo`, `doen = false`: the table `todos` has no column `doen`; did you mean `done`?"),
+        "{err}"
+    );
 }
 
 #[test]
