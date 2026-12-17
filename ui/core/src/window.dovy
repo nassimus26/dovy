@@ -10,6 +10,8 @@
 // identity and moved, or made; whatever is left after the cursor when a
 // parent closes is gone and is freed with its state.
 
+import time.{Date}
+
 /// A window and its content.
 internal const RETAINED_BUDGET: Int = 100000
 
@@ -75,6 +77,8 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // The window's clock in nanoseconds, the components with an animation
     // running, and the system's reduced-motion setting (animate.dovy).
     pub var clock: Int = 0
+    // Today, and the clock when it was read (datepicker.dovy).
+    internal var todayCache: (Int, Date)? = null
     internal var animating: Set<u32> = []
     pub var reducedMotion: Bool = false
     /// The system clipboard (30.1): a shell gives the platform's own; tests

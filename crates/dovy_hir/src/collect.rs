@@ -252,6 +252,9 @@ pub(crate) struct Cx {
     /// While a body the compiler wrote is checked: it sees the prelude's
     /// private helpers, such as `__programArgs`.
     pub in_generated_body: bool,
+    /// Checking code an annotation generated, or a declaration made for
+    /// it: style lints such as large tuples are not the program's.
+    pub in_generated_code: bool,
     /// The length of each file as written: what lies after it was
     /// generated, and draws no style lints.
     pub written: Vec<usize>,
@@ -567,7 +570,7 @@ impl Cx {
             return None;
         }
         let generated = self.written.get(file).is_some_and(|&end| usize::from(range.start()) >= end);
-        if n > 3 && self.pkgs.pkg_of(file) != self.pkgs.prelude && !generated {
+        if n > 3 && self.pkgs.pkg_of(file) != self.pkgs.prelude && !generated && !self.in_generated_code {
             self.hir.warnings.push(crate::Diagnostic {
                 file,
                 range,
@@ -1664,6 +1667,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         tests: layout.tests.cloned(),
         in_test_body: false,
         in_generated_body: false,
+        in_generated_code: false,
         written,
         remote_tasks: Vec::new(),
         held_diags: Vec::new(),
