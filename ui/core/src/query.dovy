@@ -479,6 +479,15 @@ pub value Query(window: Window, root: u32, rootGen: u32, finder: Finder, reach: 
     pub fun type(text: String) {
         one("type")?.type(text)
     }
+    pub fun setText(text: String) {
+        one("setText")?.setText(text)
+    }
+    pub fun setValue(v: f64) {
+        one("setValue")?.setValue(v)
+    }
+    pub fun select(index: Int) {
+        one("select")?.select(index)
+    }
 
     /// Searches inside the elements this query finds.
     pub fun find(f: Finder, reach: Reach = Reach.Built): Query {
