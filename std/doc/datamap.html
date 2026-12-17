@@ -9,55 +9,57 @@
      each keeps a copy of and from where. One file, no network. -->
 <style>
 :root {
-  --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #d9d8d2;
-  --table: #2f6fde; --pub: #1a8f5a; --rep: #b25b00; --bad: #c62828; --shadow: 0 1px 3px rgba(0,0,0,.08);
+  --bg: #eceae4; --panel: #ffffff; --ink: #1d1d1b; --muted: #4a4a45; --line: #8a8880; --border: #3d3c38;
+  --head: #e3e8f2; --row: #f6f5f1; --table: #2459c4; --pub: #157a4c; --rep: #a65300; --bad: #c62828; --shadow: 0 2px 6px rgba(0,0,0,.12);
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #161615; --panel: #212120; --ink: #ecebe6; --muted: #9a9993; --line: #3a3936;
-          --table: #7aa7ff; --pub: #4cc58b; --rep: #f0a04b; --bad: #ff6b6b; --shadow: none; }
+  :root { --bg: #1b1b1a; --panel: #2b2b29; --ink: #f0efea; --muted: #c4c3bc; --line: #6d6c66; --border: #b9b8b0;
+          --head: #34394a; --row: #323230; --table: #8db4ff; --pub: #5fd39b; --rep: #f5ad5c; --bad: #ff7b7b; --shadow: none; }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
-  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 header { position: fixed; top: 0; left: 0; right: 0; height: 48px; display: flex; align-items: center; gap: 16px;
-  padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); z-index: 2; }
+  padding: 0 16px; background: var(--panel); border-bottom: 2px solid var(--border); z-index: 2; }
 header h1 { font-size: 15px; margin: 0; font-weight: 600; }
-header .legend { display: flex; gap: 14px; color: var(--muted); }
+header .legend { display: flex; gap: 14px; color: var(--ink); font-weight: 600; }
 header .legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px;
   margin-right: 5px; vertical-align: -1px; background: var(--c); }
 header .tools { margin-left: auto; display: flex; gap: 6px; align-items: center; }
-header input { width: 180px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
-header button { min-width: 30px; height: 28px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg);
+header input { width: 180px; padding: 5px 8px; border: 2px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }
+header button { min-width: 30px; height: 28px; border: 2px solid var(--line); border-radius: 6px; background: var(--bg);
   color: var(--ink); cursor: pointer; font: inherit; }
 header button:hover { border-color: var(--muted); }
 #zoom { width: 44px; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
 #stage { position: fixed; top: 48px; left: 0; right: 0; bottom: 0; overflow: hidden; cursor: grab; touch-action: none; }
 #stage.dragging { cursor: grabbing; }
 svg { width: 100%; height: 100%; display: block; }
-.service rect.box { fill: var(--panel); stroke: var(--line); }
-.service text.title { font-weight: 600; font-size: 15px; fill: var(--ink); }
-.service text.sub { fill: var(--muted); font-size: 11px; }
-.section { fill: var(--muted); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; }
-.row rect { fill: transparent; }
-.row:hover rect, .row.on rect { fill: var(--bg); }
-.row text { fill: var(--ink); }
-.row text.meta { fill: var(--muted); font-size: 11px; }
+.service rect.box { fill: var(--panel); stroke: var(--border); stroke-width: 2.5; }
+.service rect.head { fill: var(--head); }
+.service line.rule { stroke: var(--line); stroke-width: 1.5; }
+.service text.title { font-weight: 700; font-size: 18px; fill: var(--ink); }
+.service text.sub { fill: var(--muted); font-size: 13px; }
+.section { fill: var(--ink); font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.row rect.cell { fill: var(--row); stroke: var(--line); stroke-width: 1.5; }
+.row:hover rect.cell, .row.on rect.cell { stroke: var(--border); stroke-width: 2.5; }
+.row text { fill: var(--ink); font-size: 15px; font-weight: 600; }
+.row text.meta { fill: var(--muted); font-size: 13px; font-weight: 400; }
 .row .dot { stroke: none; }
-.edge path { fill: none; stroke-width: 2; opacity: .75; }
-.edge text { font-size: 11px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
+.edge path { fill: none; stroke-width: 3; }
+.edge text { font-size: 13px; font-weight: 600; fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 5px; }
 .edge.bad path { stroke-dasharray: 6 4; }
 .dim { opacity: .18; }
 aside { position: fixed; right: 12px; top: 60px; width: 340px; max-height: calc(100% - 72px); overflow: auto;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; box-shadow: var(--shadow);
+  background: var(--panel); border: 2px solid var(--border); border-radius: 10px; padding: 14px 16px; box-shadow: var(--shadow);
   display: none; z-index: 2; }
 aside.open { display: block; }
 aside h2 { font-size: 14px; margin: 0 0 4px; }
 aside .kind { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
 aside table { border-collapse: collapse; width: 100%; margin-top: 8px; }
-aside td { padding: 3px 4px; border-top: 1px solid var(--line); vertical-align: top; }
+aside td { padding: 4px 6px; border: 1.5px solid var(--line); vertical-align: top; }
 aside td:last-child { color: var(--muted); }
 aside code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-aside .chip { display: inline-block; padding: 1px 7px; margin: 2px 4px 2px 0; border-radius: 9px; border: 1px solid var(--line); }
+aside .chip { display: inline-block; padding: 1px 8px; margin: 2px 4px 2px 0; border-radius: 9px; border: 2px solid var(--border); font-weight: 600; }
 aside .warn { color: var(--bad); margin-top: 8px; }
 aside .close { float: right; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; }
 .empty { position: fixed; top: 50%; left: 0; right: 0; text-align: center; color: var(--muted); }
@@ -132,7 +134,7 @@ function rankOf(name, seen) {
 }
 services.forEach(s => rankOf(s.name, new Set()));
 
-const W = 340, ROW = 24, HEAD = 52, SEC = 26, GAPX = 190, GAPY = 40;
+const W = 380, ROW = 34, HEAD = 64, SEC = 30, GAPX = 210, GAPY = 48;
 const rows = {};      // id -> {x, y, service, item, kind}
 const columns = {};
 for (const s of services) (columns[rank[s.name]] = columns[rank[s.name]] || []).push(s);
@@ -141,11 +143,11 @@ const boxes = {};
 
 function addRow(g, s, x, y, kind, label, meta, item, id) {
   const row = el("g", { class: "row", "data-id": id }, g);
-  el("rect", { x: x + 8, y: y, width: W - 16, height: ROW, rx: 5 }, row);
+  el("rect", { class: "cell", x: x + 12, y: y + 2, width: W - 24, height: ROW - 4, rx: 5 }, row);
   const color = kind === "table" ? "var(--table)" : kind === "pub" ? "var(--pub)" : "var(--rep)";
-  el("rect", { x: x + 16, y: y + 8, width: 8, height: 8, rx: 2, class: "dot", style: "fill:" + color }, row);
-  text(row, x + 32, y + 16, label);
-  if (meta) { const m = text(row, x + W - 16, y + 16, meta, "meta"); m.setAttribute("text-anchor", "end"); }
+  el("rect", { x: x + 12, y: y + 2, width: 6, height: ROW - 4, rx: 2, class: "dot", style: "fill:" + color }, row);
+  text(row, x + 28, y + ROW / 2 + 5, label);
+  if (meta) { const m = text(row, x + W - 22, y + ROW / 2 + 5, meta, "meta"); m.setAttribute("text-anchor", "end"); }
   rows[id] = { x, y: y + ROW / 2, service: s, item, kind, node: row };
 }
 
@@ -158,12 +160,15 @@ Object.keys(columns).sort((a, b) => a - b).forEach(c => {
       .filter(p => p[1].length > 0);
     const h = HEAD + sections.reduce((n, p) => n + SEC + p[1].length * ROW, 0) + 10;
     el("rect", { class: "box", x, y, width: W, height: Math.max(h, HEAD + 10), rx: 10 }, g);
-    text(g, x + 16, y + 24, s.name, "title");
-    const counts = [s.tables.length + " tables", s.publications.length + " published", s.replicas.length + " replicas"];
-    text(g, x + 16, y + 41, s.outside ? "not in this map" : "database · " + counts.join(" · "), "sub");
+    el("rect", { class: "head", x: x + 1.5, y: y + 1.5, width: W - 3, height: HEAD - 10, rx: 9 }, g);
+    el("line", { class: "rule", x1: x, x2: x + W, y1: y + HEAD - 8, y2: y + HEAD - 8 }, g);
+    text(g, x + 16, y + 26, s.name, "title");
+    const n = (k, one, many) => k + " " + (k === 1 ? one : many);
+    const counts = [n(s.tables.length, "table", "tables"), n(s.publications.length, "published", "published"), n(s.replicas.length, "replica", "replicas")];
+    text(g, x + 16, y + 45, s.outside ? "not in this map" : "database · " + counts.join(" · "), "sub");
     let cy = y + HEAD;
     for (const [label, items, kind] of sections) {
-      text(g, x + 16, cy + 17, label, "section");
+      text(g, x + 16, cy + 20, label, "section");
       cy += SEC;
       for (const it of items) {
         if (kind === "table") addRow(g, s, x, cy, kind, it.name, it.columns.length + " columns", it, "t:" + s.name + "/" + it.name);
@@ -204,12 +209,12 @@ for (const s of services) for (const r of s.replicas) {
     ? `M${x1},${y1} C${x1 + 80},${y1} ${x2 - 80},${y2} ${x2},${y2}`
     : `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
   el("path", { d, style: "stroke:" + (problem ? "var(--bad)" : "var(--rep)"), "marker-end": "url(#arrow)" }, g);
-  const label = text(g, (x1 + x2) / 2, (y1 + y2) / 2 - 6, r.publication + " v" + r.version + (r.maxLag ? " · ≤" + r.maxLag : ""));
+  const label = text(g, (x1 + x2) / 2, (y1 + y2) / 2 - 14, r.publication + " v" + r.version + (r.maxLag ? " · ≤" + r.maxLag : ""));
   label.setAttribute("text-anchor", "middle");
   edges.push({ g, from: pid, to: "r:" + s.name + "/" + r.table });
 }
 const defs = el("defs", {}, svg);
-const marker = el("marker", { id: "arrow", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, defs);
+const marker = el("marker", { id: "arrow", viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 5, markerHeight: 5, orient: "auto-start-reverse" }, defs);
 el("path", { d: "M0,0 L10,5 L0,10 z", style: "fill: var(--rep)" }, marker);
 
 // Pan and zoom: the wheel or a pinch zooms around the pointer, a drag
@@ -227,7 +232,7 @@ function fit() {
   const b = view.getBBox();
   if (!b.width) return;
   const r = stage.getBoundingClientRect();
-  k = Math.min(2, Math.min((r.width - 60) / b.width, (r.height - 60) / b.height));
+  k = Math.min(1.6, Math.min((r.width - 60) / b.width, (r.height - 60) / b.height));
   tx = (r.width - b.width * k) / 2 - b.x * k; ty = (r.height - b.height * k) / 2 - b.y * k; apply();
 }
 stage.addEventListener("wheel", ev => {
