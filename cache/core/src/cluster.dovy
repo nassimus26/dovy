@@ -879,18 +879,11 @@ pub shared class CacheLink(
     // This node no longer keeps group `group`: its keys go.
     internal fun lose(group: Int) {
         _ = local.close(group)
-        service.drop(group)
+        // Its log is erased by the service, in order with a later open.
+        service.drop(group, erase = true)
         store.clearDb(spaces.dbOf(group))
         applied.reset(group)
         slots.thawAll(group)
-        let dir = logs
-        if dir != null {
-            let d = "$dir/group-$group"
-            for name in fs.list(d).ok() ?? [] {
-                _ = fs.remove("$d/$name")
-            }
-            _ = fs.removeDir(d)
-        }
     }
 
     // After a restart, once the metadata has replayed what its leader has
