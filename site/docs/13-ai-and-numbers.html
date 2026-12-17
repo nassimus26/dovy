@@ -822,6 +822,26 @@ true
 null
 true
 0.125</div></div>
+<h2 id="random-numbers">Random numbers</h2>
+<p><code>math.Random</code> gives numbers for simulations, sampling, games and tests. Given a seed, it gives the same numbers on every machine and in every build (it is xoshiro256**, a fixed algorithm); without one it draws a seed from the system and keeps it in <code>startSeed</code>, so a run that went wrong can be repeated. It is never for secrets: keys and tokens come from <code>crypto.random</code>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.{Random}
+
+fun main() {
+    let dice = Random(seed = 7)
+    print([dice.between(1, 7), dice.between(1, 7), dice.between(1, 7)])
+    print(dice.shuffled(["ada", "bob", "cy"]))
+    print(dice.pick(List&lt;String&gt;()))
+    let again = Random(seed = 7)
+    print(again.between(1, 7))
+    let any = Random()
+    print(Random(seed = any.startSeed).long() == any.long())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[1, 3, 1]
+[cy, ada, bob]
+null
+1
+true</div></div>
+<p><code>below(n)</code> and <code>between(from, until)</code> give every whole number of the range as often, <code>double()</code> a number in <a href="14-testing.html">0, 1), <code>bool(chance)</code>, <code>gaussian(mean, deviation)</code>, <code>sample(items, count)</code> and <code>bytes(count)</code> the rest. In a test, <code>test.random(seed)</code> seeds every <code>Random()</code> made without a seed ([Testing</a>).</p>
 <h2 id="python-libraries">Python libraries</h2>
 <p>When a model or library only exists in Python, Dovy calls it directly with a pinned interpreter: see <a href="15-interoperability.html">Interoperability</a>. For NumPy, the <code>python.numpy</code> package gives a typed <code>NdArray</code>: a <code>Tensor</code> goes to NumPy without a copy with <code>numpy.fromTensor(t)</code>, and comes back with <code>numpy.toTensor&lt;f64&gt;(a)</code> (see <a href="15-interoperability.html#typed-numpy">Typed NumPy</a>). <code>dovy migrate --from python</code> translates Python code into Dovy.</p>
 <h2 id="pitfalls">Pitfalls</h2>
@@ -850,6 +870,7 @@ true
 <li><a href="#parallel-and-distributed-training">Parallel and distributed training</a></li>
 <li><a href="#simd">SIMD</a></li>
 <li><a href="#exact-numbers">Exact numbers</a></li>
+<li><a href="#random-numbers">Random numbers</a></li>
 <li><a href="#python-libraries">Python libraries</a></li>
 <li><a href="#pitfalls">Pitfalls</a></li>
 </ul>
