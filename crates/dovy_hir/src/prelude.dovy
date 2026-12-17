@@ -2045,6 +2045,11 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
 
     pub fun abs(): Simd<T, N> = intrinsic()
 
+    /// The square root of each lane, correctly rounded (IEEE 754): one
+    /// vector instruction where the target has it. An integer lane's root
+    /// is its `f64` root, truncated; a negative integer lane fails.
+    pub fun sqrt(): Simd<T, N> = intrinsic()
+
     /// The sum of the lanes, added in a fixed order.
     pub fun sum(): T = intrinsic()
 

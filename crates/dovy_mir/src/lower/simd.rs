@@ -275,6 +275,25 @@ impl FnLower<'_, '_> {
                     Val::Op(f.compute(num.mty(), Rvalue::Un(UnOp::Neg, num, o, site)))
                 })
             }
+            "sqrt" => {
+                let a = self.param_place(0);
+                if let Some(v) = arith {
+                    let out = self.temp(self.func.ret.unwrap());
+                    self.assign(out.field(0, v), Rvalue::Un(UnOp::Sqrt, num, Operand::Copy(a.field(0, v)), site));
+                    return Val::Mem(out);
+                }
+                let wide = Num::Float { bits: 64 };
+                self.build(|f, i| {
+                    let o = f.op(at(lanes.at(a, i)), num.mty());
+                    if let Num::Float { .. } | Num::Half { .. } = num {
+                        return Val::Op(f.compute(num.mty(), Rvalue::Un(UnOp::Sqrt, num, o, site)));
+                    }
+                    // An integer lane: through `f64`, truncated.
+                    let x = f.compute(MTy::F64, Rvalue::Cast { from: num, to: wide, value: o, site });
+                    let r = f.compute(MTy::F64, Rvalue::Un(UnOp::Sqrt, wide, x, site));
+                    Val::Op(f.compute(num.mty(), Rvalue::Cast { from: wide, to: num, value: r, site }))
+                })
+            }
             "fma" => {
                 let (a, b, c) = (self.param_place(0), self.param_place(1), self.param_place(2));
                 // Fused, rounded once (27.5). Integer lanes are exact

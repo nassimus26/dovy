@@ -168,7 +168,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     // Whether the elements are in row-major order without gaps, so loops
     // can run over `data` directly.
-    pub get isContiguous: Bool = steps == rowMajor(dims)
+    // Checked without building the row-major steps: every tensor
+    // operation asks, so it must not allocate.
+    pub get isContiguous: Bool = isRowMajor(dims, steps)
 
     // The element at `index`, one number per dimension.
     pub fun at(index: List<Int>): T = data[offset(index)]
@@ -690,6 +692,54 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         }
         let (at, n) = (start, count)
         scaleInto(&data, at, k, n)
+    }
+
+    // Every element `value`, in place as `scaledAdd`: how an optimizer
+    // clears a gradient without making a new tensor.
+    pub mut fun fill(value: T) {
+        if not isContiguous {
+            data = repeated(value, count)
+            steps = rowMajor(dims)
+            start = 0
+            return
+        }
+        let (at, n) = (start, count)
+        fillRun(&data, at, value, n)
+    }
+
+    // `self * k + other * other * j`, in place as `scaledAdd`: the second
+    // moment of Adam, with no tensor made for the square.
+    pub mut fun scaledAddSquares(k: T, other: Tensor<T>, j: T) {
+        if dims != other.dims or not isContiguous or not other.isContiguous {
+            scaledAdd(k, other * other, j)
+            return
+        }
+        let (at, n) = (start, count)
+        scaledAddSquaresInto(&data, at, k, other.data, other.start, j, n)
+    }
+
+    // The sum of the squares of the elements, with no tensor made for
+    // them: a gradient's norm for clipping.
+    pub fun sumOfSquares(): T {
+        if not isContiguous {
+            return (self * self).sum().item()
+        }
+        return sumSquaresRun(data, start, count, kind.zero)
+    }
+
+    // One step of Adam on these parameters, in place (27.8), from the
+    // moments `m` and `v` already updated: `p * decay - rate * (m / c1) /
+    // (sqrt(v / c2) + epsilon)`, one pass in lanes with no tensor made.
+    pub mut fun adamApply(m: Tensor<T>, v: Tensor<T>, c1: T, c2: T, epsilon: T, rate: T, decay: T) {
+        if dims != m.dims or dims != v.dims or not isContiguous or not m.isContiguous or not v.isContiguous {
+            let k = kind
+            let step = (m / c1).zip(v / c2, { a, b -> a / (k.fromFloat(k.toFloat(b).sqrt()) + epsilon) })
+            scaleBy(decay)
+            scaledAdd(kind.one, step, kind.zero - rate)
+            return
+        }
+        let (at, n) = (start, count)
+        adamRun(&data, at, m.data, m.start, v.data, v.start, c1, c2, epsilon, rate, decay, n)
     }
 
     // `max(x, 0)` for every element.
@@ -1446,6 +1496,23 @@ internal fun segment<T: Add + Sub + Mul + Div>(list: List<T>, from: Int, until: 
     return out
 }
 
+// Whether `steps` are the row-major steps of `shape`.
+internal fun isRowMajor(shape: List<Int>, steps: List<Int>): Bool {
+    if steps.count != shape.count {
+        return false
+    }
+    var step = 1
+    var i = shape.count - 1
+    while i >= 0 {
+        if steps[i] != step {
+            return false
+        }
+        step *= shape[i]
+        i -= 1
+    }
+    return true
+}
+
 // The steps of a row-major layout of `shape`.
 internal fun rowMajor(shape: List<Int>): List<Int> {
     var steps = repeated(0, shape.count)
@@ -1577,6 +1644,91 @@ fun addRun<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, x: List<T>, xo: 
         c[co + i] = c[co + i] + x[xo + i]
         i += 1
     }
+}
+
+// `p[po + i] = p[po + i] * decay - rate * (m[mo + i] / c1 /
+// (sqrt(v[vo + i] / c2) + epsilon))` for `i` below `n`: Adam's step.
+fun adamRun<T: Add + Sub + Mul + Div>(p: inout List<T>, po: Int, m: List<T>, mo: Int, v: List<T>, vo: Int, c1: T, c2: T, epsilon: T, rate: T, decay: T, n: Int) {
+    var i = 0
+    let c1v: Simd<T, 8> = Simd.splat(c1)
+    let c2v: Simd<T, 8> = Simd.splat(c2)
+    let ev: Simd<T, 8> = Simd.splat(epsilon)
+    let rv: Simd<T, 8> = Simd.splat(rate)
+    let dv: Simd<T, 8> = Simd.splat(decay)
+    while i + LANES <= n {
+        let x: Simd<T, 8> = Simd.load(p, po + i)
+        let a: Simd<T, 8> = Simd.load(m, mo + i)
+        let b: Simd<T, 8> = Simd.load(v, vo + i)
+        let root = (b / c2v).sqrt()
+        p.store(po + i, x * dv - rv * (a / c1v / (root + ev)))
+        i += LANES
+    }
+    if i < n {
+        let x: Simd<T, 8> = Simd.loadPartial(p, po + i)
+        let a: Simd<T, 8> = Simd.loadPartial(m, mo + i)
+        let b: Simd<T, 8> = Simd.loadPartial(v, vo + i)
+        let root = (b / c2v).sqrt()
+        let r = (x * dv - rv * (a / c1v / (root + ev))).toArray()
+        var j = 0
+        while i < n {
+            p[po + i] = r[j]
+            i += 1
+            j += 1
+        }
+    }
+}
+
+// `c[co + i] = value` for `i` below `n`.
+fun fillRun<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, value: T, n: Int) {
+    var i = 0
+    let kv: Simd<T, 8> = Simd.splat(value)
+    while i + LANES <= n {
+        c.store(co + i, kv)
+        i += LANES
+    }
+    while i < n {
+        c[co + i] = value
+        i += 1
+    }
+}
+
+// `c[co + i] = c[co + i] * k + b[bo + i]^2 * j` for `i` below `n`.
+fun scaledAddSquaresInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, b: List<T>, bo: Int, j: T, n: Int) {
+    var i = 0
+    let kv: Simd<T, 8> = Simd.splat(k)
+    let jv: Simd<T, 8> = Simd.splat(j)
+    while i + LANES <= n {
+        let u: Simd<T, 8> = Simd.load(c, co + i)
+        let v: Simd<T, 8> = Simd.load(b, bo + i)
+        c.store(co + i, u * kv + v * v * jv)
+        i += LANES
+    }
+    while i < n {
+        let v = b[bo + i]
+        c[co + i] = c[co + i] * k + v * v * j
+        i += 1
+    }
+}
+
+// The sum of `x[from + i]^2` for `i` below `n`, in lanes.
+fun sumSquaresRun<T: Add + Sub + Mul + Div>(x: List<T>, from: Int, n: Int, zero: T): T {
+    var i = 0
+    var total = zero
+    if n >= LANES {
+        var a: Simd<T, 8> = Simd.splat(zero)
+        while i + LANES <= n {
+            let u: Simd<T, 8> = Simd.load(x, from + i)
+            a = a + u * u
+            i += LANES
+        }
+        total = a.sum()
+    }
+    while i < n {
+        let u = x[from + i]
+        total = total + u * u
+        i += 1
+    }
+    return total
 }
 
 // `c[co + i] = c[co + i] * k` for `i` below `n`.

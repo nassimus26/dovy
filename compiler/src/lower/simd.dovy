@@ -227,6 +227,12 @@ extend FnLower {
             assign(out.field(0, arith), Rvalue.Un(UnOp.Neg, num, Operand.Copy(a.field(0, arith)), s))
             return Val.Mem(out)
         }
+        if name == "sqrt" and arith != null {
+            let a = simdParam(0)
+            let out = outTemp()
+            assign(out.field(0, arith), Rvalue.Un(UnOp.Sqrt, num, Operand.Copy(a.field(0, arith)), s))
+            return Val.Mem(out)
+        }
         if name == "fma" and arith != null {
             let out = outTemp()
             assign(out.field(0, arith), Rvalue.Fma(num, Operand.Copy(simdParam(0).field(0, arith)), Operand.Copy(simdParam(1).field(0, arith)), Operand.Copy(simdParam(2).field(0, arith))))
@@ -316,6 +322,17 @@ extend FnLower {
             } else if name == "bitNot" or name == "neg" {
                 let o = op(at(laneAt(lanes, simdParam(0), i)), numTy(num))
                 v = Val.Op(compute(numTy(num), Rvalue.Un(if name == "neg" then UnOp.Neg else UnOp.Not, num, o, s)))
+            } else if name == "sqrt" {
+                let o = op(at(laneAt(lanes, simdParam(0), i)), numTy(num))
+                if isFloatNum(num) or isHalf(num) {
+                    v = Val.Op(compute(numTy(num), Rvalue.Un(UnOp.Sqrt, num, o, s)))
+                } else {
+                    // An integer lane: through `f64`, truncated.
+                    let wide = Num.Float(64)
+                    let x = compute(MTy.F64, Rvalue.Cast(num, wide, o, s))
+                    let r = compute(MTy.F64, Rvalue.Un(UnOp.Sqrt, wide, x, s))
+                    v = Val.Op(compute(numTy(num), Rvalue.Cast(wide, num, r, s)))
+                }
             } else if name == "shl" or name == "shr" {
                 // The count is an `Int`; a narrower lane shifts by it as
                 // a value of its own type, after the check that it fits.
