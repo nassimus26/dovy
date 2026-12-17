@@ -13,6 +13,8 @@ internal class Scope(id: u32, window: Window) : Observer {
     internal var name: String = ""
     internal var body: (() -> Unit)? = null
     internal var args: (any Slot)? = null
+    // What the component's `expose { }` block made in its last run.
+    internal var exposed: (any ViewHandle)? = null
     internal var slots: List<any Slot> = []
     internal var slotNext: Int = 0
     // Slots inside `key` blocks, by key, and those seen in this run.
@@ -112,7 +114,13 @@ pub annotation View on Function {
             w.skipView(sc)
             return
         }
-        w.runView(sc, { call.proceed() })
+        w.runView(sc, {
+            let box = __ExposeBox()
+            __exposing.with(box) {
+                call.proceed()
+            }
+            w.scopeAt(sc).exposed = box.handle
+        })
     }
 }
 

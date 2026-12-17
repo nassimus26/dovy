@@ -3211,6 +3211,32 @@ shared class TravelKeys() {
 
 lazy let __travelKeys: TravelKeys = TravelKeys()
 
+/// What a user-interface component publishes about itself (30.2): each
+/// `@View` function `F` declares a handle type `F`, a class implementing
+/// `ViewHandle` and `ViewType`, whose members are what the component's
+/// `expose { }` block declares. A toolkit keeps the last one each
+/// component made, and gives it back typed through `ViewType`.
+pub trait ViewHandle {}
+
+/// The handle type of a component: `T.fromHandle(h)` is `h` when it is a
+/// `T`, else null.
+pub trait ViewType {
+    static fun fromHandle(h: any ViewHandle): Self?
+}
+
+/// Where the code a component's `expose { }` block becomes leaves the
+/// handle it makes: the toolkit sets `__exposing` around the component's
+/// body and reads the box after it.
+pub class __ExposeBox(pub var handle: (any ViewHandle)? = null) {}
+
+pub lazy let __exposing: ContextKey<__ExposeBox> = ContextKey<__ExposeBox>()
+
+/// Called by the code of an `expose { }` block, with the handle it made.
+pub fun __expose(h: any ViewHandle) {
+    let box = __exposing.get() ?? return
+    box.handle = h
+}
+
 // The context values that came with the remote task running here, by
 // name, for the keys of this node to read.
 lazy let __arrivedContext: ContextKey<Map<String, Bytes>> = ContextKey<Map<String, Bytes>>()

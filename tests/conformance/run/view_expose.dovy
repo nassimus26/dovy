@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A component publishes typed actions and values in an `expose { }` block
+// (30.2): they become members of its handle type, made at the end of each
+// run of its body and left where the toolkit set `__exposing`.
+
+annotation View on Function {
+    comptime fun apply(target: FunctionDecl) = target.wrap { call ->
+        let box = __ExposeBox()
+        __exposing.with(box) {
+            call.proceed()
+        }
+        let l = lastKey.get()
+        if l != null {
+            l.handle = box.handle
+        }
+    }
+}
+
+class Last(pub var handle: (any ViewHandle)? = null) {}
+
+lazy let lastKey: ContextKey<Last> = ContextKey<Last>()
+
+fun handleOf<T: ViewType>(): T? {
+    let l = lastKey.get() ?? return null
+    let h = l.handle ?? return null
+    return T.fromHandle(h)
+}
+
+class Counter(pub var n: Int) {}
+
+@View
+fun Stepper(c: Counter, step: Int): Unit {
+    expose {
+        fun bump(times: Int) {
+            c.n += step * times
+        }
+        fun reset() {
+            c.n = 0
+        }
+        let current: Int = c.n
+    }
+    print("ran with ${c.n}")
+}
+
+@View
+fun Plain(): Unit {
+    print("plain")
+}
+
+fun main() {
+    lastKey.with(Last()) {
+        run()
+    }
+}
+
+fun run() {
+    let c = Counter(1)
+    Stepper(c, 5)
+    let s = handleOf<Stepper>() ?? return
+    print(s.current)
+    s.bump(2)
+    print(c.n)
+    s.reset()
+    print(c.n)
+    Plain()
+    print(handleOf<Stepper>() == null)
+    print(handleOf<Plain>() == null)
+}

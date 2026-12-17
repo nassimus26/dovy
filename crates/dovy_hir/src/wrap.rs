@@ -470,7 +470,19 @@ fn wrap_function(cx: &mut Cx, f: FuncId, list: &[(usize, crate::AnnotationUse)])
     // The body as written, under a name of its own.
     let mut orig = def.clone();
     orig.name = format!("{}$body", def.name);
-    let mut next = cx.add_func(orig, Source::Fun { file: uf, node: s.node.clone() }, state);
+    // A component's `expose { }` block: its body is checked with the block
+    // opened into it and the handle made at its end (30.2).
+    let mut body_node = s.node.clone();
+    let view = cx.view_types.contains_key(&(cx.pkgs.pkg_of(uf), s.name.clone()));
+    if let Some(e) = crate::collect::exposed_of(&s.node).filter(|_| view && s.method.is_none())
+        && let Some(text) = crate::collect::exposed_body(&s.node, &s.name, &e)
+    {
+        let parse = dovy_syntax::parse(&text);
+        if let Some(node) = parse.tree().decls().find(|d| d.kind() == FUN_DECL) {
+            body_node = node;
+        }
+    }
+    let mut next = cx.add_func(orig, Source::Fun { file: uf, node: body_node }, state);
     let names: Vec<&str> = s.params.iter().map(|(n, _)| n.as_str()).collect();
     let header: Vec<String> = s.params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
     let (atext, args) = match s.params.len() {
