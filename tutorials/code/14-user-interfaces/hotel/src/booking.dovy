@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "User interfaces with Dovy-UI" (tutorials/14-user-interfaces.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: hotel/src/booking.dovy
+import ui.*
+import time.{Date}
+
+internal value Booking(name: String, room: Int, arrival: Date?, breakfast: Bool) {}
+
+internal const ROOMS: List<String> = ["Single", "Double", "Suite"]
+
+@View
+internal fun BookingForm(onBook: (Booking) -> Unit) {
+    let name = state("")
+    let room = state(0)
+    let arrival = state<Date?>(null)
+    let breakfast = state(false)
+    Card(gap = 12.dp, modifier = Modifier.padding(16.dp)) {
+        Text("Book a room", style = Type.Title)
+        TextField(name, label = "Name", modifier = Modifier.fillWidth())
+        Row(gap = 8.dp) {
+            Select(room, ROOMS, label = "Room")
+            DatePicker(arrival, label = "Arrival")
+        }
+        Switch(breakfast, label = "Breakfast")
+        Button("Book", enabled = not name.value.isEmpty and arrival.value != null) {
+            onBook(Booking(name.peek(), room.peek(), arrival.peek(), breakfast.peek()))
+        }
+    }
+}
