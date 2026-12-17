@@ -48,6 +48,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("cluster.consensus", "cluster/consensus/raft.dovy"),
     StdFile("cluster.consensus", "cluster/consensus/host.dovy"),
     StdFile("cluster.consensus", "cluster/consensus/filelog.dovy"),
+    StdFile("cluster.consensus", "cluster/consensus/sharedlog.dovy"),
     StdFile("cluster.consensus", "cluster/consensus/service.dovy"),
     StdFile("cluster.consensus", "cluster/consensus/wire.dovy"),
     StdFile("cluster.consensus", "cluster/consensus/replicated.dovy"),

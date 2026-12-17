@@ -1043,6 +1043,8 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
     let acks = req.acks
     let now = __clockWallNanos() / 1000000
     var answers = List<(String, List<Produced>)>()
+    var proposals: List<Task<Result<Bytes, String>>> = []
+    var waiting = List<PendingAppend>()
     // A transactional produce needs WRITE on its transactional id too.
     let txnAllowed = transactionalId == null or permits(b, h, RES_TRANSACTIONAL_ID, transactionalId, OP_WRITE)
     for td in req.topicData {
@@ -1108,25 +1110,31 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
                 }
             }
             let link = b.link()
-            var done = List<Appended>()
             if link == null {
-                done = part.append(batches, now, b.options.syncWrites)
+                parts.add(produced(index, part.append(batches, now, b.options.syncWrites), part, appendTime, now))
             } else {
-                let cmd = PartCommand.Append(batches.map { it.1 }, now)
-                done = match link.proposeHere(part.group, binary.encode(cmd), 10s) {
-                    Ok(answer) -> decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)]
-                    Err(_) -> [Appended(ERR_NOT_LEADER_OR_FOLLOWER)]
-                }
+                // In a cluster each partition's append is proposed to its
+                // own Raft group and waits for a majority: started here
+                // and awaited below, so a request's partitions are
+                // replicated at once rather than one after another.
+                let data = binary.encode(PartCommand.Append(batches.map { it.1 }, now))
+                let group = part.group
+                proposals.add(async { link.proposeHere(group, data, 10s) })
+                waiting.add(PendingAppend(answers.count, parts.count, part, appendTime))
+                parts.add(Produced(index, ERR_NONE, -1, -1))
             }
-            var error = ERR_NONE
-            for a in done {
-                if a.error != ERR_NONE and error == ERR_NONE {
-                    error = a.error
-                }
-            }
-            parts.add(Produced(index, error, if error == ERR_NONE { done[0].baseOffset } else { -1 }, part.logStart, appendTime = if appendTime { now } else { -1 }))
         }
         answers.add((name, parts))
+    }
+    for k in 0..<proposals.count {
+        let w = waiting[k]
+        let done = match await proposals[k] {
+            Ok(answer) -> decodeAppended(answer) ?? [Appended(ERR_UNKNOWN_SERVER_ERROR)]
+            Err(_) -> [Appended(ERR_NOT_LEADER_OR_FOLLOWER)]
+        }
+        var (name, parts) = answers[w.topic]
+        parts[w.slot] = produced(parts[w.slot].index, done, w.part, w.appendTime, now)
+        answers[w.topic] = (name, parts)
     }
     if acks == 0 {
         return null
@@ -1146,6 +1154,21 @@ internal fun produce(b: Broker, h: Header, r: Reader): Bytes? {
         })
     }))
     return w.toBytes()
+}
+
+// A partition's append proposed to its Raft group, awaited before the
+// produce answers: where its answer goes.
+internal value PendingAppend(internal topic: Int, internal slot: Int, internal part: Partition, internal appendTime: Bool)
+
+// A partition's answer to a produce, from what its appends gave.
+internal fun produced(index: Int, done: List<Appended>, part: Partition, appendTime: Bool, now: Int): Produced {
+    var error = ERR_NONE
+    for a in done {
+        if a.error != ERR_NONE and error == ERR_NONE {
+            error = a.error
+        }
+    }
+    return Produced(index, error, if error == ERR_NONE { done[0].baseOffset } else { -1 }, part.logStart, appendTime = if appendTime { now } else { -1 })
 }
 
 // The first record at or after `timestamp` in a partition's local log,

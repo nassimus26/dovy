@@ -145,19 +145,29 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // Each log is opened here first, to report what fails to the
         // caller; the service's fiber opens it again for itself.
         if logs != null {
+            let shared = SharedLog.open(logs)?
             for g in groups {
-                let log = FileLog.open("$logs/group-$g", if join { voters } else { layout[g] ?? voters }, if layout.containsKey(g) { [] } else { learners })?
-                log.close()
+                _ = shared.group(g, if join { voters } else { layout[g] ?? voters }, if layout.containsKey(g) { [] } else { learners })?
             }
+            shared.close()
         }
         let files = logs != null
         service.scope.spawn {
             let host = RaftHost(id, config)
+            // Every group's log is in one file, synced once a round.
+            var shared: SharedLog? = null
+            if logs != null {
+                shared = match SharedLog.open(logs) {
+                    Ok(l) -> l
+                    Err(e) -> fail("the Raft logs cannot be opened: ${e.message}")
+                }
+            }
             for g in groups {
                 let gv = if join { voters } else { layout[g] ?? voters }
                 let gl = if layout.containsKey(g) { List<Int>() } else { learners }
-                if files {
-                    _ = host.open(g, match FileLog.open("$logs/group-$g", gv, gl) {
+                let sl = shared
+                if sl != null {
+                    _ = host.open(g, match sl.group(g, gv, gl) {
                         Ok(log) -> log
                         Err(e) -> fail("the log of group $g cannot be opened: ${e.message}")
                     })
@@ -165,7 +175,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     _ = host.open(g, if join { MemoryLog() } else { MemoryLog.bootstrap(gv, gl) })
                 }
             }
-            service.serve(on, host, peers, committed)
+            service.serve(on, host, peers, committed, shared)
         }
         service.scope.every(tick) { _ = inbox.trySend(ServiceCommand.Tick) }
         let period = syncEvery
@@ -175,7 +185,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         return Ok(service)
     }
 
-    internal fun serve(on: Cluster, host: RaftHost, first: List<RaftPeer>, committed: Channel<Committed>) {
+    internal fun serve(on: Cluster, host: RaftHost, first: List<RaftPeer>, committed: Channel<Committed>, shared: SharedLog? = null) {
         var peers = first
         // Nodes cut off by `partition`, for fault-injection tests.
         var cut = List<Int>()
@@ -222,7 +232,9 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                         host.close(group)
                         book.forget(group)
                         let dir = logs
-                        if erase and dir != null {
+                        if erase and shared != null {
+                            shared.erase(group)
+                        } else if erase and dir != null {
                             eraseLog("$dir/group-$group")
                         }
                     }
@@ -252,9 +264,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     }
                     ServiceCommand.Open(group, voters) -> {
                         if host.group(group) == null {
-                            let dir = logs
-                            if dir != null {
-                                _ = host.open(group, match FileLog.open("$dir/group-$group", voters, []) {
+                            if shared != null {
+                                _ = host.open(group, match shared.group(group, voters, []) {
                                     Ok(log) -> log
                                     Err(e) -> fail("the log of group $group cannot be opened: ${e.message}")
                                 })
@@ -386,7 +397,8 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
                     let h = raft.store.dataSync()
                     if h == null {
                         raft.store.sync()
-                    } else {
+                    } else if not handles.any({ it.path == h.path }) {
+                        // Groups whose logs share a file sync it once.
                         handles.add(h)
                     }
                 }
@@ -442,6 +454,7 @@ pub shared class RaftService(internal inbox: Channel<ServiceCommand>, pub id: In
         // an answer, so no caller waits for a service that is gone.
         inbox.close()
         host.closeAll()
+        shared?.close()
         while true {
             let left = inbox.tryReceive() ?? break
             match left {
