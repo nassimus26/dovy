@@ -37,10 +37,10 @@ error: a `lazy let` is written at the top of a file, or at the start of an annot
    |
 help: compute it with `let`, or give a lambda: `let f = { -> compute() }`
 error: cannot tell which type `T` is in this call to `retry`
-   --> <std>/resilience/resilience.dovy:350:9
+   --> <std>/resilience/resilience.dovy:356:9
     |
-350 |         retry(times = times, delay = delay, backoff = backoff, maxDelay = maxDelay) { call.proceed() }
-    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+356 |         retry(times = times, delay = delay, backoff = backoff, maxDelay = maxDelay, on = on) { call.proceed() }
+    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     |
 help: give it: `retry<Type>(...)`, or write the type of the result
 error: could not compile `wrapping`: 7 errors

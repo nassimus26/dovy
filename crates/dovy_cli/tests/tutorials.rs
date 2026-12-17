@@ -503,7 +503,10 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
     };
     let crumb = match product {
         Some(p) => {
-            format!("<a href=\"../ecosystem.html\">Ecosystem</a> / <a href=\"../{}.html\">{}</a> / <a href=\"index.html\">Documentation</a>", p.slug, p.name)
+            format!(
+                "<a href=\"../ecosystem.html\">Ecosystem</a> / <a href=\"../{}.html\">{}</a> / <a href=\"index.html\">Documentation</a>",
+                p.slug, p.name
+            )
         }
         None => format!("<a href=\"index.html\">{section_title}</a>"),
     };
@@ -1125,10 +1128,8 @@ const SECTION_PAGES: &[SectionPage] = &[
 /// The old addresses of the sections above, and links to them, with the
 /// page that now has each; no page of the site links to the old ones.
 fn section_links() -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = SECTION_PAGES
-        .iter()
-        .map(|s| (format!("{}#{}", s.source, s.id), s.file.to_string()))
-        .collect();
+    let mut out: Vec<(String, String)> =
+        SECTION_PAGES.iter().map(|s| (format!("{}#{}", s.source, s.id), s.file.to_string())).collect();
     out.push(("ecosystem.html#interop".to_string(), "interop.html".to_string()));
     out
 }
@@ -1247,11 +1248,7 @@ fn section_page(s: &SectionPage) -> String {
     head = head.replace(&format!("href=\"{}\"", s.file), &format!("href=\"{}\" aria-current=\"page\"", s.file));
 
     let section = section_of(&source, s.id);
-    let mut body: String = section
-        .lines()
-        .filter(|l| !l.contains("more-page"))
-        .map(|l| format!("{l}\n"))
-        .collect();
+    let mut body: String = section.lines().filter(|l| !l.contains("more-page")).map(|l| format!("{l}\n")).collect();
     let h2 = body.find("<h2").unwrap();
     body.replace_range(h2..h2 + 3, "<h1 class=\"as-h2\"");
     let close = body.find("</h2>").unwrap();

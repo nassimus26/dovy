@@ -9,6 +9,10 @@ pub trait Error {
     get message: String
     get cause: any Error? = null
     get isTransient: Bool = false
+    /// The kind of error, by name, for `@Retry(on = [...])` (24.7): the
+    /// variant of a `kind` field such as `DbErrorKind.Conflict` gives
+    /// "Conflict". Empty when the error has no kinds.
+    get kindName: String = ""
 }
 
 /// Operator traits (chapter 2.14): a type gets an operator by implementing

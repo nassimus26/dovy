@@ -89,11 +89,29 @@ struct RowType {
     /// `@Filter(name, condition)` on the type: its arguments as written,
     /// and the condition as a Dovy string literal holds it.
     filter: Option<(String, String)>,
+    /// The field holding a composite key: `@Id @Embedded key: LineKey`.
+    composite: Option<String>,
 }
 
 impl RowType {
     fn id(&self) -> Option<&Field> {
         self.fields.iter().find(|f| f.id)
+    }
+
+    /// The key: its columns, one for a plain key, one per field of the
+    /// embedded value for a composite one.
+    fn key(&self) -> Key {
+        let idx: Vec<usize> = (0..self.fields.len()).filter(|i| self.fields[*i].id).collect();
+        let cols = idx.iter().map(|i| self.fields[*i].name.clone()).collect();
+        // The path of each column inside the key value, `order` for `key.order`.
+        let inner = match &self.composite {
+            Some(c) => idx
+                .iter()
+                .map(|i| Some(self.fields[*i].path.trim_start_matches(&format!("{c}.")).to_string()))
+                .collect(),
+            None => idx.iter().map(|_| None).collect(),
+        };
+        Key { idx, cols, inner, field: self.composite.clone() }
     }
 
     /// The field with this role, if any.
@@ -157,6 +175,56 @@ pub(crate) fn lower_first(s: &str) -> String {
     }
 }
 
+/// The key of a row type as generated code writes it: plain (one column)
+/// or composite (the fields of an `@Embedded` value marked `@Id`).
+struct Key {
+    /// The key's fields, as indices into the row's columns.
+    idx: Vec<usize>,
+    cols: Vec<String>,
+    /// For a composite key, each column's path inside the key's value.
+    inner: Vec<Option<String>>,
+    /// For a composite key, the row's field that holds it.
+    field: Option<String>,
+}
+
+impl Key {
+    fn composite(&self) -> bool {
+        self.field.is_some()
+    }
+
+    /// The condition that picks one row: `id = ?`, or `keyA = ? and keyB = ?`.
+    fn cond(&self) -> String {
+        self.cols.iter().map(|c| format!("{c} = ?")).collect::<Vec<_>>().join(" and ")
+    }
+
+    /// The columns in order, for `order by`.
+    fn order(&self) -> String {
+        self.cols.join(", ")
+    }
+
+    /// The parameters of `cond` from a key held in the variable `var`.
+    fn params(&self, var: &str) -> String {
+        self.inner
+            .iter()
+            .map(|p| match p {
+                Some(p) => format!("sql.toValue({var}.{p})"),
+                None => format!("sql.toValue({var})"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// The parameters of `cond` from the row's values `v`.
+    fn values(&self) -> String {
+        self.idx.iter().map(|i| format!("v[{i}]")).collect::<Vec<_>>().join(", ")
+    }
+
+    /// The key of the row's values `v`, as text inside a string literal.
+    fn shown(&self) -> String {
+        self.idx.iter().map(|i| format!("${{v[{i}].show()}}")).collect::<Vec<_>>().join(", ")
+    }
+}
+
 /// The fields of `name` as columns, each named `prefix` then the field's
 /// name and read through `path`, for an `@Embedded` value inside a row.
 fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usize) -> Option<RowType> {
@@ -172,6 +240,7 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
             let mut fields = Vec::new();
             let mut rels = Vec::new();
             let mut order = Vec::new();
+            let mut composite = None;
             let header = decl.children().find(|n| n.kind() == HEADER);
             for f in header.iter().flat_map(|h| h.children()).filter(|n| matches!(n.kind(), FIELD | PARAM)) {
                 let Some(fname) = name_of(&f) else { continue };
@@ -218,7 +287,14 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                 let at = if path.is_empty() { fname.clone() } else { format!("{path}.{fname}") };
                 if annotation_named(&f, "Embedded").is_some() {
                     let inner = ty.trim().trim_end_matches('?').to_string();
-                    let e = row_type_in(files, &inner, &column, &at, depth + 1)?;
+                    let mut e = row_type_in(files, &inner, &column, &at, depth + 1)?;
+                    // `@Id` on an embedded value: a composite key (24.6).
+                    if annotation_named(&f, "Id").is_some() && prefix.is_empty() {
+                        for k in e.fields.iter_mut() {
+                            k.id = true;
+                        }
+                        composite = Some(fname.clone());
+                    }
                     fields.extend(e.fields);
                     continue;
                 }
@@ -263,7 +339,7 @@ fn row_type_in(files: &[Parse], name: &str, prefix: &str, path: &str, depth: usi
                 let strings = string_literals(&args);
                 strings.get(1).map(|c| (args, c.clone()))
             });
-            return Some(RowType { table, fields, rels, order, soft, hooks, history, cached, filter });
+            return Some(RowType { table, fields, rels, order, soft, hooks, history, cached, filter, composite });
         }
     }
     None
@@ -852,6 +928,16 @@ fn repository(
     let id = rt.fields.iter().position(|f| f.id);
     let mut methods: Vec<String> = Vec::new();
     check_relations(&row, &rt, files)?;
+    if let Some(c) = &rt.composite {
+        if rt.fields.iter().any(|f| f.generated) {
+            return Err(format!(
+                "the composite key `{c}` of `{row}` cannot be generated: the program gives its fields"
+            ));
+        }
+        if rt.cached.is_some() {
+            return Err(format!("`{row}` has the composite key `{c}`, which `@CachedRows` does not cache by yet"));
+        }
+    }
     // With migrations, the row type is checked against its table.
     let schema = match crate::schema::current() {
         Some(Ok(s)) => Some(s),
@@ -908,7 +994,7 @@ fn repository(
         let scope = Scope::of(&rt);
         let (whr, list) = (scope.whr(true), scope.list());
         if is_paging(decl) {
-            let idc = &rt.fields[k].name;
+            let idc = &rt.key().order();
             methods.push(format!(
                 r#"    pub fun page(page: sql.Page): Result<sql.PageOf<{row}>> {{
         return Ok(sql.pageOf<{row}>(db, "select {cols} from {table}{whr} order by {idc}", "select count(*) from {table}{whr}", [{list}], page)?)
@@ -1334,6 +1420,7 @@ fn query_args(rt: &RowType) -> String {
 fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, String) {
     let fields = &rt.fields;
     let id = &fields[k].name;
+    let key_of = rt.key();
     let cols: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
     let all = cols.join(", ");
     let marks = |n: usize| vec!["?"; n].join(", ");
@@ -1405,7 +1492,7 @@ fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, Stri
     head.extend(stamps(&["UpdatedAt"], &["UpdatedBy"], true));
     head.push("let v = sql.values(w)".to_string());
     let kept: Vec<usize> = (0..fields.len())
-        .filter(|i| *i != k && !matches!(fields[*i].role, "CreatedAt" | "CreatedBy" | "TenantId"))
+        .filter(|i| !key_of.idx.contains(i) && !matches!(fields[*i].role, "CreatedAt" | "CreatedBy" | "TenantId"))
         .collect();
     let sets: Vec<String> = kept.iter().map(|i| format!("{} = ?", cols[*i])).collect();
     let mut vals: Vec<String> = kept
@@ -1423,9 +1510,9 @@ fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, Stri
             }
         })
         .collect();
-    vals.push(format!("v[{k}]"));
+    vals.push(key_of.values());
     let version = fields.iter().position(|f| f.version);
-    let mut cond = format!("{id} = ?");
+    let mut cond = key_of.cond();
     if let Some(vk) = version {
         cond.push_str(&format!(" and {} = ?", fields[vk].name));
         vals.push(format!("v[{vk}]"));
@@ -1435,13 +1522,17 @@ fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, Stri
     }
     cond.push_str(&scope.and(false));
     let missing = format!(
-        "return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `{table}` has the key ${{v[{k}].show()}}\"))"
+        "return Err(sql.DbError(sql.DbErrorKind.NotFound, \"no row of `{table}` has the key {}\"))",
+        key_of.shown()
     );
     let on_none = match version {
         Some(_) => format!(
-            "if sql.exists(db, \"select {id} from {table} where {id} = ?{}\", [v[{k}]{}])? {{\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `{table}` with the key ${{v[{k}].show()}} was changed since it was read\"))\n            }}\n            {missing}",
+            "if sql.exists(db, \"select {id} from {table} where {}{}\", [{}{}])? {{\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `{table}` with the key {} was changed since it was read\"))\n            }}\n            {missing}",
+            key_of.cond(),
             scope.and(false),
-            if scope.tenant { ", tenant" } else { "" }
+            key_of.values(),
+            if scope.tenant { ", tenant" } else { "" },
+            key_of.shown()
         ),
         None => missing,
     };
@@ -1458,12 +1549,15 @@ fn write_bodies(row: &str, table: &str, rt: &RowType, k: usize) -> (String, Stri
 fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned: bool) -> String {
     let fields = &rt.fields;
     let id = &fields[k].name;
-    let idp = &fields[k].path;
+    let key_of = rt.key();
+    // `remove(x)` deletes by the row's key: its field, or the embedded value.
+    let idp = key_of.field.clone().unwrap_or_else(|| fields[k].path.clone());
+    let (kc, kid, kv, korder) = (key_of.cond(), key_of.params("id"), key_of.values(), key_of.order());
     let cols: Vec<&str> = fields.iter().map(|f| f.name.as_str()).collect();
     let all = cols.join(", ");
     let scope = Scope::of(rt);
     let (rand, wand, ps, list) = (scope.and(true), scope.and(false), scope.params(), scope.list());
-    let by_id = format!("select {all} from {table} where {id} = ?{rand}");
+    let by_id = format!("select {all} from {table} where {kc}{rand}");
     let (insert, _) = write_bodies(row, table, rt, k);
     let ty = upper_first(row);
     let soft = rt.role("DeletedAt").filter(|_| rt.soft).map(|f| f.name.clone());
@@ -1490,26 +1584,31 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
     let (delete_one, delete_all) = match &soft {
         Some(d) => (
             format!(
-                "return Ok(sql.changed(db, \"update {table} set {d} = ? where {id} = ? and {d} is null{wand}\", [sql.toValue(db.now()), sql.toValue(id){ps}])? > 0)"
+                "return Ok(sql.changed(db, \"update {table} set {d} = ? where {kc} and {d} is null{wand}\", [sql.toValue(db.now()), {kid}{ps}])? > 0)"
             ),
             format!(
                 "return Ok(sql.changed(db, \"update {table} set {d} = ? where {id} in (?) and {d} is null{wand}\", [sql.toValue(db.now()), sql.toValue(ids){ps}])?)"
             ),
         ),
         None => (
-            format!(
-                "{drop_one}return Ok(sql.changed(db, \"delete from {table} where {id} = ?{wand}\", [sql.toValue(id){ps}])? > 0)"
-            ),
+            format!("{drop_one}return Ok(sql.changed(db, \"delete from {table} where {kc}{wand}\", [{kid}{ps}])? > 0)"),
             format!(
                 "{drop_all}return Ok(sql.changed(db, \"delete from {table} where {id} in (?){wand}\", [sql.toValue(ids){ps}])?)"
             ),
         ),
     };
+    // A composite key cannot be given as a list to `in (?)`: one at a time.
+    let delete_all = if key_of.composite() {
+        "var n = 0\n        for id in ids {\n            if delete(id)? {\n                n += 1\n            }\n        }\n        return Ok(n)".to_string()
+    } else {
+        delete_all
+    };
     // `remove(x)`: the row as read, refused when its version changed.
     let checked = match fields.iter().position(|f| f.version) {
         Some(vk) => format!(
-            "let v = sql.values(x)\n        if not sql.exists(db, \"select {id} from {table} where {id} = ? and {} = ?{wand}\", [v[{k}], v[{vk}]{ps}])? {{\n            if sql.exists(db, \"select {id} from {table} where {id} = ?{wand}\", [v[{k}]{ps}])? {{\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `{table}` with the key ${{v[{k}].show()}} was changed since it was read\"))\n            }}\n            return Ok(false)\n        }}\n        ",
-            fields[vk].name
+            "let v = sql.values(x)\n        if not sql.exists(db, \"select {id} from {table} where {kc} and {} = ?{wand}\", [{kv}, v[{vk}]{ps}])? {{\n            if sql.exists(db, \"select {id} from {table} where {kc}{wand}\", [{kv}{ps}])? {{\n                return Err(sql.DbError(sql.DbErrorKind.Conflict, \"the row of `{table}` with the key {} was changed since it was read\"))\n            }}\n            return Ok(false)\n        }}\n        ",
+            fields[vk].name,
+            key_of.shown()
         ),
         None => String::new(),
     };
@@ -1517,15 +1616,15 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
         Some(d) => format!(
             r#"
     pub fun restore(id: {key}): Result<Bool> {{
-        return Ok(sql.changed(db, "update {table} set {d} = null where {id} = ?{wand}", [sql.toValue(id){ps}])? > 0)
+        return Ok(sql.changed(db, "update {table} set {d} = null where {kc}{wand}", [{kid}{ps}])? > 0)
     }}
 
     pub fun purge(id: {key}): Result<Bool> {{
-        {drop_one}return Ok(sql.changed(db, "delete from {table} where {id} = ?{wand}", [sql.toValue(id){ps}])? > 0)
+        {drop_one}return Ok(sql.changed(db, "delete from {table} where {kc}{wand}", [{kid}{ps}])? > 0)
     }}
 
     pub fun allDeleted(): Result<List<{row}>> {{
-        return Ok(sql.list<{row}>(db, "select {all} from {table} where {d} is not null{wand} order by {id}", [{list}])?)
+        return Ok(sql.list<{row}>(db, "select {all} from {table} where {d} is not null{wand} order by {korder}", [{list}])?)
     }}
 "#
         ),
@@ -1535,7 +1634,7 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
         format!(
             r#"
     pub fun history(id: {key}): Result<List<sql.Version<{row}>>> {{
-        return Ok(sql.versions<{row}>(db, "select {all}, validFrom, validTo, changedBy from {table}_history where {id} = ? order by validFrom", [sql.toValue(id)])?)
+        return Ok(sql.versions<{row}>(db, "select {all}, validFrom, validTo, changedBy from {table}_history where {kc} order by validFrom", [{kid}])?)
     }}
 
     pub fun asOf(time: sql.Instant): sql.Query<{row}> = query().asOf(time)
@@ -1571,15 +1670,15 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
     };
     format!(
         r#"    pub fun find(id: {key}): Result<{row}?> {{
-        return Ok(sql.one<{row}>(db, "{by_id}", [sql.toValue(id){ps}])?)
+        return Ok(sql.one<{row}>(db, "{by_id}", [{kid}{ps}])?)
     }}
 
     pub fun get(id: {key}): Result<{row}> {{
-        return Ok(sql.exactlyOne<{row}>(db, "{by_id}", [sql.toValue(id){ps}])?)
+        return Ok(sql.exactlyOne<{row}>(db, "{by_id}", [{kid}{ps}])?)
     }}
 
     pub fun all(): Result<List<{row}>> {{
-        return Ok(sql.list<{row}>(db, "select {all} from {table}{} order by {id}", [{list}])?)
+        return Ok(sql.list<{row}>(db, "select {all} from {table}{} order by {korder}", [{list}])?)
     }}
 
     pub fun insert(x: {row}): Result<{row}> {{
@@ -1592,7 +1691,7 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
 
     pub fun save(x: {row}): Result<{row}> {{
         let v = sql.values(x)
-        if sql.exists(db, "select {id} from {table} where {id} = ?{wand}", [v[{k}]{ps}])? {{
+        if sql.exists(db, "select {id} from {table} where {kc}{wand}", [{kv}{ps}])? {{
             {saved_update}
         }}
         return insert(x)
@@ -1611,7 +1710,7 @@ fn crud_methods(row: &str, key: &str, table: &str, rt: &RowType, k: usize, owned
     }}
 
     pub fun exists(id: {key}): Result<Bool> {{
-        return Ok(sql.exists(db, "select {id} from {table} where {id} = ?{rand}", [sql.toValue(id){ps}])?)
+        return Ok(sql.exists(db, "select {id} from {table} where {kc}{rand}", [{kid}{ps}])?)
     }}
 
     pub fun insertAll(xs: List<{row}>): Result<List<{row}>> {{
@@ -1742,6 +1841,12 @@ fn check_relations(row: &str, rt: &RowType, files: &[Parse]) -> Result<(), Strin
         })?;
         if t.table.is_none() {
             return Err(format!("the relation `{}` of `{row}` holds `{target}`, which has no `@Table`", r.field));
+        }
+        if rt.composite.is_some() || t.composite.is_some() {
+            return Err(format!(
+                "the relation `{}` of `{row}` joins a row with a composite key, which relations do not read yet: give the row a plain `@Id` and keep the composite key as `@NaturalId` columns",
+                r.field
+            ));
         }
         let ty = r.ty.replace(' ', "");
         if r.owned && !matches!(r.kind, "HasMany" | "HasOne") {
