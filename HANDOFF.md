@@ -1381,6 +1381,28 @@ that compares their dumps.
    wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
    (link.exe cannot link Go's c-archive); dependency projects' Go modules
    are found by walking up to the nearest `dovy.toml`.
+14. **Dovy-DB: who may copy a table** (cloud thread, 17 Dec; owner's ask:
+   the owner of a table decides who gets a copy, each consumer where it
+   goes). Done, in both compilers: `@Published(..., to = ["billing"])`,
+   each name listed in the owner's `config/app.toml` as
+   `[subscribers.billing]` (checked at build time, also for dependency
+   types whose `<type>Publication()` the project calls), SQL `create or
+   replace publication ... to ...`, `grant/revoke ... [version n]`,
+   grants per version served only to an authenticated role (a server
+   without users serves only `public`), re-checked before each batch and
+   once a second idle, so a revoked database is cut off (42501) and its
+   slot dropped. `dovy doc --data [--with PATH]...` writes a zoomable
+   HTML map (template `std/doc/datamap.html`, model from
+   `data_model` in replicated.rs and `dataModel` in replicated.dovy,
+   byte-identical). Guide: `db/docs/sharing-tables-between-services.md`;
+   runnable: `db/examples/microservices/run.sh` (3 processes). Tests:
+   `db/replicate` (`dovy test` there; `pubsub_test` has the grant,
+   refusal, revocation and no-auth cases), conformance
+   `replicated_types` (run and errors), `doc_openapi.rs`. Left: a view of
+   refused and active subscribers per role on the owner (today: logs and
+   `pg_replication_slots`), dropping a revoked role's slot when it never
+   reconnects (today: retention limits), slot commands open to any
+   client on a server without users, TLS client certificates as identity.
 
 ## Deploying dovy.cc
 
