@@ -56,10 +56,7 @@ fun fdOf(stream: Stream): Int = match stream {
     Stream.Err -> 2
 }
 
-fun env(name: String): String? {
-    let v = __fs(21, name, "")
-    return if __fsStatus() == 0 { v } else { null }
-}
+fun env(name: String): String? = __envVar(name)
 
 // Writes `text` to standard output without a line's end.
 fun put(text: String) {

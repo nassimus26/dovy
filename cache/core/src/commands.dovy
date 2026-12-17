@@ -24,6 +24,7 @@ pub fun commandTable(): List<CommandSpec> = [
     CommandSpec("renamenx", 3, "write,fast", 1, 2, 1),
     CommandSpec("copy", -3, "write,denyoom", 1, 2, 1),
     CommandSpec("move", 3, "write,fast", 1, 1, 1),
+    CommandSpec("migrate", -6, "write,movablekeys", 3, 3, 1),
     CommandSpec("scan", -2, "readonly", 0, 0, 0),
     CommandSpec("keys", 2, "readonly", 0, 0, 0),
     CommandSpec("randomkey", 1, "readonly", 0, 0, 0),
@@ -249,6 +250,9 @@ pub fun commandTable(): List<CommandSpec> = [
     CommandSpec("monitor", 1, "admin,noscript,loading,stale", 0, 0, 0),
     CommandSpec("latency", -2, "admin,noscript,loading,stale", 0, 0, 0),
     CommandSpec("wait", 3, "noscript", 0, 0, 0),
+    CommandSpec("psync", -3, "admin,noscript,no_async_loading,no_multi", 0, 0, 0),
+    CommandSpec("sync", 1, "admin,noscript,no_async_loading,no_multi", 0, 0, 0),
+    CommandSpec("replconf", -1, "admin,noscript,loading,stale,allow_busy", 0, 0, 0),
     CommandSpec("readonly", 1, "loading,stale,fast", 0, 0, 0),
     CommandSpec("readwrite", 1, "loading,stale,fast", 0, 0, 0),
     CommandSpec("asking", 1, "fast", 0, 0, 0),
@@ -328,6 +332,18 @@ fun counted(args: List<Bytes>, at: Int): List<Bytes> {
 
 fun movableKeys(name: String, args: List<Bytes>): List<Bytes> {
     match name {
+        // MIGRATE host port key db timeout, or "" for the key and KEYS k...
+        "migrate" -> {
+            if args.count > 3 and args[3].count > 0 {
+                return [args[3]]
+            }
+            for i in 6..<args.count {
+                if word(args[i]) == "KEYS" {
+                    return args.drop(i + 1)
+                }
+            }
+            return []
+        }
         "lmpop" | "sintercard" | "zmpop" | "zunion" | "zinter" | "zdiff" | "zintercard" | "fcall" | "fcall_ro" | "eval" | "evalsha" | "eval_ro" | "evalsha_ro" -> return counted(args, if name == "lmpop" or name == "sintercard" or name == "zmpop" or name == "zunion" or name == "zinter" or name == "zdiff" or name == "zintercard" { 1 } else { 2 })
         "blmpop" | "bzmpop" -> return counted(args, 2)
         "georadius" | "georadiusbymember" -> {

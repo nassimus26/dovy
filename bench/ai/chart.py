@@ -3,8 +3,10 @@
 """Draws the AI suite's charts from run.py's JSON, in the style of
 bench/chart.py (bars from the Dovy = 1x line on a log axis, light and dark):
 
-  assets/bench/ai-step-time.svg  PyTorch's step time relative to Dovy's
-  assets/bench/ai-memory.svg     PyTorch's peak memory relative to Dovy's
+  assets/bench/ai-step-time.svg  PyTorch's and JAX's step time relative to Dovy's
+  assets/bench/ai-memory.svg     their peak memory relative to Dovy's
+  assets/bench/ai-first-step.svg, ai-infer-one.svg, ai-infer-batch.svg
+                                 the time of the first step and of inference
 
     python3 bench/ai/chart.py bench/results/<run>.json [--out assets/bench]
 """
@@ -19,15 +21,19 @@ import chart as base  # noqa: E402
 # Ticks below 1x as fractions: "1/16x" reads better than "0.0625x".
 base.tick_text = lambda t: f"1/{round(1 / t)}×" if t < 1 else f"{t:g}×"
 
-SERIES = [("PyTorch, 1 thread", "s-C"), ("PyTorch, N threads", "s-Rust")]
+SERIES = [("PyTorch, 1 thread", "s-C"), ("PyTorch, N threads", "s-Rust"), ("JAX, N threads", "s-Go")]
 
 
-def series_of(model):
-    """The PyTorch results of a model in SERIES order (N = the core count)."""
+def series_of(model, key="step_ms"):
+    """The other runtimes' results of a model in SERIES order (N = the core
+    count), those that measured `key`."""
     out = []
     for label, cls in SERIES:
+        lib, _, threads = label.partition(", ")
         for k, v in model["results"].items():
-            if k == label or (label.endswith("N threads") and k.startswith("PyTorch, ") and k != "PyTorch, 1 thread"):
+            if not k.startswith(lib + ", ") or key not in v:
+                continue
+            if k == label or (threads == "N threads" and k != f"{lib}, 1 thread"):
                 out.append((k, cls, v))
                 break
     return out
@@ -52,8 +58,9 @@ def draw(data, key, title, subtitle, faster, slower, fmt):
     rows = []
     for m in data["models"]:
         d = m["results"]["Dovy"][key]
-        rows.append((m, [(k, cls, v[key] / d, v[key]) for k, cls, v in series_of(m)]))
-    ratios = [r for _, s in rows for _, _, r, _ in s] + [1]
+        rows.append((m, [(k, cls, v[key] / d, v[key]) for k, cls, v in series_of(m, key)]))
+    # Room on both sides of the line, for its captions.
+    ratios = [r for _, s in rows for _, _, r, _ in s] + [0.5, 2]
     height_rows = sum(row_h * len(s) + gap + 18 for _, s in rows)
     bottom = top + height_rows
     axis = WideAxis(min(ratios), max(ratios), left, width - right)
@@ -65,7 +72,7 @@ def draw(data, key, title, subtitle, faster, slower, fmt):
         name = next((k for _, s in rows for k, c, _, _ in s if c == cls), label)
         body.append(f'<rect class="{cls}" x="{x}" y="{top - 40}" width="10" height="10" rx="2"/>')
         body.append(f'<text class="label" x="{x + 16}" y="{top - 31}">{base.esc(name)}</text>')
-        x += 190
+        x += 175
     y = top
     for m, s in rows:
         body.append(f'<text class="group" x="20" y="{y + 13}">{base.esc(m["title"])}</text>')
@@ -75,8 +82,10 @@ def draw(data, key, title, subtitle, faster, slower, fmt):
             body.append(f'<g><title>{base.esc(k)}: {fmt(value)} ({base.fmt_ratio(ratio)} Dovy\'s {fmt(dovy)})</title>')
             body.append(f'<text class="label" x="{left - 10}" y="{y + 15}" text-anchor="end">{base.esc(k)}</text>')
             body.append(base.bar(axis(1), axis(ratio), y + (row_h - bar_h) / 2, bar_h, cls))
-            vx = axis(ratio) + (6 if ratio >= 1 else -6)
-            anchor = "start" if ratio >= 1 else "end"
+            # A bar left of the line gets its value right of the line, clear
+            # of the labels.
+            vx = axis(ratio) + 6 if ratio >= 1 else axis(1) + 6
+            anchor = "start"
             body.append(f'<text class="value" x="{vx:.1f}" y="{y + 15}" text-anchor="{anchor}">{base.fmt_ratio(ratio)}</text></g>')
             y += row_h
         y += gap
@@ -92,15 +101,28 @@ def main():
     args = ap.parse_args()
     data = json.load(open(args.json))
     v = data["versions"]
-    sub = [f"{v['dovy']} against PyTorch {v['pytorch']}, CPU, {data['machine']}, {data['date']}",
+    jax = f" and JAX {v['jax']}" if v.get("jax") else ""
+    sub = [f"{v['dovy']} against PyTorch {v['pytorch']}{jax}, CPU, {data['machine']}, {data['date']}",
            "Same models, data, optimizer and steps; medians of the runs; Dovy built with --cpu " + data.get("dovy_cpu", "native")]
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "ai-step-time.svg"), "w") as f:
-        f.write(draw(data, "step_ms", "Training step time: PyTorch relative to Dovy", sub,
-                     "PyTorch faster", "PyTorch slower", lambda ms: f"{ms:.1f} ms"))
+        f.write(draw(data, "step_ms", "Training step time, relative to Dovy", sub,
+                     "Faster than Dovy", "Slower than Dovy", lambda ms: f"{ms:.1f} ms"))
     with open(os.path.join(args.out, "ai-memory.svg"), "w") as f:
-        f.write(draw(data, "peak_mb", "Peak memory of training: PyTorch relative to Dovy", sub,
-                     "PyTorch smaller", "PyTorch larger", lambda mb: f"{mb:.0f} MB"))
+        f.write(draw(data, "peak_mb", "Peak memory of training, relative to Dovy", sub,
+                     "Less than Dovy", "More than Dovy", lambda mb: f"{mb:.0f} MB"))
+    others = [
+        ("ai-first-step.svg", "first_step_ms", "Time of the first training step, relative to Dovy",
+         "slower to start", lambda ms: f"{ms:.1f} ms"),
+        ("ai-infer-one.svg", "infer_one_ms", "Inference on one example, relative to Dovy",
+         "slower", lambda ms: f"{ms:.3f} ms"),
+        ("ai-infer-batch.svg", "infer_batch_ms", "Inference on a whole held-out batch, relative to Dovy",
+         "slower", lambda ms: f"{ms:.1f} ms"),
+    ]
+    for name, key, title, slower, fmt in others:
+        if all(key in m["results"]["Dovy"] for m in data["models"]):
+            with open(os.path.join(args.out, name), "w") as f:
+                f.write(draw(data, key, title, sub, "Faster than Dovy", slower.capitalize() + " than Dovy" if slower != "slower" else "Slower than Dovy", fmt))
 
 
 if __name__ == "__main__":

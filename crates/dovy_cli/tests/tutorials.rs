@@ -771,6 +771,7 @@ const PRODUCTS: &[Product] = &[
                     "backup-and-restore",
                     "security",
                     "replication",
+                    "sharing-tables-between-services",
                     "cross-database-replication",
                     "clusters",
                     "operations",

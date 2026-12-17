@@ -893,7 +893,10 @@ fun lagReply(x: StreamObj, g: GroupObj): Reply {
     if x.entriesAdded == 0 {
         return Reply.Integer(0)
     }
-    if g.read != -1 and not x.tombstonesFrom(g.last) {
+    // The group's count is trusted from the stream's first entry on, as
+    // Redis does: before it, the count is estimated.
+    let first = x.firstEntry?.0
+    if g.read != -1 and not x.tombstonesFrom(g.last) and (first == null or idOrder(g.last, first) >= 0) {
         return Reply.Integer(x.entriesAdded - g.read)
     }
     let read = x.readUpTo(g.last)

@@ -213,6 +213,16 @@ test "a lapsed hold frees the stock" {
 }
 ```
 
+`test.env` changes the environment the test sees: `set`, `remove` and `clear` hide the process's variables from `os.env`, configuration sources and the programs the test starts, for this test alone. `test.random(seed = 42)` makes the test's randomness repeat: `math.Random()` without a seed, `Uuid.v4()` and `Uuid.v7()` draw from one sequence started by the seed (and `crypto.random` too with `crypto = true`), so a test that fails fails the same way next time:
+
+```kotlin dovy no-run
+test "the port comes from the environment" {
+    test.env.set("PORT", "9090")
+    test.random(seed = 42)
+    assert loadSettings().port == 9090
+}
+```
+
 ## Running a subset
 
 A name on the command line runs the tests whose names contain it, which is how an editor runs the test under the cursor:

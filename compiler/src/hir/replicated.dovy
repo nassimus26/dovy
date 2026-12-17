@@ -34,6 +34,58 @@ fun namedString(tree: Tree, a: Int, name: String): String? {
     return if lit >= 0 then unescape(trimQuotes(tree.textOf(lit))) else null
 }
 
+// The strings of the list given to `name` (`to = ["billing", "shipping"]`),
+// or null when it is not written.
+fun namedStrings(tree: Tree, a: Int, name: String): List<String>? {
+    let arg = namedArg(tree, a, name)
+    if arg < 0 {
+        return null
+    }
+    var out: List<String> = []
+    var at = arg + 1
+    while at < tree.afters[arg] {
+        if not tree.isToken(at) and tree.kinds[at] == Kind.STRING_LIT {
+            out.add(unescape(trimQuotes(tree.textOf(at))))
+        }
+        at += 1
+    }
+    return out
+}
+
+// The databases a `@Published` type is published to (`to`), checked as
+// replicated.rs checks them: plain names, each once, never `public`.
+// Err holds the message.
+fun subscribersOf(ty: String, tree: Tree, a: Int): Result<List<String>, String> {
+    let to = namedStrings(tree, a, "to") ?? return Ok([])
+    if to.isEmpty {
+        return Err("`@Published` of `$ty` has an empty `to`: name the databases that may copy it, or leave `to` out and grant it in SQL")
+    }
+    var seen: List<String> = []
+    for n in to {
+        var plain = n != ""
+        var i = 0
+        for b in n.bytes() {
+            let lower = b >= 0x61 and b <= 0x7A
+            let digit = b >= 0x30 and b <= 0x39
+            if not (lower or b == 0x5F or (digit and i > 0)) {
+                plain = false
+            }
+            i += 1
+        }
+        if not plain {
+            return Err("`to` of `$ty` names `$n`: a database is named in lower case, letters, digits and `_` (the name its configuration entry and its subscriber's role have)")
+        }
+        if n == "public" {
+            return Err("`to` of `$ty` names `public`, which would let anyone who reaches the server copy it: name the databases, or grant `public` in SQL if that is meant")
+        }
+        if seen.contains(n) {
+            return Err("`to` of `$ty` names `$n` twice")
+        }
+        seen.add(n)
+    }
+    return Ok(seen)
+}
+
 // The whole number given to `name`, or `otherwise`.
 fun namedInt(tree: Tree, a: Int, name: String, otherwise: Int): Int {
     let arg = namedArg(tree, a, name)
@@ -308,6 +360,10 @@ fun publicationFunction(tree: Tree, decl: Int, a: Int, schema: Schema): RepoText
     let name = namedString(tree, a, "name") ?? annotationString(tree, a) ?? return repoError("`@Published` of `$ty` needs the publication's name")
     let version = namedInt(tree, a, "version", 1)
     let query = namedString(tree, a, "query") ?? ""
+    let to = match subscribersOf(ty, tree, a) {
+        Ok(v) -> v
+        Err(m) -> return repoError(m)
+    }
     let fields = repColumns(tree, decl)
     if fields.isEmpty {
         return repoError("`$ty` has no fields: they are the columns of the publication `$name`")
@@ -318,7 +374,11 @@ fun publicationFunction(tree: Tree, decl: Int, a: Int, schema: Schema): RepoText
         let tableAt = annotationNamed(tree, decl, "Table")
         // Neither: a contract of another database's publication, which
         // this program reads but does not create.
-        let table = (if tableAt >= 0 then annotationString(tree, tableAt) else null) ?? return RepoText("", "")
+        let found = if tableAt >= 0 then annotationString(tree, tableAt) else null
+        if found == null and not to.isEmpty {
+            return repoError("`$ty` is published `to` ${to.join(", ")}, but has neither `query` nor `@Table`: say which rows it publishes")
+        }
+        let table = found ?? return RepoText("", "")
         if schema.given and schema.error == "" {
             let t = schema.table(table) ?? return repoError("`$ty` publishes the table `$table`, which no migration creates")
             for c in cols {
@@ -333,7 +393,149 @@ fun publicationFunction(tree: Tree, decl: Int, a: Int, schema: Schema): RepoText
     if key.isEmpty {
         return repoError("`$ty` needs the publication's key: mark it `@Id`")
     }
-    let sql = "create publication $name version $version (key ${key.join(", ")}) as $select"
+    // `create or replace`: run at every start of the owner (replicated.rs).
+    let toSql = if to.isEmpty then "" else " to ${to.join(", ")}"
+    let sql = "create or replace publication $name version $version (key ${key.join(", ")})$toSql as $select"
     let f = lowerFirst(ty)
-    return RepoText("\n/// The SQL that creates the publication `$name` version $version (`@Published` on `$ty`).\npub fun ${f}Publication(): String = \"${literal(sql)}\"\n", "")
+    let list = to.map { "\"$it\"" }.join(", ")
+    return RepoText("\n/// The SQL that creates or updates the publication `$name` version $version (`@Published` on `$ty`), with the databases it is published to.\npub fun ${f}Publication(): String = \"${literal(sql)}\"\n\n/// The databases `$ty` is published to (`to` of its `@Published`).\npub fun ${f}Subscribers(): List<String> = [$list]\n", "")
 }
+
+// A `@Published` type's `to`, where it is written: what `dovyc check`
+// compares with the owner's configuration (`published_to` of
+// replicated.rs).
+pub value PublishedTo(pub ty: String, pub name: String, pub version: Int, pub to: List<String>, pub start: Int, pub end: Int)
+
+pub fun publishedTo(tree: Tree): List<PublishedTo> {
+    var out: List<PublishedTo> = []
+    for decl in tree.nodes(0) {
+        if tree.kinds[decl] != Kind.VALUE_DECL and tree.kinds[decl] != Kind.CLASS_DECL {
+            continue
+        }
+        let a = annotationNamed(tree, decl, "Published")
+        if a < 0 {
+            continue
+        }
+        let to = namedStrings(tree, a, "to") ?? continue
+        let ty = nameOf(tree, decl) ?? ""
+        let name = namedString(tree, a, "name") ?? annotationString(tree, a) ?? ""
+        let at = namedArg(tree, a, "to")
+        let place = if at >= 0 then at else a
+        out.add(PublishedTo(ty, name, namedInt(tree, a, "version", 1), to, tree.starts[place], tree.ends[place]))
+    }
+    return out
+}
+
+// `s` as a JSON string, as `json` of replicated.rs writes it.
+pub fun modelJson(s: String): String {
+    let out = StringBuilder()
+    out.append("\"")
+    for c in s.chars() {
+        let code = Int(c)
+        if c == '"' {
+            out.append("\\\"")
+        } else if c == '\\' {
+            out.append("\\\\")
+        } else if c == '\n' {
+            out.append("\\n")
+        } else if c == '\t' {
+            out.append("\\t")
+        } else if c == '\r' {
+            out.append("\\r")
+        } else if c == '<' {
+            out.append("\\u003c")
+        } else if code < 0x20 {
+            let hex = "0123456789abcdef"
+            out.append("\\u00")
+            out.append(hex.__slice(code / 16, code / 16 + 1))
+            out.append(hex.__slice(code % 16, code % 16 + 1))
+        } else {
+            out.append("$c")
+        }
+    }
+    out.append("\"")
+    return out.build()
+}
+
+fun jsonList(items: List<String>): String = "[${items.map { modelJson(it) }.join(",")}]"
+
+fun jsonColumns(cols: List<RepCol>): String {
+    let items = cols.map { c ->
+        let computed = c.computed
+        let shown = if computed == null then "null" else modelJson(computed)
+        "{\"name\":${modelJson(c.name)},\"type\":${modelJson(c.ty)},\"key\":${c.id},\"computed\":$shown}"
+    }
+    return "[${items.join(",")}]"
+}
+
+// A version as replicated.rs sorts it: 20 digits.
+fun paddedVersion(v: Int): String {
+    var s = "$v"
+    while s.byteCount < 20 {
+        s = "0$s"
+    }
+    return s
+}
+
+// The data model of one service, as `dovyc doc --data` draws it: the
+// same text as `data_model` of replicated.rs.
+// `deps` are its dependencies' files: of those, only the `@Published`
+// types it creates count (`<type>Publication()` called in `ownText`).
+pub fun dataModel(service: String, trees: List<Tree>, deps: List<Tree>, ownText: String): String {
+    var tables: List<String> = []
+    var publications: List<String> = []
+    var replicas: List<String> = []
+    var all: List<(Tree, Bool)> = trees.map { (it, true) }
+    all.addAll(deps.map { (it, false) })
+    for (tree, own) in all {
+        for decl in tree.nodes(0) {
+            if tree.kinds[decl] != Kind.VALUE_DECL and tree.kinds[decl] != Kind.CLASS_DECL {
+                continue
+            }
+            let ty = nameOf(tree, decl) ?? ""
+            if not own and (annotationNamed(tree, decl, "Published") < 0 or not ownText.contains("${lowerFirst(ty)}Publication(")) {
+                continue
+            }
+            let tableAt = annotationNamed(tree, decl, "Table")
+            let table = if tableAt >= 0 then annotationString(tree, tableAt) else null
+            let cols = repColumns(tree, decl)
+            let a = annotationNamed(tree, decl, "Published")
+            if a >= 0 {
+                let name = namedString(tree, a, "name") ?? annotationString(tree, a) ?? ""
+                let version = namedInt(tree, a, "version", 1)
+                let query = namedString(tree, a, "query") ?? ""
+                if query == "" and table == null {
+                    continue
+                }
+                let to = namedStrings(tree, a, "to") ?? []
+                let shownTable = if table == null then "null" else modelJson(table)
+                publications.add("$name\u{0}${paddedVersion(version)}\u{0}{\"name\":${modelJson(name)},\"version\":$version,\"type\":${modelJson(ty)},\"table\":$shownTable,\"query\":${modelJson(query)},\"to\":${jsonList(to)},\"columns\":${jsonColumns(cols)}}")
+                continue
+            }
+            let t = table ?? continue
+            let r = annotationNamed(tree, decl, "Replicated")
+            if r >= 0 {
+                var lag = ""
+                let lagAt = namedArg(tree, r, "maxLag")
+                if lagAt >= 0 {
+                    let text = tree.textOf(lagAt)
+                    let at = text.indexOf("=")
+                    if at != null {
+                        lag = text.__slice(at.byte + 1, text.byteCount).trim()
+                    }
+                }
+                replicas.add("$t\u{0}{\"table\":${modelJson(t)},\"type\":${modelJson(ty)},\"from\":${modelJson(namedString(tree, r, "from") ?? "")},\"publication\":${modelJson(namedString(tree, r, "publication") ?? "")},\"version\":${namedInt(tree, r, "version", 1)},\"filter\":${modelJson(namedString(tree, r, "filter") ?? "")},\"maxLag\":${modelJson(lag)},\"columns\":${jsonColumns(cols)}}")
+                continue
+            }
+            tables.add("$t\u{0}{\"name\":${modelJson(t)},\"type\":${modelJson(ty)},\"columns\":${jsonColumns(cols)}}")
+        }
+    }
+    return "{\"name\":${modelJson(service)},\"tables\":[${modelItems(tables)}],\"publications\":[${modelItems(publications)}],\"replicas\":[${modelItems(replicas)}]}"
+}
+
+// The entries sorted by their key, each without it (the text after its
+// last key part, which holds no NUL).
+fun modelItems(entries: List<String>): String = entries.sorted().map { e ->
+    let at = e.lastIndexOf("\u{0}")
+    if at == null then e else e.__slice(at.byte + 1, e.byteCount)
+}.join(",")
