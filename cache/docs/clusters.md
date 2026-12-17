@@ -54,6 +54,7 @@ A write that meets a slot during its move waits until the move ends, then goes t
 | `CLUSTER MOVESLOTSRANGE group start end [start end ...]` | The same, by ranges |
 | `CLUSTER REBALANCE` | Spreads the slots evenly over the groups |
 | `CLUSTER GROUPS` | Each group, how many slots it owns, and its leader |
+| `CLUSTER SETSLOT slot NODE node-id` | Redis's way, as `redis-cli --cluster reshard` and client tests drive it: moves the slot, with its keys, to a group the node leads, and answers once clients are sent there. `IMPORTING`, `MIGRATING` and `STABLE` check their arguments and answer `OK`: the move above carries the keys itself, so there is nothing to prepare and no `MIGRATE` to run |
 
 `CLUSTER INFO` shows `cluster_slots_migrating` while a move is under way.
 
@@ -72,6 +73,10 @@ The metadata group's leader watches the nodes that carry the cache's label and k
 A Redis node is a primary or a replica, never both, and clients keep one role per node. A Dovy-Cache node usually leads one group and follows others, so `CLUSTER SLOTS` and `CLUSTER SHARDS` list each slot range's leader, and as its replicas only the nodes that lead no group. As on a Redis primary, `DBSIZE`, `KEYS`, `SCAN`, `RANDOMKEY` and `FLUSHALL` work on the groups the node leads, so their sum over the primaries counts each key once.
 
 After `READONLY`, a node answers reads of every slot whose group it keeps a replica of, as a Redis replica does, and `DBSIZE`, `KEYS` and `SCAN` see every group it keeps. A client that sends `READONLY` to any node can spread its reads; clients that pick replicas from `CLUSTER SLOTS` (redis-py's `read_from_replicas`, Lettuce's `ReadFrom.REPLICA`) do so only for the nodes listed as replicas. A replica may be a moment behind its leader; writes still get `MOVED` to the leader, and `READWRITE` sends reads back there too.
+
+## Pub/sub
+
+`PUBLISH` on any node reaches the subscribers of every node, as in Redis Cluster: each node passes its messages on to every other node, in the order they were published, through a queue per node, so a slow or lost node delays no other (a queue that fills while its node is away drops what does not fit, as Redis drops a lost bus link's backlog). Its answer counts the receivers on the node it was sent to, as Redis Cluster's does. Shard channels live with their slot: `SSUBSCRIBE` and `SPUBLISH` go to the leader of the channel's slot and get `MOVED` elsewhere, and the channels of one `SSUBSCRIBE` must share a slot (`CROSSSLOT`). Tested by `cluster_test.dovy` and ioredis's cluster suite.
 
 ## Tested under faults
 

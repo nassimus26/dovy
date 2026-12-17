@@ -548,6 +548,38 @@ internal value SubmitRequest(group: Int, data: Bytes)
 
 internal value LeaderNotice(node: Int, groups: List<Int>)
 
+// A PUBLISH passed on to the other nodes of the cluster.
+internal value PublishNotice(channel: Bytes, message: Bytes)
+
+// PUBLISH in a cluster reaches the subscribers of every node, as Redis
+// Cluster passes it on over its bus. Each other node gets this node's
+// messages in the order they were published here, through a queue and a
+// fiber of its own, so a slow or lost node holds up no other; a queue that
+// fills while its node is away drops what does not fit, as Redis drops a
+// lost bus link's backlog.
+internal shared class PublishRelay() {
+    var queues: Map<Int, Channel<Bytes>> = Map()
+
+    // The queue to `node`, and whether it was just made (its fiber is then
+    // to start, outside this lock).
+    internal fun queueFor(node: Int): (Channel<Bytes>, Bool) {
+        let q = queues[node]
+        if q != null {
+            return (q, false)
+        }
+        let made = Channel<Bytes>(capacity = 65536)
+        queues[node] = made
+        return (made, true)
+    }
+
+    internal fun close() {
+        for q in queues.values {
+            q.close()
+        }
+        queues = Map()
+    }
+}
+
 internal value Heard(internal node: Int, internal at: Int)
 
 // Who leads the groups this node is not a replica of, as their leaders
@@ -623,6 +655,8 @@ pub shared class CacheLink(
     internal board: LeaderBoard = LeaderBoard(),
     internal local: Local = Local(true),
     internal members: MemberLog = MemberLog(),
+    internal relay: PublishRelay = PublishRelay(),
+    internal relayScope: TaskScope = TaskScope(),
 ) {
     internal get peers: List<RaftPeer> = book.all()
 
@@ -819,7 +853,31 @@ pub shared class CacheLink(
     }
 
     internal fun close() {
+        relay.close()
         service.close()
+    }
+
+    // Pass a PUBLISH on to every other node (see `PublishRelay`).
+    internal fun relayPublish(channel: Bytes, message: Bytes) {
+        let others = peers.filter { it.id != id }
+        if others.isEmpty {
+            return
+        }
+        let payload = binary.encode(PublishNotice(channel, message))
+        for p in others {
+            let (q, made) = relay.queueFor(p.id)
+            if made {
+                let mesh = on
+                let target = p.node
+                relayScope.spawn {
+                    while true {
+                        let b = q.receive() ?? return
+                        _ = mesh.call(target, "cache.publish", b, 1s)
+                    }
+                }
+            }
+            _ = q.trySend(payload)
+        }
     }
 
     // The leader of `group`: add or remove one voter, waiting until the

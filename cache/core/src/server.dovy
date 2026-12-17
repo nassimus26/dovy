@@ -16,6 +16,7 @@ import net.tls
 import crypto.{SigningKey, SignatureAlgorithm}
 import cluster.{Cluster}
 import cluster.consensus.{RaftPeer, RaftConfig}
+import encoding.binary
 
 // What a server is started with.
 pub value CacheOptions(
@@ -151,6 +152,12 @@ pub shared class CacheServer(internal listener: TcpListener?, pub store: Store, 
         let h = server.hub
         s.every(100ms) {
             publishNotices(st, h)
+        }
+        // Messages PUBLISHed on other nodes, for this node's subscribers.
+        on.handle("cache.publish") { r ->
+            let n = binary.decode<PublishNotice>(r.payload).ok() ?? return Err("not a publish notice")
+            _ = publish(h, n.channel, n.message, false)
+            return Ok(Bytes.empty())
         }
         // Tell the cluster where clients reach this node.
         s.spawn {
@@ -855,11 +862,22 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         return ClientInfo(id, address, name, db, lastCommand, libName, libVersion, userName, known?.laddr ?? "?", known?.born ?? nowMillis(), subscriptions > 0)
     }
 
+    // PUBLISH from this connection: to this node's subscribers, and in a
+    // cluster passed on to every other node's (SPUBLISH stays with its
+    // slot's node). The count is this node's receivers, as in Redis Cluster.
+    fun publishHere(channel: Bytes, message: Bytes, shard: Bool): Int {
+        let l = link
+        if l != null and not shard {
+            l.relayPublish(channel, message)
+        }
+        return publish(hub, channel, message, shard)
+    }
+
     internal fun handle(a: List<Bytes>): Reply {
         let cmd = text(a[0]).lower()
         let feed = store.monitorFeed
         let r = handleCommand(a, cmd)
-        if feed.active.load() > 0 and cmd != "monitor" and cmd != "auth" and not isError(r) {
+        if feed.active.load() > 0 and cmd != "monitor" and cmd != "auth" and not refusedBeforeRunning(r) {
             let spec = commandSpec(cmd)
             if spec != null and not spec.has("admin") {
                 feed.add(monitorLine(db, address, a))
@@ -1030,7 +1048,18 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             }
             "subscribe" -> subscribeAll(a, 0)
             "psubscribe" -> subscribeAll(a, 1)
-            "ssubscribe" -> subscribeAll(a, 2)
+            "ssubscribe" -> {
+                // A shard channel lives with its slot: its group's leader
+                // serves it, and the channels of one SSUBSCRIBE share a slot.
+                let l = link
+                if l != null and a.count > 1 {
+                    match route(l, a.drop(1)) {
+                        Err(e) -> return e
+                        Ok(_) -> {}
+                    }
+                }
+                subscribeAll(a, 2)
+            }
             "unsubscribe" -> unsubscribeAll(a, 0)
             "punsubscribe" -> unsubscribeAll(a, 1)
             "sunsubscribe" -> unsubscribeAll(a, 2)
@@ -1038,7 +1067,14 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 if a.count != 3 {
                     return wrongArity(cmd)
                 }
-                Reply.Integer(publish(hub, a[1], a[2], cmd == "spublish"))
+                let l = link
+                if l != null and cmd == "spublish" {
+                    match route(l, [a[1]]) {
+                        Err(e) -> return e
+                        Ok(_) -> {}
+                    }
+                }
+                Reply.Integer(publishHere(a[1], a[2], cmd == "spublish"))
             }
             "pubsub" -> pubsub(a)
             else -> run(a, cmd)
@@ -1077,18 +1113,26 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             }
         }
         let l = link
+        var results: List<Reply> = []
         if l != null {
             let r = clusterExec(l, forStore)
             endMulti()
-            return r
+            if publishes.isEmpty {
+                return r
+            }
+            results = match r {
+                Array(items) -> items
+                else -> return r
+            }
+        } else {
+            let (r, newDb) = store.exec(db, forStore, proto, watched, id, lua)
+            endMulti()
+            results = match r {
+                Array(items) -> items
+                else -> return r
+            }
+            db = newDb
         }
-        let (r, newDb) = store.exec(db, forStore, proto, watched, id, lua)
-        endMulti()
-        let results = match r {
-            Array(items) -> items
-            else -> return r
-        }
-        db = newDb
         var out: List<Reply> = []
         var p = 0
         for i in 0..<commands.count {
@@ -1097,7 +1141,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             } else {
                 let c = publishes[p]
                 p += 1
-                out.add(Reply.Integer(publish(hub, c[1], c[2], text(c[0]).lower() == "spublish")))
+                out.add(Reply.Integer(publishHere(c[1], c[2], text(c[0]).lower() == "spublish")))
             }
         }
         return Reply.Array(out)
@@ -2304,6 +2348,54 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 }
                 return Reply.Verbatim("txt", text.build())
             }
+            // Redis's manual resharding, as redis-cli --cluster and client
+            // tests drive it. A slot moves with its keys through the groups'
+            // logs (MOVESLOTS), so IMPORTING, MIGRATING and STABLE have
+            // nothing to prepare and only check their arguments; NODE moves
+            // the slot to a group the node leads, and is done when it
+            // returns (again with the same node: nothing to do).
+            "SETSLOT" -> {
+                if a.count < 4 {
+                    return wrongArity("cluster|setslot")
+                }
+                let slot = parseInt(a[2]) ?? return err("Invalid or out of range slot")
+                if slot < 0 or slot >= SLOTS {
+                    return err("Invalid or out of range slot")
+                }
+                let how = text(a[3]).upper()
+                if how == "STABLE" {
+                    return if a.count == 4 { OK } else { err("syntax error") }
+                }
+                if a.count != 5 or (how != "IMPORTING" and how != "MIGRATING" and how != "NODE") {
+                    return err("Invalid CLUSTER SETSLOT action or number of arguments. Try CLUSTER HELP")
+                }
+                let n = nodeArg(l, a[4]) ?? return err("I don't know about node ${text(a[4])}")
+                if how != "NODE" {
+                    return OK
+                }
+                if l.leaderOf(l.slots.groupOf(slot)) == n {
+                    return OK
+                }
+                for g in l.slots.groups() {
+                    if l.leaderOf(g) == n {
+                        let r = moveSlots(l, [slot], g)
+                        if isError(r) {
+                            return r
+                        }
+                        // Answer once the layout gives the slot to the group,
+                        // so the next command meets MOVED, as after Redis's.
+                        let deadline = nowMillis() + 30000
+                        while l.slots.groupOf(slot) != g {
+                            if nowMillis() > deadline {
+                                return Reply.Error("TRYAGAIN the slot is still moving")
+                            }
+                            sleep(10ms)
+                        }
+                        return OK
+                    }
+                }
+                return err("Node ${text(a[4])} leads no group to take the slot; try CLUSTER MOVESLOTS")
+            }
             // Dovy-Cache's own: move slots to a group while clients keep
             // using them.
             "MOVESLOTS" | "MOVESLOTSRANGE" -> {
@@ -2358,7 +2450,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 }
                 return Reply.Array(out)
             }
-            "HELP" -> return bulks(["CLUSTER <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "COUNTKEYSINSLOT <slot>", "GETKEYSINSLOT <slot> <count>", "GROUPS", "INFO", "KEYSLOT <key>", "MOVESLOTS <group> <slot> [<slot> ...]", "MOVESLOTSRANGE <group> <start> <end> [<start> <end> ...]", "MYID", "NODES", "REBALANCE", "SHARDS", "SLOTS", "HELP"].map { it.bytes() })
+            "HELP" -> return bulks(["CLUSTER <subcommand> [<arg> [value] [opt] ...]. Subcommands are:", "COUNTKEYSINSLOT <slot>", "GETKEYSINSLOT <slot> <count>", "GROUPS", "INFO", "KEYSLOT <key>", "MOVESLOTS <group> <slot> [<slot> ...]", "MOVESLOTSRANGE <group> <start> <end> [<start> <end> ...]", "MYID", "NODES", "REBALANCE", "SETSLOT <slot> (IMPORTING <node-id>|MIGRATING <node-id>|STABLE|NODE <node-id>)", "SHARDS", "SLOTS", "HELP"].map { it.bytes() })
             else -> return err("unknown subcommand '${text(a[1])}'. Try CLUSTER HELP.")
         }
     }
@@ -2370,12 +2462,23 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         store.blockedAs(id, signal)
         // The socket is watched while the command waits: a client that
         // leaves ends the wait, and what it sends meanwhile is kept.
-        let arrived = Channel<Bytes>(capacity = 1)
+        // It keeps reading after the first bytes, as Redis keeps filling a
+        // blocked client's query buffer, so a client that pipelines more
+        // commands and then hangs up is still seen to leave. Nothing parks
+        // between a read and its `trySend`, so cancelling it loses nothing;
+        // it stops reading when the queue is full (the client is then
+        // left to wait).
+        let arrived = Channel<Bytes>(capacity = 1024)
         let stream = tcp
         let watcher = async {
-            let got = stream.read(65536).ok() ?? Bytes.empty()
-            _ = arrived.trySend(got)
-            _ = signal.trySend(true)
+            while true {
+                let got = stream.read(65536).ok() ?? Bytes.empty()
+                let kept = arrived.trySend(got)
+                _ = signal.trySend(true)
+                if got.count == 0 or not kept {
+                    break
+                }
+            }
         }
         var watching = true
         var result = empty
@@ -2385,17 +2488,22 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 result = r
                 break
             }
-            if watching {
-                let got = arrived.tryReceive()
-                if got != null {
+            var gone = false
+            while watching {
+                let got = arrived.tryReceive() ?? break
+                if got.count == 0 {
                     watching = false
-                    if got.count == 0 {
-                        store.removeWaiter(signal)
-                        quitting = true
-                        break
-                    }
-                    early = early + got
+                    gone = true
+                    break
                 }
+                early = early + got
+            }
+            if gone {
+                // As Redis frees a blocked client that hangs up: no answer.
+                store.removeWaiter(signal)
+                quitting = true
+                replyMode = 2
+                break
             }
             let how = store.unblockedHow(id)
             if how != 0 {
@@ -2415,8 +2523,12 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
         store.blockedAs(id, null)
         if watching {
             watcher.cancel()
-            let got = arrived.tryReceive()
-            if got != null {
+            while true {
+                let got = arrived.tryReceive() ?? break
+                if got.count == 0 {
+                    quitting = true
+                    break
+                }
                 early = early + got
             }
         }
@@ -2463,6 +2575,20 @@ fun nodeName(id: Int): String {
     }
     out.addAll(digits)
     return Bytes(out).decodeUtf8() ?? ""
+}
+
+// A node named as `nodeName` gives it, if the cluster has it.
+fun nodeArg(l: CacheLink, b: Bytes): Int? {
+    let t = text(b)
+    if t.byteCount != 40 {
+        return null
+    }
+    var v = 0
+    for c in t.lower().bytes() {
+        let d = if c >= 0x30 and c <= 0x39 { Int(c) - 0x30 } else if c >= 0x61 and c <= 0x66 { Int(c) - 0x61 + 10 } else { return null }
+        v = v * 16 + d
+    }
+    return if l.slots.nodes().contains(v) { v } else { null }
 }
 
 // A group named by its number or by its shard name (as `nodeName`).
