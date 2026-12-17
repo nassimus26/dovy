@@ -756,6 +756,8 @@ fun main() {
 call first
 ```
 
+A mapper is a component: `wire` provides its generated class wherever the trait is asked for, so a service takes `any OrderMapper` and never names `OrderMapperImpl`.
+
 ## Transactions
 
 `@Transactional` on a method commits when it returns `Ok` and rolls back on `Err`. A transactional method called inside another joins it; `Propagation.Nested` makes a savepoint, `readOnly = true` refuses writes, and `Propagation.Mandatory` requires a transaction around it.

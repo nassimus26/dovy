@@ -779,6 +779,7 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 7 Ada 2 none [2 x pen, 1 x ink]
 call first</div></div>
+<p>A mapper is a component: <code>wire</code> provides its generated class wherever the trait is asked for, so a service takes <code>any OrderMapper</code> and never names <code>OrderMapperImpl</code>.</p>
 <h2 id="transactions">Transactions</h2>
 <p><code>@Transactional</code> on a method commits when it returns <code>Ok</code> and rolls back on <code>Err</code>. A transactional method called inside another joins it; <code>Propagation.Nested</code> makes a savepoint, <code>readOnly = true</code> refuses writes, and <code>Propagation.Mandatory</code> requires a transaction around it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sql

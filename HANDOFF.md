@@ -1492,7 +1492,7 @@ that compares their dumps.
    `http.send`/`Client`/h3, `fakedResponse`), `test.disk` in `fs` (SimDisk set with the new
    `ContextKey.setForTest`). Left for 19.7: `select` deadlines under `test.clock`. Relations to and from composite-key rows (`by` names an `@Embedded` field;
    `run/orm_composite_relations.dovy`; owned/@ManyToMany still refused). `@Filter` conditions checked against the migrations; `@On(phase = Phase.X)`
-   (`run/events_phases.dovy`). Left for the ORM: mappers in `wire`; `groupBy` keys typed as `K`
+   (`run/events_phases.dovy`). Mappers are components of `wire` (`run/mappers_wire.dovy`). Left for the ORM: `groupBy` keys typed as `K`
    (tried 17 Dec: blocked on `fromValue<K>` inside a generic type's method, "expanded for each
    type", and on inferring K from a typed-query lambda: the lambda gets no hint while K is
    unknown).
