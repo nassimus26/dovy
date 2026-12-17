@@ -343,8 +343,7 @@ impl Writer<'_> {
     /// loop, or `return`, whose value it gives.
     fn statement(&mut self, st: &SyntaxNode) -> Result<Option<Operand>, Fail> {
         use SyntaxKind::*;
-        let only =
-            "a @Differentiable function can only hold `let`s, `var`s, assignments, `for` loops and a `return` yet";
+        let only = "a @Differentiable function can only hold `let`s, `var`s, assignments, `if`s, `for` and `while` loops and a `return` yet";
         match st.kind() {
             LOCAL_DECL => {
                 let bind = st.children().find(|c| c.kind() == BIND_PAT);
@@ -408,10 +407,229 @@ impl Writer<'_> {
                     };
                     Ok(Some(self.expr(&v)?))
                 }
+                Some(e) if e.kind() == IF_EXPR => {
+                    self.branch_statement(&e)?;
+                    Ok(None)
+                }
                 _ => Err((st.text_range(), only.into())),
             },
             _ => Err((st.text_range(), only.into())),
         }
+    }
+
+    /// `if cond { ... } else { ... }` as a statement (27.8): each branch
+    /// may declare `let`s, assign the function's `var`s and hold `if`s of
+    /// its own, and the `else` may be left out or be another `if`. Each
+    /// `var` assigned in a branch takes the value the branch taken gave it,
+    /// and the pullback goes back through that branch only.
+    fn branch_statement(&mut self, e: &SyntaxNode) -> Result<(), Fail> {
+        use SyntaxKind::*;
+        let mut kids = e.children();
+        let (Some(cond), Some(then)) = (kids.next(), kids.next()) else {
+            return Err((e.text_range(), "an `if` without a condition and a block".into()));
+        };
+        let other = match e.children().find(|c| c.kind() == ELSE_BRANCH).and_then(|b| b.children().next()) {
+            Some(o) if o.kind() == IF_EXPR => Part::Elif(o),
+            Some(o) => Part::Block(o),
+            None => Part::Nothing,
+        };
+        self.branches(e.text_range(), &cond, Part::Block(then), other, None)
+    }
+
+    /// The rest of a loop's body from `stmts`: a `break` or `continue`
+    /// alone in an `if` makes the statements after it the `else` of that
+    /// `if`; `break` also sets `stop`, the loop's `var` that ends it.
+    fn body_rest(&mut self, stmts: &[SyntaxNode], stop: Option<&str>) -> Result<(), Fail> {
+        use SyntaxKind::*;
+        for (i, s) in stmts.iter().enumerate() {
+            if let Some((cond, word)) = guard(s) {
+                let then =
+                    if word == "break" { Part::Stop(stop.unwrap_or_default().to_string()) } else { Part::Nothing };
+                let rest = Part::Rest(stmts[i + 1..].to_vec());
+                return self.branches(s.text_range(), &cond, then, rest, stop);
+            }
+            if s.descendants().any(|n| matches!(n.kind(), BREAK_EXPR | CONTINUE_EXPR)) {
+                return Err((
+                    s.text_range(),
+                    "`break` and `continue` in a @Differentiable loop go alone in an `if` at the top level of its body yet".into(),
+                ));
+            }
+            if self.depth > 0 {
+                self.branch_statement_check(s)?;
+            }
+            if self.statement(s)?.is_some() {
+                return Err((s.text_range(), "a `return` inside a loop of a @Differentiable function".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// `if cond { then } else { other }` as a statement (27.8). Each `var`
+    /// assigned in a branch takes the value the branch taken gave it,
+    /// and the pullback goes back through that branch only.
+    fn branches(
+        &mut self,
+        at: TextRange,
+        cond: &SyntaxNode,
+        then: Part,
+        other: Part,
+        stop: Option<&str>,
+    ) -> Result<(), Fail> {
+        // The `var`s either branch assigns, in the order written.
+        let mut assigned: Vec<String> = Vec::new();
+        for part in [&then, &other] {
+            for name in self.assigned_in(part) {
+                if !assigned.contains(&name) {
+                    assigned.push(name);
+                }
+            }
+        }
+        let in_loop = self.frame.is_some() && self.depth == 0;
+        let marks = (self.hoisted.len(), self.forward.len());
+        let cond = self.condition(cond)?;
+        self.next += 1;
+        let c = format!("__c{}", self.next);
+        self.bind(&c, "Bool", "false", cond);
+        let mut results = Vec::new();
+        for _ in &assigned {
+            self.next += 1;
+            // Each result's declaration, typed once the branches are known.
+            results.push((format!("__t{}", self.next), self.hoisted.len()));
+            self.hoisted.push(String::new());
+        }
+        let saved = std::mem::take(&mut self.backward);
+        let marks = (marks.0, self.forward.len().max(marks.1));
+        let before = self.locals.clone();
+        self.depth += 1;
+        self.forward.push(format!("if {c} {{"));
+        self.part(&then, stop)?;
+        let a: Vec<Operand> = assigned.iter().map(|v| self.locals[v].clone()).collect();
+        for (n, (r, _)) in results.iter().enumerate() {
+            self.forward.push(format!("{r} = {}", a[n].text()));
+            self.add(&a[n].clone(), Self::adj(r));
+        }
+        let then_back = std::mem::take(&mut self.backward);
+        self.locals = before.clone();
+        self.forward.push("} else {".into());
+        self.part(&other, stop)?;
+        let b: Vec<Operand> = assigned.iter().map(|v| self.locals[v].clone()).collect();
+        for (n, (r, _)) in results.iter().enumerate() {
+            self.forward.push(format!("{r} = {}", b[n].text()));
+            self.add(&b[n].clone(), Self::adj(r));
+        }
+        let else_back = std::mem::take(&mut self.backward);
+        self.forward.push("}".into());
+        self.depth -= 1;
+        self.locals = before;
+        for (n, name) in assigned.iter().enumerate() {
+            if a[n].tensor != b[n].tensor {
+                return Err((at, format!("`{name}` is a tensor in one branch and a scalar in the other")));
+            }
+            if a[n].mesh.is_some() || b[n].mesh.is_some() || (a[n].tensor && self.placeholder.is_none()) {
+                return Err((at, SCALAR_BRANCHES.into()));
+            }
+        }
+        for (n, (r, decl)) in results.iter().enumerate() {
+            let tensor = a[n].tensor;
+            self.hoisted[*decl] = format!("var {r}: {} = {}", self.ty(tensor), self.initial(tensor));
+            if self.frame.is_none() {
+                self.vars.push((r.clone(), tensor));
+            }
+        }
+        self.backward = saved;
+        let rev = |v: Vec<String>| v.into_iter().rev().collect::<Vec<_>>().join("\n");
+        self.backward.push(format!("if {c} {{\n{}\n}} else {{\n{}\n}}", rev(then_back), rev(else_back)));
+        if in_loop {
+            self.keep_in_loop(&c, marks);
+        }
+        for (n, name) in assigned.iter().enumerate() {
+            self.locals.insert(name.clone(), Operand::var(results[n].0.clone(), a[n].tensor));
+        }
+        Ok(())
+    }
+
+    /// The function's `var`s a branch assigns.
+    fn assigned_in(&self, part: &Part) -> Vec<String> {
+        let nodes: Vec<SyntaxNode> = match part {
+            Part::Block(n) | Part::Elif(n) => vec![n.clone()],
+            Part::Rest(stmts) => stmts.clone(),
+            Part::Stop(name) => return vec![name.clone()],
+            Part::Nothing => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        for node in &nodes {
+            for a in node.descendants().filter(|n| n.kind() == SyntaxKind::ASSIGN_STMT) {
+                let Some(target) = a.children().next() else { continue };
+                let name = target.text().to_string().trim().to_string();
+                if self.mutable.contains(&name) && !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        out
+    }
+
+    fn part(&mut self, part: &Part, stop: Option<&str>) -> Result<(), Fail> {
+        match part {
+            Part::Block(b) => self.branch_block(b),
+            Part::Elif(e) => self.branch_statement(e),
+            Part::Rest(stmts) => self.body_rest(stmts, stop),
+            Part::Stop(name) => {
+                self.locals.insert(name.clone(), Operand::constant("1.0".into(), false));
+                Ok(())
+            }
+            Part::Nothing => Ok(()),
+        }
+    }
+
+    /// What a branch cannot hold yet: a `var`, a loop.
+    fn branch_statement_check(&self, st: &SyntaxNode) -> Result<(), Fail> {
+        use SyntaxKind::*;
+        match st.kind() {
+            LOCAL_DECL if st.text().to_string().trim_start().starts_with("var") => Err((
+                st.text_range(),
+                "a `var` inside a branch of a @Differentiable function: declare it before the `if`".into(),
+            )),
+            FOR_STMT | WHILE_STMT => Err((
+                st.text_range(),
+                "a loop inside a branch of a @Differentiable function is not differentiated yet".into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// The statements of a branch of an `if` statement: `let`s,
+    /// assignments to the function's `var`s and `if`s. What the branch
+    /// declares is gone after it.
+    fn branch_block(&mut self, block: &SyntaxNode) -> Result<(), Fail> {
+        for st in block.children() {
+            self.branch_statement_check(&st)?;
+            if st.descendants().any(|n| matches!(n.kind(), SyntaxKind::BREAK_EXPR | SyntaxKind::CONTINUE_EXPR)) {
+                return Err((
+                    st.text_range(),
+                    "`break` and `continue` in a @Differentiable loop go alone in an `if` at the top level of its body yet".into(),
+                ));
+            }
+            if self.statement(&st)?.is_some() {
+                return Err((st.text_range(), "a `return` inside an `if` of a @Differentiable function".into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// In a loop: what an `if` at the top of its body declared goes before
+    /// the `if`, and its condition and values are kept for each iteration.
+    fn keep_in_loop(&mut self, c: &str, marks: (usize, usize)) {
+        let decls = self.hoisted.split_off(marks.0);
+        self.record(c, "Bool".into(), None);
+        for d in &decls {
+            let Some((name, rest)) = d.trim_start_matches("var ").split_once(": ") else { continue };
+            let Some((ty, _)) = rest.split_once(" = ") else { continue };
+            let adjoint = (!name.starts_with("__pb") && !name.starts_with("__c") && !name.starts_with("__kept"))
+                .then_some(ty.starts_with("Tensor<"));
+            self.record(name, ty.to_string(), adjoint);
+        }
+        self.forward.splice(marks.1..marks.1, decls);
     }
 
     /// `for i in range { ... }` changing `var`s declared before it. The
@@ -458,6 +676,18 @@ impl Writer<'_> {
         self.next += 1;
         let k = self.next;
         let saved_locals = self.locals.clone();
+        // A `break` after the top of the body: the rest of the body is the
+        // `else` of its `if`, which sets a `var` of the loop's own, and the
+        // next iteration stops at the top, before it records anything.
+        let stmts: Vec<SyntaxNode> = body.children().collect();
+        let top = stmts.iter().take_while(|s| guard(s).is_some()).count();
+        let stop =
+            stmts[top..].iter().any(|s| guard(s).is_some_and(|(_, w)| w == "break")).then(|| format!("__stop{k}"));
+        if let Some(name) = &stop {
+            carried.push(name.clone());
+            self.mutable.insert(name.clone());
+            self.locals.insert(name.clone(), Operand::constant("0.0".into(), false));
+        }
         let outer_forward = std::mem::take(&mut self.forward);
         let outer_backward = std::mem::take(&mut self.backward);
         // Inside another loop, this loop's lists are kept for each of
@@ -507,7 +737,6 @@ impl Writer<'_> {
         // `if cond { break }` and `if cond { continue }` at the top of
         // the body: checked before the iteration records anything, so the
         // pullback's loop walks the iterations that ran, and only them.
-        let stmts: Vec<SyntaxNode> = body.children().collect();
         let mut guards = Vec::new();
         let mut first = 0;
         while let Some(jump) = stmts.get(first).and_then(guard) {
@@ -523,19 +752,15 @@ impl Writer<'_> {
             guards.push(format!("if {text} {{\n{word}\n}}"));
             first += 1;
         }
+        if let Some(name) = &stop {
+            let n = carried.iter().position(|c| c == name).unwrap_or_default();
+            let v = self.var_like(format!("__v{k}_{n}"), &Operand::constant("0.0".into(), false));
+            guards.push(format!("if {} > 0.5 {{\nbreak\n}}", v.text()));
+        }
         for g in guards.into_iter().rev() {
             self.forward.insert(0, g);
         }
-        for s in &stmts[first..] {
-            if s.descendants().any(|n| matches!(n.kind(), BREAK_EXPR | CONTINUE_EXPR)) {
-                return Err((
-                    s.text_range(),
-                    "`break` and `continue` in a @Differentiable loop go in `if cond { break }` at the top of its body yet"
-                        .into(),
-                ));
-            }
-            self.statement(s)?;
-        }
+        self.body_rest(&stmts[first..], stop.as_deref())?;
         let mut finals = Vec::new();
         for (n, name) in carried.iter().enumerate() {
             let o = self.locals[name].clone();
@@ -701,33 +926,33 @@ impl Writer<'_> {
         let rev = |v: Vec<String>| v.into_iter().rev().collect::<Vec<_>>().join("\n");
         self.backward.push(format!("if {c} {{\n{}\n}} else {{\n{}\n}}", rev(then_back), rev(else_back)));
         if in_loop {
-            let decls = self.hoisted.split_off(marks.0);
-            self.record(&c, "Bool".into(), None);
-            for d in &decls {
-                let Some((name, rest)) = d.trim_start_matches("var ").split_once(": ") else { continue };
-                let Some((ty, _)) = rest.split_once(" = ") else { continue };
-                let adjoint = (!name.starts_with("__pb") && !name.starts_with("__c") && !name.starts_with("__kept"))
-                    .then_some(ty.starts_with("Tensor<"));
-                self.record(name, ty.to_string(), adjoint);
-            }
-            self.forward.splice(marks.1..marks.1, decls);
+            self.keep_in_loop(&c, marks);
         }
         Ok(Operand::var(r, tensor))
     }
 
-    /// The value of a block that is one expression.
+    /// The value of a block: `let`s, then the expression it gives.
     fn arm(&mut self, block: &SyntaxNode) -> Result<Operand, Fail> {
         let stmts: Vec<SyntaxNode> = block.children().collect();
-        match stmts.as_slice() {
-            [st] if st.kind() == SyntaxKind::EXPR_STMT => match st.children().next() {
-                Some(e) => self.expr(&e),
-                None => Err((st.text_range(), "an empty branch".into())),
-            },
-            _ => Err((
-                block.text_range(),
-                "a branch of an `if` in a @Differentiable function must be one expression yet".into(),
-            )),
+        let Some((last, lets)) = stmts.split_last() else {
+            return Err((block.text_range(), "an empty branch".into()));
+        };
+        let before = self.locals.clone();
+        for st in lets {
+            if st.kind() != SyntaxKind::LOCAL_DECL || st.text().to_string().trim_start().starts_with("var") {
+                return Err((
+                    st.text_range(),
+                    "a branch of an `if` used as a value holds `let`s and then its value, in a @Differentiable function".into(),
+                ));
+            }
+            self.statement(st)?;
         }
+        let value = match last.children().next() {
+            Some(e) if last.kind() == SyntaxKind::EXPR_STMT => self.expr(&e),
+            _ => Err((last.text_range(), "a branch of an `if` used as a value ends with its value".into())),
+        };
+        self.locals = before;
+        value
     }
 
     fn adj(v: &str) -> String {
@@ -1895,6 +2120,17 @@ impl Writer<'_> {
         let zeros = adjoints.iter().filter(|(v, _)| !started.contains(v)).map(|(v, t)| self.zero(v, *t)).collect();
         (shapes, zeros, steps)
     }
+}
+
+/// A branch of an `if` statement: a block, the `if` of an `else if`, the
+/// rest of a loop's body after a `break` or `continue`, the `var` a
+/// `break` sets, or nothing.
+enum Part {
+    Block(SyntaxNode),
+    Elif(SyntaxNode),
+    Rest(Vec<SyntaxNode>),
+    Stop(String),
+    Nothing,
 }
 
 /// `if cond { break }` or `if cond { continue }`, with no `else`: its

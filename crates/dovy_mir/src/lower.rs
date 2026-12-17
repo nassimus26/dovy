@@ -1973,7 +1973,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
     fn may_write(&mut self, e: ExprId) -> bool {
         let body = self.body;
         match &body.expr(e).kind {
-            ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Lambda { .. } => false,
+            // A size parameter `N` is a constant of the instance.
+            ExprKind::Lit(_) | ExprKind::Local(_) | ExprKind::Lambda { .. } | ExprKind::SizeParam(_) => false,
             ExprKind::Field { base, .. } => self.may_write(*base),
             ExprKind::Unary(_, a) | ExprKind::Lift(a) | ExprKind::NonNull(a) | ExprKind::Upcast(a) => {
                 self.may_write(*a)

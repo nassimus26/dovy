@@ -75,6 +75,17 @@ const NO_OP: DOp = DOp("", false, false)
 
 const SCALAR_BRANCHES: String = "a tensor in an `if` of a @Differentiable function needs a tensor parameter, and no mesh operation, yet"
 
+// A branch of an `if` statement: a block, the `if` of an `else if`, the
+// rest of a loop's body after a `break` or `continue`, the `var` a
+// `break` sets, or nothing.
+enum Part {
+    Block(node: Int)
+    Elif(node: Int)
+    Rest(stmts: List<Int>)
+    Stop(name: String)
+    Nothing
+}
+
 // The first node directly under `node`, or -1.
 fun firstKid(tree: Tree, node: Int): Int = tree.firstNode(node)
 
@@ -540,7 +551,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     }
 
     fun statementIn(tree: Tree, st: Int): DOp? {
-        let only = "a @Differentiable function can only hold `let`s, `var`s, assignments, `for` loops and a `return` yet"
+        let only = "a @Differentiable function can only hold `let`s, `var`s, assignments, `if`s, `for` and `while` loops and a `return` yet"
         let k = tree.kinds[st]
         if k == Kind.LOCAL_DECL {
             let bindAt = tree.child(st, Kind.BIND_PAT)
@@ -631,9 +642,303 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 let out = expr(tree, v)
                 return if failed != "" then null else out
             }
+            if r >= 0 and tree.kinds[r] == Kind.IF_EXPR {
+                branchStatement(tree, r)
+                return null
+            }
         }
         fail(only)
         return null
+    }
+
+    // `if cond { ... } else { ... }` as a statement (27.8): each branch
+    // may declare `let`s, assign the function's `var`s and hold `if`s of
+    // its own, and the `else` may be left out or be another `if`.
+    fun branchStatement(tree: Tree, e: Int) {
+        let kids = tree.nodes(e)
+        if kids.count < 2 {
+            fail("an `if` without a condition and a block")
+            return
+        }
+        let elseAt = tree.child(e, Kind.ELSE_BRANCH)
+        let o = if elseAt >= 0 then firstKid(tree, elseAt) else -1
+        let other = if o < 0 then Part.Nothing else if tree.kinds[o] == Kind.IF_EXPR then Part.Elif(o) else Part.Block(o)
+        branches(tree, e, kids[0], Part.Block(kids[1]), other, "")
+    }
+
+    // The rest of a loop's body from `stmts`: a `break` or `continue`
+    // alone in an `if` makes the statements after it the `else` of that
+    // `if`; `break` also sets `stop`, the loop's `var` that ends it.
+    fun bodyRest(tree: Tree, stmts: List<Int>, stop: String) {
+        var i = 0
+        while i < stmts.count {
+            let st = stmts[i]
+            let word = guardWord(tree, st)
+            if word != "" {
+                let ifAt = firstKid(tree, st)
+                let yes = if word == "break" then Part.Stop(stop) else Part.Nothing
+                var rest: List<Int> = []
+                var j = i + 1
+                while j < stmts.count {
+                    rest.add(stmts[j])
+                    j += 1
+                }
+                branches(tree, st, tree.nodes(ifAt)[0], yes, Part.Rest(rest), stop)
+                return
+            }
+            if not selfAndBelow(tree, st, Kind.BREAK_EXPR).isEmpty or not selfAndBelow(tree, st, Kind.CONTINUE_EXPR).isEmpty {
+                failOn(tree, st, "`break` and `continue` in a @Differentiable loop go alone in an `if` at the top level of its body yet")
+                return
+            }
+            if depth > 0 {
+                branchCheck(tree, st)
+                if failed != "" {
+                    return
+                }
+            }
+            let r = statement(tree, st)
+            if failed != "" {
+                return
+            }
+            if r != null {
+                failOn(tree, st, "a `return` inside a loop of a @Differentiable function")
+                return
+            }
+            i += 1
+        }
+    }
+
+    // `if cond { yes } else { other }` as a statement. Each `var`
+    // assigned in a branch takes the value the branch taken gave it, and
+    // the pullback goes back through that branch only.
+    fun branches(tree: Tree, at: Int, condAt: Int, yes: Part, other: Part, stop: String) {
+        // The `var`s either branch assigns, in the order written.
+        var assigned: List<String> = []
+        for name in assignedIn(tree, yes) {
+            if not assigned.contains(name) {
+                assigned.add(name)
+            }
+        }
+        for name in assignedIn(tree, other) {
+            if not assigned.contains(name) {
+                assigned.add(name)
+            }
+        }
+        let inLoop = frame != null and depth == 0
+        let markHoisted = hoisted.count
+        let markForward0 = forward.count
+        let cond = condition(tree, condAt)
+        if failed != "" {
+            return
+        }
+        next += 1
+        let c = "__c$next"
+        bind(c, "Bool", "false", cond)
+        var results: List<String> = []
+        var decls: List<Int> = []
+        for _ in assigned {
+            next += 1
+            // Each result's declaration, typed once the branches are known.
+            results.add("__t$next")
+            decls.add(hoisted.count)
+            hoisted.add("")
+        }
+        let saved = backward
+        backward = []
+        let markForward = if forward.count > markForward0 then forward.count else markForward0
+        let before = locals
+        depth += 1
+        forward.add("if $c {")
+        part(tree, yes, stop)
+        if failed != "" {
+            return
+        }
+        var a: List<DOp> = []
+        for v in assigned {
+            a.add(locals[v] ?? NO_OP)
+        }
+        var n = 0
+        while n < results.count {
+            forward.add("${results[n]} = ${a[n].text}")
+            add(a[n], adj(results[n]))
+            n += 1
+        }
+        let thenBack = backward
+        backward = []
+        locals = before
+        forward.add("} else {")
+        part(tree, other, stop)
+        if failed != "" {
+            return
+        }
+        var b: List<DOp> = []
+        for v in assigned {
+            b.add(locals[v] ?? NO_OP)
+        }
+        n = 0
+        while n < results.count {
+            forward.add("${results[n]} = ${b[n].text}")
+            add(b[n], adj(results[n]))
+            n += 1
+        }
+        let elseBack = backward
+        forward.add("}")
+        depth -= 1
+        locals = before
+        n = 0
+        while n < assigned.count {
+            if a[n].tensor != b[n].tensor {
+                failOn(tree, at, "`${assigned[n]}` is a tensor in one branch and a scalar in the other")
+                return
+            }
+            if a[n].mesh != "" or b[n].mesh != "" or (a[n].tensor and placeholder == "") {
+                failOn(tree, at, SCALAR_BRANCHES)
+                return
+            }
+            n += 1
+        }
+        n = 0
+        while n < results.count {
+            let tensor = a[n].tensor
+            hoisted[decls[n]] = "var ${results[n]}: ${ty(tensor)} = ${initial(tensor)}"
+            if frame == null {
+                addVar(results[n], tensor)
+            }
+            n += 1
+        }
+        backward = saved
+        backward.add("if $c {\n${reversed(thenBack).join("\n")}\n} else {\n${reversed(elseBack).join("\n")}\n}")
+        if inLoop {
+            keepInLoop(c, markHoisted, markForward)
+        }
+        n = 0
+        while n < assigned.count {
+            locals[assigned[n]] = dvar(results[n], a[n].tensor)
+            n += 1
+        }
+    }
+
+    // The function's `var`s a branch assigns.
+    fun assignedIn(tree: Tree, p: Part): List<String> {
+        var nodes: List<Int> = []
+        match p {
+            Part.Block(node) -> nodes.add(node)
+            Part.Elif(node) -> nodes.add(node)
+            Part.Rest(stmts) -> nodes.addAll(stmts)
+            Part.Stop(name) -> return [name]
+            Part.Nothing -> return []
+        }
+        var out: List<String> = []
+        for node in nodes {
+            for a in selfAndBelow(tree, node, Kind.ASSIGN_STMT) {
+                let first = firstKid(tree, a)
+                if first < 0 {
+                    continue
+                }
+                let name = tree.textOf(first).trim()
+                if mutable.contains(name) and not out.contains(name) {
+                    out.add(name)
+                }
+            }
+        }
+        return out
+    }
+
+    fun part(tree: Tree, p: Part, stop: String) {
+        match p {
+            Part.Block(node) -> branchBlock(tree, node)
+            Part.Elif(node) -> branchStatement(tree, node)
+            Part.Rest(stmts) -> bodyRest(tree, stmts, stop)
+            Part.Stop(name) -> {
+                locals[name] = DOp("1.0", false, false)
+            }
+            Part.Nothing -> {}
+        }
+    }
+
+    // What a branch cannot hold yet: a `var`, a loop.
+    fun branchCheck(tree: Tree, st: Int) {
+        let k = tree.kinds[st]
+        if k == Kind.LOCAL_DECL and tree.textOf(st).trimStart().startsWith("var") {
+            failOn(tree, st, "a `var` inside a branch of a @Differentiable function: declare it before the `if`")
+        } else if k == Kind.FOR_STMT or k == Kind.WHILE_STMT {
+            failOn(tree, st, "a loop inside a branch of a @Differentiable function is not differentiated yet")
+        }
+    }
+
+    // The statements of a branch of an `if` statement: `let`s,
+    // assignments to the function's `var`s and `if`s. What the branch
+    // declares is gone after it.
+    fun branchBlock(tree: Tree, block: Int) {
+        for st in tree.nodes(block) {
+            branchCheck(tree, st)
+            if failed != "" {
+                return
+            }
+            if not selfAndBelow(tree, st, Kind.BREAK_EXPR).isEmpty or not selfAndBelow(tree, st, Kind.CONTINUE_EXPR).isEmpty {
+                failOn(tree, st, "`break` and `continue` in a @Differentiable loop go alone in an `if` at the top level of its body yet")
+                return
+            }
+            let r = statement(tree, st)
+            if failed != "" {
+                return
+            }
+            if r != null {
+                failOn(tree, st, "a `return` inside an `if` of a @Differentiable function")
+                return
+            }
+        }
+    }
+
+    // In a loop: what an `if` at the top of its body declared goes before
+    // the `if`, and its condition and values are kept for each iteration.
+    fun keepInLoop(c: String, markHoisted: Int, markForward: Int) {
+        var decls: List<String> = []
+        var kept: List<String> = []
+        var h = 0
+        while h < hoisted.count {
+            if h < markHoisted {
+                kept.add(hoisted[h])
+            } else {
+                decls.add(hoisted[h])
+            }
+            h += 1
+        }
+        hoisted = kept
+        record(c, "Bool", -1)
+        for d in decls {
+            let rest0 = if d.startsWith("var ") then d.drop(4) else d
+            let colon = rest0.__find(": ", 0)
+            if colon < 0 {
+                continue
+            }
+            let name = rest0.__slice(0, colon)
+            let rest = rest0.__slice(colon + 2, rest0.byteCount)
+            let eq = rest.__find(" = ", 0)
+            if eq < 0 {
+                continue
+            }
+            let t = rest.__slice(0, eq)
+            let adjoint = if not name.startsWith("__pb") and not name.startsWith("__c") and not name.startsWith("__kept") then (if t.startsWith("Tensor<") then 1 else 0) else -1
+            record(name, t, adjoint)
+        }
+        var spliced: List<String> = []
+        var f = 0
+        while f < forward.count {
+            if f == markForward {
+                for d in decls {
+                    spliced.add(d)
+                }
+            }
+            spliced.add(forward[f])
+            f += 1
+        }
+        if markForward >= forward.count {
+            for d in decls {
+                spliced.add(d)
+            }
+        }
+        forward = spliced
     }
 
     // `for i in range { ... }` or `while cond { ... }` changing `var`s
@@ -686,6 +991,29 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         next += 1
         let k = next
         let savedLocals = locals
+        // A `break` after the top of the body: the rest of the body is the
+        // `else` of its `if`, which sets a `var` of the loop's own, and the
+        // next iteration stops at the top, before it records anything.
+        let stmts = tree.nodes(body)
+        var top = 0
+        while top < stmts.count and guardWord(tree, stmts[top]) != "" {
+            top += 1
+        }
+        var stop = ""
+        var t = top
+        while t < stmts.count {
+            if guardWord(tree, stmts[t]) == "break" {
+                stop = "__stop$k"
+            }
+            t += 1
+        }
+        if stop != "" {
+            carried.add(stop)
+            if not mutable.contains(stop) {
+                mutable.add(stop)
+            }
+            locals[stop] = DOp("0.0", false, false)
+        }
         let outerForward = forward
         forward = []
         let outerBackward = backward
@@ -745,7 +1073,6 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         // `if cond { break }` and `if cond { continue }` at the top of
         // the body: checked before the iteration records anything, so the
         // pullback's loop walks the iterations that ran, and only them.
-        let stmts = tree.nodes(body)
         var guards: List<String> = []
         var first = 0
         while first < stmts.count and guardWord(tree, stmts[first]) != "" {
@@ -766,21 +1093,23 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             guards.add("if $text {\n$word\n}")
             first += 1
         }
+        if stop != "" {
+            let v = varLike("__v${k}_${carried.count - 1}", DOp("0.0", false, false))
+            guards.add("if ${v.text} > 0.5 {\nbreak\n}")
+        }
         var lines: List<String> = []
         lines.addAll(guards)
         lines.addAll(forward)
         forward = lines
+        var rest: List<Int> = []
         var s = first
         while s < stmts.count {
-            if not selfAndBelow(tree, stmts[s], Kind.BREAK_EXPR).isEmpty or not selfAndBelow(tree, stmts[s], Kind.CONTINUE_EXPR).isEmpty {
-                failOn(tree, stmts[s], "`break` and `continue` in a @Differentiable loop go in `if cond { break }` at the top of its body yet")
-                return
-            }
-            statement(tree, stmts[s])
-            if failed != "" {
-                return
-            }
+            rest.add(stmts[s])
             s += 1
+        }
+        bodyRest(tree, rest, stop)
+        if failed != "" {
+            return
         }
         var finals: List<DOp> = []
         n = 0
@@ -947,64 +1276,38 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         backward = saved
         backward.add("if $c {\n${reversed(thenBack).join("\n")}\n} else {\n${reversed(elseBack).join("\n")}\n}")
         if inLoop {
-            var decls: List<String> = []
-            var kept: List<String> = []
-            var h = 0
-            while h < hoisted.count {
-                if h < markHoisted {
-                    kept.add(hoisted[h])
-                } else {
-                    decls.add(hoisted[h])
-                }
-                h += 1
-            }
-            hoisted = kept
-            record(c, "Bool", -1)
-            for d in decls {
-                let rest0 = if d.startsWith("var ") then d.drop(4) else d
-                let colon = rest0.__find(": ", 0)
-                if colon < 0 {
-                    continue
-                }
-                let name = rest0.__slice(0, colon)
-                let rest = rest0.__slice(colon + 2, rest0.byteCount)
-                let eq = rest.__find(" = ", 0)
-                if eq < 0 {
-                    continue
-                }
-                let t = rest.__slice(0, eq)
-                let adjoint = if not name.startsWith("__pb") and not name.startsWith("__c") and not name.startsWith("__kept") then (if t.startsWith("Tensor<") then 1 else 0) else -1
-                record(name, t, adjoint)
-            }
-            var spliced: List<String> = []
-            var f = 0
-            while f < forward.count {
-                if f == markForward {
-                    for d in decls {
-                        spliced.add(d)
-                    }
-                }
-                spliced.add(forward[f])
-                f += 1
-            }
-            if markForward >= forward.count {
-                for d in decls {
-                    spliced.add(d)
-                }
-            }
-            forward = spliced
+            keepInLoop(c, markHoisted, markForward)
         }
         return dvar(r, tensor)
     }
 
-    // The value of a block that is one expression.
+    // The value of a block: `let`s, then the expression it gives.
     fun arm(tree: Tree, block: Int): DOp {
         let stmts = tree.nodes(block)
-        if stmts.count == 1 and tree.kinds[stmts[0]] == Kind.EXPR_STMT {
-            let e = firstKid(tree, stmts[0])
-            return if e >= 0 then expr(tree, e) else failOn(tree, stmts[0], "an empty branch")
+        if stmts.isEmpty {
+            return failOn(tree, block, "an empty branch")
         }
-        return failOn(tree, block, "a branch of an `if` in a @Differentiable function must be one expression yet")
+        let before = locals
+        var i = 0
+        while i < stmts.count - 1 {
+            let st = stmts[i]
+            if tree.kinds[st] != Kind.LOCAL_DECL or tree.textOf(st).trimStart().startsWith("var") {
+                return failOn(tree, st, "a branch of an `if` used as a value holds `let`s and then its value, in a @Differentiable function")
+            }
+            statement(tree, st)
+            if failed != "" {
+                return NO_OP
+            }
+            i += 1
+        }
+        let last = stmts[stmts.count - 1]
+        let e = firstKid(tree, last)
+        if tree.kinds[last] != Kind.EXPR_STMT or e < 0 {
+            return failOn(tree, last, "a branch of an `if` used as a value ends with its value")
+        }
+        let value = expr(tree, e)
+        locals = before
+        return value
     }
 
     internal fun expr(tree: Tree, e: Int): DOp {
@@ -3212,6 +3515,9 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
     internal var locals: Map<String, Dual> = [:]
     internal var mutable: List<String> = []
     internal var next: Int = 0
+    // The loops the statement being written is in: `break` and
+    // `continue` are written as they are inside one.
+    internal var loops: Int = 0
     internal var failed: String = ""
     // The `Mesh` parameters.
     internal var meshParams: List<String> = []
@@ -3240,7 +3546,7 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
     }
 
     internal fun statement(tree: Tree, st: Int): Dual? {
-        let only = "forward mode differentiates `let`s, `var`s, assignments, `for` and `while` loops and a `return`"
+        let only = "forward mode differentiates `let`s, `var`s, assignments, `if`s, `for` and `while` loops and a `return`"
         let k = tree.kinds[st]
         if k == Kind.LOCAL_DECL {
             let bindAt = tree.child(st, Kind.BIND_PAT)
@@ -3338,6 +3644,7 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             }
             let saved = locals
             out.add("${head.trim()} {")
+            loops += 1
             for s in tree.nodes(body) {
                 let r = statement(tree, s)
                 if failed != "" {
@@ -3348,6 +3655,7 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
                     return null
                 }
             }
+            loops -= 1
             out.add("}")
             // What the body declared is gone; its `var`s keep their names.
             locals = saved
@@ -3364,9 +3672,77 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
                 let x = expr(tree, v)
                 return if failed != "" then null else x
             }
+            // The values and tangents are `var`s of the function written
+            // out, so a branch or a jump is written as it is.
+            if r >= 0 and tree.kinds[r] == Kind.IF_EXPR {
+                branchStatement(tree, r)
+                return null
+            }
+            if r >= 0 and (tree.kinds[r] == Kind.BREAK_EXPR or tree.kinds[r] == Kind.CONTINUE_EXPR) and tree.nodes(r).isEmpty {
+                if loops == 0 {
+                    fail("`break` and `continue` go in a loop")
+                    return null
+                }
+                out.add(if tree.kinds[r] == Kind.BREAK_EXPR then "break" else "continue")
+                return null
+            }
         }
         fail(only)
         return null
+    }
+
+    // `if cond { ... } else { ... }` as a statement, its `else` left out
+    // or another `if`: written as it is, each branch's statements with
+    // their tangents. What a branch declares is gone after it.
+    fun branchStatement(tree: Tree, e: Int) {
+        let kids = tree.nodes(e)
+        if kids.count < 2 {
+            fail("an `if` without a condition and a block")
+            return
+        }
+        let c = constant(tree, kids[0])
+        if failed != "" {
+            return
+        }
+        let saved = locals
+        out.add("if $c {")
+        branchBlock(tree, kids[1])
+        if failed != "" {
+            return
+        }
+        locals = saved
+        let elseAt = tree.child(e, Kind.ELSE_BRANCH)
+        let other = if elseAt >= 0 then firstKid(tree, elseAt) else -1
+        if other >= 0 {
+            out.add("} else {")
+            if tree.kinds[other] == Kind.IF_EXPR {
+                branchStatement(tree, other)
+            } else {
+                branchBlock(tree, other)
+            }
+            if failed != "" {
+                return
+            }
+            locals = saved
+        }
+        out.add("}")
+    }
+
+    fun branchBlock(tree: Tree, block: Int) {
+        for st in tree.nodes(block) {
+            if tree.kinds[st] == Kind.LOCAL_DECL and tree.textOf(st).trimStart().startsWith("var") {
+                fail("a `var` inside a branch: declare it before the `if`")
+                return
+            }
+            let r = statement(tree, st)
+            if failed != "" {
+                return
+            }
+            if r != null {
+                fail("a `return` inside an `if`")
+                return
+            }
+        }
     }
 
     internal fun expr(tree: Tree, e: Int): Dual {
@@ -3965,13 +4341,30 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
         return Dual(r, dr, a.tensor)
     }
 
+    // The value of a block: `let`s, then the expression it gives.
     fun arm(tree: Tree, block: Int): Dual {
         let stmts = tree.nodes(block)
-        if stmts.count == 1 and tree.kinds[stmts[0]] == Kind.EXPR_STMT {
-            let e = firstKid(tree, stmts[0])
-            return if e >= 0 then expr(tree, e) else fail("an empty branch")
+        if stmts.isEmpty {
+            return fail("an empty branch")
         }
-        return fail("a branch of an `if` must be one expression yet")
+        var i = 0
+        while i < stmts.count - 1 {
+            let st = stmts[i]
+            if tree.kinds[st] != Kind.LOCAL_DECL or tree.textOf(st).trimStart().startsWith("var") {
+                return fail("a branch of an `if` used as a value holds `let`s and then its value")
+            }
+            statement(tree, st)
+            if failed != "" {
+                return NO_DUAL
+            }
+            i += 1
+        }
+        let last = stmts[stmts.count - 1]
+        let e = firstKid(tree, last)
+        if tree.kinds[last] != Kind.EXPR_STMT or e < 0 {
+            return fail("a branch of an `if` used as a value ends with its value")
+        }
+        return expr(tree, e)
     }
 }
 

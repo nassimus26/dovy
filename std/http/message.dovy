@@ -13,6 +13,9 @@ import json.{DecodeError}
 pub enum HttpErrorKind { Malformed, TooLarge, Unsupported, Network, TimedOut }
 
 pub value HttpError(pub kind: HttpErrorKind, pub detail: String, pub network: NetError? = null) : Error {
+    // The kind by name, for `@Retry(on = [...])`.
+    override get kindName: String = "$kind"
+
     pub get message: String = match kind {
         HttpErrorKind.Malformed -> "malformed HTTP: $detail"
         HttpErrorKind.TooLarge -> "too large: $detail"

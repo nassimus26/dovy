@@ -168,7 +168,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     // Whether the elements are in row-major order without gaps, so loops
     // can run over `data` directly.
-    pub get isContiguous: Bool = steps == rowMajor(dims)
+    // Checked without building the row-major steps: every tensor
+    // operation asks, so it must not allocate.
+    pub get isContiguous: Bool = isRowMajor(dims, steps)
 
     // The element at `index`, one number per dimension.
     pub fun at(index: List<Int>): T = data[offset(index)]
@@ -197,7 +199,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     fun gathered(): List<T> {
         let (d, s, _) = merged(dims, steps, steps)
         let n = count
-        var out = repeated(kind.zero, n)
+        var out = unset(kind.zero, n)
         let r = d.count
         if n == 0 or r == 0 {
             if n == 1 {
@@ -692,6 +694,54 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         scaleInto(&data, at, k, n)
     }
 
+    // Every element `value`, in place as `scaledAdd`: how an optimizer
+    // clears a gradient without making a new tensor.
+    pub mut fun fill(value: T) {
+        if not isContiguous {
+            data = repeated(value, count)
+            steps = rowMajor(dims)
+            start = 0
+            return
+        }
+        let (at, n) = (start, count)
+        fillRun(&data, at, value, n)
+    }
+
+    // `self * k + other * other * j`, in place as `scaledAdd`: the second
+    // moment of Adam, with no tensor made for the square.
+    pub mut fun scaledAddSquares(k: T, other: Tensor<T>, j: T) {
+        if dims != other.dims or not isContiguous or not other.isContiguous {
+            scaledAdd(k, other * other, j)
+            return
+        }
+        let (at, n) = (start, count)
+        scaledAddSquaresInto(&data, at, k, other.data, other.start, j, n)
+    }
+
+    // The sum of the squares of the elements, with no tensor made for
+    // them: a gradient's norm for clipping.
+    pub fun sumOfSquares(): T {
+        if not isContiguous {
+            return (self * self).sum().item()
+        }
+        return sumSquaresRun(data, start, count, kind.zero)
+    }
+
+    // One step of Adam on these parameters, in place (27.8), from the
+    // moments `m` and `v` already updated: `p * decay - rate * (m / c1) /
+    // (sqrt(v / c2) + epsilon)`, one pass in lanes with no tensor made.
+    pub mut fun adamApply(m: Tensor<T>, v: Tensor<T>, c1: T, c2: T, epsilon: T, rate: T, decay: T) {
+        if dims != m.dims or dims != v.dims or not isContiguous or not m.isContiguous or not v.isContiguous {
+            let k = kind
+            let step = (m / c1).zip(v / c2, { a, b -> a / (k.fromFloat(k.toFloat(b).sqrt()) + epsilon) })
+            scaleBy(decay)
+            scaledAdd(kind.one, step, kind.zero - rate)
+            return
+        }
+        let (at, n) = (start, count)
+        adamRun(&data, at, m.data, m.start, v.data, v.start, c1, c2, epsilon, rate, decay, n)
+    }
+
     // `max(x, 0)` for every element.
     pub fun relu(): Tensor<T> {
         let zero = kind.zero
@@ -739,7 +789,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             let c = input.contiguous()
             let x = __as<List<T>, List<f32>>(c.data)
             let n = count
-            var out = repeated(f32(0), n)
+            var out = unset(f32(0), n)
             geluSlopeRun(&out, x, c.start, n)
             let s = contiguous().start
             var i = 0
@@ -764,7 +814,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let c = contiguous()
         let x = __as<List<T>, List<f32>>(c.data)
         let n = count
-        var out = repeated(f32(0), n)
+        var out = unset(f32(0), n)
         match fn {
             0 -> expRun(&out, x, c.start, n)
             1 -> tanhRun(&out, x, c.start, n)
@@ -1036,7 +1086,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if __sameType<T, f32>() and isContiguous and grad.isContiguous and n > 0 {
             let p = __as<List<T>, List<f32>>(data)
             let g = __as<List<T>, List<f32>>(grad.data)
-            var out = repeated(f32(0), count)
+            var out = unset(f32(0), count)
             softmaxBackwardRows(&out, p, start, g, grad.start, count / n, n, f32(kind.toFloat(scale)))
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
@@ -1085,12 +1135,15 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         shape.add(n)
         let stacks = product(batch)
         var c = repeated(kind.zero, stacks * m * n)
-        if packs(m, k, n) {
+        let a = expandTo(left)
+        let b = other.expandTo(right)
+        let r = batch.count
+        // Rows of `a` and columns of `b` that both run along a long `k`
+        // (`g @ x.t`, as weight gradients are): dot products.
+        let dotted = dots(m, k, n) and a.steps[r + 1] == 1 and b.steps[r] == 1
+        if dotted or packs(m, k, n) {
             // Packing reads each operand through its steps, so views
             // (transposes, heads split out of features) are not copied.
-            let a = expandTo(left)
-            let b = other.expandTo(right)
-            let r = batch.count
             var index = repeated(0, r)
             for s in 0..<stacks {
                 var ao = a.start
@@ -1099,8 +1152,12 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
                     ao += index[d] * a.steps[d]
                     bo += index[d] * b.steps[d]
                 }
-                let strides = Strides(a.steps[r], a.steps[r + 1], b.steps[r], b.steps[r + 1])
-                gemmStrided(a.data, ao, b.data, bo, strides, &c, s * m * n, m, k, n, kind.zero)
+                if dotted {
+                    dotProducts(a.data, ao, a.steps[r], b.data, bo, b.steps[r + 1], &c, s * m * n, m, k, n, kind.zero)
+                } else {
+                    let strides = Strides(a.steps[r], a.steps[r + 1], b.steps[r], b.steps[r + 1])
+                    gemmStrided(a.data, ao, b.data, bo, strides, &c, s * m * n, m, k, n, kind.zero)
+                }
                 var d = r - 1
                 while d >= 0 {
                     index[d] += 1
@@ -1113,10 +1170,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             }
             return Tensor(c, shape, rowMajor(shape), 0, kind)
         }
-        let a = expandTo(left).contiguous()
-        let b = other.expandTo(right).contiguous()
+        let ac = a.contiguous()
+        let bc = b.contiguous()
         for s in 0..<stacks {
-            gemmShared(a.data, a.start + s * m * k, b.data, b.start + s * k * n, &c, s * m * n, m, k, n, kind.zero)
+            gemmShared(ac.data, ac.start + s * m * k, bc.data, bc.start + s * k * n, &c, s * m * n, m, k, n, kind.zero)
         }
         return Tensor(c, shape, rowMajor(shape), 0, kind)
     }
@@ -1312,7 +1369,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if __sameType<T, f32>() and a == dims.count - 1 {
             let x = __as<List<T>, List<f32>>(data)
             let n = dims[a]
-            var out = repeated(f32(0), count)
+            var out = unset(f32(0), count)
             softmaxRows(&out, x, start, count / n, n)
             return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
@@ -1371,7 +1428,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let shape = broadcast(dims, other.dims)
         let n = product(shape)
         let (d, a, b) = merged(shape, expandedSteps(dims, steps, shape), expandedSteps(other.dims, other.steps, shape))
-        var out = repeated(kind.zero, n)
+        var out = unset(kind.zero, n)
         let r = d.count
         if r == 0 {
             if n == 1 {
@@ -1392,7 +1449,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     fun withScalar(k: T, op: Int): Tensor<T> {
         let n = count
-        var out = repeated(kind.zero, n)
+        var out = unset(kind.zero, n)
         if n > 0 {
             if isContiguous {
                 combineRun(&out, 0, data, start, 1, [k], 0, 0, n, op)
@@ -1432,6 +1489,14 @@ fun repeated<T>(value: T, n: Int): List<T> {
     return out
 }
 
+// `n` numbers that the caller writes, every one, before reading any: a
+// buffer with no fill of memory (`filler` only for other types).
+fun unset<T>(filler: T, n: Int): List<T> {
+    var out: List<T> = []
+    out.__addUnset(n, filler)
+    return out
+}
+
 // Elements `from..<until` of `list`, copied.
 internal fun segment<T: Add + Sub + Mul + Div>(list: List<T>, from: Int, until: Int): List<T> {
     // The whole list is shared, copy-on-write, not copied.
@@ -1441,9 +1506,26 @@ internal fun segment<T: Add + Sub + Mul + Div>(list: List<T>, from: Int, until: 
     if until <= from {
         return []
     }
-    var out = repeated(list[from], until - from)
+    var out = unset(list[from], until - from)
     copyRun(&out, 0, list, from, until - from)
     return out
+}
+
+// Whether `steps` are the row-major steps of `shape`.
+internal fun isRowMajor(shape: List<Int>, steps: List<Int>): Bool {
+    if steps.count != shape.count {
+        return false
+    }
+    var step = 1
+    var i = shape.count - 1
+    while i >= 0 {
+        if steps[i] != step {
+            return false
+        }
+        step *= shape[i]
+        i -= 1
+    }
+    return true
 }
 
 // The steps of a row-major layout of `shape`.
@@ -1577,6 +1659,91 @@ fun addRun<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, x: List<T>, xo: 
         c[co + i] = c[co + i] + x[xo + i]
         i += 1
     }
+}
+
+// `p[po + i] = p[po + i] * decay - rate * (m[mo + i] / c1 /
+// (sqrt(v[vo + i] / c2) + epsilon))` for `i` below `n`: Adam's step.
+fun adamRun<T: Add + Sub + Mul + Div>(p: inout List<T>, po: Int, m: List<T>, mo: Int, v: List<T>, vo: Int, c1: T, c2: T, epsilon: T, rate: T, decay: T, n: Int) {
+    var i = 0
+    let c1v: Simd<T, 8> = Simd.splat(c1)
+    let c2v: Simd<T, 8> = Simd.splat(c2)
+    let ev: Simd<T, 8> = Simd.splat(epsilon)
+    let rv: Simd<T, 8> = Simd.splat(rate)
+    let dv: Simd<T, 8> = Simd.splat(decay)
+    while i + LANES <= n {
+        let x: Simd<T, 8> = Simd.load(p, po + i)
+        let a: Simd<T, 8> = Simd.load(m, mo + i)
+        let b: Simd<T, 8> = Simd.load(v, vo + i)
+        let root = (b / c2v).sqrt()
+        p.store(po + i, x * dv - rv * (a / c1v / (root + ev)))
+        i += LANES
+    }
+    if i < n {
+        let x: Simd<T, 8> = Simd.loadPartial(p, po + i)
+        let a: Simd<T, 8> = Simd.loadPartial(m, mo + i)
+        let b: Simd<T, 8> = Simd.loadPartial(v, vo + i)
+        let root = (b / c2v).sqrt()
+        let r = (x * dv - rv * (a / c1v / (root + ev))).toArray()
+        var j = 0
+        while i < n {
+            p[po + i] = r[j]
+            i += 1
+            j += 1
+        }
+    }
+}
+
+// `c[co + i] = value` for `i` below `n`.
+fun fillRun<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, value: T, n: Int) {
+    var i = 0
+    let kv: Simd<T, 8> = Simd.splat(value)
+    while i + LANES <= n {
+        c.store(co + i, kv)
+        i += LANES
+    }
+    while i < n {
+        c[co + i] = value
+        i += 1
+    }
+}
+
+// `c[co + i] = c[co + i] * k + b[bo + i]^2 * j` for `i` below `n`.
+fun scaledAddSquaresInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, b: List<T>, bo: Int, j: T, n: Int) {
+    var i = 0
+    let kv: Simd<T, 8> = Simd.splat(k)
+    let jv: Simd<T, 8> = Simd.splat(j)
+    while i + LANES <= n {
+        let u: Simd<T, 8> = Simd.load(c, co + i)
+        let v: Simd<T, 8> = Simd.load(b, bo + i)
+        c.store(co + i, u * kv + v * v * jv)
+        i += LANES
+    }
+    while i < n {
+        let v = b[bo + i]
+        c[co + i] = c[co + i] * k + v * v * j
+        i += 1
+    }
+}
+
+// The sum of `x[from + i]^2` for `i` below `n`, in lanes.
+fun sumSquaresRun<T: Add + Sub + Mul + Div>(x: List<T>, from: Int, n: Int, zero: T): T {
+    var i = 0
+    var total = zero
+    if n >= LANES {
+        var a: Simd<T, 8> = Simd.splat(zero)
+        while i + LANES <= n {
+            let u: Simd<T, 8> = Simd.load(x, from + i)
+            a = a + u * u
+            i += LANES
+        }
+        total = a.sum()
+    }
+    while i < n {
+        let u = x[from + i]
+        total = total + u * u
+        i += 1
+    }
+    return total
 }
 
 // `c[co + i] = c[co + i] * k` for `i` below `n`.
@@ -2012,7 +2179,7 @@ fun total<T: Add + Sub + Mul + Div>(values: List<T>, zero: T): T {
 // `a[i] op b[i]` for every `i`, eight lanes at a time.
 fun lanewise<T: Add + Sub + Mul + Div>(a: List<T>, b: List<T>, op: Int, zero: T): List<T> {
     let n = a.count
-    var out = repeated(zero, n)
+    var out = unset(zero, n)
     var i = 0
     while i + LANES <= n {
         let u: Simd<T, 8> = Simd.load(a, i)
@@ -2089,6 +2256,220 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
 // columns, 8 lanes 16).
 fun packs(m: Int, k: Int, n: Int): Bool = m >= 2 * MR and k >= 8 and n >= 16 and m * n * k >= 65536
 
+// Whether a product is a few long dot products: `k` well past both `m`
+// and `n`.
+fun dots(m: Int, k: Int, n: Int): Bool = k >= 256 and k >= 4 * m and k >= 4 * n
+
+// `k` taken in runs of `DOT_RUN` (a block of rows of `a` stays in the
+// nearest cache while the columns of `b` go over it), and in groups of
+// `DOT_GROUP`, each summed from zero by a task of its own and added to
+// `c` in order: the result does not depend on how many tasks run.
+const DOT_RUN = 512
+const DOT_GROUP = 4096
+// Rows of `c` per task when `k` has one group.
+const DOT_ROWS = 16
+
+// `c[co + i * n + j] += a[ao + i * aRow + p] * b[bo + j * bColumn + p]`
+// over `p` in `0..<k`: rows of `a` and columns of `b` that both run
+// along `k` one element apart.
+fun dotProducts<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    ao: Int,
+    aRow: Int,
+    b: List<T>,
+    bo: Int,
+    bColumn: Int,
+    c: inout List<T>,
+    co: Int,
+    m: Int,
+    k: Int,
+    n: Int,
+    zero: T,
+) {
+    let groups = (k + DOT_GROUP - 1) / DOT_GROUP
+    let bands = if groups > 1 { 1 } else { (m + DOT_ROWS - 1) / DOT_ROWS }
+    let rowsPer = if bands > 1 { DOT_ROWS } else { m }
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    if workers < 2 or groups * bands < 2 or m * n * k < 262144 {
+        for g in 0..<groups {
+            let p0 = g * DOT_GROUP
+            let kn = if k - p0 < DOT_GROUP { k - p0 } else { DOT_GROUP }
+            var part = repeated(zero, m * n)
+            dotBlock(a, ao + p0, aRow, b, bo + p0, bColumn, &part, m, kn, n, zero)
+            addRun(&c, co, part, 0, m * n)
+        }
+        return
+    }
+    var tasks = List<Task<List<T>>>()
+    for band in 0..<bands {
+        let r0 = band * rowsPer
+        let rows = if m - r0 < rowsPer { m - r0 } else { rowsPer }
+        for g in 0..<groups {
+            let p0 = g * DOT_GROUP
+            let kn = if k - p0 < DOT_GROUP { k - p0 } else { DOT_GROUP }
+            let from = ao + r0 * aRow + p0
+            tasks.add(async {
+                var part = repeated(zero, rows * n)
+                dotBlock(a, from, aRow, b, bo + p0, bColumn, &part, rows, kn, n, zero)
+                part
+            })
+        }
+    }
+    var t = 0
+    for band in 0..<bands {
+        let r0 = band * rowsPer
+        for g in 0..<groups {
+            let part = await tasks[t]
+            addRun(&c, co + r0 * n, part, 0, part.count)
+            t += 1
+        }
+    }
+}
+
+// `c[i * n + j] += a[ao + i * aRow + p] * b[bo + j * bColumn + p]` for
+// `p` in `0..<k`, `k` in runs of `DOT_RUN`, 4 rows by 3 columns at a
+// time in lanes.
+fun dotBlock<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    ao: Int,
+    aRow: Int,
+    b: List<T>,
+    bo: Int,
+    bColumn: Int,
+    c: inout List<T>,
+    m: Int,
+    k: Int,
+    n: Int,
+    zero: T,
+) {
+    let rows4 = m - m % 4
+    let cols3 = n - n % 3
+    var p0 = 0
+    while p0 < k {
+        let kn = if k - p0 < DOT_RUN { k - p0 } else { DOT_RUN }
+        var i = 0
+        while i < rows4 {
+            var j = 0
+            while j < cols3 {
+                dot4x3(a, ao + i * aRow + p0, aRow, b, bo + j * bColumn + p0, bColumn, &c, i * n + j, n, kn, zero)
+                j += 3
+            }
+            while j < n {
+                for ii in i..<i + 4 {
+                    c[ii * n + j] = c[ii * n + j] + dotRun(a, ao + ii * aRow + p0, b, bo + j * bColumn + p0, kn, zero)
+                }
+                j += 1
+            }
+            i += 4
+        }
+        while i < m {
+            for j in 0..<n {
+                c[i * n + j] = c[i * n + j] + dotRun(a, ao + i * aRow + p0, b, bo + j * bColumn + p0, kn, zero)
+            }
+            i += 1
+        }
+        p0 += DOT_RUN
+    }
+}
+
+// The sum of `a[ao + p] * b[bo + p]` for `p` below `k`.
+fun dotRun<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, b: List<T>, bo: Int, k: Int, zero: T): T {
+    var s: Simd<T, 8> = Simd.splat(zero)
+    var p = 0
+    while p + LANES <= k {
+        let x: Simd<T, 8> = Simd.load(a, ao + p)
+        let y: Simd<T, 8> = Simd.load(b, bo + p)
+        s = s + x * y
+        p += LANES
+    }
+    var total = s.sum()
+    while p < k {
+        total = total + a[ao + p] * b[bo + p]
+        p += 1
+    }
+    return total
+}
+
+// Twelve dot products of `dotRun`, rows `i..<i + 4` of `a` by columns
+// `j..<j + 3` of `b`, added to `c` from `at` (rows `n` apart).
+fun dot4x3<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    ao: Int,
+    aRow: Int,
+    b: List<T>,
+    bo: Int,
+    bColumn: Int,
+    c: inout List<T>,
+    at: Int,
+    n: Int,
+    k: Int,
+    zero: T,
+) {
+    var s00: Simd<T, 8> = Simd.splat(zero)
+    var s01: Simd<T, 8> = Simd.splat(zero)
+    var s02: Simd<T, 8> = Simd.splat(zero)
+    var s10: Simd<T, 8> = Simd.splat(zero)
+    var s11: Simd<T, 8> = Simd.splat(zero)
+    var s12: Simd<T, 8> = Simd.splat(zero)
+    var s20: Simd<T, 8> = Simd.splat(zero)
+    var s21: Simd<T, 8> = Simd.splat(zero)
+    var s22: Simd<T, 8> = Simd.splat(zero)
+    var s30: Simd<T, 8> = Simd.splat(zero)
+    var s31: Simd<T, 8> = Simd.splat(zero)
+    var s32: Simd<T, 8> = Simd.splat(zero)
+    let a1 = ao + aRow
+    let a2 = ao + 2 * aRow
+    let a3 = ao + 3 * aRow
+    let b1 = bo + bColumn
+    let b2 = bo + 2 * bColumn
+    var p = 0
+    while p + LANES <= k {
+        let y0: Simd<T, 8> = Simd.load(b, bo + p)
+        let y1: Simd<T, 8> = Simd.load(b, b1 + p)
+        let y2: Simd<T, 8> = Simd.load(b, b2 + p)
+        let x0: Simd<T, 8> = Simd.load(a, ao + p)
+        s00 = s00 + x0 * y0
+        s01 = s01 + x0 * y1
+        s02 = s02 + x0 * y2
+        let x1: Simd<T, 8> = Simd.load(a, a1 + p)
+        s10 = s10 + x1 * y0
+        s11 = s11 + x1 * y1
+        s12 = s12 + x1 * y2
+        let x2: Simd<T, 8> = Simd.load(a, a2 + p)
+        s20 = s20 + x2 * y0
+        s21 = s21 + x2 * y1
+        s22 = s22 + x2 * y2
+        let x3: Simd<T, 8> = Simd.load(a, a3 + p)
+        s30 = s30 + x3 * y0
+        s31 = s31 + x3 * y1
+        s32 = s32 + x3 * y2
+        p += LANES
+    }
+    let rest = k - p
+    addDot(&c, at, s00.sum(), a, ao + p, b, bo + p, rest)
+    addDot(&c, at + 1, s01.sum(), a, ao + p, b, b1 + p, rest)
+    addDot(&c, at + 2, s02.sum(), a, ao + p, b, b2 + p, rest)
+    addDot(&c, at + n, s10.sum(), a, a1 + p, b, bo + p, rest)
+    addDot(&c, at + n + 1, s11.sum(), a, a1 + p, b, b1 + p, rest)
+    addDot(&c, at + n + 2, s12.sum(), a, a1 + p, b, b2 + p, rest)
+    addDot(&c, at + 2 * n, s20.sum(), a, a2 + p, b, bo + p, rest)
+    addDot(&c, at + 2 * n + 1, s21.sum(), a, a2 + p, b, b1 + p, rest)
+    addDot(&c, at + 2 * n + 2, s22.sum(), a, a2 + p, b, b2 + p, rest)
+    addDot(&c, at + 3 * n, s30.sum(), a, a3 + p, b, bo + p, rest)
+    addDot(&c, at + 3 * n + 1, s31.sum(), a, a3 + p, b, b1 + p, rest)
+    addDot(&c, at + 3 * n + 2, s32.sum(), a, a3 + p, b, b2 + p, rest)
+}
+
+// `c[at] += sum + a[ao + p] * b[bo + p]` summed over `p` below `rest`, in
+// the order of `dotRun`.
+fun addDot<T: Add + Sub + Mul + Div>(c: inout List<T>, at: Int, sum: T, a: List<T>, ao: Int, b: List<T>, bo: Int, rest: Int) {
+    var total = sum
+    for p in 0..<rest {
+        total = total + a[ao + p] * b[bo + p]
+    }
+    c[at] = c[at] + total
+}
+
 // How far apart the rows and columns of `a` and `b` are in their lists.
 value Strides(internal aRow: Int, internal aColumn: Int, internal bRow: Int, internal bColumn: Int)
 
@@ -2136,9 +2517,16 @@ fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
     n: Int,
     zero: T,
 ) {
-    let packed = packB<T, N>(b, bo, strides.bRow, strides.bColumn, k, n, zero)
     let workers = Int(unsafe { dovy_rt_worker_count() })
     let slivers = (m + MR - 1) / MR
+    let nr = 2 * N
+    let panels = (n + nr - 1) / nr
+    // Too few rows to share out: columns instead, and packing `b` with them.
+    if slivers < workers and panels >= 2 and m * n * k >= 1048576 {
+        gemmColumns<T, N>(a, ao, b, bo, strides, &c, co, m, k, n, zero, if workers < panels { workers } else { panels })
+        return
+    }
+    let packed = packB<T, N>(b, bo, strides.bRow, strides.bColumn, k, n, zero)
     let most = if m * n * k < 1048576 { 1 } else { slivers }
     let parts = if workers < most { workers } else { most }
     if parts < 2 {
@@ -2169,6 +2557,55 @@ fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
     }
 }
 
+// `gemmPacked` for a few rows of `c` and many columns: `parts` tasks,
+// each packing and multiplying its own run of whole panels of `b`. Every
+// element is the sum `gemmRows` gives, in the same order.
+fun gemmColumns<T: Add + Sub + Mul + Div, N: Int>(
+    a: List<T>,
+    ao: Int,
+    b: List<T>,
+    bo: Int,
+    strides: Strides,
+    c: inout List<T>,
+    co: Int,
+    m: Int,
+    k: Int,
+    n: Int,
+    zero: T,
+    parts: Int,
+) {
+    let nr = 2 * N
+    let panels = (n + nr - 1) / nr
+    let per = (panels + parts - 1) / parts * nr
+    var tasks = List<Task<List<T>>>()
+    var j0 = 0
+    while j0 < n {
+        let cols = if n - j0 < per { n - j0 } else { per }
+        var gathered = unset(zero, m * cols)
+        for i in 0..<m {
+            copyRun(&gathered, i * cols, c, co + i * n + j0, cols)
+        }
+        let start = gathered
+        let from = bo + j0 * strides.bColumn
+        tasks.add(async {
+            let packed = packB<T, N>(b, from, strides.bRow, strides.bColumn, k, cols, zero)
+            var part = start
+            gemmRows<T, N>(a, ao, strides.aRow, strides.aColumn, packed, &part, 0, m, k, cols, zero)
+            part
+        })
+        j0 += cols
+    }
+    j0 = 0
+    for t in tasks {
+        let part = await t
+        let cols = part.count / m
+        for i in 0..<m {
+            copyRun(&c, co + i * n + j0, part, i * cols, cols)
+        }
+        j0 += cols
+    }
+}
+
 // `b` (`k` by `n` from `bo`, rows `rowStep` and columns `columnStep`
 // apart) as panels of `2 * N` columns: the block of
 // `k` from `pk` (`kn` rows) starts at `pk * width`, and its panel `j` at
@@ -2177,13 +2614,22 @@ fun packB<T: Add + Sub + Mul + Div, N: Int>(b: List<T>, bo: Int, rowStep: Int, c
     let nr = 2 * N
     let panels = (n + nr - 1) / nr
     let width = panels * nr
-    var out = repeated(zero, k * width)
+    // Every element is written: the columns of `b`, then zeros past its
+    // last column in the last panel.
+    var out = unset(zero, k * width)
     var pk = 0
     while pk < k {
         let kn = if k - pk < KC { k - pk } else { KC }
         for j in 0..<panels {
             let cols = if n - j * nr < nr { n - j * nr } else { nr }
             let to0 = pk * width + j * kn * nr
+            if cols < nr {
+                for p in 0..<kn {
+                    for q in cols..<nr {
+                        out[to0 + p * nr + q] = zero
+                    }
+                }
+            }
             if columnStep == 1 {
                 for p in 0..<kn {
                     let from = bo + (pk + p) * rowStep + j * nr

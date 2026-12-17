@@ -26,6 +26,9 @@ pub enum TlsErrorKind {
 }
 
 pub value TlsError(pub kind: TlsErrorKind, pub detail: String) : Error {
+    // The kind by name, for `@Retry(on = [...])`.
+    override get kindName: String = "$kind"
+
     pub get message: String = match kind {
         TlsErrorKind.Protocol -> "TLS: $detail"
         TlsErrorKind.Certificate -> "TLS certificate: $detail"

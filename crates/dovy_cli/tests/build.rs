@@ -486,6 +486,29 @@ fn file_url(dir: &Path) -> String {
     if p.starts_with('/') { format!("file://{p}") } else { format!("file:///{p}") }
 }
 
+/// The fakes of `test` (chapter 19.7): each test gets its own clock,
+/// virtual from the first `test.clock`, and its own database with the
+/// project's migrations; `test.conflict(db)` makes writes conflict.
+#[test]
+fn dovy_test_gives_each_test_its_fakes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"tk\"\nversion = \"0.1.0\"\n"),
+            ("migrations/0001_items.sql", "create table items (id integer primary key, name text)\n"),
+            (
+                "src/main.dovy",
+                "import sql\nimport sql.{database, conflict}\nimport time.{Instant}\n\nfun main() {}\n\ntest \"the clock is virtual once asked for\" {\n    let clock = test.clock\n    let start = Instant.now()\n    assert start == Instant.parse(\"2026-01-01T00:00:00Z\")\n    let done = async {\n        sleep(1h)\n        Instant.now()\n    }\n    clock.advance(1h)\n    let end = await done\n    assert end - start == 1h\n}\n\ntest \"a test that never asks keeps the real clock\" {\n    let a = Instant.now()\n    sleep(5ms)\n    assert Instant.now() - a >= 5ms\n}\n\ntest \"each test has its own database, with the migrations\" {\n    let db = test.database()\n    db.execute(\"insert into items (id, name) values (1, 'a')\", [])?\n    assert sql.number(db, \"select count(*) from items\", [])? == 1\n    let other = test.database()\n    assert sql.number(other, \"select count(*) from items\", [])? == 0\n}\n\ntest \"a forced conflict\" {\n    let db = test.database()\n    test.conflict(db)\n    let r = db.execute(\"insert into items (id, name) values (2, 'b')\", [])\n    assert r.ok() == null\n    assert db.execute(\"insert into items (id, name) values (2, 'b')\", []).ok() != null\n}\n",
+            ),
+        ],
+    );
+    let t = dovy(root, &["test"]);
+    assert!(t.status.success(), "{}", stderr(&t));
+    assert!(stderr(&t).contains("4 passed, 0 failed"), "{}", stderr(&t));
+}
+
 #[test]
 fn dovy_test_runs_tests_with_test_access() {
     let tmp = tempfile::tempdir().unwrap();

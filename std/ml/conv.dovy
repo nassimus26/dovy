@@ -76,10 +76,11 @@ pub class MaxPool2d(kernel: Int, stride: Int = 0) : Layer {
         let cols = (w - kernel) / step + 1
         let data = x.contiguous().toList()
         let total = planes * rows * cols
+        // Both are written whole below.
         var out: List<f32> = []
-        out.__addCopies(f32(0), total)
+        out.__addUnset(total, f32(0))
         var chosen: List<Int> = []
-        chosen.__addCopies(0, total)
+        chosen.__addUnset(total, 0)
         var o = 0
         if kernel == 2 and step == 2 {
             // The common case, unrolled: the first of equal maxima wins,

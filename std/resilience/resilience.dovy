@@ -51,13 +51,15 @@ pub fun backoffDelay(attempt: Int, delay: Duration, backoff: f64, maxDelay: Dura
 //
 // A retry repeats the call, so `body` must be idempotent: a time-out does
 // not mean the first attempt did nothing. Calls that change state
-// elsewhere pass an idempotency key.
+// elsewhere pass an idempotency key. `on` retries the errors whose
+// `kindName` it lists instead of the transient ones; `retryOn` decides alone.
 pub fun retry<T, E: Error>(
     times: Int = 3,
     delay: Duration = 200ms,
     backoff: f64 = 2.0,
     maxDelay: Duration = 30s,
     retryOn: ((E) -> Bool)? = null,
+    on: List<String> = [],
     body: () -> Result<T, E>,
 ): Result<T, E> {
     require(times >= 1, "retry needs at least one attempt, not $times")
@@ -68,7 +70,9 @@ pub fun retry<T, E: Error>(
             Ok(_) -> return result
             Err(e) -> e
         }
-        let wanted = retryOn ?? { e -> e.isTransient }
+        // `on`: the kinds of error retried, by `kindName`, instead of the
+        // transient ones.
+        let wanted = retryOn ?? { e -> if on.count == 0 then e.isTransient else on.contains(e.kindName) }
         if attempt >= times or not wanted(error) {
             return result
         }
@@ -344,10 +348,12 @@ pub shared class Bulkhead(pub maxConcurrent: Int, pub maxWaiting: Int = 0) {
 // `Result`; `@Retry @Timeout @CircuitBreaker` written in that order retry
 // outermost, each attempt under the time limit, through the breaker.
 
-// Retries the function while its error reports `isTransient`, as `retry`.
-pub annotation Retry(times: Int = 3, delay: Duration = 200ms, backoff: f64 = 2.0, maxDelay: Duration = 30s) on Function {
+// Retries the function while its error reports `isTransient`, as `retry`;
+// with `on`, only while the error's `kindName` is one of those named
+// (`@Retry(on = ["Conflict"])`), transient or not.
+pub annotation Retry(times: Int = 3, delay: Duration = 200ms, backoff: f64 = 2.0, maxDelay: Duration = 30s, on: List<String> = []) on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
-        retry(times = times, delay = delay, backoff = backoff, maxDelay = maxDelay) { call.proceed() }
+        retry(times = times, delay = delay, backoff = backoff, maxDelay = maxDelay, on = on) { call.proceed() }
     }
 }
 

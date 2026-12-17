@@ -1,0 +1,15 @@
+error: `invalidate` takes a function by its name as `f`
+  --> cache_invalidate.dovy:15:5
+   |
+15 |     cache.invalidate(f)
+   |     ^^^^^^^^^^^^^^^^^^^
+   |
+help: name a top-level function there, such as `exchangeRate`, not a lambda or a variable
+error: `invalidate` takes a function by its name as `f`
+  --> cache_invalidate.dovy:16:5
+   |
+16 |     cache.invalidate({ x: Int -> x * 2 })
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: name a top-level function there, such as `exchangeRate`, not a lambda or a variable
+error: could not compile `cache_invalidate`: 2 errors

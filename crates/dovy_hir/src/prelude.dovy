@@ -9,6 +9,10 @@ pub trait Error {
     get message: String
     get cause: any Error? = null
     get isTransient: Bool = false
+    /// The kind of error, by name, for `@Retry(on = [...])` (24.7): the
+    /// variant of a `kind` field such as `DbErrorKind.Conflict` gives
+    /// "Conflict". Empty when the error has no kinds.
+    get kindName: String = ""
 }
 
 /// Operator traits (chapter 2.14): a type gets an operator by implementing
@@ -214,6 +218,25 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         for i in 0..<n {
             add(element)
         }
+    }
+
+    // `n` elements at the end whose values are whatever the memory held:
+    // one reservation and no store. For numbers only (`__addUnset`).
+    internal mut fun appendUnset(n: Int): Unit = intrinsic()
+
+    /// `n` numbers at the end that the caller overwrites before reading:
+    /// no fill of memory, as the tensors of `std/tensor` need for buffers
+    /// they write whole. Their values are unspecified until written; for
+    /// a type other than a number or `Bool`, `n` copies of `filler`.
+    pub mut fun __addUnset(n: Int, filler: T) {
+        if n <= 0 {
+            return
+        }
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+            appendUnset(n)
+            return
+        }
+        __addCopies(filler, n)
     }
 
     /// Adds every element of `elements` at the end, in order.
@@ -2045,6 +2068,11 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
 
     pub fun abs(): Simd<T, N> = intrinsic()
 
+    /// The square root of each lane, correctly rounded (IEEE 754): one
+    /// vector instruction where the target has it. An integer lane's root
+    /// is its `f64` root, truncated; a negative integer lane fails.
+    pub fun sqrt(): Simd<T, N> = intrinsic()
+
     /// The sum of the lanes, added in a fixed order.
     pub fun sum(): T = intrinsic()
 
@@ -2959,7 +2987,7 @@ fun __secondsText(ns: Int): String {
 /// Parks the current fiber for `duration`; other fibers run meanwhile.
 /// Under a `TestClock`, it waits until the test moves the clock past it.
 pub fun sleep(duration: Duration) {
-    match __testClock.get() {
+    match __clockInPlace() {
         null -> match __clockDrift.get() {
             null -> __sleepFor(duration)
             // The node's clock counts `duration` in less true time when
@@ -3400,7 +3428,7 @@ pub fun checkCancelled(): Unit = intrinsic()
 /// Runs `body`, cancelling it once `limit` has passed; null if it was.
 /// Under a `TestClock`, the limit is on that clock.
 pub fun timeout<T>(limit: Duration, body: () -> T): T? {
-    let clock = __testClock.get()
+    let clock = __clockInPlace()
     if clock != null {
         return __timeoutOnClock(clock, limit, body)
     }
@@ -3514,7 +3542,7 @@ fun nowNanos(): Int = intrinsic()
 /// The time on a clock that only goes forward, in nanoseconds, for the
 /// packages that measure durations and wait (`resilience`, `schedule`,
 /// `cache`, `metrics`, `trace`); the test clock's when one is set.
-pub fun __monotonicNanos(): Int = match __testClock.get() {
+pub fun __monotonicNanos(): Int = match __clockInPlace() {
     null -> match __clockDrift.get() {
         null -> nowNanos()
         d -> d.anchor + __drifted(nowNanos() - d.anchor, d.ppm)
@@ -3552,7 +3580,7 @@ pub fun __cpuNanos(): Int = intrinsic()
 
 /// `__wallNanos()`, or the test clock's when one is set: what
 /// `Instant.now()` reads.
-pub fun __clockWallNanos(): Int = match __testClock.get() {
+pub fun __clockWallNanos(): Int = match __clockInPlace() {
     null -> __wallNanos()
     c -> c.wallBase + c.now
 }
@@ -3886,6 +3914,8 @@ pub shared class TestClock(startNanos: Int = 1_767_225_600_000_000_000) {
     /// Runs `body` with this clock in place of the real one.
     pub fun run<R>(body: () -> R): R = __testClock.with(state, body)
 
+    internal get clockState: ClockState = state
+
     /// The monotonic time, in nanoseconds.
     pub get nanos: Int = state.now
 
@@ -3992,6 +4022,71 @@ shared class ClockState(start: Int, base: Int) {
 }
 
 lazy let __testClock: ContextKey<ClockState> = ContextKey<ClockState>()
+
+/// The clock time is read from: a `TestClock` run around the code, or the
+/// one a test took with `test.clock`; null for the real clock.
+pub fun __clockInPlace(): ClockState? {
+    let run = __testClock.get()
+    if run != null {
+        return run
+    }
+    return __testFakes.get()?.inPlace()
+}
+
+/// The fakes of one test (19.7), made when the test first asks for each:
+/// `dovy test` gives every test a fresh set.
+pub shared class TestFakes() {
+    var clock: TestClock? = null
+    var real = false
+
+    internal fun clockOf(): TestClock {
+        let c = clock
+        if c != null {
+            return c
+        }
+        let made = TestClock()
+        clock = made
+        real = false
+        return made
+    }
+
+    internal fun useReal() {
+        real = true
+    }
+
+    // The clock in place: the test's, once it took one, until it asks for
+    // the real one again.
+    internal fun inPlace(): ClockState? = if real then null else clock?.clockState
+}
+
+lazy let __testFakes: ContextKey<TestFakes> = ContextKey<TestFakes>()
+
+/// Runs `body` with a fresh set of fakes: what `dovy test` does around
+/// each test.
+pub fun __withTestFakes<R>(body: () -> R): R = __testFakes.with(TestFakes(), body)
+
+/// What a test drives the outside world with (chapter 19.7), written
+/// `test.clock`, `test.realClock()` and, from other packages,
+/// `test.database()` (`sql`). Each test has its own: two tests running
+/// together never share a fake.
+pub value TestKit() {
+    /// The test's clock, virtual from the first time it is asked for:
+    /// `sleep`, `timeout`, `Instant.now()` and the clocks of `cache`,
+    /// `resilience` and `schedule` follow it, and `test.clock.advance(d)`
+    /// moves it.
+    pub get clock: TestClock = __fakesOfTest().clockOf()
+
+    /// Back to the real clock for the rest of the test.
+    pub fun realClock() {
+        __fakesOfTest().useReal()
+    }
+}
+
+/// The fakes of the test running, or a failure outside a test.
+pub fun __fakesOfTest(): TestFakes = __testFakes.get() ?? fail("`test` drives the fakes of a test: it is for code that `dovy test` runs")
+
+/// The fakes of the test running (chapter 19.7).
+pub lazy let test: TestKit = TestKit()
 
 /// A file operation for the `fs` package (17.2): `op` names it, `a` is a
 /// path, `b` a second path or the text to write. The text result is
@@ -5187,6 +5282,13 @@ pub annotation Hidden on Field, Parameter
 /// built (13.2). User interfaces use it to give each call its identity
 /// (30.2).
 pub annotation CallSite on Parameter
+
+/// A `String` parameter, with a default, that a call leaving it out fills
+/// with the qualified name of the function its previous argument names,
+/// as a wrapping annotation sees it (`target.qualifiedName`, 13.6):
+/// `cache.invalidate(exchangeRate)` finds the cache `@Cached` made for
+/// `exchangeRate`. That argument must name a top-level function (13.2).
+pub annotation FunctionName on Parameter
 
 /// What a wrapping annotation (chapter 13.6) knows of the function it
 /// wraps, when the program runs: `target.name` inside `target.wrap { }`.

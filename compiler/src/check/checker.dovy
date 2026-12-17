@@ -97,6 +97,8 @@ pub class Checker(pub cx: Collected) {
     internal var autoShardMarked: Set<Int>? = null
     // The `@CallSite` parameters (13.2), once found: `func * 4096 + index`.
     internal var callSiteParams: Set<Int>? = null
+    // The `@FunctionName` parameters (13.2), once found: `func * 4096 + index`.
+    internal var functionNameParams: Set<Int>? = null
     pub var errors: List<BodyError> = []
     internal var extensions: Map<String, List<Extension>> = [:]
     // The generic functions that reflect on their type parameters, checked
@@ -7406,6 +7408,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         cVarargs = self.cVariadic(f)
         var written = matchArgs(fd.name, fd.params, args, start, end, inf) ?? return errorExpr(start, end)
+        written = self.fillFunctionNames(f, written, start, end)
         written = self.fillCallSites(f, written, start, end)
         if fd.kind == FuncKind.MutMethod and receiver >= 0 {
             let root = self.rootLocal(receiver)
@@ -7610,6 +7613,89 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         c.places = [0]
         c.tys = [elem]
         return body.exprs.count - 1
+    }
+
+    // A `@FunctionName` parameter left out of a call gets the qualified
+    // name of the function its previous argument names (13.2), as a
+    // wrapping annotation sees it in `target.qualifiedName`; an argument
+    // that names no function is an error.
+    internal fun fillFunctionNames(f: Int, written: Written, start: Int, end: Int): Written {
+        var named = ck.functionNameParams
+        if named == null {
+            var found: Set<Int> = []
+            for u in program.annotations {
+                if u.on == ON_PARAM {
+                    let def = program.annotationDefs[u.ann]
+                    if def.builtin and def.name == "FunctionName" {
+                        found.add(u.id * 4096 + u.index)
+                    }
+                }
+            }
+            ck.functionNameParams = found
+            named = found
+        }
+        let set = named ?? return written
+        if set.isEmpty {
+            return written
+        }
+        var items = written.items
+        var places = written.places
+        var i = 1
+        while i < program.funcs[f].params.count {
+            if places.contains(i) or not set.contains(f * 4096 + i) {
+                i += 1
+                continue
+            }
+            var fn = -1
+            var k = 0
+            while k < places.count {
+                if places[k] == i - 1 {
+                    fn = namedFunction(items[k])
+                }
+                k += 1
+            }
+            var text = ""
+            if fn >= 0 {
+                var name = program.funcs[fn].name
+                if name.endsWith("\$body") {
+                    name = name.take(name.byteCount - 5)
+                }
+                let pkg = ck.cx.pkgName(ck.cx.pkgOf(ck.cx.source(fn).file))
+                text = if pkg == "" then name else "$pkg.$name"
+            } else {
+                let callee = program.funcs[f].name
+                let prev = program.funcs[f].params[i - 1].name
+                error(start, "`$callee` takes a function by its name as `$prev`", end, "name a top-level function there, such as `exchangeRate`, not a lambda or a variable")
+            }
+            let lit = alloc(E_LIT, STR, start, end)
+            lit.lit = strLit(text)
+            items.add(body.exprs.count - 1)
+            places.add(i)
+            i += 1
+        }
+        return Written(items, places)
+    }
+
+    // The function a function value `{ a, b -> f(a, b) }` calls as it is,
+    // as naming a top-level function makes it; -1 for any other value.
+    internal fun namedFunction(e: Int): Int {
+        let x = body.exprs[e]
+        if x.kind != E_LAMBDA {
+            return -1
+        }
+        let c = body.exprs[x.a]
+        if c.kind != E_CALL or c.b >= 0 or c.items.count != x.items.count {
+            return -1
+        }
+        var i = 0
+        while i < c.items.count {
+            let a = body.exprs[c.items[i]]
+            if a.kind != E_LOCAL or a.a != x.items[i] {
+                return -1
+            }
+            i += 1
+        }
+        return c.a
     }
 
     // A `@CallSite` parameter left out of a call gets the call's site

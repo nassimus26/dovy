@@ -609,7 +609,7 @@ fn runner(tests: &[TestDecl], to_run: &[usize], jobs: usize, fail_fast: bool, se
 
 fun __run(k: Int, limit: Int, body: () -> String): Bool {
     let start = nowNanos()
-    let caught = catchFailure { timeout(Duration(limit)) { body() } }
+    let caught = catchFailure { __withTestFakes { timeout(Duration(limit)) { body() } } }
     let ms = (nowNanos() - start) / 1000000
     var text = ""
     match caught {

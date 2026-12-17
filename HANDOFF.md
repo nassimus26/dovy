@@ -1242,13 +1242,60 @@ that compares their dumps.
    without the store lock; Interp.step sleeps 0 ms every 65536 steps so
    other fibers run, since the runtime does not preempt), SLOWLOG,
    COMMAND key specs (src/key_specs.dovy, generated from Redis 7.4's
-   src/commands/*.json), GETKEYSANDFLAGS, ROLE. Left, in order:
-   `cache.invalidate(f)` (needs a registry from a @Cached function to
-   its cache, in std/cache and both compilers), another client's suite
-   (ioredis cloned in /tmp/ior; auto mode blocked running it, asked
-   Nassim),
-   a sync-once-a-second mode for `--dir`, faster writes (runtime
-   wake-ups dominate; the Stream lane works on fiber switching).
+   src/commands/*.json), GETKEYSANDFLAGS, ROLE.
+   17 Dec (thread "Finish Dovy-Cache", 5.2 at 99%): `cache.invalidate(f)`
+   (std/cache: `KeptCaches` by qualified name, `storeKey` puts the
+   function's generation from the store in every key, `invalidate` writes a
+   new generation into every registered store; new prelude parameter
+   annotation `@FunctionName`, filled in check.rs `fill_function_name` and
+   checker.dovy `fillFunctionNames`; dovyc's `target.qualifiedName` now has
+   the package as Rust's; tests run/ and errors/cache_invalidate). ioredis
+   5.11.1 (clone tag v5.11.1 to /tmp/ior, `npm install`, a dovy-cache on
+   6379, `TS_NODE_TRANSPILE_ONLY=true NODE_ENV=test npx mocha
+   --no-experimental-strip-types "test/helpers/*.ts" "test/unit/**/*.ts"
+   "test/functional/**/*.ts"`): 620 pass, 0 fail; cluster suite
+   (`test/cluster/**/*.ts`, three nodes on 3000-3002, cluster ports
+   4000-4002): 14 of 17, the rest expect replica-only nodes 3003-3005.
+   Fixed on the way: `waitFor` keeps reading a blocked client so a hangup
+   after pipelined commands frees it without an answer; MONITOR shows
+   commands that fail when run (`refusedBeforeRunning` in resp.dovy);
+   PUBLISH crosses nodes (`PublishRelay`, a queue and fiber per peer, mesh
+   entry `cache.publish`); SSUBSCRIBE/SPUBLISH route by slot; PUBLISH in
+   MULTI on a cluster; `CLUSTER SETSLOT` (NODE moves the slot via
+   MOVESLOTS and waits). Production: `--metrics-port` (prometheus.dovy,
+   read at scrape time via `Store.infoQuietly`), `--appendfsync
+   always|everysec|no` (std `RaftService.start(syncEvery)` + `SyncAll`,
+   logs synced on stop), SIGTERM -> `CacheServer.shutdown()` ->
+   `CacheLink.handOff` (leaders, metadata included, moved before close),
+   `cache/tests/rolling_restart.py` (three processes, redis-py writer; give
+   each node the OTHER nodes as `--seeds`: a node whose only seed is itself
+   does not find the cluster again), cache/docs/operations.md.
+   17 Dec, later: replica-only nodes (`--replica-only`; Raft learners:
+   `MetaCommand.Readers` appended LAST to the enum so old nodes decode
+   the others, `LearnersRequest` on mesh entry `cache.learners`,
+   `placeReaders` in reconcile; `changeHere` now keeps the learners when
+   it changes voters; label `dovy-cache-role=replica`, RaftPeer.learner).
+   Readers keep no logs and join like `--join`. `--sentinel-master NAME`
+   (CacheLink.sentinel/single: one group, no group per joining node,
+   CROSSSLOT skipped, `SENTINEL` commands, `+switch-master` fiber, ROLE on
+   cluster nodes). MIGRATE, WATCH answers MOVED, PUBSUB NUMSUB flat array,
+   DEBUG ERROR, stream lag trusted only from the first entry on.
+   `rolling_restart.py --old-bin`: v0.2.0's dovy-cache is built from tag
+   v0.2.0 with the v0.2.0 `dovy` release binary (gh api asset download).
+   "SCAN across nodes" in redis-py only needed replicas. Test runs:
+   redis-py (six nodes: 3 + 3 `--replica-only` on 16379-16384, plus a
+   single node on 6379 for ioredis's global hooks): 989 pass, 6 fail;
+   Sentinel suite `--sentinels=localhost:26379,... --master-service
+   redis-py-test` 53 pass. PSYNC (single node only): empty RDB, then
+   the keyspace as commands (`Store.startFeed`), then each write
+   (`feedWrite`: verbatim when `sameOnReplica`, else the key's state as
+   MULTI/DEL/rebuild/PEXPIREAT/EXEC; evictions and expiry as DEL; HLL in
+   Redis dense format via `redisDenseHll`). Acks subtract each replica's
+   snapshot bytes (`feedSnapshots`). Trial: redis-server 7.0 with
+   `--replicaof`, script kept as the server_test "a Redis replica
+   attaches with PSYNC...". 5.2 is 100%. Left (not on the roadmap):
+   partial resync, CLUSTER ADDSLOTS/DELSLOTS, faster writes (runtime
+   wake-ups dominate).
    Benchmark (16 Dec): `bench/cache/run.sh` against Redis 8.12.2 built
    from source in /tmp (a Redis cluster needs
    `--cluster-bus-port-protected-mode no`); `bench/cache/chart.py` draws
@@ -1290,10 +1337,42 @@ that compares their dumps.
    slivers go straight to `microRows`), and attention uses
    `scaledSoftmax`/`softmaxBackward`. The shared VM's speed swings up to
    2x during a session: compare an old and a new build side by side
-   (alternating runs), never against numbers from earlier. Left, in order: fewer
-   allocations per step (every op allocates its result), the typed
-   `python.sklearn` binding, MLIR and fusion, the `gpu` package with
-   CUDA and Metal, genta.
+   (alternating runs), never against numbers from earlier.
+   17 Dec (thread "Advance Dovy-AI"): the `ml` training step in place
+   (`Parameter.accumulate`/`zeroGrad` in the gradient buffers, Adam fused
+   into `Tensor.adamApply` on Simd lanes, `scaledAddSquares`,
+   `sumOfSquares`, `fill`); `List.__addUnset` (prelude `appendUnset`,
+   lowered as reserve + len += n) so buffers written whole are not
+   zero-filled; `Simd.sqrt` in both compilers (integer lanes too); MIR
+   no longer pins inout lists around `+ N` (`SizeParam` is not a write),
+   which removed atomic retain/release from `microRows`. A/B (alternate
+   runs, /tmp/ab.sh style): LM step -14%, MLP -27%, CNN -5% (CNN is the
+   skinny `gemm`, compute-bound). Autodiff in both modes: `if`
+   statements assigning `var`s (`Part`, `branches`, `bodyRest` in
+   diff.rs / diff.dovy), `let`s in branch arms, `break`/`continue` guards
+   anywhere at the top level of a loop body (a stop flag carried through
+   the loop); tests run/autodiff_statements, errors/autodiff_statements.
+   perf works in the container (`apt-get install linux-tools-generic`,
+   binary under /usr/lib/linux-tools/*/perf). Then: `dotProducts`
+   (tensor.dovy) for long-k products whose rows of `a` and columns of
+   `b` run along k (weight gradients `g @ x.t`, Linear forward), k in
+   fixed groups of 4096 summed in order so results do not depend on the
+   worker count; `gemmColumns` splits a packed product with fewer row
+   slivers than workers by columns (each task packs its own panels):
+   CNN step -31%, LM unchanged (splitting by columns whenever n >= m
+   made LM 4% slower: not kept). Multi-node training:
+   `ml.cluster.DataParallel` (std/ml/cluster/trainer.dovy, module
+   `ml.cluster`, listed in stdlib.rs and driver/stdlib.dovy), trait
+   `ml.Optimizer` (stateTensors/restoreState on SGD and Adam),
+   `ml.checkedState`/`applyState`/`stateTensorsOf`; test
+   run/ml_data_parallel (crash, restart, checkpoint, resume; same output
+   from dovyc). A remote block cannot capture function values, and the
+   types it captures or returns must be imported in its file (generated
+   task text names them unqualified). Left, in order: all-reduce between
+   workers instead of gathering on the caller, buffers (BatchNorm stats)
+   from workers, LayerNorm backward temporaries, loops/`var`s inside
+   branches of @Differentiable code, MLIR and fusion, the `gpu` package
+   with CUDA and Metal, genta.
 
 12. **ORM, spec 24.6** (cloud threads, 16-17 Dec; `std/sql`, `crates/dovy_hir/src/repo.rs` and
    `mapper.rs` with their mirrors `compiler/src/hir/repos.dovy` and `mappers.dovy`, which change
@@ -1302,10 +1381,13 @@ that compares their dumps.
    converters, `@Encrypted`, `@History`, `@CachedRows`, read replicas, `@Mapper`, `@NaturalId`).
    17 Dec: events published inside a transaction wait for its commit, dropped on rollback
    (`events.Held`, `holding`, `deliverHeld`, `dropHeld`; `sql.Database.transaction` holds them;
-   `publishNow` opts out; `run/transactional_events.dovy`). Left, in order: `@Retry(on = ...)`
-   (choose how an annotation names an error kind generically: `retry` already takes `retryOn`),
-   `test.conflict(repo)`, composite keys, a filter's condition checked against the schema,
-   `groupBy` keys typed as `K`, `phase` on `@On`, mappers in `wire`.
+   `publishNow` opts out; `run/transactional_events.dovy`). Composite keys (`@Id @Embedded`,
+   `run/orm_composite_key.dovy`; the in-memory driver reads `primary key (a, b)`) and
+   `@Retry(on = ["Conflict"])` through the new `Error.kindName` (`run/retry_on.dovy`,
+   `run/transactional_retry.dovy`), both compilers. Left, in order: `test.conflict(repo)`
+   (needs a home for `test.*` helpers: none exists in std yet), relations to or from a
+   composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
+   as `K`, `phase` on `@On`, mappers in `wire`.
 
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
    compilers: `import go "path"` for Go's standard library and for

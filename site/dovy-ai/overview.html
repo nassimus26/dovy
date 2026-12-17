@@ -108,7 +108,7 @@
 <h1>Overview</h1>
 <p class="hero-lead">Dovy-AI is a deep-learning stack written in Dovy and compiled ahead of time. Tensors, kernels, automatic differentiation, layers and optimizers are Dovy code, so a model is an ordinary program: type-checked, optimized with the rest of the code, and shipped as one native binary with no Python runtime behind it. It is not a wrapper around PyTorch.</p>
 </header>
-<div class="note"><strong>Status.</strong> About 48% done (step 5.4 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>). Training on the CPU works and is tested; GPU kernels and MLIR fusion are next. See <a href="status.html">Status</a>.</div>
+<div class="note"><strong>Status.</strong> About 49% done (step 5.4 of the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>). Training on the CPU works and is tested; GPU kernels and MLIR fusion are next. See <a href="status.html">Status</a>.</div>
 <h2 id="the-parts">The parts</h2>
 <div class="table"><table>
 <tr><th>Package</th><th>What it gives</th><th>Status</th></tr>
@@ -116,6 +116,7 @@
 <tr><td><code>math.diff</code></td><td><code>@Differentiable</code> and the gradients the compiler writes: <code>grad</code>, <code>valueAndGrad</code>, <code>vjp</code>, <code>jvp</code>, <code>jacobian</code>, <code>valueAndStep</code></td><td>Works</td></tr>
 <tr><td><code>ml</code></td><td>Layers, losses, optimizers, schedules, clipping, mixed precision, data loading on fibers, safetensors checkpoints under PyTorch's names, data-parallel training</td><td>Works on the CPU</td></tr>
 <tr><td><code>ml.distributed</code></td><td>Data-parallel training across a cluster's machines over remote tasks</td><td>Works</td></tr>
+<tr><td><code>ml.cluster</code></td><td><code>DataParallel</code>, the trainer for a cluster: all nodes at once, lost nodes' rows run again, joining nodes used, checkpoint and resume</td><td>Works</td></tr>
 <tr><td><code>gpu</code></td><td><code>@Kernel</code> for CUDA and Metal through MLIR; Dovy's own matrix-product, attention and normalization kernels</td><td>Planned</td></tr>
 <tr><td><code>learn</code></td><td>Classical machine learning for scikit-learn users</td><td>Works</td></tr>
 <tr><td><code>python.*</code></td><td>Typed bindings to NumPy, pandas, Polars, matplotlib, SciPy, ONNX, OpenCV and more</td><td>Most work today (<a href="../docs/23-data-science-libraries.html">Data science libraries</a>)</td></tr>
