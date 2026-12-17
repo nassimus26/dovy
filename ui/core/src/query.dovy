@@ -571,6 +571,54 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         return if c == null then 0 else c.index
     }
 
+    /// A name for the element while it is in the tree, the same for every
+    /// handle to it: what an accessibility bridge names its object by
+    /// (30.7). `window.elementByKey(key)` finds it again.
+    pub get key: String = "${index}_$gen"
+
+    /// The elements under it, in order, hidden ones left out: the tree
+    /// assistive technology walks (30.7).
+    pub get children: List<Handle> {
+        let e = live()
+        if e == 0 {
+            return []
+        }
+        var out: List<Handle> = []
+        for c in window.arena.children(e) {
+            if not window.isHidden(c) {
+                out.add(window.handle(c))
+            }
+        }
+        return out
+    }
+
+    /// The element it is in; `null` for the window's root.
+    pub get parent: Handle? {
+        let e = live()
+        if e == 0 {
+            return null
+        }
+        let p = window.arena.parent[Int(e)]
+        return if p == 0 then null else window.handle(p)
+    }
+
+    /// Whether the keyboard can reach it.
+    pub get focusable: Bool {
+        let e = live()
+        return e != 0 and window.isFocusable(e)
+    }
+
+    /// Whether it takes typed text, and whether over several lines.
+    pub get editable: Bool {
+        let e = live()
+        return e != 0 and window.arena.kind[Int(e)] == K_FIELD
+    }
+
+    pub get multiline: Bool {
+        let e = live()
+        return e != 0 and window.arena.kind[Int(e)] == K_FIELD and window.fields.get(window.arena.props[Int(e)]).multiline
+    }
+
     /// The element's box in the window, in dp.
     pub get bounds: Rect {
         let e = live()

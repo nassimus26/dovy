@@ -834,6 +834,27 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     )
 
     /// How many times the component named `name` ran.
+    /// The element at the top of the window's tree, for accessibility
+    /// bridges (30.7); `null` before the window first ran.
+    pub get rootElement: Handle? = if root == 0 then null else self.handle(root)
+
+    /// The element that has the keyboard focus.
+    pub get focusedElement: Handle? = if focusedEl == 0 then null else self.handle(focusedEl)
+
+    /// The element a handle's `key` names, while it is in the tree.
+    pub fun elementByKey(key: String): Handle? {
+        let parts = key.split("_")
+        if parts.count != 2 {
+            return null
+        }
+        let i = parts[0].toInt() ?? return null
+        let g = parts[1].toInt() ?? return null
+        if i <= 0 or i >= arena.gen.count or Int(arena.gen[i]) != g or arena.kind[i] == 0 {
+            return null
+        }
+        return self.handle(u32(i))
+    }
+
     pub fun runs(name: String): Int = runCounts[name] ?? runCounts["ui.$name"] ?? 0
 
     /// The problems found so far: layout loops, duplicate ids, writes
