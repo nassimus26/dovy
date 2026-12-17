@@ -1504,7 +1504,15 @@ that compares their dumps.
    projections gave nothing measurable (dropped). Next for speed: writes
    in place from tasks (they still build parts), single-thread kernel
    efficiency (PyTorch on one thread is still ~1.6x faster on LM),
-   LayerNorm/softmax in parts. Then: LayerNorm backward temporaries, loops/`var`s inside
+   LayerNorm/softmax in parts. Benchmark rerun 17 Dec 23:00Z
+   (bench/results/2026-12-17-ai-cpu-linux-x64.*, overwritten): Dovy step
+   2.52/12.16/27.14 ms vs PyTorch 4 threads 1.76/5.05/9.93 and JAX
+   2.12/7.99/13.53 (MLP/CNN/LM); bench/README.md AI text and the charts
+   in project files ai-benchmark/ still show the earlier numbers.
+   PAUSED 17 Dec 22:55Z at the user's request (all lanes but the
+   Cartocrypt video). Next when resumed: refresh bench/README + charts,
+   then the all-reduce of gradients between DataParallel workers
+   (persistent replicas on nodes, mesh-style reduceScatter+allGather). Then: LayerNorm backward temporaries, loops/`var`s inside
    branches of @Differentiable code, MLIR and fusion, the `gpu` package
    with CUDA and Metal, genta.
 
