@@ -84,6 +84,29 @@ test "what the person sees is what the reference renderer drew" {
 }
 
 @Serial
+test "on a high-density screen the window has twice the pixels, and clicks land in dp" {
+    let shown = Clicks()
+    let app = openWindow("hidpi", 400, 300, scale = 2) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    app.pump()
+    assert(app.window.width == 400)
+    let seen = app.screenshot()
+    let drawn = app.window.drawn(2).rgba()
+    assert(seen.count == 800 * 600 * 4)
+    assert(seen.count == drawn.count)
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2) * 2), Int((b.y + b.h / 2) * 2))
+    assert(until(app) { shown.n == 1 })
+    d.close()
+    app.close()
+}
+
+@Serial
 test "copy and paste go through the X clipboard, to and from other programs" {
     let shown = Clicks()
     let app = openWindow("clipboard", 400, 300) { Counter(shown) }.ok()

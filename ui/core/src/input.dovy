@@ -40,7 +40,11 @@ extend Window {
                 }
             }
             PointerMove(x, y)  -> {
-                hovered = self.targetAt(x, y)
+                let over = self.targetAt(x, y)
+                if over != hovered {
+                    hovered = over
+                    repaints += 1
+                }
                 if pressed != 0 {
                     self.dragTo(pressed, x)
                 }
