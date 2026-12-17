@@ -36,7 +36,7 @@ import cluster.{ClusterConfig}
 import cluster.consensus.{RaftPeer}
 import fs
 import http
-import http.{Router, Response, Request}
+import http.{Router, Response}
 import os
 
 fun usage(): String = "usage: dovy-cache [--bind HOST] [--port N] [--databases N] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--requirepass PASSWORD] [--node-id N --cluster HOST:PORT [--seeds HOST:PORT,...] [--nodes K] [--replicas R] [--groups G] [--join] [--lost-after SECS] [--dir DIR] [--appendfsync always|everysec|no] [--snapshot-every N]] [--tls-port N --tls-cert-file FILE --tls-key-file FILE] [--metrics-port N]"
