@@ -1043,7 +1043,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
     }
 
-    // A `@View` function `F` declares a handle type `F` too (30.2): a
+    // A `@View` function `F` declares a handle type `F` too (30.2), and
+    // so does a built-in component marked `@Component`: a
     // class without fields, named in type positions (`byType<F>()`) while
     // `F` in a value position stays the function. It is declared with the
     // types, so a signature may name it before the function is declared.
@@ -1052,7 +1053,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         for a in tree.nodes(decl) {
             if tree.kinds[a] == Kind.ANNOTATION {
                 let path = tree.child(a, Kind.PATH)
-                if path >= 0 and tree.textOf(path) == "View" {
+                if path >= 0 and (tree.textOf(path) == "View" or tree.textOf(path) == "Component") {
                     view = true
                 }
             }

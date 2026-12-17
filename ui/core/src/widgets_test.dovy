@@ -54,6 +54,11 @@ test "widgets carry their roles, labels and text" {
     expect(screen.find(byRole(Role.Image) + byLabel("Ada Lovelace"))).toFindOne()
     expect(screen.find(byRole(Role.Image) + byLabel("Checkerboard"))).toFindOne()
     expect(screen.find(byRole(Role.ProgressBar) + byLabel("Loading"))).toFindOne()
+    // Each built-in component is a type to find by.
+    expect(screen.find(byType<Card>())).toFind(2)
+    expect(screen.find(byType<Avatar>())).toFindOne()
+    expect(screen.find(byType<Icon>())).toFind(10)
+    expect(screen.find(byType<Spinner>())).toFindOne()
     // Decoration is not a Tab stop.
     assert(screen.tabOrder().labels().isEmpty)
 }

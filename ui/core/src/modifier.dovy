@@ -80,6 +80,7 @@ internal enum ModItem {
     Elevation(v: f32)
     Ink(c: Color)
     Tooltip(text: String)
+    Component(name: String)
 }
 
 /// Styling, identity, focus and semantics of an element.
@@ -148,6 +149,7 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
     /// assistive technology as the element's description, and found with
     /// `byTooltip`.
     pub static fun tooltip(text: String): Modifier = Modifier([ModItem.Tooltip(text)])
+    internal static fun component(name: String): Modifier = Modifier([ModItem.Component(name)])
     /// The colour of text inside the element.
     pub static fun ink(c: Color): Modifier = Modifier([ModItem.Ink(c)])
 
@@ -183,6 +185,9 @@ internal value Mods(
     elevation: f32 = 0,
     ink: Color? = null,
     tooltip: String? = null,
+    // The built-in component whose root this is, where its kind alone does
+    // not say (`Card` is a column), for `byType<Card>()`.
+    component: String = "",
 )
 
 internal fun layoutCallback(m: Modifier): ((Rect) -> Unit)? {
@@ -271,6 +276,9 @@ internal fun resolveMods(m: Modifier): Mods {
             }
             Tooltip(t)           -> {
                 r.tooltip = t
+            }
+            Component(n)         -> {
+                r.component = n
             }
         }
     }

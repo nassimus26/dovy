@@ -78,6 +78,7 @@ internal fun popupControl(
 /// `selected`. It shows the option chosen; a click, Space, Enter or Alt+Down
 /// opens the list, where the arrows move, Enter chooses and Escape closes.
 /// Up and Down change the choice without opening it.
+@Component
 pub fun Select(
     selected: State<Int>,
     options: List<String>,
@@ -104,6 +105,7 @@ pub fun Select(
 }
 
 /// A button that opens a menu of `MenuItem`s and `MenuDivider`s.
+@Component
 pub fun MenuButton(
     label: String,
     enabled: Bool = true,
@@ -124,6 +126,7 @@ pub fun MenuButton(
 
 /// An item of a menu: runs `onClick` and closes the menu. `shortcut` is
 /// shown at its end, for the command it runs.
+@Component
 pub fun MenuItem(
     label: String,
     enabled: Bool = true,
