@@ -69,6 +69,8 @@ pub value DbError(pub kind: DbErrorKind, pub detail: String) : Error {
     // `@Retry` retries it.
     override get isTransient: Bool = kind == DbErrorKind.Conflict or detail.contains("[40001]") or detail.contains("[40P01]")
 
+    override get kindName: String = "$kind"
+
     pub fun show(): String = "$kind: $detail"
 }
 
@@ -667,7 +669,9 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // runs the whole transaction again, a new one each time, up to `times`
     // attempts, waiting `delay`, then `backoff` times longer each time.
     // Inside one, it joins it and is not retried: the outermost retries.
-    pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, body: () -> Result<R>): Result<R> {
+    // `on`: the kinds of error retried (`@Retry(on = ["Conflict"])`), or
+    // with none, the transient ones.
+    pub fun runRetrying<R>(propagation: Propagation, readOnly: Bool, times: Int, delay: Duration, backoff: f64, on: List<String>, body: () -> Result<R>): Result<R> {
         if depth > 0 {
             return run(propagation, readOnly, body)
         }
@@ -678,7 +682,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             match out {
                 Ok(_) -> return out
                 Err(e) -> {
-                    if attempt >= times or not e.isTransient {
+                    let wanted = if on.count == 0 then e.isTransient else on.contains(e.kindName)
+                    if attempt >= times or not wanted {
                         return out
                     }
                 }

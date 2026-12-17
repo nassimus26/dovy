@@ -798,7 +798,7 @@ bulkhead full: 2 running
 [ok 0, ok 1, ok 9]
 0 0
 true</div></div>
-<p>Only errors whose <code>isTransient</code> is true are retried. Put the breaker outside the retry, so that a retried call counts once, and give a retry a total time limit with <code>withTimeout</code> around it.</p>
+<p>Only errors whose <code>isTransient</code> is true are retried, unless you name the kinds to retry: <code>@Retry(on = ["Conflict"])</code> retries an error whose <code>kindName</code> is listed, transient or not, and nothing else. The standard library's errors name the variant of their <code>kind</code> field (<code>DbErrorKind.Conflict</code> is <code>"Conflict"</code>); your own error type names its kinds by overriding <code>kindName</code>. Put the breaker outside the retry, so that a retried call counts once, and give a retry a total time limit with <code>withTimeout</code> around it.</p>
 <h2 id="scheduling">Scheduling</h2>
 <p><code>CronExpression.parse("30 9 * * MON-FRI")</code> reads cron expressions, including names, steps and <code>@hourly</code>, and gives their next times across time-zone changes. A <code>Scheduler</code> runs jobs on fibers at a fixed rate, once after a delay, or on a cron expression; failures are counted and logged, and overlapping runs are skipped.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import schedule.{Scheduler}

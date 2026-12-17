@@ -141,7 +141,9 @@ class SubQuery(internal q: SelectStmt)
 // The row an `exists` is evaluated for, as its query's rows read it.
 class Outer(internal scope: Scope)
 
-value ColumnDef(internal name: String, internal type: String, internal primary: Bool, internal notNull: Bool, internal default: Expr?)
+// `keyPart`: one of the columns of a composite `primary key (a, b)`, unique
+// together, not each on its own.
+value ColumnDef(internal name: String, internal type: String, internal primary: Bool, internal notNull: Bool, internal default: Expr?, internal keyPart: Bool = false)
 
 value SelectItem(internal expr: Expr, internal name: String)
 
@@ -281,6 +283,9 @@ class SqlParser(tokens: List<Token>) {
                 expect("key")?
                 expect("(")?
                 keys.add(name()?)
+                while accept(",") {
+                    keys.add(name()?)
+                }
                 expect(")")?
             } else {
                 cols.add(column()?)
@@ -290,7 +295,8 @@ class SqlParser(tokens: List<Token>) {
             }
         }
         expect(")")?
-        let all = cols.map { c -> if keys.contains(c.name) { ColumnDef(c.name, c.type, true, true, c.default) } else { c } }
+        let composite = keys.count > 1
+        let all = cols.map { c -> if keys.contains(c.name) { ColumnDef(c.name, c.type, not composite, true, c.default, composite) } else { c } }
         return Ok(Stmt.Create(t, all, ifNot))
     }
 
@@ -1206,6 +1212,27 @@ pub class MemoryDriver() : Driver {
                 }
             }
             c += 1
+        }
+        // A composite key: no other row has the same value in every part.
+        var parts: List<Int> = []
+        var k = 0
+        while k < t.columns.count {
+            if t.columns[k].keyPart {
+                parts.add(k)
+            }
+            k += 1
+        }
+        if parts.count > 0 {
+            var r = 0
+            while r < t.rows.count {
+                let other = t.rows[r]
+                let same = parts.all { p -> (compareValues(other[p], row[p]) ?? 1) == 0 }
+                if r != skip and same {
+                    let shown = parts.map { p -> row[p].show() }.join(", ")
+                    return Err(DbError(DbErrorKind.Constraint, "`${t.name}` has a row with the key ($shown) already"))
+                }
+                r += 1
+            }
         }
         return Ok(())
     }

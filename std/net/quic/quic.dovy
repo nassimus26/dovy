@@ -25,6 +25,9 @@ import net.{UdpSocket, SocketAddress, NetError}
 pub enum QuicErrorKind { Handshake, Protocol, Network, TimedOut, Closed }
 
 pub value QuicError(pub kind: QuicErrorKind, pub detail: String) : Error {
+    // The kind by name, for `@Retry(on = [...])`.
+    override get kindName: String = "$kind"
+
     pub get message: String = match kind {
         QuicErrorKind.Handshake -> "QUIC handshake failed: $detail"
         QuicErrorKind.Protocol -> "QUIC protocol violation: $detail"

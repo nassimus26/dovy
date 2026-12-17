@@ -1320,10 +1320,13 @@ that compares their dumps.
    converters, `@Encrypted`, `@History`, `@CachedRows`, read replicas, `@Mapper`, `@NaturalId`).
    17 Dec: events published inside a transaction wait for its commit, dropped on rollback
    (`events.Held`, `holding`, `deliverHeld`, `dropHeld`; `sql.Database.transaction` holds them;
-   `publishNow` opts out; `run/transactional_events.dovy`). Left, in order: `@Retry(on = ...)`
-   (choose how an annotation names an error kind generically: `retry` already takes `retryOn`),
-   `test.conflict(repo)`, composite keys, a filter's condition checked against the schema,
-   `groupBy` keys typed as `K`, `phase` on `@On`, mappers in `wire`.
+   `publishNow` opts out; `run/transactional_events.dovy`). Composite keys (`@Id @Embedded`,
+   `run/orm_composite_key.dovy`; the in-memory driver reads `primary key (a, b)`) and
+   `@Retry(on = ["Conflict"])` through the new `Error.kindName` (`run/retry_on.dovy`,
+   `run/transactional_retry.dovy`), both compilers. Left, in order: `test.conflict(repo)`
+   (needs a home for `test.*` helpers: none exists in std yet), relations to or from a
+   composite-key row, a filter's condition checked against the schema, `groupBy` keys typed
+   as `K`, `phase` on `@On`, mappers in `wire`.
 
 13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
    compilers: `import go "path"` for Go's standard library and for

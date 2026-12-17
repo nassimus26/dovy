@@ -44,6 +44,9 @@ pub enum CliErrorKind {
 
 /// Arguments that do not fit the type, or a request for the help.
 pub value CliError(pub kind: CliErrorKind, pub detail: String) : Error {
+    // The kind by name, for `@Retry(on = [...])`.
+    override get kindName: String = "$kind"
+
     pub get message: String = if kind == CliErrorKind.Help { detail } else { "$detail (see --help)" }
 }
 
