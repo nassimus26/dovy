@@ -49,7 +49,7 @@ Measured on 2026-12-16: Redis 8.12.2 (the latest release) and `dovy-cache` built
 - One node, 16 commands pipelined: 30 to 47%. Redis runs one event loop on one thread; each Dovy connection is a lightweight thread, and waking and parking them costs more than the commands. Pipelined commands run in batches under one hold of the store's lock, found by name without making a new string, with one clock reading per batch.
 - Three nodes: reads at 44 to 50% of Redis; writes at 8 to 9% one at a time and 12 to 14% pipelined. Dovy commits every write to three replicas through Raft before it answers, so a write survives the loss of a node; the Redis masters measured had no replicas and answer before replicating. Pipelined writes to one group go into one Raft entry (21,000 to 114,000 writes a second), and every write proposed in one round shares one append per follower, sent without waiting for a reply.
 
-The chart is on the [ecosystem page](https://dovy.cc/ecosystem.html#cache); the figures, the raw output and the scripts are in `bench/cache` and `bench/results/2026-12-16-cache-vs-redis-linux-x64.json`.
+The chart is on the [Dovy-Cache page](https://dovy.cc/dovy-cache.html); the figures, the raw output and the scripts are in `bench/cache` and `bench/results/2026-12-16-cache-vs-redis-linux-x64.json`.
 
 ## Done when
 

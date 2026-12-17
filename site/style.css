@@ -111,6 +111,8 @@ section { padding: 80px 0; }
 @media (max-width: 960px) { .hero-grid { grid-template-columns: 1fr; } }
 .eyebrow { text-transform: uppercase; letter-spacing: .08em; font-size: .8rem; color: var(--ink-2); font-weight: 600; }
 h1 { font-size: clamp(2.3rem, 5vw, 3.6rem); letter-spacing: -.02em; }
+/* A section that has a page of its own keeps its look there, with its heading as the page's h1. */
+h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .hero h1 { font-size: clamp(2.1rem, 3.3vw, 3.15rem); line-height: 1.12; margin-bottom: .55em; }
 .hero h1 .line { display: block; }
 @media (min-width: 1240px) { .hero h1 .line { white-space: nowrap; } }

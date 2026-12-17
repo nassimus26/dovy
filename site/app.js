@@ -407,7 +407,7 @@ function setup(data) {
   });
 }
 
-fetch("data/bench.json")
+if (chart) fetch("data/bench.json")
   .then((r) => r.json())
   .then(setup)
   .catch(() => { document.getElementById("meta").textContent = "The benchmark results could not be loaded."; });
@@ -428,7 +428,7 @@ fetch("data/bench.json")
 {
   const share = document.getElementById("share-short");
   let reset;
-  share.addEventListener("click", async (event) => {
+  if (share) share.addEventListener("click", async (event) => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     try {
