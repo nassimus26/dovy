@@ -224,6 +224,7 @@ pub fun aclCommandTable(): List<AclCommand> = [
     AclCommand("memory|stats", 32768, false, false),
     AclCommand("memory|usage", 32770, false, false),
     AclCommand("mget", 16514, true, false),
+    AclCommand("migrate", 163845, true, true),
     AclCommand("move", 16389, true, true),
     AclCommand("mset", 32900, false, true),
     AclCommand("msetnx", 32900, false, true),

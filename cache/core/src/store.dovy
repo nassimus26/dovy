@@ -1364,6 +1364,9 @@ pub shared class Store(databases: Int = 16) {
     fun debugCommand(db: Int, a: List<Bytes>, now: Int): Reply {
         match word(a[1]) {
             "SLEEP" -> return OK
+            // DEBUG ERROR text: the text as an error reply, as clients'
+            // tests use it to see how errors are mapped.
+            "ERROR" -> return if a.count == 3 { Reply.Error(text(a[2])) } else { syntaxError() }
             "SET-ACTIVE-EXPIRE" -> return OK
             "JMAP" -> return OK
             "QUICKLIST-PACKED-THRESHOLD" -> return OK
