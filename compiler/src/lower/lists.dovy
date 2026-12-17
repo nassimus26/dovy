@@ -1208,6 +1208,23 @@ extend FnLower {
             termTo(Terminator.Goto(head), exit)
             assign(len, Rvalue.Use(end))
             termTo(Terminator.Goto(done), done)
+        } else if name == "appendUnset" {
+            // `n` elements of a number type, not written: one
+            // reservation, then the length moves.
+            let n = Operand.Copy(params[0])
+            let s = l.noSite()
+            let num = Num.Int(64, true)
+            let positive = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, n, intOp(0, MTy.I64), s))
+            let go = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(positive, go, done), go)
+            reserveOp(slot, lt, n)
+            let block = ptrLocal(current)
+            let len = Place(true, block, LIST_LEN, MTy.I64)
+            let start = compute(MTy.I64, Rvalue.Use(Operand.Copy(len)))
+            let end = compute(MTy.I64, Rvalue.Bin(BinOp.Add, num, start, n, s))
+            assign(len, Rvalue.Use(end))
+            termTo(Terminator.Goto(done), done)
         } else if name == "__masked" or name == "__setMasked" {
             // Element `i & (count - 1)`, which lies in the list whenever
             // the list is not empty, so only emptiness is tested (`Map`).

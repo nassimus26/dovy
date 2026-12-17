@@ -1,0 +1,12 @@
+piecewise at 0.3: grad true, jvp true
+jumps at 0.3: grad true, jvp true
+piecewise at 1: grad true, jvp true
+jumps at 1: grad true, jvp true
+piecewise at 1.7: grad true, jvp true
+jumps at 1.7: grad true, jvp true
+83408.15796438232
+6.635980000000002
+damped: w true, s true
+damped jvp true
+settle: w true, s true
+settle jvp true

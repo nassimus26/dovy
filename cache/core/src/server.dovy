@@ -12,8 +12,6 @@
 
 import net.{TcpListener, TcpStream, NetError}
 import net.tls.{TlsStream, TlsWriter, TlsServerConfig}
-import net.tls
-import crypto.{SigningKey, SignatureAlgorithm}
 import cluster.{Cluster}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import encoding.binary
@@ -2682,27 +2680,4 @@ fun nodesOf(l: CacheLink, g: Int, leader: Int): List<Int> {
 
 // A TLS configuration from PEM text: the certificate chain, leaf first,
 // and its PKCS#8 private key (EC P-256 or P-384, RSA or Ed25519).
-pub fun tlsConfigFromPem(certificates: String, privateKey: String): Result<TlsServerConfig, String> {
-    let chain = tls.pemBlocks(certificates, "CERTIFICATE")
-    if chain.isEmpty {
-        return Err("no CERTIFICATE block in the certificate file")
-    }
-    let keys = tls.pemBlocks(privateKey, "PRIVATE KEY")
-    if keys.isEmpty {
-        return Err("no PRIVATE KEY block (PKCS#8) in the key file")
-    }
-    let der = keys[0]
-    let hex = der.hex()
-    let algorithm = match {
-        hex.contains("2a8648ce3d0201") and hex.contains("2b81040022") -> SignatureAlgorithm.EcdsaSha384
-        hex.contains("2a8648ce3d0201") -> SignatureAlgorithm.EcdsaSha256
-        hex.contains("2a864886f70d010101") or hex.contains("2a864886f70d01010a") -> SignatureAlgorithm.RsaPssSha256
-        hex.contains("06032b6570") -> SignatureAlgorithm.Ed25519
-        else -> return Err("the key is not EC, RSA or Ed25519")
-    }
-    let key = match SigningKey.fromDer(algorithm, der) {
-        Ok(k) -> k
-        Err(e) -> return Err(e.message)
-    }
-    return Ok(TlsServerConfig(chain, key))
-}
+pub fun tlsConfigFromPem(certificates: String, privateKey: String): Result<TlsServerConfig, String> = TlsServerConfig.fromPem(certificates, privateKey)

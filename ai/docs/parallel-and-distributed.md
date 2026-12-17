@@ -81,6 +81,29 @@ fun main() {
 
 `ml.distributed` runs the same data-parallel training across a cluster's machines, over Dovy's remote tasks (chapter 29 of the specification): `splitRows` and `shipRows` send each machine its share of a batch, `shipParameters` sends the model's weights, `workerStep` runs a step on a machine and returns its gradients, and `gather` combines them. The cluster's membership, failure detection and cancellation are the runtime's, so a machine that is lost cancels its step instead of hanging the others.
 
+### Training on a cluster's nodes: ml.cluster.DataParallel
+
+`ml.cluster.DataParallel` is the trainer built on these pieces, for running in production. Each step splits the batch's rows over the live nodes, runs every share at once, and combines the gradients weighted by rows, so the step is the one a single model takes on the whole batch. When a node is lost during a step, its rows run again on the nodes that are left. A node that joins the cluster takes a share from the next step on. `save` writes the run's parameters, buffers, optimizer state and step count to one safetensors file, written beside its path and renamed over it, so a crash leaves the previous checkpoint whole. `resume` takes the run back on any number of nodes, and its next step is the one the saved run would have taken.
+
+```kotlin dovy
+import ml.{Layer, Loss, Sequential, Linear, Tanh, Adam, mse, WorkerResult}
+import ml.cluster.{DataParallel, Job, runJob}
+
+fun makeNet(): any Layer = Sequential([Linear(3, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+let net = makeNet()
+let trainer = DataParallel(here, net, Adam(net.parameters(), rate = f32(0.05)), label = "trainer")
+for step in 0..<1000 {
+    let loss = trainer.step(x, y) { node, job -> here.run(node) { runJob(makeNet(), job, lossOf) } }?
+    if step % 100 == 99 {
+        trainer.save("checkpoints/run.safetensors")?
+    }
+}
+```
+
+You write the remote block yourself, so that the model and the loss are compiled into every node. Each node builds the model with the same shape and takes the step's parameter values from the job. The types the block captures and returns (`Job`, `WorkerResult`) must be imported in its file. A worker failure that is not a lost or unreachable node, such as a bug in the block or builds that disagree, stops the step with a `TrainError`, and the model and optimizer are left as they were. `run/ml_data_parallel.dovy` trains on a simulated cluster of four nodes. One node crashes and later comes back, the run is checkpointed and resumed by a new trainer, and every loss matches one model trained on the whole batch.
+
 ## Sharded tensors
 
 A `ShardedTensor` or `PerDevice` value spreads a tensor over a cluster's devices; the collectives `allGather`, `reduceScatter`, `allReduce` and `broadcast` move data between them, and are differentiated as their transposes, so a model written with sharded parameters gets its gradients on the same devices ([Automatic differentiation](automatic-differentiation.md#across-devices)).

@@ -699,6 +699,17 @@ pub shared class Listening(internal listener: TcpListener, internal workers: Int
     // keeps its connections open does not keep the server running.
     pub fun close() {
         let idle = open.shut()
+        // A fiber parked in `accept` is not woken by the close itself: a
+        // connection of the server's own wakes it, and it then finds the
+        // listener closed.
+        let at = listener.localAddress().ok()
+        if at != null {
+            let host = if at.host == "0.0.0.0" or at.host == "::" or at.host.isEmpty { "127.0.0.1" } else { at.host }
+            match TcpStream.connect(host, at.port) {
+                Ok(t) -> t.close()
+                Err(_) -> {}
+            }
+        }
         listener.close()
         for conn in idle {
             conn.close()

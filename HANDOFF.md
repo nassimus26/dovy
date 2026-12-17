@@ -1027,6 +1027,43 @@ that compares their dumps.
    24-52%, consume 91% / 137%; nosync 1 node 60-110%, 3 nodes 31-65%. Quick 3-node check script: two runs of p100-all and
    p1k-all on 8-partition RF 3 topics with Kafka's perf tools against
    bench/stream/dovy.sh 3 (DOVY_STREAM picks the binary).
+   **17 Dec (thread "Finish Dovy-Stream", new account).** Runtime: a
+   carrier spins for work only while fewer than half the running carriers
+   spin, for an adaptive 2-50 us (`spin`, `SPINNING`, `Worker.spin_nanos`,
+   stat "spins skipped"); park_locked's idle spin had been 15% of a
+   leader's CPU. Small buffered writes to regular files (WRITE_FD/WRITE_AT,
+   <= 1 MiB, fstat S_ISREG) run on the carrier instead of an I/O thread
+   (`fs::write_inline`). 3 nodes: 213k -> ~270k rec/s (100 B), 25k -> 32k
+   (1 KiB); 1 node 1 KiB 64k -> 80k. What is left on 3 nodes is OS thread
+   wake-ups (futex, ~20%: io threads for fsync, epoll poller, cond
+   signals), memmove of Bytes copies (~10%: Db.write/flush, Raft
+   FileLog.write, ByteBuffer.addBytes, fs text API copies), and fsync
+   waits; next ideas: one shared Raft WAL per node (group commit across
+   partitions, as TiKV's raft-engine), fewer copies in the fs API.
+   Security: `--tls-cert/--tls-key` (TLS 1.3 on the client port, one
+   listener), `--sasl` (sasl.dovy: SaslHandshake 0-1 with v0 bare frames,
+   SaslAuthenticate 0-2; SCRAM-SHA-256/512 against the SCRAM store, PLAIN
+   checked by PBKDF2 against the same credentials; final nonce accepted if
+   it ENDS with the server's, as Kafka does, since librdkafka <= 2.3 repeats
+   its part), `--super-users`, `--acl-default` (deny by default with SASL),
+   `--scram-user NAME:FILE` (StreamServer.addScramUser). ACLs are checked on
+   every API as Kafka's authorizer does (table in stream/docs/operations.md),
+   for `Header.principal`. Metrics (metrics.dovy): `--metrics HOST:PORT`,
+   `/metrics` in Prometheus text, `StreamServer.metricsText()`. Orderly stop:
+   SIGTERM -> `StreamServer.drain` (Raft transferLeader of every led group to
+   a live voter) -> close -> db.close; a node stopped under 5,000 rec/s
+   gave no producer error. Tests: security_test.dovy (broker suite 39/39);
+   by hand confluent-kafka over SASL_PLAINTEXT and SASL_SSL, kcat (librdkafka
+   2.3). Found and fixed in std: `TlsServerConfig.fromPem` (moved from
+   Dovy-Cache), `http.Listening.close` wakes its accept loop. Found, NOT
+   fixed (runtime/structured concurrency): `TaskScope.close()` cancelling a
+   task while it awaits its own `async` children (an http `serve` that is
+   shutting down) reports "deadlock: every fiber is waiting"; repro: spawn
+   `listening.serve(router)` in a scope, `listening.close()`, then at once
+   `scope.close()`; `join()` instead works. Not offered still: topic IDs
+   (Fetch 13+, Produce 12+), KIP-890 txn v2, KIP-848, KIP-932, TLS and a
+   secret on the cluster port (std/cluster: affects DB and cache too),
+   mutual TLS, OAUTHBEARER.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
@@ -1265,10 +1302,42 @@ that compares their dumps.
    slivers go straight to `microRows`), and attention uses
    `scaledSoftmax`/`softmaxBackward`. The shared VM's speed swings up to
    2x during a session: compare an old and a new build side by side
-   (alternating runs), never against numbers from earlier. Left, in order: fewer
-   allocations per step (every op allocates its result), the typed
-   `python.sklearn` binding, MLIR and fusion, the `gpu` package with
-   CUDA and Metal, genta.
+   (alternating runs), never against numbers from earlier.
+   17 Dec (thread "Advance Dovy-AI"): the `ml` training step in place
+   (`Parameter.accumulate`/`zeroGrad` in the gradient buffers, Adam fused
+   into `Tensor.adamApply` on Simd lanes, `scaledAddSquares`,
+   `sumOfSquares`, `fill`); `List.__addUnset` (prelude `appendUnset`,
+   lowered as reserve + len += n) so buffers written whole are not
+   zero-filled; `Simd.sqrt` in both compilers (integer lanes too); MIR
+   no longer pins inout lists around `+ N` (`SizeParam` is not a write),
+   which removed atomic retain/release from `microRows`. A/B (alternate
+   runs, /tmp/ab.sh style): LM step -14%, MLP -27%, CNN -5% (CNN is the
+   skinny `gemm`, compute-bound). Autodiff in both modes: `if`
+   statements assigning `var`s (`Part`, `branches`, `bodyRest` in
+   diff.rs / diff.dovy), `let`s in branch arms, `break`/`continue` guards
+   anywhere at the top level of a loop body (a stop flag carried through
+   the loop); tests run/autodiff_statements, errors/autodiff_statements.
+   perf works in the container (`apt-get install linux-tools-generic`,
+   binary under /usr/lib/linux-tools/*/perf). Then: `dotProducts`
+   (tensor.dovy) for long-k products whose rows of `a` and columns of
+   `b` run along k (weight gradients `g @ x.t`, Linear forward), k in
+   fixed groups of 4096 summed in order so results do not depend on the
+   worker count; `gemmColumns` splits a packed product with fewer row
+   slivers than workers by columns (each task packs its own panels):
+   CNN step -31%, LM unchanged (splitting by columns whenever n >= m
+   made LM 4% slower: not kept). Multi-node training:
+   `ml.cluster.DataParallel` (std/ml/cluster/trainer.dovy, module
+   `ml.cluster`, listed in stdlib.rs and driver/stdlib.dovy), trait
+   `ml.Optimizer` (stateTensors/restoreState on SGD and Adam),
+   `ml.checkedState`/`applyState`/`stateTensorsOf`; test
+   run/ml_data_parallel (crash, restart, checkpoint, resume; same output
+   from dovyc). A remote block cannot capture function values, and the
+   types it captures or returns must be imported in its file (generated
+   task text names them unqualified). Left, in order: all-reduce between
+   workers instead of gathering on the caller, buffers (BatchNorm stats)
+   from workers, LayerNorm backward temporaries, loops/`var`s inside
+   branches of @Differentiable code, MLIR and fusion, the `gpu` package
+   with CUDA and Metal, genta.
 
 12. **ORM, spec 24.6** (cloud threads, 16-17 Dec; `std/sql`, `crates/dovy_hir/src/repo.rs` and
    `mapper.rs` with their mirrors `compiler/src/hir/repos.dovy` and `mappers.dovy`, which change
@@ -1281,6 +1350,34 @@ that compares their dumps.
    (choose how an annotation names an error kind generically: `retry` already takes `retryOn`),
    `test.conflict(repo)`, composite keys, a filter's condition checked against the schema,
    `groupBy` keys typed as `K`, `phase` on `@On`, mappers in `wire`.
+
+13. **Go interop** (cloud thread, 17 Dec; spec 15.11). Done, in both
+   compilers: `import go "path"` for Go's standard library and for
+   modules of `[go-dependencies]`, `dovy add --go` / `remove --go`,
+   `[go] version`, `dovy-go.sum`, and Go calling Dovy through `[lib] go`
+   (a Go package beside a C library). The bridge generator is one Go
+   program, `compiler/src/driver/gobridge.go`, embedded by both
+   compilers (`crates/dovy_cli/src/gobridge.rs`, `include_str!`;
+   `compiler/src/driver/gobridge.dovy`, `embed()`); a change to it must
+   bump `generatorVersion`, which invalidates the stamp in
+   `target/<profile>/go/stamp`. It reads APIs with `go list -export` and
+   the gc importer, and writes `bind_N.go`, `dovyrt.go` and one
+   `__go_<path>.dovy` per package; the std side is `std/golang`. Calling
+   convention: bridge functions return 0 ok, 1 Go error (slots: message,
+   type, error handle), 2 panic (text, stack); results in 8-byte slots.
+   Dovy's SIGSEGV/SIGBUS handler (`dovy_runtime/src/sys.rs`) now chains
+   to the previous handler for faults that are not stack overflows, so
+   Go turns nil dereferences into panics. Tests: `selfhost_go` (skips
+   without `go`; the cloud container has Go 1.24.7) and the tutorial
+   `tutorials/15-calling-go.md` (skipped by `tutorials.rs` without Go or
+   on MSVC). Left: Dovy closures as Go func values; generic functions and
+   types; channels as Dovy channels; `[]byte` parameters Go writes into
+   (they are copies, so `Reader.Read` fills a copy); `--offline` and
+   `dovy vendor` (GOPROXY=off, GOFLAGS=-mod=vendor); `[[foreign]]`
+   entries in `dovy.lock` instead of `dovy-go.sum`; cross builds are
+   wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
+   (link.exe cannot link Go's c-archive); dependency projects' Go modules
+   are found by walking up to the nearest `dovy.toml`.
 
 ## Deploying dovy.cc
 

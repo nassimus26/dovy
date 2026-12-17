@@ -1,0 +1,7 @@
+same as one model: true
+learns: true
+workers at the start, after the crash, after the restart: 4, 3, 4
+crashed node's rows run again: true
+steps after resume: 16
+resumed run takes the same steps: true
+a checkpoint of another model: true

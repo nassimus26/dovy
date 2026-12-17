@@ -29,7 +29,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Data: repositories, SQL and Dovy-DB](https://dovy.cc/docs/12-data-and-repositories.md): Dovy talks to databases through the sql package and repositories that the compiler writes from your types.
 - [AI and numerical computing](https://dovy.cc/docs/13-ai-and-numbers.md): Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime.
 - [Testing](https://dovy.cc/docs/14-testing.md): Tests are part of the language: a test block sits next to the code it checks, and dovy test finds, builds and runs every test in parallel.
-- [Interoperability: Python, Rust and C](https://dovy.cc/docs/15-interoperability.md): Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks.
+- [Interoperability: Python, Rust, Go and C](https://dovy.cc/docs/15-interoperability.md): Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks.
 - [Data science libraries](https://dovy.cc/docs/23-data-science-libraries.md): Dovy binds the libraries data work is done with, typed, so a notebook cell or a script is checked when it compiles and the editor completes every call: dataframes, plotting, a Jupyter kernel, SciPy, gradient boosting, Hugging Face, ONNX and OpenCV.
 - [Distributed systems](https://dovy.cc/docs/16-distributed-systems.md): A Dovy program can run as a cluster: the same executable on several machines, which find each other and share work through the same ideas as fibers on one machine.
 - [Security and cryptography](https://dovy.cc/docs/17-security.md): Dovy removes whole classes of security bugs by construction: memory is managed safely, integer overflow and out-of-range indexes stop the program instead of corrupting it, data races do not compile, SQL is built with parameters, and secrets marked @Hidden never appear in logs, print or error mess…
@@ -70,6 +70,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Multithreading](https://dovy.cc/tutorials/12-multithreading.md): Using every core: parallel work, shared state that cannot race, and fast builds.
 - [Artificial intelligence](https://dovy.cc/tutorials/13-artificial-intelligence.md): Tensors, gradients the compiler writes, and training a network.
 - [User interfaces with Dovy-UI](https://dovy.cc/tutorials/14-user-interfaces.md): One interface for macOS, Windows, Linux, iOS, Android and the web, adapting from a phone to a wide desktop window.
+- [Calling Go](https://dovy.cc/tutorials/15-calling-go.md): Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.
 
 ## Dovy-DB documentation
 
@@ -104,7 +105,8 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Caching in services](https://dovy.cc/dovy-cache/caching-in-services.md): Most caching in an application is a function whose results are worth keeping.
 - [Commands](https://dovy.cc/dovy-cache/commands.md): The Redis commands Dovy-Cache answers, by group.
 - [API reference](https://dovy.cc/dovy-cache/api-reference.md): The cache package of the standard library, which works today.
-- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is about 95% done (checked on 2026-12-16): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 979 tests against a three-node cluster (Lua scripts, ACLs, client-side caching and TLS included), and the cluster spreads slots over Raft gro…
+- [Status](https://dovy.cc/dovy-cache/status.md): Dovy-Cache, step 5.2 of the roadmap, is about 99% done (checked on 2026-12-17): one node passes most of Redis 7.4's own test suite, redis-py's suite passes 979 tests against a three-node cluster and ioredis's passes with no failure against one node, and the cluster spreads slots over Raft groups,…
+- [Operations](https://dovy.cc/dovy-cache/operations.md): Running Dovy-Cache in production: what it exposes to monitoring, how a node stops, and how a cluster is upgraded without stopping.
 
 ## Dovy-Stream documentation
 
@@ -118,7 +120,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Operations](https://dovy.cc/dovy-stream/operations.md): What there is to set, watch and plan for when Dovy-Stream runs.
 - [Compatibility](https://dovy.cc/dovy-stream/compatibility.md): The Kafka protocol APIs the broker answers.
 - [API reference](https://dovy.cc/dovy-stream/api-reference.md): The kafka package, which works today.
-- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 96% built (checked on 2026-12-16).
+- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 99% built (checked on 2026-12-17).
 
 ## Dovy-AI documentation
 
@@ -134,7 +136,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [From PyTorch and Python](https://dovy.cc/dovy-ai/from-pytorch-and-python.md): Most models and most data work start in Python.
 - [GPU](https://dovy.cc/dovy-ai/gpu.md): Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.
 - [API reference](https://dovy.cc/dovy-ai/api-reference.md): The packages of Dovy-AI that work today, with their main declarations.
-- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 48% done (checked on 2026-12-16).
+- [Status](https://dovy.cc/dovy-ai/status.md): Dovy-AI, step 5.4 of the roadmap, is about 49% done (checked on 2026-12-17).
 
 ## Dovy-UI documentation
 

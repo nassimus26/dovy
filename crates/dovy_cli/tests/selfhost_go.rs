@@ -1,0 +1,507 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Go interop (chapter 15.11), in both compilers: `import go` of Go's
+//! standard library and of a local module of `[go-dependencies]` (structs,
+//! methods, fields, maps, lists, bytes, errors, panics, nil dereferences,
+//! goroutines, constants, package variables, many fibers calling Go at
+//! once), `dovy add --go` and `dovy remove --go`, and a C library with
+//! `[lib] go` called from a Go program. `dovy` (crates/dovy_cli/src/
+//! gobridge.rs) and `dovyc` (compiler/src/driver/gobridge.dovy) must
+//! print the same and write the same files. Skipped where the Go
+//! toolchain is not installed.
+
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn have_go() -> bool {
+    Command::new("go").arg("version").output().is_ok_and(|o| o.status.success())
+}
+
+/// `compiler/` built with this compiler, once per run.
+fn dovyc(dir: &Path) -> PathBuf {
+    static BUILDING: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let mut built = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+    if built.is_none() {
+        let keep = std::env::temp_dir().join(format!("dovyc-go-{}", std::process::id()));
+        std::fs::create_dir_all(&keep).unwrap();
+        let exe = keep.join("dovyc");
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .env("DOVY_VERIFY_MIR", "0")
+            .current_dir(root())
+            .arg("build")
+            .arg(root().join("compiler"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("runs dovy");
+        assert!(out.status.success(), "the compiler written in Dovy does not build:\n{}", stderr(&out));
+        *built = Some(exe);
+    }
+    let exe = dir.join("dovyc");
+    std::fs::copy(built.as_ref().unwrap(), &exe).unwrap();
+    exe
+}
+
+/// The runtime library `dovy build` writes beside its objects, for
+/// `dovyc` to link with: the directory that holds it.
+fn runtime_dir(dir: &Path) -> PathBuf {
+    let project = dir.join("runtime");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("hello.dovy"), "fun main() {\n    print(\"hello\")\n}\n").unwrap();
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").arg("hello.dovy").current_dir(&project).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    project.join(".dovy-build")
+}
+
+fn write_tree(root: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// `dovy ARGS` or `dovyc ARGS` in `dir`.
+fn compiler(side: &str, dovyc: &Path, runtime: &Path, dir: &Path, args: &[&str]) -> Output {
+    let mut c = if side == "rust" { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(dovyc) };
+    c.args(args).current_dir(dir).env("NO_COLOR", "1");
+    if side == "dovy" && args.first() == Some(&"build") {
+        c.arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg("--runtime")
+            .arg(runtime);
+    }
+    c.output().expect("the compiler runs")
+}
+
+const MATHX_GO: &str = r#"// Package mathx is a test package for Dovy's Go bridge.
+package mathx
+
+import (
+	"errors"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// Point is a point in the plane.
+type Point struct {
+	X, Y int
+	Name string
+}
+
+// Dist2 is the squared distance to q.
+func (p Point) Dist2(q Point) int { dx, dy := p.X-q.X, p.Y-q.Y; return dx*dx + dy*dy }
+
+// Move moves the point.
+func (p *Point) Move(dx, dy int) { p.X += dx; p.Y += dy }
+
+// NewPoint makes a point.
+func NewPoint(x, y int) *Point { return &Point{X: x, Y: y} }
+
+// ErrEmpty is returned for an empty input.
+var ErrEmpty = errors.New("empty input")
+
+// Sum adds numbers; it fails on an empty list.
+func Sum(xs []float64) (float64, error) {
+	if len(xs) == 0 {
+		return 0, ErrEmpty
+	}
+	s := 0.0
+	for _, x := range xs {
+		s += x
+	}
+	return s, nil
+}
+
+// Explode panics.
+func Explode(msg string) int { panic("boom: " + msg) }
+
+// NilDeref dereferences nil.
+func NilDeref() int { var p *Point; return p.X }
+
+// WordCount counts words.
+func WordCount(s string) map[string]int {
+	m := map[string]int{}
+	for _, w := range strings.Fields(s) {
+		m[w]++
+	}
+	return m
+}
+
+// Keys gives the keys, sorted.
+func Keys(m map[string]int) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Squares squares each number in a goroutine of its own.
+func Squares(xs []int) []int {
+	out := make([]int, len(xs))
+	var wg sync.WaitGroup
+	for i, x := range xs {
+		wg.Add(1)
+		go func() { defer wg.Done(); out[i] = x * x }()
+	}
+	wg.Wait()
+	return out
+}
+
+// Reverse reverses bytes.
+func Reverse(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i := range b {
+		out[len(b)-1-i] = b[i]
+	}
+	return out
+}
+
+// Center of points.
+func Center(ps []*Point) Point {
+	var c Point
+	for _, p := range ps {
+		c.X += p.X
+		c.Y += p.Y
+	}
+	if len(ps) > 0 {
+		c.X /= len(ps)
+		c.Y /= len(ps)
+	}
+	c.Name = "center"
+	return c
+}
+
+// Weekday is a day.
+type Weekday int
+
+const (
+	Sunday Weekday = iota
+	Monday
+)
+
+// String names it.
+func (d Weekday) String() string { return [...]string{"Sun", "Mon"}[d] }
+
+// Pi, roughly.
+const Pi = 3.14159
+
+// Greeting has characters Dovy strings escape.
+const Greeting = "hi $there\n"
+"#;
+
+const MAIN_DOVY: &str = r#"import go "example.com/mathx"
+import go "strings"
+import go "strconv"
+import go "errors"
+import golang
+
+fun main() {
+    print(strings.ToUpper("héllo go"))
+    print(strings.Split("a,b,c", ","))
+    let (before, after, found) = strings.Cut("key=value", "=")
+    print("$before $after $found")
+    match strconv.Atoi("x42") {
+        Ok(n) -> print(n)
+        Err(e) -> print("${e.message} (${e.type})")
+    }
+    let b = strings.Builder.zero()
+    _ = b.WriteString("one ")
+    _ = b.WriteString("two")
+    print("${b.String()} ${b.Len()}")
+
+    let p = mathx.NewPoint(1, 2) ?? fail("nil")
+    p.Move(2, 3)
+    print("${p.X()} ${p.Y()} $p")
+    let q = mathx.Point.zero()
+    q.setName("origin")
+    print("${p.Dist2(q)} ${q.Name()}")
+    print(mathx.Sum([1.5, 2.5]).orFail("sum"))
+    match mathx.Sum([]) {
+        Ok(s) -> print(s)
+        Err(e) -> {
+            let same = errors.Is(e.value, mathx.ErrEmpty())
+            print("${e.message} ${e.type} $same")
+        }
+    }
+    let wc = mathx.WordCount("a b a c b a")
+    print("${wc["a"]} ${mathx.Keys(wc)}")
+    print(mathx.Squares([1, 2, 3, 4]))
+    print(mathx.Reverse(Bytes.of([u8(1), u8(2), u8(3)])))
+    print(mathx.Center([p, mathx.NewPoint(5, 5)]))
+    print(mathx.Weekday_String(mathx.Monday))
+    print("${mathx.Pi} ${mathx.Greeting.trimEnd()}")
+    print(golang.string("boxed").asString())
+    match catchFailure({ mathx.Explode("caught") }) {
+        Ok(v) -> print(v)
+        Err(e) -> print(e.message.lines()[0])
+    }
+    match catchFailure({ mathx.NilDeref() }) {
+        Ok(v) -> print(v)
+        Err(e) -> print(e.message.lines()[0])
+    }
+    var tasks: List<Task<f64>> = []
+    for i in 0..<100 {
+        tasks.add(async { mathx.Sum([f64(i), 1.0]).orFail("sum") })
+    }
+    var total = 0.0
+    for t in tasks {
+        total += await t
+    }
+    print(total)
+}
+"#;
+
+const EXPECTED: &str = "HÉLLO GO
+[a, b, c]
+key value true
+strconv.Atoi: parsing \"x42\": invalid syntax (*strconv.NumError)
+one two 7
+3 5 {3 5 }
+34 origin
+4
+empty input *errors.errorString true
+3 [a, b, c]
+[1, 4, 9, 16]
+Bytes(030201)
+{4 5 center}
+Mon
+3.14159 hi $there
+boxed
+Go panic: boom: caught
+Go panic: runtime error: invalid memory address or nil pointer dereference
+5050
+";
+
+/// Both compilers build the same program over Go's standard library and a
+/// local module, and it prints the same; the bindings they generate are
+/// the same text.
+#[test]
+fn both_compilers_call_go() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut bindings = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go-dependencies]\n\"example.com/mathx\" = { path = \"go/mathx\" }\n",
+                ),
+                ("go/mathx/go.mod", "module example.com/mathx\n\ngo 1.22\n"),
+                ("go/mathx/mathx.go", MATHX_GO),
+                ("src/main.dovy", MAIN_DOVY),
+            ],
+        );
+        let exe = base.join(format!("app-{side}"));
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        let ran = Command::new(&exe).output().unwrap();
+        assert!(ran.status.success(), "{side}: {}", stderr(&ran));
+        assert_eq!(stdout(&ran), EXPECTED, "{side}");
+        let generated = app.join("target/dev/go/__go_example_com_mathx.dovy");
+        bindings
+            .push(std::fs::read_to_string(&generated).unwrap_or_else(|_| panic!("{side}: no {}", generated.display())));
+        // A second build runs no Go command: the stamp holds.
+        let stamp = std::fs::metadata(app.join("target/dev/go/libdovygo.a")).unwrap().modified().unwrap();
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        assert_eq!(
+            std::fs::metadata(app.join("target/dev/go/libdovygo.a")).unwrap().modified().unwrap(),
+            stamp,
+            "{side}: rebuilt"
+        );
+    }
+    assert_eq!(bindings[0], bindings[1], "the bindings of dovy, then dovyc");
+    // What is bound and how.
+    let b = &bindings[0];
+    for want in [
+        "pub fun Sum(xs: List<f64>): Result<f64, golang.GoError> = unsafe {",
+        "pub fun NewPoint(x: Int, y: Int): Point? = unsafe {",
+        "pub class Point(handle: Int) : GoValue(handle) {",
+        "    pub fun Dist2(q: Point): Int = unsafe {",
+        "    pub fun setName(value: String): Unit = unsafe {",
+        "    pub static fun zero(): Point = unsafe {",
+        "pub type Weekday = Int",
+        "pub const Pi: f64 = 3.14159",
+        "pub const Greeting: String = \"hi \\$there\\n\"",
+        "pub fun ErrEmpty(): golang.GoValue? = unsafe {",
+        "/// Sum adds numbers; it fails on an empty list.",
+    ] {
+        assert!(b.contains(want), "the bindings lack `{want}`:\n{b}");
+    }
+}
+
+/// A package outside Go's standard library must come from a module of
+/// `[go-dependencies]`; both compilers say so the same way.
+#[test]
+fn both_compilers_refuse_a_go_package_of_no_module() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut said = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                ("dovy.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n"),
+                (
+                    "src/main.dovy",
+                    "import go \"github.com/google/uuid\"\n\nfun main() {\n    print(uuid.NewString())\n}\n",
+                ),
+            ],
+        );
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", "."]);
+        assert!(!o.status.success(), "{side}");
+        said.push(stderr(&o));
+    }
+    assert_eq!(said[0], said[1]);
+    assert!(
+        said[0].contains("the Go package \"github.com/google/uuid\" is not in a module of [go-dependencies]; add it with `dovy add --go github.com/google/uuid`"),
+        "{}",
+        said[0]
+    );
+}
+
+/// `add --go --path` and `remove --go` edit the manifest the same way in
+/// both compilers.
+#[test]
+fn both_compilers_add_and_remove_a_go_module() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut seen = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                ("dovy.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n# The Go code.\n"),
+                ("go/mathx/go.mod", "module example.com/mathx\n\ngo 1.22\n"),
+            ],
+        );
+        let added = compiler(side, &dovyc, &runtime, &app, &["add", "--go", "--path", "go/mathx"]);
+        assert!(added.status.success(), "{side}: {}", stderr(&added));
+        let with = std::fs::read_to_string(app.join("dovy.toml")).unwrap();
+        let again = compiler(side, &dovyc, &runtime, &app, &["add", "--go", "--path", "go/mathx"]);
+        let removed = compiler(side, &dovyc, &runtime, &app, &["remove", "--go", "example.com/mathx"]);
+        assert!(removed.status.success(), "{side}: {}", stderr(&removed));
+        let stdlib = compiler(side, &dovyc, &runtime, &app, &["add", "--go", "net/url"]);
+        seen.push((stderr(&added), with, stderr(&again), stderr(&removed), stderr(&stdlib)));
+    }
+    assert_eq!(seen[0], seen[1], "dovy, then dovyc");
+    let (added, with, again, removed, stdlib) = &seen[0];
+    assert_eq!(added, "Added go example.com/mathx go/mathx\n  use  import go \"example.com/mathx\"\n");
+    assert!(with.contains("[go-dependencies]\n\"example.com/mathx\" = { path = \"go/mathx\" }\n"), "{with}");
+    assert!(again.contains("`example.com/mathx` is already a Go dependency"), "{again}");
+    assert_eq!(removed, "Removed go example.com/mathx\n");
+    assert!(stdlib.contains("\"net/url\" is in Go's standard library, which needs no dependency"), "{stdlib}");
+}
+
+/// A C library with `[lib] go` writes a Go package, the same from both
+/// compilers, and a Go program calls Dovy through it, from a thousand
+/// goroutines, and still recovers its own nil dereference.
+#[test]
+fn go_calls_a_dovy_library() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut texts = Vec::new();
+    for side in ["rust", "dovy"] {
+        let lib = base.join(side).join("mathlib");
+        write_tree(
+            &lib,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"mathlib\"\nversion = \"0.1.0\"\n\n[lib]\ntype = \"c\"\ngo = \"example.com/mathlib\"\n",
+                ),
+                (
+                    "src/lib.dovy",
+                    "@Export\nfun add(a: Int, b: Int): Int = a + b\n\n@Export(\"ml_length\")\nfun length(text: c.Str): i32 = unsafe { i32(String.fromC(text).byteCount) }\n\n\
+                     @Export\nfun scale(x: f64, y: f32, on: Bool): f64 = if on { x * f64(y) } else { x }\n\n@Export\nfun hello() {\n    print(\"hello from Dovy\")\n}\n",
+                ),
+            ],
+        );
+        let o = compiler(side, &dovyc, &runtime, &lib, &["build", "."]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        let pkg = lib.join("target/dev/go/mathlib");
+        texts.push((
+            std::fs::read_to_string(pkg.join("mathlib.go")).unwrap(),
+            std::fs::read_to_string(pkg.join("go.mod")).unwrap(),
+        ));
+        let app = base.join(side).join("goapp");
+        write_tree(
+            &app,
+            &[
+                (
+                    "go.mod",
+                    &format!(
+                        "module goapp\n\ngo 1.22\n\nrequire example.com/mathlib v0.0.0\n\nreplace example.com/mathlib => {}\n",
+                        pkg.display()
+                    ),
+                ),
+                (
+                    "main.go",
+                    "package main\n\nimport (\n\t\"fmt\"\n\t\"sync\"\n\n\t\"example.com/mathlib\"\n)\n\nfunc main() {\n\tfmt.Println(mathlib.Add(2, 40), mathlib.MlLength(\"héllo\"), mathlib.Scale(2, 1.5, true))\n\
+                     \tmathlib.Hello()\n\tvar wg sync.WaitGroup\n\tvar mu sync.Mutex\n\ttotal := int64(0)\n\tfor i := 0; i < 1000; i++ {\n\t\twg.Add(1)\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\tv := mathlib.Add(int64(i), 1)\n\t\t\tmu.Lock()\n\t\t\ttotal += v\n\t\t\tmu.Unlock()\n\t\t}()\n\t}\n\twg.Wait()\n\tfmt.Println(total)\n\
+                     \tdefer func() { fmt.Println(\"recovered:\", recover()) }()\n\tvar p *int\n\tfmt.Println(*p)\n}\n",
+                ),
+            ],
+        );
+        let ran = Command::new("go").args(["run", "."]).current_dir(&app).env("GOFLAGS", "-mod=mod").output().unwrap();
+        assert!(ran.status.success(), "{side}: {}", stderr(&ran));
+        assert_eq!(
+            stdout(&ran),
+            "42 6 3\nhello from Dovy\n500500\nrecovered: runtime error: invalid memory address or nil pointer dereference\n",
+            "{side}"
+        );
+    }
+    assert_eq!(texts[0], texts[1], "the Go package of dovy, then dovyc");
+    assert!(texts[0].0.contains("func MlLength(text string) int32 {"), "{}", texts[0].0);
+}

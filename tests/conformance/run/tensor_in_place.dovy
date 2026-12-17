@@ -8,7 +8,9 @@
 // other element types work too. `ml`'s optimizers update this way.
 // `accumulate(other)` adds in place, as the compiled backward passes do,
 // and the fused backward kernels (`reluBackward`, `tanhBackward`,
-// `sqrtBackward`) give exactly what their unfused expressions give.
+// `sqrtBackward`) give exactly what their unfused expressions give. So do
+// `fill`, `scaledAddSquares`, `sumOfSquares` and `adamApply`, with which
+// `ml`'s parameters, gradients and Adam steps make no new tensor.
 
 import ml.{Parameter, SGD}
 import tensor.{Tensor, tensor, randn}
@@ -66,4 +68,29 @@ fun main() {
     print(dy.sqrtBackward(r).toList() == (dy / (r + r)).toList())
     // A transposed view goes the unfused way, with the same result.
     print(dy.t.reluBackward(z.t).toList() == (dy.t * z.t.step()).toList())
+
+    // An optimizer's kernels, in place, against their expressions: lanes
+    // and a rest, a shared buffer copied first, and a transposed view.
+    var g: Tensor<f32> = randn([3, 7], seed = 8)
+    let gHeld = g
+    g.fill(f32(0))
+    print(g.toList() == gHeld.zerosLike().toList())
+    print(gHeld.sum().item() != f32(0))
+    print(gHeld.sumOfSquares() == (gHeld * gHeld).sum().item())
+    let root: Tensor<f32> = randn([3, 7], seed = 9)
+    var second = root * root
+    let want2 = (second * f32(0.999) + gHeld * gHeld * f32(0.001)).toList()
+    second.scaledAddSquares(f32(0.999), gHeld, f32(0.001))
+    print(second.toList() == want2)
+    let first: Tensor<f32> = randn([3, 7], seed = 10)
+    var w: Tensor<f32> = randn([3, 7], seed = 11)
+    let wHeld = w
+    let step = (first / f32(0.1)).zip(second / f32(0.01), { a, b -> a / (b.sqrt() + f32(1e-8)) })
+    let wantW = (wHeld * f32(0.99) - step * f32(0.003)).toList()
+    w.adamApply(first, second, f32(0.1), f32(0.01), f32(1e-8), f32(0.003), f32(0.99))
+    print(w.toList() == wantW)
+    print(wHeld.toList() == randn<f32>([3, 7], seed = 11).toList())
+    var wt = wHeld.t
+    wt.adamApply(first.t, second.t, f32(0.1), f32(0.01), f32(1e-8), f32(0.003), f32(0.99))
+    print(wt.t.toList() == wantW)
 }

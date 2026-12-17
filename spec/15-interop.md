@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-Bindings to C, C++, Python and Rust are a **Locked** requirement. The designs below are **Locked** as well.
+Bindings to C, C++, Python, Rust and Go are a **Locked** requirement. The designs below are **Locked** as well.
 
 ## 15.1 Overview
 
@@ -13,6 +13,7 @@ Using a library of another language takes one command and one import, the same w
 | C | `dovy add --c sqlite3` | `import c "sqlite3.h"` | Read the header and generate bindings at compile time | 1 |
 | Python | `dovy add --python pandas` | `import py "pandas"` | Embedded CPython, in both directions; typed from first-party bindings, the package's own types, typeshed or generated stubs | 2; one-step flow in 9 |
 | Rust | `dovy add --rust serde_json` | `import rust "serde_json"` | Cargo builds the crate; its public API is read from rustdoc and a bridge is generated for exactly the items used | 9 |
+| Go | `dovy add --go github.com/google/uuid` | `import go "github.com/google/uuid"` | Go builds one cgo archive of the packages used; their API is read from the compiler's export data and typed bindings are generated | 9 |
 | Java | `dovy add --java org.apache.pdfbox:pdfbox:3.0.3` | `import java "org.apache.pdfbox.pdmodel"` | An embedded JVM through JNI | 8 |
 | C++ | `dovy add --c fmt` | `import cpp "fmt/core.h"` | A binding generator for a practical subset | 11, in 1.0 ([Q9](decisions.md#q9)) |
 | JavaScript | `dovy add --js chart.js` | `import js "chart.js"` | Through the WebAssembly targets | 9, with `wasm32-web` |
@@ -385,6 +386,7 @@ The `wasm32-wasi` target runs Dovy on server-side WebAssembly runtimes. The `was
 |---|---|
 | C, C++ | Nothing inside the call; it requires `unsafe` |
 | Rust | Memory safety, through the generated bridge |
+| Go | Memory safety, through the generated bridge: Go values stay in Go behind handles, and a Go panic is caught at the boundary |
 | Python, Java | Memory safety; types are checked at run time unless stubs or signatures are known |
 
 Objects handed to foreign code must be shareable or pinned for the duration of the call, so the data-race guarantee holds as long as the foreign code keeps its side of the contract.
@@ -434,6 +436,88 @@ python = { package = "scikit-learn", versions = ">=1.4,<2", module = "sklearn", 
 - **Gaps.** When the program uses a name the native library does not cover, the compiler says which, with the warning `native-gap`, and that name alone goes to the foreign library: `dovy` installs it, and values cross without a copy (tensors and arrays through DLPack and the buffer protocol, 15.9). A program with no gap ships no interpreter for it. `native = "only"` on the dependency turns gaps into errors; `native = false` uses the foreign library everywhere, and `[package] prefer-native = false` does so for every dependency.
 - **Seeing it.** `dovy tree --native` lists each foreign dependency, its native replacement, the names the program uses from it, and which of them still go to the foreign library. `dovy build --size-report` ([23.7](23-targets-and-execution.md#237-startup-and-footprint-targets)) counts what each foreign runtime still adds.
 - Status: not implemented yet (Phase 7). The native libraries themselves are built in their own phases: the drivers in Phase 3; `tensor`, `ml` and `learn` with Dovy-AI and the database with Dovy-DB, both products of the Ecosystem, Phase 5.
+
+## 15.11 Go
+
+```kotlin dovy
+import go "strings"
+import go "strconv"
+import go "github.com/google/uuid"
+
+print(strings.ToUpper("héllo"))                 // HÉLLO
+match strconv.Atoi("x42") {
+    Ok(n) -> print(n)
+    Err(e) -> print("${e.message} (${e.type})")  // strconv.Atoi: parsing "x42": invalid syntax (*strconv.NumError)
+}
+let id = uuid.NewString()
+```
+
+### Adding a module
+
+```
+$ dovy add --go github.com/google/uuid
+Added go github.com/google/uuid v1.6.0
+  use  import go "github.com/google/uuid"
+```
+
+- Go's standard library needs no dependency: `import go "net/url"` works in any project. Any other package must belong to a module of `[go-dependencies]` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)); the error for one that does not names the `dovy add --go` command that adds it.
+- `dovy add --go <package>[@version]` asks Go which module holds the package and writes `"<module>" = "<version>"`, the newest release when no version is given. `dovy add --go --path go/mathx` adds a local module, read from its `go.mod`, as `{ path = "go/mathx" }`. `dovy remove --go <module>` takes it out.
+- `import go "path"` names the package by its last element, without a `go-` prefix, a `-go` suffix, a dot and what follows it, and a major version element (`gopkg.in/yaml.v3` is `yaml`, `github.com/go-chi/chi/v5` is `chi`); `as` gives another name.
+
+### The toolchain
+
+- `dovy` uses the installed `go` (1.21 or newer), found from `DOVY_GO`, the `PATH`, or the usual install places (`/usr/local/go`, `~/go`, `~/sdk`, Homebrew). `[go] version = "1.23.4"` pins a release, which Go's own toolchain management downloads (`GOTOOLCHAIN`); otherwise `GOTOOLCHAIN=local`. A module that needs a newer Go fails with Go's message and a hint to pin one.
+- Go code needs cgo, so a C compiler: the one `dovy` links with. For another target ([23.4](23-targets-and-execution.md#234-cross-compilation)) `GOOS` and `GOARCH` come from the target and `CC` is `clang --target=<triple>`. Windows with the MSVC tools cannot link Go's archives, and says so; the `windows-gnu` targets can.
+- Checksums of every module are kept in `dovy-go.sum` beside `dovy.toml`, Go's `go.sum` format, written by the first build and checked by every later one, so a module that changed on its server fails the build. Commit it like `dovy.lock`.
+
+### How it is built
+
+All the Go packages a program imports, from the project and its dependencies, are compiled into **one** cgo archive, `libdovygo.a`, linked into the executable: a program has one Go runtime, one garbage collector and one scheduler, whatever number of packages it uses. Its bridge module is generated under `target/<profile>/go/`, with one `//export` function per bound function, method, field and variable. `dovy` reads each package's API from the export data of the Go compiler (`go list -export`), with the doc comments of its sources, so the bindings are exactly what Go compiled. A stamp of the Go version, the target, the modules and the files of local modules lets later builds skip Go entirely when nothing changed.
+
+### Types across the boundary
+
+| Go | Dovy |
+|---|---|
+| `bool`, `int8` ... `int64`, `uint8` ... `uint64`, `float32`, `float64`, `uintptr` | The same widths: `Bool`, `i8` ... `Int`, `u8` ... `u64`, `f32`, `f64`; `int` is `Int`, `uint` is `u64` |
+| `rune` | `Char` |
+| `string` | `String`, copied each way; a Go string that is not valid UTF-8 has its bad bytes replaced |
+| `[]byte` | `Bytes`, copied |
+| `[]T`, `map[K]V` of the types above | `List<T>`, `Map<K, V>`, copied |
+| A named type over a basic type (`time.Weekday`) | `pub type Weekday = Int`, with its methods as functions `Weekday_String(d)` |
+| A struct, pointer, interface, channel, func or other value | A handle class: `uuid.UUID`, `strings.Builder`, `golang.GoValue` for types of unbound packages |
+| `error` as the last result | `Result<T, golang.GoError>`, whose `message` is `Error()`, `type` the Go type (`*fs.PathError`), and `value` the error itself, for `errors.Is` and `errors.As` |
+| Several results | A tuple |
+| `context.Context` as the first parameter | Left out; the call gets `context.Background()` |
+| `...T` | `List<T>` |
+
+- A handle holds the Go value in a `cgo.Handle`, so Go's collector keeps it alive while Dovy holds it, and frees it when the handle is closed or dropped. A pointer, interface, map, channel or func may be `nil`, so its type is nullable. Handles of a named type are classes of the binding: methods are methods, exported struct fields are getters `Name()` and setters `setName(v)`, and `X.zero()` makes a zero value. `show()` and string templates print what `fmt.Print` prints, and `same(other)` compares two Go values with `==`.
+- Package variables are functions that read them (`io.EOF()`); constants are Dovy constants.
+- Generic functions and types, and the rest that has no Dovy form, are left out, and the binding's last lines list each with why.
+- The `golang` package boxes Dovy values for Go parameters of type `any` (`golang.string("x")`, `golang.int(3)`) and reads them back (`v.asString()`, `v.asInt()`, `v.goType()`).
+
+### Panics, fibers and threads
+
+- A Go **panic** never crosses into Dovy: every bridge function recovers it, and the calling fiber fails with `Go panic: <value>` and Go's stack, which `catchFailure` catches like any failure (9.6). A nil dereference in Go is such a panic too: Dovy's fault handler passes faults that are not stack overflows to Go's.
+- A Go call is a foreign call ([15.8](#158-foreign-calls-and-fibers)): it runs on the carrier's C stack, pins the fiber for its duration, and a long one gets a replacement carrier, so fibers calling Go run in parallel. Goroutines the Go code starts run on Go's own threads and outlive the call.
+- Go functions cannot yet take Dovy closures, so a Go callback parameter is not bound.
+
+### Go calling Dovy
+
+A C library ([15.2](#152-c), `[lib] type = "c"`) also writes a Go package when its manifest names a Go module path:
+
+```toml
+[lib]
+type = "c"
+go = "example.com/mathlib"
+```
+
+`dovy build` then writes `<out>/go/<name>/`: `go.mod`, the library `lib<name>.a`, its header, and `<name>.go`, whose cgo wrappers give each `@Export` function a Go name in CamelCase without the library prefix (`mathlib_add` is `mathlib.Add`), converting strings and freeing what Dovy returned. A Go program requires the module with a `replace` to that folder and calls Dovy from any goroutine; each call runs on a fiber of Dovy's pool ([15.8](#158-foreign-calls-and-fibers)). Such a library may not itself import Go, since a process holds one Go runtime.
+
+### Status
+
+- Implemented, in both compilers: `import go`, `[go-dependencies]` with versions and paths, `[go] version`, `dovy add --go`, `dovy remove --go`, `dovy-go.sum`, the types, handles, errors and panics above, the stamp that skips Go, Go packages of C libraries, cross builds through clang; tested on Linux with Go 1.24 (`selfhost_go`).
+- Not yet: passing Dovy closures as Go funcs; channels other than as handles; `[]byte` parameters that Go writes into (`io.Reader.Read` fills a copy); `--offline` and `dovy vendor` for Go modules (Go's module cache is used); `[[foreign]]` entries in `dovy.lock` (`dovy-go.sum` holds the checksums); Windows with the MSVC tools.
+
 
 ---
 

@@ -7,154 +7,218 @@ Code that runs fast, but is hard to read?
 Or readable code that runs fast?
 
 3
-00:00:06,600 --> 00:00:07,631
-Meet Dovy.
+00:00:06,950 --> 00:00:14,793
+Meet Dovy. A high-level programming
+language built for mathematicians, data
+scientists, AI developers, and many
+others.
 
 4
-00:00:08,011 --> 00:00:12,373
-A high-level programming language for
-developers who want to read what they ship.
-
-5
-00:00:12,853 --> 00:00:16,153
+00:00:15,713 --> 00:00:19,013
 We tested twenty-four programs across nine
 languages.
 
-6
-00:00:16,413 --> 00:00:19,369
+5
+00:00:19,273 --> 00:00:22,229
 Dovy ranked first, ahead of C, Rust, and
 Python.
 
-7
-00:00:19,920 --> 00:00:23,872
-Take the ray tracer. Dovy finished in sixty-
-three milliseconds.
+6
+00:00:22,780 --> 00:00:26,732
+Take the ray tracer. Dovy finished in
+sixty- three milliseconds.
 
-8
-00:00:24,132 --> 00:00:26,333
+7
+00:00:26,992 --> 00:00:29,193
 C and Rust each took seventy-four.
 
-9
-00:00:26,887 --> 00:00:30,149
+8
+00:00:29,747 --> 00:00:33,009
 The workload matters. Drop three library-
 heavy tests,
 
-10
-00:00:30,409 --> 00:00:33,462
+9
+00:00:33,269 --> 00:00:36,322
 and C edges ahead of Dovy by about one
 percent.
 
-11
-00:00:34,000 --> 00:00:37,305
+10
+00:00:36,860 --> 00:00:40,165
 Would you trust your life savings to code
 nobody had read?
 
-12
-00:00:37,685 --> 00:00:39,675
+11
+00:00:40,545 --> 00:00:42,535
 Even if an AI wrote it in seconds?
 
-13
-00:00:40,153 --> 00:00:43,680
+12
+00:00:43,013 --> 00:00:46,540
 Dovy brings together the best ideas from
 modern languages.
 
-14
-00:00:44,167 --> 00:00:46,209
+13
+00:00:47,027 --> 00:00:49,069
 Class members are private by default.
 
-15
-00:00:46,407 --> 00:00:48,609
-You can allow reads without allowing writes.
+14
+00:00:49,267 --> 00:00:51,469
+You can allow reads without allowing
+writes.
 
-16
-00:00:49,000 --> 00:00:51,095
+15
+00:00:51,860 --> 00:00:53,955
 Compile to a native executable.
 
+16
+00:00:54,125 --> 00:00:57,321
+Ship one binary, with no virtual machine
+to install.
+
 17
-00:00:51,265 --> 00:00:54,461
-Ship one binary, with no virtual machine to
-install.
+00:00:57,760 --> 00:01:00,299
+Run independent tasks on lightweight
+fibers.
 
 18
-00:00:54,900 --> 00:00:57,439
-Run independent tasks on lightweight fibers.
+00:01:00,469 --> 00:01:03,661
+Use async and await to keep the flow easy
+to follow.
 
 19
-00:00:57,609 --> 00:01:00,801
-Use async and await to keep the flow easy to
-follow.
+00:01:04,113 --> 00:01:07,018
+The compiler even traces how your code
+takes locks.
 
 20
-00:01:01,253 --> 00:01:04,158
-The compiler even traces how your code takes
-locks.
+00:01:07,313 --> 00:01:10,437
+It can flag potential deadlocks before
+your program runs.
 
 21
-00:01:04,453 --> 00:01:07,577
-It can flag potential deadlocks before your
-program runs.
-
-22
-00:01:08,053 --> 00:01:09,823
+00:01:10,913 --> 00:01:12,683
 Keep the libraries you rely on.
 
-23
-00:01:10,113 --> 00:01:12,897
+22
+00:01:12,973 --> 00:01:15,757
 Call C directly and import Python modules.
 
-24
-00:01:13,283 --> 00:01:15,526
+23
+00:01:16,143 --> 00:01:18,386
 Add Rust crates with automatic bindings.
 
+24
+00:01:19,543 --> 00:01:22,430
+Dovy is built for math, data science, and
+AI.
+
 25
-00:01:16,283 --> 00:01:21,780
+00:01:23,680 --> 00:01:29,020
+Write math the way it reads, with
+matrices, operators, and statistics, at
+native speed.
+
+26
+00:01:30,270 --> 00:01:34,305
+Explore data with typed data frames,
+plots, and a Jupyter kernel.
+
+27
+00:01:35,155 --> 00:01:40,652
 Dovy brings tensors, neural networks, and
 machine learning algorithms together in
 native code.
 
-26
-00:01:22,100 --> 00:01:23,368
+28
+00:01:41,322 --> 00:01:47,869
+Train models with automatic
+differentiation, run them on the GPU, and
+ship them in one native binary.
+
+29
+00:01:49,119 --> 00:01:53,018
+Define a model's layers, then train it
+with Adam, in a dozen lines.
+
+30
+00:01:54,268 --> 00:02:03,206
+Train one model across a cluster of
+machines: each node trains on its share of
+the batch, and the gradients are gathered.
+Same losses as one machine.
+
+31
+00:02:04,106 --> 00:02:05,374
 Build web APIs.
 
-27
-00:01:23,533 --> 00:01:27,265
+32
+00:02:05,539 --> 00:02:09,271
 Dovy checks SQL against your schema at
 compile time.
 
-28
-00:01:28,153 --> 00:01:32,066
+33
+00:02:10,159 --> 00:02:14,072
 And the screen your customer sees? Here's
 the design for Dovy-UI.
 
-29
-00:01:32,296 --> 00:01:37,383
-One interface adapts to desktop and mobile,
-and reaches the browser through WebAssembly.
+34
+00:02:14,302 --> 00:02:19,389
+One interface adapts to desktop and
+mobile, and reaches the browser through
+WebAssembly.
 
-30
-00:01:37,833 --> 00:01:43,891
+35
+00:02:20,189 --> 00:02:28,507
+Around the language, a whole ecosystem is
+written in Dovy: a database, a cache,
+event streaming, AI, and user interfaces.
+
+36
+00:02:29,407 --> 00:02:35,465
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
-31
-00:01:44,191 --> 00:01:49,601
+37
+00:02:36,157 --> 00:02:42,424
+Its machine learning, built on Dovy's AI,
+groups systems set up alike and flags the
+one that differs.
+
+38
+00:02:43,282 --> 00:02:48,692
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
-32
-00:01:50,133 --> 00:01:52,350
+39
+00:02:49,224 --> 00:02:51,441
 AI can write the next thousand lines.
 
-33
-00:01:52,730 --> 00:01:54,712
+40
+00:02:51,821 --> 00:02:53,803
 Your team still owns every one of them.
 
-34
-00:01:55,267 --> 00:01:57,293
+41
+00:02:54,541 --> 00:03:05,955
+Extensive documentation: a large set of
+hands-on tutorials, in-depth guides, a
+complete specification, and docs for your
+AI assistant. Every example is tested.
+
+42
+00:03:07,205 --> 00:03:15,395
+Dovy is open source and open to
+contributions. Ask, share, and build with
+us: join the community on dovy.cc.
+
+43
+00:03:16,462 --> 00:03:18,488
 Readable code. Native speed.
 
-35
-00:01:58,093 --> 00:01:59,073
+44
+00:03:18,695 --> 00:03:19,899
+Large ecosystem.
+
+45
+00:03:20,688 --> 00:03:21,668
 Try Dovy.
 
