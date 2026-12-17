@@ -1494,9 +1494,35 @@ that compares their dumps.
    (exp without table/convert), `matmulAdd` (bias in the product),
    `Layer.backwardParameters`, gathers for transposed packB, TASK_WORK
    (4M MACs per task): steps 5.0->3.4, 16.7->14.5, 48->36 ms; PyTorch 4
-   threads now 0.29-0.49x. Next for speed: in-place parallel writes
-   (tasks copy their parts back; one core is nearly as fast as four),
-   fusion. Then: LayerNorm backward temporaries, loops/`var`s inside
+   threads now 0.29-0.49x. Then (17 Dec night) why four cores were no
+   faster than one: a new task waited 200 µs on its creator's carrier
+   before another could steal it, and sleeping carriers took longer to
+   wake than a product's work. fiber.rs now lets an idle carrier take a
+   fresh task at once (`ready` wakes one, `steal` checks
+   `has_new_task`) and keeps carriers spinning for `BURST_NANOS` (1 ms)
+   after a task starts (`NEW_TASKS`, `BURST_UNTIL`; spec 11.1). Batched
+   products are shared out by whole products (`stacksShared`,
+   `stackProducts`), exp/tanh/gelu/gelu' of large tensors in parts
+   (`lanesShared`), and parts are joined with the new
+   `List.__setRun(at, from, start, n)` (one memcpy; intrinsic
+   `copyRunRaw` in list.rs and lists.dovy; run/list_set_run). A/B: LM
+   35 -> 27.6 ms, MLP 3.35 -> 2.59, CNN 14.1 -> 12.8, same losses.
+   GOTCHA: passing `Tensor<T>` into a new generic helper widened the
+   effect checker's type-parameter sets so that `ContextKey.get` "may
+   park" through a lambda (9 autodiff programs failed to build with a
+   lock error): pass the lists, starts and steps instead. Fused Q/K/V
+   projections gave nothing measurable (dropped). Next for speed: writes
+   in place from tasks (they still build parts), single-thread kernel
+   efficiency (PyTorch on one thread is still ~1.6x faster on LM),
+   LayerNorm/softmax in parts. Benchmark rerun 17 Dec 23:00Z
+   (bench/results/2026-12-17-ai-cpu-linux-x64.*, overwritten): Dovy step
+   2.52/12.16/27.14 ms vs PyTorch 4 threads 1.76/5.05/9.93 and JAX
+   2.12/7.99/13.53 (MLP/CNN/LM); assets/bench/ai-*.svg redrawn; bench/README.md AI text and the
+   PNGs in project files ai-benchmark/ still show the earlier numbers.
+   PAUSED 17 Dec 22:55Z at the user's request (all lanes but the
+   Cartocrypt video). Next when resumed: refresh bench/README + charts,
+   then the all-reduce of gradients between DataParallel workers
+   (persistent replicas on nodes, mesh-style reduceScatter+allGather). Then: LayerNorm backward temporaries, loops/`var`s inside
    branches of @Differentiable code, MLIR and fusion, the `gpu` package
    with CUDA and Metal, genta.
 

@@ -689,6 +689,34 @@ impl FnLower<'_, '_> {
                 self.term_to(Terminator::Goto(done), done);
                 Val::None
             }
+            "copyRunRaw" => {
+                // `n` elements of a number type copied from another list
+                // over this one's from `at`, all in range (`__setRun`):
+                // the list made unique, then one copy of memory.
+                let at = Operand::Copy(param(self, 0));
+                let from = Operand::Copy(param(self, 1));
+                let start = Operand::Copy(param(self, 2));
+                let n = Operand::Copy(param(self, 3));
+                let site = self.l.program.add_data(Vec::new());
+                let num = Num::Int { bits: 64, signed: true };
+                let zero = self.int(0, MTy::I64);
+                let positive = self.compute(MTy::I8, Rvalue::Bin(BinOp::Gt, num, n.clone(), zero, site));
+                let (go, done) = (self.new_block(), self.new_block());
+                self.term_to(Terminator::Branch { cond: positive, then: go, els: done }, go);
+                self.reserve(slot, lt, 0);
+                let p = current(self);
+                if let (Some(dst), Some(src)) = (self.elem_place(p, at, elem), self.elem_place(from, start, elem)) {
+                    let size = self.int(self.l.program.size_of(dst.ty) as i64, MTy::I64);
+                    let bytes = self.compute(MTy::I64, Rvalue::Bin(BinOp::Mul, num, n, size, site));
+                    self.push(Stmt::Call {
+                        dest: None,
+                        callee: Callee::Runtime(RuntimeFn::CopyBytes),
+                        args: vec![Operand::Addr(dst), Operand::Addr(src), bytes],
+                    });
+                }
+                self.term_to(Terminator::Goto(done), done);
+                Val::None
+            }
             "appendUnset" => {
                 // `n` elements of a number type, not written: one
                 // reservation, then the length moves.

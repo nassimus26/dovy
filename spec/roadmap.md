@@ -97,7 +97,7 @@ Every build of Dovy and of its products runs on the smallest Linux images: built
 |---|---|---|---|
 | ✅ | 1. Static builds on musl: `dovy` for Alpine (`dovy-linux-{x64,arm64}-musl.tar.gz`), which links the programs it builds statically, and the servers `dovy-db` (a new command, `db/node`: alone or as a cluster node), `dovy-cache` and `dovy-stream` as static programs, attached to each release (`tools/packaging/build-musl.sh`) | 100% | 30% |
 | ✅ | 2. The images: `dovy` (Debian) and `dovy:alpine`, and the three servers on `scratch` with CA certificates only, an unprivileged user and the volume `/data`, multi-arch (`tools/packaging/server.Dockerfile`, `Dockerfile.alpine`). Checked on amd64: psql against `dovy-db` with a password and data kept across a restart, a 3-node `dovy-db` cluster that keeps serving as nodes are lost and one joins, Redis commands against `dovy-cache`, a Kafka client against `dovy-stream`, a static program built on Alpine run from `scratch` | 100% | 30% |
-| ✅ | 3. Published by `release.yml` with each release: ghcr.io always, Quay.io and Docker Hub once their tokens are set as secrets; `latest` and version tags; listed on dovy.cc (Get started) and in the [download page](../docs/24-tools-and-plugins.md#container-images) | 100% | 20% |
+| ✅ | 3. Published by `release.yml` with each release: ghcr.io always, Quay.io and Docker Hub once their tokens are set as secrets; `latest` and version tags; listed on dovy.cc (Get started) and on [Container images](../docs/25-container-images.md) | 100% | 20% |
 | ⬜ | 4. The first publication: 0.3.0 out on the three registries, arm64 images checked, the packages public | 0% | 20% |
 
 ### Phase 3. Services: 100%

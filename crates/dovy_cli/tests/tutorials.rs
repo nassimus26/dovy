@@ -695,6 +695,7 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
         &[
             "01-getting-started",
             "24-tools-and-plugins",
+            "25-container-images",
             "20-cross-platform",
             "08-language-guide",
             "06-the-dovy-command",

@@ -2,6 +2,10 @@
 
 Dovy-AI trains on every core of a machine and on the machines of a cluster, with the same result as training on the whole batch at once. Both work on the CPU today.
 
+## Inside one step
+
+Without any code of yours, one training step already uses every core: large matrix products are split by rows or columns, many small ones (attention's, one per example and head) are handed out whole, and `exp`, `tanh` and `gelu` of a large tensor and its slope are split in parts. Every element is computed the same way whatever the number of cores, so the losses do not depend on it (`DOVY_THREADS=1` gives the same numbers). Each part is a task, and idle cores stay awake for a millisecond after a task starts so that the next step's tasks start at once ([spec 11.1](../../spec/11-concurrency.md)).
+
 ## Over the cores: dataParallel
 
 `dataParallel` splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training one model on the whole batch. Each worker builds its replica from the function you give, so build the model inside it rather than capturing one. The losses below are the same as one model on the whole batch, whether the batch is split over 4 workers or over more workers than it has rows:

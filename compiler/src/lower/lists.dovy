@@ -1210,6 +1210,29 @@ extend FnLower {
             termTo(Terminator.Goto(head), exit)
             assign(len, Rvalue.Use(end))
             termTo(Terminator.Goto(done), done)
+        } else if name == "copyRunRaw" {
+            // `n` elements of a number type copied from another list over
+            // this one's from `at`, all in range (`__setRun`): the list
+            // made unique, then one copy of memory.
+            let at = Operand.Copy(params[0])
+            let from = Operand.Copy(params[1])
+            let start = Operand.Copy(params[2])
+            let n = Operand.Copy(params[3])
+            let s = l.noSite()
+            let num = Num.Int(64, true)
+            let positive = compute(MTy.I8, Rvalue.Bin(BinOp.Gt, num, n, intOp(0, MTy.I64), s))
+            let go = newBlock()
+            let done = newBlock()
+            termTo(Terminator.Branch(positive, go, done), go)
+            reserve(slot, lt, 0)
+            let dst = elemPlace(current, at, elem)
+            let src = elemPlace(from, start, elem)
+            if dst != null and src != null {
+                let size = intOp(l.program.sizeOf(dst.ty), MTy.I64)
+                let bytes = compute(MTy.I64, Rvalue.Bin(BinOp.Mul, num, n, size, s))
+                push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.CopyBytes)), [Operand.Addr(dst), Operand.Addr(src), bytes]))
+            }
+            termTo(Terminator.Goto(done), done)
         } else if name == "appendUnset" {
             // `n` elements of a number type, not written: one
             // reservation, then the length moves.
