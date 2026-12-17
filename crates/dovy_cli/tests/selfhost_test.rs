@@ -103,6 +103,12 @@ test "a failing assertion" {
 test "ignored for now" {
     assert(false)
 }
+
+// Left out of every test build: not compiled, so not run or counted.
+@When(not test)
+test "left out by @When" {
+    assert(false)
+}
 "#,
     ),
     (

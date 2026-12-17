@@ -863,7 +863,13 @@ fn c_libraries_locked(
     triple: &str,
     deps: &DepOptions,
 ) -> Result<crate::cimport::CLibs, String> {
-    let c_deps: Vec<_> = graph.packages.iter().flat_map(|p| p.manifest.c_dependencies.iter().cloned()).collect();
+    // A library declared for other targets only is left out (12.11).
+    let target = crate::targets::name_of(triple);
+    let c_deps: Vec<_> = graph
+        .packages
+        .iter()
+        .flat_map(|p| p.manifest.c_dependencies.iter().filter(|d| d.for_target(target)).cloned())
+        .collect();
     let mut c_libs = crate::cimport::system_libs(&c_deps)?;
     if c_deps.iter().all(|d| matches!(d.source, dovy_pkg::manifest::CSource::System(_))) {
         return Ok(c_libs);
@@ -1000,9 +1006,10 @@ pub fn embeds(unit: &Unit) -> std::collections::HashMap<(usize, String), Result<
                 Ok(full) => {
                     // In a project, a dependency's file reads inside its
                     // own package; a single file reads beside itself.
-                    let package = inside.as_ref().and_then(|_| base.canonicalize().ok()).and_then(|b| {
-                        b.ancestors().find(|d| d.join("dovy.toml").is_file()).map(Path::to_path_buf)
-                    });
+                    let package = inside
+                        .as_ref()
+                        .and_then(|_| base.canonicalize().ok())
+                        .and_then(|b| b.ancestors().find(|d| d.join("dovy.toml").is_file()).map(Path::to_path_buf));
                     let limit = package.or_else(|| inside.clone()).or_else(|| base.canonicalize().ok());
                     if limit.is_some_and(|l| !full.starts_with(&l)) {
                         Err("it is outside the project".to_string())

@@ -39,6 +39,15 @@ test "a field reached by the keyboard has its text selected, and typing replaces
     assert(screen.find(byLabel("Name")).first()?.selection == TextRange(5, 5))
 }
 
+test "the space bar types a space in a field, as shells send it as a key" {
+    let Edited(screen, name, _, _) = editor("Ada")
+    screen.find(byLabel("Name")).focus()
+    screen.press(Key.End)
+    screen.press(Key.Space)
+    screen.dispatch(InputEvent.TextInput("L"))
+    assert(name.value == "Ada L")
+}
+
 test "the arrows move the caret, Shift selects, and Backspace and Delete remove" {
     let Edited(screen, name, _, _) = editor("Lovelace")
     screen.find(byLabel("Name")).focus()

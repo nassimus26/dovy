@@ -10,6 +10,9 @@ dovy run     # opens the window (Linux, X11)
 dovy test    # drives it as a person would, without a screen
 ```
 
+On Windows, point `uishell` in `dovy.toml` at `../../shell-windows`: the
+shells share one API, so the code does not change.
+
 ![The task board](goldens/board.png)
 
 `goldens/board.png` is drawn by the reference rasterizer in `dovy test`;

@@ -67,3 +67,7 @@ source   = "path+db-drivers/sqlite"
 [[package]]
 name     = "ui"
 source   = "path+ui/core"
+
+[[package]]
+name     = "uishell"
+source   = "path+ui/shell-linux"

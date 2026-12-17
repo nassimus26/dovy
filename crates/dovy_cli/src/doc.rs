@@ -186,10 +186,8 @@ const DATA_MAP: &str = include_str!("../../../std/doc/datamap.html");
 /// name), from the `@Table`, `@Published` and `@Replicated` types of its
 /// own files, tests left out.
 pub fn data_model(projects: &[Project], title: &str) -> String {
-    let services: Vec<String> = projects
-        .iter()
-        .map(|p| dovy_hir::replicated::data_model(&p.name, &p.files, &p.deps, &p.own_text))
-        .collect();
+    let services: Vec<String> =
+        projects.iter().map(|p| dovy_hir::replicated::data_model(&p.name, &p.files, &p.deps, &p.own_text)).collect();
     format!("{{\"title\":{},\"services\":[{}]}}", dovy_hir::replicated::json(title), services.join(","))
 }
 
@@ -225,7 +223,8 @@ fn data_map(args: &DocArgs, offline: bool) -> Result<ExitCode, Failure> {
         }
         projects.push(p);
     }
-    let title = args.title.clone().unwrap_or_else(|| projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
+    let title =
+        args.title.clone().unwrap_or_else(|| projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
     let text = data_page(&data_model(&projects, &title));
     match &args.out {
         Some(path) => std::fs::write(path, &text).map_err(|e| format!("cannot write {}: {e}", path.display()))?,

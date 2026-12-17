@@ -34,6 +34,11 @@ pub class TestDecl(pub file: Int, pub name: String, pub start: Int, pub end: Int
 // The name a test block's function gets.
 pub fun testFnName(k: Int): String = "__test_$k"
 
+// The `test` blocks of `files` that the build of `layout` keeps: a test
+// that `@When` leaves out is not compiled, so the runner does not name it
+// (12.7).
+pub fun testsKept(files: List<Tree>, layout: Layout): List<TestDecl> = testsIn(withoutExcluded(files, buildOf(layout)).files)
+
 // Every `test` block of `files`, in file order, then in order of
 // declaration: the index is the `K` of `__test_K`.
 pub fun testsIn(files: List<Tree>): List<TestDecl> {
@@ -94,6 +99,8 @@ pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
             t.ignore = strings[0]
         } else if which == "Serial" and args.count == 0 {
             t.serial = true
+        } else if which == "When" {
+            // Read before tests are, by the `@When` pass (12.7).
         } else if which == "Tag" and args.count > 0 and allStrings {
             for s in strings {
                 t.tags.add(s)
@@ -106,7 +113,7 @@ pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
                 t.problems.add(Problem(file, tree.starts[args[0]], tree.ends[args[0]], "`@Timeout` takes a duration, such as `@Timeout(5s)`"))
             }
         } else {
-            let message = if which == "Ignore" then "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`" else if which == "Serial" then "`@Serial` takes no arguments" else if which == "Tag" then "`@Tag` takes names: `@Tag(\"slow\")`" else if which == "Timeout" then "`@Timeout` takes one duration: `@Timeout(5s)`" else "`@$which` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Tag` and `@Timeout`"
+            let message = if which == "Ignore" then "`@Ignore` takes a reason: `@Ignore(\"flaky on CI\")`" else if which == "Serial" then "`@Serial` takes no arguments" else if which == "Tag" then "`@Tag` takes names: `@Tag(\"slow\")`" else if which == "Timeout" then "`@Timeout` takes one duration: `@Timeout(5s)`" else "`@$which` is not an annotation of tests; they take `@Ignore`, `@Serial`, `@Tag`, `@Timeout` and `@When`"
             t.problems.add(Problem(file, tree.starts[a], tree.ends[a], message))
         }
     }

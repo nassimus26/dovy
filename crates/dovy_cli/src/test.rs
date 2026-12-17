@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use dovy_hir::testing::{TestDecl, TestView, test_fn_name, tests_in};
+use dovy_hir::testing::{TestDecl, TestView, test_fn_name, tests_kept};
 
 use crate::{Failure, project};
 
@@ -338,7 +338,7 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
 
     // The test view, with the runner.
     let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
-    let tests = tests_in(&parses);
+    let tests = tests_kept(&parses);
     let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
     // `--changed`: only the tests the uncommitted changes can affect.
     let changed = if args.changed { Some(crate::changed::changed(&unit, &root)?) } else { None };
