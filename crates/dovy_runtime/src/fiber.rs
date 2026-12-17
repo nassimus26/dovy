@@ -1801,6 +1801,15 @@ fn ready(f: *mut Fiber, locked: bool) {
         (*w).ready_len += 1;
         let idle = core::ptr::read_volatile(&raw const (*w).idle);
         let piles = (*w).ready_len > 1 && (*f).ready_at.saturating_sub((*(*w).ready_head).ready_at) > STEAL_AFTER_NANOS;
+        // A new task is no hand-off: nothing of its creator's is waiting
+        // for it to run here, and its creator goes on running. An idle
+        // carrier takes it at once, so tasks started together run at
+        // once (chapter 11.1), as goroutines do.
+        let piles = piles || (*f).fresh;
+        if (*f).fresh && (*w).sim.is_null() {
+            NEW_TASKS.fetch_add(1, Ordering::SeqCst);
+            BURST_UNTIL.store((*f).ready_at + BURST_NANOS, Ordering::Relaxed);
+        }
         qunlock(w);
         if !locked {
             let sleeper =
@@ -1848,6 +1857,22 @@ fn wake(w: *mut Worker) {
     }
 }
 
+/// Whether `w`'s queue holds a task that has not run yet, which another
+/// carrier may take at once ([`ready`]). Its queue's lock held.
+fn has_new_task(w: *mut Worker) -> bool {
+    // SAFETY: the queue's lock is held; it holds live fibers.
+    unsafe {
+        let mut f = (*w).ready_head;
+        while !f.is_null() {
+            if (*f).fresh {
+                return true;
+            }
+            f = (*f).next;
+        }
+        false
+    }
+}
+
 /// Work stealing (chapter 11.1): take half of the ready fibers of the
 /// busiest other carrier, those already off its stack, onto `w`'s queue.
 /// A fiber moves with its objects, which stay confined to it; `LOCK` is the
@@ -1870,7 +1895,8 @@ fn steal(w: *mut Worker) -> bool {
             // ready fiber has waited longer than that.
             qlock(other);
             let len = (*other).ready_len;
-            let worth = len > 0 && now.saturating_sub((*(*other).ready_head).ready_at) > STEAL_AFTER_NANOS;
+            let worth = len > 0
+                && (now.saturating_sub((*(*other).ready_head).ready_at) > STEAL_AFTER_NANOS || has_new_task(other));
             qunlock(other);
             if worth && (victim.is_null() || len > most) {
                 victim = other;
@@ -2395,6 +2421,9 @@ unsafe fn first_run(f: *mut Fiber) {
         (*f).stack = stack;
         (*f).sp = initial_frame(stack, stack.add(STACK_SIZE), f);
         valgrind_stack(stack, stack.add(STACK_SIZE));
+        if (*(*f).worker).sim.is_null() {
+            NEW_TASKS.fetch_sub(1, Ordering::SeqCst);
+        }
         (*f).fresh = false;
     }
 }
@@ -2409,6 +2438,24 @@ const SPIN_NANOS: u64 = 50_000;
 
 /// The shortest such look, once spins keep finding nothing.
 const SPIN_MIN_NANOS: u64 = 2_000;
+
+/// Tasks queued that have not run yet: any idle carrier may take one at
+/// once ([`ready`], [`steal`]).
+static NEW_TASKS: AtomicUsize = AtomicUsize::new(0);
+
+/// Until when, on the clock of [`sys::now`], carriers keep looking for
+/// work instead of sleeping, because tasks were started a moment ago. A
+/// program that shares out its work in tasks (a matrix product split by
+/// rows) starts them again and again, microseconds apart: a carrier that
+/// sleeps between two such rounds takes longer to wake (a system call,
+/// and on a virtual machine up to hundreds of microseconds) than the
+/// round's work, which then runs on one carrier alone. Thread pools for
+/// numeric work keep their threads looking for a while for the same
+/// reason.
+static BURST_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+/// How long carriers stay awake after a task was started, in nanoseconds.
+const BURST_NANOS: u64 = 1_000_000;
 
 /// Carriers looking for work without `LOCK` right now ([`spin`]).
 static SPINNING: AtomicUsize = AtomicUsize::new(0);
@@ -2431,7 +2478,9 @@ fn spin(w: *mut Worker) {
     unsafe {
         let running = RUNNING;
         let spinning = SPINNING.load(Ordering::Relaxed);
-        if spinning * 2 >= running.max(1) {
+        let burst = BURST_UNTIL.load(Ordering::Relaxed);
+        let in_burst = (*w).sim.is_null() && !(*w).pinned && sys::now() < burst;
+        if spinning * 2 >= running.max(1) && !in_burst {
             stats::count(Stat::SpinSkipped);
             return;
         }
@@ -2439,13 +2488,16 @@ fn spin(w: *mut Worker) {
         stats::count(Stat::Spin);
         let budget = (*w).spin_nanos;
         unlock();
+        let burst_left = if in_burst { burst.saturating_sub(sys::now()) } else { 0 };
         let start = sys::now();
         let mut found = false;
         'spin: loop {
             for _ in 0..64 {
                 // Racy reads of the queues, only as a hint: what is found
                 // is taken under `LOCK`.
-                if !core::ptr::read_volatile(&raw const (*w).ready_head).is_null() {
+                if !core::ptr::read_volatile(&raw const (*w).ready_head).is_null()
+                    || (in_burst && NEW_TASKS.load(Ordering::Relaxed) > 0)
+                {
                     found = true;
                     break 'spin;
                 }
@@ -2462,7 +2514,7 @@ fn spin(w: *mut Worker) {
                     deliver_to(&events[..n], w);
                 }
             }
-            if sys::now().saturating_sub(start) > budget {
+            if sys::now().saturating_sub(start) > budget.max(burst_left) {
                 break;
             }
         }
