@@ -1,0 +1,8 @@
+# The billing service.
+data = "target/data/billing"
+
+# Where the accounts database is. Billing connects as `billing`, the name
+# the accounts service gave it, with the password it was given.
+[sources.accounts]
+url = "postgresql://billing@127.0.0.1:5541/accounts?sslmode=disable"
+password-from = "env:ACCOUNTS_SYNC_PASSWORD"

@@ -1,0 +1,9 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# What the accounts service offers other services: its publications'
+# contracts (db/docs/sharing-tables-between-services.md).
+[package]
+name = "accounts_contracts"
+version = "1.0.0"
+edition = "2027"

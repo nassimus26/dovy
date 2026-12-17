@@ -460,3 +460,135 @@ fn publication(decl: &SyntaxNode, a: &SyntaxNode) -> Result<String, String> {
         literal(&sql)
     ))
 }
+
+/// `s` as a JSON string.
+pub fn json(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '<' => out.push_str("\\u003c"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_list(items: &[String]) -> String {
+    format!("[{}]", items.iter().map(|s| json(s)).collect::<Vec<_>>().join(","))
+}
+
+fn json_columns(cols: &[Col]) -> String {
+    let items: Vec<String> = cols
+        .iter()
+        .map(|c| {
+            let computed = c.computed.as_deref().map(json).unwrap_or_else(|| "null".into());
+            format!(
+                "{{\"name\":{},\"type\":{},\"key\":{},\"computed\":{computed}}}",
+                json(&c.name),
+                json(&c.ty),
+                c.id
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// The data model of one service, as `dovy doc --data` draws it: its
+/// tables (`@Table` types), the publications it offers and to whom
+/// (`@Published`, with `to`), and the copies it keeps and from where
+/// (`@Replicated`), as one JSON object. Each list is sorted, so both
+/// compilers write the same text (compiler/src/hir/replicated.dovy).
+///
+/// `deps` are the files of its dependencies: of those, only the
+/// `@Published` types it creates count (`<type>Publication()` called in
+/// `own_text`), such as those of its own contracts package.
+pub fn data_model(service: &str, files: &[Parse], deps: &[Parse], own_text: &str) -> String {
+    let mut tables: Vec<(String, String)> = Vec::new();
+    let mut publications: Vec<(String, String)> = Vec::new();
+    let mut replicas: Vec<(String, String)> = Vec::new();
+    let all = files.iter().map(|p| (p, true)).chain(deps.iter().map(|p| (p, false)));
+    for (parse, own) in all {
+        for decl in parse.tree().decls() {
+            if !matches!(decl.kind(), VALUE_DECL | CLASS_DECL) {
+                continue;
+            }
+            let ty = name_of(&decl).unwrap_or_default();
+            if !own
+                && (annotation_named(&decl, "Published").is_none()
+                    || !own_text.contains(&format!("{}Publication(", lower_first(&ty))))
+            {
+                continue;
+            }
+            let table = annotation_named(&decl, "Table").and_then(|t| annotation_string(&t));
+            let cols = columns_of(&decl);
+            if let Some(a) = annotation_named(&decl, "Published") {
+                let name = named_string(&a, "name").or_else(|| annotation_string(&a)).unwrap_or_default();
+                let version = named_int(&a, "version", 1);
+                let query = named_string(&a, "query").unwrap_or_default();
+                // A contract of another service's publication, read and
+                // not published here.
+                if query.is_empty() && table.is_none() {
+                    continue;
+                }
+                let to = named_strings(&a, "to").unwrap_or_default();
+                let key = format!("{name}\u{0}{version:020}");
+                publications.push((
+                    key,
+                    format!(
+                        "{{\"name\":{},\"version\":{version},\"type\":{},\"table\":{},\"query\":{},\"to\":{},\"columns\":{}}}",
+                        json(&name),
+                        json(&ty),
+                        table.as_deref().map(json).unwrap_or_else(|| "null".into()),
+                        json(&query),
+                        json_list(&to),
+                        json_columns(&cols)
+                    ),
+                ));
+                continue;
+            }
+            let Some(table) = table else { continue };
+            if let Some(a) = annotation_named(&decl, "Replicated") {
+                let lag = named_arg(&a, "maxLag")
+                    .and_then(|arg| arg.text().to_string().split_once('=').map(|(_, v)| v.trim().to_string()))
+                    .unwrap_or_default();
+                replicas.push((
+                    table.clone(),
+                    format!(
+                        "{{\"table\":{},\"type\":{},\"from\":{},\"publication\":{},\"version\":{},\"filter\":{},\"maxLag\":{},\"columns\":{}}}",
+                        json(&table),
+                        json(&ty),
+                        json(&named_string(&a, "from").unwrap_or_default()),
+                        json(&named_string(&a, "publication").unwrap_or_default()),
+                        named_int(&a, "version", 1),
+                        json(&named_string(&a, "filter").unwrap_or_default()),
+                        json(&lag),
+                        json_columns(&cols)
+                    ),
+                ));
+                continue;
+            }
+            tables.push((
+                table.clone(),
+                format!("{{\"name\":{},\"type\":{},\"columns\":{}}}", json(&table), json(&ty), json_columns(&cols)),
+            ));
+        }
+    }
+    let joined = |mut v: Vec<(String, String)>| {
+        v.sort();
+        v.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(",")
+    };
+    format!(
+        "{{\"name\":{},\"tables\":[{}],\"publications\":[{}],\"replicas\":[{}]}}",
+        json(service),
+        joined(tables),
+        joined(publications),
+        joined(replicas)
+    )
+}

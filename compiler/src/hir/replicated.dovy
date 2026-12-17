@@ -425,3 +425,117 @@ pub fun publishedTo(tree: Tree): List<PublishedTo> {
     }
     return out
 }
+
+// `s` as a JSON string, as `json` of replicated.rs writes it.
+pub fun modelJson(s: String): String {
+    let out = StringBuilder()
+    out.append("\"")
+    for c in s.chars() {
+        let code = Int(c)
+        if c == '"' {
+            out.append("\\\"")
+        } else if c == '\\' {
+            out.append("\\\\")
+        } else if c == '\n' {
+            out.append("\\n")
+        } else if c == '\t' {
+            out.append("\\t")
+        } else if c == '\r' {
+            out.append("\\r")
+        } else if c == '<' {
+            out.append("\\u003c")
+        } else if code < 0x20 {
+            let hex = "0123456789abcdef"
+            out.append("\\u00")
+            out.append(hex.__slice(code / 16, code / 16 + 1))
+            out.append(hex.__slice(code % 16, code % 16 + 1))
+        } else {
+            out.append("$c")
+        }
+    }
+    out.append("\"")
+    return out.build()
+}
+
+fun jsonList(items: List<String>): String = "[${items.map { modelJson(it) }.join(",")}]"
+
+fun jsonColumns(cols: List<RepCol>): String {
+    let items = cols.map { c ->
+        let computed = c.computed
+        let shown = if computed == null then "null" else modelJson(computed)
+        "{\"name\":${modelJson(c.name)},\"type\":${modelJson(c.ty)},\"key\":${c.id},\"computed\":$shown}"
+    }
+    return "[${items.join(",")}]"
+}
+
+// A version as replicated.rs sorts it: 20 digits.
+fun paddedVersion(v: Int): String {
+    var s = "$v"
+    while s.byteCount < 20 {
+        s = "0$s"
+    }
+    return s
+}
+
+// The data model of one service, as `dovyc doc --data` draws it: the
+// same text as `data_model` of replicated.rs.
+// `deps` are its dependencies' files: of those, only the `@Published`
+// types it creates count (`<type>Publication()` called in `ownText`).
+pub fun dataModel(service: String, trees: List<Tree>, deps: List<Tree>, ownText: String): String {
+    var tables: List<String> = []
+    var publications: List<String> = []
+    var replicas: List<String> = []
+    var all: List<(Tree, Bool)> = trees.map { (it, true) }
+    all.addAll(deps.map { (it, false) })
+    for (tree, own) in all {
+        for decl in tree.nodes(0) {
+            if tree.kinds[decl] != Kind.VALUE_DECL and tree.kinds[decl] != Kind.CLASS_DECL {
+                continue
+            }
+            let ty = nameOf(tree, decl) ?? ""
+            if not own and (annotationNamed(tree, decl, "Published") < 0 or not ownText.contains("${lowerFirst(ty)}Publication(")) {
+                continue
+            }
+            let tableAt = annotationNamed(tree, decl, "Table")
+            let table = if tableAt >= 0 then annotationString(tree, tableAt) else null
+            let cols = repColumns(tree, decl)
+            let a = annotationNamed(tree, decl, "Published")
+            if a >= 0 {
+                let name = namedString(tree, a, "name") ?? annotationString(tree, a) ?? ""
+                let version = namedInt(tree, a, "version", 1)
+                let query = namedString(tree, a, "query") ?? ""
+                if query == "" and table == null {
+                    continue
+                }
+                let to = namedStrings(tree, a, "to") ?? []
+                let shownTable = if table == null then "null" else modelJson(table)
+                publications.add("$name\u{0}${paddedVersion(version)}\u{0}{\"name\":${modelJson(name)},\"version\":$version,\"type\":${modelJson(ty)},\"table\":$shownTable,\"query\":${modelJson(query)},\"to\":${jsonList(to)},\"columns\":${jsonColumns(cols)}}")
+                continue
+            }
+            let t = table ?? continue
+            let r = annotationNamed(tree, decl, "Replicated")
+            if r >= 0 {
+                var lag = ""
+                let lagAt = namedArg(tree, r, "maxLag")
+                if lagAt >= 0 {
+                    let text = tree.textOf(lagAt)
+                    let at = text.indexOf("=")
+                    if at != null {
+                        lag = text.__slice(at.byte + 1, text.byteCount).trim()
+                    }
+                }
+                replicas.add("$t\u{0}{\"table\":${modelJson(t)},\"type\":${modelJson(ty)},\"from\":${modelJson(namedString(tree, r, "from") ?? "")},\"publication\":${modelJson(namedString(tree, r, "publication") ?? "")},\"version\":${namedInt(tree, r, "version", 1)},\"filter\":${modelJson(namedString(tree, r, "filter") ?? "")},\"maxLag\":${modelJson(lag)},\"columns\":${jsonColumns(cols)}}")
+                continue
+            }
+            tables.add("$t\u{0}{\"name\":${modelJson(t)},\"type\":${modelJson(ty)},\"columns\":${jsonColumns(cols)}}")
+        }
+    }
+    return "{\"name\":${modelJson(service)},\"tables\":[${modelItems(tables)}],\"publications\":[${modelItems(publications)}],\"replicas\":[${modelItems(replicas)}]}"
+}
+
+// The entries sorted by their key, each without it (the text after its
+// last key part, which holds no NUL).
+fun modelItems(entries: List<String>): String = entries.sorted().map { e ->
+    let at = e.lastIndexOf("\u{0}")
+    if at == null then e else e.__slice(at.byte + 1, e.byteCount)
+}.join(",")

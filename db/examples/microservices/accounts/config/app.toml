@@ -1,0 +1,12 @@
+# The accounts service.
+port = 5541
+data = "target/data/accounts"
+
+# Step 1 of 3: the databases this one publishes to, each with the
+# password its subscriber proves it is that database with. A name here
+# is the name `to` uses, and the role the subscriber connects as.
+[subscribers.billing]
+password = "${env:BILLING_SYNC_PASSWORD:billing-demo}"
+
+[subscribers.shipping]
+password = "${env:SHIPPING_SYNC_PASSWORD:shipping-demo}"
