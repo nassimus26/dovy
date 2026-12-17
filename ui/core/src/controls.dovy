@@ -29,6 +29,12 @@ internal class ControlProps(
     internal var step: f64 = 0
     internal var fixed: f64 = 0
     internal var onClick: (() -> Unit)? = null
+    // A select or menu button: whether its popup is open, and its options.
+    internal var popupOpen: State<Bool>? = null
+    internal var options: List<String> = []
+    // A menu item: chosen in its select, and the keys shown at its end.
+    internal var checkedItem: Bool = false
+    internal var hint: String = ""
 }
 
 // Emits a control of `style` at the cursor, its record made or updated.
@@ -166,6 +172,10 @@ extend Window {
         C_RADIO    -> Role.Radio
         C_PROGRESS -> Role.ProgressBar
         C_TAB      -> Role.Tab
+        C_SELECT   -> Role.ComboBox
+        C_MENU_BUTTON -> Role.Button
+        C_MENU_ITEM -> Role.MenuItem
+        C_DIVIDER  -> Role.Separator
         else       -> Role.Link
     }
 
@@ -241,9 +251,15 @@ extend Window {
             f.value = not f.peek()
         } else if p.style == C_RADIO or p.style == C_TAB {
             (p.choice ?? return).value = p.index
-        } else if p.style == C_LINK {
+        } else if p.style == C_LINK or p.style == C_MENU_ITEM {
             let action = p.onClick ?? return
             inWindow(action)
+        } else if p.style == C_SELECT or p.style == C_MENU_BUTTON {
+            if p.popupOpen?.peek() ?? false {
+                openStateOf(self, p).value = false
+            } else {
+                self.openPopupOf(e)
+            }
         }
     }
 
@@ -258,6 +274,9 @@ extend Window {
                 activateControl(e)
                 return true
             }
+        }
+        if p.style >= C_SELECT {
+            return self.popupKey(e, p, k, false)
         }
         if p.style == C_LINK and k == Key.Enter {
             activateControl(e)
@@ -307,6 +326,9 @@ extend Window {
 
     internal fun measureControl(e: u32, c: Constraints): Size {
         let p = controls.get(arena.props[Int(e)])
+        if p.style >= C_SELECT {
+            return self.measurePopupControl(p, c)
+        }
         let s = textSize(p.label, 14, INF)
         return match p.style {
             C_SWITCH   -> Size(c.clampW(40 + 10 + s.w), c.clampH(max(24, s.h)))
@@ -325,7 +347,9 @@ extend Window {
         let ink = if enabled then pal.ink else pal.muted
         let label = labelOf(e) ?? p.label
         let textY = b.y + ((b.h - 17.5) / 2).floor()
-        if p.style == C_SWITCH {
+        if p.style >= C_SELECT {
+            self.paintPopupControl(e, p, b, &ops)
+        } else if p.style == C_SWITCH {
             let on = controlChecked(e) ?? false
             let track = Rect(b.x, b.y + ((b.h - 22) / 2).floor(), 40, 22)
             ops.add(Op.Round(track, 11, if on and enabled then pal.accent else pal.line))

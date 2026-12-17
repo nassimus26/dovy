@@ -34,6 +34,15 @@ extend Window {
         match event {
             PointerDown(x, y)  -> {
                 let t = self.targetAt(x, y)
+                // A click outside the open popups closes them, and does
+                // nothing else; on a popup's own control it toggles it.
+                if not openPopups().isEmpty and popupAt(x, y) == 0 {
+                    let owner = t != 0 and arena.kind[Int(t)] == K_CONTROL and controls.get(arena.props[Int(t)]).style >= C_SELECT
+                    if not owner {
+                        dismissPopups()
+                        return
+                    }
+                }
                 pressed = t
                 if t != 0 {
                     if isFocusable(t) {
@@ -49,6 +58,7 @@ extend Window {
                 let over = self.targetAt(x, y)
                 if over != hovered {
                     hovered = over
+                    hoverSince = clock
                     repaints += 1
                 }
                 if pressed != 0 {
@@ -110,7 +120,8 @@ extend Window {
     /// The element a pointer at (x, y) acts on: the innermost element
     /// there that takes focus or presses, or 0.
     pub fun targetAt(x: f32, y: f32): u32 {
-        var c = self.hitAt(root, x, y)
+        let pop = popupAt(x, y)
+        var c = if pop != 0 then self.hitAt(pop, x, y) else self.hitAt(root, x, y)
         while c != 0 {
             let k = arena.kind[Int(c)]
             if isFocusable(c) or k == K_BUTTON or k == K_CHECK or k == K_CONTROL {

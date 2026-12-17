@@ -42,6 +42,7 @@ pub class AppWindow(internal var ui: Window) {
     pub var scale: f32 = 1
     internal var lastBlink: Instant = Instant.now()
     internal var caretShown: Bool = true
+    internal var lastTick: Instant = Instant.now()
     /// False once the person closed the window.
     pub var open: Bool = true
     /// How many frames were put on the screen.
@@ -67,6 +68,11 @@ pub class AppWindow(internal var ui: Window) {
             }
         }
         if open {
+            // The window's clock follows real time, at most 100 ms a step.
+            let now = Instant.now()
+            let step = now - lastTick
+            lastTick = now
+            ui.tick(if step > 100ms then 100ms else step)
             ui.settle()
             // The caret blinks: shown for 530 ms, hidden for 530 ms.
             let since = Instant.now() - lastBlink

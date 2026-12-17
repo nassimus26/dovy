@@ -25,6 +25,7 @@ internal const K_DIALOG: u16 = 17
 internal const K_LAZY: u16 = 18
 internal const K_LAZY_ITEM: u16 = 19
 internal const K_CONTROL: u16 = 20
+internal const K_POPUP: u16 = 21
 
 internal fun kindName(k: u16): String = match k {
     K_ROOT      -> "Window"
@@ -47,6 +48,7 @@ internal fun kindName(k: u16): String = match k {
     K_LAZY      -> "Lazy"
     K_LAZY_ITEM -> "LazyItem"
     K_CONTROL   -> "Control"
+    K_POPUP     -> "Popup"
     else        -> "?"
 }
 

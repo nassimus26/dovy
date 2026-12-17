@@ -36,6 +36,9 @@ pub enum Role {
     Tab
     TabPanel
     Link
+    ComboBox
+    MenuItem
+    Separator
 }
 
 /// Whether a role is a composite control: one Tab stop with arrows inside
@@ -73,6 +76,7 @@ internal enum ModItem {
     Border(width: f32, c: Color?)
     Elevation(v: f32)
     Ink(c: Color)
+    Tooltip(text: String)
 }
 
 /// Styling, identity, focus and semantics of an element.
@@ -91,6 +95,10 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
         Modifier([ModItem.Padding(all.v, all.v, all.v, all.v)])
     pub static fun paddingXY(horizontal: Dp, vertical: Dp): Modifier =
         Modifier([ModItem.Padding(horizontal.v, vertical.v, horizontal.v, vertical.v)])
+    /// Padding on each edge on its own; `start` and `end` follow the
+    /// reading direction.
+    pub static fun paddingEdges(start: Dp = Dp(0), top: Dp = Dp(0), end: Dp = Dp(0), bottom: Dp = Dp(0)): Modifier =
+        Modifier([ModItem.Padding(start.v, top.v, end.v, bottom.v)])
     pub static fun width(v: Dp): Modifier = Modifier([ModItem.Width(v.v)])
     pub static fun height(v: Dp): Modifier = Modifier([ModItem.Height(v.v)])
     pub static fun size(w: Dp, h: Dp): Modifier =
@@ -129,6 +137,11 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier> {
         Modifier([ModItem.Border(width.v, color)])
     /// Lifts the element above what is behind it with a soft shadow.
     pub static fun elevation(v: Dp): Modifier = Modifier([ModItem.Elevation(v.v)])
+    /// A tooltip: `text` shown under the element when the pointer rests
+    /// on it half a second, or when the keyboard focuses it; read by
+    /// assistive technology as the element's description, and found with
+    /// `byTooltip`.
+    pub static fun tooltip(text: String): Modifier = Modifier([ModItem.Tooltip(text)])
     /// The colour of text inside the element.
     pub static fun ink(c: Color): Modifier = Modifier([ModItem.Ink(c)])
 
@@ -163,6 +176,7 @@ internal value Mods(
     border: Color? = null,
     elevation: f32 = 0,
     ink: Color? = null,
+    tooltip: String? = null,
 )
 
 internal fun layoutCallback(m: Modifier): ((Rect) -> Unit)? {
@@ -248,6 +262,9 @@ internal fun resolveMods(m: Modifier): Mods {
             }
             Ink(c)               -> {
                 r.ink = c
+            }
+            Tooltip(t)           -> {
+                r.tooltip = t
             }
         }
     }

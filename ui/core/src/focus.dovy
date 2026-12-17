@@ -644,6 +644,9 @@ extend Window {
                 }
             }
             Key.Escape -> {
+                if dismissPopups() {
+                    return
+                }
                 let traps = openTraps()
                 if not traps.isEmpty {
                     let d = traps[traps.count - 1]

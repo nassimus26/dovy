@@ -45,7 +45,8 @@ extend Window {
             ops.add(Op.Fill(Rect(0, 0, width, height), pal.scrim))
             self.paint(d, &ops)
         }
-        if focusedEl != 0 and keyboardModality {
+        self.paintOverlays(&ops)
+        if focusedEl != 0 and keyboardModality and roleOf(focusedEl) != Role.MenuItem {
             let b = boundsOf(focusedEl)
             let r = themeNow().radius
             ops.add(Op.RoundStroke(Rect(b.x - 3, b.y - 3, b.w + 6, b.h + 6), r + 3, pal.ring, 2))
@@ -141,7 +142,7 @@ extend Window {
         }
         var c = arena.first[Int(e)]
         while c != 0 {
-            if arena.kind[Int(c)] != K_DIALOG {
+            if arena.kind[Int(c)] != K_DIALOG and arena.kind[Int(c)] != K_POPUP {
                 self.paint(c, &ops)
             }
             c = arena.next[Int(c)]

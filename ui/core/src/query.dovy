@@ -17,6 +17,7 @@ internal enum Cond {
     Inside(outer: Finder)
     Containing(inner: Finder)
     Kind(kind: u16)
+    Tooltip(text: String)
 }
 
 /// What a query looks for; `a + b` finds what matches both.
@@ -138,7 +139,8 @@ extend Window {
     internal fun textOf(e: u32): String? = match arena.kind[Int(e)] {
         K_CONTROL -> {
             let p = controls.get(arena.props[Int(e)])
-            if p.style == C_LINK or p.style == C_TAB then p.label else null
+            let c = p.choice?.peek() ?? -1
+            if p.style == C_LINK or p.style == C_TAB or p.style == C_MENU_ITEM then p.label else if p.style == C_SELECT and c >= 0 and c < p.options.count then p.options[c] else null
         }
         K_TEXT    -> texts.get(arena.props[Int(e)]).text
         K_BUTTON  -> buttons.get(arena.props[Int(e)]).label
@@ -253,6 +255,7 @@ extend Window {
         }
         Containing(inner) -> findIn(e, inner).count > 0
         Kind(k)           -> arena.kind[Int(e)] == k
+        Tooltip(t)        -> tooltipOf(e) == t
     }
 
     // Whether `e` is one of the elements a component named `name` emits

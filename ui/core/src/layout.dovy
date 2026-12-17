@@ -25,6 +25,7 @@ extend Window {
             arena.x[Int(d)] = (width - s.w) / 2 - p.x
             arena.y[Int(d)] = (height - s.h) / 2 - p.y
         }
+        self.layoutPopups()
     }
 
     // The children that take part in layout, with focus groups opened.
@@ -32,7 +33,7 @@ extend Window {
         var out: List<u32> = []
         var c = arena.first[Int(e)]
         while c != 0 {
-            if arena.kind[Int(c)] == K_DIALOG {
+            if arena.kind[Int(c)] == K_DIALOG or arena.kind[Int(c)] == K_POPUP {
                 // Laid out over the window, not in its parent's flow.
             } else if arena.kind[Int(c)] == K_GROUP {
                 for k in layoutKids(c) {

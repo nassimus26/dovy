@@ -58,6 +58,12 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal let groups: Slab<GroupProps> = Slab<GroupProps>()
     internal let adaptives: Slab<AdaptiveProps> = Slab<AdaptiveProps>()
     internal let dialogs: Slab<DialogProps> = Slab<DialogProps>()
+    internal let popups: Slab<PopupProps> = Slab<PopupProps>()
+    // While a menu's content runs: how to close it, for its items.
+    internal var menuClosers: List<() -> Unit> = []
+    internal var toastList: List<Toast> = []
+    // When the pointer came over `hovered`, on the window's clock.
+    internal var hoverSince: Int = 0
     internal let lazies: Slab<LazyProps> = Slab<LazyProps>()
     // Lazy items being built, and the keyed slots made inside them, which
     // outlive their item's recycling (30.10).
@@ -370,6 +376,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
                 adaptives.drop(p)
             }
             K_LAZY     -> lazies.drop(p)
+            K_POPUP    -> popups.drop(p)
             K_DIALOG   -> {
                 dialogs.drop(p)
                 let opener = trapOpeners[e] ?? 0
@@ -787,6 +794,19 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// pointer over another element, the caret blinking. A shell draws
     /// again when it moved.
     pub get paintCount: Int = frames + repaints
+
+    /// Moves the window's clock by `d`, the real time since the last
+    /// call, for a shell: animations, tooltips and toasts follow it.
+    pub fun tick(d: Duration) {
+        if d.nanos > 0 {
+            let before = toastList.count
+            self.advance(d)
+            toastList = toastList.filter { it.until > clock }
+            if toastList.count != before or hovered != 0 {
+                repaints += 1
+            }
+        }
+    }
 
     /// Shows or hides the caret of the focused text field; a shell blinks
     /// it about twice a second.
