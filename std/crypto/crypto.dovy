@@ -35,6 +35,9 @@ pub enum CryptoErrorKind {
 }
 
 pub value CryptoError(pub kind: CryptoErrorKind, pub detail: String) : Error {
+    // The kind by name, for `@Retry(on = [...])`.
+    override get kindName: String = "$kind"
+
     pub get message: String = match kind {
         CryptoErrorKind.Invalid -> "invalid: $detail"
         CryptoErrorKind.Unsupported -> "not supported: $detail"

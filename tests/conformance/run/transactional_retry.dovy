@@ -4,6 +4,7 @@
 // `@Retry` with `@Transactional` (chapter 24.6): a transient error (a
 // conflict) runs the whole transaction again, a new one each time, so a
 // failed attempt leaves nothing behind; other errors are not retried.
+// `on` names the kinds of error retried instead, by `kindName`.
 
 import sql
 import sql.{Migration, DbError, DbErrorKind}
@@ -25,6 +26,24 @@ class Shop(db: sql.Database) {
         return Ok(sql.number(db, "select left from stock where id = 1", [])?)
     }
 
+    // Retries the kinds named, transient or not, and only those.
+    @Retry(times = 3, delay = 1ms, on = ["Constraint"])
+    @Transactional
+    pub fun insist(): Result<Int> {
+        attempts += 1
+        if attempts < 3 {
+            return Err(DbError(DbErrorKind.Constraint, "not yet"))
+        }
+        return Ok(attempts)
+    }
+
+    @Retry(times = 3, delay = 1ms, on = ["Constraint"])
+    @Transactional
+    pub fun conflictNotNamed(): Result<Int> {
+        attempts += 1
+        return Err(DbError(DbErrorKind.Conflict, "a conflict, not named"))
+    }
+
     @Retry(times = 3, delay = 1ms)
     @Transactional
     pub fun refuse(): Result<Int> {
@@ -41,6 +60,11 @@ fun main(): Result<Unit> {
     print(shop.attempts)
     shop.attempts = 0
     print(shop.refuse().ok() == null)
+    print(shop.attempts)
+    shop.attempts = 0
+    print(shop.insist()?)
+    shop.attempts = 0
+    print(shop.conflictNotNamed().ok() == null)
     print(shop.attempts)
     // A test makes writes conflict: the retry runs the transaction again.
     shop.attempts = 5

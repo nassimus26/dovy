@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Composite keys (chapter 24.6): `@Id` on an `@Embedded` value makes the
+// key composite, one column per field of the value, and `Crud<T, K>`'s
+// `K` is that value: every method that takes a key reads and writes by
+// all its columns, a `@Version` is checked against them, and derived
+// queries name the key's columns like any embedded field's.
+
+import sql
+import sql.{Crud, Migration}
+
+value LineKey(orderId: Int, line: Int)
+
+@Table("lines")
+value OrderLine(@Id @Embedded key: LineKey, product: String, quantity: Int, @Version version: Int = 0)
+
+@Repository
+trait LineRepo : Crud<OrderLine, LineKey> {
+    fun findByKeyOrderId(orderId: Int): Result<List<OrderLine>>
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table lines (keyOrderId integer, keyLine integer, product text, quantity integer, version integer, primary key (keyOrderId, keyLine))")])?
+    let lines: any LineRepo = LineRepoImpl(db)
+    lines.insert(OrderLine(LineKey(1, 1), "pen", 2))?
+    lines.insert(OrderLine(LineKey(1, 2), "ink", 1))?
+    lines.insert(OrderLine(LineKey(2, 1), "pen", 5))?
+    // The same order and line again: the key is taken.
+    print(lines.insert(OrderLine(LineKey(1, 2), "pad", 1)).ok() == null)
+    print((lines.get(LineKey(1, 2))?).product)
+    print(lines.find(LineKey(2, 2))? == null)
+    print(lines.exists(LineKey(2, 1))?)
+    print((lines.findByKeyOrderId(1)?).map { it.key.line })
+    print((lines.all()?).map { "${it.key.orderId}/${it.key.line}" })
+
+    // An update writes by the whole key and checks the version.
+    let pen = lines.get(LineKey(1, 1))?
+    lines.update(pen.copy(quantity = 3))?
+    print((lines.get(LineKey(1, 1))?).quantity)
+    print(lines.update(pen.copy(quantity = 9)).ok() == null)
+    let saved = lines.save(OrderLine(LineKey(3, 1), "pad", 1))?
+    print(saved.key)
+
+    // Deletes by the whole key: the other line of the order stays.
+    print(lines.delete(LineKey(1, 2))?)
+    print(lines.delete(LineKey(1, 2))?)
+    print(lines.deleteAll([LineKey(2, 1), LineKey(3, 1), LineKey(9, 9)])?)
+    print(lines.remove(lines.get(LineKey(1, 1))?)?)
+    print(lines.count()?)
+    return Ok(())
+}
