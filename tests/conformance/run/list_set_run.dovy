@@ -1,0 +1,24 @@
+fun main() {
+    var a: List<f32> = [f32(1), f32(2), f32(3), f32(4), f32(5)]
+    let b: List<f32> = [f32(9), f32(8), f32(7)]
+    a.__setRun(1, b, 0, 3)
+    print(a)
+    let shared = a
+    a.__setRun(0, b, 2, 1)
+    print(a)
+    print(shared)
+    var s: List<String> = ["a", "b", "c"]
+    s.__setRun(0, ["x", "y"], 0, 2)
+    print(s)
+    var ints = [1, 2, 3]
+    ints.__setRun(2, [7], 0, 0)
+    print(ints)
+    var big = List<f64>()
+    big.__addUnset(1000, 0.0)
+    var src = List<f64>()
+    for i in 0..<600 {
+        src.add(Float(i))
+    }
+    big.__setRun(400, src, 0, 600)
+    print("${big[400]} ${big[999]} ${big.count}")
+}

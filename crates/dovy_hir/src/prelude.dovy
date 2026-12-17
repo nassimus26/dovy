@@ -244,6 +244,30 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         __addCopies(filler, n)
     }
 
+    // The `n` elements of `from` from `start` over the elements from `at`,
+    // in one copy of memory. For numbers only, in range (`__setRun`).
+    internal mut fun copyRunRaw(at: Int, from: List<T>, start: Int, n: Int): Unit = intrinsic()
+
+    /// The elements `at..<at + n` replaced by those of `from` from
+    /// `start`, in order: one copy of memory for numbers and `Bool`, as
+    /// the tensors of `std/tensor` need to put parts together. Fails
+    /// unless all of them exist on both sides.
+    pub mut fun __setRun(at: Int, from: List<T>, start: Int, n: Int) {
+        if n <= 0 {
+            return
+        }
+        if at < 0 or start < 0 or at + n > count or start + n > from.count {
+            fail("__setRun: elements ${at}..<${at + n} of ${count} from ${start}..<${start + n} of ${from.count}")
+        }
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+            copyRunRaw(at, from, start, n)
+            return
+        }
+        for i in 0..<n {
+            set(at + i, from.get(start + i))
+        }
+    }
+
     /// Adds every element of `elements` at the end, in order.
     pub mut fun addAll(elements: List<T>) {
         for e in elements {
