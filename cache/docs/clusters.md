@@ -98,9 +98,14 @@ redis-py's Sentinel suite passes against it (53 tests); with redis-py's `Sentine
 
 `cache/core/src/sim_test.dovy` runs a three-node cluster inside one process on the simulated network and disks of `cluster.simulate`: messages dropped and delayed, writes torn by a crash. Two clients write while a node is cut off and healed; the node then crashes and a new node takes its place, and the cluster moves its replicas over; then another node crashes and restarts from what its disk kept. Every write a client was told succeeded must read back, the shared list must hold each value at most once and on every replica alike, and a run with the same seed must give the same result. Eight seeds run with the tests; 230 seeds ran clean on 2026-12-16. The runs found two bugs, fixed: a group's new log directory was not yet durable in its parent when a crash came, and a metadata leader that had never seen a dead node did not replace it.
 
+## A Redis replica of a Dovy-Cache node
+
+A stock Redis server (7.0 or later) can replicate a Dovy-Cache node that is not in a cluster: start it with `--replicaof HOST PORT`, or send it `REPLICAOF HOST PORT`. The node answers its `PSYNC` with `+FULLRESYNC`, an empty RDB file, then the whole keyspace as commands, database by database, and from then on every write, as Redis's own replication stream does. Writes whose result depends on the moment (`SPOP`, `INCRBYFLOAT`, relative expiry, scripts, stream IDs chosen by the server) reach the replica as the state they left, so the replica holds the same values; keys that expire or are evicted reach it as `DEL`. HyperLogLogs travel in Redis's dense format, so `PFCOUNT` agrees. `WAIT` counts the replicas that have acknowledged a write, and `ROLE` and `INFO replication` list them. Use it to keep a Redis replica beside Dovy-Cache, for backups with Redis's tools or to move a dataset back to Redis.
+
 ## Not yet
 
-- Replication to a stock Redis replica (`PSYNC`): Dovy-Cache's replicas are Dovy-Cache nodes.
+- A replica that reconnects starts again with a full copy: partial resynchronisation from the replica's last offset is not kept.
+- A node of a cluster refuses `PSYNC`: its replicas are Dovy-Cache nodes, through Raft.
 
 ---
 

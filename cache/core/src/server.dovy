@@ -688,6 +688,8 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
     var watched: List<Watched> = []
     var quitting = false
     var replyMode = 0
+    // The port a replica said it listens on (REPLCONF LISTENING-PORT).
+    var replicaPort = 0
     // Bytes the client sent while a blocking command waited.
     var early = Bytes.empty()
     let out = ByteBuffer()
@@ -1100,6 +1102,25 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
                 OK
             }
             "migrate" -> migrate(a)
+            "psync" | "sync" -> feedReplica(cmd == "psync")
+            "replconf" -> {
+                if a.count >= 2 and word(a[1]) == "LISTENING-PORT" and a.count >= 3 {
+                    replicaPort = parseInt(a[2]) ?? 0
+                }
+                // A replica's ACK gets no answer.
+                if a.count >= 2 and word(a[1]) == "ACK" {
+                    replyMode = 2
+                }
+                OK
+            }
+            "wait" -> {
+                if link != null or a.count != 3 {
+                    return run(a, cmd)
+                }
+                let n = parseInt(a[1]) ?? return notInteger()
+                let ms = parseInt(a[2]) ?? return notInteger()
+                waitReplicas(n, ms)
+            }
             "sentinel" -> sentinel(a)
             "role" -> {
                 let l = link
@@ -1539,6 +1560,102 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
             "PENDING-SCRIPTS" -> return Reply.Array([])
             else -> return err("unknown subcommand '${text(a[1])}'. Try SENTINEL HELP.")
         }
+    }
+
+    // A stock Redis replica asks for the data (PSYNC, or SYNC from old
+    // ones): it gets an empty RDB file, then every key as commands that
+    // make it again, then the effect of every write, until it leaves. It
+    // acknowledges with REPLCONF ACK, which WAIT counts.
+    fun feedReplica(psync: Bool): Reply {
+        if link != null {
+            return err("PSYNC is served by a single Dovy-Cache server: a cluster's replicas are its nodes, or --replica-only nodes")
+        }
+        if inMulti {
+            return err("Replica can't interact with the keyspace")
+        }
+        _ = flush()
+        let host = address.split(":").first ?? "127.0.0.1"
+        let (snapshot, offset) = store.startFeed(id, "$host:$replicaPort")
+        let rdb = emptyRdb()
+        let head = ByteBuffer()
+        if psync {
+            head.addText("+FULLRESYNC ${store.replId} $offset\r\n")
+        }
+        head.addText("\$${rdb.count}\r\n")
+        head.addBytes(rdb)
+        head.addBytes(snapshot)
+        var alive = wire.write(head.toBytes())
+        let arrived = Channel<Bytes>(capacity = 1024)
+        let stream = tcp
+        let reader = async {
+            while true {
+                let got = stream.read(65536).ok() ?? Bytes.empty()
+                if not arrived.trySend(got) or got.count == 0 {
+                    break
+                }
+            }
+        }
+        var buf = Bytes.empty()
+        var lastPing = nowMillis()
+        while alive {
+            let more = store.takeFeed(id) ?? break
+            if more.count > 0 {
+                alive = wire.write(more)
+            }
+            while true {
+                let got = arrived.tryReceive() ?? break
+                if got.count == 0 {
+                    alive = false
+                    break
+                }
+                buf = buf + got
+            }
+            // REPLCONF ACK <offset> from the replica.
+            var at = 0
+            while true {
+                match parseRequest(buf, at) {
+                    Command(args, next) -> {
+                        at = next
+                        if args.count >= 3 and word(args[0]) == "REPLCONF" and word(args[1]) == "ACK" {
+                            store.ackFeed(id, parseInt(args[2]) ?? 0)
+                        }
+                    }
+                    else -> break
+                }
+            }
+            buf = buf.drop(at)
+            // As a Redis primary, a PING every 10 s keeps the link seen.
+            if nowMillis() - lastPing >= 10000 {
+                store.pingFeed()
+                lastPing = nowMillis()
+            }
+            if more.count == 0 {
+                sleep(2ms)
+            }
+        }
+        reader.cancel()
+        store.stopFeed(id)
+        quitting = true
+        replyMode = 2
+        return OK
+    }
+
+    // WAIT numreplicas timeout: how many replicas acknowledged every write
+    // made before it, waiting up to `ms` (0: for ever) for `n` of them.
+    fun waitReplicas(n: Int, ms: Int): Reply {
+        let target = store.replOffset
+        if store.ackedAt(target) >= n or store.replicaStates().0.isEmpty {
+            return Reply.Integer(store.ackedAt(target))
+        }
+        store.askAcks()
+        let deadline = if ms > 0 { nowMillis() + ms } else { nowMillis() + 365 * 86400000 }
+        while nowMillis() < deadline {
+            if store.ackedAt(target) >= n {
+                break
+            }
+            sleep(5ms)
+        }
+        return Reply.Integer(store.ackedAt(target))
     }
 
     fun subscribeAll(a: List<Bytes>, kind: Int): Reply {
@@ -2925,7 +3042,7 @@ internal class Connection(internal id: Int, internal tcp: TcpStream, internal st
 
 // The commands a connection answers itself rather than the store.
 fun isConnectionCommand(cmd: String): Bool = match cmd {
-    "ping" | "quit" | "reset" | "monitor" | "select" | "hello" | "cluster" | "migrate" | "sentinel" | "role" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
+    "ping" | "quit" | "reset" | "monitor" | "select" | "hello" | "cluster" | "migrate" | "sentinel" | "role" | "psync" | "sync" | "replconf" | "wait" | "readonly" | "readwrite" | "asking" | "auth" | "acl" | "config" | "client" | "multi" | "discard" | "exec" | "watch" | "unwatch" -> true
     "subscribe" | "psubscribe" | "ssubscribe" | "unsubscribe" | "punsubscribe" | "sunsubscribe" | "publish" | "spublish" | "pubsub" -> true
     else -> false
 }
@@ -3054,3 +3171,15 @@ fun nodesOf(l: CacheLink, g: Int, leader: Int): List<Int> {
 // A TLS configuration from PEM text: the certificate chain, leaf first,
 // and its PKCS#8 private key (EC P-256 or P-384, RSA or Ed25519).
 pub fun tlsConfigFromPem(certificates: String, privateKey: String): Result<TlsServerConfig, String> = TlsServerConfig.fromPem(certificates, privateKey)
+
+// An RDB file with no keys: the replica then gets the keys as commands.
+// Version 9 (Redis 5 and later read it); a zero checksum is not checked.
+fun emptyRdb(): Bytes {
+    let out = ByteBuffer()
+    out.addText("REDIS0009")
+    out.add(u8(255))
+    for _ in 0..<8 {
+        out.add(u8(0))
+    }
+    return out.toBytes()
+}
