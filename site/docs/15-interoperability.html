@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Interoperability: Python, Rust and C · Dovy documentation</title>
+<title>Interoperability: Python, Rust, Go and C · Dovy documentation</title>
 <meta name="description" content="Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a…">
 <link rel="canonical" href="https://dovy.cc/docs/15-interoperability.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/docs/15-interoperability.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
-<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Interoperability: Python, Rust and C">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy documentation, Interoperability: Python, Rust, Go and C">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
-<meta property="og:title" content="Interoperability: Python, Rust and C · Dovy documentation">
+<meta property="og:title" content="Interoperability: Python, Rust, Go and C · Dovy documentation">
 <meta property="og:description" content="Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a…">
 <meta property="og:url" content="https://dovy.cc/docs/15-interoperability.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
@@ -21,7 +21,7 @@
   "@context": "https://schema.org",
   "@graph": [{
   "@type": "TechArticle",
-  "headline": "Interoperability: Python, Rust and C",
+  "headline": "Interoperability: Python, Rust, Go and C",
   "description": "Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one import uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a…",
   "url": "https://dovy.cc/docs/15-interoperability.html",
   "inLanguage": "en",
@@ -30,7 +30,7 @@
   "about": {"@type": "ComputerLanguage", "name": "Dovy", "url": "https://dovy.cc/"}
   }, {
   "@type": "BreadcrumbList",
-  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Interoperability: Python, Rust and C", "item": "https://dovy.cc/docs/15-interoperability.html"}]
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Documentation", "item": "https://dovy.cc/docs/index.html"}, {"@type": "ListItem", "position": 3, "name": "Interoperability: Python, Rust, Go and C", "item": "https://dovy.cc/docs/15-interoperability.html"}]
   }]
 }
 </script>
@@ -88,7 +88,7 @@
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
 <li><a href="14-testing.html">Testing</a></li>
-<li><a href="15-interoperability.html" aria-current="page">Interoperability: Python, Rust and C</a></li>
+<li><a href="15-interoperability.html" aria-current="page">Interoperability: Python, Rust, Go and C</a></li>
 <li><a href="23-data-science-libraries.html">Data science libraries</a></li>
 <li><a href="16-distributed-systems.html">Distributed systems</a></li>
 <li><a href="17-security.html">Security and cryptography</a></li>
@@ -114,10 +114,10 @@
 <main class="doc">
 <header class="hero-card">
 <p class="crumb"><a href="index.html">Documentation</a></p>
-<h1>Interoperability: Python, Rust and C</h1>
-<p class="hero-lead">Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one <code>import</code> uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program; Rust crates are added by name and called safely, with no C layer written by anyone. Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or <code>learn</code> for scikit-learn, the program gets the native one by itself. Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.</p>
+<h1>Interoperability: Python, Rust, Go and C</h1>
+<p class="hero-lead">Dovy works with the code that already exists, and a library of another language is as easy to use as a Dovy package: one command adds it, one <code>import</code> uses it, with types the compiler checks. C libraries are called directly, with no glue code; Python modules are imported like Dovy packages, with a pinned interpreter shipped with the program; Rust crates are added by name and called safely, with no C layer written by anyone; Go packages are imported by their path and compiled into the program by the Go toolchain. Where Dovy has its own rewrite of a library, such as its deep-learning stack for PyTorch or <code>learn</code> for scikit-learn, the program gets the native one by itself. Dovy code can also be exported: as a Python extension module, or as C functions that C, C++, Rust or Go call.</p>
 </header>
-<p>This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling Rust, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.</p>
+<p>This guide covers choosing a bridge, calling Python, Python dependencies and threads, writing Python modules in Dovy, moving Python code to Dovy, calling C (functions, headers, structs, callbacks, memory), calling Rust, calling Go and Go calling Dovy, native Dovy libraries, and the pitfalls of each, with complete programs. The C programs are part of the compiler's test suite and print what is shown. The Python programs need a Python interpreter, so they are shown with the output of a run with CPython 3.12 and are checked by the interop tests.</p>
 <h2 id="choosing-a-bridge">Choosing a bridge</h2>
 <div class="table"><table>
 <tr><th>You have</th><th>Use</th><th>Cost per call</th></tr>
@@ -125,9 +125,11 @@
 <tr><td>A Rust crate</td><td><code>dovy add --rust serde_json</code>, then <code>import rust "serde_json"</code></td><td>A direct call, inlined in release builds</td></tr>
 <tr><td>A library Dovy has rewritten (PyTorch, scikit-learn, psycopg, <code>requests</code>, Rust's <code>regex</code>)</td><td>The same <code>dovy add</code> and <code>import</code>: the native Dovy library is used</td><td>None: it is Dovy code</td></tr>
 <tr><td>Python code you own and want faster or typed</td><td><code>dovy migrate --from python</code>, function by function</td><td>None once moved</td></tr>
+<tr><td>A Go package or module</td><td><code>dovy add --go github.com/google/uuid</code>, then <code>import go "github.com/google/uuid"</code>; Go's standard library needs no <code>add</code></td><td>A cgo call: tens of nanoseconds; strings and slices copied</td></tr>
 <tr><td>A C library, or a system API</td><td><code>dovy add --c sqlite3</code>, then <code>import c "sqlite3.h"</code>, or <code>@Foreign</code> declarations</td><td>A direct call, as from C</td></tr>
 <tr><td>Dovy code that Python programs should use</td><td>A library with <code>[lib] type = "python"</code> and <code>@Export</code></td><td>A Python call into native code</td></tr>
-<tr><td>Dovy code that C, C++, Rust or Go should call</td><td><code>@Export("name")</code> with C types</td><td>A direct call</td></tr>
+<tr><td>Dovy code that C, C++ or Rust should call</td><td><code>@Export("name")</code> with C types</td><td>A direct call</td></tr>
+<tr><td>Dovy code that Go should call</td><td>A C library with <code>[lib] go = "example.com/name"</code>: a Go package is written beside it</td><td>A cgo call</td></tr>
 <tr><td>A Java library (planned, Phase 6)</td><td><code>[java-dependencies]</code>, then <code>import java "org.apache.pdfbox.pdmodel"</code></td><td>A native call: the jar is compiled ahead of time by GraalVM Native Image, with no JVM; a JNI call into a JVM inside the program only for libraries Native Image cannot compile</td></tr>
 <tr><td>Dovy code that Java or Kotlin should call (planned, Phase 7)</td><td>A library with <code>[lib] type = "java"</code> and <code>@Export</code>: a jar over Java's Foreign Function and Memory API (<a href="https://github.com/nassimus26/dovy/blob/main/spec/15-interop.md#155-java">15.5</a>)</td><td>A direct native call from the JVM</td></tr>
 </table></div>
@@ -511,6 +513,75 @@ serde_json = "1.0"
 tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }</code></pre></div>
 <p>Every crate of the graph is pinned in <code>dovy.lock</code>, built for every target the project builds for, WebAssembly included, with build scripts and procedural macros run in a sandbox without network.</p>
+<h2 id="calling-go">Calling Go</h2>
+<p><code>import go "path"</code> binds a Go package. Go's standard library needs nothing more; any other module goes in <code>[go-dependencies]</code>, added with <code>dovy add --go</code>. <code>dovy</code> drives the installed Go toolchain (1.21 or newer): it compiles every Go package the program imports into one cgo archive linked into the executable, reads each package's API from Go's export data, and writes typed bindings into <code>target/</code>, so there is no cgo, C or header to write. <a href="../tutorials/15-calling-go.html">Calling Go</a> is the tutorial, with programs its test runs.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import go "strings"
+import go "strconv"
+import go "net/url"
+
+fun main() {
+    print(strings.Repeat("ab", 3))
+    print(strings.Split("a,b,c", ","))
+    match strconv.ParseFloat("2.5e3", 64) {
+        Ok(x) -&gt; print(x)
+        Err(e) -&gt; print(e.message)
+    }
+    match url.Parse("https://dovy.cc/docs?page=2") {
+        Ok(u) -&gt; print("${u?.Host()} ${u?.Query()?.Get("page")}")
+        Err(e) -&gt; print(e.message)
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+ababab
+[a, b, c]
+2500
+dovy.cc 2</div></div>
+<p>How Go's types arrive:</p>
+<div class="table"><table>
+<tr><th>Go</th><th>Dovy</th></tr>
+<tr><td><code>int</code>, <code>int64</code>, <code>float64</code>, <code>bool</code>, <code>uint8</code> ...</td><td><code>Int</code>, <code>Int</code>, <code>f64</code>, <code>Bool</code>, <code>u8</code> ...; <code>uint</code> is <code>u64</code>, <code>rune</code> is <code>Char</code></td></tr>
+<tr><td><code>string</code>, <code>[]byte</code></td><td><code>String</code>, <code>Bytes</code>, copied</td></tr>
+<tr><td><code>[]T</code>, <code>map[K]V</code> of those</td><td><code>List&lt;T&gt;</code>, <code>Map&lt;K, V&gt;</code>, copied</td></tr>
+<tr><td><code>func F() (T, error)</code></td><td><code>fun F(): Result&lt;T, golang.GoError&gt;</code>; the error's <code>message</code>, its Go <code>type</code> and the error itself as <code>value</code></td></tr>
+<tr><td>Several results</td><td>A tuple</td></tr>
+<tr><td><code>context.Context</code> first</td><td>Left out: <code>context.Background()</code> is passed</td></tr>
+<tr><td><code>...T</code></td><td><code>List&lt;T&gt;</code></td></tr>
+<tr><td>Structs, pointers, interfaces, channels, funcs</td><td>A class holding the Go value (<code>url.URL</code>, <code>strings.Builder</code>), nullable where Go allows <code>nil</code></td></tr>
+</table></div>
+<ul>
+<li><strong>Go values stay in Go.</strong> A handle class holds a <code>cgo.Handle</code>, so Go's collector keeps the value while Dovy holds it, and frees it when the Dovy object goes away or <code>close()</code> is called. Methods are methods, struct fields have getters and setters (<code>u.Host()</code>, <code>u.setHost("x")</code>), <code>T.zero()</code> makes a zero value, and printing one prints what <code>fmt.Print</code> prints.</li>
+<li><strong>Errors and panics.</strong> An <code>error</code> result is a <code>Result</code>, so <code>?</code> passes it on and <code>errors.Is(e.value, io.EOF())</code> works. A panic, a nil dereference included, fails the calling fiber with <code>Go panic: ...</code> and Go's stack; <code>catchFailure</code> catches it.</li>
+<li><strong>Fibers.</strong> A Go call is a foreign call: it pins its fiber for the call and runs on the carrier's C stack, and a long call gets a replacement carrier, so many fibers call Go in parallel. All Go code of a program shares one Go runtime.</li>
+<li><strong>What is left out.</strong> Generic functions and types, and functions taking callbacks, are not bound yet; the end of each generated binding lists what was left out and why.</li>
+</ul>
+<h3 id="go-dependencies">Go dependencies</h3>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[go]
+version = "1.23.4"                                 # optional: pins the Go release, which Go fetches by itself
+
+[go-dependencies]
+"github.com/google/uuid" = "v1.6.0"                # from the Go module proxy
+"example.com/geom"       = { path = "go/geom" }    # a module of the project</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --go github.com/google/uuid
+Added go github.com/google/uuid v1.6.0
+  use  import go "github.com/google/uuid"</code></pre></div>
+<p><code>dovy add --go &lt;package&gt;[@version]</code> finds the module holding the package and writes its version; <code>--path</code> adds a local module. Checksums go into <code>dovy-go.sum</code> beside <code>dovy.toml</code>: commit it, and a module that changed on its server fails the build. A build that changes no Go file, module or Go version does not run Go at all.</p>
+<h3 id="go-calling-dovy">Go calling Dovy</h3>
+<p>A Dovy C library with a Go module path also writes a Go package:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[lib]
+type = "c"
+go = "example.com/mathlib"</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="go">package main
+
+import (
+	"fmt"
+
+	"example.com/mathlib"
+)
+
+func main() {
+	fmt.Println(mathlib.Add(40, 2))       // an @Export("mathlib_add") Dovy function
+	fmt.Println(mathlib.Greet("Gopher"))  // strings are converted, and freed
+}</code></pre></div>
+<p>The Go program's <code>go.mod</code> requires <code>example.com/mathlib</code> with a <code>replace</code> to the <code>go/mathlib</code> folder <code>dovy build</code> wrote. Calls may come from any goroutine; each runs on a fiber of Dovy's pool.</p>
 <h2 id="native-dovy-libraries-first">Native Dovy libraries first</h2>
 <p>Dovy rewrites in Dovy the libraries its users rely on most, and a program gets the rewrite without asking for it:</p>
 <div class="table"><table>
@@ -537,6 +608,8 @@ geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }</code></pre><
 <li><strong>Python is single-threaded by default.</strong> Heavy work in Python serializes your fibers on its lock; move hot loops to Dovy, or use a free-threaded build.</li>
 <li><strong>Versions.</strong> Pin the Python version and the packages in <code>dovy.toml</code>; error messages and behaviour change between versions (<code>math.sqrt(-1.0)</code> says "math domain error" before 3.14 and "expected a nonnegative input" since).</li>
 <li><strong>Rust types that are not <code>Send</code></strong> stay on the fiber that made them: the compiler refuses to store one in a <code>shared</code> object or pass it to another fiber.</li>
+<li><strong>Go values are handles.</strong> A Go struct you get is a handle to Go's copy: setting a field changes Go's value, and two handles to one pointer see the same struct. Strings, slices and maps are copies, so a Go function that fills a <code>[]byte</code> you pass fills a copy.</li>
+<li><strong>Go needs a C toolchain.</strong> cgo compiles with the C compiler <code>dovy</code> links with; Windows with the MSVC tools cannot link Go's archives, so use a <code>windows-gnu</code> target there.</li>
 <li><strong>Shipping.</strong> A release build ships the pinned interpreter and packages next to the executable; test the release build on a machine without Python before you ship.</li>
 </ul>
 <aside class="licence" aria-label="Licence">
@@ -553,6 +626,7 @@ geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }</code></pre><
 <li><a href="#moving-python-code-to-dovy">Moving Python code to Dovy</a></li>
 <li><a href="#calling-c">Calling C</a></li>
 <li><a href="#calling-rust">Calling Rust</a></li>
+<li><a href="#calling-go">Calling Go</a></li>
 <li><a href="#native-dovy-libraries-first">Native Dovy libraries first</a></li>
 <li><a href="#pitfalls">Pitfalls</a></li>
 </ul>

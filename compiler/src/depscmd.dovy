@@ -4,10 +4,10 @@
 // `dovyc add`, `remove`, `outdated`, `vendor` and `cache clean`, as the
 // commands of `dovy` (chapter 12.4): the work is in driver/deps.dovy.
 
-import driver.{addDependency, cacheClean, outdatedReport, removeDependency, searchRegistry, vendorProject, AddRequest, publishProject, releaseProject}
+import driver.{addDependency, cacheClean, outdatedReport, removeDependency, removeGoDependency, searchRegistry, vendorProject, AddRequest, publishProject, releaseProject}
 import fs
 
-const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--offline]"
+const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go] [--offline]"
 
 // Say what a command did on standard error, or why it failed: the exit
 // status.
@@ -47,6 +47,8 @@ internal fun addCommand(args: List<String>): Int {
             a.dev = true
         } else if name == "--optional" {
             a.optional = true
+        } else if name == "--go" {
+            a.go = true
         } else if name == "--offline" {
             offline = true
         } else if ["--name", "--branch", "--rev", "--tag", "--dir", "--registry", "--path", "--features"].contains(name) {
@@ -96,6 +98,9 @@ internal fun addCommand(args: List<String>): Int {
     if a.path != null and (a.repo != null or picks > 0 or a.dir != null) {
         return misused("--path names a local package; it goes with no repository, --branch, --rev, --tag or --dir", ADD_USAGE)
     }
+    if a.go and (picks > 0 or a.dir != null or a.registry != null or a.dev or a.optional or a.name != null) {
+        return misused("--go adds a Go module; it goes with a module path or --path only", ADD_USAGE)
+    }
     if a.optional and a.dev {
         return misused("--optional is for [dependencies]; it goes with no --dev", ADD_USAGE)
     }
@@ -107,10 +112,13 @@ internal fun addCommand(args: List<String>): Int {
 internal fun dependencyCommand(args: List<String>): Int {
     let what = args[0]
     var offline = false
+    var go = false
     var names: List<String> = []
     for a in args.drop(1) {
         if a == "--offline" {
             offline = true
+        } else if a == "--go" and what == "remove" {
+            go = true
         } else if a.startsWith("-") {
             printError("error: unknown option `$a`")
             return 2
@@ -120,7 +128,10 @@ internal fun dependencyCommand(args: List<String>): Int {
     }
     if what == "remove" {
         if names.count != 1 {
-            return misused("name the dependency to remove", "usage: dovyc remove NAME [--offline]")
+            return misused("name the dependency to remove", "usage: dovyc remove NAME [--go] [--offline]")
+        }
+        if go {
+            return said(removeGoDependency(".", names[0]))
         }
         return said(removeDependency(".", names[0], offline))
     }

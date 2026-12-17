@@ -271,7 +271,7 @@ internal fun scanText(unit: BuildUnit, i: Int): String {
 }
 
 // The foreign language an `import LANG "..."` line of `text` names
-// (`c`, `openapi`, `proto` or `py`), or null when there is none.
+// (`c`, `go`, `openapi`, `proto` or `py`), or null when there is none.
 internal fun foreignImport(text: String): String? {
     for raw in text.split("\n") {
         var l = raw.trimStart()
@@ -282,7 +282,7 @@ internal fun foreignImport(text: String): String? {
             continue
         }
         let rest = l.__slice(7, l.byteCount).trimStart()
-        for lang in ["c", "openapi", "proto", "py"] {
+        for lang in ["c", "go", "openapi", "proto", "py"] {
             if rest.startsWith(lang) and rest.__slice(lang.byteCount, rest.byteCount).trimStart().startsWith("\"") {
                 return lang
             }
@@ -510,12 +510,13 @@ fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
     var i = 0
     while i < unit.files.count {
         let lang = foreignImport(scanText(unit, i))
-        if lang != null and lang != "proto" and lang != "openapi" and lang != "c" and lang != "py" {
+        if lang != null and lang != "proto" and lang != "openapi" and lang != "c" and lang != "py" and lang != "go" {
             return Err("${unit.files[i].path}: `import $lang` bindings are not written by this compiler yet; build the project with the compiler written in Rust")
         }
         i += 1
     }
     addCBindings(unit)?
+    addGoBindings(unit)?
     addOpenApiBindings(unit)?
     addProtoBindings(unit)?
     return Ok(Unit)

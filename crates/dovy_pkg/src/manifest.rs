@@ -682,8 +682,18 @@ pub fn parse(text: &str, dir: &Path) -> Result<Manifest, String> {
         None => None,
         Some(t) => {
             let t = t.as_table().ok_or("[lib] must be a table, like `[lib]` then `type = \"c\"`")?;
-            if let Some(k) = t.keys().find(|k| *k != "type") {
-                return Err(format!("[lib]: unknown key `{k}`; [lib] takes `type`"));
+            if let Some(k) = t.keys().find(|k| *k != "type" && *k != "go") {
+                return Err(format!("[lib]: unknown key `{k}`; [lib] takes `type` and `go`"));
+            }
+            // `go`: the Go module path of the package a C library writes
+            // for Go programs (chapter 15.11).
+            match t.get("go") {
+                None => {}
+                Some(toml::Value::String(_)) if t.get("type").and_then(|v| v.as_str()) == Some("c") => {}
+                Some(toml::Value::String(_)) => {
+                    return Err("[lib] go writes a Go package for a C library; it goes with type = \"c\"".into());
+                }
+                Some(_) => return Err("[lib] go is a Go module path, like \"example.com/mathlib\"".into()),
             }
             match t.get("type") {
                 None => return Err("[lib] needs a `type`: \"c\", \"python\", \"dynamic\" or \"plugin\"".into()),

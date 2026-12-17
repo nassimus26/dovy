@@ -54,13 +54,14 @@
     <div class="wrap">
       <p class="eyebrow">Interoperability</p>
       <h1>Every library you rely on.<br><span class="grad">One import away.</span></h1>
-      <p class="lead">Dovy does not ask you to wait for its ecosystem. A C library is called straight from its header, a Python package is imported with types the compiler checks, and Rust crates are next. Where Dovy has its own rewrite of a library, your program will take it by itself, and the original stays as the fallback. And it goes the other way: Dovy code becomes a C library or a Python module.</p>
+      <p class="lead">Dovy does not ask you to wait for its ecosystem. A C library is called straight from its header, a Python package is imported with types the compiler checks, a Go package by its path, and Rust crates are next. Where Dovy has its own rewrite of a library, your program will take it by itself, and the original stays as the fallback. And it goes the other way: Dovy code becomes a C library or a Python module.</p>
       <p class="poc-chips">
         <a class="poc-chip" href="interop/c.html">C <span>works</span></a>
         <a class="poc-chip" href="interop/python.html">Python <span>works</span></a>
         <a class="poc-chip" href="interop/rust.html">Rust <span>planned</span></a>
+        <a class="poc-chip" href="interop/go.html">Go, both ways <span>works</span></a>
         <a class="poc-chip" href="#native">Native first <span>planned</span></a>
-        <a class="poc-chip" href="#export">Export to C, Rust, Python <span>works</span></a>
+        <a class="poc-chip" href="#export">Export to C, Rust, Go, Python <span>works</span></a>
         <a class="poc-chip" href="interop/java.html">Java, both ways <span>planned</span></a>
       </p>
     </div>
@@ -88,6 +89,12 @@
           <code>import rust "serde_json"</code>
           <p>Add a crate by name and call it safely. No C layer.</p>
           <a class="more" href="interop/rust.html">Learn more →</a>
+        </div>
+        <div class="lang">
+          <div class="lang-top"><strong>Go</strong><span class="tag done">Works</span></div>
+          <code>import go "github.com/google/uuid"</code>
+          <p>Go's standard library and any Go module, typed. And Dovy libraries as Go packages.</p>
+          <a class="more" href="interop/go.html">Learn more →</a>
         </div>
         <div class="lang">
           <div class="lang-top"><strong>Java</strong><span class="tag plan">Planned</span></div>
