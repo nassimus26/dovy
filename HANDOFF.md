@@ -1064,6 +1064,20 @@ that compares their dumps.
    (Fetch 13+, Produce 12+), KIP-890 txn v2, KIP-848, KIP-932, TLS and a
    secret on the cluster port (std/cluster: affects DB and cache too),
    mutual TLS, OAUTHBEARER.
+   17 Dec evening (same thread): produce() proposes each partition's
+   Append to its Raft group with `async` and awaits them together
+   (`PendingAppend`, `produced`), was one after another; Dovy-DB's
+   `writeTable` (memtable flush) now goes through the streaming
+   `TableWriter` (1 MiB writes, block cache warmed in `endBlock`); the
+   runtime's `dovy_rt_fiber_join` spins then `yield_thread`s while the
+   finished fiber's carrier leaves its stack (its fiber-yield loop took
+   LOCK 1.5M times a run). Rerun: 3 nodes 100 B 369k (57% of Kafka),
+   1 KiB 37k (32%), acks=1 346k (46%), consume 1.33M (81%, machine
+   variance: morning binary measures the same); 1 node 70/37/52/58%.
+   Left on 3 nodes: per-partition fdatasync (~14% CPU, one file per
+   group), thread wake-ups, copies (Raft log + DB WAL + table). Tools in
+   the thread: A/B one case with two binaries alternately (3M records),
+   perf from /usr/lib/linux-tools/*/perf, DOVY_RUNTIME_STATS=1 lock sites.
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
