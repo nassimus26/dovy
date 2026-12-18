@@ -9,7 +9,7 @@ name: pilot-serve
 on:
   workflow_dispatch:
   push:
-    branches: ['claude/project-thread-t8946t']
+    branches: [main]
     paths: ['hosting/serve/**', 'std/script/**', '.github/workflows/pilot-serve.yml']
 permissions:
   contents: read

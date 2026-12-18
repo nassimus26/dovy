@@ -1649,7 +1649,7 @@ that compares their dumps.
    and the speed target (with vm.dovy's compact code, calls are about 18x
    slower than CPython, loops 3x). Pilot live on dovy.cc's OVH hosting:
    `hosting/serve/demo` is uploaded to www/demo by
-   `.github/workflows/pilot-serve.yml` (push to the lane branch), with the
+   `.github/workflows/pilot-serve.yml` (push to main touching hosting/serve or std/script), with the
    static dovy-serve as CGI (`Options -MultiViews` needed on OVH; CGI costs
    about 150-200 ms a request there). Logs (`[log]`, `--access-log`), the
    playground (`[playground]`, dovy.cc/playground.html) and Run buttons on the
