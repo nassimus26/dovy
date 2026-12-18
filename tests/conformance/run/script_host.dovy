@@ -123,4 +123,8 @@ fun main() {
     let c2 = folder.refresh()
     print("loaded ${c2.loaded.count}, now ${folder.get(rulePath)?.call("f")}")
     _ = fs.removeAll(base)
+
+    print("-- reading a list or map in place copies nothing")
+    let counts = host.compile("counts.dovy", "var m: Map<String, Int> = [:]\nvar xs: List<Int> = []\nfor i in 0..<20000 {\n    let k = \"k\${i % 100}\"\n    m[k] = (m[k] ?? 0) + 1\n    xs.add(xs.count)\n}\nprint(\"\${m.count} \${m[\"k7\"]} \${xs[19999]}\")").ok() ?? fail("counts")
+    print(counts.run())
 }

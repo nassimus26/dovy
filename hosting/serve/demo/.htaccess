@@ -1,0 +1,13 @@
+# Dovy pages on shared hosting: Apache serves the files, dovy-serve (CGI) runs the pages.
+RewriteEngine On
+# Never served: the site's data, private files, settings and sessions.
+RewriteRule ^(data|private|\.sessions)(/|$) - [F]
+RewriteRule (^|/)site\.toml$ - [F]
+# A file that exists and is not a page: Apache serves it.
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteCond %{REQUEST_FILENAME} !\.dovy$
+RewriteRule ^ - [L]
+# Everything else is a page.
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteRule ^ cgi-bin/dovy-serve [L]

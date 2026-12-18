@@ -201,9 +201,10 @@ fun main(args: List<String>): Result<Unit> {
         }
         i += 2
     }
-    // CGI: the web server names the site's folder; the current one otherwise.
+    // CGI: the site is the folder holding the program's `cgi-bin/` (so a
+    // site may live in a subfolder of the web root), else the web root.
     if cgi and dir == "." {
-        dir = os.env("DOCUMENT_ROOT") ?? "."
+        dir = cgiSite(os.env("SCRIPT_FILENAME") ?? "") ?? os.env("DOCUMENT_ROOT") ?? "."
     }
     let server = Server(Sites(dir, perHost, max), connections, max.maxBody)
     if check {

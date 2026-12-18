@@ -32,3 +32,6 @@ Err(ScriptFailure(kind=Failure, text=`../etc/passwd` leaves the script's folder,
 Ok(1)
 rejected 1, still Ok(1)
 loaded 1, now Ok(2)
+-- reading a list or map in place copies nothing
+100 200 19999
+Ok(null)

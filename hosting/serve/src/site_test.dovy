@@ -79,3 +79,12 @@ test "a CGI request" {
     assert r.host == "example.com"
     assert r.https
 }
+
+test "a site in a subfolder of the web root" {
+    assert cgiSite("/home/u/www/demo/cgi-bin/dovy-serve") == "/home/u/www/demo"
+    assert cgiSite("/cgi-bin/dovy-serve") == ""
+    assert cgiSite("/usr/bin/dovy-serve") == null
+    assert underBase("/demo", "/demo") == "/"
+    assert underBase("/demo/blog/", "/demo") == "/blog/"
+    assert underBase("/demonstration", "/demo") == "/demonstration"
+}

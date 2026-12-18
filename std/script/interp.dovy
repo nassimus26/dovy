@@ -233,6 +233,22 @@ internal class Interp(internal let prog: Program, internal let cfg: HostConfig, 
             cells.add(null)
         }
         let isLambda = decl.text == "lambda"
+        if argNames.isEmpty and args.count == nparams and not isLambda {
+            // Positional arguments, one for each parameter: the usual call.
+            for i in 0..<nparams {
+                var value = args[i]
+                if i < decl.types.count {
+                    let t = decl.types[i]
+                    if t.name != "" {
+                        value = coerce(value, t) ?? {
+                            return Err(bug("`${decl.name}` takes `${decl.names[i]}: ${t.show()}`, not ${describeValue(value)}"))
+                        }
+                    }
+                }
+                cells[i] = Cell(value)
+            }
+            return runDecl(decl, cells, envs, isLambda)
+        }
         var bound: List<ScriptValue?> = List()
         for _ in 0..<nparams {
             bound.add(null)
@@ -275,6 +291,11 @@ internal class Interp(internal let prog: Program, internal let cfg: HostConfig, 
             }
             cells[i] = Cell(value)
         }
+        return runDecl(decl, cells, envs, isLambda)
+    }
+
+    // Runs a function's body over its parameters' cells, and checks its result.
+    internal fun runDecl(decl: Node, cells: List<Cell?>, envs: List<List<Cell?>>, isLambda: Bool): Result<ScriptValue, Halt> {
         depth += 1
         names.add(decl.name)
         lines.add(decl.line)
@@ -662,14 +683,16 @@ internal class Interp(internal let prog: Program, internal let cfg: HostConfig, 
                         return tc
                     }
                 }
-                let base = eval(n.kids[0], f)?
+                // Read the base where it is, without marking it shared: only
+                // the part read out is shared.
+                let base = if n.kids[0].kind == E_LOCAL or n.kids[0].kind == E_INDEX { readPlace(n.kids[0], f)? } else { eval(n.kids[0], f)? }
                 if n.ival == 1 and base.isNull {
                     return Ok(NULL)
                 }
                 return Ok(shareValue(member(base, n.name, n.line)?))
             }
             E_INDEX -> {
-                let base = eval(n.kids[0], f)?
+                let base = if n.kids[0].kind == E_LOCAL or n.kids[0].kind == E_INDEX { readPlace(n.kids[0], f)? } else { eval(n.kids[0], f)? }
                 let i = eval(n.kids[1], f)?
                 return Ok(shareValue(index(base, i, n.line)?))
             }
@@ -1260,7 +1283,34 @@ internal class Interp(internal let prog: Program, internal let cfg: HostConfig, 
 
     // The value as type `t`, converting an Int literal to f64; null when it
     // is not of that type.
-    internal fun coerce(v: ScriptValue, t: TypeRef): ScriptValue? {
+    // `v` as a value of `t`, or null. Inside a script a list's elements are
+    // checked only with `deep` (at the host's boundary), so that passing a
+    // list to a function costs nothing.
+    internal fun coerce(v: ScriptValue, t: TypeRef, deep: Bool = false): ScriptValue? {
+        // The usual cases first, with one comparison.
+        match v {
+            Integer(_) -> {
+                if t.name == "Int" {
+                    return v
+                }
+            }
+            Str(_) -> {
+                if t.name == "String" {
+                    return v
+                }
+            }
+            Bool(_) -> {
+                if t.name == "Bool" {
+                    return v
+                }
+            }
+            Number(_) -> {
+                if t.name == "f64" {
+                    return v
+                }
+            }
+            else -> {}
+        }
         if v.isNull {
             return if t.nullable or t.name == "Unit" or t.name == "Any" or t.name == "Null" { v } else { null }
         }
@@ -1276,9 +1326,9 @@ internal class Interp(internal let prog: Program, internal let cfg: HostConfig, 
             "Bool" -> return if v.asBool() != null { v } else { null }
             "List" -> {
                 let items = v.asList() ?? return null
-                if t.args.count == 1 and t.args[0].name != "Any" {
+                if deep and t.args.count == 1 and t.args[0].name != "Any" {
                     for x in items {
-                        if coerce(x, t.args[0]) == null {
+                        if coerce(x, t.args[0], deep) == null {
                             return null
                         }
                     }
