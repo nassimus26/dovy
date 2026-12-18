@@ -117,7 +117,7 @@
 
       <h2>What it costs you today</h2>
       <ul>
-        <li><strong>A little slower:</strong> on shared hosting, a Dovy page answers about 45&nbsp;ms later than a PHP page (0.14&nbsp;s instead of 0.10&nbsp;s on this site). Visitors rarely notice it.</li>
+        <li><strong>A little slower on cheap hosting:</strong> a Dovy page answers about 0.04&nbsp;s later than a PHP page (0.14&nbsp;s instead of 0.10&nbsp;s on this site), because the host starts Dovy afresh for each visit. Dovy itself needs only a few thousandths of a second; on hosting that keeps it running, the gap disappears.</li>
         <li><strong>No MySQL yet:</strong> pages can store data in files, but not in a database. Most PHP sites need one, so this comes next.</li>
         <li><strong>New:</strong> Dovy is young. Try it on a small page or a new site first.</li>
       </ul>
@@ -211,7 +211,7 @@ SetHandler cgi-script</code></pre>
             <tr><td>Read and write a JSON file</td><td>97 ms</td><td>140 ms</td></tr>
           </tbody>
         </table>
-        <p>OVH keeps PHP loaded, while Dovy runs as CGI and starts a new process for every request, about 45&nbsp;ms on this plan; the page itself takes a few milliseconds. A host that runs <code>dovy-serve</code> as FastCGI (it already can) keeps the process up and closes the gap. The pages are in <a href="https://github.com/nassimus26/dovy/tree/main/hosting/serve/demo/bench">hosting/serve/demo/bench</a>.</p>
+        <p>OVH keeps PHP loaded, while Dovy runs as CGI and the host starts a new process for every request. That start is the host's cost, not Dovy's: a one-line shell script run as CGI on the same plan takes as long as a Dovy page (median 127&nbsp;ms against 134&nbsp;ms, 15 requests each). On a test machine a whole Dovy CGI request, start included, takes 4&nbsp;ms. What closes the gap: a host that runs <code>dovy-serve</code> as FastCGI or behind its web server, which it already supports, so the process stays up between requests. This OVH plan has no FastCGI for programs we upload. The pages are in <a href="https://github.com/nassimus26/dovy/tree/main/hosting/serve/demo/bench">hosting/serve/demo/bench</a>.</p>
       </details>
     </div>
   </section>
