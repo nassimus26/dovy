@@ -56,7 +56,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261218hero">
+<link rel="stylesheet" href="style.css?v=20261218ex">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -115,7 +115,7 @@
           </video>
         </figure>
         <div class="code-card">
-          <div class="code-head"><span></span><span></span><span></span><em>shapes.dovy</em></div>
+          <div class="code-head ex-head"><span></span><span></span><span></span><select id="home-example" aria-label="Choose an example"><option>Shapes and tasks</option></select><small class="ex-note">Scripts are the same Dovy you compile: edit, then Run on dovy.cc</small></div>
 <pre><code class="dovy">enum Shape {
     Circle(r: f64)
     Rect(w: f64, h: f64)
@@ -710,7 +710,8 @@ dovy run</code></pre></div>
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261218hero" defer></script>
+<script src="home-examples.js?v=20261218ex" defer></script>
+<script src="common.js?v=20261218ex" defer></script>
 <script src="app.js?v=20261217side" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
 </body>

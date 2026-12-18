@@ -568,3 +568,7 @@ details.vs-more[open]>summary::before{content:"▾ "}
 .vs-table { border-collapse: collapse; width: 100%; margin: 10px 0; }
 .vs-table th, .vs-table td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 .vs-table td:not(:first-child), .vs-table th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.ex-head { padding-right: 96px; flex-wrap: wrap; }
+.ex-head select { margin-left: 8px; font: 600 12.5px var(--font); color: #dfe6ff; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); border-radius: 7px; padding: 3px 6px; }
+.ex-head select option { color: #141a2e; }
+.ex-note { color: #9aa6cf; font: 12px var(--font); margin-left: 6px; }

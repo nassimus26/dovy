@@ -288,3 +288,32 @@ if (navToggle) {
     }).catch(() => {});
   }
 }
+
+// The home page's example picker: the code block shows the example chosen,
+// with what `dovy run` prints for it; Run runs the shown code on dovy.cc.
+{
+  const pick = document.getElementById("home-example");
+  const list = window.DOVY_HOME_EXAMPLES;
+  if (pick && list && list.length) {
+    const card = pick.closest(".code-card");
+    const code = card.querySelector("pre code");
+    pick.textContent = "";
+    list.forEach((e, i) => pick.add(new Option(e.name, String(i))));
+    pick.addEventListener("change", () => {
+      const e = list[Number(pick.value)];
+      code.textContent = e.code + "\n";
+      highlight(code);
+      card.querySelector("pre").scrollTop = 0;
+      const out = card.querySelector(".code-out");
+      if (out) {
+        const prompt = out.querySelector(".prompt");
+        out.textContent = "";
+        if (prompt) out.append(prompt, "\n");
+        out.append(e.output);
+        out.classList.remove("run-err");
+      }
+      const note = card.querySelector(".run-bar small");
+      if (note) note.textContent = "Edit the code and run it on dovy.cc";
+    });
+  }
+}
