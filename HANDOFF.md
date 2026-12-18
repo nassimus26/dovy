@@ -1700,6 +1700,18 @@ that compares their dumps.
 
 ## Releases and packages
 
+State on 2026-12-18 15:00 UTC: **v0.3.0** created (target 16dd099a, from the
+Mac). Its first release.yml run failed in both `musl` jobs: the smoke test ran
+`dovy-stream --help`, which v0.3.0's dovy-stream refuses ("unknown option").
+Fixed on main (40f44285: `--help` in dovy-stream, and the test accepts a
+refusal too), then release.yml was dispatched from main with `tag=v0.3.0`
+(run 50313431759): every job passed, the images are on ghcr.io (amd64 and
+arm64) and all four GHCR packages are public. Quay.io and Docker Hub are
+skipped until their secrets exist. `bump.yml` and `publish.yml` were
+dispatched for v0.3.0. **dovy-intellij.zip is not attached**: the Mac's
+auto-mode classifier refused `editors/release-intellij.sh`; run it from a
+worktree of the tag, then regenerate SHA256SUMS over all assets.
+
 State on 2026-12-16 21:00 UTC: **v0.2.0** created (target 67037b7c, from the
 Mac through Remote Control; notes in project file dovy/release/v0.2.0-notes.md).
 release.yml: Linux, Windows and macOS x64 builds done, macos-arm64 was still
