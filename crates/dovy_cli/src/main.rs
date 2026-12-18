@@ -40,6 +40,7 @@ mod pystubs;
 mod python;
 mod sbom;
 mod scripts;
+mod serve;
 mod sign;
 mod size;
 mod stdlib;
@@ -250,6 +251,15 @@ enum Command {
     Config {
         #[command(subcommand)]
         action: config::ConfigAction,
+    },
+    /// Serve a folder of `.dovy` pages next to HTML and CSS, as shared
+    /// hosting serves PHP, over HTTP, FastCGI or CGI (chapter 31.11).
+    #[command(disable_help_flag = true)]
+    Serve {
+        /// The arguments of `dovy-serve`: `[DIR] [--listen HOST:PORT |
+        /// --fastcgi HOST:PORT | --cgi | --check] [--sites DIR] ...`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// Manage database migrations and see repositories' SQL (chapter 24.6).
     Db {
@@ -547,6 +557,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Cache { action: CacheAction::Clean } => done(deps::cache_clean()),
         Command::Cluster { action } => cluster(&action),
         Command::Db { action } => done(db::run(&action)),
+        Command::Serve { args } => serve::run(&args).map_err(Failure::from),
         Command::Config { action } => done(config::run(&action)),
         Command::Jupyter { action } => jupyter::run(&action).map_err(Failure::from),
         Command::Migrate { action: Some(action), .. } => done(migrate::run(&action)),

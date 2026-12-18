@@ -798,6 +798,7 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
             "21-producer-consumer",
             "22-thread-safe-collections",
             "10-web-services",
+            "26-scripting-and-hosting",
             "11-application-services",
             "12-data-and-repositories",
             "13-ai-and-numbers",
@@ -1492,7 +1493,7 @@ fn generated() -> Vec<(String, String)> {
         "tutorials",
         "tutorials",
         "Tutorials",
-        "Learn Dovy step by step: fifteen short lessons, from your first program to concurrency, multithreading, AI, user interfaces and calling Go. \
+        "Learn Dovy step by step: sixteen short lessons, from your first program to concurrency, multithreading, AI, user interfaces, calling Go, and scripting and web pages. \
          Every example on these pages is run against the compiler by its test suite, and their code is in \
          <a href=\"https://github.com/nassimus26/dovy/tree/main/tutorials\">tutorials/</a> on GitHub.",
     ) {

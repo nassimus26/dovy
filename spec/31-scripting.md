@@ -2,7 +2,7 @@
 
 [Back to the index](../SPEC.md)
 
-A Dovy program can load Dovy source while it runs and run it without being rebuilt or restarted. That is how its users add what its developers did not foresee: business rules, report formulas, workflow automations in a CRM, pricing and approval rules, game logic, data clean-up jobs, extensions written by an administrator. Lua does this for games, Groovy for Jenkins, VBA for Office; in Dovy the scripts are written in Dovy itself. This chapter is **Locked**. It is built in Phase 7 of the [roadmap](roadmap.md).
+A Dovy program can load Dovy source while it runs and run it without being rebuilt or restarted. That is how its users add what its developers did not foresee: business rules, report formulas, workflow automations in a CRM, pricing and approval rules, game logic, data clean-up jobs, extensions written by an administrator. Lua does this for games, Groovy for Jenkins, VBA for Office; in Dovy the scripts are written in Dovy itself. This chapter is **Locked**. Its first stage, an interpreter in the standard library and the `dovy serve` hosting of [31.11](#3111-shared-hosting-dovy-serve), is built; the second is Phase 7 of the [roadmap](roadmap.md) ([31.10](#3110-how-it-is-built)).
 
 ## 31.1 Principles
 
@@ -175,10 +175,125 @@ Gated like the targets of [chapter 27](27-performance.md), on the benchmark suit
 
 ## 31.10 How it is built
 
-- **The front end is the compiler's.** The lexer, parser, checker and MIR lowering of the compiler written in Dovy ([21.1](21-implementation.md), Phase 4) are linked into the host as a library, so scripts get exactly the language and the messages of `dovy check`. The host's API is given to the checker as a package made from the `@ScriptApi` trait.
-- **The interpreter.** The checked MIR is turned into a compact register code and run by an interpreter written in Dovy, built for speed: it shares the runtime's values, strings, lists and reference counts with the host, so arguments cross without a copy. It is not the reference interpreter of [21.8](21-implementation.md), which checks every memory access to find compiler bugs; the reference interpreter runs the scripting conformance tests too, and the two must agree.
+Scripting is built in two stages. The first is usable today; the second reaches every promise of this chapter.
+
+**Stage 1: `std/script`, an interpreter written in Dovy (built).** The package `script` of the standard library holds a lexer, parser, checker and tree-walking interpreter for scripts, written in Dovy like `cache` and the other packages, so any Dovy program that imports `script` can run scripts, and one that does not links none of it.
+
+- **The language of stage 1** is the part of Dovy that rules, formulas and pages use: `let`, `var`, `const`, `lazy let`, functions with default and named arguments, lambdas and closures (with `it`), `value` records and `enum`s with fields, `if`, `match` with patterns (`|`, `is`, ranges, bindings, nested cases), `for`, `while`, `break`, `continue`, `Int`, `f64`, `Bool`, `String` with interpolation and raw and multi-line strings, `List`, `Map` and ranges with their usual methods, `T?` with `?.` and `??`, `Result` with `Ok`, `Err` and postfix `?`, `fail`, `require`, `print`. Lists and maps are values, copied on write as in compiled Dovy. Classes, traits, `async`, `shared`, `defer` and `unsafe` are refused with a message naming the stage. Types written in a script are checked where values cross into a function, out of it and at the host's boundary; the rest is checked when it runs.
+- **Load-time checks.** Before anything runs, the checker reports every unknown name (with the nearest known name as a hint), every wrong number of arguments, every import the sandbox does not grant (`os`, `net`, other languages' imports, packages not listed in `Allow`), every call to a member the host's API does not have, and an API version that does not match `// script: NAME N`.
+- **The host's API** is a `ScriptApi` value: functions with their parameter and result types written as Dovy types, records and enums. Each host function is a `shared` function value, so a loaded script can be called from many fibers at once.
+
+  ```kotlin dovy
+  let api = ScriptApi("crm", version = 2)
+      .record("Deal", ["id", "owner", "amount", "stage"])
+      .enumType("Stage", ["Lead", "Negotiation", "Won"])
+      .function("tag", ["id: String", "label: String"], call = tagged)
+  let host = ScriptHost(api = api, allow = Allow(packages = ["math", "json"]), limits = Limits(time = 200ms))
+  let rule = host.compile("big-deals.dovy", source)?
+  rule.call("onDealChanged", [deal])?
+  ```
+
+- **Packages for scripts.** `math`, `text` (with `escapeHtml`, `urlEncode`), `json` (`parse`, `encode`), `time` (refused a clock by `Allow(clock = false)`, which also fixes the random seed) and `fs` (`readText`, `writeText`, `appendText`, `exists`, `list`, `remove`, only under `Allow(files = [...])`: paths relative to the host's root, never absolute, never through `..` out of a grant, never through a symbolic link, writes only where granted).
+- **Limits** of 31.5 except `tasks` (stage 1 runs no tasks): steps counted and the deadline checked every 256 steps, memory charged for each string, list and map a script makes, an interpreter call stack bounded by `depth`, and output counted in bytes.
+- **Caching and reload.** Checked scripts are kept in a `ScriptStore` keyed by their source, the API's version and the interpreter's version; `host.watch(dir)` gives a `ScriptFolder` whose `refresh()` loads changed files, keeps the old version of a file whose new version fails its check, and drops removed files (31.6).
+
+**Stage 2: the compiler's front end (Phase 7).** The lexer, parser, checker and MIR lowering of the compiler written in Dovy ([21.1](21-implementation.md), Phase 4) replace stage 1's front end, so scripts get the whole language and exactly the messages of `dovy check`, with the host's API made from an `@ScriptApi` trait as in 31.3 and `function<F>` checking signatures. The checked MIR is turned into a compact register code run by an interpreter that shares the runtime's values with the host, so arguments cross without a copy. Stage 2 adds the `tasks` limit, network grants, `Isolation.Process`, the on-disk cache, the editor support of 31.7, and the performance targets of 31.9, which stage 1 does not reach (it is several times slower than CPython on loops and calls). Scripts written for stage 1 run unchanged in stage 2.
+
 - **Targets.** Scripting works on every native tier-1 target and on `wasm32-wasi` and `wasm32-web`. It is not available in the `embedded` and `freestanding` profiles ([23.8](23-targets-and-execution.md#238-embedded-and-freestanding-programs)).
-- **Tests.** The conformance suite runs every program of `tests/run` as a script too, interpreted, and checks the same output; the sandbox's refusals and each limit have tests of their own.
+- **Tests.** `tests/conformance/run/script_language.dovy` runs the language of stage 1, `script_host.dovy` the host API, the checks, the sandbox, each limit, formulas and reload. In stage 2 the conformance suite runs every program of `tests/run` as a script too, interpreted, and checks the same output; the reference interpreter of [21.8](21-implementation.md) runs the scripting tests too, and the two must agree.
+
+## 31.11 Shared hosting: `dovy serve`
+
+Most of the web still runs on shared hosting: a folder on a server where `.php` files sit next to HTML, CSS and images, and each request runs a file. `dovy serve` gives Dovy the same model, with the sandbox of this chapter around every page.
+
+```text
+site/
+  index.dovy          the page for /
+  guestbook.dovy      the page for /guestbook (and /guestbook.dovy)
+  blog/index.dovy     the page for /blog/
+  style.css, logo.png served as files
+  data/               files pages may write; never served
+  private/            files pages may read; never served
+  site.toml           the site's settings; never served
+```
+
+```kotlin dovy
+// guestbook.dovy
+import page
+import fs
+import json
+
+const BOOK: String = "data/guestbook.json"
+
+fun entries(): List<Map<String, String>> {
+    let text = fs.readText(BOOK).ok() ?? return []
+    let parsed = json.parse(text).ok() ?? return []
+    var out: List<Map<String, String>> = []
+    for e in parsed {
+        out.add(e)
+    }
+    return out
+}
+
+if page.method() == "POST" {
+    let who = page.form("name") ?? ""
+    let what = page.form("message") ?? ""
+    if not who.isBlank and not what.isBlank {
+        var all = entries()
+        all.add(["name": who.take(40), "message": what.take(500)])
+        _ = fs.writeText(BOOK, json.encode(all))
+    }
+    page.redirect("/guestbook")
+    return
+}
+
+print("<h1>Guestbook</h1><ul>")
+for e in entries() {
+    print("<li><b>${page.escape(e["name"] ?? "")}</b>: ${page.escape(e["message"] ?? "")}</li>")
+}
+print("</ul>")
+print("""<form method="post"><input name="name"><input name="message"><button>Sign</button></form>""")
+```
+
+A page's `print` (and `page.write`) goes into the response.
+
+- **Pages are scripts.** A request for `/x` runs `x.dovy` (or `x/index.dovy`; `/x` without its slash is redirected to `/x/`). The page is parsed and checked on its first request, kept, and checked again when its file changes (by modification time and size), so saving a file publishes it. A page that does not check answers `500`, with its diagnostics in the server's log (and on the page with `debug = true`); the other pages keep working.
+- **The `page` API.** `method()`, `path()`, `host()`, `isHttps()`, `remoteAddress()`, `query(name)`, `form(name)`, `param(name)` (form, then query), `params()`, `body()`, `header(name)`, `cookie(name)`, `write(text)`, `status(code)`, `setHeader(name, value)` (refusing line breaks and the headers that frame the response), `setCookie(name, value, maxAge)` (always `HttpOnly` and `SameSite=Lax`, `Secure` over HTTPS), `redirect(url)`, `escape(text)`, `session(name)`, `setSession(name, value)`, `endSession()`. Sessions are JSON files under `.sessions/` named by a random id in the `DOVYSESSID` cookie, and expire after `sessionTtl`.
+- **The sandbox of a page.** A page may import `page`, `math`, `text`, `json`, `time` and `fs`; `fs` reaches only the site's folder, writes only under `data/`, and never leaves it. Each request has a time limit (2 s by default, `504` when reached), a memory limit (64 MB), an output limit (16 MB) and a call depth limit; a site has a number of requests it may run at once (16; past it, `503`) and a largest request body (8 MB; past it, `413`). A failing page answers `500` and never stops the server or another site.
+- **`site.toml`.**
+
+  ```toml
+  [site]
+  name = "My shop"
+  debug = false            # true shows script errors on the page
+
+  [limits]
+  time = "2s"
+  memory = "64mb"
+  output = "16mb"
+  concurrency = 16
+  body = "8mb"
+
+  [allow]
+  packages = ["math", "text", "json", "time", "fs"]
+  write = ["data"]
+  read = []                # more folders readable besides the site's own files
+  ```
+
+  A site may lower the server's limits, never raise them.
+- **Files.** Other files are served as they are, with their type, `ETag`, `Last-Modified`, `304 Not Modified` and `X-Content-Type-Options: nosniff`. `.dovy` sources, `site.toml`, `data/`, `private/` and every name starting with `.` are never served (`404`), and a path that would leave the site's folder is `404`.
+- **Modes.**
+
+  | Command | Use |
+  |---|---|
+  | `dovy serve DIR --listen 127.0.0.1:8080` | HTTP, behind a reverse proxy (nginx, Apache, Caddy) or alone for development |
+  | `dovy serve DIR --fastcgi 127.0.0.1:9000` | A FastCGI responder for Apache (`mod_proxy_fcgi`) or nginx (`fastcgi_pass`), as PHP-FPM is |
+  | `dovy-serve --cgi` | A CGI program: the web server starts it for each request, with the site from `DOCUMENT_ROOT`; for hosting that runs CGI but no long-lived process |
+  | `dovy serve --sites DIR --listen ...` | Many sites, one folder each under DIR, chosen by the request's host name (`www.` and the port ignored) |
+  | `dovy serve DIR --check` | Checks every page of the site and exits with 1 if one fails |
+
+  The server's own limits (`--time`, `--memory`, `--output`, `--max-body`, `--concurrency`, `--connections`) cap every site's.
+- **The program.** `dovy serve` runs `dovy-serve`, a separate static program (`hosting/serve`, about 15 MB) found beside `dovy`, through `DOVY_SERVE` or on `PATH`, so the compiler is not needed on the server: a host installs the one file, and a site is only its folder of sources.
 
 ---
 

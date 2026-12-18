@@ -10,6 +10,9 @@
 #   dovy-db-linux-ARCH.tar.gz     \
 #   dovy-cache-linux-ARCH.tar.gz   > static servers: any Linux, and the
 #   dovy-stream-linux-ARCH.tar.gz /  `scratch` images of server.Dockerfile
+#   dovy-serve-linux-ARCH.tar.gz    the server of `.dovy` pages (`dovy serve`,
+#                                 chapter 31.11): one static file to copy to
+#                                 a host, beside `dovy` or in a site's cgi-bin
 #
 # ARCH is x64 or arm64, the machine's. release.yml runs it in rust:alpine
 # on an x64 and an arm64 runner:
@@ -42,7 +45,7 @@ pack() { # NAME FILE...: a folder NAME with the files, as OUT/NAME.tar.gz
 }
 
 pack "dovy-linux-$arch-musl" "$dovy" README.md
-for server in db/node:dovy-db cache/server:dovy-cache stream/server:dovy-stream; do
+for server in db/node:dovy-db cache/server:dovy-cache stream/server:dovy-stream hosting/serve:dovy-serve; do
   dir=${server%%:*}
   name=${server#*:}
   "$dovy" build --release "$dir" -o "$stage/$name"
