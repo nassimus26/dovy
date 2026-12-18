@@ -20,16 +20,28 @@ internal fun checkProgram(prog: Program, cfg: HostConfig): List<Diagnostic> {
         }
         if SCRIPT_PACKAGES.contains(imp.name) {
             if not cfg.allow.packages.contains(imp.name) {
-                out.add(Diagnostic(name, imp.line, "the host does not allow the package `${imp.name}`${allowedHint(cfg)}"))
+                out.add(
+                    Diagnostic(
+                        name,
+                        imp.line,
+                        "the host does not allow the package `${imp.name}`${allowedHint(cfg)}",
+                    ),
+                )
             } else if imp.name == "fs" and cfg.allow.files.isEmpty {
-                out.add(Diagnostic(name, imp.line, "the host grants no files, so `fs` is not available"))
+                out.add(
+                    Diagnostic(
+                        name,
+                        imp.line,
+                        "the host grants no files, so `fs` is not available",
+                    ),
+                )
             }
             continue
         }
         let why = match imp.name {
-            "os" | "os.process" | "process" -> ": processes and the environment are never available to scripts"
+            "os" | "os.process" | "process"     -> ": processes and the environment are never available to scripts"
             "net" | "http" | "net.tls" | "grpc" -> ": the network is not available to scripts yet"
-            else -> ""
+            else                                -> ""
         }
         out.add(Diagnostic(name, imp.line, "the package `${imp.name}` is not available to this script$why${if why == "" { allowedHint(cfg) } else { "" }}"))
     }

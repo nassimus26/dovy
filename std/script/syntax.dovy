@@ -6,7 +6,16 @@
 // of values, so a checked script can be kept and run from many fibers.
 
 // One word, number, string or sign of the source.
-internal value Token(kind: Int, text: String, ival: Int, fval: f64, line: Int, pieces: List<String>, exprs: List<Bool>, pieceLines: List<Int>)
+internal value Token(
+    kind: Int,
+    text: String,
+    ival: Int,
+    fval: f64,
+    line: Int,
+    pieces: List<String>,
+    exprs: List<Bool>,
+    pieceLines: List<Int>,
+)
 
 const T_EOF: Int = 0
 const T_NL: Int = 1
@@ -39,7 +48,7 @@ internal value Node(
     internal up: Int = 0,
     internal names: List<String> = [],
     internal types: List<TypeRef> = [],
-    internal slots: List<Int> = []
+    internal slots: List<Int> = [],
 )
 
 // Expressions.
@@ -116,14 +125,24 @@ pub value Diagnostic(pub script: String, pub line: Int, pub message: String) {
 }
 
 // A record or enum a script or its host declares.
-internal value TypeDecl(internal name: String, internal isEnum: Bool, internal fields: List<String>, internal cases: List<CaseDecl>)
+internal value TypeDecl(
+    internal name: String,
+    internal isEnum: Bool,
+    internal fields: List<String>,
+    internal cases: List<CaseDecl>,
+)
 
 internal value CaseDecl(internal name: String, internal fields: List<String>)
 
 internal value ImportDecl(internal name: String, internal line: Int)
 
 // A global name used by the script, checked once the whole file is read.
-internal value GlobalUse(internal name: String, internal line: Int, internal args: Int, internal member: String)
+internal value GlobalUse(
+    internal name: String,
+    internal line: Int,
+    internal args: Int,
+    internal member: String,
+)
 
 // A script as read: what it declares, and its top level as a function
 // whose first slots hold the host's inputs.
@@ -137,21 +156,64 @@ internal value Program(
     internal uses: List<GlobalUse>,
     internal apiVersion: Int,
     // The compact code of the main body and each function (vm.dovy).
-    internal code: List<Code> = []
+    internal code: List<Code> = [],
 )
 
 const KEYWORDS: List<String> = [
-    "fun", "let", "var", "const", "lazy", "if", "else", "then", "while", "for", "in", "match", "return", "break",
-    "continue", "true", "false", "null", "and", "or", "not", "is", "import", "pub", "internal", "value", "enum",
+    "fun",
+    "let",
+    "var",
+    "const",
+    "lazy",
+    "if",
+    "else",
+    "then",
+    "while",
+    "for",
+    "in",
+    "match",
+    "return",
+    "break",
+    "continue",
+    "true",
+    "false",
+    "null",
+    "and",
+    "or",
+    "not",
+    "is",
+    "import",
+    "pub",
+    "internal",
+    "value",
+    "enum",
 ]
 
 // The methods that change the list or map they are called on.
-internal const MUTATORS: List<String> = ["add", "addAll", "insert", "removeAt", "removeLast", "clear", "sort", "sortBy", "put", "remove", "removeKey", "set"]
+internal const MUTATORS: List<String> = [
+    "add",
+    "addAll",
+    "insert",
+    "removeAt",
+    "removeLast",
+    "clear",
+    "sort",
+    "sortBy",
+    "put",
+    "remove",
+    "removeKey",
+    "set",
+]
 
 // Words of Dovy a script may not use, with why.
-const REFUSED: List<String> = ["class", "trait", "extend", "async", "await", "unsafe", "shared", "defer", "spawn"]
+const REFUSED: List<String> =
+    ["class", "trait", "extend", "async", "await", "unsafe", "shared", "defer", "spawn"]
 
-internal class Lexer(internal let src: String, internal let script: String, internal var line: Int) {
+internal class Lexer(
+    internal let src: String,
+    internal let script: String,
+    internal var line: Int,
+) {
     internal var pos = 0
     internal var tokens: List<Token> = []
     internal var error: Diagnostic? = null
@@ -224,7 +286,9 @@ internal class Lexer(internal let src: String, internal let script: String, inte
                     stringBody(false)
                 }
             } else if c == 39 {
-                fail("characters ('a') are not available in scripts yet: write a one-character string")
+                fail(
+                    "characters ('a') are not available in scripts yet: write a one-character string",
+                )
             } else {
                 op()
             }
@@ -533,18 +597,18 @@ internal fun isDigit(c: Int): Bool = c >= 48 and c <= 57
 internal fun isIdentStart(c: Int): Bool = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c >= 128
 
 internal fun digitValue(c: Int): Int = match {
-    c >= 48 and c <= 57 -> c - 48
+    c >= 48 and c <= 57  -> c - 48
     c >= 97 and c <= 102 -> c - 87
-    c >= 65 and c <= 70 -> c - 55
-    else -> -1
+    c >= 65 and c <= 70  -> c - 55
+    else                 -> -1
 }
 
 internal fun utf8Width(c: Int): Int = match {
-    c < 0x80 -> 1
+    c < 0x80  -> 1
     c >= 0xF0 -> 4
     c >= 0xE0 -> 3
     c >= 0xC0 -> 2
-    else -> 1
+    else      -> 1
 }
 
 // A local variable: its slot, and whether it may be assigned.
@@ -656,12 +720,12 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     }
 
     internal fun describe(t: Token): String = match t.kind {
-        T_EOF -> "the end of the script"
-        T_NL -> "the end of the line"
-        T_STR -> "a string"
-        T_INT -> "`${t.text}`"
+        T_EOF   -> "the end of the script"
+        T_NL    -> "the end of the line"
+        T_STR   -> "a string"
+        T_INT   -> "`${t.text}`"
         T_FLOAT -> "`${t.text}`"
-        else -> "`${t.text}`"
+        else    -> "`${t.text}`"
     }
 
     internal fun ident(): String {
@@ -982,11 +1046,11 @@ internal class Parser(internal let script: String, internal var toks: List<Token
                 return Node(E_NONE, t.line)
             }
             match t.text {
-                "let" -> return parseLet(false)
-                "var" -> return parseLet(true)
-                "while" -> return parseWhile()
-                "for" -> return parseFor()
-                "return" -> {
+                "let"      -> return parseLet(false)
+                "var"      -> return parseLet(true)
+                "while"    -> return parseWhile()
+                "for"      -> return parseFor()
+                "return"   -> {
                     _ = next()
                     let r = peekRaw()
                     if r.kind == T_NL or r.kind == T_EOF or isOp(r, "}") {
@@ -997,7 +1061,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
                     endStatement()
                     return Node(S_RETURN, t.line, [e])
                 }
-                "break" -> {
+                "break"    -> {
                     _ = next()
                     if scope.loops == 0 {
                         problem(t.line, "`break` outside a loop")
@@ -1013,7 +1077,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
                     endStatement()
                     return Node(S_CONTINUE, t.line)
                 }
-                "fun" -> {
+                "fun"      -> {
                     if isOp(peekAt(1), "(") {
                         error(t.line, "a local function needs a name")
                     }
@@ -1024,11 +1088,11 @@ internal class Parser(internal let script: String, internal var toks: List<Token
                     let f = parseFun(false)
                     return Node(S_FUN, t.line, [f], slot = slot)
                 }
-                "const" -> {
+                "const"    -> {
                     error(t.line, "a `const` goes at the top level of a script")
                     return Node(E_NONE, t.line)
                 }
-                else -> {}
+                else       -> {}
             }
         }
         let e = parseExpr()
@@ -1049,13 +1113,13 @@ internal class Parser(internal let script: String, internal var toks: List<Token
             let v = parseExpr()
             endStatement()
             let op = match a.text {
-                "+=" -> OP_ADD
-                "-=" -> OP_SUB
-                "*=" -> OP_MUL
-                "/=" -> OP_DIV
-                "%=" -> OP_MOD
+                "+="  -> OP_ADD
+                "-="  -> OP_SUB
+                "*="  -> OP_MUL
+                "/="  -> OP_DIV
+                "%="  -> OP_MOD
                 "??=" -> -1
-                else -> 0
+                else  -> 0
             }
             return Node(S_ASSIGN, a.line, [e, v], ival = op)
         }
@@ -1065,22 +1129,22 @@ internal class Parser(internal let script: String, internal var toks: List<Token
 
     internal fun refusedWhy(word: String): String = match word {
         "class" | "trait" | "extend" -> ": a script declares functions, `value` types and enums; state that lasts goes through the host"
-        "async" | "await" | "spawn" -> " yet: tasks in scripts come with the next version of the interpreter"
-        else -> ": scripts run in a sandbox"
+        "async" | "await" | "spawn"  -> " yet: tasks in scripts come with the next version of the interpreter"
+        else                         -> ": scripts run in a sandbox"
     }
 
     // Only a variable declared `var`, an element or a field of one may be assigned.
     internal fun checkTarget(e: Node) {
         match e.kind {
-            E_LOCAL -> {
+            E_LOCAL  -> {
                 if e.ival == 0 {
                     problem(e.line, "`${e.name}` is not a `var`, so it cannot be assigned")
                 }
             }
-            E_INDEX -> checkTarget(e.kids[0])
+            E_INDEX  -> checkTarget(e.kids[0])
             E_MEMBER -> checkTarget(e.kids[0])
             E_GLOBAL -> problem(e.line, "`${e.name}` cannot be assigned")
-            else -> problem(e.line, "this cannot be assigned")
+            else     -> problem(e.line, "this cannot be assigned")
         }
     }
 
@@ -1244,10 +1308,10 @@ internal class Parser(internal let script: String, internal var toks: List<Token
             let code = match op {
                 "==" | "===" -> OP_EQ
                 "!=" | "!==" -> OP_NE
-                "<" -> OP_LT
-                "<=" -> OP_LE
-                ">" -> OP_GT
-                else -> OP_GE
+                "<"          -> OP_LT
+                "<="         -> OP_LE
+                ">"          -> OP_GT
+                else         -> OP_GE
             }
             l = Node(E_BIN, t.line, [l, parseRange()], ival = code)
         }
@@ -1285,8 +1349,8 @@ internal class Parser(internal let script: String, internal var toks: List<Token
             let op = opAhead(["*", "/", "%"]) ?? break
             let t = next()
             let code = match op {
-                "*" -> OP_MUL
-                "/" -> OP_DIV
+                "*"  -> OP_MUL
+                "/"  -> OP_DIV
                 else -> OP_MOD
             }
             l = Node(E_BIN, t.line, [l, parseElvis()], ival = code)
@@ -1514,7 +1578,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     internal fun parsePrimary(): Node {
         let t = peek()
         match t.kind {
-            T_INT -> {
+            T_INT   -> {
                 _ = next()
                 return Node(E_INT, t.line, ival = t.ival)
             }
@@ -1522,7 +1586,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
                 _ = next()
                 return Node(E_FLOAT, t.line, fval = t.fval)
             }
-            T_STR -> {
+            T_STR   -> {
                 _ = next()
                 return stringNode(t)
             }
@@ -1532,7 +1596,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
                     return Node(E_NONE, t.line)
                 }
                 match t.text {
-                    "true" -> {
+                    "true"  -> {
                         _ = next()
                         return Node(E_BOOL, t.line, ival = 1)
                     }
@@ -1540,17 +1604,17 @@ internal class Parser(internal let script: String, internal var toks: List<Token
                         _ = next()
                         return Node(E_BOOL, t.line, ival = 0)
                     }
-                    "null" -> {
+                    "null"  -> {
                         _ = next()
                         return Node(E_NULL, t.line)
                     }
-                    "if" -> return parseIf()
+                    "if"    -> return parseIf()
                     "match" -> return parseMatch()
-                    "fun" -> {
+                    "fun"   -> {
                         error(t.line, "write a lambda `{ x -> ... }` for a function value")
                         return Node(E_NONE, t.line)
                     }
-                    else -> {}
+                    else    -> {}
                 }
                 if KEYWORDS.contains(t.text) {
                     error(t.line, "expected an expression, found `${t.text}`")
@@ -1569,7 +1633,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
                 }
                 return Node(E_GLOBAL, t.line, name = t.text)
             }
-            T_OP -> {
+            T_OP    -> {
                 if t.text == "(" {
                     _ = next()
                     skipNl.add(true)
@@ -1591,7 +1655,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
                     return parseLambda()
                 }
             }
-            else -> {}
+            else    -> {}
         }
         error(t.line, "expected an expression, found ${describe(t)}")
         _ = next()

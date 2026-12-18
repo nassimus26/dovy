@@ -8,7 +8,8 @@
 import fs
 import os
 
-fun serverName(): String = if os.target().contains("windows") { "dovy-serve.exe" } else { "dovy-serve" }
+fun serverName(): String =
+    if os.target().contains("windows") { "dovy-serve.exe" } else { "dovy-serve" }
 
 fun findServer(): String? {
     let named = os.env("DOVY_SERVE")
@@ -39,12 +40,14 @@ fun findServer(): String? {
 
 internal fun serveCommand(args: List<String>): Int {
     let server = findServer() ?? {
-        printError("error: `dovyc serve` runs `${serverName()}`, which is not beside `dovyc` nor on PATH: it ships in the release archives, or build it with `dovy build --release hosting/serve -o ${serverName()}` (or set DOVY_SERVE to its path)")
+        printError(
+            "error: `dovyc serve` runs `${serverName()}`, which is not beside `dovyc` nor on PATH: it ships in the release archives, or build it with `dovy build --release hosting/serve -o ${serverName()}` (or set DOVY_SERVE to its path)",
+        )
         return 1
     }
     match os.run(server, args.drop(1), inherit = true) {
         Ok(out) -> return out.status
-        Err(e) -> {
+        Err(e)  -> {
             printError("error: cannot run $server: ${e.message}")
             return 1
         }

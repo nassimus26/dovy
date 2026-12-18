@@ -38,7 +38,7 @@ pub value SiteConfig(
     // Bodies past this size are refused with 413.
     pub maxBody: Int = 8 * 1024 * 1024,
     // How long a session lasts after its last change.
-    pub sessionTtl: Duration = 24h
+    pub sessionTtl: Duration = 24h,
 )
 
 // The value of `key` in a TOML table, or null.
@@ -46,17 +46,17 @@ fun member(t: JsonValue?, key: String): JsonValue? = t?.get(key)
 
 fun intOf(v: JsonValue?): Int? = match v {
     JsonValue.Integer(n) -> n
-    else -> null
+    else                 -> null
 }
 
 fun strOf(v: JsonValue?): String? = match v {
     JsonValue.Str(s) -> s
-    else -> null
+    else             -> null
 }
 
 fun strsOf(v: JsonValue?): List<String>? = match v {
     JsonValue.Array(items) -> items.map { strOf(it) ?? "" }.filter { not it.isEmpty }
-    else -> null
+    else                   -> null
 }
 
 // `"64mb"`, `"512kb"`, `65536`: a size in bytes.
@@ -100,7 +100,7 @@ pub fun loadConfig(dir: String, max: SiteConfig): Result<SiteConfig, String> {
     }
     let text = fs.readText(path).ok() ?? return Err("cannot read $path")
     let doc = match toml.parse(text) {
-        Ok(d) -> d
+        Ok(d)  -> d
         Err(e) -> return Err("$path: ${e.message}")
     }
     let site = member(doc, "site")
@@ -220,7 +220,7 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
             return Ok(kept.script)
         }
         let src = match fs.readText(full) {
-            Ok(s) -> s
+            Ok(s)  -> s
             Err(e) -> return Err(ScriptError(path, []))
         }
         let s = host.compile(path, src)?
@@ -234,7 +234,7 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         var out: List<ScriptError> = []
         for p in pagesUnder(dir, "") {
             match page(p) {
-                Ok(_) -> {}
+                Ok(_)  -> {}
                 Err(e) -> out.add(e)
             }
         }
@@ -323,7 +323,7 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
 
     internal fun runPage(path: String, r: PageRequest): PageResponse {
         let script = match page(path) {
-            Ok(s) -> s
+            Ok(s)  -> s
             Err(e) -> {
                 logLine("${config.name} $path: not loaded\n${e.message}")
                 return errorPage(500, "This page has errors.", if config.debug { e.message } else { "" })
@@ -341,12 +341,12 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         let result = script.run([], run)
         cache.leave(result is Ok)
         match result {
-            Ok(_) -> {}
+            Ok(_)  -> {}
             Err(f) -> {
                 logLine("${config.name} $path: ${f.message}")
                 let status = match f.kind {
                     FailureKind.Limit(k) -> if k == LimitKind.Time { 504 } else { 500 }
-                    else -> 500
+                    else                 -> 500
                 }
                 return errorPage(status, "This page stopped with an error.", if config.debug { f.message } else { "" })
             }
@@ -508,28 +508,28 @@ pub fun mimeType(path: String): String {
     let ext = path.__slice(dot.byte + 1, path.byteCount).lower()
     return match ext {
         "html" | "htm" -> "text/html; charset=utf-8"
-        "css" -> "text/css; charset=utf-8"
-        "js" | "mjs" -> "text/javascript; charset=utf-8"
-        "json" -> "application/json"
-        "txt" | "md" -> "text/plain; charset=utf-8"
-        "xml" -> "application/xml"
-        "svg" -> "image/svg+xml"
-        "png" -> "image/png"
+        "css"          -> "text/css; charset=utf-8"
+        "js" | "mjs"   -> "text/javascript; charset=utf-8"
+        "json"         -> "application/json"
+        "txt" | "md"   -> "text/plain; charset=utf-8"
+        "xml"          -> "application/xml"
+        "svg"          -> "image/svg+xml"
+        "png"          -> "image/png"
         "jpg" | "jpeg" -> "image/jpeg"
-        "gif" -> "image/gif"
-        "webp" -> "image/webp"
-        "avif" -> "image/avif"
-        "ico" -> "image/x-icon"
-        "woff" -> "font/woff"
-        "woff2" -> "font/woff2"
-        "ttf" -> "font/ttf"
-        "pdf" -> "application/pdf"
-        "mp4" -> "video/mp4"
-        "webm" -> "video/webm"
-        "mp3" -> "audio/mpeg"
-        "wasm" -> "application/wasm"
-        "zip" -> "application/zip"
-        else -> "application/octet-stream"
+        "gif"          -> "image/gif"
+        "webp"         -> "image/webp"
+        "avif"         -> "image/avif"
+        "ico"          -> "image/x-icon"
+        "woff"         -> "font/woff"
+        "woff2"        -> "font/woff2"
+        "ttf"          -> "font/ttf"
+        "pdf"          -> "application/pdf"
+        "mp4"          -> "video/mp4"
+        "webm"         -> "video/webm"
+        "mp3"          -> "audio/mpeg"
+        "wasm"         -> "application/wasm"
+        "zip"          -> "application/zip"
+        else           -> "application/octet-stream"
     }
 }
 
@@ -545,10 +545,10 @@ pub fun quote(text: String): String {
     for c in text.chars() {
         let code = Int(c)
         match {
-            c == '"' -> sb.append("\\\"")
+            c == '"'  -> sb.append("\\\"")
             c == '\\' -> sb.append("\\\\")
             code < 32 -> sb.append("\\u${"0000${code.toString(16)}".takeLast(4)}")
-            else -> sb.appendChar(c)
+            else      -> sb.appendChar(c)
         }
     }
     sb.append("\"")

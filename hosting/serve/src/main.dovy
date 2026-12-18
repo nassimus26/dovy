@@ -26,7 +26,8 @@ import http.{Router, Response, Request, Headers}
 import json.{JsonValue}
 import os
 
-fun usage(): String = "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--debug]"
+fun usage(): String =
+    "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--debug]"
 
 value BadOption(text: String) : Error {
     get message = text
@@ -97,7 +98,7 @@ pub fun siteName(host: String): String? {
 pub value Server(pub sites: Sites, pub connections: Int, pub maxBody: Int) {
     pub fun handle(r: PageRequest): PageResponse {
         let site = match sites.site(r.host) {
-            Ok(s) -> s
+            Ok(s)  -> s
             Err(e) -> {
                 if e != "no site" {
                     logLine("dovy-serve: ${r.host}: $e")
@@ -166,26 +167,26 @@ fun main(args: List<String>): Result<Unit> {
         let v = opts[i + 1]
         let bad = BadOption("bad value for $opt: $v")
         match opt {
-            "--listen" -> {
+            "--listen"      -> {
                 listen = v
             }
-            "--fastcgi" -> {
+            "--fastcgi"     -> {
                 fastcgi = v
             }
-            "--sites" -> {
+            "--sites"       -> {
                 dir = v
                 perHost = true
             }
-            "--time" -> {
+            "--time"        -> {
                 max = max.copy(time = durationOf(JsonValue.Str(v)) ?? return Err(bad))
             }
-            "--memory" -> {
+            "--memory"      -> {
                 max = max.copy(memory = sizeOf(JsonValue.Str(v)) ?? return Err(bad))
             }
-            "--output" -> {
+            "--output"      -> {
                 max = max.copy(output = sizeOf(JsonValue.Str(v)) ?? return Err(bad))
             }
-            "--max-body" -> {
+            "--max-body"    -> {
                 max = max.copy(maxBody = sizeOf(JsonValue.Str(v)) ?? return Err(bad))
             }
             "--concurrency" -> {
@@ -194,7 +195,7 @@ fun main(args: List<String>): Result<Unit> {
             "--connections" -> {
                 connections = v.toInt(10) ?? return Err(bad)
             }
-            else -> {
+            else            -> {
                 printError(usage())
                 return Err(BadOption("unknown option $opt"))
             }
@@ -212,7 +213,7 @@ fun main(args: List<String>): Result<Unit> {
             return Err(BadOption("--check takes one site's folder"))
         }
         let site = match Site.open(dir, max) {
-            Ok(s) -> s
+            Ok(s)  -> s
             Err(e) -> return Err(BadOption(e))
         }
         let problems = site.checkAll()
@@ -233,7 +234,7 @@ fun main(args: List<String>): Result<Unit> {
     if fastcgi != "" {
         let (h, p) = hostPort(fastcgi)?
         match listenFastCgi(h, p, server) {
-            Ok(_) -> {}
+            Ok(_)  -> {}
             Err(e) -> return Err(BadOption(e))
         }
         return Ok(())

@@ -19,7 +19,7 @@ internal value Code(
     internal nodes: List<Node>,
     internal types: List<TypeRef>,
     // How many `for` loops it holds.
-    internal loops: Int
+    internal loops: Int,
 )
 
 // The operations, each followed by its operands.
@@ -97,7 +97,6 @@ internal class Compiler(prog: Program) {
         ops.add(a)
     }
 
-
     fun node(n: Node): Int {
         nodes.add(n)
         return nodes.count - 1
@@ -140,14 +139,14 @@ internal class Compiler(prog: Program) {
     fun compileStmt(n: Node, value: Bool) {
         emit(C_TICK, n.line)
         match n.kind {
-            S_EXPR -> {
+            S_EXPR     -> {
                 compileExpr(n.kids[0])
                 if not value {
                     ops.add(C_POP)
                 }
                 return
             }
-            S_LET -> {
+            S_LET      -> {
                 compileExpr(n.kids[0])
                 types.add(n.types[0])
                 ops.add(C_DECL)
@@ -155,7 +154,7 @@ internal class Compiler(prog: Program) {
                 ops.add(types.count - 1)
                 ops.add(node(n))
             }
-            S_ASSIGN -> {
+            S_ASSIGN   -> {
                 let target = n.kids[0]
                 if target.kind == E_LOCAL and n.ival != -1 {
                     if n.ival != 0 {
@@ -176,7 +175,7 @@ internal class Compiler(prog: Program) {
                     tree(C_STMT, n)
                 }
             }
-            S_RETURN -> {
+            S_RETURN   -> {
                 if n.kids.isEmpty {
                     ops.add(C_NULL)
                 } else {
@@ -185,7 +184,7 @@ internal class Compiler(prog: Program) {
                 ops.add(C_RET)
                 return
             }
-            S_WHILE -> {
+            S_WHILE    -> {
                 let top = ops.count
                 stack.add(LoopTargets(-1, top, []))
                 emit(C_TICK, n.line)
@@ -199,7 +198,7 @@ internal class Compiler(prog: Program) {
                 ops[exit] = ops.count
                 endLoop()
             }
-            S_FOR -> {
+            S_FOR      -> {
                 if n.slots.count > 2 {
                     tree(C_STMT, n)
                 } else {
@@ -225,7 +224,7 @@ internal class Compiler(prog: Program) {
                     endLoop()
                 }
             }
-            S_BREAK -> {
+            S_BREAK    -> {
                 if stack.isEmpty {
                     tree(C_STMT, n)
                 } else {
@@ -244,7 +243,7 @@ internal class Compiler(prog: Program) {
                     emit(C_JUMP, stack[stack.count - 1].cont)
                 }
             }
-            else -> {
+            else       -> {
                 // An expression written as a statement (`if`, `match`, a call).
                 if n.kind < S_LET {
                     compileExpr(n)
@@ -271,34 +270,34 @@ internal class Compiler(prog: Program) {
 
     fun compileExpr(n: Node) {
         match n.kind {
-            E_INT -> emit(C_INT, n.ival)
-            E_FLOAT -> {
+            E_INT        -> emit(C_INT, n.ival)
+            E_FLOAT      -> {
                 floats.add(n.fval)
                 emit(C_FLOAT, floats.count - 1)
             }
-            E_STR -> {
+            E_STR        -> {
                 strings.add(n.text)
                 emit(C_STR, strings.count - 1)
             }
-            E_BOOL -> ops.add(if n.ival == 1 { C_TRUE } else { C_FALSE })
-            E_NULL -> ops.add(C_NULL)
-            E_LOCAL -> {
+            E_BOOL       -> ops.add(if n.ival == 1 { C_TRUE } else { C_FALSE })
+            E_NULL       -> ops.add(C_NULL)
+            E_LOCAL      -> {
                 ops.add(C_LOAD)
                 ops.add(n.up)
                 ops.add(n.slot)
             }
-            E_BIN -> {
+            E_BIN        -> {
                 compileExpr(n.kids[0])
                 compileExpr(n.kids[1])
                 ops.add(C_BIN)
                 ops.add(n.ival)
                 ops.add(n.line)
             }
-            E_NOT -> {
+            E_NOT        -> {
                 compileExpr(n.kids[0])
                 emit(C_NOT, n.line)
             }
-            E_NEG -> {
+            E_NEG        -> {
                 compileExpr(n.kids[0])
                 emit(C_NEG, node(n))
             }
@@ -311,7 +310,7 @@ internal class Compiler(prog: Program) {
                 emit(C_BOOL, if n.kind == E_AND { 2 } else { 3 })
                 ops[at] = ops.count
             }
-            E_IF -> {
+            E_IF         -> {
                 compileExpr(n.kids[0])
                 ops.add(C_JFALSE)
                 let otherwise = ops.count
@@ -329,8 +328,8 @@ internal class Compiler(prog: Program) {
                 }
                 ops[end] = ops.count
             }
-            E_BLOCK -> compileBlock(n, true)
-            E_CALL -> {
+            E_BLOCK      -> compileBlock(n, true)
+            E_CALL       -> {
                 let callee = n.kids[0]
                 let d = if callee.kind == E_GLOBAL { prog.funcs[callee.name] } else { null }
                 if d == null or n.names.any({ it != "" }) {
@@ -344,7 +343,7 @@ internal class Compiler(prog: Program) {
                 ops.add(node(d))
                 ops.add(n.kids.count - 1)
             }
-            else -> tree(C_EXPR, n)
+            else         -> tree(C_EXPR, n)
         }
     }
 

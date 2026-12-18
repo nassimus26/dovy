@@ -25,17 +25,17 @@ pub enum ScriptValue {
 
     // The type's name as a script writes it, for messages.
     pub get typeName: String = match self {
-        Null -> "Null"
-        Bool(_) -> "Bool"
-        Integer(_) -> "Int"
-        Number(_) -> "f64"
-        Str(_) -> "String"
-        ListOf(_) -> "List"
-        MapOf(_) -> "Map"
-        Record(t, _, _) -> t
+        Null                -> "Null"
+        Bool(_)             -> "Bool"
+        Integer(_)          -> "Int"
+        Number(_)           -> "f64"
+        Str(_)              -> "String"
+        ListOf(_)           -> "List"
+        MapOf(_)            -> "Map"
+        Record(t, _, _)     -> t
         Variant(t, _, _, _) -> t
-        Span(_, _, _) -> "Range"
-        Function(_) -> "function"
+        Span(_, _, _)       -> "Range"
+        Function(_)         -> "function"
     }
 
     pub get isNull: Bool = match self {
@@ -46,29 +46,29 @@ pub enum ScriptValue {
     // The text, or null when it is not a string.
     pub fun asString(): String? = match self {
         Str(s) -> s
-        else -> null
+        else   -> null
     }
 
     pub fun asInt(): Int? = match self {
         Integer(n) -> n
-        else -> null
+        else       -> null
     }
 
     pub fun asFloat(): f64? = match self {
-        Number(x) -> x
+        Number(x)  -> x
         Integer(n) -> f64(n)
-        else -> null
+        else       -> null
     }
 
     pub fun asBool(): Bool? = match self {
         Bool(b) -> b
-        else -> null
+        else    -> null
     }
 
     // The elements of a list, copied out.
     pub fun asList(): List<ScriptValue>? = match self {
         ListOf(l) -> l.items
-        else -> null
+        else      -> null
     }
 
     // The entries of a map whose keys are strings.
@@ -80,7 +80,7 @@ pub enum ScriptValue {
             }
             out
         }
-        else -> null
+        else     -> null
     }
 
     // The field `name` of a record, or null.
@@ -94,7 +94,7 @@ pub enum ScriptValue {
             }
             found
         }
-        else -> null
+        else                      -> null
     }
 
     // How a script's `print` and `"$x"` show it.
@@ -108,7 +108,8 @@ pub enum ScriptValue {
 
     pub static fun bool(b: Bool): ScriptValue = ScriptValue.Bool(b)
 
-    pub static fun list(items: List<ScriptValue>): ScriptValue = ScriptValue.ListOf(ScriptList(items))
+    pub static fun list(items: List<ScriptValue>): ScriptValue =
+        ScriptValue.ListOf(ScriptList(items))
 
     // A map with string keys, in the order given.
     pub static fun map(entries: Map<String, ScriptValue>): ScriptValue {
@@ -131,7 +132,11 @@ pub enum ScriptValue {
     }
 
     // A case without fields of an enum the host declared with `ScriptApi.enumType`.
-    pub static fun variant(type: String, name: String, values: List<ScriptValue> = []): ScriptValue =
+    pub static fun variant(
+        type: String,
+        name: String,
+        values: List<ScriptValue> = [],
+    ): ScriptValue =
         ScriptValue.Variant(type, name, [], values)
 
     pub static fun ok(v: ScriptValue): ScriptValue = ScriptValue.Variant("Result", "Ok", [], [v])
@@ -168,11 +173,15 @@ internal fun strKey(s: String): ScriptKey = ScriptKey(KEY_STR, 0, s)
 
 // The key of a value, or null when it cannot key a map.
 internal fun keyOf(v: ScriptValue): ScriptKey? = match v {
-    Bool(b) -> ScriptKey(KEY_BOOL, if b { 1 } else { 0 }, "")
-    Integer(n) -> ScriptKey(KEY_INT, n, "")
-    Str(s) -> ScriptKey(KEY_STR, 0, s)
-    Variant(t, name, _, values) -> if values.isEmpty { ScriptKey(KEY_CASE, 0, "$t.$name") } else { null }
-    else -> null
+    Bool(b)                     -> ScriptKey(KEY_BOOL, if b { 1 } else { 0 }, "")
+    Integer(n)                  -> ScriptKey(KEY_INT, n, "")
+    Str(s)                      -> ScriptKey(KEY_STR, 0, s)
+    Variant(t, name, _, values) -> if values.isEmpty { ScriptKey(
+        KEY_CASE,
+        0,
+        "$t.$name",
+    ) } else { null }
+    else                        -> null
 }
 
 internal fun keyValue(k: ScriptKey): ScriptValue {
@@ -186,28 +195,34 @@ internal fun keyValue(k: ScriptKey): ScriptValue {
         return ScriptValue.Str(k.s)
     }
     let dot = k.s.indexOf(".") ?? return ScriptValue.Str(k.s)
-    return ScriptValue.Variant(k.s.__slice(0, dot.byte), k.s.__slice(dot.byte + 1, k.s.byteCount), [], [])
+    return ScriptValue.Variant(
+        k.s.__slice(0, dot.byte),
+        k.s.__slice(dot.byte + 1, k.s.byteCount),
+        [],
+        [],
+    )
 }
 
-internal fun keyText(k: ScriptKey): String = if k.kind == KEY_STR { k.s } else { showValue(keyValue(k), false) }
+internal fun keyText(k: ScriptKey): String =
+    if k.kind == KEY_STR { k.s } else { showValue(keyValue(k), false) }
 
 // Equality as `==` means it in a script: by value, all the way down.
 pub fun sameValue(a: ScriptValue, b: ScriptValue): Bool {
     match a {
-        Null -> return b.isNull
-        Bool(x) -> return b.asBool() == x
-        Integer(x) -> return match b {
+        Null                 -> return b.isNull
+        Bool(x)              -> return b.asBool() == x
+        Integer(x)           -> return match b {
             Integer(y) -> x == y
-            Number(y) -> f64(x) == y
-            else -> false
+            Number(y)  -> f64(x) == y
+            else       -> false
         }
-        Number(x) -> return match b {
+        Number(x)            -> return match b {
             Integer(y) -> x == f64(y)
-            Number(y) -> x == y
-            else -> false
+            Number(y)  -> x == y
+            else       -> false
         }
-        Str(x) -> return b.asString() == x
-        ListOf(x) -> {
+        Str(x)               -> return b.asString() == x
+        ListOf(x)            -> {
             let ys = b.asList() ?? return false
             if ys.count != x.items.count {
                 return false
@@ -219,10 +234,10 @@ pub fun sameValue(a: ScriptValue, b: ScriptValue): Bool {
             }
             return true
         }
-        MapOf(x) -> {
+        MapOf(x)             -> {
             let y = match b {
                 MapOf(m) -> m
-                else -> return false
+                else     -> return false
             }
             if x.entries.count != y.entries.count {
                 return false
@@ -235,21 +250,21 @@ pub fun sameValue(a: ScriptValue, b: ScriptValue): Bool {
             }
             return true
         }
-        Record(t, fs, vs) -> return match b {
+        Record(t, fs, vs)    -> return match b {
             Record(t2, fs2, vs2) -> t == t2 and fs == fs2 and sameList(vs, vs2)
-            else -> false
+            else                 -> false
         }
         Variant(t, n, _, vs) -> return match b {
             Variant(t2, n2, _, vs2) -> t == t2 and n == n2 and sameList(vs, vs2)
-            else -> false
+            else                    -> false
         }
-        Span(s, e, st) -> return match b {
+        Span(s, e, st)       -> return match b {
             Span(s2, e2, st2) -> s == s2 and e == e2 and st == st2
-            else -> false
+            else              -> false
         }
-        Function(f) -> return match b {
+        Function(f)          -> return match b {
             Function(g) -> f === g
-            else -> false
+            else        -> false
         }
     }
 }
@@ -269,12 +284,12 @@ fun sameList(a: List<ScriptValue>, b: List<ScriptValue>): Bool {
 // How Dovy prints a value: strings bare, lists as `[1, 2]`, maps as
 // `[a: 1]`, records and cases as `Point(x=1, y=2)`.
 internal fun showValue(v: ScriptValue, nested: Bool): String = match v {
-    Null -> "null"
-    Bool(b) -> if b { "true" } else { "false" }
-    Integer(n) -> "$n"
-    Number(x) -> "$x"
-    Str(s) -> s
-    ListOf(l) -> {
+    Null                  -> "null"
+    Bool(b)               -> if b { "true" } else { "false" }
+    Integer(n)            -> "$n"
+    Number(x)             -> "$x"
+    Str(s)                -> s
+    ListOf(l)             -> {
         let sb = StringBuilder()
         sb.append("[")
         var first = true
@@ -288,7 +303,7 @@ internal fun showValue(v: ScriptValue, nested: Bool): String = match v {
         sb.append("]")
         sb.build()
     }
-    MapOf(m) -> {
+    MapOf(m)              -> {
         if m.entries.isEmpty {
             "[:]"
         } else {
@@ -308,7 +323,7 @@ internal fun showValue(v: ScriptValue, nested: Bool): String = match v {
             sb.build()
         }
     }
-    Record(t, fs, vs) -> {
+    Record(t, fs, vs)     -> {
         let sb = StringBuilder()
         sb.append(t)
         sb.append("(")
@@ -344,8 +359,8 @@ internal fun showValue(v: ScriptValue, nested: Bool): String = match v {
             sb.build()
         }
     }
-    Span(s, e, st) -> if st == 1 { "$s..<$e" } else { "$s..<$e step $st" }
-    Function(f) -> "fun ${f.name}"
+    Span(s, e, st)        -> if st == 1 { "$s..<$e" } else { "$s..<$e step $st" }
+    Function(f)           -> "fun ${f.name}"
 }
 
 // Whether `if` takes it as true: only booleans are conditions.
