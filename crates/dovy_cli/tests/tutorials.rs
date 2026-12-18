@@ -770,12 +770,12 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
 <meta property="og:title" content="{title} · {section_name}">
 <meta property="og:description" content="{description}">
 <meta property="og:url" content="{url}">
-<meta property="og:image" content="{site}img/og-dovy-icon.png">
-<meta property="og:image:width" content="1200">
-<meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Dovy: one language, native code, one file">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="{site}img/og-dovy-icon.png">
+<meta property="og:image" content="{site}img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="{site}img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {ld}
 </script>
