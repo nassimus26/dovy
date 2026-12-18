@@ -466,7 +466,7 @@ table.images .reg-prefix { color: var(--ink-2); }
 @media (max-width: 560px) { #start .code-card.small pre { margin-right: 0; padding-top: 44px; } }
 
 /* Home navigation */
-.home-nav { max-width: 1240px; gap: 16px; height: auto; min-height: 64px; }
+.home-nav { max-width: 1440px; gap: 16px; height: auto; min-height: 64px; }
 .home-nav .links { flex-wrap: wrap; gap: 8px 14px; white-space: nowrap; overflow: visible; font-size: .92rem; }
 .home-nav .theme, .nav-toggle {
   border-radius: 999px; background: var(--surface); color: var(--ink);
@@ -488,9 +488,12 @@ table.images .reg-prefix { color: var(--ink-2); }
   .nav-toggle:not([hidden])[aria-expanded="false"] + .links { display: none; }
 }
 /* Laptop widths: every home link, Interop included, on one line. */
+@media (min-width: 1200px) {
+  .home-nav .links { flex-wrap: nowrap; }
+}
 @media (min-width: 1200px) and (max-width: 1399px) {
   .home-nav { padding-inline: 16px; gap: 12px; }
-  .home-nav .links { gap: 8px 11px; font-size: .88rem; }
+  .home-nav .links { gap: 8px 9px; font-size: .84rem; }
 }
 
 /* Home hero: hints on async, await and parMap (hero-hints.js). */
