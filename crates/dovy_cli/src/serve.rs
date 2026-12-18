@@ -33,6 +33,7 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
              or build it with `dovy build --release hosting/serve -o {NAME}` (or set DOVY_SERVE to its path)"
         ));
     };
-    let status = Command::new(&server).args(args).status().map_err(|e| format!("cannot run {}: {e}", server.display()))?;
+    let status =
+        Command::new(&server).args(args).status().map_err(|e| format!("cannot run {}: {e}", server.display()))?;
     Ok(ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8))
 }

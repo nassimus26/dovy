@@ -17,7 +17,7 @@ pub value PageRequest(
     pub body: Bytes = Bytes.empty(),
     pub host: String = "",
     pub https: Bool = false,
-    pub remote: String = ""
+    pub remote: String = "",
 ) {
     pub fun header(name: String): String? {
         let lower = name.lower()
@@ -31,7 +31,11 @@ pub value PageRequest(
 }
 
 // What a page or a file answered.
-pub value PageResponse(pub status: Int = 200, pub headers: List<(String, String)> = [], pub body: Bytes = Bytes.empty()) {
+pub value PageResponse(
+    pub status: Int = 200,
+    pub headers: List<(String, String)> = [],
+    pub body: Bytes = Bytes.empty(),
+) {
     pub fun header(name: String): String? {
         let lower = name.lower()
         for (k, v) in headers {
@@ -60,7 +64,12 @@ pub fun parseForm(text: String): List<(String, String)> {
         if eq == null {
             out.add((urlDecode(pair), ""))
         } else {
-            out.add((urlDecode(pair.__slice(0, eq.byte)), urlDecode(pair.__slice(eq.byte + 1, pair.byteCount))))
+            out.add(
+                (
+                    urlDecode(pair.__slice(0, eq.byte)),
+                    urlDecode(pair.__slice(eq.byte + 1, pair.byteCount))
+                ),
+            )
         }
     }
     return out
@@ -90,7 +99,9 @@ fun first(pairs: List<(String, String)>, name: String): ScriptValue {
 pub fun requestValue(r: PageRequest): ScriptValue {
     let contentType = r.header("Content-Type") ?? ""
     let bodyText = r.body.decodeUtf8() ?? ""
-    let form = if contentType.lower().startsWith("application/x-www-form-urlencoded") { bodyText } else { "" }
+    let form = if contentType.lower().startsWith(
+        "application/x-www-form-urlencoded",
+    ) { bodyText } else { "" }
     return ScriptValue.map([
         "method": ScriptValue.text(r.method),
         "path": ScriptValue.text(r.path),
@@ -101,7 +112,11 @@ pub fun requestValue(r: PageRequest): ScriptValue {
         "host": ScriptValue.text(r.host),
         "https": ScriptValue.bool(r.https),
         "remote": ScriptValue.text(r.remote),
-        "headers": ScriptValue.list(r.headers.map { (k, v) -> ScriptValue.list([ScriptValue.text(k), ScriptValue.text(v)]) }),
+        "headers": ScriptValue.list(
+            r.headers.map { (k, v) -> ScriptValue.list(
+                [ScriptValue.text(k), ScriptValue.text(v)],
+            ) },
+        ),
     ])
 }
 
@@ -131,7 +146,8 @@ fun addHeader(call: HostCall, name: String, value: String) {
 
 // A header name or value a page may set: no line breaks, which would let
 // it write headers of its own choosing.
-fun cleanHeader(text: String): Bool = not text.contains("\r") and not text.contains("\n") and not text.contains("\u{0}")
+fun cleanHeader(text: String): Bool =
+    not text.contains("\r") and not text.contains("\n") and not text.contains("\u{0}")
 
 // The session's values, loaded by the server before the run when the
 // visitor has a session, or empty.
@@ -142,10 +158,16 @@ pub fun pageApi(): ScriptApi = ScriptApi("page", version = 1)
     .function("method", [], "String") { call -> Ok(ScriptValue.text(req(call, "method"))) }
     .function("path", [], "String") { call -> Ok(ScriptValue.text(req(call, "path"))) }
     .function("host", [], "String") { call -> Ok(ScriptValue.text(req(call, "host"))) }
-    .function("isHttps", [], "Bool") { call -> Ok(ScriptValue.bool(call.run.context.asMap()?["https"]?.asBool() ?? false)) }
+    .function("isHttps", [], "Bool") { call -> Ok(
+        ScriptValue.bool(call.run.context.asMap()?["https"]?.asBool() ?? false),
+    ) }
     .function("remoteAddress", [], "String") { call -> Ok(ScriptValue.text(req(call, "remote"))) }
-    .function("query", ["name: String"], "String?") { call -> Ok(first(parseForm(req(call, "query")), call.string(0)?)) }
-    .function("form", ["name: String"], "String?") { call -> Ok(first(parseForm(req(call, "form")), call.string(0)?)) }
+    .function("query", ["name: String"], "String?") { call -> Ok(
+        first(parseForm(req(call, "query")), call.string(0)?),
+    ) }
+    .function("form", ["name: String"], "String?") { call -> Ok(
+        first(parseForm(req(call, "form")), call.string(0)?),
+    ) }
     .function("param", ["name: String"], "String?") { call ->
         let name = call.string(0)?
         let f = first(parseForm(req(call, "form")), name)
@@ -171,7 +193,9 @@ pub fun pageApi(): ScriptApi = ScriptApi("page", version = 1)
         }
         Ok(ScriptValue.Null)
     }
-    .function("cookie", ["name: String"], "String?") { call -> Ok(first(parseCookies(req(call, "cookie")), call.string(0)?)) }
+    .function("cookie", ["name: String"], "String?") { call -> Ok(
+        first(parseCookies(req(call, "cookie")), call.string(0)?),
+    ) }
     .function("write", ["text: String"]) { call ->
         call.run.write(call.string(0)?)?
         Ok(ScriptValue.Null)

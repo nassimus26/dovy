@@ -6,8 +6,8 @@
 // send `.php` requests to PHP-FPM, and CGI, for hosts that run a program
 // per request. Both read the request from the variables CGI defines.
 
-import net.{TcpListener, TcpStream}
 import fs
+import net.{TcpListener, TcpStream}
 import os
 
 const BEGIN_REQUEST: Int = 1
@@ -113,7 +113,8 @@ fun length(data: Bytes, i: Int): (Int, Int)? {
     if i + 4 > data.count {
         return null
     }
-    let len = (b0 & 127) * 16777216 + Int(data[i + 1]) * 65536 + Int(data[i + 2]) * 256 + Int(data[i + 3])
+    let len =
+        (b0 & 127) * 16777216 + Int(data[i + 1]) * 65536 + Int(data[i + 2]) * 256 + Int(data[i + 3])
     return (len, i + 4)
 }
 
@@ -149,7 +150,8 @@ pub fun requestFromCgi(vars: Map<String, String>, body: Bytes): PageRequest {
     let uri = vars["REQUEST_URI"] ?? ""
     let q = uri.indexOf("?")
     let uriPath = if q == null { uri } else { uri.__slice(0, q.byte) }
-    let path = if uriPath.isEmpty { "${vars["SCRIPT_NAME"] ?? ""}${vars["PATH_INFO"] ?? ""}" } else { uriPath }
+    let path =
+        if uriPath.isEmpty { "${vars["SCRIPT_NAME"] ?? ""}${vars["PATH_INFO"] ?? ""}" } else { uriPath }
     let https = (vars["HTTPS"] ?? "").lower() == "on" or vars["REQUEST_SCHEME"] == "https"
     return PageRequest(
         vars["REQUEST_METHOD"] ?? "GET",
@@ -176,19 +178,19 @@ pub fun cgiResponse(resp: PageResponse): Bytes {
 }
 
 pub fun reason(status: Int): String = match status {
-    200 -> "OK"
-    301 -> "Moved Permanently"
-    302 -> "Found"
-    303 -> "See Other"
-    304 -> "Not Modified"
-    400 -> "Bad Request"
-    403 -> "Forbidden"
-    404 -> "Not Found"
-    405 -> "Method Not Allowed"
-    413 -> "Content Too Large"
-    500 -> "Internal Server Error"
-    503 -> "Service Unavailable"
-    504 -> "Gateway Timeout"
+    200  -> "OK"
+    301  -> "Moved Permanently"
+    302  -> "Found"
+    303  -> "See Other"
+    304  -> "Not Modified"
+    400  -> "Bad Request"
+    403  -> "Forbidden"
+    404  -> "Not Found"
+    405  -> "Method Not Allowed"
+    413  -> "Content Too Large"
+    500  -> "Internal Server Error"
+    503  -> "Service Unavailable"
+    504  -> "Gateway Timeout"
     else -> "Status"
 }
 
@@ -203,14 +205,14 @@ fun serveFastCgi(conn: TcpStream, server: Server) {
     while true {
         let rec = rd.record() ?? break
         match rec.type {
-            GET_VALUES -> {
+            GET_VALUES    -> {
                 var out: List<u8> = []
                 for (k, _) in pairs(rec.content) {
                     let v = match k {
-                        "FCGI_MAX_CONNS" -> "${server.connections}"
-                        "FCGI_MAX_REQS" -> "${server.connections}"
+                        "FCGI_MAX_CONNS"  -> "${server.connections}"
+                        "FCGI_MAX_REQS"   -> "${server.connections}"
                         "FCGI_MPXS_CONNS" -> "0"
-                        else -> continue
+                        else              -> continue
                     }
                     out.addAll(encodePair(k, v))
                 }
@@ -242,7 +244,7 @@ fun serveFastCgi(conn: TcpStream, server: Server) {
                     break
                 }
             }
-            PARAMS -> {
+            PARAMS        -> {
                 if rec.content.count == 0 {
                     paramsDone = true
                 } else {
@@ -252,7 +254,7 @@ fun serveFastCgi(conn: TcpStream, server: Server) {
                     }
                 }
             }
-            STDIN -> {
+            STDIN         -> {
                 if rec.content.count > 0 {
                     body.addAll(rec.content.toList())
                     if body.count > server.maxBody + 65536 {
@@ -275,7 +277,7 @@ fun serveFastCgi(conn: TcpStream, server: Server) {
                     break
                 }
             }
-            else -> {
+            else          -> {
                 var msg = header(UNKNOWN_TYPE, 0, 8, 0)
                 msg.addAll([u8(rec.type), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0), u8(0)])
                 conn.write(Bytes(msg)).ok() ?? break
@@ -288,7 +290,7 @@ fun serveFastCgi(conn: TcpStream, server: Server) {
 // Listens for FastCGI connections and answers each on a worker fiber.
 pub fun listenFastCgi(host: String, port: Int, server: Server): Result<Unit, String> {
     let listener = match TcpListener.bind(host, port) {
-        Ok(l) -> l
+        Ok(l)  -> l
         Err(e) -> return Err("cannot listen on $host:$port: ${e.message}")
     }
     logLine("dovy-serve: FastCGI on $host:$port, serving ${server.describe()}")
@@ -305,7 +307,7 @@ pub fun listenFastCgi(host: String, port: Int, server: Server): Result<Unit, Str
     while true {
         match listener.accept() {
             Ok(conn) -> queue.send(conn)
-            Err(e) -> {
+            Err(e)   -> {
                 logLine("dovy-serve: accept failed: ${e.message}")
                 break
             }
@@ -381,13 +383,35 @@ pub fun underBase(path: String, base: String): String {
 }
 
 const CGI_VARS: List<String> = [
-    "REQUEST_METHOD", "REQUEST_URI", "SCRIPT_NAME", "PATH_INFO", "QUERY_STRING", "CONTENT_TYPE", "CONTENT_LENGTH",
-    "SERVER_NAME", "HTTPS", "REQUEST_SCHEME", "REMOTE_ADDR", "DOCUMENT_ROOT", "SCRIPT_FILENAME",
+    "REQUEST_METHOD",
+    "REQUEST_URI",
+    "SCRIPT_NAME",
+    "PATH_INFO",
+    "QUERY_STRING",
+    "CONTENT_TYPE",
+    "CONTENT_LENGTH",
+    "SERVER_NAME",
+    "HTTPS",
+    "REQUEST_SCHEME",
+    "REMOTE_ADDR",
+    "DOCUMENT_ROOT",
+    "SCRIPT_FILENAME",
 ]
 
 // The request headers a CGI program sees, as the server names them.
 const CGI_HEADERS: List<String> = [
-    "HTTP_HOST", "HTTP_COOKIE", "HTTP_USER_AGENT", "HTTP_ACCEPT", "HTTP_ACCEPT_LANGUAGE", "HTTP_ACCEPT_ENCODING",
-    "HTTP_REFERER", "HTTP_ORIGIN", "HTTP_IF_NONE_MATCH", "HTTP_IF_MODIFIED_SINCE", "HTTP_AUTHORIZATION",
-    "HTTP_X_FORWARDED_FOR", "HTTP_X_FORWARDED_PROTO", "HTTP_X_REQUESTED_WITH",
+    "HTTP_HOST",
+    "HTTP_COOKIE",
+    "HTTP_USER_AGENT",
+    "HTTP_ACCEPT",
+    "HTTP_ACCEPT_LANGUAGE",
+    "HTTP_ACCEPT_ENCODING",
+    "HTTP_REFERER",
+    "HTTP_ORIGIN",
+    "HTTP_IF_NONE_MATCH",
+    "HTTP_IF_MODIFIED_SINCE",
+    "HTTP_AUTHORIZATION",
+    "HTTP_X_FORWARDED_FOR",
+    "HTTP_X_FORWARDED_PROTO",
+    "HTTP_X_REQUESTED_WITH",
 ]

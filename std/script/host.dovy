@@ -22,7 +22,7 @@ pub value HostFunction(
     pub params: List<String>,
     pub result: String,
     internal types: List<TypeRef>,
-    internal call: shared (HostCall) -> Result<ScriptValue, String>
+    internal call: shared (HostCall) -> Result<ScriptValue, String>,
 )
 
 // What the host lets scripts call, by the name they import it with.
@@ -30,16 +30,22 @@ pub value ScriptApi(
     pub name: String,
     pub version: Int = 1,
     internal functions: Map<String, HostFunction> = [:],
-    internal types: Map<String, TypeDecl> = [:]
+    internal types: Map<String, TypeDecl> = [:],
 ) {
     // Adds a function. `call` gets the checked arguments; an `Err` fails
     // the script's call with the message.
-    pub fun function(name: String, params: List<String>, result: String = "Unit", call: shared (HostCall) -> Result<ScriptValue, String>): ScriptApi {
+    pub fun function(
+        name: String,
+        params: List<String>,
+        result: String = "Unit",
+        call: shared (HostCall) -> Result<ScriptValue, String>,
+    ): ScriptApi {
         var fns = functions
         var types: List<TypeRef> = []
         for p in params {
             let colon = p.indexOf(":")
-            let typeText = if colon == null { "Any" } else { p.__slice(colon.byte + 1, p.byteCount).trim() }
+            let typeText =
+                if colon == null { "Any" } else { p.__slice(colon.byte + 1, p.byteCount).trim() }
             types.add(parseTypeText(typeText))
         }
         fns[name] = HostFunction(name, params, result, types, call)
@@ -101,7 +107,7 @@ pub value Allow(
     // Without the clock, `time` gives the same instant and `math.random`
     // the same numbers on every run.
     pub clock: Bool = true,
-    pub files: List<FileGrant> = []
+    pub files: List<FileGrant> = [],
 )
 
 // The limits of each call into a script (31.5).
@@ -112,7 +118,7 @@ pub value Limits(
     pub tasks: Int = 8,
     pub depth: Int = 200,
     // Bytes the call may print.
-    pub output: Int = 8 * 1024 * 1024
+    pub output: Int = 8 * 1024 * 1024,
 )
 
 // Everything a running script is checked and limited by.
@@ -121,7 +127,7 @@ internal value HostConfig(
     internal types: Map<String, TypeDecl>,
     internal allow: Allow,
     internal limits: Limits,
-    internal root: String
+    internal root: String,
 )
 
 // Why a script was not loaded: every problem of the check, as `dovy check`
@@ -138,20 +144,32 @@ pub value Script(
     pub hash: String,
     pub version: Int,
     internal program: Program,
-    internal config: HostConfig
+    internal config: HostConfig,
 ) {
     // Calls the script's function `name`.
-    pub fun call(name: String, args: List<ScriptValue> = [], run: RunState = RunState()): Result<ScriptValue, ScriptFailure> {
+    pub fun call(
+        name: String,
+        args: List<ScriptValue> = [],
+        run: RunState = RunState(),
+    ): Result<ScriptValue, ScriptFailure> {
         let it = Interp(program, config, run)
         return it.callNamed(name, args)
     }
 
     // Runs the script's top-level statements, with `inputs` (the names the
     // script was compiled with) set to these values.
-    pub fun run(inputs: List<ScriptValue> = [], run: RunState = RunState()): Result<ScriptValue, ScriptFailure> {
+    pub fun run(
+        inputs: List<ScriptValue> = [],
+        run: RunState = RunState(),
+    ): Result<ScriptValue, ScriptFailure> {
         let it = Interp(program, config, run)
         if inputs.count != program.main.slot {
-            return Err(ScriptFailure(FailureKind.Failure, "the script takes ${program.main.slot} inputs, not ${inputs.count}"))
+            return Err(
+                ScriptFailure(
+                    FailureKind.Failure,
+                    "the script takes ${program.main.slot} inputs, not ${inputs.count}",
+                ),
+            )
         }
         return it.runMain(inputs)
     }
@@ -178,7 +196,7 @@ pub value ScriptHost(
     pub root: String = "",
     // Whether scripts are kept once checked.
     pub cache: Bool = true,
-    internal store: ScriptStore = ScriptStore()
+    internal store: ScriptStore = ScriptStore(),
 ) {
     internal fun config(): HostConfig {
         var all: Map<String, ScriptApi> = [:]
@@ -200,7 +218,7 @@ pub value ScriptHost(
     // Loads and checks the script at `path`.
     pub fun load(path: String): Result<Script, ScriptError> {
         let src = match fs.readText(path) {
-            Ok(s) -> s
+            Ok(s)  -> s
             Err(e) -> return Err(ScriptError(path, [Diagnostic(path, 0, e.message)]))
         }
         return compile(path, src)
@@ -209,7 +227,11 @@ pub value ScriptHost(
     // Loads and checks a script from a string; `name` appears in its
     // diagnostics and traces. `inputs` are names the top level reads,
     // given to `run`.
-    pub fun compile(name: String, source: String, inputs: List<String> = []): Result<Script, ScriptError> {
+    pub fun compile(
+        name: String,
+        source: String,
+        inputs: List<String> = [],
+    ): Result<Script, ScriptError> {
         let cfg = config()
         let key = sourceKey(source, inputs, cfg)
         let hash = sourceHash(source)
@@ -220,14 +242,25 @@ pub value ScriptHost(
             }
         }
         let prog = match parseProgram(name, source, inputs) {
-            Ok(p) -> p
+            Ok(p)   -> p
             Err(ds) -> return Err(ScriptError(name, ds))
         }
         var version = 0
         for (_, a) in cfg.apis {
             let asked = declaredApiVersion(source, a.name)
             if asked != null and asked != a.version {
-                return Err(ScriptError(name, [Diagnostic(name, 1, "the script is written for `${a.name}` version $asked; this host serves version ${a.version}")]))
+                return Err(
+                    ScriptError(
+                        name,
+                        [
+                            Diagnostic(
+                                name,
+                                1,
+                                "the script is written for `${a.name}` version $asked; this host serves version ${a.version}",
+                            ),
+                        ],
+                    ),
+                )
             }
             version = a.version
         }
@@ -247,7 +280,7 @@ pub value ScriptHost(
     pub fun check(source: String, name: String = "script", inputs: List<String> = []): List<Diagnostic> {
         let cfg = config()
         return match parseProgram(name, source, inputs) {
-            Ok(p) -> checkProgram(p, cfg)
+            Ok(p)   -> checkProgram(p, cfg)
             Err(ds) -> ds
         }
     }
@@ -262,7 +295,7 @@ pub value ScriptHost(
             values.add(v)
         }
         let script = match compile("<eval>", "return ($expression)", names) {
-            Ok(s) -> s
+            Ok(s)  -> s
             Err(e) -> return Err(ScriptFailure(FailureKind.Failure, e.message))
         }
         return script.run(values, run)
@@ -381,7 +414,7 @@ pub value ScriptFolder(pub host: ScriptHost, pub dir: String, pub inputs: List<S
             let src = fs.readText(path).ok()
             let result = if src == null { host.load(path) } else { host.compile(path, src, inputs) }
             match result {
-                Ok(s) -> {
+                Ok(s)  -> {
                     state.loaded(path, stamp, s)
                     loaded.add(path)
                 }

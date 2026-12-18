@@ -12,11 +12,17 @@ fun tempSite(name: String): String {
     let dir = fs.join(os.tempDir(), "dovy-serve-test-$name-${__monotonicNanos()}")
     _ = fs.createDir(fs.join(dir, "data"), parents = true)
     _ = fs.createDir(fs.join(dir, "blog"), parents = true)
-    _ = fs.writeText(fs.join(dir, "hello.dovy"), "import page\nprint(\"<p>Hello \${page.escape(page.query(\"n\") ?? \"you\")}</p>\")")
+    _ = fs.writeText(
+        fs.join(dir, "hello.dovy"),
+        "import page\nprint(\"<p>Hello \${page.escape(page.query(\"n\") ?? \"you\")}</p>\")",
+    )
     _ = fs.writeText(fs.join(dir, "blog/index.dovy"), "print(\"blog\")")
     _ = fs.writeText(fs.join(dir, "broken.dovy"), "print(nope)")
     _ = fs.writeText(fs.join(dir, "loop.dovy"), "while true {\n}")
-    _ = fs.writeText(fs.join(dir, "write.dovy"), "import fs\nimport page\nprint(fs.writeText(\"data/a.txt\", page.param(\"v\") ?? \"\").isOk)")
+    _ = fs.writeText(
+        fs.join(dir, "write.dovy"),
+        "import fs\nimport page\nprint(fs.writeText(\"data/a.txt\", page.param(\"v\") ?? \"\").isOk)",
+    )
     _ = fs.writeText(fs.join(dir, "escape.dovy"), "import fs\n_ = fs.writeText(\"a.txt\", \"x\")")
     _ = fs.writeText(fs.join(dir, "about.html"), "<p>static</p>")
     _ = fs.writeText(fs.join(dir, "data/secret.txt"), "secret")
