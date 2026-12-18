@@ -304,7 +304,14 @@ uploads: 0 of 2000000 bytes (peak 1800000)
 refusals 1</div></div>
 <p><code>memory.stats()</code> reports what the allocator holds, by size class, and what each budget uses. The <a href="02-memory-model.html">memory model</a> explains reference counting, copy on write, weak references and the cycle collector.</p>
 <h2 id="a-checklist-before-you-optimize">A checklist before you optimize</h2>
-<p>1. Profile a release build with realistic input; find the one loop that matters. 2. Read <code>--explain</code> for that loop: vectorized? checks left? allocations left? 3. Look for quadratic patterns: <code>+=</code> on strings, <code>indexOf</code> or <code>contains</code> on lists inside loops, <code>insert(0, x)</code>. 4. Turn classes that are only data into values. 5. Split independent work with <code>parMap</code>, in chunks. 6. Only then try <code>--cpu</code>, PGO, <code>Simd</code>, or a lower-level rewrite.</p>
+<ol>
+<li>Profile a release build with realistic input; find the one loop that matters.</li>
+<li>Read <code>--explain</code> for that loop: vectorized? checks left? allocations left?</li>
+<li>Look for quadratic patterns: <code>+=</code> on strings, <code>indexOf</code> or <code>contains</code> on lists inside loops, <code>insert(0, x)</code>.</li>
+<li>Turn classes that are only data into values.</li>
+<li>Split independent work with <code>parMap</code>, in chunks.</li>
+<li>Only then try <code>--cpu</code>, PGO, <code>Simd</code>, or a lower-level rewrite.</li>
+</ol>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

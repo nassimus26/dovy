@@ -178,6 +178,7 @@
 <li>Ordering with <code>&lt;</code> is by code point, which is also UTF-8 byte order, so it is fast and stable. <code>s.compare(other, locale)</code> is the locale-aware collation for text shown to people.</li>
 <li>Case mapping, <code>upper()</code> and <code>lower()</code>, follows the Unicode default rules and never depends on the machine's locale; <code>upper(locale = tr)</code> is the explicit form. <code>reversed()</code> reverses grapheme clusters, so accents stay on their letters.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> Strings are done in every build and the reference interpreter. The compiler provides four byte operations, and the prelude writes the rest of 17.4 in Dovy over them.</p>
 <ul>
 <li>Measures, <code>chars()</code>, <code>bytes()</code>, <code>graphemes()</code> (every rule of UAX #29, emoji included) and <code>StrIndex</code> from <code>indexOf</code>.</li>
@@ -186,6 +187,7 @@
 <li>Slicing is <code>s.slice(from, until)</code> until the <code>Index</code> trait gives <code>s[start..&lt;end]</code>.</li>
 </ul>
 <p>Not yet: <code>compare(locale)</code>, <code>upper(locale = ...)</code>, <code>toDecimal</code>, <code>matches</code> and <code>find</code> with a <code>Regex</code>, and <code>prefix</code>.</p>
+</details>
 <h2 id="24-value-types-locked">2.4 Value types *(Locked)*</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Point(x: f64, y: f64) {
     pub get length: f64 = sqrt(x * x + y * y)
@@ -207,6 +209,9 @@ q.x = 10           // p is unchanged</code></pre></div>
 <li>Values have mutable value semantics. Assignment copies; mutation never affects another binding.</li>
 <li>A field of class type holds a reference. Copying the value copies the reference, not the object: in <code>value Wrapper(item: Account)</code>, <code>copy.item = other</code> changes only <code>copy</code>, while <code>copy.item.deposit(5)</code> changes the one <code>Account</code> both copies refer to.</li>
 <li><code>Eq</code>, <code>Hash</code> and <code>Show</code> are generated. <code>copy</code> is generated: <code>p.copy(x = 5)</code>. <code>Eq</code> and <code>Hash</code> are generated when every field's type has them, and compare and hash every field. A value with a field of a class type without <code>Eq</code>, or of a function type, is still a valid value: it has no <code>==</code> and no <code>hash</code>, and using either, or using it as a map key, is a compile error at that use which says the value holds a type without <code>Eq</code>. The fix is to give the class <code>Eq</code> with <code>@Data</code> or <code>@Derive(Eq, Hash)</code>. <code>Show</code> has no such condition. A class gets the same members with <code>@Data</code> (<a href="04-type-members.html#data-classes-data">chapter 4</a>).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li>All fields are declared in the header. Fields are mutable exactly when the binding that holds the value is <code>var</code>. *(Locked)*</li>
 <li>A value cannot be extended. It can implement traits and delegate.</li>
 <li>A value cannot contain itself directly. Use <code>Box&lt;T&gt;</code> or a collection for recursive data.</li>
@@ -215,6 +220,7 @@ q.x = 10           // p is unchanged</code></pre></div>
 <p>A value with one field costs nothing over the field itself, so it is the way to make a distinct type:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value UserId(raw: Int)
 value Email(raw: String)</code></pre></div>
+</details>
 <h2 id="25-classes-locked">2.5 Classes *(Locked)*</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Account(id: Int, var balance: Money) {
     pub fun deposit(amount: Money) {
@@ -254,6 +260,7 @@ a === b            // true</code></pre></div>
 <li>Enums have methods, properties and static members, and implement traits.</li>
 <li>A recursive enum is allowed; the compiler boxes the recursive field.</li>
 </ul>
+<details class="deep"><summary>More details</summary>
 <p>An enum whose variants carry no fields may have a backing value:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Level: Int {
     Debug = 0
@@ -274,6 +281,7 @@ Level.parse("Info")   // Level?</code></pre></div>
 <li><code>all</code> is a static property: <code>Level.all</code>, in declaration order. A member the enum declares itself with one of these names replaces the generated one.</li>
 <li>A <code>@Layout(C)</code> enum with an integer backing type is stored as its backing value and crosses to C as that integer (10.9, 25.8). Any other enum stores its variant's index, whatever its backing values.</li>
 </ul>
+</details>
 <h2 id="27-tuples">2.7 Tuples</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let pair: (Int, String) = (1, "one")
 let (n, name) = pair
@@ -313,7 +321,9 @@ fun main() {
 <li>The length is part of the type: an <code>Array&lt;Int, 3&gt;</code> is not an <code>Array&lt;Int, 4&gt;</code>. A type parameter written <code>N: Int</code> stands for a compile-time integer. It is given where a size is expected, as in <code>Array&lt;T, N&gt;</code>, and in expressions it reads as the <code>Int</code> it stands for. Each length gets its own specialization, as each type does (21.5).</li>
 <li>An array is laid out as a value whose <code>N</code> fields are its elements, so it is copied, compared, hashed, shown and released as a value is, and costs no allocation.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> implemented in dev, release and mixed builds, the reference interpreter and compile-time evaluation, with literals, <code>Array.filled</code>, indexing, <code>for</code>, tuple patterns, generated equality and hashing, and <code>N: Int</code> parameters on functions and types. A size is written as an integer literal; computed sizes such as <code>N * 2</code> and shapes such as <code>[2, 3]</code> come with tensors (27.6). Releasing an array of counted references is written out per element, which a loop will replace for long arrays.</p>
+</details>
 <h2 id="29-nullable-types-locked">2.9 Nullable types *(Locked)*</h2>
 <p><code>T</code> never holds null. <code>T?</code> may.</p>
 <ul>
@@ -321,6 +331,9 @@ fun main() {
 <li>After a null check the compiler narrows the type, so there is no <code>!!</code> operator.</li>
 <li>Narrowing applies to local bindings and to immutable fields. A <code>var</code> field can change between the check and the use, so it must be copied to a local first.</li>
 <li><code>T?</code> is a real sum type, so <code>T??</code> is representable. <code>?.</code> flattens: a call through <code>?.</code> to a method returning <code>U?</code> gives <code>U?</code>.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><code>T??</code> is never written by hand in ordinary code; it appears when a generic type is used with a nullable argument, as in <code>Map&lt;K, V?&gt;.get</code>, which returns <code>V??</code>. Its two absent states are told apart with no extra syntax:<ul><li><code>null</code> is always the outermost absent state of the expected type. A value of type <code>T?</code>, null or not, is accepted where <code>T??</code> is expected and is then *present*.</li><li>A null check removes one level. After <code>if x != null</code>, an <code>x</code> of type <code>T??</code> is a <code>T?</code>, which is checked again.</li></ul></li>
 </ul>
 <p><code></code><code>kotlin dovy let cache = Map&lt;String, User?&gt;() let hit = cache.get(id)                  // User?? if hit == null then return load(id)      // no entry if hit == null then return notFound()    // hit is User? here: an entry that records "no such user" show(hit)                                // User </code><code></code></p>
@@ -331,6 +344,7 @@ fun main() {
     if name == null then return
     print("Hello $name, ${name.charCount()} chars")     // name is String here
 }</code></pre></div>
+</details>
 <h2 id="210-function-types">2.10 Function types</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let add: (Int, Int) -&gt; Int = { a, b -&gt; a + b }
 fun retry&lt;T&gt;(times: Int, action: () -&gt; T): T { ... }</code></pre></div>
@@ -361,10 +375,13 @@ fun index&lt;K, V&gt;(items: List&lt;V&gt;, key: (V) -&gt; K): Map&lt;K, V&gt;
 <li>Type arguments are inferred at call sites. They can be given explicitly: <code>parse&lt;Int&gt;(text)</code>. A method's own type arguments are given the same way, after its name: <code>box.map&lt;String&gt;(f)</code>, and <code>m.go&lt;Int&gt;(1)</code> for a method of a trait called through a bound; the type's or the trait's own parameters are not repeated there.</li>
 <li>A type parameter may have a default: <code>Result&lt;T, E = any Error&gt;</code>.</li>
 <li>Generic code is specialized per type in every build, so <code>List&lt;Point&gt;</code> is flat and calls are direct (<a href="21-implementation.html#215-generics">21.5</a>).</li>
+</ul>
+<ul>
 <li>Because each type gets its own copy, a generic function cannot call itself with a larger type each time: <code>fun grow&lt;T&gt;(x: T, n: Int): Int = if n == 0 then 0 else grow(Wrap(x), n - 1)</code> would need a copy for <code>Wrap&lt;T&gt;</code>, <code>Wrap&lt;Wrap&lt;T&gt;&gt;</code> and so on without end. The compiler reports it once the type arguments nest 64 types deep, which no other program reaches; the growing value is passed as a <code>dyn</code> trait value or a class instead.</li>
 <li><code>Array&lt;T, N&gt;</code> shows the one kind of non-type parameter: a compile-time integer, declared <code>N: Int</code> (2.8).</li>
 <li>There are no associated types. A trait that needs a related type takes it as a parameter: <code>Iterator&lt;T&gt;</code>.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> defaults are implemented on the type parameters of types and traits. A default may name the parameters before it and, in a trait, <code>Self</code>: the implementing type where the trait is implemented, and the bounded parameter in a bound, so <code>T: Add</code> means <code>Add&lt;T, T&gt;</code>. A parameter after one with a default needs one too. Where <code>Self</code> means nothing, as in <code>any Add</code>, the arguments are written out. Defaults on a function's type parameters come with the operator traits, in Phase 3.</p>
 <p>Variance:</p>
 <ul>
@@ -375,6 +392,7 @@ fun index&lt;K, V&gt;(items: List&lt;V&gt;, key: (V) -&gt; K): Map&lt;K, V&gt;
 <ul>
 <li>In the standard traits, some parameters are outputs: they are determined by the others, so a type cannot implement the trait twice with only an output differing. These are <code>Out</code> in the operator traits, in <code>Equal</code>, <code>Compare</code> and <code>Index</code>, and <code>T</code> in <code>Iterable&lt;T&gt;</code> and <code>Iterator&lt;T&gt;</code>. Conversion traits such as <code>From&lt;T&gt;</code> have no outputs: a type may convert from many others. A type may implement <code>Mul&lt;f64, Vec&gt;</code> and <code>Mul&lt;Vec, f64&gt;</code>, but not <code>Mul&lt;f64, Vec&gt;</code> and <code>Mul&lt;f64, Matrix&gt;</code>. This keeps <code>a * b</code>, <code>x[i]</code> and <code>for e in c</code> resolvable from the operand types alone, with no annotation at the use.</li>
 </ul>
+</details>
 <h2 id="214-traits">2.14 Traits</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Shape {
     get name: String                                  // required property
@@ -395,12 +413,14 @@ trait Default {
 <p>A trait used as a type is written <code>any Shape</code>, and means a box that holds some implementing type and dispatches through its method table (<a href="decisions.html#q12">Q12</a>):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun render(shapes: List&lt;any Shape&gt;) { ... }           // any mix of shapes, boxed, dynamic dispatch
 fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): T? { ... }    // one concrete type, flat, static dispatch</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <p>The bare name <code>Shape</code> is only ever a bound. The word <code>any</code> is required because the two forms differ in cost, by a box per element and an indirect call per method, and a reader must see that at the declaration. Languages that let the bare name mean the boxed form have had to add a marker later and migrate their users. A trait that mentions <code>Self</code> in a parameter or return type, or has static functions, cannot be used with <code>any</code>. <code>any Error?</code> reads as <code>(any Error)?</code>.</p>
 <p><code>some Shape</code> in a parameter type is the short form of a type parameter: <code>fun draw(s: some Shape)</code> means <code>fun draw&lt;T: Shape&gt;(s: T)</code>. Each <code>some</code> is its own anonymous parameter, so the static, flat form is as short to write as the boxed one, and choosing between them is a choice of cost, never of convenience.</p>
 <ul>
 <li><code>some</code> may appear anywhere inside a parameter's type, <code>List&lt;some Shape&gt;</code>, and nowhere else: a result, a field or a local names its type or uses <code>any</code>. Messages name such a parameter <code>some Shape</code>.</li>
 <li>Status: <code>any</code> and <code>some</code> are implemented.</li>
 </ul>
+</details>
 <h3 id="standard-traits">Standard traits</h3>
 <div class="table"><table>
 <tr><th>Trait</th><th>Enables</th><th>Generated for</th></tr>
@@ -432,6 +452,7 @@ fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): T? { ... }    // one concret
 <tr><td><code>a[i] = v</code></td><td><code>IndexSet&lt;I, V&gt;</code></td><td><code>set</code></td></tr>
 <tr><td><code>x in a</code></td><td><code>Contains&lt;T&gt;</code></td><td><code>contains</code></td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Binary operator traits take the right operand and the result as parameters</strong>, both defaulting to <code>Self</code>: <code>Add&lt;Rhs = Self, Out = Self&gt;</code>. A type may implement one several times with different right operands: <code>Mul&lt;Matrix, Matrix&gt;</code> and <code>Mul&lt;f64, Matrix&gt;</code>. <code>Out</code> is an output parameter (above), so <code>a * b</code> always selects exactly one implementation. The members of the implementations share a name (<code>mul</code>); a direct call such as <code>m.mul(x)</code> selects by the type of <code>x</code>, as the operator does.</li>
 <li><strong>The scalar may be on the left.</strong> <code>2.0 * matrix</code> works when <code>f64</code> implements <code>Mul&lt;Matrix, Matrix&gt;</code>, which the package declaring <code>Matrix</code> is allowed to provide.</li>
@@ -440,8 +461,11 @@ fun largest&lt;T: Shape&gt;(shapes: List&lt;T&gt;): T? { ... }    // one concret
 <li><strong>Several indices</strong> form a tuple: <code>m[i, j]</code> calls <code>get((i, j))</code>. Ranges are valid indices, so <code>t[0..&lt;3, .., 2]</code> is a slice.</li>
 <li>There are no user-defined operator symbols, and precedence is fixed.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> the operator traits <code>Add</code>, <code>Sub</code>, <code>Mul</code>, <code>Div</code>, <code>Rem</code>, <code>Pow</code>, <code>Neg</code>, <code>BitAnd</code>, <code>BitOr</code>, <code>BitXor</code>, <code>BitNot</code>, <code>Shl</code> and <code>Shr</code> are in the prelude and implemented: on a type that implements one, and on a type parameter bounded by one, the operator calls its method, the right operand is checked against <code>Rhs</code>, and the result has the type <code>Out</code>. <code>a += b</code> on a local or a field of one means <code>a = a + b</code>. The primitive types implement them built in wherever the operator applies, with <code>Rhs</code> and <code>Out</code> their own type: numbers have the arithmetic traits and <code>Pow</code> (on floats the C library's <code>pow</code>), integers also the bitwise traits and the shifts, <code>Bool</code> the bitwise traits, and <code>String</code> has <code>Add</code>. So <code>fun sum&lt;T: Add&gt;(xs: List&lt;T&gt;, zero: T)</code> runs on <code>Int</code>, <code>f16</code> or <code>String</code>, and in each specialization the operator is the machine instruction, with the same overflow checks as when written directly. Still to come: several implementations of one trait with different right operands (<code>Mul&lt;Matrix&gt;</code> beside <code>Mul&lt;f64&gt;</code>), the scalar on the left (<code>2.0 * m</code>), compound assignment to elements and the <code>AddAssign</code> family, <code>MatMul</code>, and <code>Equal</code>, <code>Compare</code>, <code>Index</code>, <code>IndexSet</code> and <code>Contains</code>.</p>
 <p><a href="14-numerics-and-ai.html">Chapter 14</a> shows these in mathematical code.</p>
+</details>
 <h2 id="215-the-dyn-type-locked-as-a-feature">2.15 The <code>dyn</code> type *(Locked as a feature)*</h2>
 <p><code>dyn</code> holds any value and checks operations at run time.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let x: dyn = loadConfig()

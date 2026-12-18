@@ -138,6 +138,8 @@
 <li>A <code>test</code> block has a name in plain language and a body. It may appear in any file. By convention, tests for <code>pricing.dovy</code> live in <code>pricing_test.dovy</code> in the same package.</li>
 <li>A test is found by its file and its name, in reports, in an editor's test tree and by <code>dovy test "name"</code>: two tests of one file with the same name are an error. Tests of different files may share a name.</li>
 <li><strong>Test code</strong> is every <code>test</code> and <code>bench</code> block, every file whose name ends in <code>_test.dovy</code>, everything under <code>tests/</code> and <code>benches/</code>, and every declaration in those files, such as helper functions and fakes.</li>
+</ul>
+<ul>
 <li>Test code is compiled only by <code>dovy test</code> and <code>dovy bench</code>. A normal build skips it: <code>test</code> and <code>bench</code> blocks are left out, and the files are not read.</li>
 <li>Tests run in parallel, each on its own fiber, with its own clock, random source, file system and network fakes (19.7), so parallel tests cannot disturb each other. A test that must run alone is marked <code>@Serial</code>.</li>
 </ul>
@@ -232,12 +234,16 @@ test "inserting a user" {
 <ul>
 <li><strong>What can be mocked.</strong> <code>mock&lt;T&gt;()</code> works for any trait and for any class, including a class that is not <code>open</code> and its non-<code>open</code> methods. Values and enums are data and are never mocked: a test builds a real one.</li>
 <li><strong>How a final class is mocked.</strong> The test build knows every <code>mock&lt;C&gt;()</code> in the program. For each mocked class <code>C</code>, and only in the test binary, calls to <code>C</code>'s methods check one bit in the object's header and go to the mock when it is set. Release builds, and test builds of classes that no test mocks, keep direct calls.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Stubbing.</strong> <code>m.returns(T.method, value)</code> sets a result, <code>m.fails(T.method, "message")</code> makes the call fail, and <code>m.answers(T.method) { call -&gt; ... }</code> computes the result from the arguments, which <code>call</code> exposes by parameter name. A stub may be limited to some arguments with <code>where</code>: <code>m.returns(Rates.get, Ok(rate), where = { it.from == Eur })</code>. The last matching stub wins.</li>
 <li><strong>Strict by default.</strong> A call to a method that returns something other than <code>Unit</code> and has no stub fails the test, naming the method and its arguments. <code>mock&lt;T&gt;(relaxed = true)</code> returns the type's <code>Default</code> instead.</li>
 <li><strong>Verifying.</strong> <code>m.calls(T.method)</code> is a <code>List</code> of typed call records, one field per parameter, so checks are ordinary <code>assert</code>s with their diffs. <code>m.calls()</code> lists every call to the mock in order, and <code>assertCallOrder(a.calls(A.open), b.calls(B.write), a.calls(A.close))</code> checks an order across mocks. <code>m.assertNoOtherCalls()</code> fails on calls that no assertion looked at.</li>
 <li><strong>Properties and fields</strong> of a mocked class are stubbed like methods: <code>m.returns(User.name, "Ada")</code>.</li>
 <li><strong>Mocks are typed.</strong> <code>T.method</code> is a reference to the real method, so renaming it renames every stub and check, and a wrong argument type is a compile error.</li>
 </ul>
+</details>
 <h3 id="spies">Spies</h3>
 <p><code>spy(x)</code> wraps a real object, of a class or behind a trait, and records every call while forwarding it to the real implementation. Any method can still be stubbed on the spy, and the rest stay real:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "the cache is consulted before the database" {
@@ -267,6 +273,7 @@ test "inserting a user" {
 <tr><td><code>test.database()</code></td><td>A real empty database with the migrations applied, rolled back after the test (<a href="24-conveniences.html#2410-testing-these-features">24.10</a>)</td><td><code>use db = test.database()</code></td></tr>
 </table></div>
 <p>A test that needs the real thing asks for it: <code>test.realClock()</code>, <code>test.realDisk()</code>, <code>test.network.allow("api.example.com:443")</code>. Outgoing network access is refused by default in tests, so a test can never call a production service by accident.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (test fakes).</strong> <code>test</code> is a binding of the prelude. <code>dovy test</code> gives each test fresh fakes:</p>
 <ul>
 <li><code>test.clock</code> is a <code>TestClock</code>. <code>sleep</code>, <code>timeout</code>, <code>Instant.now()</code>, logs, spans and the clocks of <code>cache</code>, <code>resilience</code> and <code>schedule</code> read it. <code>clock.advance(d)</code> moves it and runs the fibers it wakes.</li>
@@ -279,6 +286,7 @@ test "inserting a user" {
 <li><code>ContextKey.setForTest</code> lets any package give a test a fake of its own.</li>
 </ul>
 <p>Not yet: the deadlines of <code>select</code> under <code>test.clock</code>.</p>
+</details>
 <h2 id="198-property-tests-and-fuzzing">19.8 Property tests and fuzzing</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">test "sorting is idempotent" for list in arbitrary&lt;List&lt;Int&gt;&gt;() {
     assert list.sorted().sorted() == list.sorted()
@@ -290,8 +298,11 @@ test "inserting a user" {
 <li><code>async</code>, <code>await</code>, channels and <code>shared class</code> work in tests as anywhere else, and every fiber a test starts belongs to the test: it is cancelled and awaited when the test ends, and its failure fails the test.</li>
 <li><code>test.clock</code> is virtual: <code>sleep(1h)</code> returns at once and timers fire in order, so time-dependent code is tested without waiting.</li>
 <li><code>test.disk</code> is a simulated file system that <code>fs</code> uses inside the test, on one node or each node of <code>test.cluster</code> (<a href="29-distributed-execution.html#2911-observability-debugging-and-testing">29.11</a>). Faults are injected by policy, from the test's seed: writes torn at any sector, data written but not synced lost at a crash, renames and creates not made durable by <code>fs.syncDir</code> undone, read errors, a full disk, and slow devices. <code>test.fs.crash()</code> drops everything not synced, so recovery code is tested against what a real crash leaves.</li>
+</ul>
+<ul>
 <li><code>dovy test --race</code> runs with a scheduler that explores different interleavings, and reports deadlocks and failures with the schedule that produced them, which <code>--schedule</code> replays.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (2026-12-11).</strong> <code>deterministic(seed, explore) { ... }</code> is in the prelude.</p>
 <ul>
 <li>The block and its tasks run on one carrier, never preempted, on a virtual clock. Hours of <code>sleep</code> pass at once.</li>
@@ -300,6 +311,7 @@ test "inserting a user" {
 <li>Simulated clusters replay to the nanosecond.</li>
 </ul>
 <p>Not yet: deadlocks inside a simulation are reported by the test's time limit rather than at once, and real I/O inside one is not refused.</p>
+</details>
 <h2 id="1910-snapshot-tests">19.10 Snapshot tests</h2>
 <p><code>assertSnapshot(render(page))</code> compares a value's <code>show()</code>, or a string, against a file stored beside the test under <code>__snapshots__/</code>, and shows a diff. <code>dovy test --update-snapshots</code> accepts the new output, and review sees it as a normal file change.</p>
 <h2 id="1911-benchmarks">19.11 Benchmarks</h2>
@@ -328,6 +340,7 @@ test "inserting a user" {
 <tr><td><code>dovy test --no-run</code></td><td>Build the test runner and print its path, without running it</td></tr>
 <tr><td><code>dovy test --update-goldens</code></td><td>Write the golden images that <code>toMatchGolden</code> compares with, instead of comparing (<a href="30-user-interfaces.html#3012-testing-component-tests-and-application-tests">30.12</a>)</td></tr>
 </table></div>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>dovy test --coverage</code> measures line coverage of the project's own files, outside its tests: the compiler marks the first statement of each source line in each block, the test binary records the lines that run, and a statement counts as run when any line it spans ran. It prints the share per file with the lines not run, and writes <code>target/test/lcov.info</code>; <code>--coverage-min</code> fails the run below its percentage. Branch coverage and the editor view are not done yet.</p>
 <ul>
 <li><strong><code>--release</code></strong> builds the tests and the program with the release backend, so <code>@When(profile = "release")</code> holds; the runner and its objects are in <code>target/test/release</code>, and the reports stay in <code>target/test</code>.</li>
@@ -353,6 +366,7 @@ test "inserting a user" {
 <li>Output is quiet on success and detailed on failure. Results are also written as JUnit XML for continuous integration.</li>
 <li><code>--format teamcity</code> prints the id-based form of TeamCity service messages: node <code>0</code> is the run, each file with selected tests a suite under it, each test a node under its file. Tests run in parallel, so a test's <code>testStarted</code> comes with its result, carrying its <code>duration</code>; a failure carries the first line of the message and the whole message as details; ignored tests come first. Each node's <code>locationHint</code> is <code>dovy://FILE:LINE</code> (a file's suite has no line). What the tests print goes to standard output between the messages, and the summary stays on standard error.</li>
 </ul>
+</details>
 <h2 id="1913-migrated-tests">19.13 Migrated tests</h2>
 <p><code>dovy migrate</code> translates JUnit, pytest and PHPUnit tests into <code>test</code> blocks: <code>@Test</code> methods become tests, <code>@BeforeEach</code> becomes a setup function, parameterized tests become table tests, and Mockito and <code>unittest.mock</code> usage becomes <code>mock&lt;T&gt;()</code>, <code>spy</code> and <code>stub</code>. Tests that reached private members through reflection become plain accesses, since test code sees every member. The original tests, run unchanged against the migrated program, decide whether a migration is accepted (<a href="16-migration.html#161-the-promise">16.1</a>); the translated tests must agree with them, and are the project's tests from then on.</p>
 <aside class="licence" aria-label="Licence">

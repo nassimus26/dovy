@@ -114,8 +114,18 @@
 <h1>Replication and distribution</h1>
 <p class="hero-lead">How a commit is replicated: the transaction runs on the leader's copy as on one node; at commit the leader validates it (<code>Transaction.prepare</code>), proposes its writes to the group, and once a majority holds them every replica applies them in log order (<code>Database.applyWrites</code>). Commits pass one at a time through the leader's commit gate, so each is validated against every commit agreed before it, and a new leader first commits an empty entry of its term so it never validates against a state it has not caught up to.</p>
 </header>
-<div class="note"><strong>Status (2026-12-10).</strong> The full-copy case runs: <code>db/replica</code> (<code>ReplicatedDatabase</code>) keeps the whole database on 3 or 5 nodes as one Raft group. &gt; - No acknowledged commit is lost when the leader's node goes. Followers refuse writes with 25006 and name the leader. - Raft logs are kept on disk under <code>raft/</code>. A replica that restarts keeps its copy and catches up. - Read replicas are Raft learners. They never vote or take writes, and serve read-your-writes with <code>waitFor(token)</code>. - The replication factor changes online: <code>addReplica</code>, <code>removeReplica</code> and <code>promote</code>. &gt; Still to come: seeding a new replica from table files, a factor per table, and ranges and balancing (D2). See the <a href="../spec/roadmap.html">roadmap</a>.</div>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p><strong>Status (2026-12-10).</strong> The full-copy case runs: <code>db/replica</code> (<code>ReplicatedDatabase</code>) keeps the whole database on 3 or 5 nodes as one Raft group.</p>
+<ul>
+<li>No acknowledged commit is lost when the leader's node goes. Followers refuse writes with 25006 and name the leader.</li>
+<li>Raft logs are kept on disk under <code>raft/</code>. A replica that restarts keeps its copy and catches up.</li>
+<li>Read replicas are Raft learners. They never vote or take writes, and serve read-your-writes with <code>waitFor(token)</code>.</li>
+<li>The replication factor changes online: <code>addReplica</code>, <code>removeReplica</code> and <code>promote</code>.</li>
+</ul>
+<p>Still to come: seeding a new replica from table files, a factor per table, and ranges and balancing (D2). See the <a href="../spec/roadmap.html">roadmap</a>.</p>
+</div>
 <p>Dovy-DB has <strong>one</strong> replication design, not a menu of topologies: the key space is split into ranges, each range is copied on as many nodes as its replication factor (3 by default, set per database and per table) and kept identical by its own Raft group, and ranges balance themselves across the nodes. Everything else is a consequence of the numbers.</p>
+</details>
 <h2 id="one-design-every-size">One design, every size</h2>
 <div class="table"><table>
 <tr><th>Cluster</th><th>What it is</th><th>Like</th></tr>

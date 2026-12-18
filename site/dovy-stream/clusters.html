@@ -106,7 +106,10 @@
 <h1>Clusters</h1>
 <p class="hero-lead">A Dovy-Stream cluster is a set of identical nodes running one binary. Each partition is a Raft group placed on some of them; partitions and replicas move by themselves when a node joins or is lost.</p>
 </header>
-<div class="note"><strong>Status.</strong> Replication works: each partition is a Raft group on its replicas, the metadata is a Raft group on every node, a lost leader is replaced by another replica, a restarted node catches up from its log, replicas move by themselves when a node joins or is lost, and partitions' Raft logs are replaced by snapshots, so a replica that falls behind installs one. Zones, leadership moved for balance and leaders balanced by load are planned. See <a href="status.html">Status</a>.</div>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p><strong>Status.</strong> Replication works: each partition is a Raft group on its replicas, the metadata is a Raft group on every node, a lost leader is replaced by another replica, a restarted node catches up from its log, replicas move by themselves when a node joins or is lost, and partitions' Raft logs are replaced by snapshots, so a replica that falls behind installs one. Zones, leadership moved for balance and leaders balanced by load are planned. See <a href="status.html">Status</a>.</p>
+</div>
+</details>
 <h2 id="running-a-cluster">Running a cluster</h2>
 <p>Each node runs the same command with its own id, its own cluster port, and the address of a node already running; it waits until <code>--nodes</code> nodes have joined, then serves:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy-stream --data /var/lib/ds1 --listen 0.0.0.0:9092 --node-id 1 --cluster 10.0.0.1:7000

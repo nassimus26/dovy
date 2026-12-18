@@ -110,7 +110,8 @@
 <h1>Transactions and scripts</h1>
 <p class="hero-lead">Dovy-Cache runs several commands as one step in three ways: Redis's transactions, <code>MULTI</code> and <code>EXEC</code> with optimistic <code>WATCH</code>; Lua scripts, as Redis runs them; and scripts written as Dovy functions.</p>
 </header>
-<div class="note"><strong>Works today</strong>, on one node and in a cluster: <code>MULTI</code>, <code>EXEC</code>, <code>DISCARD</code>, <code>WATCH</code>; Lua with <code>EVAL</code>, <code>EVALSHA</code>, <code>EVAL_RO</code>, <code>SCRIPT</code> and libraries loaded with <code>FUNCTION LOAD</code> and called with <code>FCALL</code>; Dovy functions called with <code>FCALL</code>.</div>
+<div class="note"><p><strong>Works today</strong>, on one node and in a cluster: <code>MULTI</code>, <code>EXEC</code>, <code>DISCARD</code>, <code>WATCH</code>; Lua with <code>EVAL</code>, <code>EVALSHA</code>, <code>EVAL_RO</code>, <code>SCRIPT</code> and libraries loaded with <code>FUNCTION LOAD</code> and called with <code>FCALL</code>; Dovy functions called with <code>FCALL</code>.</p>
+</div>
 <h2 id="multi-exec-and-watch">MULTI, EXEC and WATCH</h2>
 <p>As in Redis:</p>
 <ul>

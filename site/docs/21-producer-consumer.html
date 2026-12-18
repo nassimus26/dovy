@@ -556,7 +556,15 @@ save [order-9, order-10]</div></div>
 <li><strong>Measure in a release build.</strong> <code>dovy build --release app.dovy -o app</code> and time the real workload. A channel whose consumers are almost always parked has more consumers than it needs; one whose producers are almost always parked needs more consumers or faster ones.</li>
 </ul>
 <h2 id="checklist">Checklist</h2>
-<p>1. Bounded <code>Channel</code> by default; a capacity sized for bursts. 2. One owner closes each channel, after the last send, on every path. 3. Consumers loop with <code>for item in channel</code>, so they stop by themselves. 4. Results come back on their own channel, closed when the last worker stops. 5. A <code>timeout</code> around any wait that a user is waiting on. 6. Lock-free queues only where a producer must not wait, with a plan for full and empty. 7. Tests that print totals, not interleavings, or that run under <code>deterministic(seed) { }</code> (<a href="09-concurrency.html#testing-concurrent-code">testing concurrent code</a>).</p>
+<ol>
+<li>Bounded <code>Channel</code> by default; a capacity sized for bursts.</li>
+<li>One owner closes each channel, after the last send, on every path.</li>
+<li>Consumers loop with <code>for item in channel</code>, so they stop by themselves.</li>
+<li>Results come back on their own channel, closed when the last worker stops.</li>
+<li>A <code>timeout</code> around any wait that a user is waiting on.</li>
+<li>Lock-free queues only where a producer must not wait, with a plan for full and empty.</li>
+<li>Tests that print totals, not interleavings, or that run under <code>deterministic(seed) { }</code> (<a href="09-concurrency.html#testing-concurrent-code">testing concurrent code</a>).</li>
+</ol>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

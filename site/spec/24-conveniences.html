@@ -170,9 +170,11 @@ value SignUp(
 <li><strong>Time-relative constraints are checked when the value is made or written, not kept.</strong> <code>@Past</code> and <code>@Future</code> compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call <code>x.validate()</code>, which every constrained type has and which returns <code>Result&lt;Unit, ValidationErrors&gt;</code>.</li>
 <li>A rule that a whole program relies on deserves a type: <code>value Email(@Email raw: String)</code> is validated once, and every function that takes an <code>Email</code> can trust it.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <ul>
 <li>Status: the constraints <code>@Range</code>, <code>@Length</code>, <code>@NotBlank</code>, <code>@Pattern</code>, <code>@Email</code> and <code>@Url</code> are declared in the prelude, and the <code>validation</code> package checks them: <code>validation.validate(x)</code> returns <code>Result&lt;Unit, ValidationErrors&gt;</code> with every violation and its path, looking inside nested values, classes, nullable values and lists, and <code>validation.violations(x)</code> lists them. The decoders of <code>json</code>, <code>toml</code>, <code>yaml</code>, <code>csv</code> and <code>xml</code> validate what they read. <code>@Range</code> takes <code>Int</code> bounds, also for floating-point fields. Not yet: constraints checked by the constructor and by assignment, <code>T.checked(...)</code>, <code>check(..., field = )</code> in <code>init</code>, copy-in, copy-out for <code>inout</code>, the compile-time checks of constant arguments and of <code>@Pattern</code>'s expression, <code>@Past</code> and <code>@Future</code>, and bounds on <code>Decimal</code> and <code>Duration</code>.</li>
 </ul>
+</details>
 <h2 id="242-serialization">24.2 Serialization</h2>
 <p><code>@Derive(Json)</code>, <code>Toml</code>, <code>Yaml</code>, <code>Csv</code>, <code>Xml</code>, <code>Binary</code>, <code>Row</code> (<a href="#246-databases">24.6</a>), <code>Args</code> (<a href="17-standard-library.html">chapter 17</a>) and <code>Config</code> (<a href="#243-configuration">24.3</a>) all read the same field annotations, so a type is described once for every format.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Json)
@@ -207,6 +209,7 @@ let pretty = json.encode(order, pretty = true)</code></pre></div>
 <tr><td><code>@Strict</code> on a type</td><td>Unknown fields are an error. By default they are ignored</td></tr>
 <tr><td><code>@AsObject</code> on a value of one field</td><td>Written as an object of that field, not as the field itself</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li>A missing field takes its default from the header, and a missing <code>T?</code> field is null. Anything else missing is a <code>DecodeError</code> naming the path.</li>
 <li>An enum without fields is written as its variant name. A one-field <code>value</code> is written as its field, so <code>OrderId(7)</code> is <code>7</code>.</li>
@@ -215,6 +218,7 @@ let pretty = json.encode(order, pretty = true)</code></pre></div>
 <li>Encoders and decoders are generated per type and stream: a large array is read element by element, never through an intermediate tree.</li>
 <li>Status: the <code>json</code> package is implemented: <code>json.encode</code> (with <code>pretty</code>), <code>json.decode&lt;T&gt;</code>, <code>json.parse</code>, <code>json.fromJson</code>, <code>json.toJson</code> and <code>JsonValue</code>, for numbers, <code>Bool</code>, <code>String</code>, <code>Char</code>, nullable types, <code>List</code>, <code>Set</code>, <code>Map</code>, values and classes, one-field values and enums without fields, with <code>@Name</code>, <code>@Skip</code>, <code>@Naming</code> and <code>@Strict</code>. Not yet: <code>@Flatten</code>, <code>@Tagged</code> and enum variants with fields, <code>Instant</code>, <code>Duration</code>, <code>Decimal</code> and bytes, validation while decoding (24.1), and streaming: a document is parsed into a <code>JsonValue</code> first. The <code>toml</code>, <code>yaml</code>, <code>csv</code> and <code>xml</code> packages are implemented too, each with <code>parse</code>, <code>decode&lt;T&gt;</code> and <code>encode</code>: TOML and YAML read into a <code>JsonValue</code> and decode through the same reflective reader, so a type reads alike in all three; CSV reads and writes a <code>List&lt;T&gt;</code> with a header row (<code>separator</code> chooses the separator); XML reads into <code>XmlElement</code>s, writes a field as an element of its name and reads it from an element or an attribute. Not yet in YAML: anchors, aliases, tags and several documents; in TOML, dates and times are read as strings.</li>
 </ul>
+</details>
 <h3 id="partial-updates">Partial updates</h3>
 <p><code>json.Partial&lt;T&gt;</code> is a request body that changes only part of a <code>T</code>. It reads any JSON: an object is a JSON Merge Patch (RFC 7396), where each member replaces the field it names, <code>null</code> removes an optional field and a nested object is merged member by member; an array is a JSON Patch (RFC 6902), whose <code>add</code>, <code>remove</code>, <code>replace</code>, <code>move</code>, <code>copy</code> and <code>test</code> operations address fields and elements by JSON Pointers (RFC 6901).</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Patch("/{id}")
@@ -226,7 +230,9 @@ fun edit(id: Int, @Body changes: Partial&lt;Todo&gt;): Result&lt;Todo&gt; = sql.
 <li>OpenAPI (24.5) describes a <code>Partial&lt;T&gt;</code> body under <code>application/merge-patch+json</code> (the schema of <code>T</code> with every field optional) and <code>application/json-patch+json</code> (an array of operations).</li>
 <li>The type is <code>Partial</code>, not <code>Patch</code>, because <code>@Patch</code> already names the route annotation.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p>Status: implemented as described (<code>run/json_patch.dovy</code> runs the examples of both RFCs; <code>run/patch_routes.dovy</code> serves a <code>@Patch</code> route, its OpenAPI and a repository row). Not yet: patches of formats other than JSON, and a typed builder of patches for clients.</p>
+</details>
 <h2 id="243-configuration">24.3 Configuration</h2>
 <p>A program's settings are an ordinary typed value. The compiler knows every configuration type of the program, so it checks the configuration files against them at build time, gives editors completion and errors inside those files, and turns every setting into a typed field the program reads without parsing anything.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">/// Settings of the shop service.
@@ -268,13 +274,23 @@ max-size = 50
 idle-timeout = "90s"</code></pre></div>
 <h3 id="sources-and-their-order">Sources and their order</h3>
 <p><code>Config.load</code> reads these sources. Each one overrides the ones above it:</p>
-<p>1. The defaults written in the type. 2. The configuration files: <code>config/app.&lt;ext&gt;</code>, then <code>config/app.&lt;profile&gt;.&lt;ext&gt;</code> for each active profile in order, then the files named by <code>DOVY_CONFIG</code> or <code>--config</code> (a comma-separated list; a name starting with <code>?</code> may be missing). Each file is read with what it imports (below). 3. A <code>.env</code> file in the project directory, in the <code>dev</code> profile only. 4. The secrets directory, when one is given: one file per setting (below). 5. Environment variables: <code>APP_PORT</code>, <code>APP_DATABASE_URL</code>, <code>APP_POOL_MAX_SIZE</code>. The prefix is the package name, or the one given by <code>@Prefix("SHOP")</code>. A list can also be given element by element, <code>APP_HOSTS_0</code>, <code>APP_HOSTS_1</code>. 6. Command-line options: <code>--port 9090</code>, <code>--pool.max-size 50</code>, <code>--pool.max-size=50</code>. 7. Overrides given in code, for tests: <code>Sources(overrides = ["port": "0"])</code>.</p>
+<ol>
+<li>The defaults written in the type.</li>
+<li>The configuration files: <code>config/app.&lt;ext&gt;</code>, then <code>config/app.&lt;profile&gt;.&lt;ext&gt;</code> for each active profile in order, then the files named by <code>DOVY_CONFIG</code> or <code>--config</code> (a comma-separated list; a name starting with <code>?</code> may be missing). Each file is read with what it imports (below).</li>
+<li>A <code>.env</code> file in the project directory, in the <code>dev</code> profile only.</li>
+<li>The secrets directory, when one is given: one file per setting (below).</li>
+<li>Environment variables: <code>APP_PORT</code>, <code>APP_DATABASE_URL</code>, <code>APP_POOL_MAX_SIZE</code>. The prefix is the package name, or the one given by <code>@Prefix("SHOP")</code>. A list can also be given element by element, <code>APP_HOSTS_0</code>, <code>APP_HOSTS_1</code>.</li>
+<li>Command-line options: <code>--port 9090</code>, <code>--pool.max-size 50</code>, <code>--pool.max-size=50</code>.</li>
+<li>Overrides given in code, for tests: <code>Sources(overrides = ["port": "0"])</code>.</li>
+</ol>
 <p>Every value remembers where it came from, so every message, <code>Config.explain</code> and the editor name the file and line, the variable or the option that set it.</p>
 <h3 id="files-and-formats">Files and formats</h3>
 <ul>
 <li>A configuration file is TOML (<code>.toml</code>), YAML (<code>.yaml</code> or <code>.yml</code>), JSON (<code>.json</code>) or Java properties (<code>.properties</code>). The format comes from the extension. A team migrating from Spring Boot keeps its <code>application.yml</code> by naming it: <code>Sources(name = "application")</code>.</li>
 <li>One name in two formats in the same place (<code>app.toml</code> and <code>app.yaml</code>) is an error, not a precedence rule to remember.</li>
 <li><strong>Imports.</strong> A file lists other files in <code>dovy.import</code>, relative to itself: <code>dovy.import = ["shared.toml", "?local.toml"]</code>. An imported file overrides the file that imports it, as in Spring Boot; a name starting with <code>?</code> may be missing, and a cycle of imports is an error.</li>
+</ul>
+<ul>
 <li><strong>Profiles.</strong> The active profiles come from <code>--profile</code>, then <code>DOVY_PROFILE</code>, as a comma-separated list read in order (<code>prod,eu</code>): each later profile overrides the earlier ones. The default is <code>dev</code> under <code>dovy run</code> and <code>dovy test</code>, and <code>prod</code> otherwise. <code>dovy.profiles.groups</code> in <code>app.&lt;ext&gt;</code> expands one profile into several (<code>prod = ["prod-db", "metrics"]</code>), and <code>dovy.profiles.include</code> adds profiles to every run. <code>Config.profiles()</code> gives the active list, and dependency injection reads the same one (<a href="#244-dependency-injection">24.4</a>).</li>
 <li>The table <code>dovy</code> is reserved for these keys; a configuration type cannot have a field of that name.</li>
 </ul>
@@ -282,6 +298,8 @@ idle-timeout = "90s"</code></pre></div>
 <ul>
 <li>A setting's key is the field's name, or its <code>@Name</code>, under the field names of the values that hold it: <code>pool.maxSize</code>. <code>@ConfigRoot("pool")</code> binds a type to the table under that key, so a library's settings type can be loaded on its own, <code>Config.load&lt;PoolConfig&gt;()</code>, from the same files as the application's.</li>
 <li><strong>Relaxed keys.</strong> A key matches its field whatever its case and separators: <code>maxSize</code>, <code>max-size</code>, <code>max_size</code> and <code>MAX_SIZE</code> are the same key in files and options; kebab case is the recommended spelling in files. An environment variable is the key in screaming snake case after the prefix.</li>
+</ul>
+<ul>
 <li><strong>Renamed keys.</strong> <code>@Renamed("pool.max-idle")</code> keeps reading an old key: the value is used, and a warning at start-up and in the editor names the new key, with a quick fix that renames it in the file. <code>@Deprecated("...")</code> on a field warns the same way wherever the key is set.</li>
 <li><strong>Unknown keys.</strong> A key that no configuration type of the program reads is an error at build time and in the editor, with the nearest known key suggested (<code>did you mean max-size?</code>). A file meant for something else can opt out with <code>dovy.ignore = ["legacy.*"]</code>. At run time <code>Config.load&lt;T&gt;()</code> cannot know the other types, so it reports only the unknown keys under its own root.</li>
 </ul>
@@ -301,18 +319,26 @@ idle-timeout = "90s"</code></pre></div>
 <ul>
 <li><code>dovy check</code>, <code>dovy build</code> and <code>dovy test</code> check every file of the project's <code>config/</code> directory against the program's configuration types: unknown keys, values of the wrong type, enum names that do not exist, bounds of <code>@Range</code> and <code>@Length</code>, <code>@Pattern</code>, required settings that no committed file and no default provide for a profile (a warning, since an environment variable may provide them), placeholders that name nothing, renamed and deprecated keys, and plain-text secrets. A mistake in a committed configuration file stops the build, with the file, line and column, as a type error does.</li>
 <li>The language server (18.5) gives the same problems as you type in a configuration file, and in it:<ul><li>completion of keys, for the table the cursor is in, each with its type, default and documentation, and of values: enum variants, <code>true</code> and <code>false</code>, the default, and the profiles for <code>dovy.profiles</code>;</li><li>hover on a key: its documentation (the field's <code>///</code> comment), type, default, bounds, environment variable and command-line option, and the value it has in each profile with where that value comes from;</li><li>go to definition from a key to its field, find references from a field to every file and line that sets it, and renaming a field renames its key in every configuration file;</li><li>quick fixes: the suggested key for an unknown one, the new key for a renamed one, and a missing required key added with a placeholder value. The VS Code extension and the IntelliJ plugin send <code>config/*.toml</code>, <code>.yaml</code>, <code>.yml</code>, <code>.json</code> and <code>.properties</code> files to <code>dovy lsp</code> for this.</li></ul></li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Metadata for other tools.</strong> <code>dovy config schema</code> writes a JSON Schema per configuration file (<code>target/config/app.schema.json</code>), so editors without the plugin (Taplo for TOML, the YAML language server) check and complete the files too; <code>dovy config metadata</code> writes every key with its type, default, documentation, environment variable and option as JSON.</li>
 <li>Spring Boot learns this from an annotation processor that runs on one module at a time, and its editors only warn. In Dovy the compiler sees every configuration type of the program and its dependencies, so a key read by a library is known, and a mistake is an error before the program runs.</li>
 </ul>
+</details>
 <h3 id="loading-failures-and-changes-at-run-time">Loading, failures and changes at run time</h3>
 <ul>
 <li>Values are validated as in 24.1. Every problem of every source is reported together, at start-up, each with its source: <code>pool.maxSize: must be at most 500 (from env APP_POOL_MAX_SIZE)</code>.</li>
 <li><code>Config.explain&lt;AppConfig&gt;()</code> prints every setting, its value and where it came from, with <code>@Hidden</code> values masked. <code>dovy run -- --config-explain</code> prints it and exits, for any program that loads its configuration through <code>Config.load</code>.</li>
 <li><strong>Reloading.</strong> <code>Config.watch&lt;T&gt;()</code> gives a <code>Live&lt;T&gt;</code>: <code>live.current</code> is the last good configuration, <code>live.onChange { old, new -&gt; ... }</code> runs after each change, <code>live.reload()</code> reads every source again now, <code>live.reloadIfChanged()</code> only when a file's time or size changed or a file appeared or went away, and <code>live.follow(scope, every = 2s)</code> does that in a task of the scope. The files and the secrets directory are watched; a new configuration that fails to load or validate is reported and the last good one stays. A field marked <code>@Fixed</code> (a port, a pool size) keeps the value it had at start-up, and a change to it is reported as needing a restart.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Injection.</strong> A type with <code>@Derive(Config)</code> is provided to <code>wire</code> without a <code>@Provides</code> function: <code>Config.load&lt;T&gt;()</code> builds it, so the wiring returns <code>Result</code> and fails with the configuration's problems. A component that takes <code>Live&lt;T&gt;</code> receives the watched configuration. <code>@Component(whenConfig = "search.enabled")</code> registers a component only when that setting is <code>true</code> (Spring Boot's <code>@ConditionalOnProperty</code>); since configuration is read at run time, the graph is checked with and without it.</li>
 <li><strong>The data layer.</strong> <code>sql.DataSourceConfig</code> (<code>url</code>, <code>user</code>, <code>@Hidden password</code>, <code>pool</code>, <code>migrate</code>) is a configuration type with the root <code>datasource</code>, and a program that wires a <code>Pool</code> without providing one gets it from <code>[datasource]</code>, as <code>spring.datasource</code> does. The database drivers, Dovy-DB's client, the cache and the broker clients ship configuration types of their own, so their keys are completed and checked like the program's.</li>
 <li><strong>Tests.</strong> A configuration type is an ordinary value, so a test builds one directly. <code>Sources(dir = ..., profile = "test", env = [...], args = [...], overrides = [...])</code> loads from given sources, and <code>test.env</code> (19) sets variables for one test.</li>
 </ul>
+</details>
 <h3 id="compared-with-spring-boot">Compared with Spring Boot</h3>
 <div class="table"><table>
 <tr><th>Spring Boot</th><th>Dovy</th></tr>
@@ -329,6 +355,7 @@ idle-timeout = "90s"</code></pre></div>
 <tr><td><code>@RefreshScope</code> (Spring Cloud)</td><td><code>Config.watch&lt;T&gt;()</code> and <code>Live&lt;T&gt;</code>, validated before it replaces the last good value, <code>@Fixed</code> for settings that need a restart</td></tr>
 <tr><td><code>@ConditionalOnProperty</code></td><td><code>@Component(whenConfig = ...)</code>, both graphs checked</td></tr>
 </table></div>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> The <code>config</code> package implements this as <code>config.load&lt;T&gt;()</code>, <code>config.explain&lt;T&gt;()</code>, <code>config.profiles()</code> and <code>config.watch&lt;T&gt;()</code>.</p>
 <ul>
 <li><strong>Sources:</strong> TOML, YAML, JSON and properties files, <code>dovy.import</code>, profiles (<code>--profile</code>, <code>DOVY_PROFILE</code>, groups and includes), extra files (<code>DOVY_CONFIG</code>, <code>--config</code>), a secrets directory masked in <code>explain</code>, and environment variables with relaxed keys.</li>
@@ -339,6 +366,7 @@ idle-timeout = "90s"</code></pre></div>
 <li><strong>Tools:</strong> <code>--config-explain</code>, <code>dovy config metadata</code> and <code>dovy config schema</code>.</li>
 <li><strong>Not yet:</strong> unknown keys reported by <code>load</code> at run time, <code>@Length</code> and <code>@Pattern</code> in files, <code>ByteSize</code>, <code>Url</code>, <code>Path</code>, <code>Date</code> and <code>Instant</code> settings, injecting <code>Live&lt;T&gt;</code> with <code>wire</code>, and <code>sql.DataSourceConfig</code>.</li>
 </ul>
+</details>
 <h2 id="244-dependency-injection">24.4 Dependency injection</h2>
 <p>Components declare what they need in their header. The compiler builds the object graph; there is no container at run time.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Component
@@ -397,12 +425,17 @@ class ReportJob(builder: Lazy&lt;ReportBuilder&gt;, exporters: List&lt;any Expor
 <ul>
 <li><strong>Profiles.</strong> <code>profile = "dev"</code> registers a component only in that profile; <code>!prod</code> means every profile but <code>prod</code>. The profile is chosen at build time with <code>dovy build --profile prod</code> or <code>[inject] profile</code> in <code>dovy.toml</code>, so a program built for <code>prod</code> contains none of the <code>dev</code> components, and every profile's graph is checked at once: a binding missing in one profile is a compile error that names the profile. <code>wire&lt;T&gt;(profile = env("APP_PROFILE"))</code> chooses among the checked graphs at run time instead, keeping every profile's components in the binary.</li>
 <li><strong>Conditions.</strong> <code>when = ...</code> takes a compile-time condition (13.4): a feature from <code>[features]</code>, the target, or a constant. A component whose condition is false does not exist, and what needs it must take it as <code>T?</code> (<code>index: SearchIndex?</code> above) or the build fails with the reason.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Scopes.</strong> <code>Shared</code> (the default) makes one instance per <code>wire</code>; <code>Each</code> makes one per dependent; <code>Request</code> makes one per HTTP request or message handled, held in the request's context and released with it, and <code>Fiber</code> one per fiber. A longer-lived component that depends on a shorter-lived one is a compile error (a shared component cannot hold a <code>Request</code> one); it asks for <code>Provider&lt;T&gt;</code> instead, whose <code>get()</code> returns the current one.</li>
 <li><strong>Lifecycle.</strong> <code>@Init</code> runs after the component and its dependencies are built, in dependency order; returning <code>Err</code> makes <code>wire</code> fail and closes what was already built. <code>@Destroy</code> runs in reverse order when the wired graph is released, like <code>Closeable</code>. There are no <code>@PostConstruct</code> surprises: what runs at startup is visible in the generated code.</li>
 <li><strong>Optional, lazy and many.</strong> <code>T?</code> is <code>null</code> when nothing provides <code>T</code>. <code>Lazy&lt;T&gt;</code> builds <code>T</code> at its first <code>get()</code>, which also breaks a dependency cycle the compiler would otherwise refuse. <code>List&lt;any T&gt;</code> and <code>Map&lt;String, any T&gt;</code> receive every component implementing <code>T</code>, in declaration order or by name; <code>@Order(n)</code> sets the order.</li>
 <li><strong>Choosing among several.</strong> Where two components implement one trait, <code>@Primary</code> marks the one injected by default, and a parameter can name the other with <code>@Named("smtp")</code>; this complements one-field <code>value</code> types, which remain the recommended way for values such as pools.</li>
 <li><strong>Seeing the graph.</strong> <code>dovy inject graph</code> prints the graph of each profile, and the editor shows, on a parameter, which component it receives.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> <code>@Component</code> (<code>scope = Shared</code> or <code>Each</code>), <code>@Provides</code>, <code>@Primary</code> and <code>wire&lt;T&gt;()</code> are implemented. Each <code>wire&lt;T&gt;()</code> becomes generated code of plain constructor calls in dependency order; a missing or ambiguous binding, or a cycle, is a compile error showing the chain.</p>
 <ul>
 <li><strong>Profiles:</strong> <code>profile = "dev"</code>, <code>"!prod"</code>, chosen by <code>--profile</code> or <code>[inject] profile</code>; every profile's graph is checked.</li>
@@ -413,6 +446,7 @@ class ReportJob(builder: Lazy&lt;ReportBuilder&gt;, exporters: List&lt;any Expor
 <li><strong>Laziness and tests:</strong> <code>Lazy&lt;T&gt;</code> (which also breaks cycles), and <code>wire&lt;T&gt;(with = [mock&lt;Mailer&gt;()])</code> to replace bindings.</li>
 <li><strong>Not yet:</strong> replacements held in variables, <code>wire&lt;T&gt;(profile = ...)</code>, cleanup when an <code>@Init</code> fails, <code>shared class</code> components, and <code>dovy inject graph</code>.</li>
 </ul>
+</details>
 <h2 id="245-http-endpoints-and-clients">24.5 HTTP endpoints and clients</h2>
 <h3 id="controllers">Controllers</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Controller("/todos")
@@ -439,10 +473,13 @@ fun main(): Result&lt;Unit&gt; = Server(port = 8080).serve(wire&lt;TodoApi&gt;()
 <li><code>@Get</code>, <code>@Post</code>, <code>@Put</code>, <code>@Patch</code>, <code>@Delete</code> declare a route. Path parameters bind by name. <code>@Query</code>, <code>@Header</code>, <code>@Cookie</code> and <code>@Body</code> bind the rest.</li>
 <li>Parameters are converted and validated (24.1). A request that does not fit gets a 400 response listing the violations, before the function runs.</li>
 <li>Return types map to responses: a value with a format derive becomes 200 with a body; <code>null</code> becomes 404; <code>Unit</code> becomes 204; <code>Created&lt;T&gt;</code> becomes 201; <code>Response</code> is sent as it is. An <code>Err</code> whose error implements <code>HttpError</code> uses its status. Any other <code>Err</code> becomes 500 and is logged.</li>
+</ul>
+<ul>
 <li>Two routes that match the same requests are a compile error.</li>
 <li><strong>OpenAPI is generated</strong> from the same declarations at compile time, with documentation comments as descriptions. <code>Server(openapi = true)</code> serves it at <code>/openapi.json</code>, and <code>dovy doc --openapi</code> writes it to a file.</li>
 <li>Each request runs on its own fiber, as in <a href="17-standard-library.html#175-a-web-service">chapter 17</a>. The <code>Router</code> API there remains for code that builds routes dynamically. Both produce the same route table.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> Controllers are implemented in the <code>web</code> package. A <code>shared class</code> marked <code>@Controller("/path")</code> gets a generated <code>router()</code>, so <code>Server(...).serve(api.router())</code> serves it, and <code>wire</code> builds it with its dependencies.</p>
 <ul>
 <li>Routes come from <code>@Get</code>, <code>@Post</code>, <code>@Put</code>, <code>@Patch</code> and <code>@Delete</code>; parameters bind by name, <code>@Query</code>, <code>@Body</code> and <code>@RequestHeader("name")</code>.</li>
@@ -450,6 +487,7 @@ fun main(): Result&lt;Unit&gt; = Server(port = 8080).serve(wire&lt;TodoApi&gt;()
 <li>Every controller gets <code>openApi()</code>, an OpenAPI 3.1 document served at <code>/openapi.json</code>; <code>dovy doc --openapi</code> writes one for the whole project.</li>
 <li><strong>Not yet:</strong> <code>@Cookie</code>, parameter constraints (bodies are validated) and middleware.</li>
 </ul>
+</details>
 <h3 id="middleware">Middleware</h3>
 <p>Middleware is a wrapping annotation on a controller or a route, or a value passed to <code>Server(middleware = [...])</code>:</p>
 <div class="table"><table>
@@ -474,8 +512,10 @@ trait GitHub {
 
 let github = HttpClient.create&lt;GitHub&gt;(baseUrl = "https://api.github.com", auth = Bearer(token))
 let ada = github.user("ada")?</code></pre></div>
+<details class="deep status"><summary>Implementation status</summary>
 <p>Status: a trait marked <code>@HttpClient</code> gets a generated class <code>&lt;Trait&gt;Client(base, headers)</code> that implements it, so <code>let github: any GitHub = GitHubClient("https://api.github.com", headers)</code> stands for <code>HttpClient.create</code>. Each method must return a <code>Result</code>. A status of 400 or more is an <code>Err</code> with the status and body, and a 404 is <code>null</code> for a nullable result. Not yet: <code>HttpClient.create&lt;T&gt;</code>, <code>auth</code>, retries and timeouts.</p>
 <p>The implementation is generated at compile time. Clients honour <code>@Timeout</code>, <code>@Retry</code> and <code>@CircuitBreaker</code> (24.7), and propagate trace context.</p>
+</details>
 <h3 id="what-a-service-speaks">What a service speaks</h3>
 <div class="table"><table>
 <tr><th>Style</th><th>How it is declared</th><th>Wire format</th></tr>
@@ -516,6 +556,9 @@ fun main(): Result&lt;Unit&gt; = Server(port = 8080, graphql = "/graphql").serve
 <ul>
 <li><strong>The schema comes from the types.</strong> A type with <code>@Derive(GraphQL)</code> is an object type, its fields are fields, <code>T?</code> is nullable and <code>T</code> is non-null, an enum is an enum, a sum type is a union, and a trait implemented by such types is an interface. Inputs are the parameters' types. Documentation comments become descriptions, <code>@Deprecated</code> becomes <code>@deprecated</code>. The schema is built at compile time; nothing is read by reflection while serving.</li>
 <li><strong>Root fields</strong> are the methods marked <code>@Query</code>, <code>@Mutation</code> and <code>@Subscription</code>. On a method of a <code>@GraphQL</code> class <code>@Query</code> declares a query field; on a parameter of a controller it binds a query parameter, as above. A subscription returns a <code>Seq&lt;T&gt;</code> and is served over WebSocket (the <code>graphql-transport-ws</code> protocol) or server-sent events; the stream ends when the client unsubscribes or the request scope closes.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Arguments are validated</strong> by the constraints of 24.1 before the method runs; violations are GraphQL errors with their paths and an <code>extensions.code</code>.</li>
 <li><strong>No N+1 queries.</strong> <code>@Field(of = T)</code> adds a computed field to <code>T</code>. With <code>@Batch</code>, the method receives every parent of one request at that level in one call and returns a map by key, so a list of 50 todos costs one query for their authors.</li>
 <li><strong>Queries are bounded.</strong> <code>Server(graphql = ...)</code> rejects queries deeper or costlier than its limits (<code>maxDepth</code>, <code>maxCost</code>, each field costing 1 unless <code>@Cost(n)</code> says otherwise), supports persisted queries by hash, and turns off introspection in production profiles unless asked.</li>
@@ -528,6 +571,8 @@ trait Shop {
     @Operation(r"query($id: ID!) { order(id: $id) { id total lines { sku quantity } } }")
     fun order(id: String): Result&lt;Order?&gt;
 }</code></pre></div>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> A <code>shared class</code> marked <code>@GraphQL</code> gets <code>execute(...)</code>, <code>graphqlRouter()</code> and <code>subscribe(...)</code>, and a schema derived from its types.</p>
 <ul>
 <li><strong>Serving:</strong> queries and mutations over POST and GET; subscriptions over WebSocket (<code>graphql-transport-ws</code>) and server-sent events.</li>
@@ -537,6 +582,7 @@ trait Shop {
 <li><strong>Client:</strong> a trait marked <code>@GraphQLClient(schema = "file.graphql")</code> gets a generated client, and each <code>@Operation</code> is checked against the schema at compile time.</li>
 <li><strong>Not yet:</strong> <code>@Cost</code>, persisted queries, descriptions from comments, constraints on arguments, and turning introspection off in production.</li>
 </ul>
+</details>
 <h3 id="grpc">gRPC</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import proto "proto/orders.proto"
 
@@ -550,6 +596,7 @@ class Orders(repo: any OrderRepo) : orders.OrderService {
 <li><code>Server(...).serve(orders)</code> serves the service over HTTP/2 with deadlines, cancellation, metadata, compression and status codes; gRPC-Web is served on the same port for browsers, and reflection and health checking are on by default.</li>
 <li><code>grpc.client&lt;orders.OrderService&gt;(target)</code> gives a typed client with deadlines, retries (24.7), load balancing over the addresses DNS returns, and trace context.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> <code>import proto</code> reads proto3 files (and proto2's <code>optional</code> and <code>required</code>):</p>
 <ul>
 <li>each message is a value with <code>encode()</code> and <code>decode()</code>; each enum an <code>enum</code>; each oneof an enum held as <code>T?</code>;</li>
@@ -557,16 +604,21 @@ class Orders(repo: any OrderRepo) : orders.OrderService {
 <li>gRPC-Web over HTTP/1.1, the health check, and server reflection, so <code>grpcurl</code> can list, describe and call a Dovy server without its <code>.proto</code> files.</li>
 </ul>
 <p><strong>Not yet:</strong> compression, the JSON mapping, the well-known types, gRPC-Web's text encoding, and extensions in reflection.</p>
+</details>
 <h2 id="246-databases">24.6 Databases</h2>
 <h3 id="checked-queries">Checked queries</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[sql]
 dialect = "postgres"
 schema = "migrations/"</code></pre></div>
 <p>With a schema declared, every SQL literal passed to <code>sql</code> is checked at compile time against the schema built from the migration files: table and column names, the number and types of parameters, and the columns returned against the row type. No database is needed for the check.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p>Status: in a project with a <code>migrations/</code> directory, the schema is built from its <code>.sql</code> files in name order (<code>create table</code>, <code>drop table</code>, and <code>alter table</code> adding, dropping or renaming a column or renaming the table), and repositories are checked against it at compile time: each row type's <code>@Table</code> must be a table the migrations create and each of its fields a column of it, and each <code>@Query</code> may name only tables that exist and their columns (through aliases and <code>table.column</code>), with the nearest name suggested. Not yet: SQL literals passed to <code>sql</code> functions outside repositories, the types of parameters and columns, and the columns a query returns against its result type. A single file has no migrations and is not checked against a schema.</p>
+</details>
 <h3 id="migrations">Migrations</h3>
 <p>Migration files live in <code>migrations/</code>, named <code>0001_create_todos.sql</code>, <code>0002_add_due_date.sql</code>, and so on. <code>db.migrate()?</code> applies the pending ones, each in a transaction, and records them in the database. <code>dovy db new &lt;name&gt;</code>, <code>dovy db migrate</code> and <code>dovy db status</code> do the same from the command line.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>db.migrate(dir)</code> and <code>db.apply(migrations)</code> are implemented in the <code>sql</code> package, recording what they applied in <code>dovy_migrations</code>. <code>dovy db new &lt;name&gt;</code> writes the next numbered file, <code>dovy db migrate</code> checks that the migrations build a schema and applies the pending ones, and <code>dovy db status</code> lists each as applied, pending or changed since applied, then the schema's tables; <code>dovy db queries</code> lists every repository method with the SQL it runs. Until a driver reaches a database outside the program, the database these commands apply to is a development ledger in <code>target/db/applied</code>, holding each applied migration's name and hash, so an applied migration edited afterwards is refused. <code>dovy db diff [name]</code> compares the <code>@Table</code> types with the schema the migrations build and writes the next migration: a table for a type or <code>@ManyToMany</code> link that has none, the columns added, a column renamed when the field says <code>@Renamed("old")</code>, and a column no longer mapped as a commented <code>drop column</code>, since dropping data is written by hand. Not yet: indexes for relation keys.</p>
+</details>
 <h3 id="repositories">Repositories</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Row)
 @Table("todos")
@@ -587,6 +639,7 @@ trait TodoRepo : Crud&lt;Todo, Int&gt; {
 <li>A method without <code>@Query</code> whose name reads as a query gets its SQL from its name and signature (below).</li>
 <li>Every query can be read before it runs: written in <code>@Query</code>, derived from a name, or built from relations (below), and shown by the tools. Nothing is loaded lazily and nothing is written without a call that says so.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> Implemented in the <code>sql</code> package. A <code>@Repository</code> trait extending <code>sql.Crud&lt;T, K&gt;</code> gets a generated <code>&lt;Trait&gt;Impl(db)</code> with <code>find</code>, <code>get</code>, <code>all</code>, <code>insert</code>, <code>update</code>, <code>save</code>, <code>delete</code>, <code>count</code>, <code>exists</code> and their bulk forms; <code>@Id(generated = true)</code> lets the database choose the key.</p>
 <div class="table"><table>
 <tr><th>Driver</th><th>Package</th><th>Notes</th></tr>
@@ -597,6 +650,7 @@ trait TodoRepo : Crud&lt;Todo, Int&gt; {
 <tr><td>MongoDB</td><td><code>mongo</code></td><td>BSON, cursors, aggregation, transactions, change streams</td></tr>
 </table></div>
 <p>The drivers live in the <code>db-drivers</code> group, outside the standard library, so a program links only the one it uses. <strong>Not yet:</strong> <code>@Document</code> repositories over <code>mongo</code>.</p>
+</details>
 <h3 id="repository-kinds">Repository kinds</h3>
 <p>Repositories form one family, as in Spring Data, with a base every store shares and a kind for each data model. A repository trait extends the kind that matches where its type lives, and gets that store's operations on top of the shared ones:</p>
 <div class="table"><table>
@@ -635,6 +689,7 @@ fun popular(articles: ArticleRepo, id: String): Result&lt;Unit&gt; {
     articles.patch(id, Changes&lt;Article&gt;().increment { it.views })?
     return Ok(())
 }</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>The type says where it lives.</strong> <code>@Table</code>, <code>@Document</code>, <code>@KeySpace</code>, <code>@Node</code>, <code>@Edge</code> and <code>@Series</code> place a type in a data model, and a repository's kind must match it: a <code>DocumentRepository</code> of a <code>@Table</code> type is a compile error. A type can carry a vector or geographic field in any model that supports one, so one repository may extend a model's kind and <code>VectorRepository</code> together, as <code>PlaceRepo</code> does.</li>
 <li><strong>One name parser, each store's operators.</strong> Derived names are parsed once by <code>data</code> into a query that names no store; each kind translates it to its own language and declares the operators it can run. On top of the operators above, documents add paths into nested values and lists (<code>findByTagsContaining</code>, <code>findByAuthorName</code>), vectors add <code>Near</code>, geography adds <code>Near</code>, <code>Within</code> and <code>Intersects</code> on <code>geo</code> fields in any model that indexes them, and time series add <code>Since</code> and <code>InLast</code>. A name the store cannot run is a compile error that names the store and the part: *<code>findByTitleLike</code>: a key-value store has no <code>Like</code>; declare a secondary index on <code>title</code> with <code>@Indexed</code>, or use a document collection*.</li>
@@ -649,6 +704,7 @@ trait PlaceStore : dovydb.Repository&lt;Place, Int&gt; {
 <ul>
 <li><strong>Open to other stores.</strong> A store is supported by implementing <code>data.Store</code> and the kind's trait for its driver; a third-party package (Cassandra, Elasticsearch, Redis) adds its own kind the same way, reusing <code>data</code>'s name parser, results and checks.</li>
 </ul>
+</details>
 <h3 id="queries-from-method-names">Queries from method names</h3>
 <p>A method of a <code>@Repository</code> trait with no <code>@Query</code> is a query when its name reads as one. The compiler parses the name against the fields of the row type, writes the SQL for the project's dialect, and checks it against the schema like any other query (above).</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Row)
@@ -675,6 +731,7 @@ trait ProductRepo : Crud&lt;Product, Int&gt; {
 
 @Derive(Row)
 value ProductSummary(id: Int, name: String, price: Decimal)</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <p><strong>The name.</strong> A name is a verb, an optional limit, <code>By</code>, conditions, and an optional order:</p>
 <div class="table"><table>
 <tr><th>Part</th><th>Forms</th></tr>
@@ -714,6 +771,8 @@ value ProductSummary(id: Int, name: String, price: Decimal)</code></pre></div>
 <p><code>T</code> is the row type, or a projection: any <code>@Derive(Row)</code> value whose fields are fields of the row type, by name and type. A projection selects only its columns. A trailing <code>sort: Sort</code> parameter adds an order at run time, checked against the row type's fields when the <code>Sort</code> is built from field references (<code>Sort.by(Product::price.desc())</code>).</p>
 <p><strong>Errors at compile time.</strong> A name that does not parse, a field the row type does not have, a parameter missing or of the wrong type, a result the verb cannot produce, or a <code>delete</code> outside a mutating repository is an error that names the part at fault and suggests the nearest field: *<code>findByCdoe</code>: <code>Product</code> has no field <code>cdoe</code>; did you mean <code>code</code>?*. When a field's name ends like another (<code>createdAt</code> and <code>createdAtDay</code>), the longest field that matches wins, and the method can be renamed with <code>@Query</code> if neither reading is meant. A name that does not start with a verb is not a query, and a method without <code>@Query</code> and without a query name is an error, so a repository never has a method the compiler cannot implement.</p>
 <p><strong>Seeing the SQL.</strong> The derived SQL is part of the program's interface, not hidden: hovering the method in the editor shows it (18.5), <code>dovy db queries</code> lists every repository method with its SQL and the plan's indexes when a database is reachable, and <code>@Query</code> can always replace a derived method without changing its callers. Derived queries are written at compile time and prepared once per connection, so they cost the same as a written <code>@Query</code>.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> The name parser and the relational kind are implemented for every verb, limit, operator and order above. Parameters are checked against the fields' types, the result type against the verb, and a misspelled field is reported with the nearest one.</p>
 <ul>
 <li><strong>Paging and sorting:</strong> <code>Paging&lt;T, K&gt;</code> with <code>page</code>, <code>pageSorted</code> and <code>allSorted</code>; a trailing <code>page: Page</code> or <code>sort: Sort</code> on a derived query; <code>stream</code> for large results.</li>
@@ -721,6 +780,7 @@ value ProductSummary(id: Int, name: String, price: Decimal)</code></pre></div>
 <li><strong>Shared model:</strong> the <code>data</code> package holds <code>Repository</code>, <code>Crud</code>, <code>Paging</code>, <code>Page</code>, <code>Slice</code> and <code>Sort</code> for every kind, and one parser reads derived names for all of them.</li>
 <li><strong>Not yet:</strong> parameters in any order, and <code>data.Store</code> for the kinds over other stores. The document, key-value, vector, graph and time-series kinds come with Dovy-DB's data-model modules.</li>
 </ul>
+</details>
 <h3 id="relations-and-object-mapping">Relations and object mapping</h3>
 <p>Dovy's object mapping maps rows to values, relations to fields and changes to updates, like an ORM. It keeps an ORM's convenience and removes its three classic surprises: a query hidden behind a field read, N+1 queries, and writes nobody asked for.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Row)
@@ -753,6 +813,7 @@ trait CustomerRepo : Crud&lt;Customer, Int&gt; {
 
 fun invoiceTotal(@Loaded("orders") c: Customer): Decimal =
     c.orders.sumOf { it.total }</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <p><strong>Relations.</strong> <code>@HasMany</code>, <code>@HasOne</code>, <code>@BelongsTo</code> and <code>@ManyToMany(through = "table")</code> declare a relation by its foreign key; the compiler checks the key against the schema (24.6) and the related type's <code>@Table</code>. A relation field has the type <code>Rel&lt;T&gt;</code>: the related rows, or nothing loaded yet. <code>@Embedded</code> maps a value's fields to columns of the same table, prefixed by the field's name.</p>
 <p><strong>Loading is in the type.</strong> Whether a relation is loaded is known at compile time, as a fact on the value's type (13.6). A value read by a method with <code>@Load("orders.lines")</code>, by <code>repo.load(c, "orders")</code>, or by a query that names the relation, has a type that records the loaded paths (shown as <code>Customer[orders.lines, profile]</code> in messages and the editor). Reading a loaded relation gives the value itself: <code>c.orders</code> is a <code>List&lt;Order&gt;</code>. Reading one that is not loaded is a compile error, never a hidden query: *<code>orders</code> is not loaded here: add <code>@Load("orders")</code> to <code>findById</code>, or call <code>customers.load(c, "orders")</code>*. A parameter asks for what it reads with <code>@Loaded("orders")</code>, so the requirement shows in the signature and is checked at each call. Loading never runs one query per row: each level of a path is one query with <code>where key in (...)</code>, so <code>orders.lines</code> for 500 customers is three queries, whatever the data. The loaded paths flow through <code>let</code>, <code>if</code>, <code>match</code> and collections like a narrowed nullable type does (2.9), and <code>copy</code> keeps them.</p>
 <p><strong>Writing.</strong> Values are immutable, so a change is a new value: <code>customers.save(c.copy(name = "Ada"))</code>. A value read from the database carries a snapshot of the columns it was read with, and <code>save</code> updates only the columns that differ, and only when something differs; a value never read (no snapshot) is inserted. A <code>@Version</code> field makes the update optimistic: it adds <code>where version = ?</code>, increments the field, and returns <code>Err(Conflict)</code> when another writer got there first. A relation with <code>owned = true</code> is part of its parent's aggregate: <code>save</code> inserts, updates and deletes its rows to match the list, and <code>delete</code> removes them first. A relation without <code>owned</code> is never written through its parent; it is saved by its own repository. Nothing is flushed at the end of a transaction: what is written is exactly what <code>save</code>, <code>insert</code>, <code>update</code> and <code>delete</code> were called with.</p>
@@ -766,6 +827,8 @@ fun invoiceTotal(@Loaded("orders") c: Customer): Decimal =
 <p>The lambdas are not run: the compiler reads them at compile time (13.5) and writes the SQL, turning a relation into a join or an <code>exists</code>, so <code>it.orders.any { ... }</code> becomes <code>exists (select 1 from orders ...)</code>. Only fields, relations, comparisons, <code>and</code>, <code>or</code>, <code>not</code>, arithmetic, string matching, <code>in</code>, <code>any</code>, <code>all</code>, <code>count</code> and the values captured from the surrounding code are allowed inside; calling another function is a compile error that names it. Captured values become parameters, never text in the SQL.</p>
 <p><strong>Alternatives.</strong> A closed set of row kinds is an enum (5.8), as in the rest of Dovy: <code>@Table("payments") @Discriminator("kind") enum Payment { Card(...), Transfer(...), Cash }</code> maps to one table, with a discriminator column holding the variant's name (or its <code>@DiscriminatorValue</code>) and the columns of every variant, nullable where a variant lacks them. A <code>match</code> over the loaded rows is exhaustive as usual. A class hierarchy with <code>@Table</code> on each class maps to one table per class, joined by the parent's key.</p>
 <p><strong>The schema follows the model.</strong> <code>dovy db diff</code> compares the mapped types with the schema built from <code>migrations/</code> and writes the next migration file for what changed (a new field, a new relation's key and index, a renamed field when <code>@Renamed("old")</code> says so); the build reports a model that the migrations do not match. The SQL of every relation load, <code>save</code> and typed query is listed by <code>dovy db queries</code> and shown on hover, like derived queries.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> Relations are implemented for the relational kind.</p>
 <ul>
 <li><strong>Declaring:</strong> <code>@HasMany</code>, <code>@HasOne</code>, <code>@BelongsTo</code> and <code>@ManyToMany(through = ...)</code> on <code>sql.Rel&lt;T&gt;</code> fields, checked at compile time; <code>@Embedded</code> stores a value's fields as columns.</li>
@@ -775,6 +838,7 @@ fun invoiceTotal(@Loaded("orders") c: Customer): Decimal =
 <li><strong>Typed queries:</strong> <code>repo.query().filter { it.total &gt; 100 and it.status == Open }.orderBy { it.placedAt }.list()</code>; the lambdas are translated to SQL at compile time, relations included (<code>any</code> and <code>all</code> become <code>exists</code>), and anything that cannot be translated is a compile error.</li>
 <li><strong>Not yet:</strong> partial updates, <code>count</code> of a relation inside a typed query, and <code>@BelongsTo</code> there.</li>
 </ul>
+</details>
 <h3 id="versions-timestamps-and-lifecycle">Versions, timestamps and lifecycle</h3>
 <p>The object mapping takes the features that every major ORM converged on, each in the form that fits immutable values and code that can be read: nothing happens behind the program's back, and what a write does is written in the type.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Table("accounts")
@@ -795,6 +859,7 @@ value Account(
     internal fun normalized(): Account = self.copy(owner = owner.trim())
 }</code></pre></div>
 <p><strong><code>@Version</code>: optimistic locking.</strong> A field <code>@Version</code> of type <code>Int</code> makes every write of the row conditional on the version it was read with, as JPA's <code>@Version</code>, Entity Framework's concurrency tokens, Rails' <code>lock_version</code>, Ecto's <code>optimistic_lock</code> and GORM's <code>optimisticlock</code> do:</p>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><code>insert</code> writes the version given (0 by default). <code>update(x)</code> adds <code>where version = ?</code> with <code>x</code>'s version and sets it one higher; when no row matches, it returns <code>Err(Conflict)</code> if the row still exists (another writer changed it since it was read) and <code>Err(NotFound)</code> if it does not. <code>save(x)</code> does the same for a row that exists, and returns the row as written, with its new version, so a value saved twice in a row needs no read in between.</li>
 <li><code>remove(x)</code> deletes the row <code>x</code> was read as: <code>where id = ? and version = ?</code>, <code>Err(Conflict)</code> when it changed since. <code>delete(id)</code> stays unconditional, since it has no version to compare.</li>
@@ -805,10 +870,13 @@ value Account(
 </ul>
 <p><strong>Timestamps and auditing.</strong> <code>@CreatedAt</code> and <code>@UpdatedAt</code> on <code>Instant</code> fields, as in Spring Data's auditing, Hibernate's <code>@CreationTimestamp</code>, Django's <code>auto_now_add</code> and <code>auto_now</code>, Rails' and Ecto's timestamps and GORM's <code>CreatedAt</code>/<code>UpdatedAt</code>: <code>insert</code> sets both, every update sets <code>@UpdatedAt</code> and never writes <code>@CreatedAt</code>, and the row returned by <code>insert</code> and <code>save</code> carries the values written. <code>@CreatedBy</code> and <code>@UpdatedBy</code> (a <code>String</code>, or nullable) take the auditor of the database (<code>db.asAuditor(user) { ... }</code>, a context value set for a request, for instance from its authenticated user, 24.5, and seen by the tasks it starts). The time is the clock in context (a <code>TestClock</code> in tests), so a test can assert the exact stamps.</p>
 <p><strong>Lifecycle hooks.</strong> An <code>internal</code> (or <code>pub</code>) method of the row type marked <code>@BeforeInsert</code>, <code>@BeforeUpdate</code> or <code>@BeforeWrite</code> (both) takes no parameter and returns the row to write, <code>T</code> or <code>Result&lt;T&gt;</code>: the repository writes what it returns, and an <code>Err</code> stops the write. They replace JPA's <code>@PrePersist</code>/<code>@PreUpdate</code>, Rails' <code>before_save</code>, GORM's <code>BeforeSave</code> and Django's <code>pre_save</code> signal, without their mutation: the hook gives a new value, so the caller's value never changes under it. Since values check their constraints when they are made (24.1), a row that breaks one never reaches the database, which is what Ecto's changesets and Rails' validations add to those ORMs. After a write, events are the hook (24.9): a repository whose type is marked <code>@Events</code> publishes <code>Inserted&lt;T&gt;</code>, <code>Updated&lt;T&gt;</code> and <code>Deleted&lt;T&gt;</code> after the transaction commits, as Spring Data's <code>@DomainEvents</code> and Django's <code>post_save</code> do, never inside it.</p>
+</details>
 <h3 id="soft-deletes-tenants-and-filters">Soft deletes, tenants and filters</h3>
 <p><strong>Soft delete.</strong> <code>@SoftDelete</code> on a type, with one field marked <code>@DeletedAt</code> (an <code>Instant?</code>), makes <code>delete</code>, <code>deleteAll</code>, <code>remove</code> and derived <code>delete...By</code> queries set that field to the current time instead of removing the row, and every read the repository generates (<code>find</code>, <code>get</code>, <code>all</code>, <code>count</code>, <code>exists</code>, derived queries, relation loads and typed queries) skips the rows that have it, as Hibernate's <code>@SoftDelete</code>, GORM's <code>DeletedAt</code>, Rails' <code>discard</code> and Entity Framework's query filters do. A soft-deleted type's repository also gets <code>restore(id)</code>, which clears the mark, <code>purge(id)</code>, which removes the row for good, and <code>allDeleted()</code>. A relation load skips soft-deleted children, while a parent named by <code>@BelongsTo</code> is loaded even once deleted, since the child's row still names it. An <code>@Query</code> runs exactly the SQL written, so it sees deleted rows unless its SQL says otherwise.</p>
+<details class="deep"><summary>More details</summary>
 <p><strong>Tenants.</strong> A field marked <code>@TenantId</code> holds the tenant a row belongs to, as Hibernate's <code>@TenantId</code> and Entity Framework's tenant filters do. The tenant comes from the database's context, <code>db.forTenant(t) { ... }</code>: <code>insert</code> writes it into the row (whatever the value held), and every read, update and delete the repository generates is limited to it, so code cannot read or change another tenant's rows by mistake. A write or read of a tenant-scoped type with no tenant in context is <code>Err(Driver)</code> naming <code>forTenant</code>, never every tenant's rows. Like soft deletes, the filter applies to generated SQL; an <code>@Query</code> must name the tenant itself, and <code>dovy db queries</code> marks the <code>@Query</code> methods of a tenant-scoped type that do not.</p>
 <p><strong>Named filters.</strong> <code>@Filter("active", "status &lt;&gt; 'closed'")</code> on a type declares a condition every generated read adds, as Entity Framework 10's named query filters and Hibernate's <code>@Filter</code>; <code>db.without("active") { ... }</code> reads without it, in its fiber and the tasks it starts; typed queries add the condition too, and writes never do. A type has one named filter while annotations do not repeat. The condition is written into the SQL as it is, so checking it against the schema like an <code>@Query</code> is still to come.</p>
+</details>
 <h3 id="bulk-writes-aggregates-and-keyset-pages">Bulk writes, aggregates and keyset pages</h3>
 <p><strong>Bulk writes.</strong> A typed query writes every row it selects in one statement, as Entity Framework's <code>ExecuteUpdate</code>/<code>ExecuteDelete</code>, Django's <code>update()</code> and jOOQ's <code>update</code> do: <code>query().filter { it.stock == 0 }.delete()</code> and <code>query().filter { it.price &gt; limit }.set { it.price }.to { it.price * 2 }.set { it.active }.to { false }.update()</code> give the number of rows changed. The column and the value are read by the compiler like <code>filter</code>'s: <code>set</code> names a field, and <code>to</code> gives an expression over the row or a value from outside, a parameter. The filters of the type apply (soft deletes, tenants), <code>@Version</code> is bumped and <code>@UpdatedAt</code> set, and <code>delete</code> on a soft-deleted type marks the rows.</p>
 <p><strong>Aggregates.</strong> <code>count()</code> and <code>exists()</code> are joined by <code>sum</code>, <code>avg</code>, <code>min</code> and <code>max</code> over a column, as Django's <code>aggregate</code>, Prisma's <code>aggregate</code> and SQLAlchemy's <code>func</code> do: <code>orders.query().filter { it.customerId == id }.sum { it.total }</code> is <code>select sum(total) ...</code>, giving a <code>Result&lt;f64?&gt;</code> (null over no rows; <code>sumInt</code> and <code>minInt</code>/<code>maxInt</code> give an <code>Int?</code> for whole numbers). Grouping is <code>groupBy { it.category }.count()</code> giving <code>Result&lt;Map&lt;K, Int&gt;&gt;</code>, and <code>groupBy { ... }.sum { ... }</code> a <code>Map&lt;K, f64&gt;</code>.</p>
@@ -827,6 +895,7 @@ value Account(
 
 @Table("people")
 value Person(@Id id: Int, price: Money, @AsJson prefs: Prefs, @Separated(";") tags: List&lt;String&gt;)</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <p><strong>Encrypted columns.</strong> <code>@Encrypted</code> on a <code>String</code> field stores it encrypted with AES-256-GCM, as Rails' <code>encrypts</code> does: writes seal, reads open, and the column never holds the clear text.</p>
 <ul>
 <li><strong>Keys:</strong> <code>sql.encryptWith(key, previous)</code> at start-up; the first key seals and every key opens, so keys rotate by putting the new one first.</li>
@@ -869,6 +938,8 @@ value Person(@Id id: Int, price: Money, @AsJson prefs: Prefs, @Separated(";") ta
 <tr><td>Projections, DTOs</td><td>Spring Data projections, MapStruct</td><td>projections (above), <code>@Mapper</code> (24.11)</td></tr>
 <tr><td>Lazy loading</td><td>Hibernate proxies, EF lazy loading, Django</td><td>left out on purpose: a hidden query behind a field read</td></tr>
 </table></div>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> Implemented for the relational kind, in both compilers:</p>
 <ul>
 <li><strong>Versioning and auditing:</strong> <code>@Version</code>, <code>@CreatedAt</code>, <code>@UpdatedAt</code>, <code>@CreatedBy</code>, <code>@UpdatedBy</code>, and the hooks <code>@BeforeInsert</code>, <code>@BeforeUpdate</code>, <code>@BeforeWrite</code>.</li>
@@ -881,18 +952,25 @@ value Person(@Id id: Int, price: Money, @AsJson prefs: Prefs, @Separated(";") ta
 <li><strong>Transactions:</strong> <code>@Retry(on = ["Conflict"])</code> on <code>@Transactional</code> methods; events published in a transaction wait for its commit.</li>
 <li><strong>Not yet:</strong> typed <code>groupBy</code> keys, owned and many-to-many relations with composite keys, and composite keys under <code>@CachedRows</code>.</li>
 </ul>
+</details>
 <h3 id="writing-your-own-data-layer">Writing your own data layer</h3>
 <p>Repositories, derived queries and object mapping live in the first-party <code>sql</code> package (17.1): released with the toolchain, versioned on its own, and compiled into a program only when it uses them (23.7). They use nothing a third-party package cannot:</p>
 <ul>
 <li><strong>The same building blocks.</strong> <code>@Repository</code>, <code>@Table</code>, <code>@Query</code> and the name parser are ordinary annotations and compile-time code (chapter 13): reflection over a trait's methods and a type's fields, implementing a trait's bodiless methods, facts for loaded relations (13.6), and compile errors with suggestions. The <code>sql</code> package is written with these public features only, and its test suite checks that it uses nothing else. Another ORM, a jOOQ-style query builder or a document mapper is written the same way and is as fast.</li>
 <li><strong>The same checks.</strong> <code>sql.schema</code> is the schema model built from <code>migrations/</code> and <code>sql.check(dialect, schema, text)</code> the compile-time SQL checker, both callable from compile-time code, so another layer checks its queries against the migrations at build time without its own SQL parser. <code>sql.Dialect</code> writes SQL for each database, and drivers implement the public <code>sql.Driver</code> trait, so a new database works with every layer.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>The same tools.</strong> The editor's generated-code view, hover and <code>dovy db queries</code> read what any annotation generates; a package lists its queries by implementing <code>sql.QuerySource</code>.</li>
 <li><strong>Layers mix.</strong> The driver, the connection pool and transactions, row mapping, and repositories with object mapping are separate modules: a third-party ORM can use <code>sql</code>'s pool and transactions (so <code>@Transactional</code> and <code>db.transaction</code> cover it) and replace the rest.</li>
 <li><strong>Names do not clash.</strong> An explicit import hides the prelude's annotation in that file (12.2): after <code>import myorm.Repository</code>, <code>@Repository</code> is <code>myorm</code>'s.</li>
 </ul>
+</details>
 <h3 id="transactions">Transactions</h3>
 <p><code>db.transaction { tx -&gt; ... }</code> commits when the block returns <code>Ok</code> and rolls back on <code>Err</code>, on a failure and on cancellation. A transaction is a <code>Finish</code> (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>), so <code>use tx = db.begin()?</code> does the same for the rest of a block: <code>finish()</code> commits and reports a failed commit as an error, <code>close()</code> rolls back. <code>@Transactional</code> on a function does the same, and nested calls join the outer transaction. The transaction travels as a context value, so repositories called inside it use it automatically.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>db.transaction { ... }</code> is implemented in the <code>sql</code> package without the <code>tx</code> parameter: it commits on <code>Ok</code> and rolls back on <code>Err</code>, and a transaction inside another joins it. <code>begin</code>, rollback on a failure or cancellation, and the transaction as a context value are not yet.</p>
+</details>
 <h3 id="transactional"><code>@Transactional</code></h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Component
 class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Events) {
@@ -920,6 +998,7 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <tr><td><code>timeout</code></td><td>a <code>Duration</code>: past it the transaction is cancelled and rolled back, and the call returns <code>Err(TimedOut)</code></td><td>none</td></tr>
 <tr><td><code>db</code></td><td>which database, when the program has more than one (24.4)</td><td>the only one</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>The result decides.</strong> A function returning <code>Result</code> commits on <code>Ok</code> and rolls back on <code>Err</code>, on a failure and on cancellation, so there is no list of exceptions that roll back. A function that does not return <code>Result</code> commits unless it fails. <code>Err</code> from a <code>Nested</code> call rolls back only its savepoint, so the caller can handle the error and go on.</li>
 <li><strong>No proxies, so no self-call trap.</strong> The annotation wraps the function itself (13.6), not a proxy around its class, so it applies to every call: from another component, from the same class (<code>record(order)</code> above opens its own transaction), from a lambda, and on a <code>private</code> function. In Spring, a call within the same class bypasses the proxy and silently gets no transaction; here that cannot happen.</li>
@@ -928,7 +1007,10 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <li><strong>After the outcome.</strong> <code>afterCommit { }</code> and <code>afterRollback { }</code> register code to run once the outermost transaction ends that way, outside it; with no transaction, <code>afterCommit</code> runs at once. Events (24.9) published inside a transaction are delivered after commit, unless the listener says <code>@On(phase = Phase.BeforeCommit)</code>.</li>
 <li><strong>Tests.</strong> <code>test.rollback { }</code> runs a block in a transaction that is always rolled back, so a test leaves the database as it found it (24.10).</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p>Status: <code>@Transactional</code> is implemented on methods of a class with a <code>sql.Database</code> field: the method's body moves to a private <code>__tx_&lt;name&gt;</code> and the method runs it through <code>Database.run</code>, so calls from inside the class go through the transaction too. <code>Required</code>, <code>Nested</code> (a savepoint), <code>Mandatory</code>, <code>Supports</code>, <code>NotSupported</code> and <code>Never</code> are honoured, and <code>readOnly</code> refuses writes with an error. A function that is not a method, a class with no database and a method not returning <code>Result&lt;T&gt;</code> are compile errors. <code>db.afterCommit { }</code> and <code>db.afterRollback { }</code> run once the outermost transaction ends that way, outside it (<code>run/transactional_after.dovy</code>). Not yet: <code>RequiresNew</code> (it needs a second connection, a compile error for now), <code>isolation</code> and <code>timeout</code> (accepted, not applied). <code>@Retry</code> on a <code>@Transactional</code> method retries the whole transaction, a new one each time, when the error <code>isTransient</code> (<code>sql.DbError</code> is for a conflict, 40001 and 40P01), and joins an outer transaction without retrying (<code>run/transactional_retry.dovy</code>); its <code>maxDelay</code> is not applied yet.</p>
+</details>
 <h3 id="replicating-between-databases">Replicating between databases</h3>
 <p>With one database per service, a table owned by one service is often needed, whole or in part, in the databases of others. Dovy-DB keeps such copies itself: a replication keeps a table of another database equal to the result of a query over this one, whatever that query does (a whole table, some columns, computed columns, a filter, joins of several tables, groups with aggregates), from a backfill at one commit and then after every commit, exactly once and in commit order (<a href="../dovy-db/cross-database-replication.html">Replicating between databases</a>, under CC BY-NC-SA 4.0 like this chapter).</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">create replication customers_for_billing
@@ -945,6 +1027,7 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <li><strong>Lag</strong> is a view, <code>dovy_replications</code> (state, applied and newest source tokens, commits behind, <code>lag_ms</code>, rows written, the slot's retained bytes, the last error), and <code>Replications.status()</code> in a program.</li>
 <li><strong>In a program</strong>, <code>dovydb_replicate.Replications.start(db)</code> runs the replications defined in a database's catalog; <code>Replication(...)</code> runs one without SQL and takes a <code>transform</code> function from each result row to the row written. Targets implement the trait <code>ReplicationTarget</code> (read the token held for a replication; write rows, deletions and the token at once): <code>DatabaseTarget</code> for a Dovy-DB database in the same program, <code>SqlTarget</code> for a Dovy-DB or PostgreSQL server through the <code>postgres</code> driver (24.6).</li>
 </ul>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Between services, through contracts.</strong> A consumer never sees the owner's schema. The owner publishes a named, versioned, keyed result, and its columns are the contract:</li>
 </ul>
@@ -961,7 +1044,10 @@ class Checkout(orders: OrderRepo, stock: StockRepo, audit: AuditRepo, events: Ev
 <li><strong>Declared on types.</strong> The owner writes <code>@Published("customers", version = 1, to = ["billing", "shipping"])</code> on a value: its fields are the columns and <code>@Id</code> the key. The consumer writes <code>@Replicated(from = "accounts", publication = "customers", version = 1, filter = "...", maxLag = 5s)</code> on a <code>@Table</code> type. The compiler checks the two against each other: every field is a published column with a matching type, and the keys agree. A repository of a replicated type is read-only. Each type gets functions writing its SQL, run at start-up, and <code>replicationHealth</code> reports an error while the subscription is not streaming or lags past <code>maxLag</code>.</li>
 <li><strong>Into a topic.</strong> <code>to 'dovy-stream://host:9092' into topic t</code> (or <code>kafka://</code>) writes the result to a compacted topic, one record per key (the key's columns as JSON, the row as a JSON object, a tombstone for a key that left), each batch one Kafka transaction with the replication's state, kept in the compacted topic <code>dovy_replication_state</code>. The target is the package <code>dovydb_replicate_stream</code>, given to <code>Replications.start(db, kinds = streamTargets())</code>.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p>Status: replications, restores, quarantine, retention limits, publications to named and authenticated databases with revocation (2026-12-17), <code>dovy doc --data</code>, publications and subscriptions over <code>pgoutput</code> (Dovy-DB subscribers, joins of publications, PostgreSQL 16's own <code>CREATE SUBSCRIPTION</code>, Debezium's PostgreSQL connector), the Dovy-Stream target, <code>@Replicated</code>/<code>@Published</code> with their compile-time checks, replaced subscriptions and health, and <code>dovy db contracts pull</code> run (2026-12-16).</p>
+</details>
 <h2 id="247-caching-scheduling-and-resilience">24.7 Caching, scheduling and resilience</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Cached(ttl = 10min, size = 10_000)
 fun exchangeRate(from: Currency, to: Currency): Result&lt;Decimal&gt; = ratesApi.get(from, to)
@@ -986,6 +1072,7 @@ fun charge(payment: Payment): Result&lt;Receipt&gt; = gateway.charge(payment, id
 <tr><td><code>@RateLimit(n, per)</code></td><td>Waits, or returns <code>Err(RateLimited)</code>, past <code>n</code> calls per period</td></tr>
 </table></div>
 <p>Each annotation is also a function in the <code>resilience</code>, <code>cache</code> and <code>schedule</code> modules, for use inside a body: <code>retry(times = 3) { gateway.charge(p) }</code>.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong></p>
 <ul>
 <li><strong><code>resilience</code>:</strong> <code>retry</code>, <code>withTimeout</code>, the circuit <code>Breaker</code>, <code>RateLimiter</code> and <code>Bulkhead</code>, all safe to share between fibers.</li>
@@ -995,6 +1082,7 @@ fun charge(payment: Payment): Result&lt;Receipt&gt; = gateway.charge(payment, id
 <li><strong>Shared caches:</strong> <code>@Cached(store = "name")</code> keeps results in a registered <code>cache.CacheStore</code> such as Dovy-Cache, and <code>cache.invalidate(f)</code> clears them in every process sharing the store.</li>
 <li><strong>Not yet:</strong> <code>@Every</code> and <code>@Cron</code> on methods, stores named in <code>dovy.toml</code>, and scheduled jobs started by the application's supervisor.</li>
 </ul>
+</details>
 <h2 id="248-observability">24.8 Observability</h2>
 <div class="table"><table>
 <tr><th>Annotation</th><th>Effect</th></tr>
@@ -1007,7 +1095,9 @@ fun charge(payment: Payment): Result&lt;Receipt&gt; = gateway.charge(payment, id
 <li>The message parameter of the logging functions is <code>lazy</code> (<a href="03-bindings-and-functions.html#lazy-parameters">chapter 3</a>), so <code>log.debug("state: ${expensive()}")</code> costs nothing when debug logging is off.</li>
 <li><code>Server(metrics = true)</code> serves metrics at <code>/metrics</code> in the Prometheus format. Traces and metrics export through OpenTelemetry.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> the <code>log</code>, <code>metrics</code> and <code>trace</code> packages are written in Dovy under <code>std/</code> (<code>run/observability.dovy</code>): loggers with levels from <code>DOVY_LOG</code>, fields, lazy messages and text or JSON lines; counters, gauges and histograms rendered in the Prometheus format, with <code>timed</code> and <code>counted</code>; spans with fields, children and <code>traceparent</code>, a span opened inside another, in the same fiber or a task started there, being its child; fields added to every record logged inside <code>log.withFields</code>, in that fiber and its tasks; and <code>@Timed</code>, <code>@Counted</code> and <code>@Traced</code> (with <code>fields</code>, never recording a <code>@Hidden</code> parameter) on free functions and methods (<code>run/wrapping.dovy</code>, <code>run/wrapping_methods.dovy</code>). Not yet: the diagnostics endpoint, <code>Server(metrics = true)</code> and OpenTelemetry export.</p>
+</details>
 <h2 id="249-events">24.9 Events</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value OrderPlaced(orderId: OrderId, total: Money)
 
@@ -1020,6 +1110,7 @@ events.publish(OrderPlaced(order.id, order.total))</code></pre></div>
 <li><code>publish</code> runs each handler on its own fiber in the current scope and returns at once. <code>publishAndWait</code> returns when every handler has finished, with the first error if any failed.</li>
 <li>Events stay inside the process. Messaging between services uses a broker client from the standard library or a package.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> The <code>events</code> package has <code>Topic&lt;T&gt;</code> with <code>subscribe</code>, <code>publish</code> and <code>publishAndWait</code>, each handler on its own fiber.</p>
 <ul>
 <li><code>@On</code> registers a function for events of its parameter's type; <code>events.publish(event)</code> reaches it.</li>
@@ -1027,6 +1118,7 @@ events.publish(OrderPlaced(order.id, order.total))</code></pre></div>
 <li><code>@On(phase = ...)</code> chooses when: <code>BeforeCommit</code> (inside the transaction; a failure rolls it back), <code>AfterCommit</code> (the default), <code>AfterRollback</code> or <code>AfterCompletion</code>.</li>
 <li><strong>Not yet:</strong> handler parameters injected as in 24.4.</li>
 </ul>
+</details>
 <h2 id="2410-testing-these-features">24.10 Testing these features</h2>
 <ul>
 <li><code>TestClient(wire&lt;TodoApi&gt;(with = [...]))</code> sends requests to controllers in process, with no network, and returns typed responses (<a href="19-testing.html">chapter 19</a>).</li>
@@ -1054,6 +1146,7 @@ trait OrderMapper {
 
 let mapper = OrderMapperImpl()
 let dto = mapper.toDto(order)</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Each field of the target</strong> (the result type, a value or class with a header) gets, in this order: the source path a rule of <code>@Map</code> names (<code>"customerName = customer.name"</code>); the result of the mapper's method a rule names (<code>"lineCount = countLines()"</code>), called with the method's sources; or the source's field of the same name. <code>@Map</code> takes up to eight rules, and <code>@Ignore</code> up to eight fields. With several source parameters, a path starts with the parameter's name (<code>"by = stamp.by"</code>), and a name found in two sources is an error that asks for a rule. A field none of these gives is a compile error naming it and the nearest source field, unless <code>@Ignore("field")</code> leaves it to its default (and <code>@Ignore</code> on a field without a default is an error).</li>
 <li><strong>Types are converted by the mapper's own methods.</strong> When the source and target fields have the same type, or the target is the nullable of the source, the value is copied. Otherwise the mapper's method from the one to the other is called (a method of one parameter, of the source's type, returning the target's), and lists and sets (<code>List&lt;OrderLine&gt;</code> to <code>List&lt;LineDto&gt;</code>, <code>Set&lt;Tag&gt;</code> to <code>List&lt;TagDto&gt;</code> and back) and nullables (<code>Customer?</code> to <code>CustomerDto?</code>) are mapped element by element through it. Nested values are mapped this way, at any depth. An enum is mapped to another by variant name (<code>Status.Shipped</code> to <code>StatusDto.Shipped</code>), and every variant of the source must have one of the same name without fields in the target, or the mapping is a compile error naming it; an enum maps to a <code>String</code> by its name. Anything else is a compile error that says which method to add.</li>
@@ -1062,7 +1155,10 @@ let dto = mapper.toDto(order)</code></pre></div>
 <li><strong>Strictness.</strong> By default a source field no target field uses is allowed; <code>@Mapper(strict = true)</code> makes it an error too, unless <code>@IgnoreSource("field")</code> says it is left out on purpose, so a field added to an entity cannot be forgotten in its DTO.</li>
 <li><strong>No reflection at run time, no framework.</strong> The generated class <code>OrderMapperImpl</code> is plain Dovy, shown in the editor's generated-code view, with one constructor call per mapped value. A mapper is a component (24.4): <code>wire</code> provides it, and its methods may be <code>@Transactional</code> or call repositories, since they are ordinary methods.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p>Status (2026-12-16): implemented in both compilers: <code>@Mapper</code> traits with <code>@Map</code> rules (paths and methods), <code>@Ignore</code>, fields by name, several sources, conversion through the mapper's methods for values, lists, sets and nullables, enums by variant name and to <code>String</code>, <code>@Target</code> updates, <code>@InverseOf</code> and <code>strict</code> with <code>@IgnoreSource</code>, with the errors above (<code>run/mappers.dovy</code>, <code>errors/mappers.dovy</code>). The generated <code>&lt;Trait&gt;Impl</code> is a <code>@Component</code>, so <code>wire</code> provides it wherever the trait is asked for (<code>run/mappers_wire.dovy</code>, 2026-12-17). It takes no constructor parameters: a repository a mapping needs is passed to the method that uses it.</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

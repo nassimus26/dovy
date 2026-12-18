@@ -194,6 +194,7 @@
 <tr><td><code>mir(instance)</code></td><td><code>check(fn)</code>; <code>layout</code> of the type arguments</td><td>Either changes</td></tr>
 <tr><td><code>object(instance)</code></td><td><code>mir(instance)</code>; target and build profile</td><td>Either changes</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Early cut-off.</strong> A query whose result is unchanged after recomputation does not invalidate what reads it. Editing a body that keeps its signature, its inferred return type and its effects re-checks and recompiles that function alone.</li>
 <li><strong>Whole-program facts are queries too.</strong> <code>lockOrder</code> and devirtualization read only the summaries they need (edges and implementation lists), so a body edit that keeps them does not re-run them.</li>
@@ -201,9 +202,17 @@
 <li><strong>Status.</strong> Incremental checking is in the front end (<code>dovy_hir::incremental</code> and <code>dovy_hir::effects</code>).<ul><li><code>parse(file)</code> is cached by the file's text. <code>check(fn)</code> and <code>effects(fn)</code> are reused while what they read holds.</li><li><code>object(instance)</code>: in dev builds each function's machine code is kept on disk, keyed by the hash of its IR. Moving code to other lines reuses it, and stack traces still give the right lines. The cache stays under 512 MB. <code>DOVY_CACHE=0</code> turns it off.</li><li><code>signature(item)</code>, <code>resolve(item)</code> and <code>layout(item)</code>: changing a function's header, adding or renaming a function, or changing a type's fields re-checks only the bodies whose text names what changed.</li><li>A random-edit test compares every incremental result with a check from scratch.</li><li><code>build(program)</code>: a fingerprint of everything an executable is made from (sources, options, the compiler, C headers and libraries, embedded files). When nothing changed, <code>dovy build</code> and <code>dovy run</code> skip straight to running: 0.07 s instead of 1.2 s. <code>DOVY_FINGERPRINT=0</code> turns it off.</li><li><code>dovy build --timings</code> prints how long each phase took.</li><li>Not yet: <code>mir(instance)</code>. Lowering takes about 2% of a build today, so it waits (Phase 7). The next gain for dev builds is linking in process (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>).</li></ul></li>
 <li><strong>Determinism.</strong> Every query is a pure function of its inputs: no clock, environment or iteration order of a hash map leaks into a result. This is what makes builds reproducible (<a href="23-targets-and-execution.html#234-cross-compilation">23.4</a>) and cache entries shareable between machines.</li>
 </ul>
+</details>
 <h2 id="214-middle-end">21.4 Middle end</h2>
 <p>MIR makes ownership explicit, which is what allows the reference-count optimizations of <a href="10-memory.html">chapter 10</a>:</p>
-<p>1. Lower <code>match</code> to decision trees and expressions to basic blocks. 2. Insert <code>dup</code> and <code>drop</code> precisely, at last use. 3. Infer borrowed parameters; cancel <code>dup</code>/<code>drop</code> pairs; specialize drops. 4. Pair a <code>drop</code> of a unique object with a following allocation of the same size (reuse). 5. Choose atomic or plain counts from shareability. 6. Mark types that need the cycle collector.</p>
+<ol>
+<li>Lower <code>match</code> to decision trees and expressions to basic blocks.</li>
+<li>Insert <code>dup</code> and <code>drop</code> precisely, at last use.</li>
+<li>Infer borrowed parameters; cancel <code>dup</code>/<code>drop</code> pairs; specialize drops.</li>
+<li>Pair a <code>drop</code> of a unique object with a following allocation of the same size (reuse).</li>
+<li>Choose atomic or plain counts from shareability.</li>
+<li>Mark types that need the cycle collector.</li>
+</ol>
 <p>Release builds then specialize generics, devirtualize using whole-program knowledge of implementations, and inline.</p>
 <h3 id="the-mir-verifier">The MIR verifier</h3>
 <p>Every pass that changes MIR is followed, in the compiler's own debug builds and in its test suite, by a verifier that is independent of the passes and of every backend. It checks, on every control-flow path, including unwinding edges:</p>
@@ -223,6 +232,8 @@
 <ul>
 <li><strong>Instances are shared by representation.</strong> Two instances whose bodies would compile to the same code share one body: type arguments that are both class references, or values of the same layout used only through their layout, give one instance. Drops and trait calls that differ go through the type's descriptor, so sharing never changes behaviour. This is decided on MIR, after the body is checked, and costs nothing at run time where the code was identical anyway.</li>
 <li><strong>A bound on depth.</strong> An instance whose type arguments nest more than 64 levels deep, which only polymorphic recursion can produce, is a compile error that shows the chain of instances. Such code is written with <code>any Trait</code> instead.</li>
+</ul>
+<ul>
 <li><strong>A report.</strong> <code>--explain</code> lists, per generic function, the number of instances, the size of each, and those shared. The size of the largest instances is a tracked metric of the benchmark suite (<a href="27-performance.html#279-benchmark-gates">27.9</a>).</li>
 <li><strong>Dev builds</strong> compile each instance once and cache it per instantiation, so a type used in many places costs one compilation. Release builds then inline and optimize each instance on its own.</li>
 <li><strong>Across a dynamic library</strong>, instances are compiled in the library for the types the library uses, and in the caller for the rest (<a href="23-targets-and-execution.html#239-libraries-dynamic-linking-and-plugins">23.9</a>).</li>
@@ -247,6 +258,9 @@
 <li><strong>Scheduler.</strong> Work-stealing, with one carrier thread per core and one run queue per thread.</li>
 <li><strong>Fiber stacks.</strong> Each fiber gets a reserved virtual stack; physical memory is committed as it is used (<a href="decisions.html#q8">Q8</a>). On Linux and macOS compiled code tests the stack at the start of each function and stacks need no guard page (<a href="09-errors.html">9.6</a>, <a href="11-concurrency.html">11.1</a>); on Windows each has one.</li>
 <li><strong>I/O.</strong> <code>io_uring</code> on Linux, for sockets and files (with registered buffers, and direct I/O when a file is opened with it), with <code>epoll</code> and the I/O thread pool as the fallback for older kernels, <code>kqueue</code> on macOS, IOCP on Windows. Buffers are reference-counted <code>Bytes</code> slices, so data is not copied between the kernel, the parser and the handler (<a href="27-performance.html#2710-web-and-io">27.10</a>).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Preemption.</strong> Fibers yield at I/O, at <code>await</code>, at lock and channel operations, and at a check on every loop back-edge and function entry (<a href="11-concurrency.html#how-fibers-are-scheduled">11.1</a>).</li>
 <li><strong>Timers.</strong> A hierarchical timer wheel per thread.</li>
 <li><strong>Foreign calls.</strong> On the carrier thread's own stack, with a replacement carrier started when a call runs long.</li>
@@ -255,6 +269,7 @@
 <li><strong>Failures.</strong> A failure is returned, not unwound. Every Dovy function uses the platform's C convention and returns its failure, or null, first, with its scalar result after it; after each call the caller tests the failure (one compare and a branch the code layout marks as unlikely) and goes to the handler that runs its cleanups, or returns the failure in turn. The same convention serves both backends, so code from Cranelift and LLVM calls each other directly (mixed builds, 21.8), and LLVM sees every path a failure takes and optimizes around it. No runtime unwinder exists, so no frame is resumed behind the optimizer's back and nothing is written per architecture. The runtime makes the failure and its stack trace where it happens, walking the frame pointers that compiled code keeps. Debuggers and profilers read the platform's unwind tables, which are emitted as well.</li>
 </ul>
 <p>The runtime is linked statically. An empty program is a few hundred kilobytes.</p>
+</details>
 <h2 id="218-three-backends-one-behaviour">21.8 Three backends, one behaviour</h2>
 <p>No single code generator serves every goal of Dovy. Cranelift compiles an order of magnitude faster than LLVM but optimizes far less (little auto-vectorization, no inlining across functions, no profile-guided optimization) and targets only x64, arm64, RISC-V and s390x. LLVM optimizes as well as any compiler and reaches WebAssembly, embedded chips and the GPU instruction sets, but is slow to run. Neither knows what a tensor is. Dovy therefore uses each where it is best, behind one interface, as Rust, Swift and Julia do in part:</p>
 <div class="table"><table>
@@ -267,6 +282,8 @@
 <ul>
 <li>MIR marks tensor operations and kernel bodies as regions. The MLIR backend receives those regions, already type-checked and with their ownership decided, in two dialects of Dovy's own: <code>dovy.tensor</code> (whole-tensor operations with their shapes, constant or symbolic) and <code>dovy.kernel</code> (the restricted kernel language of 27.7).</li>
 <li>They are lowered through <code>linalg</code> for fusion, tiling and layout selection, then to <code>vector</code> and <code>scf</code> for CPU code, which leaves through LLVM IR into the same object file as the rest of the program, or to <code>gpu</code> with <code>nvvm</code> (PTX for CUDA), <code>rocdl</code> (AMDGPU code for ROCm) and <code>spirv</code> (Vulkan; translated at build time to Metal Shading Language and WGSL for Metal and WebGPU).</li>
+</ul>
+<ul>
 <li>Heavy operations still call the vendor libraries (27.6): the MLIR path decides around them, fusing the element-wise work before and after a matrix product into its epilogue where the library allows it.</li>
 <li>The same lowering serves graphs built at run time: their fused kernels are compiled ahead of time from the operation patterns the program can produce, so the shipped program generates no CPU code (<a href="23-targets-and-execution.html#where-compilation-at-run-time-does-appear">23.1</a>).</li>
 <li>Sharded tensors (29.10) are lowered with MLIR's sharding and mesh dialects, which insert the collectives.</li>
@@ -280,6 +297,7 @@
 <li>produce object code that links with the code of the other backends, since one binary mixes them: Cranelift or LLVM for the program, MLIR for its kernels and fused loops;</li>
 <li>declare what it supports (targets, features such as <code>Simd</code> widths or tail calls), so that a build fails with a clear error, never with wrong code, when a backend is asked for something it lacks.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> Backends implement the <code>Backend</code> trait of <code>dovy_codegen</code>. Cranelift and LLVM both do.</p>
 <ul>
 <li><code>--release</code> compiles with LLVM at <code>-O3</code>, through <code>clang</code> 15 or later (<code>DOVY_CLANG</code> or the <code>PATH</code>).</li>
@@ -290,6 +308,7 @@
 <li>The whole conformance suite runs in both modes and must print the same bytes, stack traces included.</li>
 </ul>
 <p>Not yet: the runtime split into components, and the WebAssembly and embedded targets.</p>
+</details>
 <h3 id="mixed-builds">Mixed builds</h3>
 <p>The cache is per function and per backend, so a dev build can mix them:</p>
 <ul>
@@ -297,9 +316,12 @@
 <li><strong>Hot functions.</strong> <code>@Optimize</code> on a function, or the functions a recorded profile marks hot, are compiled with LLVM even in dev builds, in the background, and swapped in by hot reload when ready.</li>
 <li>Tensor and kernel code always goes through MLIR, in both build modes, with fewer passes in dev builds.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> mixed builds work for native targets. <code>@Optimize</code> functions (with their lambdas) and, under <code>deps = "release"</code>, the functions of dependencies and of the standard library are compiled by LLVM; the rest by Cranelift; the two objects are combined into one and call each other directly, through the shared calling convention of 21.7. Data that must exist once (method tables, type information, <code>lazy let</code> cells) is defined by the Cranelift part and named for the other; each part has its own trace table, and the runtime reads the list of them, so a stack trace crosses the backends. The conformance suite runs a third time with the standard library compiled by LLVM, and must print the same bytes. Still to come: caching the dependencies' code between builds, the profile-driven choice of hot functions with swapping by hot reload, and Windows (which waits for the bundled toolchain); a build where <code>clang</code> is missing compiles everything with Cranelift.</p>
+</details>
 <h3 id="one-behaviour">One behaviour</h3>
 <p>All three consume the same MIR after the same ownership passes. Everything observable (overflow, bounds, evaluation order, failure messages) is decided before code generation. The test suite runs every test in both build modes and compares output byte for byte, a fuzzer generates programs and compares the builds, and the reference interpreter over MIR is the judge when they disagree. Tensor and kernel results are compared against the CPU reference within the tolerance their element type allows, which the conformance suite states per operation; integer and exact operations must agree exactly.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status.</strong> Two checks keep the build modes honest.</p>
 <ul>
 <li>The conformance suite runs in dev, release, and dev with the standard library compiled by LLVM, and must print the same bytes in each.</li>
@@ -313,6 +335,7 @@
 <li>It agrees with dev builds on 78 of the suite's 86 programs, byte for byte.</li>
 </ul>
 <p>Not yet: C calls, which it reports as unsupported.</p>
+</details>
 <h3 id="what-is-given-up">What is given up</h3>
 <ul>
 <li>The <code>dovy</code> tool stays one static binary with Cranelift and LLVM. MLIR is large and only tensor and GPU code needs it, so it ships as a toolchain component fetched the first time a project imports <code>tensor</code> or <code>gpu</code>, pinned to the compiler's version (<a href="18-tooling.html">18</a>).</li>
