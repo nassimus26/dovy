@@ -349,13 +349,40 @@ pub fun serveCgi(server: Server) {
         }
         body = Bytes(got)
     }
-    let resp = if length > server.maxBody { PageResponse.text(413, "Request body too large\n") } else { server.handle(requestFromCgi(vars, body)) }
+    // A site in a subfolder (`/demo/cgi-bin/dovy-serve`) sees its paths
+    // from that folder, and its redirects to `/x` go to `/demo/x`.
+    let base = cgiSite(vars["SCRIPT_NAME"] ?? "") ?? ""
+    var req = requestFromCgi(vars, body)
+    if base != "" {
+        req = req.copy(path = underBase(req.path, base))
+    }
+    var resp = if length > server.maxBody { PageResponse.text(413, "Request body too large\n") } else { server.handle(req) }
+    if base != "" {
+        resp = resp.copy(headers = resp.headers.map { h -> if h.0.lower() == "location" and h.1.startsWith("/") and not h.1.startsWith("$base/") { (h.0, base + h.1) } else { h } })
+    }
     _ = fs.stdout().writeBytes(cgiResponse(resp))
+}
+
+// The folder above `cgi-bin/` in a path to the program, or null.
+pub fun cgiSite(program: String): String? {
+    let at = program.lastIndexOf("/cgi-bin/") ?? return null
+    return program.__slice(0, at.byte)
+}
+
+// A request's path seen from a site under `base`.
+pub fun underBase(path: String, base: String): String {
+    if path == base {
+        return "/"
+    }
+    if path.startsWith("$base/") {
+        return path.__slice(base.byteCount, path.byteCount)
+    }
+    return path
 }
 
 const CGI_VARS: List<String> = [
     "REQUEST_METHOD", "REQUEST_URI", "SCRIPT_NAME", "PATH_INFO", "QUERY_STRING", "CONTENT_TYPE", "CONTENT_LENGTH",
-    "SERVER_NAME", "HTTPS", "REQUEST_SCHEME", "REMOTE_ADDR", "DOCUMENT_ROOT",
+    "SERVER_NAME", "HTTPS", "REQUEST_SCHEME", "REMOTE_ADDR", "DOCUMENT_ROOT", "SCRIPT_FILENAME",
 ]
 
 // The request headers a CGI program sees, as the server names them.
