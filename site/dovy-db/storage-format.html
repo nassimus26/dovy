@@ -112,7 +112,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-db.html">Dovy-DB</a> / <a href="index.html">Documentation</a></p>
 <h1>Storage format</h1>
-<p class="hero-lead">How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again. The decision is recorded in <a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decisions.md</a> ("Dovy-DB storage engine").</p>
+<p class="hero-lead">How Dovy-DB keeps data on disk, why it is built this way, what else was considered, and when the choice should be looked at again. The decision is recorded in <a href="../spec/decisions.html">decisions.md</a> ("Dovy-DB storage engine").</p>
 </header>
 <h2 id="the-decision-a-log-structured-merge-tree">The decision: a log-structured merge tree</h2>
 <p>Every data model writes ordinary versioned keys into one key space, and one engine per node stores that key space as an <strong>LSM tree</strong>: commits go to a write-ahead log and an in-memory sorted table (the memtable); a full memtable is written out as an immutable sorted file (a table, often called an SSTable); background compaction merges tables.</p>
@@ -193,7 +193,7 @@
 <li>If a deployment is single-node, read-heavy and never moves data, a B+tree engine could be offered as a second engine behind the same key-value interface (<code>Kv</code>), since no data model depends on the LSM directly.</li>
 </ul>
 <h2 id="encryption-at-rest">Encryption at rest</h2>
-<p>Encryption is decided in <a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">decisions.md</a> ("Dovy-DB encryption at rest") and specified in <a href="security.html">Security</a>: per database (every file), per table or collection, and per column or field, with envelope keys and rotation.</p>
+<p>Encryption is decided in <a href="../spec/decisions.html">decisions.md</a> ("Dovy-DB encryption at rest") and specified in <a href="security.html">Security</a>: per database (every file), per table or collection, and per column or field, with envelope keys and rotation.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
