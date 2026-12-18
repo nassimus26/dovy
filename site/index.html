@@ -56,7 +56,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261217side">
+<link rel="stylesheet" href="style.css?v=20261218run">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -76,6 +76,7 @@
     <div class="links" id="home-links">
       <a href="docs/index.html">Documentation</a>
       <a href="tutorials/index.html">Tutorials</a>
+      <a href="demo/play/">Playground</a>
       <a href="cross-platform.html">Cross-platform</a>
       <a href="language.html">Language</a>
       <a href="benchmarks.html">Benchmarks</a>
@@ -103,6 +104,7 @@
         <p class="lead">Dovy is a native cross-platform language: one codebase compiles ahead of time to machine code for every operating system and processor, with no virtual machine and no runtime to install. Types are inferred, there is no garbage collector pausing your program, no borrow checker to fight, and every change to the compiler is benchmarked against C.</p>
         <div class="cta">
           <a class="btn primary" href="get-started.html">Get started</a>
+          <a class="btn" href="demo/play/">Try it online</a>
           <a class="btn" href="benchmarks.html">See the benchmarks</a>
           <a class="btn ghost" href="spec/index.html">Read the specification</a>
         </div>
@@ -710,7 +712,7 @@ dovy run</code></pre></div>
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261215nav" defer></script>
+<script src="common.js?v=20261218run" defer></script>
 <script src="app.js?v=20261217side" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
 </body>

@@ -32,7 +32,7 @@ import json.{JsonValue}
 import os
 
 fun usage(): String =
-    "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--access-log [FORMAT:]PATH]... [--error-log [FORMAT:]PATH]... [--debug]"
+    "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check | --runnable SITE_DIR] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--access-log [FORMAT:]PATH]... [--error-log [FORMAT:]PATH]... [--debug]"
 
 value BadOption(text: String) : Error {
     get message = text
@@ -149,6 +149,17 @@ fun main(args: List<String>): Result<Unit> {
             cgi = true
             i += 1
             continue
+        }
+        // Which Dovy blocks of a web site's pages the playground runs, as
+        // JSON on standard output (the site's run-snippets.json).
+        if opt == "--runnable" or opt == "--runnable-report" {
+            if i + 1 >= opts.count {
+                return Err(BadOption("--runnable needs the site's folder"))
+            }
+            let (json, checked, ok) = runnableSnippets(opts[i + 1], PlaygroundConfig(path = "play/run"), report = opt == "--runnable-report")
+            _ = fs.stdout().write(json)
+            printError("$ok of $checked Dovy blocks run in the playground")
+            return Ok(())
         }
         if opt == "--check" {
             check = true

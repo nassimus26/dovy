@@ -1647,8 +1647,18 @@ that compares their dumps.
    Left: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
    and the speed target (with vm.dovy's compact code, calls are about 18x
-   slower than CPython, loops 3x); a pilot on a real shared host (OVH letter drafted, not
-   sent: the owner sends it only once a demo is ready).
+   slower than CPython, loops 3x). Pilot live on dovy.cc's OVH hosting:
+   `hosting/serve/demo` is uploaded to www/demo by
+   `.github/workflows/pilot-serve.yml` (push to the lane branch), with the
+   static dovy-serve as CGI (`Options -MultiViews` needed on OVH; CGI costs
+   about 150-200 ms a request there). Logs (`[log]`, `--access-log`), the
+   playground (`[playground]`, dovy.cc/demo/play/) and Run buttons on the
+   site's Dovy blocks (common.js reads `site/run-snippets.json`; regenerate
+   it with `dovy-serve --runnable site > site/run-snippets.json` after the
+   site's pages or the interpreter change). Only the blocks the script
+   subset runs get a button (few today: classes, traits, tuples, chars,
+   annotations and generics in scripts would add most). OVH letter drafted,
+   not sent: the owner sends it only once the demo is ready.
 
 ## Deploying dovy.cc
 

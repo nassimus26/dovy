@@ -1,0 +1,11 @@
+// Benchmark page: a table of 2,000 rows.
+import page
+
+print("<!doctype html><title>Rows</title><table>")
+var total = 0
+for i in 0..<2000 {
+    let price = (i * 37) % 1000
+    total += price
+    print("<tr><td>$i</td><td>Item ${page.escape("n°$i")}</td><td>$price</td></tr>")
+}
+print("</table><p>Total $total</p>")

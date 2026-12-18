@@ -167,6 +167,23 @@ keep = 5
 
 A site's own log files are inside its folder (`logs/` is never served); without an error log, errors go to standard error, which under CGI and FastCGI is the web server's error log.
 
+### A playground
+
+A site can let its visitors run Dovy: `dovy.cc` does it at [dovy.cc/demo/play/](https://dovy.cc/demo/play/), and the examples of these pages that run as scripts have a Run button that sends them there.
+
+```toml
+# site.toml
+[playground]
+path = "play/run"          # POST the source here, get JSON back
+time = "300ms"             # defaults: 200ms, 8mb, 64kb; at most 1s, 32mb, 1mb
+memory = "8mb"
+output = "64kb"
+runs_per_minute = 30       # for one visitor address (default 20)
+site_runs_per_minute = 600 # for the whole site (default 300)
+```
+
+The code runs with nothing granted: no `page` API, no files, network or environment, no tasks, only the packages `math`, `text`, `json` and `time`, and nothing is kept between runs. The answer is JSON with `ok`, `output`, `error` and `ms`; past the limits of a minute it is `429`.
+
 ### Hosting it
 
 | How | Command |

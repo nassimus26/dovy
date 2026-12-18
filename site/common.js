@@ -196,3 +196,79 @@ if (navToggle) {
     if (start) show(start, false);
   }
 }
+
+// ------------------------------------------------------------ run buttons
+
+// Dovy blocks the playground can run get a Run button and can be edited;
+// the code runs on dovy.cc's own hosting, in Dovy's script sandbox
+// (/demo/play/). run-snippets.json lists the blocks that run as written
+// (dovy-serve --runnable site/ writes it); the others are marked as
+// needing the compiler.
+{
+  const blocks = [...document.querySelectorAll(".code-card pre code.dovy")];
+  const fnv = (text) => {
+    let h = 0xcbf29ce484222325n;
+    for (const b of new TextEncoder().encode(text)) {
+      h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn;
+    }
+    return h.toString(16).padStart(16, "0");
+  };
+  const RUN_URL = "/demo/play/run";
+  const addRun = (code) => {
+    const card = code.closest(".code-card");
+    const pre = code.parentElement;
+    code.contentEditable = "plaintext-only";
+    code.spellcheck = false;
+    code.setAttribute("aria-label", "Dovy code, editable");
+    const bar = document.createElement("div");
+    bar.className = "run-bar";
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "run";
+    b.innerHTML = "▶ <span>Run</span>";
+    const note = document.createElement("small");
+    note.textContent = "Edit the code and run it on dovy.cc";
+    const out = document.createElement("pre");
+    out.className = "run-out";
+    out.hidden = true;
+    out.setAttribute("aria-live", "polite");
+    bar.append(b, note);
+    pre.after(bar, out);
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      b.querySelector("span").textContent = "Running";
+      out.hidden = false;
+      out.className = "run-out";
+      out.textContent = "…";
+      try {
+        const r = await fetch(RUN_URL, { method: "POST", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: code.textContent });
+        const j = await r.json();
+        out.textContent = (j.output || "") + (j.error ? (j.output ? "\n" : "") + j.error : "");
+        if (!out.textContent) out.textContent = "(no output)";
+        if (!j.ok) out.classList.add("run-err");
+        note.textContent = j.ok ? `Ran in ${j.ms} ms on dovy.cc` : "Edit the code and run it again";
+      } catch (e) {
+        out.textContent = "Could not reach the playground: " + e.message;
+        out.classList.add("run-err");
+      }
+      b.disabled = false;
+      b.querySelector("span").textContent = "Run";
+    });
+    card.classList.add("runnable");
+  };
+  const markCompiled = (code) => {
+    const tag = document.createElement("span");
+    tag.className = "compiled-only";
+    tag.textContent = "compiled";
+    tag.title = "This example needs the Dovy compiler (dovy run): it uses what the online script sandbox does not have, such as classes, servers, tasks, files or annotations.";
+    code.closest(".code-card").appendChild(tag);
+  };
+  if (blocks.length && window.fetch && window.TextEncoder && typeof BigInt === "function") {
+    const root = (document.querySelector('script[src*="common.js"]').getAttribute("src").match(/^((?:\.\.\/)*)/) || ["", ""])[1];
+    fetch(root + "run-snippets.json").then((r) => r.ok ? r.json() : null).then((m) => {
+      if (!m) return;
+      const ok = new Set(m.runnable);
+      blocks.forEach((code) => (ok.has(fnv(code.textContent)) ? addRun(code) : markCompiled(code)));
+    }).catch(() => {});
+  }
+}
