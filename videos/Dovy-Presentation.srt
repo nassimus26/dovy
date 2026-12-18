@@ -218,59 +218,76 @@ container. Dovy-DB, Dovy-Cache and
 Dovy-Stream run the same way.
 
 43
-00:03:33,782 --> 00:03:42,635
+00:03:33,782 --> 00:03:45,191
+The same language also runs as scripts:
+any Dovy program can load the rules and
+extensions its users write, checked before
+they run, sandboxed, and limited in time
+and memory.
+
+44
+00:03:46,441 --> 00:04:03,511
+On the shared hosting that runs PHP, Dovy
+pages sit next to your HTML. The usual
+ways sites get hacked simply do not work:
+the engine cannot corrupt memory, uploaded
+files never run, and pages cannot run
+commands. dovy.cc runs this way.
+
+45
+00:04:04,761 --> 00:04:13,615
 Dovy's cryptography is already
 post-quantum: ML-KEM and ML-DSA, and TLS
 prefers the post-quantum hybrid by
 default.
 
-44
-00:03:43,535 --> 00:03:49,593
+46
+00:04:14,515 --> 00:04:20,573
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
-45
-00:03:50,285 --> 00:03:56,552
+47
+00:04:21,265 --> 00:04:27,532
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
-46
-00:03:57,410 --> 00:04:02,820
+48
+00:04:28,390 --> 00:04:33,800
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
-47
-00:04:03,352 --> 00:04:05,569
+49
+00:04:34,332 --> 00:04:36,549
 AI can write the next thousand lines.
 
-48
-00:04:05,949 --> 00:04:07,931
+50
+00:04:36,929 --> 00:04:38,911
 Your team still owns every one of them.
 
-49
-00:04:08,669 --> 00:04:20,084
+51
+00:04:39,649 --> 00:04:51,064
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
-50
-00:04:21,334 --> 00:04:29,523
+52
+00:04:52,314 --> 00:05:00,503
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
-51
-00:04:30,590 --> 00:04:32,616
+53
+00:05:01,570 --> 00:05:03,596
 Readable code. Native speed.
 
-52
-00:04:32,823 --> 00:04:34,027
+54
+00:05:03,803 --> 00:05:05,007
 Large ecosystem.
 
-53
-00:04:34,816 --> 00:04:35,796
+55
+00:05:05,796 --> 00:05:06,776
 Try Dovy.
 
