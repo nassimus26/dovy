@@ -294,6 +294,7 @@ A page's `print` (and `page.write`) goes into the response.
   max_size = "10mb"
   keep = 5
   ```
+- **Playground.** A site may give visitors an address that runs the Dovy script they send: `[playground]` with `path = "play/run"`. A `POST` of the source runs it as a script with nothing granted (no host API, no files, network or environment, no tasks; packages `math`, `text`, `json` and `time` only), within the playground's own limits (`time` 200 ms, `memory` 8 MB, `output` 64 KB, `depth` 64 and `source` 16 KB by default, at most 1 s, 32 MB, 1 MB, 200 and 64 KB), and answers JSON: `{"ok", "output", "error", "ms", "limited"}`. A program with `fun main()` runs it. Runs are counted by visitor address and for the whole site (`runs_per_minute`, default 20; `site_runs_per_minute`, default 300) in `.playground/` under a file lock, so the counts hold across CGI processes; past them the answer is `429`. `dovy-serve --runnable SITE_DIR` runs every `<pre><code class="dovy">` block of a web site's pages the same way and prints the FNV-1a hashes of those that run and print something, for pages to offer a Run button.
 - **Files.** Other files are served as they are, with their type, `ETag`, `Last-Modified`, `304 Not Modified` and `X-Content-Type-Options: nosniff`. `.dovy` sources, `site.toml`, `data/`, `private/`, `logs/`, `cgi-bin/` and every name starting with `.` are never served (`404`), and a path that would leave the site's folder is `404`.
 - **Modes.**
 

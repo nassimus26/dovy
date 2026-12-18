@@ -241,6 +241,17 @@ level = "info"          # "error" leaves out page.log lines
 max_size = "10mb"       # then logs/access.log.1, .2 ... up to keep
 keep = 5</code></pre></div>
 <p>A site's own log files are inside its folder (<code>logs/</code> is never served); without an error log, errors go to standard error, which under CGI and FastCGI is the web server's error log.</p>
+<h3 id="a-playground">A playground</h3>
+<p>A site can let its visitors run Dovy: <code>dovy.cc</code> does it at <a href="https://dovy.cc/demo/play/">dovy.cc/demo/play/</a>, and the examples of these pages that run as scripts have a Run button that sends them there.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># site.toml
+[playground]
+path = "play/run"          # POST the source here, get JSON back
+time = "300ms"             # defaults: 200ms, 8mb, 64kb; at most 1s, 32mb, 1mb
+memory = "8mb"
+output = "64kb"
+runs_per_minute = 30       # for one visitor address (default 20)
+site_runs_per_minute = 600 # for the whole site (default 300)</code></pre></div>
+<p>The code runs with nothing granted: no <code>page</code> API, no files, network or environment, no tasks, only the packages <code>math</code>, <code>text</code>, <code>json</code> and <code>time</code>, and nothing is kept between runs. The answer is JSON with <code>ok</code>, <code>output</code>, <code>error</code> and <code>ms</code>; past the limits of a minute it is <code>429</code>.</p>
 <h3 id="hosting-it">Hosting it</h3>
 <div class="table"><table>
 <tr><th>How</th><th>Command</th></tr>

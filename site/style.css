@@ -531,3 +531,15 @@ details.vs-more>summary{cursor:pointer;color:var(--cyan-deep);font-weight:600;li
 details.vs-more>summary::-webkit-details-marker{display:none}
 details.vs-more>summary::before{content:"▸ "}
 details.vs-more[open]>summary::before{content:"▾ "}
+
+/* Run buttons on Dovy blocks (common.js) */
+.run-bar { display: flex; align-items: center; gap: 12px; padding: 0 20px 14px; }
+.run-bar small { color: #8f9bc4; font: 12px var(--font); }
+.run { font: 600 .8rem var(--font); color: #0b1a4a; background: var(--cyan, #5ee0ff); border: 0; border-radius: 7px; padding: 5px 12px; cursor: pointer; }
+.run:disabled { opacity: .6; cursor: progress; }
+.run:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.run-out { margin: 0 20px 16px !important; padding: 10px 14px !important; background: rgba(0,0,0,.28); border-radius: 8px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: #d8f5e0; }
+.run-out.run-err { color: #ffb4b4; }
+.code-card.runnable code[contenteditable] { outline: none; display: block; caret-color: #fff; }
+.code-card.runnable code[contenteditable]:focus { box-shadow: inset 2px 0 0 var(--cyan, #5ee0ff); }
+.compiled-only { position: absolute; right: 12px; bottom: 8px; font: 600 10.5px var(--font); letter-spacing: .02em; color: #8f9bc4; opacity: .7; cursor: help; }

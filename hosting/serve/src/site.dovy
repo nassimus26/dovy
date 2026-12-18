@@ -46,6 +46,8 @@ pub value SiteConfig(
     pub serverErrors: List<String> = [],
     // The site's logs, from both the server's and its own `[log]`.
     pub log: LogConfig = LogConfig(),
+    // `[playground]`: an address running visitors' scripts (off by default).
+    pub playground: PlaygroundConfig = PlaygroundConfig(),
 )
 
 // The value of `key` in a TOML table, or null.
@@ -147,7 +149,57 @@ pub fun loadConfig(dir: String, max: SiteConfig): Result<SiteConfig, String> {
     if r != null {
         c = c.copy(readable = r)
     }
+    c = c.copy(playground = playgroundOf(member(doc, "playground"))?)
     return Ok(c.copy(log = logsOf(dir, max, member(doc, "log"))?))
+}
+
+// `[playground]`: its address and limits, each at most the defaults'
+// ceilings (1 s, 32 MB, 1 MB of output, depth 200, 64 KB of source).
+fun playgroundOf(t: JsonValue?): Result<PlaygroundConfig, String> {
+    if t == null {
+        return Ok(PlaygroundConfig())
+    }
+    let raw = strOf(member(t, "path")) ?? return Err("site.toml: [playground] needs a `path`, such as \"play/run\"")
+    let path = cleanPath(raw) ?? return Err("site.toml: [playground] path `$raw` is not a path inside the site")
+    if path.isEmpty or hidden(path) or path.endsWith(".dovy") {
+        return Err("site.toml: [playground] path `$raw` cannot be the site's root, a hidden path or a page")
+    }
+    var p = PlaygroundConfig(path = path)
+    let time = durationOf(member(t, "time"))
+    if time != null {
+        p = p.copy(time = min(time, Duration(1000000000)))
+    }
+    let mem = sizeOf(member(t, "memory"))
+    if mem != null {
+        p = p.copy(memory = min(mem, 32 * 1024 * 1024))
+    }
+    let out = sizeOf(member(t, "output"))
+    if out != null {
+        p = p.copy(output = min(out, 1024 * 1024))
+    }
+    let depth = intOf(member(t, "depth"))
+    if depth != null {
+        p = p.copy(depth = clamp(depth, 8, 200))
+    }
+    let src = sizeOf(member(t, "source"))
+    if src != null {
+        p = p.copy(source = min(src, 64 * 1024))
+    }
+    let visitor = intOf(member(t, "runs_per_minute"))
+    if visitor != null {
+        p = p.copy(perVisitor = clamp(visitor, 1, 600))
+    }
+    let site = intOf(member(t, "site_runs_per_minute"))
+    if site != null {
+        p = p.copy(perSite = clamp(site, 1, 10000))
+    }
+    return Ok(p)
+}
+
+fun withHeader(headers: List<(String, String)>, name: String, value: String): List<(String, String)> {
+    var out = headers
+    out.add((name, value))
+    return out
 }
 
 // One path or a list of them.
@@ -366,6 +418,9 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         if hidden(path) {
             return notFound()
         }
+        if config.playground.enabled and path == config.playground.path {
+            return playground(r)
+        }
         // A page: `x.dovy`, asked for as `x` or `x.dovy`, or a folder's `index.dovy`.
         let candidates = if path == "" {
             ["index.dovy"]
@@ -386,6 +441,30 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
             return notFound()
         }
         return staticFile(path, r)
+    }
+
+    // Runs the script a visitor posted, with nothing granted (see
+    // playground.dovy), and answers with JSON.
+    internal fun playground(r: PageRequest): PageResponse {
+        let json = "application/json; charset=utf-8"
+        if r.method != "POST" {
+            return PageResponse(405, [("Allow", "POST"), ("Content-Type", "text/plain; charset=utf-8")], "Send the script with POST\n".bytes())
+        }
+        let p = config.playground
+        let headers = [("Content-Type", json), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")]
+        if r.body.count > p.source {
+            return PageResponse(413, headers, playResultJson(PlayResult(false, "", "The script is longer than ${p.source / 1024} KB.", 0, true)).bytes())
+        }
+        let source = r.body.decodeUtf8() ?? return PageResponse(400, headers, playResultJson(PlayResult(false, "", "The script is not UTF-8 text.", 0)).bytes())
+        if not admit(dir, r.remote, p) {
+            return PageResponse(429, withHeader(headers, "Retry-After", "60"), playResultJson(PlayResult(false, "", "Too many runs: wait a minute and try again.", 0, true)).bytes())
+        }
+        if not cache.enter(config.concurrency) {
+            return PageResponse(503, withHeader(headers, "Retry-After", "1"), playResultJson(PlayResult(false, "", "The server is busy, try again.", 0, true)).bytes())
+        }
+        let result = runPlayground(source, p)
+        cache.leave(true)
+        return PageResponse(200, headers, playResultJson(result).bytes())
     }
 
     internal fun notFound(): PageResponse {

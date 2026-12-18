@@ -137,3 +137,31 @@ test "a site's logs stay in its folder" {
     assert Site.open(dir, SiteConfig()).ok() == null
     _ = fs.removeAll(dir)
 }
+
+fun post(site: Site, path: String, body: String, remote: String = "10.0.0.1"): PageResponse =
+    site.handle(PageRequest("POST", path, body = body.bytes(), remote = remote))
+
+test "the playground runs visitors' scripts with nothing granted" {
+    let dir = fs.join(os.tempDir(), "dovy-serve-test-play-${__monotonicNanos()}")
+    _ = fs.createDir(dir, parents = true)
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[playground]\npath = \"play/run\"\nruns_per_minute = 5\n")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let ok = post(site, "/play/run", "fun main() {\n    print(\"hi\")\n}")
+    assert ok.status == 200
+    assert bodyOf(ok).contains("\"ok\":true,\"output\":\"hi\\u000a\"")
+    assert bodyOf(post(site, "/play/run", "import fs\nprint(fs.readText(\"site.toml\"))")).contains("does not allow the package `fs`")
+    assert bodyOf(post(site, "/play/run", "while true {\n}")).contains("time limit")
+    assert bodyOf(post(site, "/play/run", "var s = \"x\"\nwhile true {\n    s = s + s\n}")).contains("memory limit")
+    assert post(site, "/play/run", "print(1)").status == 200
+    // The sixth run of a minute from one address is refused; another address runs.
+    assert post(site, "/play/run", "print(1)").status == 429
+    assert post(site, "/play/run", "print(1)", remote = "10.0.0.2").status == 200
+    assert get(site, "/play/run").status == 405
+    assert get(site, "/.playground/rate.json").status == 404
+    _ = fs.removeAll(dir)
+}
+
+test "the snippets of a web site the playground runs" {
+    let html = "<pre><code class=\"dovy\">print(1 &lt; 2)</code></pre><pre><code class=\"dovy\">class A()</code></pre>"
+    assert dovyBlocks(html) == ["print(1 < 2)", "class A()"]
+}
