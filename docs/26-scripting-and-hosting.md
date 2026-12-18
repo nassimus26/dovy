@@ -133,7 +133,7 @@ print("<h1>Hello, ${page.escape(name)}!</h1>")
 | `log(text)` | A line in the site's error log, as PHP's `error_log` |
 | `session(name)`, `setSession(name, value)`, `removeSession(name)`, `endSession()`, `renewSession()`, `flash(name, message)`, `takeFlash(name)` | The visitor's session, kept on the server; values keep their type; `renewSession` gives it a new id when a visitor signs in |
 | `csrfToken()`, `csrfField()`, `checkCsrf()` | A form's protection against requests forged by other sites |
-| `hashPassword(password)`, `verifyPassword(password, hash)` | Salted PBKDF2-SHA256 hashes to store |
+| `hashPassword(password)`, `verifyPassword(password, hash)`, `passwordNeedsRehash(hash)` | Salted PBKDF2-SHA256 hashes to store; `verifyPassword` also checks PHP's bcrypt hashes (`$2y$...`) |
 | `uploads()`, `upload(field)`, `saveUpload(field, path)`, `safeFileName(name)` | Files sent with a form, saved only into folders the site may write |
 | `mail(to, subject, text)` | A mail through the SMTP server of `[mail]` in site.toml |
 

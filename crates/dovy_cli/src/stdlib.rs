@@ -37,6 +37,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("crypto.x509", "crypto/x509.dovy", include_str!("../../../std/crypto/x509.dovy")),
     ("crypto.keystore", "crypto/keystore.dovy", include_str!("../../../std/crypto/keystore.dovy")),
     ("crypto.legacy", "crypto/legacy.dovy", include_str!("../../../std/crypto/legacy.dovy")),
+    ("crypto.bcrypt", "crypto/bcrypt.dovy", include_str!("../../../std/crypto/bcrypt.dovy")),
     ("compat.py", "compat/py.dovy", include_str!("../../../std/compat/py.dovy")),
     ("compat.py", "compat/pyobject.dovy", include_str!("../../../std/compat/pyobject.dovy")),
     ("compat.py", "compat/pyformat.dovy", include_str!("../../../std/compat/pyformat.dovy")),

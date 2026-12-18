@@ -391,3 +391,10 @@ test "SQL built from values becomes a query with parameters" {
     assert r.notes.count == 1
     assert r.dovy.contains("TODO(php): this SQL is built from values")
 }
+
+test "passwords hashed by PHP's password_hash still check" {
+    // Made by PHP's password_hash("secret") at cost 4.
+    let php = "\$2y\$04\$KLb7wixzNhRlxmip8phDf.0bzFtKBVg5a3U.aw9lI76Xz8enaY5s6"
+    assert verifyPassword("secret", php)
+    assert not verifyPassword("Secret", php)
+}

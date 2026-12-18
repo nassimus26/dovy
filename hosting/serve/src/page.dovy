@@ -8,6 +8,7 @@
 
 import fs
 import crypto
+import crypto.bcrypt
 import mail
 import mail.{Smtp, Message, Address, Security}
 import script.{ScriptApi, ScriptValue, HostCall, escapeHtml, urlDecode, urlEncode}
@@ -472,6 +473,15 @@ pub fun pageApi(): ScriptApi = ScriptApi("page", version = 1)
     .function("verifyPassword", ["password: String", "hash: String"], "Bool") { call ->
         Ok(ScriptValue.bool(verifyPassword(call.string(0)?, call.string(1)?)))
     }
+// Whether a stored hash should be made again with `hashPassword` at the
+// visitor's next sign-in: a bcrypt hash from PHP, or fewer rounds than
+// today's (`password_needs_rehash` in PHP).
+    .function("passwordNeedsRehash", ["hash: String"], "Bool") { call ->
+        let h = call.string(0)?
+        let parts = h.split("\$")
+        let current = parts.count == 4 and parts[0] == "pbkdf2-sha256" and (parts[1].toInt() ?? 0) >= PBKDF2_ROUNDS
+        Ok(ScriptValue.bool(not current))
+    }
 // Every value a field was sent with: `tags=a&tags=b`, or PHP's `tags[]=a`.
     .function("queryAll", ["name: String"], "List<String>") { call -> Ok(all(parseForm(req(call, "query")), call.string(0)?)) }
     .function("formAll", ["name: String"], "List<String>") { call -> Ok(all(parseForm(req(call, "form")), call.string(0)?)) }
@@ -598,6 +608,11 @@ fun all(pairs: List<(String, String)>, name: String): ScriptValue {
 
 // Checks a password against a hash `hashPassword` made.
 pub fun verifyPassword(password: String, hash: String): Bool {
+    // A bcrypt hash from PHP's `password_hash` (`$2y$10$...`), in a user
+    // table moved from PHP.
+    if hash.startsWith("\$2") {
+        return bcrypt.verify(password, hash)
+    }
     let parts = hash.split("\$")
     if parts.count != 4 or parts[0] != "pbkdf2-sha256" {
         return false

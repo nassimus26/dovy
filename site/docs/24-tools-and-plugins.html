@@ -86,6 +86,7 @@
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
 <li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
@@ -167,7 +168,7 @@ sudo apt install dovy</code></pre></div>
 curl -fsSL https://nassimus26.github.io/dovy-packages/dovy.gpg | sudo tee /etc/apt/keyrings/dovy.gpg &gt;/dev/null
 curl -fsSL https://nassimus26.github.io/dovy-packages/apt/dovy.sources | sudo tee /etc/apt/sources.list.d/dovy.sources &gt;/dev/null
 sudo apt update &amp;&amp; sudo apt install dovy</code></pre></div>
-<p><code>sudo apt upgrade</code> then picks up new releases. The repository is signed with the key <code>084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5</code>, which apt trusts for this repository only (<code>Signed-By</code>). The <code>.deb</code> files are also attached to each release: <code>sudo apt install ./dovy_0.2.0_amd64.deb</code>.</p>
+<p><code>sudo apt upgrade</code> then picks up new releases. The repository is signed with the key <code>084C 8F6E 0AFD 84AE 9CBA  90A1 7DEF E47F 4191 7DD5</code>, which apt trusts for this repository only (<code>Signed-By</code>). The <code>.deb</code> files are also attached to each release: <code>sudo apt install ./dovy_0.3.0_amd64.deb</code>.</p>
 <h3 id="fedora-and-rhel-dnf">Fedora and RHEL (dnf)</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">sudo curl -fsSL -o /etc/yum.repos.d/dovy.repo https://nassimus26.github.io/dovy-packages/rpm/dovy.repo
 sudo dnf install dovy</code></pre></div>
@@ -175,7 +176,7 @@ sudo dnf install dovy</code></pre></div>
 <h3 id="windows">Windows</h3>
 <p>In PowerShell:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">irm https://dovy.cc/install.ps1 | iex</code></pre></div>
-<p>The script downloads the archive for your processor (x64 or Arm64), checks it against the release's <code>SHA256SUMS</code>, puts <code>dovy.exe</code> in <code>%USERPROFILE%\.dovy\bin</code> and adds that folder to your user <code>Path</code>. Run it again to update. <code>DOVY_VERSION=v0.2.0</code> installs a given release, <code>DOVY_INSTALL_DIR</code> another folder, and <code>DOVY_NO_MODIFY_PATH=1</code> leaves the <code>Path</code> alone.</p>
+<p>The script downloads the archive for your processor (x64 or Arm64), checks it against the release's <code>SHA256SUMS</code>, puts <code>dovy.exe</code> in <code>%USERPROFILE%\.dovy\bin</code> and adds that folder to your user <code>Path</code>. Run it again to update. <code>DOVY_VERSION=v0.3.0</code> installs a given release, <code>DOVY_INSTALL_DIR</code> another folder, and <code>DOVY_NO_MODIFY_PATH=1</code> leaves the <code>Path</code> alone.</p>
 <p>With <a href="https://scoop.sh">Scoop</a>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">scoop bucket add dovy https://github.com/nassimus26/dovy-packages
 scoop install dovy</code></pre></div>

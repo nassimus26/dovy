@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// bcrypt (17.8): hashes made by PHP's password_hash and Python's bcrypt
+// check, wrong passwords do not, and new hashes have PHP's form.
+
+import crypto.bcrypt
+
+fun main() {
+    print(bcrypt.verify("secret", "\$2y\$04\$KLb7wixzNhRlxmip8phDf.0bzFtKBVg5a3U.aw9lI76Xz8enaY5s6"))
+    print(bcrypt.verify("secretx", "\$2y\$04\$KLb7wixzNhRlxmip8phDf.0bzFtKBVg5a3U.aw9lI76Xz8enaY5s6"))
+    print(bcrypt.verify("", "\$2y\$05\$MVtqIMWaMbc8RHxSzmFfgOg198IX7OEwXTnG5L5DVaVuMt9SW2zfK"))
+    print(bcrypt.verify("x", "\$2y\$05\$MVtqIMWaMbc8RHxSzmFfgOg198IX7OEwXTnG5L5DVaVuMt9SW2zfK"))
+    print(bcrypt.verify("pété longer password with spaces", "\$2y\$06\$u.Ng8AMIGLLMIKeyCg99N.LXUmLGYmKoCppXJHXySrSQ6ebvEtzbm"))
+    print(bcrypt.verify("pété longer password with spacesx", "\$2y\$06\$u.Ng8AMIGLLMIKeyCg99N.LXUmLGYmKoCppXJHXySrSQ6ebvEtzbm"))
+    // A new hash: PHP's prefix, the cost asked for, and it checks.
+    let h = bcrypt.hash("hello", cost = 4)
+    print("${h.take(7)} ${h.byteCount}")
+    print(bcrypt.verify("hello", h))
+    // `$2x$` (an old, broken variant) and malformed hashes are refused.
+    print(bcrypt.verify("hello", "\$2x\$04\$" + h.drop(7)))
+    print(bcrypt.verify("hello", "\$2y\$04\$short"))
+    print(bcrypt.verify("hello", h.dropLast(1) + "!"))
+}

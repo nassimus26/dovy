@@ -64,7 +64,7 @@ for row in stmt_rows {
 | `$_GET['x']`, `$_POST['x']`, `$_REQUEST['x']`, `$_COOKIE['x']` | `page.query("x")`, `page.form("x")`, `page.param("x")`, `page.cookie("x")` |
 | `$_SESSION['x']`, `$_SESSION['x'] = v`, `unset($_SESSION['x'])` | `page.session("x")`, `page.setSession("x", v)`, `page.removeSession("x")` |
 | `session_start()`, `session_regenerate_id()`, `session_destroy()` | nothing (sessions start by themselves), `page.renewSession()`, `page.endSession()` |
-| `$_SERVER['REQUEST_METHOD']`, `['REQUEST_URI']`, `['HTTP_HOST']`, `['REMOTE_ADDR']`, `['HTTP_USER_AGENT']` | `page.method()`, `page.url()`, `page.host()`, `page.remoteAddress()`, `page.header("User-Agent")` |
+| `$_SERVER['REQUEST_METHOD']`, `['REQUEST_URI']`, `['HTTP_HOST']`, `['REMOTE_ADDR']`, `['HTTP_USER_AGENT']` | `page.method()`, `page.path()`, `page.host()`, `page.remoteAddress()`, `page.header("User-Agent")` |
 | `$_FILES['f']`, `move_uploaded_file` | `page.upload("f")`, `page.saveUpload("f", path)` |
 | `header('Location: x')`, `header('A: b')`, `http_response_code(n)`, `setcookie` | `page.redirect("x")`, `page.setHeader("A", "b")`, `page.status(n)`, `page.setCookie(name, value, maxAge)` |
 | `include`, `require`, `include_once`, `require_once` of a `.php` file | `import "file.dovy"` and a call of `include_file()`, the function the included file becomes |
@@ -75,7 +75,7 @@ for row in stmt_rows {
 | `sprintf`, `number_format`, `date('d/m/Y H:i')`, `time()` | `text.format`, `text.formatNumber`, `time.format(time.nowMillis(), "dd/MM/yyyy HH:mm")`, `time.nowMillis() / 1000` |
 | `preg_match`, `preg_replace`, `preg_split`, `preg_match_all` | `text.search(...) != null`, `text.replacePattern`, `text.splitPattern`, `text.searchAll` |
 | `md5`, `sha1`, `hash('sha256', ...)`, `hash_hmac('sha256', ...)`, `base64_encode`, `bin2hex(random_bytes(n))` | `text.md5`, `text.sha1`, `text.sha256`, `text.hmacSha256`, `text.base64Encode`, `text.randomToken(n)` |
-| `password_hash`, `password_verify`, `mail` | `page.hashPassword`, `page.verifyPassword`, `page.mail` |
+| `password_hash`, `password_verify`, `password_needs_rehash`, `mail` | `page.hashPassword`, `page.verifyPassword` (which checks the `$2y$` hashes already in your user table, so nobody has to reset a password), `page.passwordNeedsRehash`, `page.mail` |
 | `count`, `in_array`, `array_keys`, `array_values`, `array_key_exists`, `array_sum`, `array_slice`, `array_push`, `sort`, `range`, `json_encode`, `json_decode` | `count`, `contains`, `keys`, `values`, `containsKey`, `sum()`, `drop`/`take`, `add`, `sorted()`, `(a..b).toList()`, `json.encode`, `json.parse` |
 | `new PDO(...)`, `mysqli_connect` | nothing: the connection is `[database]` in site.toml |
 | `$pdo->prepare($sql)` then `$stmt->execute([...])`, `fetchAll`, `fetch` | `db.query(sql, [...])` (or `db.execute` for a change), its rows, `.first` |
