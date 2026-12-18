@@ -572,3 +572,6 @@ details.vs-more[open]>summary::before{content:"▾ "}
 .ex-head select { margin-left: 8px; font: 600 12.5px var(--font); color: #dfe6ff; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.16); border-radius: 7px; padding: 3px 6px; }
 .ex-head select option { color: #141a2e; }
 .ex-note { color: #9aa6cf; font: 12px var(--font); margin-left: 6px; }
+.script-panel { margin-top: 22px; max-width: 600px; padding: 14px 18px; border: 1px solid var(--line); border-left: 3px solid var(--cyan); border-radius: 10px; background: var(--surface); }
+.script-panel p { margin: 0; font-size: .95rem; line-height: 1.6; color: var(--ink-2); }
+.script-panel strong { color: var(--ink); }
