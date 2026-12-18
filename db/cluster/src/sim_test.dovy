@@ -8,6 +8,7 @@
 // and the same seed replays the whole run exactly.
 
 import cluster
+import os
 import cluster.{Cluster, Faults}
 import cluster.consensus.{RaftPeer, RaftConfig}
 import fs.{DiskFaults}
@@ -372,7 +373,11 @@ test "a simulated cluster keeps every acknowledged transfer through a partition,
 @Serial
 @Timeout(600s)
 test "simulated clusters keep every acknowledged transfer through rounds of partitions and crashes chosen by the seed" {
-    for seed in 2..4 {
+    // `DOVYDB_SIM_SEEDS=FIRST:COUNT` runs other seeds (the weekly sweep).
+    let wanted = (os.env("DOVYDB_SIM_SEEDS") ?? "2:3").split(":")
+    let first = wanted[0].toInt() ?? 2
+    let count = if wanted.count > 1 { wanted[1].toInt() ?? 3 } else { 3 }
+    for seed in first..<(first + count) {
         let run = simulatedLongChaos(seed, 4)
         assert run.contains("acknowledged") or fail("seed $seed: $run")
     }

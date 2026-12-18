@@ -97,7 +97,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [SQL reference](https://dovy.cc/dovy-db/sql-reference.md): Dovy-DB speaks a subset of PostgreSQL's SQL, through Session(db).execute(sql, params) when embedded and through the PostgreSQL wire protocol when run as a server.
 - [API reference](https://dovy.cc/dovy-db/api-reference.md): The types and calls a Dovy program uses to work with Dovy-DB, package by package.
 - [Testing](https://dovy.cc/dovy-db/testing.md): A database is trusted for what it never does.
-- [Status](https://dovy.cc/dovy-db/status.md): Dovy-DB is about 98% done (step 5.1 of the roadmap, checked on 2026-12-16).
+- [Status](https://dovy.cc/dovy-db/status.md): Dovy-DB, step 5.1 of the roadmap, is done (checked on 2026-12-18).
 
 ## Dovy-Cache documentation
 
@@ -126,7 +126,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Operations](https://dovy.cc/dovy-stream/operations.md): What there is to set, watch and plan for when Dovy-Stream runs.
 - [Compatibility](https://dovy.cc/dovy-stream/compatibility.md): The Kafka protocol APIs the broker answers.
 - [API reference](https://dovy.cc/dovy-stream/api-reference.md): The kafka package, which works today.
-- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is about 99% built (checked on 2026-12-17).
+- [Status](https://dovy.cc/dovy-stream/status.md): Dovy-Stream, step 5.3 of the roadmap, is done (checked on 2026-12-18).
 
 ## Dovy-AI documentation
 

@@ -2555,6 +2555,11 @@ fn after_switch(w: *mut Worker) {
                 unlock();
             }
         }
+        // A worker that frees more blocks than it takes hands the
+        // surplus to the others now and then (`pool::spill`).
+        if INIT.load(Ordering::Relaxed) == 2 {
+            crate::pool::spill_sometimes(&raw mut (*w).pool);
+        }
         let z = (*w).zombie;
         if !z.is_null() {
             (*w).zombie = null_mut();
@@ -2598,6 +2603,11 @@ const IDLE_STACK: usize = 64 * 1024;
 /// The idle fiber: waits for work, and is never made ready itself.
 extern "C" fn idle_main(_: *mut u8) {
     loop {
+        // Free blocks this worker holds beyond its share go where other
+        // workers can reuse them (`pool::spill`).
+        // SAFETY: this thread's own pool, used by nothing else while its
+        // idle fiber runs.
+        unsafe { crate::pool::spill(pool()) };
         park();
     }
 }

@@ -16,7 +16,14 @@
 //!
 //! A block can be freed by any thread: it joins that thread's lists, or,
 //! on a thread that is not a worker, a shared list per class that the
-//! next worker short of blocks of that class takes over. Larger blocks,
+//! next worker short of blocks of that class takes over. A worker that
+//! frees more than it allocates (one fiber builds values that fibers on
+//! other workers drop, as a server's reading and writing fibers do) would
+//! keep growing its lists while the others take new pages: when it has
+//! nothing to run, it keeps `KEEP_BYTES` of each class and moves the rest
+//! to the shared lists (`spill`), and so does a busy one every few
+//! hundred fiber switches, at most every `SPILL_EVERY`: freed memory is
+//! reused wherever it was freed. Larger blocks,
 //! and blocks allocated before the workers start, come from `malloc` and
 //! go back to `free`.
 
@@ -85,6 +92,11 @@ pub(crate) struct Pool {
     /// The chunk pages are taken from, and its next free page.
     chunk: *mut u8,
     page: usize,
+    /// When `spill` last looked at the lists (`sys::now`).
+    spilled_at: u64,
+    /// Fiber switches and blocks freed by the runtime, counted to call
+    /// `spill` now and then (`spill_sometimes`).
+    ticks: u32,
 }
 
 // The layout generated code relies on.
@@ -101,6 +113,8 @@ impl Pool {
             end: [core::ptr::null_mut(); CLASSES],
             chunk: core::ptr::null_mut(),
             page: PAGES,
+            spilled_at: 0,
+            ticks: 0,
         }
     }
 }
@@ -332,6 +346,9 @@ pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
         if !pool.is_null() {
             p.cast::<*mut u8>().write((*pool).heads[class]);
             (*pool).heads[class] = p;
+            // A fiber that only frees (it receives what others build)
+            // may never switch: its worker spills from here too.
+            spill_sometimes(pool);
             return;
         }
         orphan(p, class);
@@ -374,4 +391,92 @@ pub(crate) unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
         }
     }
     new
+}
+
+/// Free bytes of each class a worker keeps on its own lists when it
+/// spills the rest (`spill`).
+const KEEP_BYTES: usize = 256 * 1024;
+/// The most blocks of a class one `spill` moves: it walks them, so this
+/// bounds its time; what is left moves at the next one.
+const SPILL_AT_ONCE: usize = 64 * 1024;
+/// How often a worker may spill, in nanoseconds.
+const SPILL_EVERY: u64 = 2_000_000;
+
+/// Move the free blocks this worker holds past `KEEP_BYTES` of each class
+/// to the shared lists, where a worker short of blocks takes them. Called
+/// by a worker that has nothing to run, at most every `SPILL_EVERY`.
+///
+/// # Safety
+/// `pool` is null or this thread's own pool, and no other code of this
+/// thread uses it during the call.
+pub(crate) unsafe fn spill(pool: *mut Pool) {
+    if pool.is_null() {
+        return;
+    }
+    let now = sys::now();
+    // SAFETY: guaranteed by the caller: the pool and its lists are this
+    // thread's, and every block on them is free and of its class.
+    unsafe {
+        if now.saturating_sub((*pool).spilled_at) < SPILL_EVERY {
+            return;
+        }
+        (*pool).spilled_at = now;
+        for class in 1..CLASSES {
+            let keep = KEEP_BYTES / (class * STEP);
+            // The last block kept.
+            let mut last = (*pool).heads[class];
+            let mut n = 1;
+            while !last.is_null() && n < keep {
+                last = last.cast::<*mut u8>().read();
+                n += 1;
+            }
+            if last.is_null() {
+                continue;
+            }
+            let first = last.cast::<*mut u8>().read();
+            if first.is_null() {
+                continue;
+            }
+            // `first..=tail`, at most `SPILL_AT_ONCE` blocks, leave.
+            let mut tail = first;
+            let mut moved = 1;
+            loop {
+                let next = tail.cast::<*mut u8>().read();
+                if next.is_null() || moved >= SPILL_AT_ONCE {
+                    break;
+                }
+                tail = next;
+                moved += 1;
+            }
+            last.cast::<*mut u8>().write(tail.cast::<*mut u8>().read());
+            let list = &ORPHANS[class];
+            let mut head = list.load(Ordering::Relaxed);
+            loop {
+                tail.cast::<*mut u8>().write(head);
+                match list.compare_exchange_weak(head, first, Ordering::Release, Ordering::Relaxed) {
+                    Ok(_) => break,
+                    Err(h) => head = h,
+                }
+            }
+        }
+    }
+}
+
+/// `spill`, every 4096th call: called after every fiber switch and every
+/// block the runtime frees, it costs a counter there.
+///
+/// # Safety
+/// As for `spill`.
+#[inline]
+pub(crate) unsafe fn spill_sometimes(pool: *mut Pool) {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        if pool.is_null() {
+            return;
+        }
+        (*pool).ticks = (*pool).ticks.wrapping_add(1);
+        if (*pool).ticks & 4095 == 0 {
+            spill(pool);
+        }
+    }
 }

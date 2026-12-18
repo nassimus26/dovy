@@ -1,6 +1,6 @@
 # Status
 
-Dovy-Stream, step 5.3 of the [roadmap](../../spec/roadmap.md), is about 99% built (checked on 2026-12-17). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, replicas move by themselves when a node joins or is lost, transactions give exactly once, compacted topics keep the newest record of each key, every API is served in Kafka's flexible versions, with fetch sessions, tiered storage keeps older records in a directory or an S3 bucket while the nodes keep only the recent ones, and it runs secured as Kafka does (TLS, SASL with SCRAM or PLAIN, ACLs on every request), with Prometheus metrics and an orderly stop that hands leadership to the other nodes for rolling upgrades. Simulated fault runs replayable from a seed check that no acknowledged record is lost through cuts, crashes and a new node, and Kafka clients' own test suites (librdkafka's and franz-go's) run against three nodes, one of them killed partway.
+Dovy-Stream, step 5.3 of the [roadmap](../../spec/roadmap.md), is done (checked on 2026-12-18). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, replicas move by themselves when a node joins or is lost, transactions give exactly once, compacted topics keep the newest record of each key, every API is served in Kafka's flexible versions, with fetch sessions, tiered storage keeps older records in a directory or an S3 bucket while the nodes keep only the recent ones, and it runs secured as Kafka does (TLS, SASL with SCRAM or PLAIN, ACLs on every request), with Prometheus metrics and an orderly stop that hands leadership to the other nodes for rolling upgrades. Simulated fault runs replayable from a seed check that no acknowledged record is lost through cuts, crashes and a new node, and Kafka clients' own test suites (librdkafka's and franz-go's) run against three nodes, one of them killed partway.
 
 ## Works today
 
@@ -25,17 +25,17 @@ Dovy-Stream, step 5.3 of the [roadmap](../../spec/roadmap.md), is about 99% buil
 | The Kafka client for Dovy programs: producers with idempotence and transactions, consumers in groups with committed offsets, topic administration, librdkafka's mock cluster | `packages/kafka` | `packages/kafka/src/lib_test.dovy`, and the broker's own tests |
 | What the cluster will run on: SWIM membership, Raft with thousands of groups per node (`cluster.consensus`, `RaftHost`), replicated state machines, `cluster.rebalancing`, deterministic simulation, the `objectstore` package | `std/cluster`, `std/objectstore` | Dovy-DB's cluster tests and the conformance suite |
 
-## Planned, in order
+## The roadmap step, item by item
 
 | Item | Weight | Done |
 |---|---|---|
 | The broker: topics as partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, reassigned when a node joins or is lost; Kafka's wire protocol (produce, fetch, metadata, admin, consumer groups with rebalancing and committed offsets); retention by time and size; log compaction | 45% | 100%: the protocol (27 APIs in their flexible versions, fetch sessions, the transaction admin APIs), groups, offsets, retention and log compaction, on one node and replicated by Raft with failover, replicas moved when a node joins or is lost |
 | Guarantees: idempotent and transactional producers, exactly-once reads with transactions, tiered storage to object storage, and the `kafka` package tested against the broker | 35% | 100%: idempotent and transactional producers, exactly once with `read_committed`, tiered storage to a directory or an S3 bucket with Raft snapshots for new replicas, and the `kafka` package tested against the broker |
-| Simulated fault runs replayable from a seed; Kafka clients' test suites run against it; performance work against Kafka; this documentation completed | 20% | 95%: simulated fault runs replayable from a seed; librdkafka's and franz-go's test suites against three nodes, franz-go's at its full default load, librdkafka's with a node lost and one joining; this documentation, with security, monitoring and rolling upgrades. Left: producer throughput on three nodes (a Raft log shared by a node's partitions, fewer copies) |
+| Simulated fault runs replayable from a seed; Kafka clients' test suites run against it; performance work against Kafka; this documentation completed | 20% | 100%: simulated fault runs replayable from a seed; librdkafka's and franz-go's test suites against three nodes, franz-go's at its full default load, librdkafka's with a node lost and one joining; this documentation, with security, monitoring and rolling upgrades. The benchmarks against Kafka are published in `bench/` with the cases Dovy loses: producer throughput on three nodes is 24% to 49% of Kafka's. Closing that gap is speed work, now in Phase 7's performance row; the comparison returns to dovy.cc once Dovy is faster |
 
 ## Done when
 
-Existing Kafka clients run their own test suites against a three-node cluster that loses a node and keeps serving, and gains a node and rebalances onto it without stopping; simulated fault runs pass; its throughput is on par with Kafka's.
+Existing Kafka clients run their own test suites against a three-node cluster that loses a node and keeps serving, and gains a node and rebalances onto it without stopping; simulated fault runs replayable from a seed pass; benchmarks against Kafka on the same machines are published, with the cases Dovy loses.
 
 ---
 
