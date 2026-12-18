@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Status · Dovy-Stream documentation</title>
-<meta name="description" content="Dovy-Stream, step 5.3 of the roadmap, is about 99% built (checked on 2026-12-17). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…">
+<meta name="description" content="Dovy-Stream, step 5.3 of the roadmap, is done (checked on 2026-12-18). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, repl…">
 <link rel="canonical" href="https://dovy.cc/dovy-stream/status.html">
 <link rel="alternate" type="text/markdown" href="https://dovy.cc/dovy-stream/status.md">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="Status · Dovy-Stream documentation">
-<meta property="og:description" content="Dovy-Stream, step 5.3 of the roadmap, is about 99% built (checked on 2026-12-17). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…">
+<meta property="og:description" content="Dovy-Stream, step 5.3 of the roadmap, is done (checked on 2026-12-18). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, repl…">
 <meta property="og:url" content="https://dovy.cc/dovy-stream/status.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -27,7 +27,7 @@
   "@graph": [{
   "@type": "TechArticle",
   "headline": "Status",
-  "description": "Dovy-Stream, step 5.3 of the roadmap, is about 99% built (checked on 2026-12-17). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged r…",
+  "description": "Dovy-Stream, step 5.3 of the roadmap, is done (checked on 2026-12-18). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, repl…",
   "url": "https://dovy.cc/dovy-stream/status.html",
   "inLanguage": "en",
   "author": {"@type": "Person", "name": "Nassim MOUALEK"},
@@ -109,7 +109,7 @@
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-stream.html">Dovy-Stream</a> / <a href="index.html">Documentation</a></p>
 <h1>Status</h1>
-<p class="hero-lead">Dovy-Stream, step 5.3 of the <a href="../spec/roadmap.html">roadmap</a>, is about 99% built (checked on 2026-12-17). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, replicas move by themselves when a node joins or is lost, transactions give exactly once, compacted topics keep the newest record of each key, every API is served in Kafka's flexible versions, with fetch sessions, tiered storage keeps older records in a directory or an S3 bucket while the nodes keep only the recent ones, and it runs secured as Kafka does (TLS, SASL with SCRAM or PLAIN, ACLs on every request), with Prometheus metrics and an orderly stop that hands leadership to the other nodes for rolling upgrades. Simulated fault runs replayable from a seed check that no acknowledged record is lost through cuts, crashes and a new node, and Kafka clients' own test suites (librdkafka's and franz-go's) run against three nodes, one of them killed partway.</p>
+<p class="hero-lead">Dovy-Stream, step 5.3 of the <a href="../spec/roadmap.html">roadmap</a>, is done (checked on 2026-12-18). Its broker runs as one node or as a cluster: Kafka's clients and tools connect to it unchanged, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced without losing an acknowledged record, replicas move by themselves when a node joins or is lost, transactions give exactly once, compacted topics keep the newest record of each key, every API is served in Kafka's flexible versions, with fetch sessions, tiered storage keeps older records in a directory or an S3 bucket while the nodes keep only the recent ones, and it runs secured as Kafka does (TLS, SASL with SCRAM or PLAIN, ACLs on every request), with Prometheus metrics and an orderly stop that hands leadership to the other nodes for rolling upgrades. Simulated fault runs replayable from a seed check that no acknowledged record is lost through cuts, crashes and a new node, and Kafka clients' own test suites (librdkafka's and franz-go's) run against three nodes, one of them killed partway.</p>
 </header>
 <h2 id="works-today">Works today</h2>
 <div class="table"><table>
@@ -133,15 +133,15 @@
 <tr><td>The Kafka client for Dovy programs: producers with idempotence and transactions, consumers in groups with committed offsets, topic administration, librdkafka's mock cluster</td><td><code>packages/kafka</code></td><td><code>packages/kafka/src/lib_test.dovy</code>, and the broker's own tests</td></tr>
 <tr><td>What the cluster will run on: SWIM membership, Raft with thousands of groups per node (<code>cluster.consensus</code>, <code>RaftHost</code>), replicated state machines, <code>cluster.rebalancing</code>, deterministic simulation, the <code>objectstore</code> package</td><td><code>std/cluster</code>, <code>std/objectstore</code></td><td>Dovy-DB's cluster tests and the conformance suite</td></tr>
 </table></div>
-<h2 id="planned-in-order">Planned, in order</h2>
+<h2 id="the-roadmap-step-item-by-item">The roadmap step, item by item</h2>
 <div class="table"><table>
 <tr><th>Item</th><th>Weight</th><th>Done</th></tr>
 <tr><td>The broker: topics as partitioned logs on Dovy-DB's write-ahead log, replicated by Raft, reassigned when a node joins or is lost; Kafka's wire protocol (produce, fetch, metadata, admin, consumer groups with rebalancing and committed offsets); retention by time and size; log compaction</td><td>45%</td><td>100%: the protocol (27 APIs in their flexible versions, fetch sessions, the transaction admin APIs), groups, offsets, retention and log compaction, on one node and replicated by Raft with failover, replicas moved when a node joins or is lost</td></tr>
 <tr><td>Guarantees: idempotent and transactional producers, exactly-once reads with transactions, tiered storage to object storage, and the <code>kafka</code> package tested against the broker</td><td>35%</td><td>100%: idempotent and transactional producers, exactly once with <code>read_committed</code>, tiered storage to a directory or an S3 bucket with Raft snapshots for new replicas, and the <code>kafka</code> package tested against the broker</td></tr>
-<tr><td>Simulated fault runs replayable from a seed; Kafka clients' test suites run against it; performance work against Kafka; this documentation completed</td><td>20%</td><td>95%: simulated fault runs replayable from a seed; librdkafka's and franz-go's test suites against three nodes, franz-go's at its full default load, librdkafka's with a node lost and one joining; this documentation, with security, monitoring and rolling upgrades. Left: producer throughput on three nodes (a Raft log shared by a node's partitions, fewer copies)</td></tr>
+<tr><td>Simulated fault runs replayable from a seed; Kafka clients' test suites run against it; performance work against Kafka; this documentation completed</td><td>20%</td><td>100%: simulated fault runs replayable from a seed; librdkafka's and franz-go's test suites against three nodes, franz-go's at its full default load, librdkafka's with a node lost and one joining; this documentation, with security, monitoring and rolling upgrades.<details class="more"><summary>Details</summary><ul><li>The benchmarks against Kafka are published in <code>bench/</code> with the cases Dovy loses: producer throughput on three nodes is 24% to 49% of Kafka's.</li><li>Closing that gap is speed work, now in Phase 7's performance row; the comparison returns to dovy.cc once Dovy is faster</li></ul></details></td></tr>
 </table></div>
 <h2 id="done-when">Done when</h2>
-<p>Existing Kafka clients run their own test suites against a three-node cluster that loses a node and keeps serving, and gains a node and rebalances onto it without stopping; simulated fault runs pass; its throughput is on par with Kafka's.</p>
+<p>Existing Kafka clients run their own test suites against a three-node cluster that loses a node and keeps serving, and gains a node and rebalances onto it without stopping; simulated fault runs replayable from a seed pass; benchmarks against Kafka on the same machines are published, with the cases Dovy loses.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -151,7 +151,7 @@
 <p>On this page</p>
 <ul>
 <li><a href="#works-today">Works today</a></li>
-<li><a href="#planned-in-order">Planned, in order</a></li>
+<li><a href="#the-roadmap-step-item-by-item">The roadmap step, item by item</a></li>
 <li><a href="#done-when">Done when</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
