@@ -61,14 +61,14 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261218h2b">
+<link rel="stylesheet" href="style.css?v=20261218alp2">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
   function gtag(){dataLayer.push(arguments);}
   gtag('js', new Date());
 </script>
-<link rel="stylesheet" href="ecosystem.css?v=20261218rev">
+<link rel="stylesheet" href="ecosystem.css?v=20261218d6">
 </head>
 <body>
 <header class="top">
@@ -112,6 +112,7 @@
           <a class="btn ghost" href="spec/index.html">Read the specification</a>
         </div>
         <p class="poc-chips"><span>Built in Dovy:</span><a class="poc-chip p-db" href="dovy-db.html">Dovy-DB</a><a class="poc-chip p-cache" href="dovy-cache.html">Dovy-Cache</a><a class="poc-chip p-stream" href="dovy-stream.html">Dovy-Stream</a><a class="poc-chip p-ai" href="dovy-ai.html">Dovy-AI</a><a class="poc-chip p-ui" href="dovy-ui.html">Dovy-UI</a></p>
+        <p class="tiny-linux">Dovy and each product run on Alpine, the tiniest Linux image, and start in less than 15 ms.</p>
         <aside class="script-panel" aria-label="Compiled or scripted">
           <p><strong>Compiled or scripted, one language.</strong> The same Dovy that compiles to native code also runs as a script, with no build step: inside any Dovy program, or on a web server like PHP. That is how the examples here run when you press Run, on dovy.cc's own server. <a href="docs/26-scripting-and-hosting.html">How scripting works</a></p>
           <p class="script-php"><a href="dovy-vs-php.html">Dovy pages on your PHP hosting, with fewer ways to be attacked &rarr;</a></p>
@@ -190,7 +191,7 @@ fun main() {
       <p class="section-lead">One codebase, one language, one toolchain. <code>dovy build --target</code> turns the same program into a native executable for each platform: real machine code, not a virtual machine, an interpreter or a web view.</p>
       <div class="cards three">
         <article class="card"><div class="card-head"><h3>Desktop and servers</h3><span class="pill done">Works today</span></div><p>macOS, Windows and Linux, on x64 and arm64, plus static Linux (musl) builds. All six native targets are built and tested on every change.</p></article>
-        <article class="card"><div class="card-head"><h3>One file, the smallest images</h3><span class="pill done">Works today</span></div><p>Each build is one executable that starts in milliseconds and needs nothing installed next to it. Static Linux builds run on Alpine, or on an empty <code>FROM scratch</code> image: Dovy-DB, Dovy-Cache and Dovy-Stream ship that way, about 10 MB to download each (<a href="#containers">images</a>). Cross-compile from your machine with <code>--target</code>.</p></article>
+        <article class="card"><div class="card-head"><h3>One file, the smallest images</h3><span class="pill done">Works today</span></div><p>One executable that starts in milliseconds, with nothing to install. Static Linux builds run on Alpine or an empty <code>FROM scratch</code> image (<a href="#containers">images</a>).</p></article>
         <article class="card"><div class="card-head"><h3>Same behaviour everywhere</h3><span class="pill done">Works today</span></div><p>Integers, floats, strings, files, sockets, threads and time zones behave the same on every platform, so a test that passes on your laptop passes on the server.</p></article>
         <article class="card"><div class="card-head"><h3>The web</h3><span class="pill plan">Next</span></div><p>WebAssembly for the browser and for WASI runtimes, from the same code.</p></article>
         <article class="card"><div class="card-head"><h3>Mobile</h3><span class="pill plan">Planned</span></div><p>iOS and Android, with Dovy-UI drawing one interface natively on every device.</p></article>

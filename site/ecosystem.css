@@ -120,12 +120,12 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .stack { display: grid; gap: 10px; margin-top: 10px; }
 .stack-row { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
 .stack-row > div { border-radius: 12px; padding: 14px; text-align: center; font-weight: 700; }
-.stack-row.products > div { color: #fff; background: linear-gradient(135deg, var(--p), var(--p2)); }
+.stack-row.products > div { color: #d6d8de; background: linear-gradient(135deg, var(--p), var(--p2)); }
 .stack-row.base > div { background: var(--surface); border: 1px solid var(--line); color: var(--ink); font-weight: 600; font-size: .92rem; }
 .stack-row .span3 { grid-column: span 3; }
 .stack-row .span2 { grid-column: span 2; }
 .stack-row .span5 { grid-column: span 5; }
-.stack-row.lang > div { background: var(--navy); color: #fff; }
+.stack-row.lang > div { background: var(--navy); color: #d6d8de; }
 :root:not([data-theme="light"]) .stack-row.lang > div { background: linear-gradient(90deg, #00b8f0, #0088c8); color: #04122e; }
 .stack-row small { display: block; font-weight: 500; opacity: .85; font-size: .78rem; margin-top: 2px; }
 @media (max-width: 700px) {

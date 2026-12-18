@@ -9,8 +9,8 @@
 <script>
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="/style.css?v=20261218h2b">
-<link rel="stylesheet" href="/demo/css/site.css?v=20261218dhtml">
+<link rel="stylesheet" href="/style.css?v=20261218alp2">
+<link rel="stylesheet" href="/demo/css/site.css?v=20261218d6">
 </head>
 <body>
 <header class="top">
