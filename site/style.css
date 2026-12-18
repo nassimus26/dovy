@@ -594,3 +594,5 @@ details.vs-more[open]>summary::before{content:"▾ "}
 .vs-video figcaption { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 10px; }
 .vs-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--ink); font: inherit; font-size: .85rem; line-height: 1.7; white-space: nowrap; cursor: pointer; text-decoration: none; }
 .vs-btn:hover { border-color: var(--ink-2); }
+.vs-table.vs-plain td:not(:first-child), .vs-table.vs-plain th:not(:first-child) { text-align: left; font-variant-numeric: normal; }
+.vs-table.vs-plain td:last-child { color: var(--cyan-deep); font-weight: 600; }
