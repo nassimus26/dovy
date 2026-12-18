@@ -29,7 +29,7 @@
     --page: #0b0f1c;
     --band: #10162a;
     --surface: #161c30;
-    --ink: #eef1f8;
+    --ink: #9aa3b8; /* owner: no white text in the dark theme */
     --ink-2: #9aa3b8;
     --line: #262e46;
     --grid: #2a3147;
