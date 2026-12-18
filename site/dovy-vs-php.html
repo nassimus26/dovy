@@ -37,7 +37,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261218php">
+<link rel="stylesheet" href="style.css?v=20261218vs">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -79,8 +79,76 @@
       <h1 class="as-h2">Dovy instead of PHP on shared hosting</h1>
       <p class="section-lead">Put <code>.dovy</code> pages next to your HTML, as you would PHP files. The difference is what can go wrong.</p>
 
-      <h2>Why now</h2>
+      <h2>Why now?</h2>
       <p>On 17 December 2026, PHP shipped 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1 to fix 15 vulnerabilities, five of them critical. They include use-after-free bugs in the Apache module that PHP says can lead to code execution, an escaping bypass in the MySQL driver that can lead to SQL injection, and a shell-escaping bypass in <code>mail()</code> and <code>escapeshellcmd()</code> (<a href="https://www.securityweek.com/php-security-updates-resolve-critical-code-execution-vulnerabilities/" rel="noopener">SecurityWeek</a>, <a href="https://thehackernews.com/2026/12/php-patches-four-potential-rce-flaws.html" rel="noopener">The Hacker News</a>). PHP fixes its bugs quickly. The point is that these kinds of bugs keep coming back.</p>
+
+
+      <h2>See it run on this PHP hosting</h2>
+      <p>dovy.cc is an ordinary OVH shared hosting plan, the kind that runs PHP. Press Run: the code goes to <code>dovy.cc/demo/play/run</code>, runs there in Dovy's script sandbox, and the answer comes back in about a tenth of a second. Edit it, or pick another example.</p>
+      <div class="vs-proof">
+        <div class="code-card">
+          <div class="code-head ex-head"><span></span><span></span><span></span><select id="home-example" aria-label="Choose an example"><option>Shapes and tasks</option></select></div>
+<pre><code class="dovy">enum Shape {
+    Circle(r: f64)
+    Rect(w: f64, h: f64)
+}
+
+fun area(s: Shape): f64 = match s {     // exhaustive
+    Circle(r) -&gt; 3.14159 * r * r
+    Rect(w, h) -&gt; w * h
+}
+
+fun load(name: String): Shape {     // may block: no `async fun` needed
+    sleep(50ms)
+    return if name == "wheel" { Shape.Circle(1.0) } else { Shape.Rect(2.0, 3.0) }
+}
+
+fun main() {
+    let wheel = async { load("wheel") }   // wheel and door load at once
+    let door  = async { load("door") }
+    let shapes = [await wheel, await door]
+    let total = shapes.parMap { area(it) }.sum()
+    print("${shapes.count} shapes, total area ${total}")
+}</code></pre>
+          <div class="code-out"><span class="prompt">$ dovy run</span>
+2 shapes, total area 9.14159</div>
+        </div>
+      </div>
+
+      <h2>How it works</h2>
+      <div class="vs-flow" role="img" aria-label="Browser to Apache to dovy-serve and back">
+        <div><b>Browser</b><span>asks for <code>/demo/guestbook</code></span></div>
+        <i aria-hidden="true">&rarr;</i>
+        <div><b>Apache</b><span>the host's web server; <code>.php</code> files go to PHP as usual</span></div>
+        <i aria-hidden="true">&rarr;</i>
+        <div><b>.htaccess</b><span>a <code>.dovy</code> page goes to <code>cgi-bin/dovy-serve</code></span></div>
+        <i aria-hidden="true">&rarr;</i>
+        <div><b>dovy-serve</b><span>one static program, uploaded by FTP; checks and runs the page in its sandbox</span></div>
+      </div>
+      <p>No root access, no install by the host: two <code>.htaccess</code> files and one program, uploaded like any website. PHP keeps working beside it. The demo, the guestbook, the examples above and their logs all run this way.</p>
+      <details class="vs-details">
+        <summary>The two .htaccess files</summary>
+        <p>At the site's root:</p>
+        <pre><code># Dovy pages on shared hosting: Apache serves the files, dovy-serve (CGI) runs the pages.
+# MultiViews would answer /guestbook with a 404 before the rules below run.
+Options -MultiViews
+RewriteEngine On
+# Never served: the site's data, private files, settings and sessions.
+RewriteRule ^(data|private|logs|\.sessions)(/|$) - [F]
+RewriteRule (^|/)site\.toml$ - [F]
+# A file that exists and is not a page: Apache serves it.
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteCond %{REQUEST_FILENAME} -f
+RewriteCond %{REQUEST_FILENAME} !\.dovy$
+RewriteRule ^ - [L]
+# Everything else is a page.
+RewriteCond %{REQUEST_URI} !/cgi-bin/
+RewriteRule ^ cgi-bin/dovy-serve [L]</code></pre>
+        <p>In <code>cgi-bin/</code>, next to <code>dovy-serve</code>:</p>
+        <pre><code>Options +ExecCGI
+SetHandler cgi-script</code></pre>
+        <p>The whole setup, step by step: <a href="tutorials/16-scripting-and-web-pages.html">the tutorial</a> and <a href="docs/26-scripting-and-hosting.html">the guide</a>.</p>
+      </details>
 
       <h2>What Dovy rules out</h2>
       <div class="vs-list">
@@ -139,7 +207,8 @@
     </div>
   </div>
 </footer>
-<script src="common.js?v=20261218hero" defer></script>
+<script src="home-examples.js?v=20261218fib" defer></script>
+<script src="common.js?v=20261218ex" defer></script>
 <script src="app.js?v=20261217side" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
 </body>
