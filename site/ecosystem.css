@@ -184,8 +184,8 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 /* The showcase band of the home page has a style of its own: the cards use
    --poc and --poc2 only, so changing them changes nothing else on the site
    (links, buttons and the ecosystem page keep their colours). */
-.poc-band { --poc: #3f7f86; --poc2: #6aa9ae; }
-:root:not([data-theme="light"]) .poc-band { --poc: #8cc2c4; --poc2: #5e9fa3; }
+.poc-band { --poc: #00abc9; --poc2: #005697; }
+:root:not([data-theme="light"]) .poc-band { --poc: #00abc9; --poc2: #005697; }
 .poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui),
 :root:not([data-theme="light"]) .poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui) { --p: var(--poc); --p2: var(--poc2); }
 .poc-band a.poc-tile, .poc-band a.poc-tile:visited { color: var(--ink); }
