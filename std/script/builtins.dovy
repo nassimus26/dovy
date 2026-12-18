@@ -9,7 +9,9 @@
 import fs
 import json
 import json.{JsonValue}
-import time.{Instant}
+import crypto
+import crypto.legacy
+import time.{Instant, ZonedDateTime, DateTime, Date, Time, TimeZone}
 
 // The prelude functions a script may call, with how many arguments each
 // takes (-1: any number).
@@ -50,9 +52,31 @@ internal const PACKAGE_MEMBERS: Map<String, Map<String, Int>> = [
         "random": 0,
         "randomInt": 2,
     ],
-    "text": ["escapeHtml": 1, "urlEncode": 1, "urlDecode": 1, "isBlank": 1],
+    "text": [
+        "escapeHtml": 1,
+        "urlEncode": 1,
+        "urlDecode": 1,
+        "isBlank": 1,
+        "format": -2,
+        "formatNumber": -2,
+        "stripTags": 1,
+        "newlinesToBr": 1,
+        "slug": 1,
+        "search": 2,
+        "searchAll": 2,
+        "isMatch": 2,
+        "replacePattern": 3,
+        "splitPattern": 2,
+        "base64Encode": 1,
+        "base64Decode": 1,
+        "sha256": 1,
+        "sha1": 1,
+        "md5": 1,
+        "hmacSha256": 2,
+        "randomToken": 1,
+    ],
     "json": ["parse": 1, "encode": 1],
-    "time": ["nowMillis": 0, "nowIso": 0, "today": 0],
+    "time": ["nowMillis": 0, "nowIso": 0, "today": 0, "format": -2, "parse": -2],
     "fs": ["readText": 1, "writeText": 2, "appendText": 2, "exists": 1, "list": 1, "remove": 1],
 ]
 
@@ -817,7 +841,7 @@ internal fun callPackage(it: Interp, pkg: String, name: String, args: List<Scrip
         "math" -> return mathCall(it, name, args)
         "text" -> return textCall(it, name, args)
         "json" -> return jsonCall(it, name, args)
-        "time" -> return timeCall(it, name)
+        "time" -> return timeCall(it, name, args)
         "fs"   -> return fsCall(it, name, args)
         else   -> return Err(it.bug("the package `$pkg` is not available to this script"))
     }
@@ -886,14 +910,432 @@ internal fun mathCall(it: Interp, name: String, args: List<ScriptValue>): Result
 }
 
 internal fun textCall(it: Interp, name: String, args: List<ScriptValue>): Result<ScriptValue, Halt> {
+    match name {
+        "formatNumber" -> return formatNumberCall(it, args)
+        "randomToken"  -> {
+            let n = intArg(it, args[0], "the number of bytes")?
+            if n < 1 or n > 1024 {
+                return Err(it.bug("`randomToken` takes 1 to 1024 bytes, not $n"))
+            }
+            return charged(it, crypto.random(n).hex().lower())
+        }
+        else           -> {}
+    }
+    if args.isEmpty {
+        return Err(it.bug("`text.$name` needs at least one argument"))
+    }
     let s = strArg(it, args[0], "the text")?
     match name {
-        "escapeHtml" -> return charged(it, escapeHtml(s))
-        "urlEncode"  -> return charged(it, urlEncode(s))
-        "urlDecode"  -> return charged(it, urlDecode(s))
-        "isBlank"    -> return Ok(ScriptValue.Bool(s.isBlank))
-        else         -> return Err(it.bug("`text` has no function `$name`"))
+        "escapeHtml"     -> return charged(it, escapeHtml(s))
+        "urlEncode"      -> return charged(it, urlEncode(s))
+        "urlDecode"      -> return charged(it, urlDecode(s))
+        "isBlank"        -> return Ok(ScriptValue.Bool(s.isBlank))
+        "format"         -> return charged(it, formatText(it, s, args.drop(1))?)
+        "stripTags"      -> return charged(it, stripTags(s))
+        "newlinesToBr"   -> return charged(it, newlinesToBr(s))
+        "slug"           -> return charged(it, slug(s))
+        "base64Encode"   -> return charged(it, s.bytes().base64())
+        "base64Decode"   -> {
+            let b = Bytes.fromBase64(s.trim()) ?? return Ok(NULL)
+            let t = b.decodeUtf8() ?? return Ok(NULL)
+            return charged(it, t)
+        }
+        "sha256"         -> return charged(it, crypto.sha256(s.bytes()).hex().lower())
+        "sha1"           -> return charged(it, legacy.sha1(s.bytes()).hex().lower())
+        "md5"            -> return charged(it, legacy.md5(s.bytes()).hex().lower())
+        "hmacSha256"     -> {
+            let key = strArg(it, args[1], "the key")?
+            return charged(it, crypto.hmac(key.bytes(), s.bytes()).hex().lower())
+        }
+        "search" | "searchAll" | "isMatch" | "replacePattern" | "splitPattern" -> {
+            return patternCall(it, name, s, args)
+        }
+        else             -> return Err(it.bug("`text` has no function `$name`"))
     }
+}
+
+// ---- Patterns (regular expressions) ----
+
+fun compilePattern(it: Interp, pattern: String): Result<Regex, Halt> {
+    match Regex.parse(pattern) {
+        Ok(r)  -> return Ok(r)
+        Err(e) -> return Err(it.bug(e.message))
+    }
+}
+
+// What a match found: the whole match, then each group (null when a
+// group took no part).
+fun matchGroups(it: Interp, m: RegexMatch): Result<ScriptValue, Halt> {
+    var out: List<ScriptValue> = List()
+    for i in 0..m.groupCount {
+        let g = m.group(i)
+        out.add(if g == null { NULL } else { ScriptValue.Str(g) })
+    }
+    it.charge(m.value.byteCount + 16 * out.count)?
+    return Ok(ScriptValue.list(out))
+}
+
+fun patternCall(it: Interp, name: String, s: String, args: List<ScriptValue>): Result<ScriptValue, Halt> {
+    let re = compilePattern(it, strArg(it, args[1], "the pattern")?)?
+    // Matching costs time in proportion to the text: charge it up front.
+    it.charge(s.byteCount)?
+    match name {
+        "isMatch"        -> return Ok(ScriptValue.Bool(re.matches(s)))
+        "search"         -> {
+            let m = re.find(s) ?? return Ok(NULL)
+            return matchGroups(it, m)
+        }
+        "searchAll"      -> {
+            var out: List<ScriptValue> = List()
+            for m in re.findAll(s) {
+                out.add(matchGroups(it, m)?)
+            }
+            return Ok(ScriptValue.list(out))
+        }
+        "replacePattern" -> return charged(it, re.replace(s, strArg(it, args[2], "the replacement")?))
+        "splitPattern"   -> return strList(it, re.split(s))
+        else             -> return Err(it.bug("`text` has no function `$name`"))
+    }
+}
+
+// ---- Formatting ----
+
+// `printf`-style: `%s` any value, `%d` an Int, `%f` / `%.2f` a number,
+// `%x` / `%X` / `%o` / `%b` an Int in base 16, 8 or 2, `%e` a number in
+// scientific form, `%%` a percent sign. A width pads on the left (`%5d`),
+// `-` pads on the right, `0` pads numbers with zeros and `+` shows the
+// sign of positive numbers.
+internal fun formatText(it: Interp, fmt: String, values: List<ScriptValue>): Result<String, Halt> {
+    let sb = StringBuilder()
+    let cs = fmt.chars().toList()
+    var i = 0
+    var next = 0
+    while i < cs.count {
+        let c = cs[i]
+        i += 1
+        if c != '%' {
+            sb.appendChar(c)
+            continue
+        }
+        if i >= cs.count {
+            return Err(it.bug("`text.format`: the pattern ends with `%`"))
+        }
+        if cs[i] == '%' {
+            sb.append("%")
+            i += 1
+            continue
+        }
+        var left = false
+        var zero = false
+        var plus = false
+        while i < cs.count and (cs[i] == '-' or cs[i] == '0' or cs[i] == '+') {
+            match cs[i] {
+                '-'  -> {
+                    left = true
+                }
+                '0'  -> {
+                    zero = true
+                }
+                else -> {
+                    plus = true
+                }
+            }
+            i += 1
+        }
+        var width = 0
+        while i < cs.count and cs[i] >= '0' and cs[i] <= '9' {
+            width = width * 10 + (Int(cs[i]) - 48)
+            i += 1
+        }
+        var precision = -1
+        if i < cs.count and cs[i] == '.' {
+            i += 1
+            precision = 0
+            while i < cs.count and cs[i] >= '0' and cs[i] <= '9' {
+                precision = precision * 10 + (Int(cs[i]) - 48)
+                i += 1
+            }
+        }
+        if i >= cs.count {
+            return Err(it.bug("`text.format`: the pattern ends inside a `%` field"))
+        }
+        let kind = cs[i]
+        i += 1
+        if width > 1000 or precision > 30 {
+            return Err(it.bug("`text.format`: a width over 1000 or a precision over 30"))
+        }
+        if next >= values.count {
+            return Err(it.bug("`text.format`: the pattern needs more than ${plural(values.count, "value")}"))
+        }
+        let v = values[next]
+        next += 1
+        var body = ""
+        var numeric = true
+        match kind {
+            's'                       -> {
+                numeric = false
+                body = showValue(v, false)
+                if precision >= 0 {
+                    body = takeChars(body, precision)
+                }
+            }
+            'd'                       -> {
+                let n = v.asInt() ?? Int((num(it, v)?).trunc())
+                body = signed("$n", n >= 0 and plus)
+            }
+            'f' | 'F'                 -> {
+                let x = num(it, v)?
+                body = signed(fixedText(x, if precision < 0 { 6 } else { precision }), x >= 0.0 and plus)
+            }
+            'e' | 'E'                 -> {
+                let x = num(it, v)?
+                body = signed(scientificText(x, if precision < 0 { 6 } else { precision }, kind == 'E'), x >= 0.0 and plus)
+            }
+            'x' | 'X' | 'o' | 'b'     -> {
+                let n = intArg(it, v, "a `%$kind` value")?
+                let base = match kind {
+                    'o'  -> 8
+                    'b'  -> 2
+                    else -> 16
+                }
+                body = radixText(n, base)
+                if kind == 'X' {
+                    body = body.upper()
+                }
+            }
+            'c'                       -> {
+                numeric = false
+                let n = intArg(it, v, "a `%c` value")?
+                body = if (n >= 0 and n < 0xD800) or (n > 0xDFFF and n <= 0x10FFFF) { "${Char(n)}" } else { "?" }
+            }
+            else                      -> return Err(it.bug("`text.format`: `%$kind` is not a field (use %s %d %f %e %x %X %o %b %c or %%)"))
+        }
+        let len = body.charCount()
+        if len < width {
+            let pad = width - len
+            if left {
+                sb.append(body)
+                sb.append(" ".repeat(pad))
+            } else if zero and numeric {
+                if body.startsWith("-") or body.startsWith("+") {
+                    sb.append(body.take(1))
+                    sb.append("0".repeat(pad))
+                    sb.append(body.drop(1))
+                } else {
+                    sb.append("0".repeat(pad))
+                    sb.append(body)
+                }
+            } else {
+                sb.append(" ".repeat(pad))
+                sb.append(body)
+            }
+        } else {
+            sb.append(body)
+        }
+        it.charge(body.byteCount + width)?
+    }
+    return Ok(sb.build())
+}
+
+fun takeChars(s: String, n: Int): String {
+    let sb = StringBuilder()
+    var k = 0
+    for c in s.chars() {
+        if k == n {
+            break
+        }
+        sb.appendChar(c)
+        k += 1
+    }
+    return sb.build()
+}
+
+fun signed(body: String, plus: Bool): String = if plus { "+$body" } else { body }
+
+fun radixText(n: Int, base: Int): String {
+    if n == 0 {
+        return "0"
+    }
+    let digits = "0123456789abcdef"
+    var rest = n
+    let negative = n < 0
+    var out: List<String> = List()
+    while rest != 0 {
+        let r = rest % base
+        let d = if r < 0 { -r } else { r }
+        out.add(digits.__slice(d, d + 1))
+        rest = rest / base
+    }
+    return (if negative { "-" } else { "" }) + out.reversed().join("")
+}
+
+// `x` with exactly `decimals` digits after the point, rounded half away
+// from zero.
+pub fun fixedText(x: f64, decimals: Int): String {
+    if x.isNaN {
+        return "NaN"
+    }
+    if x.isInfinite {
+        return if x > 0.0 { "Infinity" } else { "-Infinity" }
+    }
+    let negative = x < 0.0
+    let scale = 10.0 ** f64(decimals)
+    let scaled = (x.abs() * scale).round()
+    if scaled >= 9007199254740992.0 {
+        return "$x"
+    }
+    let digits = "${Int(scaled)}"
+    var whole = "0"
+    var frac = ""
+    if decimals == 0 {
+        whole = digits
+    } else if digits.byteCount > decimals {
+        whole = digits.dropLast(decimals)
+        frac = digits.takeLast(decimals)
+    } else {
+        frac = digits.padStart(decimals).replace(" ", "0")
+    }
+    let sign = if negative and scaled > 0.0 { "-" } else { "" }
+    return if decimals == 0 { "$sign$whole" } else { "$sign$whole.$frac" }
+}
+
+fun scientificText(x: f64, decimals: Int, upper: Bool): String {
+    if x == 0.0 or x.isNaN or x.isInfinite {
+        let m = fixedText(x, decimals)
+        return if x == 0.0 { m + (if upper { "E+00" } else { "e+00" }) } else { m }
+    }
+    var exp = Int(x.abs().log10().floor())
+    var mant = x / 10.0 ** f64(exp)
+    // Rounding may carry the mantissa to 10.
+    let shown = fixedText(mant, decimals)
+    if shown.startsWith("10") or shown.startsWith("-10") {
+        exp += 1
+        mant = x / 10.0 ** f64(exp)
+    }
+    let e = if exp < 0 { -exp } else { exp }
+    let ee = if e < 10 { "0$e" } else { "$e" }
+    return fixedText(mant, decimals) + (if upper { "E" } else { "e" }) + (if exp < 0 { "-" } else { "+" }) + ee
+}
+
+// `formatNumber(x, decimals = 0, point = ".", thousands = ",")`, as PHP's
+// `number_format`: `formatNumber(1234.5, 2)` is `1,234.50`.
+internal fun formatNumberCall(it: Interp, args: List<ScriptValue>): Result<ScriptValue, Halt> {
+    if args.isEmpty or args.count > 4 {
+        return Err(it.bug("`text.formatNumber` takes 1 to 4 arguments, not ${args.count}"))
+    }
+    let x = num(it, args[0])?
+    let decimals = if args.count > 1 { intArg(it, args[1], "the number of decimals")? } else { 0 }
+    if decimals < 0 or decimals > 30 {
+        return Err(it.bug("`text.formatNumber` takes 0 to 30 decimals, not $decimals"))
+    }
+    let point = if args.count > 2 { strArg(it, args[2], "the decimal point")? } else { "." }
+    let thousands = if args.count > 3 { strArg(it, args[3], "the thousands separator")? } else { "," }
+    return charged(it, groupThousands(fixedText(x, decimals), point, thousands))
+}
+
+pub fun groupThousands(fixed: String, point: String, thousands: String): String {
+    let negative = fixed.startsWith("-")
+    let body = if negative { fixed.drop(1) } else { fixed }
+    let dot = body.indexOf(".")
+    let whole = if dot == null { body } else { body.__slice(0, dot.byte) }
+    let frac = if dot == null { "" } else { body.__slice(dot.byte + 1, body.byteCount) }
+    let sb = StringBuilder()
+    if negative {
+        sb.append("-")
+    }
+    let n = whole.byteCount
+    for i in 0..<n {
+        if i > 0 and (n - i) % 3 == 0 {
+            sb.append(thousands)
+        }
+        sb.append(whole.__slice(i, i + 1))
+    }
+    if frac != "" {
+        sb.append(point)
+        sb.append(frac)
+    }
+    return sb.build()
+}
+
+// The text of `html` without its tags, comments and the content of
+// `<script>` and `<style>`; entities are left as they are.
+pub fun stripTags(html: String): String {
+    if html.indexOf("<") == null {
+        return html
+    }
+    let sb = StringBuilder()
+    let lower = html.lower()
+    var i = 0
+    let n = html.byteCount
+    while i < n {
+        let lt = html.__slice(i, n).indexOf("<")
+        if lt == null {
+            sb.append(html.__slice(i, n))
+            break
+        }
+        let at = i + lt.byte
+        sb.append(html.__slice(i, at))
+        var end = at + 1
+        let rest = lower.__slice(at, n)
+        if rest.startsWith("<!--") {
+            let close = rest.indexOf("-->")
+            end = if close == null { n } else { at + close.byte + 3 }
+        } else if rest.startsWith("<script") or rest.startsWith("<style") {
+            let tag = if rest.startsWith("<script") { "</script" } else { "</style" }
+            let close = rest.indexOf(tag)
+            if close == null {
+                end = n
+            } else {
+                let gt = lower.__slice(at + close.byte, n).indexOf(">")
+                end = if gt == null { n } else { at + close.byte + gt.byte + 1 }
+            }
+        } else {
+            let gt = rest.indexOf(">")
+            end = if gt == null { n } else { at + gt.byte + 1 }
+        }
+        i = end
+    }
+    return sb.build()
+}
+
+// `<br>` before each line break, as PHP's `nl2br`.
+pub fun newlinesToBr(s: String): String = s.replace("\r\n", "<br>\r\n").replace("\n", "<br>\n").replace("<br>\r<br>\n", "<br>\r\n")
+
+// Lower-case letters and digits joined by `-`: `Hello, World!` is
+// `hello-world`. Accented Latin letters lose their accents.
+pub fun slug(s: String): String {
+    let sb = StringBuilder()
+    var dash = false
+    for c in s.lower().chars() {
+        let plain = unaccent(c)
+        if (plain >= 'a' and plain <= 'z') or (plain >= '0' and plain <= '9') {
+            if dash and sb.byteCount > 0 {
+                sb.append("-")
+            }
+            dash = false
+            sb.appendChar(plain)
+        } else {
+            dash = true
+        }
+    }
+    return sb.build()
+}
+
+const ACCENTED: String = "àáâãäåçèéêëìíîïñòóôõöùúûüýÿœæ"
+const PLAIN: String = "aaaaaaceeeeiiiinooooouuuuyyoa"
+
+fun unaccent(c: Char): Char {
+    if Int(c) < 128 {
+        return c
+    }
+    var i = 0
+    for a in ACCENTED.chars() {
+        if a == c {
+            return PLAIN.chars().toList()[i]
+        }
+        i += 1
+    }
+    return c
 }
 
 // `<`, `>`, `&`, `"` and `'` as HTML entities.
@@ -1070,15 +1512,68 @@ fun jsonString(s: String, sb: StringBuilder) {
     sb.append("\"")
 }
 
-internal fun timeCall(it: Interp, name: String): Result<ScriptValue, Halt> {
+internal fun timeCall(it: Interp, name: String, args: List<ScriptValue>): Result<ScriptValue, Halt> {
     // Without the clock, a run sees the same instant every time.
     let now = if it.cfg.allow.clock { Instant.now() } else { Instant(0) }
     match name {
         "nowMillis" -> return Ok(ScriptValue.Integer(now.nanos / 1000000))
         "nowIso"    -> return Ok(ScriptValue.Str("$now"))
         "today"     -> return Ok(ScriptValue.Str("$now".take(10)))
+        "format"    -> {
+            // `time.format(millis, "dd/MM/yyyy HH:mm", "Europe/Paris")`; the
+            // zone is UTC when left out.
+            if args.count < 2 or args.count > 3 {
+                return Err(it.bug("`time.format` takes 2 or 3 arguments, not ${args.count}"))
+            }
+            let ms = intArg(it, args[0], "the time in milliseconds")?
+            let pattern = strArg(it, args[1], "the pattern")?
+            let zone = zoneArg(it, args, 2)?
+            let instant = Instant(ms * 1000000)
+            let out = catchFailure<String> { ZonedDateTime.of(instant, zone).format(pattern) }
+            return match out {
+                Ok(t)  -> charged(it, t)
+                Err(f) -> Err(it.bug("`time.format`: ${f.message}"))
+            }
+        }
+        "parse"     -> {
+            // The milliseconds of `text` read with `pattern`, or null.
+            if args.count < 2 or args.count > 3 {
+                return Err(it.bug("`time.parse` takes 2 or 3 arguments, not ${args.count}"))
+            }
+            let text = strArg(it, args[0], "the text")?
+            let pattern = strArg(it, args[1], "the pattern")?
+            let zone = zoneArg(it, args, 2)?
+            let out = catchFailure<Int?> { parseMillis(text, pattern, zone) }
+            return match out {
+                Ok(ms) -> Ok(if ms == null { NULL } else { ScriptValue.Integer(ms) })
+                Err(f) -> Err(it.bug("`time.parse`: ${f.message}"))
+            }
+        }
         else        -> return Err(it.bug("`time` has no function `$name`"))
     }
+}
+
+fun zoneArg(it: Interp, args: List<ScriptValue>, at: Int): Result<TimeZone, Halt> {
+    if args.count <= at {
+        return Ok(TimeZone.of("UTC") ?? fail("no UTC zone"))
+    }
+    let id = strArg(it, args[at], "the time zone")?
+    return Ok(TimeZone.of(id) ?? return Err(it.bug("`$id` is not a time zone (write one such as `Europe/Paris` or `UTC`)")))
+}
+
+// A text with a zone or offset in it is read as it says; one without is
+// read in `zone`; a date alone is its midnight.
+fun parseMillis(text: String, pattern: String, zone: TimeZone): Int? {
+    let z = ZonedDateTime.parse(text, pattern)
+    if z != null {
+        return z.toInstant().nanos / 1000000
+    }
+    let dt = DateTime.parse(text, pattern)
+    if dt != null {
+        return dt.atZone(zone.id).toInstant().nanos / 1000000
+    }
+    let d = Date.parse(text, pattern) ?? return null
+    return d.atTime(Time.ofNanoOfDay(0)).atZone(zone.id).toInstant().nanos / 1000000
 }
 
 // ---- Files, inside the folders the host granted ----

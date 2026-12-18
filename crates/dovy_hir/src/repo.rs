@@ -563,9 +563,11 @@ fn closest_field(word: &str, fields: &[Field]) -> Option<String> {
 fn unknown_field(name: &str, rest: &str, row: &str, fields: &[Field]) -> String {
     // The field asked for runs to the next `And`, `Or` or operator.
     let mut end = rest.len();
+    // Past the first character, which may take several bytes (`r²`).
+    let skip = rest.chars().next().map_or(0, char::len_utf8);
     for cut in ["And", "Or", "OrderBy"].iter().chain(OPERATORS.iter().filter(|o| !o.is_empty())) {
-        if let Some(i) = rest[1.min(rest.len())..].find(cut) {
-            end = end.min(i + 1);
+        if let Some(i) = rest[skip..].find(cut) {
+            end = end.min(i + skip);
         }
     }
     let word = &rest[..end];

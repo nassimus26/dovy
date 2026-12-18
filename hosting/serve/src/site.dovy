@@ -16,6 +16,7 @@ import time
 import time.{Instant}
 import toml
 import crypto
+import os
 import script
 import script.{ScriptHost, Script, ScriptValue, ScriptError, Allow, Limits, FileGrant, RunState, FailureKind, LimitKind}
 
@@ -50,7 +51,17 @@ pub value SiteConfig(
     pub playground: PlaygroundConfig = PlaygroundConfig(),
     // `[mail]`: how pages send mail (`page.mail`); none by default.
     pub mail: MailSettings? = null,
+    // `[database]`: the MySQL or MariaDB database pages query (`page.query`).
+    pub database: DatabaseSettings? = null,
 )
+
+// Files a server runs or reads, never sent as they are.
+const SOURCE_EXTENSIONS: List<String> = [".dovy", ".php", ".phtml", ".php3", ".php4", ".php5", ".php7", ".phps", ".inc", ".ini", ".env", ".htpasswd", ".sql", ".bak", ".swp"]
+
+internal fun sourceFile(path: String): Bool {
+    let lower = path.lower()
+    return SOURCE_EXTENSIONS.any({ lower.endsWith(it) }) or lower.endsWith("~")
+}
 
 // The value of `key` in a TOML table, or null.
 fun member(t: JsonValue?, key: String): JsonValue? = t?.get(key)
@@ -153,7 +164,26 @@ pub fun loadConfig(dir: String, max: SiteConfig): Result<SiteConfig, String> {
     }
     c = c.copy(playground = playgroundOf(member(doc, "playground"))?)
     c = c.copy(mail = mailOf(member(doc, "mail"))?)
+    c = c.copy(database = databaseOf(member(doc, "database"))?)
     return Ok(c.copy(log = logsOf(dir, max, member(doc, "log"))?))
+}
+
+// `[database]`: where the site's database is. The password may stay out
+// of the file, in an environment variable the host sets.
+fun databaseOf(t: JsonValue?): Result<DatabaseSettings?, String> {
+    if t == null {
+        return Ok(null)
+    }
+    let url = strOf(member(t, "url")) ?? return Err("site.toml: [database] needs a `url`, such as \"mysql://user@host:3306/name\"")
+    if not (url.startsWith("mysql://") or url.startsWith("mariadb://")) {
+        return Err("site.toml: [database] url starts with mysql:// or mariadb://, not `$url`")
+    }
+    var password = strOf(member(t, "password")) ?? ""
+    let env = strOf(member(t, "password_env"))
+    if env != null {
+        password = os.env(env) ?? return Err("site.toml: [database] password_env names `$env`, which is not set")
+    }
+    return Ok(DatabaseSettings(url, password = password))
 }
 
 // `[mail]`: the SMTP server pages send through, and the sender.
@@ -357,6 +387,7 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         }
         let host = ScriptHost(
             api = pageApi(),
+            apis = [dbApi()],
             allow = Allow(packages = config.packages, files = grants),
             limits = Limits(time = config.time, memory = config.memory, output = config.output, depth = config.depth),
             root = dir,
@@ -457,6 +488,9 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
             ["index.dovy"]
         } else if path.endsWith(".dovy") {
             [path]
+        } else if path.endsWith(".php") {
+            // A site moved from PHP keeps its addresses: `x.php` runs `x.dovy`.
+            [path.dropLast(4) + ".dovy"]
         } else {
             ["$path.dovy", "$path/index.dovy"]
         }
@@ -468,7 +502,9 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
                 return runPage(c, r)
             }
         }
-        if path.endsWith(".dovy") {
+        // Source files are never sent: a page's code, and PHP's, which
+        // may hold passwords.
+        if sourceFile(path) {
             return notFound()
         }
         return staticFile(path, r)
@@ -585,7 +621,12 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         if session != null {
             run.values[SESSION] = session.1
         }
+        let db = config.database
+        if db != null {
+            run.resources[DB_RESOURCE] = PageDatabase(db)
+        }
         let result = script.run([], run)
+        run.closeResources()
         cache.leave(result is Ok)
         if uploadDir != "" {
             _ = fs.removeAll(uploadDir)

@@ -1,0 +1,235 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The site's database for pages (`[database]` in site.toml): MySQL or
+// MariaDB, the databases shared hosting gives next to PHP, through the
+// driver written in Dovy. One connection per request, opened on the
+// page's first query and closed when the request ends. Every value goes
+// to the server as a parameter of a prepared statement, never inside the
+// SQL text, so a page cannot be injected through what a visitor types.
+
+import mysql
+import sql.{DbError, SqlValue, Rows}
+import script.{RunResource, ScriptApi, ScriptValue, HostCall}
+
+// `[database]`: `url = "mysql://user@host:3306/name"`; the password in
+// `password`, or in the environment variable named by `password_env`.
+pub value DatabaseSettings(
+    pub url: String,
+    @Hidden pub password: String = "",
+)
+
+// The most rows one query may give a page.
+pub const MAX_ROWS: Int = 100000
+
+// What `RunState.resources` keeps under this name.
+pub const DB_RESOURCE: String = "database"
+
+// The request's connection, opened on first use.
+pub class PageDatabase(settings: DatabaseSettings) : RunResource {
+    var connection: mysql.Connection? = null
+    var driver: mysql.MySqlDriver? = null
+    pub var lastId: Int? = null
+    var inTransaction = false
+
+    pub fun open(): Result<mysql.MySqlDriver, String> {
+        let d = driver
+        if d != null {
+            return Ok(d)
+        }
+        var cfg = match mysql.Config.url(settings.url) {
+            Ok(c)  -> c
+            Err(e) -> return Err("site.toml: [database] url: ${e.detail}")
+        }
+        if settings.password != "" {
+            cfg = cfg.copy(password = settings.password)
+        }
+        let c = match mysql.Connection.open(cfg) {
+            Ok(c)  -> c
+            Err(e) -> return Err("cannot reach the database: ${e.detail}")
+        }
+        connection = c
+        let made = mysql.MySqlDriver(c)
+        driver = made
+        return Ok(made)
+    }
+
+    pub fun begin(): Result<Unit, String> {
+        if inTransaction {
+            return Err("a transaction is already open: `commit` or `rollback` it first")
+        }
+        run("start transaction")?
+        inTransaction = true
+        return Ok(())
+    }
+
+    pub fun end(commit: Bool): Result<Unit, String> {
+        if not inTransaction {
+            return Err("no transaction is open: call `page.begin()` first")
+        }
+        inTransaction = false
+        run(if commit { "commit" } else { "rollback" })?
+        return Ok(())
+    }
+
+    fun run(text: String): Result<Unit, String> {
+        match (open()?).execute(text, []) {
+            Ok(_)  -> return Ok(())
+            Err(e) -> return Err(e.detail)
+        }
+    }
+
+    // A transaction the page left open is rolled back, as PHP's PDO does.
+    pub fun close() {
+        let c = connection ?? return
+        if inTransaction {
+            _ = driver?.execute("rollback", [])
+            inTransaction = false
+        }
+        c.close()
+        connection = null
+        driver = null
+    }
+}
+
+// The request's database, or why there is none.
+internal fun pageDatabase(call: HostCall): Result<PageDatabase, String> {
+    let r = call.run.resources[DB_RESOURCE] ?? return Err("the site has no database: add `[database]` with its `url` to site.toml")
+    return Ok((r as? PageDatabase) ?? return Err("the site's database is not available"))
+}
+
+// A script value as a parameter: null, Bool, Int, number, String, or a
+// list of them for `in (?)`.
+fun sqlParam(v: ScriptValue): Result<SqlValue, String> = match v {
+    ScriptValue.Null       -> Ok(SqlValue.Null)
+    ScriptValue.Bool(b)    -> Ok(SqlValue.Boolean(b))
+    ScriptValue.Integer(n) -> Ok(SqlValue.Integer(n))
+    ScriptValue.Number(x)  -> Ok(SqlValue.Real(x))
+    ScriptValue.Str(s)     -> Ok(SqlValue.Text(s))
+    ScriptValue.ListOf(_)  -> {
+        var items: List<SqlValue> = []
+        for item in v.asList() ?? [] {
+            items.add(sqlParam(item)?)
+        }
+        Ok(SqlValue.Many(items))
+    }
+    else                   -> Err("a query parameter is null, a Bool, an Int, a number, a String or a list of them")
+}
+
+fun sqlParams(call: HostCall, at: Int): Result<List<SqlValue>, String> {
+    var out: List<SqlValue> = []
+    let given = if at < call.args.count { call.args[at].asList() ?? [] } else { [] }
+    for v in given {
+        out.add(sqlParam(v)?)
+    }
+    return Ok(out)
+}
+
+fun scriptValue(v: SqlValue): ScriptValue = match v {
+    SqlValue.Null       -> ScriptValue.Null
+    SqlValue.Integer(n) -> ScriptValue.int(n)
+    SqlValue.Real(x)    -> ScriptValue.float(x)
+    SqlValue.Text(s)    -> ScriptValue.text(s)
+    SqlValue.Boolean(b) -> ScriptValue.bool(b)
+    SqlValue.Many(_)    -> ScriptValue.Null
+}
+
+fun rowValue(columns: List<String>, row: List<SqlValue>): ScriptValue {
+    var m: Map<String, ScriptValue> = [:]
+    for i in 0..<columns.count {
+        m[columns[i]] = if i < row.count { scriptValue(row[i]) } else { ScriptValue.Null }
+    }
+    return ScriptValue.map(m)
+}
+
+fun dbText(e: DbError): String = e.detail
+
+// The rows of `text` run with the call's parameters.
+pub fun queryRows(call: HostCall): Result<Rows, String> {
+    let db = pageDatabase(call)?
+    let text = call.string(0)?
+    let params = sqlParams(call, 1)?
+    let rows = match (db.open()?).query(text, params) {
+        Ok(r)  -> r
+        Err(e) -> return Err(dbText(e))
+    }
+    if rows.rows.count > MAX_ROWS {
+        return Err("the query gave more than $MAX_ROWS rows: add a `limit`")
+    }
+    return Ok(rows)
+}
+
+pub fun queryAll(call: HostCall): Result<ScriptValue, String> {
+    let rows = queryRows(call)?
+    return Ok(ScriptValue.list(rows.rows.map { rowValue(rows.columns, it) }))
+}
+
+pub fun queryOne(call: HostCall): Result<ScriptValue, String> {
+    let rows = queryRows(call)?
+    if rows.rows.isEmpty {
+        return Ok(ScriptValue.Null)
+    }
+    return Ok(rowValue(rows.columns, rows.rows[0]))
+}
+
+pub fun queryValue(call: HostCall): Result<ScriptValue, String> {
+    let rows = queryRows(call)?
+    if rows.rows.isEmpty or rows.rows[0].isEmpty {
+        return Ok(ScriptValue.Null)
+    }
+    return Ok(scriptValue(rows.rows[0][0]))
+}
+
+// Runs a statement that gives no rows; the number of rows it changed.
+pub fun executeStatement(call: HostCall): Result<Int, String> {
+    let db = pageDatabase(call)?
+    let text = call.string(0)?
+    let params = sqlParams(call, 1)?
+    match (db.open()?).execute(text, params) {
+        Ok(done) -> {
+            db.lastId = done.lastId
+            return Ok(done.rows)
+        }
+        Err(e)   -> return Err(dbText(e))
+    }
+}
+
+// The `db` API pages import (`import db`), version 1: the site's
+// database. Values go as parameters (`?` in the SQL), never inside the
+// text.
+pub fun dbApi(): ScriptApi = ScriptApi("db", version = 1)
+    .function("query", ["sql: String", "params: List<Any?>"], "List<Map<String, Any?>>") { call -> queryAll(call) }
+    .function("queryOne", ["sql: String", "params: List<Any?>"], "Map<String, Any?>?") { call -> queryOne(call) }
+    .function("queryValue", ["sql: String", "params: List<Any?>"], "Any?") { call -> queryValue(call) }
+    .function("execute", ["sql: String", "params: List<Any?>"], "Int") { call -> Ok(ScriptValue.int(executeStatement(call)?)) }
+// As `execute`, but a statement the database refuses (a duplicate key, a
+// constraint) gives `Err(reason)` to the page instead of stopping it.
+    .function("tryExecute", ["sql: String", "params: List<Any?>"], "Result<Int, String>") { call ->
+        match executeStatement(call) {
+            Ok(n)  -> Ok(ScriptValue.ok(ScriptValue.int(n)))
+            Err(e) -> {
+                // A page without a database stops: that is the site's mistake.
+                if e.startsWith("the site has no database") or e.startsWith("cannot reach") or e.startsWith("site.toml") {
+                    return Err(e)
+                }
+                Ok(ScriptValue.err(ScriptValue.text(e)))
+            }
+        }
+    }
+    .function("lastInsertId", [], "Int?") { call ->
+        let db = pageDatabase(call)?
+        let id = db.lastId
+        Ok(if id == null { ScriptValue.Null } else { ScriptValue.int(id) })
+    }
+    .function("begin", []) { call ->
+        (pageDatabase(call)?).begin()?
+        Ok(ScriptValue.Null)
+    }
+    .function("commit", []) { call ->
+        (pageDatabase(call)?).end(true)?
+        Ok(ScriptValue.Null)
+    }
+    .function("rollback", []) { call ->
+        (pageDatabase(call)?).end(false)?
+        Ok(ScriptValue.Null)
+    }

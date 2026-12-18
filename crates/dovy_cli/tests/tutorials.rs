@@ -958,6 +958,7 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
             "22-thread-safe-collections",
             "10-web-services",
             "26-scripting-and-hosting",
+            "27-moving-from-php",
             "11-application-services",
             "12-data-and-repositories",
             "13-ai-and-numbers",

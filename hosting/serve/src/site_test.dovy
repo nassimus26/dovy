@@ -243,3 +243,151 @@ test "file uploads are saved only into writable folders" {
     assert (fs.list(fs.join(dir, ".uploads")).ok() ?? []).isEmpty
     _ = fs.removeAll(dir)
 }
+
+// Runs against a real MySQL or MariaDB named by DOVY_SERVE_MYSQL_URL
+// (`mysql://user:password@127.0.0.1:3306/name`); passes without one.
+test "pages query the site's MySQL database" {
+    let url = os.env("DOVY_SERVE_MYSQL_URL") ?? ""
+    if url != "" {
+        mysqlPages(url)
+    }
+}
+
+fun mysqlPages(url: String) {
+    let dir = tempSite("mysql")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[site]\ndebug = true\n\n[database]\nurl = \"$url\"\n")
+    _ = fs.writeText(fs.join(dir, "setup.dovy"), """
+        import page
+        import db
+        _ = db.execute("drop table if exists notes", [])
+        _ = db.execute("create table notes (id int auto_increment primary key, title varchar(100) unique, stars int)", [])
+        print("ok")
+        """)
+    _ = fs.writeText(fs.join(dir, "add.dovy"), """
+        import page
+        import db
+        let n = db.tryExecute("insert into notes (title, stars) values (?, ?)", [page.param("t") ?? "", 3])
+        match n {
+            Ok(rows) -> print("added \${rows} as \${db.lastInsertId()}")
+            Err(e)   -> print("refused: \${e.contains("Duplicate")}")
+        }
+        """)
+    _ = fs.writeText(fs.join(dir, "list.dovy"), """
+        import page
+        import db
+        for row in db.query("select id, title, stars from notes where stars > ? order by id", [0]) {
+            print("\${row["id"]} \${page.escape(row["title"] ?? "")}")
+        }
+        print(db.queryValue("select count(*) from notes", []))
+        print(db.queryOne("select title from notes where id = ?", [999]))
+        print(db.query("select title from notes where id in (?)", [[1, 2]]).count)
+        """)
+    _ = fs.writeText(fs.join(dir, "tx.dovy"), """
+        import page
+        import db
+        db.begin()
+        _ = db.execute("update notes set stars = 0", [])
+        db.rollback()
+        db.begin()
+        _ = db.execute("delete from notes", [])
+        print(db.queryValue("select sum(stars) from notes where 1 = ?", [1]))
+        """)
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/setup")) == "ok\n"
+    assert bodyOf(get(site, "/add", "t=first")) == "added 1 as 1\n"
+    assert bodyOf(get(site, "/add", "t=%3Cb%3E%27%3B%20drop%20table%20notes%3B%20--")) == "added 1 as 2\n"
+    assert bodyOf(get(site, "/add", "t=first")) == "refused: true\n"
+    assert bodyOf(get(site, "/list")) == "1 first\n2 &lt;b&gt;&#39;; drop table notes; --\n2\nnull\n2\n"
+    // A transaction the page leaves open is rolled back at the end.
+    assert bodyOf(get(site, "/tx")) == "null\n"
+    assert bodyOf(get(site, "/list")).endsWith("\n2\nnull\n2\n")
+    _ = fs.removeAll(dir)
+}
+
+test "a page without a database is told how to add one" {
+    let dir = tempSite("nodb")
+    _ = fs.writeText(fs.join(dir, "q.dovy"), "import db\nprint(db.query(\"select 1\", []))")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let r = get(site, "/q")
+    assert r.status == 500
+    assert bodyOf(r).contains("add `[database]`")
+    _ = fs.removeAll(dir)
+}
+
+test "PHP sources are never sent, and old .php addresses run the Dovy page" {
+    let dir = tempSite("php")
+    _ = fs.writeText(fs.join(dir, "config.php"), "<?php \$password = 'secret';")
+    _ = fs.writeText(fs.join(dir, "config.inc"), "secret")
+    _ = fs.writeText(fs.join(dir, "guest.php"), "<?php echo 'php';")
+    _ = fs.writeText(fs.join(dir, "guest.dovy"), "print(\"dovy\")")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert get(site, "/config.php").status == 404
+    assert get(site, "/config.inc").status == 404
+    assert bodyOf(get(site, "/guest.php")) == "dovy\n"
+    _ = fs.removeAll(dir)
+}
+
+test "a PHP site converted to Dovy pages runs as it did" {
+    let dir = tempSite("from-php")
+    _ = fs.createDir(fs.join(dir, "inc"), parents = true)
+    _ = fs.writeText(fs.join(dir, "inc/head.php"), "<title><?= htmlspecialchars(\$title ?? 'Home') ?></title>\n")
+    _ = fs.writeText(fs.join(dir, "inc/lib.php"), """
+        <?php
+        function price(float \$x, string \$cur = 'EUR'): string {
+            return sprintf('%.2f %s', \$x, \$cur);
+        }
+        """)
+    _ = fs.writeText(fs.join(dir, "shop.php"), """
+        <?php
+        session_start();
+        require 'inc/lib.php';
+        \$title = "Shop & co";
+        include 'inc/head.php';
+        \$items = ['tea' => 3.5, 'cake' => 4];
+        \$n = \$_SESSION['n'] ?? 0;
+        \$_SESSION['n'] = \$n + 1;
+        \$who = isset(\$_GET['who']) ? trim(\$_GET['who']) : 'guest';
+        if (\$who === '') {
+            \$who = 'guest';
+        }
+        ?>
+        <h1>Hi <?= htmlspecialchars(\$who) ?> (<?= \$n ?>)</h1>
+        <ul>
+        <?php foreach (\$items as \$name => \$p): ?>
+          <li><?= ucfirst(\$name) ?>: <?= price(\$p) ?></li>
+        <?php endforeach; ?>
+        </ul>
+        <?php
+        \$total = 0;
+        foreach (\$items as \$p) {
+            \$total += \$p;
+        }
+        switch (count(\$items)) {
+            case 0:
+                echo "empty";
+                break;
+            default:
+                echo "<p>" . count(\$items) . " items, " . number_format(\$total, 2) . "</p>\\n";
+        }
+        echo date('Y-m-d', 0), "\\n";
+        if (strpos(\$who, 'a') !== false) {
+            echo "has an a\\n";
+        }
+        """)
+    let report = convertPhpTree(dir).ok() ?? fail("convert")
+    assert report.written.count == 3
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let r = site.handle(PageRequest("GET", "/shop.php", "who=%3Cada%3E"))
+    assert r.status == 200
+    assert bodyOf(r) == "<title>Shop &amp; co</title>\n<h1>Hi &lt;ada&gt; (0)</h1>\n<ul>\n  <li>Tea: 3.50 EUR</li>\n  <li>Cake: 4.00 EUR</li>\n</ul>\n<p>2 items, 7.50</p>\n1970-01-01\nhas an a\n"
+    _ = fs.removeAll(dir)
+}
+
+test "SQL built from values becomes a query with parameters" {
+    let php = "<?php\n\$r = mysqli_query(\$c, \"SELECT * FROM posts WHERE id = \$id AND title LIKE '%{\$_GET['t']}%' AND author = '\" . \$_GET['a'] . \"'\");\n\$pdo->query(\"SELECT * FROM \$table\");\n"
+    let r = convertPhp(php, "q.php")
+    assert r.dovy.contains("db.query(\"SELECT * FROM posts WHERE id = ? AND title LIKE ? AND author = ?\", [id, \"%\${page.query(\"t\")}%\", page.query(\"a\")])")
+    // A table's name cannot be a parameter: left as it is, and listed.
+    assert r.notes.count == 1
+    assert r.dovy.contains("TODO(php): this SQL is built from values")
+}

@@ -57,6 +57,10 @@ name     = "kafka"
 source   = "path+packages/kafka"
 
 [[package]]
+name     = "mysql"
+source   = "path+db-drivers/mysql"
+
+[[package]]
 name     = "postgres"
 source   = "path+db-drivers/postgres"
 
