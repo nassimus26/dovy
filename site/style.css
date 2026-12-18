@@ -575,3 +575,4 @@ details.vs-more[open]>summary::before{content:"▾ "}
 .script-panel { margin-top: 22px; max-width: 600px; padding: 14px 18px; border: 1px solid var(--line); border-left: 3px solid var(--cyan); border-radius: 10px; background: var(--surface); }
 .script-panel p { margin: 0; font-size: .95rem; line-height: 1.6; color: var(--ink-2); }
 .script-panel strong { color: var(--ink); }
+.script-panel .script-php { margin-top: 8px; font-weight: 600; }
