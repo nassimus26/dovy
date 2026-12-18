@@ -526,3 +526,8 @@ details.deep>summary::-webkit-details-marker{display:none}
 details.deep>summary::before{content:"▸ "}
 details.deep[open]>summary::before{content:"▾ "}
 details.deep.status>summary{font-weight:500;font-size:.92em}
+details.vs-more{margin-top:14px}
+details.vs-more>summary{cursor:pointer;color:var(--cyan-deep);font-weight:600;list-style:none}
+details.vs-more>summary::-webkit-details-marker{display:none}
+details.vs-more>summary::before{content:"▸ "}
+details.vs-more[open]>summary::before{content:"▾ "}
