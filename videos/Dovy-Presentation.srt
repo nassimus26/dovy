@@ -211,22 +211,39 @@ And dovy doc draws the map: who publishes
 what, to whom, and who keeps a copy where.
 
 42
-00:03:21,950 --> 00:03:32,532
-Every Dovy program builds into one static
-file. It runs on Alpine, or in an empty
-container. Dovy-DB, Dovy-Cache and
+00:03:21,950 --> 00:03:35,355
+Dovy and every program it builds are one
+static file. They run on Alpine, the
+smallest Linux image, or in a completely
+empty container. Dovy-DB, Dovy-Cache and
 Dovy-Stream run the same way.
 
 43
-00:03:33,782 --> 00:03:45,191
-The same language also runs as scripts:
-any Dovy program can load the rules and
+00:03:36,605 --> 00:04:04,300
+There is no virtual machine and no runtime
+to install. A small Dovy web service ships
+as a twelve megabyte file, against
+eighty-one for Java and its runtime. It
+answers its first request in about nine
+milliseconds, where Java takes about two
+hundred thirty, and it uses about five
+megabytes of memory, against over a
+hundred. It is lighter than a GraalVM
+native image too, which makes it suitable
+for serverless functions, such as AWS
+Lambda.
+
+44
+00:04:05,550 --> 00:04:19,642
+The exact same language, compiled or
+scripted: no second language to learn. Any
+Dovy program can load the rules and
 extensions its users write, checked before
 they run, sandboxed, and limited in time
 and memory.
 
-44
-00:03:46,441 --> 00:04:03,511
+45
+00:04:20,892 --> 00:04:37,962
 On the shared hosting that runs PHP, Dovy
 pages sit next to your HTML. The usual
 ways sites get hacked simply do not work:
@@ -234,60 +251,60 @@ the engine cannot corrupt memory, uploaded
 files never run, and pages cannot run
 commands. dovy.cc runs this way.
 
-45
-00:04:04,761 --> 00:04:13,615
+46
+00:04:39,212 --> 00:04:48,065
 Dovy's cryptography is already
 post-quantum: ML-KEM and ML-DSA, and TLS
 prefers the post-quantum hybrid by
 default.
 
-46
-00:04:14,515 --> 00:04:20,573
+47
+00:04:48,965 --> 00:04:55,023
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
-47
-00:04:21,265 --> 00:04:27,532
+48
+00:04:55,715 --> 00:05:01,982
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
-48
-00:04:28,390 --> 00:04:33,800
+49
+00:05:02,840 --> 00:05:08,250
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
-49
-00:04:34,332 --> 00:04:36,549
+50
+00:05:08,782 --> 00:05:10,999
 AI can write the next thousand lines.
 
-50
-00:04:36,929 --> 00:04:38,911
+51
+00:05:11,379 --> 00:05:13,361
 Your team still owns every one of them.
 
-51
-00:04:39,649 --> 00:04:51,064
+52
+00:05:14,099 --> 00:05:25,514
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
-52
-00:04:52,314 --> 00:05:00,503
+53
+00:05:26,764 --> 00:05:34,954
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
-53
-00:05:01,570 --> 00:05:03,596
+54
+00:05:36,021 --> 00:05:38,047
 Readable code. Native speed.
 
-54
-00:05:03,803 --> 00:05:05,007
+55
+00:05:38,254 --> 00:05:39,457
 Large ecosystem.
 
-55
-00:05:05,796 --> 00:05:06,776
+56
+00:05:40,247 --> 00:05:41,227
 Try Dovy.
 

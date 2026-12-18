@@ -89,36 +89,45 @@ keeps it in sync.
 And a generated map you can zoom and
 explore shows it all.
 
-00:01:35.928 --> 00:01:41.716
-One static file, on Alpine or in an empty
-container. Dovy-DB, Cache and Stream too.
+00:01:35.928 --> 00:01:41.680
+Dovy and all it builds are one static
+file, even on Alpine, the smallest Linux
+image.
 
-00:01:42.966 --> 00:01:46.753
-Dovy also runs as scripts: checked,
-sandboxed, and limited.
+00:01:42.930 --> 00:01:54.172
+No virtual machine to install. It answers
+in nine milliseconds, where Java takes two
+hundred thirty, which makes it suitable
+for serverless functions, such as AWS
+Lambda.
 
-00:01:48.003 --> 00:01:55.245
+00:01:55.422 --> 00:02:00.216
+The exact same language also runs as
+scripts: checked, sandboxed, and limited.
+
+00:02:01.466 --> 00:02:08.709
 Web pages on PHP hosting, without the
 usual hacks: uploads never run, and pages
 cannot run commands.
 
-00:01:56.495 --> 00:01:59.230
+00:02:09.959 --> 00:02:12.694
 Dovy's cryptography is already
 post-quantum.
 
-00:02:00.480 --> 00:02:05.578
+00:02:13.944 --> 00:02:19.042
 Extensive documentation: many tutorials,
 guides, and a full specification.
 
-00:02:06.828 --> 00:02:11.049
+00:02:20.292 --> 00:02:24.513
 Open to contributions. Join the community
 on dovy.cc.
 
-00:02:12.099 --> 00:02:14.126
+00:02:25.563 --> 00:02:27.590
 Readable code. Native speed.
 
-00:02:14.349 --> 00:02:15.553
+00:02:27.813 --> 00:02:29.017
 Large ecosystem.
 
-00:02:16.326 --> 00:02:17.549
+00:02:29.790 --> 00:02:31.013
 Try Dovy.
+
