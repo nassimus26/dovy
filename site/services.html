@@ -87,32 +87,6 @@
         <article><h3>The habits you already have</h3><p>Same annotations, same ideas: <code>@Repository</code>, <code>@Transactional</code>, <code>@Controller</code>, <code>@Component</code>, derived query names, <code>application.yml</code> with profiles. A Spring team reads Dovy services on day one.</p></article>
       </div>
 
-      <h2>The Java stack, and its Dovy equivalent</h2>
-      <table class="vs-table vs-plain">
-        <thead><tr><th>In Java</th><th>In Dovy</th><th>Guide</th></tr></thead>
-        <tbody>
-          <tr><td>Spring dependency injection, <code>@Component</code>, profiles</td><td><code>@Component</code>, <code>@Provides</code>, <code>wire&lt;T&gt;()</code>, wired and checked by the compiler</td><td><a href="docs/11-application-services.html#dependency-injection">Dependency injection</a></td></tr>
-          <tr><td>Spring Boot configuration, <code>application.yml</code>, <code>@ConfigurationProperties</code></td><td><code>config.load&lt;T&gt;()</code> from TOML, YAML, JSON or properties, keys checked in the editor and by the build</td><td><a href="docs/11-application-services.html#configuration">Configuration</a></td></tr>
-          <tr><td>Spring Data JPA repositories, derived queries, <code>@Query</code></td><td><code>@Repository</code> traits: <code>findTop2ByPriorityOrderByIdDesc</code> and SQL checked against the schema</td><td><a href="docs/12-data-and-repositories.html#repositories">Repositories</a></td></tr>
-          <tr><td>Hibernate: relations, <code>@Version</code>, soft deletes, multi-tenancy, converters, auditing, caching</td><td>The same, generated at compile time</td><td><a href="docs/12-data-and-repositories.html#relations-and-optimistic-locking">Relations</a>, <a href="docs/12-data-and-repositories.html#versions-timestamps-soft-deletes-and-tenants">versions and tenants</a>, <a href="docs/12-data-and-repositories.html#converters-encrypted-columns-history-and-caching">converters and history</a></td></tr>
-          <tr><td>JPA Criteria, QueryDSL, jOOQ</td><td>Typed queries written as lambdas, turned into SQL</td><td><a href="docs/12-data-and-repositories.html#typed-queries">Typed queries</a></td></tr>
-          <tr><td><code>@Transactional</code></td><td><code>@Transactional</code>, with propagation, savepoints and read-only</td><td><a href="docs/12-data-and-repositories.html#transactions">Transactions</a></td></tr>
-          <tr><td>Flyway, Liquibase</td><td>Migrations, which the compiler also reads to check your SQL</td><td><a href="docs/12-data-and-repositories.html#migrations">Migrations</a></td></tr>
-          <tr><td>MapStruct</td><td><code>@Mapper</code> traits; a result field nothing fills is a compile error</td><td><a href="docs/12-data-and-repositories.html#mapping-to-dtos">Mapping to DTOs</a></td></tr>
-          <tr><td>Spring MVC and WebFlux controllers</td><td><code>@Controller</code> classes, parameters converted and validated</td><td><a href="docs/10-web-services.html#controllers">Controllers</a></td></tr>
-          <tr><td>OpenFeign, RestTemplate, WebClient</td><td><code>@HttpClient</code> traits</td><td><a href="docs/10-web-services.html#typed-http-clients">HTTP clients</a></td></tr>
-          <tr><td>springdoc OpenAPI, grpc-java, Spring for GraphQL</td><td>OpenAPI generated from controllers, gRPC from <code>.proto</code>, GraphQL from your types</td><td><a href="docs/10-web-services.html#openapi">OpenAPI</a>, <a href="docs/10-web-services.html#grpc">gRPC</a>, <a href="docs/10-web-services.html#graphql">GraphQL</a></td></tr>
-          <tr><td>Bean Validation (Hibernate Validator)</td><td><code>@Length</code>, <code>@Range</code> and the other constraints</td><td><a href="docs/11-application-services.html#validation">Validation</a></td></tr>
-          <tr><td>Jackson</td><td>JSON, YAML, TOML, XML and CSV from your types</td><td><a href="docs/11-application-services.html#serialization-json-yaml-toml-xml-csv">Serialization</a></td></tr>
-          <tr><td>Resilience4j</td><td>Retries, circuit breakers, timeouts, bulkheads, rate limits</td><td><a href="docs/11-application-services.html#resilience">Resilience</a></td></tr>
-          <tr><td><code>@Scheduled</code>, Quartz</td><td>Scheduled jobs and cron expressions</td><td><a href="docs/11-application-services.html#scheduling">Scheduling</a></td></tr>
-          <tr><td>Spring events</td><td>Events</td><td><a href="docs/11-application-services.html#events">Events</a></td></tr>
-          <tr><td>Spring Cache, Caffeine</td><td>Caches</td><td><a href="docs/11-application-services.html#caches">Caches</a></td></tr>
-          <tr><td>SLF4J, Micrometer, OpenTelemetry</td><td>Logs, metrics and traces</td><td><a href="docs/11-application-services.html#logs-metrics-and-traces">Observability</a></td></tr>
-        </tbody>
-      </table>
-      <p>A whole service in one file, with its configuration, an entity, its repository, a DTO mapper and a service the compiler wires, which you can run: <a href="docs/28-services.html">Services: Spring, Hibernate and MapStruct in the language</a>.</p>
-
       <h2>What it looks like</h2>
       <p>A repository, as in Spring Data. There is no implementation to write: the compiler generates <code>TodoRepoImpl</code>, and rejects a method name that does not match the fields of <code>Todo</code>.</p>
 <pre><code class="dovy">@Table("todos")
@@ -145,6 +119,32 @@ shared class TodoApi(repo: any TodoRepo) {
     @Post
     fun add(@Body todo: NewTodo): Result&lt;Created&lt;Todo&gt;&gt; = Ok(Created(repo.insert(Todo(0, todo.title))?))
 }</code></pre>
+
+      <h2>The Java stack, and its Dovy equivalent</h2>
+      <table class="vs-table vs-plain">
+        <thead><tr><th>In Java</th><th>In Dovy</th><th>Guide</th></tr></thead>
+        <tbody>
+          <tr><td>Spring dependency injection, <code>@Component</code>, profiles</td><td><code>@Component</code>, <code>@Provides</code>, <code>wire&lt;T&gt;()</code>, wired and checked by the compiler</td><td><a href="docs/11-application-services.html#dependency-injection">Dependency injection</a></td></tr>
+          <tr><td>Spring Boot configuration, <code>application.yml</code>, <code>@ConfigurationProperties</code></td><td><code>config.load&lt;T&gt;()</code> from TOML, YAML, JSON or properties, keys checked in the editor and by the build</td><td><a href="docs/11-application-services.html#configuration">Configuration</a></td></tr>
+          <tr><td>Spring Data JPA repositories, derived queries, <code>@Query</code></td><td><code>@Repository</code> traits: <code>findTop2ByPriorityOrderByIdDesc</code> and SQL checked against the schema</td><td><a href="docs/12-data-and-repositories.html#repositories">Repositories</a></td></tr>
+          <tr><td>Hibernate: relations, <code>@Version</code>, soft deletes, multi-tenancy, converters, auditing, caching</td><td>The same, generated at compile time</td><td><a href="docs/12-data-and-repositories.html#relations-and-optimistic-locking">Relations</a>, <a href="docs/12-data-and-repositories.html#versions-timestamps-soft-deletes-and-tenants">versions and tenants</a>, <a href="docs/12-data-and-repositories.html#converters-encrypted-columns-history-and-caching">converters and history</a></td></tr>
+          <tr><td>JPA Criteria, QueryDSL, jOOQ</td><td>Typed queries written as lambdas, turned into SQL</td><td><a href="docs/12-data-and-repositories.html#typed-queries">Typed queries</a></td></tr>
+          <tr><td><code>@Transactional</code></td><td><code>@Transactional</code>, with propagation, savepoints and read-only</td><td><a href="docs/12-data-and-repositories.html#transactions">Transactions</a></td></tr>
+          <tr><td>Flyway, Liquibase</td><td>Migrations, which the compiler also reads to check your SQL</td><td><a href="docs/12-data-and-repositories.html#migrations">Migrations</a></td></tr>
+          <tr><td>MapStruct</td><td><code>@Mapper</code> traits; a result field nothing fills is a compile error</td><td><a href="docs/12-data-and-repositories.html#mapping-to-dtos">Mapping to DTOs</a></td></tr>
+          <tr><td>Spring MVC and WebFlux controllers</td><td><code>@Controller</code> classes, parameters converted and validated</td><td><a href="docs/10-web-services.html#controllers">Controllers</a></td></tr>
+          <tr><td>OpenFeign, RestTemplate, WebClient</td><td><code>@HttpClient</code> traits</td><td><a href="docs/10-web-services.html#typed-http-clients">HTTP clients</a></td></tr>
+          <tr><td>springdoc OpenAPI, grpc-java, Spring for GraphQL</td><td>OpenAPI generated from controllers, gRPC from <code>.proto</code>, GraphQL from your types</td><td><a href="docs/10-web-services.html#openapi">OpenAPI</a>, <a href="docs/10-web-services.html#grpc">gRPC</a>, <a href="docs/10-web-services.html#graphql">GraphQL</a></td></tr>
+          <tr><td>Bean Validation (Hibernate Validator)</td><td><code>@Length</code>, <code>@Range</code> and the other constraints</td><td><a href="docs/11-application-services.html#validation">Validation</a></td></tr>
+          <tr><td>Jackson</td><td>JSON, YAML, TOML, XML and CSV from your types</td><td><a href="docs/11-application-services.html#serialization-json-yaml-toml-xml-csv">Serialization</a></td></tr>
+          <tr><td>Resilience4j</td><td>Retries, circuit breakers, timeouts, bulkheads, rate limits</td><td><a href="docs/11-application-services.html#resilience">Resilience</a></td></tr>
+          <tr><td><code>@Scheduled</code>, Quartz</td><td>Scheduled jobs and cron expressions</td><td><a href="docs/11-application-services.html#scheduling">Scheduling</a></td></tr>
+          <tr><td>Spring events</td><td>Events</td><td><a href="docs/11-application-services.html#events">Events</a></td></tr>
+          <tr><td>Spring Cache, Caffeine</td><td>Caches</td><td><a href="docs/11-application-services.html#caches">Caches</a></td></tr>
+          <tr><td>SLF4J, Micrometer, OpenTelemetry</td><td>Logs, metrics and traces</td><td><a href="docs/11-application-services.html#logs-metrics-and-traces">Observability</a></td></tr>
+        </tbody>
+      </table>
+      <p>A whole service in one file, with its configuration, an entity, its repository, a DTO mapper and a service the compiler wires, which you can run: <a href="docs/28-services.html">Services: Spring, Hibernate and MapStruct in the language</a>.</p>
 
       <h2>Read more</h2>
       <p><a href="docs/10-web-services.html">Web services and HTTP</a> · <a href="docs/11-application-services.html">Application services</a> · <a href="docs/12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a> · <a href="tutorials/index.html">Tutorials</a></p>
