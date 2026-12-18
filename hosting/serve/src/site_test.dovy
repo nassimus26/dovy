@@ -165,3 +165,81 @@ test "the snippets of a web site the playground runs" {
     let html = "<pre><code class=\"dovy\">print(1 &lt; 2)</code></pre><pre><code class=\"dovy\">class A()</code></pre>"
     assert dovyBlocks(html) == ["print(1 < 2)", "class A()"]
 }
+
+fun sessionCookie(r: PageResponse): String? {
+    let c = r.header("Set-Cookie") ?? return null
+    let semi = c.indexOf(";") ?? return null
+    return c.__slice(0, semi.byte)
+}
+
+fun phpSite(name: String): String {
+    let dir = tempSite(name)
+    _ = fs.createDir(fs.join(dir, "parts"), parents = true)
+    _ = fs.writeText(fs.join(dir, "parts/layout.dovy"), "const SITE = \"Shop\"\nfun header(title: String) {\n    print(\"<h1>\${SITE}: \${title}</h1>\")\n}\n")
+    _ = fs.writeText(fs.join(dir, "blog/post.dovy"), "import \"../parts/layout.dovy\"\nheader(\"Post\")\n")
+    _ = fs.writeText(fs.join(dir, "bad-import.dovy"), "import \"../../etc/x.dovy\"\nprint(1)\n")
+    _ = fs.writeText(fs.join(dir, "login.dovy"), "import page\npage.setSession(\"user\", \"ada\")\npage.setSession(\"visits\", 3)\npage.setSession(\"tags\", [\"a\", \"b\"])\npage.renewSession()\npage.flash(\"note\", \"Welcome\")\nprint(page.csrfToken().byteCount)\n")
+    _ = fs.writeText(fs.join(dir, "me.dovy"), "import page\nprint([page.session(\"user\"), page.session(\"visits\"), page.session(\"tags\"), page.takeFlash(\"note\"), page.takeFlash(\"note\")])\n")
+    _ = fs.writeText(fs.join(dir, "form.dovy"), "import page\nprint(page.checkCsrf())\nprint(page.formAll(\"tag\"))\n")
+    _ = fs.writeText(fs.join(dir, "pw.dovy"), "import page\nlet h = page.hashPassword(\"s3cret\")\nprint([page.verifyPassword(\"s3cret\", h), page.verifyPassword(\"wrong\", h), page.verifyPassword(\"s3cret\", \"junk\")])\n")
+    _ = fs.writeText(fs.join(dir, "up.dovy"), "import page\nlet u = page.upload(\"photo\") ?? return\nprint(u)\nprint(page.form(\"title\"))\npage.saveUpload(\"photo\", \"data/photos/\${page.safeFileName(\"../x y.png\")}\")\nprint(\"saved\")\n")
+    _ = fs.writeText(fs.join(dir, "up-bad.dovy"), "import page\npage.saveUpload(\"photo\", \"photos/x.png\")\n")
+    return dir
+}
+
+test "pages import other files of the site" {
+    let dir = phpSite("import")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/blog/post")) == "<h1>Shop: Post</h1>\n"
+    // An edited imported file reloads the page that imports it.
+    sleep(20ms)
+    _ = fs.writeText(fs.join(dir, "parts/layout.dovy"), "const SITE = \"Store\"\nfun header(title: String) {\n    print(\"<h1>\${SITE}: \${title}</h1>\")\n}\n")
+    assert bodyOf(get(site, "/blog/post")) == "<h1>Store: Post</h1>\n"
+    assert get(site, "/bad-import").status == 500
+    _ = fs.removeAll(dir)
+}
+
+test "sessions keep typed values, renew their id, flash and CSRF" {
+    let dir = phpSite("session")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let first = get(site, "/login")
+    assert bodyOf(first) == "48\n"
+    let cookie = sessionCookie(first) ?? fail("no session cookie")
+    let me = site.handle(PageRequest("GET", "/me", "", [("Cookie", cookie)]))
+    assert bodyOf(me) == "[ada, 3, [a, b], Welcome, null]\n"
+    // Renewing again gives a new id and forgets the old one.
+    let again = site.handle(PageRequest("GET", "/login", "", [("Cookie", cookie)]))
+    let cookie2 = sessionCookie(again) ?? fail("no new cookie")
+    assert cookie2 != cookie
+    assert bodyOf(site.handle(PageRequest("GET", "/me", "", [("Cookie", cookie)]))) == "[null, null, null, null, null]\n"
+    // CSRF: the token in the session must come back with the form.
+    let token = fs.readText(fs.join(dir, ".sessions/${cookie2.drop(11)}.json")).ok() ?? fail("session file")
+    let at = token.indexOf("\"_csrf\":\"") ?? fail("no token")
+    let t = token.__slice(at.byte + 9, at.byte + 9 + 48)
+    let form = [("Cookie", cookie2), ("Content-Type", "application/x-www-form-urlencoded")]
+    assert bodyOf(site.handle(PageRequest("POST", "/form", "", form, "_csrf=$t&tag[]=a&tag[]=b".bytes()))) == "true\n[a, b]\n"
+    assert bodyOf(site.handle(PageRequest("POST", "/form", "", form, "_csrf=nope&tag=x".bytes()))) == "false\n[x]\n"
+    _ = fs.removeAll(dir)
+}
+
+test "password hashes" {
+    let dir = phpSite("pw")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/pw")) == "[true, false, false]\n"
+    _ = fs.removeAll(dir)
+}
+
+test "file uploads are saved only into writable folders" {
+    let dir = phpSite("upload")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let body = "--XyZ\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nMy cat\r\n--XyZ\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"cat.png\"\r\nContent-Type: image/png\r\n\r\n\u{1}PNG\r\n--XyZ--\r\n"
+    let headers = [("Content-Type", "multipart/form-data; boundary=XyZ")]
+    let r = site.handle(PageRequest("POST", "/up", "", headers, body.bytes()))
+    assert bodyOf(r) == "[field: photo, name: cat.png, type: image/png, size: 4]\nMy cat\nsaved\n"
+    assert fs.readText(fs.join(dir, "data/photos/.._x_y.png")).ok() == null
+    assert fs.readText(fs.join(dir, "data/photos/_x_y.png")).ok() == "\u{1}PNG"
+    // Outside data/: refused; and nothing is left in the upload folder.
+    assert site.handle(PageRequest("POST", "/up-bad", "", headers, body.bytes())).status == 500
+    assert (fs.list(fs.join(dir, ".uploads")).ok() ?? []).isEmpty
+    _ = fs.removeAll(dir)
+}

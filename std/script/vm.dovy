@@ -68,7 +68,16 @@ internal fun withDecl(c: Code, d: Node, lambda: Bool): Code {
     if lambda or rt.name == "Unit" {
         rt = NO_TYPE
     }
-    return c.copy(nparams = d.slot, ncells = d.ival, name = d.name, line = d.line, pkinds = pk, ptypes = pt, rkind = kindOf(rt), rtype = rt)
+    return c.copy(
+        nparams = d.slot,
+        ncells = d.ival,
+        name = d.name,
+        line = d.line,
+        pkinds = pk,
+        ptypes = pt,
+        rkind = kindOf(rt),
+        rtype = rt,
+    )
 }
 
 // The operations, each followed by its operands.

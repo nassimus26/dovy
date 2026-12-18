@@ -1653,7 +1653,7 @@ that compares their dumps.
    `dovy` with cargo first since std is embedded in the binary). Pilot live on dovy.cc's OVH hosting:
    `hosting/serve/demo` is uploaded to www/demo by
    `.github/workflows/pilot-serve.yml` (push to main touching hosting/serve or std/script), with the
-   static dovy-serve as CGI (`Options -MultiViews` needed on OVH; CGI costs
+   static dovy-serve as CGI (`Options -MultiViews` needed on OVH; on OVH
    a request costs PHP ~96 ms vs Dovy ~134 ms TTFB; a one-line shell CGI probe at demo/probe/cgi/sh.cgi costs the same ~127 ms, so the gap is OVH starting CGI processes; OVH has no mod_fcgid for uploaded programs, probed 18 Dec). Logs (`[log]`, `--access-log`), the
    playground (`[playground]`, dovy.cc/playground.html) and Run buttons on the
    site's Dovy blocks (common.js reads `site/run-snippets.json`; regenerate

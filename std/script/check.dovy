@@ -46,17 +46,18 @@ internal fun checkProgram(prog: Program, cfg: HostConfig): List<Diagnostic> {
         out.add(Diagnostic(name, imp.line, "the package `${imp.name}` is not available to this script$why${if why == "" { allowedHint(cfg) } else { "" }}"))
     }
     for u in prog.uses {
+        let at = if u.file == "" { name } else { u.file }
         if u.member != "" {
             let full = imported[u.name] ?? u.name
             let api = cfg.apis[full]
             if api != null {
                 let f = api.functions[u.member]
                 if f == null {
-                    out.add(Diagnostic(name, u.line, "`${u.name}` has no function `${u.member}`${closest(api.functions.keys, u.member)}"))
+                    out.add(Diagnostic(at, u.line, "`${u.name}` has no function `${u.member}`${closest(api.functions.keys, u.member)}"))
                 } else if u.args == -1 {
-                    out.add(Diagnostic(name, u.line, "`${u.name}.${u.member}` is a function: call it with parentheses"))
+                    out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` is a function: call it with parentheses"))
                 } else if u.args != f.types.count {
-                    out.add(Diagnostic(name, u.line, "`${u.name}.${u.member}` takes ${plural(f.types.count, "argument")}, not ${u.args}"))
+                    out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` takes ${plural(f.types.count, "argument")}, not ${u.args}"))
                 }
                 continue
             }
@@ -64,13 +65,13 @@ internal fun checkProgram(prog: Program, cfg: HostConfig): List<Diagnostic> {
             if members != null {
                 let arity = members[u.member]
                 if arity == null {
-                    out.add(Diagnostic(name, u.line, "`${u.name}` has no member `${u.member}` in scripts${closest(members.keys, u.member)}"))
+                    out.add(Diagnostic(at, u.line, "`${u.name}` has no member `${u.member}` in scripts${closest(members.keys, u.member)}"))
                 } else if arity == -1 and u.args != -1 {
-                    out.add(Diagnostic(name, u.line, "`${u.name}.${u.member}` is a constant, not a function"))
+                    out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` is a constant, not a function"))
                 } else if arity >= 0 and u.args == -1 {
-                    out.add(Diagnostic(name, u.line, "`${u.name}.${u.member}` is a function: call it with parentheses"))
+                    out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` is a function: call it with parentheses"))
                 } else if arity >= 0 and u.args != arity {
-                    out.add(Diagnostic(name, u.line, "`${u.name}.${u.member}` takes ${plural(arity, "argument")}, not ${u.args}"))
+                    out.add(Diagnostic(at, u.line, "`${u.name}.${u.member}` takes ${plural(arity, "argument")}, not ${u.args}"))
                 }
             }
             continue
@@ -87,40 +88,40 @@ internal fun checkProgram(prog: Program, cfg: HostConfig): List<Diagnostic> {
                 }
                 if u.args > total or u.args < required {
                     let expected = if required == total { "$total" } else { "$required to $total" }
-                    out.add(Diagnostic(name, u.line, "`${u.name}` takes $expected argument${if total == 1 and required == 1 { "" } else { "s" }}, not ${u.args}"))
+                    out.add(Diagnostic(at, u.line, "`${u.name}` takes $expected argument${if total == 1 and required == 1 { "" } else { "s" }}, not ${u.args}"))
                 }
             }
             continue
         }
         if prog.consts.containsKey(u.name) {
             if u.args >= 0 {
-                out.add(Diagnostic(name, u.line, "`${u.name}` is a constant, not a function"))
+                out.add(Diagnostic(at, u.line, "`${u.name}` is a constant, not a function"))
             }
             continue
         }
         let t = prog.types[u.name] ?? cfg.types[u.name]
         if t != null {
             if u.args >= 0 and t.isEnum {
-                out.add(Diagnostic(name, u.line, "`${u.name}` is an enum: build a case with `${u.name}.Case`"))
+                out.add(Diagnostic(at, u.line, "`${u.name}` is an enum: build a case with `${u.name}.Case`"))
             } else if u.args >= 0 and u.args != t.fields.count {
-                out.add(Diagnostic(name, u.line, "`${u.name}` has ${t.fields.count} fields, not ${u.args}"))
+                out.add(Diagnostic(at, u.line, "`${u.name}` has ${t.fields.count} fields, not ${u.args}"))
             }
             continue
         }
         let arity = BUILTIN_ARITY[u.name]
         if arity != null {
             if u.args == -1 {
-                out.add(Diagnostic(name, u.line, "`${u.name}` is a function: call it, or wrap it in a lambda to pass it"))
+                out.add(Diagnostic(at, u.line, "`${u.name}` is a function: call it, or wrap it in a lambda to pass it"))
             } else if arity >= 0 and u.args != arity {
-                out.add(Diagnostic(name, u.line, "`${u.name}` takes ${plural(arity, "argument")}, not ${u.args}"))
+                out.add(Diagnostic(at, u.line, "`${u.name}` takes ${plural(arity, "argument")}, not ${u.args}"))
             }
             continue
         }
         if cfg.apis.containsKey(u.name) or SCRIPT_PACKAGES.contains(u.name) {
-            out.add(Diagnostic(name, u.line, "`${u.name}` is a package: add `import ${u.name}` at the top of the script"))
+            out.add(Diagnostic(at, u.line, "`${u.name}` is a package: add `import ${u.name}` at the top of the script"))
             continue
         }
-        out.add(Diagnostic(name, u.line, "unknown name `${u.name}`${nameHint(prog, u.name)}"))
+        out.add(Diagnostic(at, u.line, "unknown name `${u.name}`${nameHint(prog, u.name)}"))
     }
     return out
 }

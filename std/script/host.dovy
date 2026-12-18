@@ -145,6 +145,9 @@ pub value Script(
     pub version: Int,
     internal program: Program,
     internal config: HostConfig,
+    // The files it imports by path, relative to the host's root, which a
+    // host that reloads scripts watches too.
+    pub files: List<String> = [],
 ) {
     // Calls the script's function `name`.
     pub fun call(
@@ -241,9 +244,14 @@ pub value ScriptHost(
                 return Ok(kept.copy(name = name))
             }
         }
-        let prog = match parseProgram(name, source, inputs) {
+        let parsed = match parseProgram(name, source, inputs) {
             Ok(p)   -> p
             Err(ds) -> return Err(ScriptError(name, ds))
+        }
+        let merger = FileImports(cfg.root)
+        let prog = merger.merge(parsed, name)
+        if not merger.diags.isEmpty {
+            return Err(ScriptError(name, merger.diags))
         }
         var version = 0
         for (_, a) in cfg.apis {
@@ -268,8 +276,8 @@ pub value ScriptHost(
         if not problems.isEmpty {
             return Err(ScriptError(name, problems))
         }
-        let script = Script(name, hash, version, compileProgram(prog), cfg)
-        if cache {
+        let script = Script(name, hash, version, compileProgram(prog), cfg, merger.seen)
+        if cache and merger.seen.isEmpty {
             store.put(key, script)
         }
         return Ok(script)
@@ -508,4 +516,110 @@ internal fun parseTypeText(text: String): TypeRef {
     ps.skipNl.add(true)
     let t = ps.parseType()
     return if ps.diags.isEmpty { t } else { TypeRef("Any") }
+}
+
+// `import "parts/layout.dovy"`: the declarations of other files under the
+// host's root join the script's. A path is relative to the importing
+// file's folder, or to the root when it starts with `/`; it never climbs
+// out of the root. Imported files hold declarations only: functions,
+// constants, values and enums.
+internal class FileImports(root: String) {
+    internal var seen: List<String> = []
+    internal var diags: List<Diagnostic> = []
+
+    internal fun merge(prog: Program, from: String): Program {
+        var p = prog
+        for imp in prog.files {
+            let rel = resolveImport(from, imp.name) ?? {
+                diags.add(Diagnostic(from, imp.line, "`${imp.name}` is not a `.dovy` file inside the site"))
+                continue
+            }
+            if seen.contains(rel) or rel == from {
+                continue
+            }
+            seen.add(rel)
+            let full = if root == "" { rel } else { fs.join(root, rel) }
+            if fs.isLink(full) {
+                diags.add(Diagnostic(from, imp.line, "`$rel` is a link, which an import does not follow"))
+                continue
+            }
+            let src = match fs.readText(full) {
+                Ok(t)  -> t
+                Err(_) -> {
+                    diags.add(Diagnostic(from, imp.line, "cannot read `$rel`"))
+                    continue
+                }
+            }
+            let other = match parseProgram(rel, src, []) {
+                Ok(o)   -> o
+                Err(ds) -> {
+                    diags.addAll(ds)
+                    continue
+                }
+            }
+            if not other.main.kids[0].kids.isEmpty {
+                diags.add(Diagnostic(rel, other.main.kids[0].kids[0].line, "`$rel` is imported, so it holds only declarations (functions, constants, values, enums): put this statement in a function"))
+                continue
+            }
+            let merged = merge(other, rel)
+            var funcs = p.funcs
+            for (n, d) in merged.funcs {
+                if funcs.containsKey(n) {
+                    diags.add(Diagnostic(from, imp.line, "`$n` is declared both here and in `$rel`"))
+                }
+                funcs[n] = d
+            }
+            var consts = p.consts
+            for (n, d) in merged.consts {
+                if consts.containsKey(n) {
+                    diags.add(Diagnostic(from, imp.line, "`$n` is declared both here and in `$rel`"))
+                }
+                consts[n] = d
+            }
+            var types = p.types
+            for (n, t) in merged.types {
+                if types.containsKey(n) {
+                    diags.add(Diagnostic(from, imp.line, "`$n` is declared both here and in `$rel`"))
+                }
+                types[n] = t
+            }
+            var imports = p.imports
+            imports.addAll(merged.imports)
+            var uses = p.uses
+            for u in merged.uses {
+                uses.add(if u.file == "" { u.copy(file = rel) } else { u })
+            }
+            p = p.copy(funcs = funcs, consts = consts, types = types, imports = imports, uses = uses)
+        }
+        return p
+    }
+}
+
+// The path of an import, relative to the root, or null when it is not a
+// `.dovy` file inside it.
+internal fun resolveImport(from: String, path: String): String? {
+    if not path.endsWith(".dovy") or path.contains("\\") or path.contains("\u{0}") {
+        return null
+    }
+    var parts: List<String> = []
+    if not path.startsWith("/") {
+        let at = from.split("/")
+        for i in 0..<(at.count - 1) {
+            parts.add(at[i])
+        }
+    }
+    for part in path.split("/") {
+        if part == "" or part == "." {
+            continue
+        }
+        if part == ".." {
+            if parts.isEmpty {
+                return null
+            }
+            _ = parts.removeLast()
+            continue
+        }
+        parts.add(part)
+    }
+    return if parts.isEmpty { null } else { parts.join("/") }
 }

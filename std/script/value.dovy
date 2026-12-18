@@ -369,10 +369,15 @@ internal fun showValue(v: ScriptValue, nested: Bool): String = match v {
 internal fun truthOf(v: ScriptValue): Bool? = v.asBool()
 
 // A duration (`50ms`): a `Duration` record of nanoseconds.
-internal fun durationValue(nanos: Int): ScriptValue = ScriptValue.Record("Duration", ["nanos"], [ScriptValue.Integer(nanos)])
+internal fun durationValue(nanos: Int): ScriptValue =
+    ScriptValue.Record("Duration", ["nanos"], [ScriptValue.Integer(nanos)])
 
 // The nanoseconds of a duration, or null for anything else.
 internal fun durationNanos(v: ScriptValue): Int? = match v {
-    ScriptValue.Record(t, fs, vs) -> if t == "Duration" and fs == ["nanos"] { vs[0].asInt() } else { null }
-    else                          -> null
+    ScriptValue.Record(
+        t,
+        fs,
+        vs
+    ) -> if t == "Duration" and fs == ["nanos"] { vs[0].asInt() } else { null }
+    else -> null
 }
