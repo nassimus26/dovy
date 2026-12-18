@@ -196,7 +196,11 @@ jobs:
             mkdir -p "ctx/$name" && tar -xzf "dist/$name-linux-${{ matrix.arch }}.tar.gz" -C "ctx/$name" --strip-components 1
             printf 'FROM scratch\nCOPY %s /s\nENTRYPOINT ["/s"]\n' "$name" > "ctx/$name.Dockerfile"
             docker build -q -t "smoke-$name" -f "ctx/$name.Dockerfile" "ctx/$name"
-            docker run --rm "smoke-$name" --help >/dev/null 2>&1 || docker run --rm "smoke-$name" --help 2>&1 | grep -qi usage
+            # It starts and answers: its usage, or (a release older than
+            # --help on every server) its refusal of an unknown option.
+            out="$(docker run --rm "smoke-$name" --help 2>&1)" || true
+            echo "$name: $(printf '%s\n' "$out" | head -n 1)"
+            printf '%s\n' "$out" | grep -qiE 'usage|unknown option'
           done
       - name: Attach to the release
         env:
