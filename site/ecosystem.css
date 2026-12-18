@@ -135,7 +135,7 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 
 /* Coloured names: products in the roadmap row, and each library its own colour. */
 .ph-poc .poc-title { font-size: 1.02rem; margin-right: 4px; white-space: nowrap; }
-.lib-name { color: var(--p); font-weight: 700; }
+.lib-name { color: #31947f; font-weight: 700; }
 .hero .poc-chips { gap: 6px; font-size: .84rem; }
 .hero .poc-chip { padding: 3px 9px; }
 .links a.p-name, :root:not([data-theme="light"]) .links a.p-name { color: var(--p); }
