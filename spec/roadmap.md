@@ -51,7 +51,24 @@ Two first projects are planned on top of the language: a sharded multi-model dat
 
 Status of `main` on 2026-12-10, read from the compiler's code, its conformance tests and its commits, not from this specification. ✅ done, 🔄 in progress, ⬜ not started.
 
-**How the percentages are weighted.** Each phase counts in proportion to its share of the work, in the units of the first estimates (Phase 0: 1, Phase 1: 12, Phase 2: 1.0, Phase 3: 8.7, Phase 4: 12, Phase 5: 61, Phase 6: 5, Phase 7: 15.0, Phase 8: 10; 125.7 in all). Phase 5's 61 units are its five products: Dovy-DB 16.5, Dovy-Cache 7, Dovy-Stream 9, Dovy-AI 16.5 and Dovy-UI 12. How the units came to be: the tools and plugins (now Phase 2) were split out of Phase 3 with the weight of their steps, and grew from 0.8 to 1.0 unit on 2026-12-15 when configuration files checked and completed in the editor and the build (24.3) were added to them; the compiler written in Dovy (now Phase 4) was added on 2026-12-12; on 2026-12-15 the tools and plugins were moved before the compiler written in Dovy, and then before the services, so they are Phase 2, the services Phase 3 and the compiler Phase 4; the distributed cache and message broker were added on 2026-12-12 as one phase of 8 units, and on 2026-12-15 became two steps of their own, Dovy-Cache with 7 units and Dovy-Stream with 9, each sized as a project of its own; Dovy-AI grew from 15.3 to 16.5 units on 2026-12-12 when classical machine learning for scikit-learn users was added to it, and Usable 0.x from 11.7 to 13.2 units on 2026-12-14 when Rust crates by name, Python packages in one step and native Dovy libraries first were added to it, and to 13.7 on 2026-12-15 when Dovy as a Java library was, and to 14.4 on 2026-12-16 when scripts loaded by a running program (chapter 31) were; on 2026-12-15 the database, the cache, the broker, the AI stack and the user-interface toolkit were gathered as the steps of one phase, Phase 5, Proofs of concept (renamed Ecosystem the same day), and the phases after it were renumbered (the migration demo is Phase 6, Usable 0.x Phase 7, the stable release Phase 8); Go interop (15.11) added 0.6 unit to Phase 7 on 2026-12-17. Inside a phase, each step carries the weight shown, which is its share of the phase's effort. The Done column gives the share of each step that is on `main` with its conformance tests passing, so the figures never run ahead of the code, and a phase's percentage is the average of its steps' Done, weighted by their Weight.
+**How the percentages are weighted.** Each phase counts in proportion to its share of the work, in units:
+
+| Phase | Units |
+|---|---|
+| 0 | 1 |
+| 1 | 12 |
+| 2 Tools and plugins | 1.0 |
+| 3 Services | 8.7 |
+| 4 Compiler in Dovy | 12 |
+| 5 Ecosystem | 61 (Dovy-DB 16.5, Dovy-Cache 7, Dovy-Stream 9, Dovy-AI 16.5, Dovy-UI 12) |
+| 6 Migration demo | 5 |
+| 7 Usable 0.x | 15.0 |
+| 8 Stable release | 10 |
+| All | 125.7 |
+
+Inside a phase, each step carries its weight, its share of the phase's effort. The Done column is the share of each step that is on `main` with its conformance tests passing, so the figures never run ahead of the code. A phase's percentage is the average of its steps' Done, weighted.
+
+Units changed as the plan grew: the compiler in Dovy was added on 2026-12-12, the cache and broker became two steps of their own on 2026-12-15, Dovy-AI grew when classical machine learning was added, and Usable 0.x grew with Rust crates, Python packages, Dovy as a Java library, scripts (chapter 31) and Go interop (15.11).
 
 **Keeping the summaries short.** The phase summaries in the README table and on dovy.cc's "Where it stands" stay one or two short sentences: the goal, and at most a brief note of what is left. When progress moves, change only their percentages; the detail of what is done goes in the item rows of the status tables below.
 
