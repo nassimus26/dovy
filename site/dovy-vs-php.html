@@ -10,8 +10,12 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:url" content="https://dovy.cc/dovy-vs-php.html">
-<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://dovy.cc/videos/presentation.webp">
+<meta property="og:image:width" content="960">
+<meta property="og:image:height" content="540">
+<meta property="og:video" content="https://dovy.cc/videos/presentation.mp4">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://dovy.cc/videos/presentation.webp">
 <meta name="twitter:title" content="Dovy instead of PHP on shared hosting">
 <meta name="twitter:description" content="Dovy pages on shared hosting, next to PHP: the classes of bugs Dovy refuses by design, measured speed on dovy.cc, and what is missing today.">
 <link rel="canonical" href="https://dovy.cc/dovy-vs-php.html">
@@ -37,7 +41,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261218vs">
+<link rel="stylesheet" href="style.css?v=20261218vid">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -78,6 +82,19 @@
     <div class="wrap narrow-doc">
       <h1 class="as-h2">Dovy instead of PHP on shared hosting</h1>
       <p class="section-lead">Put <code>.dovy</code> pages next to your HTML, as you would PHP files. The difference is what can go wrong.</p>
+      <figure class="vs-video" id="full_video" aria-label="Dovy presentation video">
+        <video controls playsinline preload="none" width="1920" height="1080" poster="videos/presentation.webp" aria-label="Dovy presentation">
+          <source src="videos/presentation.mp4" type="video/mp4">
+        </video>
+        <figcaption>
+          <button type="button" class="vs-btn" id="vs-full">&#x26F6; Full screen</button>
+          <a class="vs-btn" id="vs-share" href="https://dovy.cc/dovy-vs-php.html">Share this page</a>
+          <a class="vs-btn" href="https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fdovy.cc%2Fdovy-vs-php.html" target="_blank" rel="noopener">LinkedIn</a>
+          <a class="vs-btn" href="https://x.com/intent/post?url=https%3A%2F%2Fdovy.cc%2Fdovy-vs-php.html&amp;text=Dovy%20instead%20of%20PHP%20on%20shared%20hosting" target="_blank" rel="noopener">X</a>
+          <a class="vs-btn" href="https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fdovy.cc%2Fdovy-vs-php.html&amp;t=Dovy%20instead%20of%20PHP%20on%20shared%20hosting" target="_blank" rel="noopener">Hacker News</a>
+          <a class="vs-btn" href="https://www.reddit.com/submit?url=https%3A%2F%2Fdovy.cc%2Fdovy-vs-php.html&amp;title=Dovy%20instead%20of%20PHP%20on%20shared%20hosting" target="_blank" rel="noopener">Reddit</a>
+        </figcaption>
+      </figure>
 
       <h2>Why now?</h2>
       <p>On 17 December 2026, PHP shipped 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1 to fix 15 vulnerabilities, five of them critical. They include use-after-free bugs in the Apache module that PHP says can lead to code execution, an escaping bypass in the MySQL driver that can lead to SQL injection, and a shell-escaping bypass in <code>mail()</code> and <code>escapeshellcmd()</code> (<a href="https://www.securityweek.com/php-security-updates-resolve-critical-code-execution-vulnerabilities/" rel="noopener">SecurityWeek</a>, <a href="https://thehackernews.com/2026/12/php-patches-four-potential-rce-flaws.html" rel="noopener">The Hacker News</a>). PHP fixes its bugs quickly. The point is that these kinds of bugs keep coming back.</p>
@@ -207,6 +224,27 @@ SetHandler cgi-script</code></pre>
     </div>
   </div>
 </footer>
+<script>
+(function () {
+  var full = document.getElementById("vs-full");
+  var video = document.querySelector("#full_video video");
+  if (full && video) full.addEventListener("click", function () {
+    var enter = video.requestFullscreen || video.webkitRequestFullscreen || video.webkitEnterFullscreen;
+    if (enter) { var r = enter.call(video); if (r && r.catch) r.catch(function () {}); }
+    video.play().catch(function () {});
+  });
+  var share = document.getElementById("vs-share");
+  if (share) share.addEventListener("click", async function (e) {
+    e.preventDefault();
+    if (navigator.share) {
+      try { await navigator.share({ title: document.title, url: share.href }); return; }
+      catch (err) { if (err && err.name === "AbortError") return; }
+    }
+    try { await navigator.clipboard.writeText(share.href); share.textContent = "Link copied"; setTimeout(function () { share.textContent = "Share this page"; }, 2200); }
+    catch (err) { window.prompt("Copy the link", share.href); }
+  });
+})();
+</script>
 <script src="home-examples.js?v=20261218fib" defer></script>
 <script src="common.js?v=20261218ex" defer></script>
 <script src="app.js?v=20261217side" defer></script>
