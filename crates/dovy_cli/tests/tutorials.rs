@@ -770,8 +770,12 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
 <meta property="og:title" content="{title} · {section_name}">
 <meta property="og:description" content="{description}">
 <meta property="og:url" content="{url}">
-<meta property="og:image" content="{site}img/dovy-app-icon-gradient-512.png">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="{site}img/og-dovy.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Dovy: one language, native, from math to the web">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="{site}img/og-dovy.png">
 <script type="application/ld+json">
 {ld}
 </script>
@@ -1707,7 +1711,8 @@ fn generated() -> Vec<(String, String)> {
          <url><loc>https://dovy.cc/interop/cpp.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
          <url><loc>https://dovy.cc/interop/javascript.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
          <url><loc>https://dovy.cc/faq.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n\
-         <url><loc>https://dovy.cc/services.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n",
+         <url><loc>https://dovy.cc/services.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n\
+         <url><loc>https://dovy.cc/dovy-vs-php.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n",
     );
     for (path, _) in &out {
         let served = path.trim_start_matches("site/");
