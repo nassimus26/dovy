@@ -71,7 +71,7 @@ html { scroll-behavior: smooth; scroll-padding-top: 72px; }
 body { margin: 0; font: 16px/1.6 var(--font); color: var(--ink); background: var(--page); }
 a { color: var(--cyan-deep); text-decoration: none; }
 a:hover { text-decoration: underline; }
-:where(:root:not([data-theme="light"])) a { color: var(--cyan); }
+:where(:root:not([data-theme="light"])) a { color: #1e94ca; }
 code { font-family: var(--mono); font-size: .9em; background: var(--band); padding: .1em .35em; border-radius: 4px; }
 h1, h2, h3 { line-height: 1.2; margin: 0 0 .5em; }
 h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); }
@@ -181,7 +181,7 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .ph-head { display: flex; justify-content: space-between; gap: 12px; }
 .ph-head span { color: var(--ink-2); font-size: .9rem; }
 .ph-head .ph-tag { font-style: normal; font-weight: 600; color: #b8560f; margin-left: .6em; }
-:root:not([data-theme="light"]) .ph-head .ph-tag { color: #f6a04d; }
+:root:not([data-theme="light"]) .ph-head .ph-tag { color: #6585b6; }
 .ph.done .ph-head span { color: var(--done); font-weight: 600; }
 .ph.wip .ph-head span { color: var(--wip); font-weight: 600; }
 .ph p { margin: 8px 0 0; color: var(--ink-2); font-size: .93rem; }

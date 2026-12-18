@@ -4,7 +4,7 @@
 .p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name { --p: #0088c8; --p2: #00b8f0; }
 :root:not([data-theme="light"]) :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui, .lib-name) { --p: #468cd3; --p2: #00a8f0; }
 
-.p-name { font-weight: 800; letter-spacing: -.01em; color: var(--p); }
+.p-name { font-weight: 800; letter-spacing: -.01em; color: #0dabbd; }
 .p-grad { background: linear-gradient(90deg, var(--p), var(--p2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
 
 /* Hero chips on the home page */
