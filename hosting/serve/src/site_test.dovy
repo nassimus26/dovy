@@ -428,6 +428,7 @@ test "template pages fill HTML with escaped values" {
     // `.php` addresses run templates too; templates and their parts are
     // never sent as files, and a part is no page.
     assert get(site, "/list.php").status == 200
+    assert get(site, "/list.html").status == 200
     assert get(site, "/_top.dhtml").status == 404
     assert get(site, "/_top").status == 404
     assert not bodyOf(get(site, "/list.dhtml")).contains("{{")

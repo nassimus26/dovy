@@ -4,7 +4,8 @@
 let started = time.nowMillis()
 let title = "Live demo"
 let name = page.query("name") ?? "visitor"
-let visits = (page.session("visits") ?? 0) + 1
+// The old page kept the count as text: read either.
+let visits = ("${page.session("visits") ?? 0}".toInt() ?? 0) + 1
 page.setSession("visits", visits)
 %}
 {% include "_header.dhtml" %}
