@@ -188,10 +188,14 @@ annotation Route(method: String, path: String) on Function</code></pre></div>
 <li><code>on</code> lists where it may be used: <code>Type</code>, <code>Function</code>, <code>Field</code>, <code>Parameter</code>, <code>Variant</code>, <code>Property</code>, <code>Constant</code>, <code>Import</code>. Several targets are separated by commas. Without <code>on</code>, it may be used anywhere.</li>
 <li>An annotation with nothing else is <strong>metadata</strong>: it does nothing by itself and can be read by compile-time code.</li>
 <li>Annotations have visibility and are imported like any other declaration. Their names are their own, read only after <code>@</code>, so an annotation may share a name with a type, a function or a constant: the prelude has both <code>@Range</code> (24.2) and <code>Range&lt;T&gt;</code> (7.8). <code>import pkg.{Name}</code> imports both when the package has both.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li>Arguments are matched to parameters as in a call: positional first, then named. Each argument, and each default a use relies on, is computed by the compiler like a <code>const</code> (<a href="#134-compile-time-evaluation">13.4</a>); one that cannot be computed is an error at the argument.</li>
 <li>The same annotation is written at most once on a declaration.</li>
 <li>The built-in annotations of <a href="#132-built-in-annotations">13.2</a> are declared in the prelude like any other, with their targets, and the compiler gives them their meaning. <code>@MustUse</code> makes dropping the result in a statement an error; <code>let _ = f()</code> drops it on purpose. <code>@Deprecated</code> warns at every use in code outside the deprecated declaration itself; <code>@Suppress("deprecation")</code> on a function or type silences it inside. In release builds <code>@Inline</code> asks for the function to be inlined at every call that can be inlined, <code>@NoInline</code> keeps it a call, and <code>@Cold</code> keeps it a call and lays out the paths that call it last; <code>dovy build --explain</code> reports each (27.3). The reference backends ignore them.</li>
 </ul>
+</details>
 <h2 id="134-compile-time-evaluation">13.4 Compile-time evaluation</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">const TABLE_SIZE = nextPrime(1000)
 const CRC_TABLE = buildCrcTable()                 // a List&lt;u32&gt; computed by the compiler
@@ -204,10 +208,14 @@ const BUILD = BuildInfo(version = env("VERSION") ?? "dev")</code></pre></div>
 <li>Evaluation has a step limit, so a build cannot hang.</li>
 <li><code>compileError("message")</code> reports an error at the place that triggered the evaluation.</li>
 <li>The limits are 100 million evaluation steps for one constant or block and 1,000 nested calls. Integer overflow, division by zero and an index out of range stop evaluation with the same message as at run time, as an error at the place they happened, naming the constant or block being computed. A constant that fails is reported once, not again at each constant that reads it.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li>A <code>comptime</code> block sees constants, functions and its own variables, but no variable of the function around it: those exist only when the program runs.</li>
 <li>The value of a constant, an annotation argument or a <code>comptime</code> block must be data: numbers, characters, booleans, text, lists, maps, values, enums and nullable forms of them. A class instance has an identity and a function has code, so neither can be computed ahead of the program; both are errors at the declaration.</li>
 <li><strong>Code is a compile-time value of its own kind, never data.</strong> Inside an annotation's <code>apply</code>, <code>quote { ... }</code> has type <code>Code&lt;T&gt;</code>, where <code>T</code> is the type of the quoted expression, checked when the quote is written against the names in scope there. A <code>Code</code> value can only be returned to the compiler by <code>implement</code>, <code>wrap</code> or a generated member; it cannot be stored in a constant or reach the running program. Inside a quote, <code>$x</code> splices a compile-time value as a literal or a <code>Code</code> value as an expression.</li>
 </ul>
+</details>
 <h2 id="135-reflection">13.5 Reflection</h2>
 <p>Dovy has two kinds of reflection. <strong>Compile-time reflection</strong> is available to every generic function and is how serializers, mappers, validators, dependency injection and the derived traits are written: the compiler inspects the type and emits straight-line code for it. <strong>Runtime reflection</strong> exists only for types that opt in with <code>@Derive(Reflect)</code>, for the few programs that meet a type they did not know when they were compiled: plugin hosts, REPLs and notebooks, debuggers and inspectors, generic admin screens. There is no implicit runtime reflection, no lookup of a class by name in an ordinary program, and no proxy generated at run time.</p>
 <p>Why compile time is the default:</p>
@@ -237,6 +245,7 @@ const BUILD = BuildInfo(version = env("VERSION") ?? "dev")</code></pre></div>
 <tr><td><code>x.call(method, args...)</code></td><td>A typed call of a method found by reflection</td></tr>
 <tr><td><code>T.construct(args...)</code></td><td>A typed call of the constructor, so <code>init</code> blocks and guards run</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p><code>comptime for</code> and <code>comptime if</code> are expanded by the compiler for each concrete type:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun toJson&lt;T&gt;(x: T): String {
     comptime if T.kind == Primitive then return x.show()
@@ -263,6 +272,7 @@ const BUILD = BuildInfo(version = env("VERSION") ?? "dev")</code></pre></div>
 <li>Status: <code>T.name</code>, <code>T.qualifiedName</code>, <code>T.kind</code>, <code>T.fields</code>, <code>T.variants</code>, <code>T.typeArgs</code>, <code>T.implementations</code>, <code>T.inner</code>, <code>T.implements&lt;Trait&gt;()</code>, <code>T.construct</code>, <code>annotation&lt;A&gt;()</code> on a type, field or variant, <code>field.name</code>, <code>field.type</code>, <code>field.isVar</code>, <code>field.hasDefault</code>, <code>field.default</code>, <code>x.get(field)</code>, the fields of a variant with <code>x.isVariant</code>, <code>x.get</code> and <code>v.construct</code>, and <code>compileError</code> are implemented in free functions. <code>T.constructor</code>, <code>T.methods</code>, <code>T.traits</code>, <code>T.supertype</code>, <code>x.set</code>, <code>x.call</code>, <code>break</code> inside <code>comptime for</code>, and reflection in methods are not compiled yet.</li>
 </ul>
 <p><strong>Reflection respects visibility.</strong> <code>T.fields</code>, <code>T.methods</code> and <code>x.get(field)</code> list and reach only the members visible where the generic function is instantiated, as ordinary code there would. The one exception is code the type's author attached: an annotation on the type, <code>@Derive</code>, <code>@Data</code> and <code>@Builder</code> see every member, private ones included (<a href="06-visibility.html#62-rules">6.2</a>), because the author asked for them. So a type opts in to having its private fields serialized, and no generic function elsewhere can read or write a private field by reflection. Test code follows <a href="19-testing.html#192-test-access-every-member-whatever-its-visibility">19.2</a>: it sees every member of the project.</p>
+</details>
 <h3 id="runtime-reflection-derivereflect">Runtime reflection: <code>@Derive(Reflect)</code></h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Derive(Reflect)
 pub class Customer(pub id: Int, pub var name: String) {
@@ -282,6 +292,9 @@ let t = TypeInfo.find("shop.Customer")                // every reflectable type 
 <ul>
 <li><strong>Opt-in, per type.</strong> Only a type marked <code>@Derive(Reflect)</code> has a <code>TypeInfo</code>. For every other type nothing is generated and nothing is kept, so runtime reflection costs nothing to programs and types that do not use it. Annotations are kept at run time only when their declaration says so, <code>@Runtime annotation Column(name: String) on Field</code>, so the tables stay small.</li>
 <li><strong>What a <code>TypeInfo</code> holds.</strong> The type's name, kind, type arguments, fields, constructor parameters, enum variants, methods, implemented traits and runtime annotations, each described by name, <code>TypeInfo</code> and visibility. It is immutable and shareable between fibers.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Dynamic access.</strong> <code>reflect(x)</code> gives a <code>Reflected</code> handle. <code>get(name)</code> returns <code>Result&lt;dyn, ReflectError&gt;</code>, <code>set(name, v)</code> checks <code>v</code> against the field's type, <code>invoke(name, args)</code> checks the arguments and calls the method, and <code>type.construct(args)</code> builds an instance through the constructor. Every mismatch, unknown name, missing argument or assignment to a <code>let</code> field is an <code>Err(ReflectError)</code>, never undefined behaviour. Values cross as <code>dyn</code> (<a href="02-types.html#215-the-dyn-type-locked-as-a-feature">2.15</a>).</li>
 <li><strong>Values and classes.</strong> For a class, the handle refers to the object, so <code>set</code> changes it. For a value, the handle holds its own copy, and <code>r.value()</code> returns the changed copy.</li>
 <li><strong>Visibility is the author's choice.</strong> By default a <code>TypeInfo</code> lists the <code>pub</code> members. <code>@Derive(Reflect(include = Internal))</code> adds <code>internal</code> members and <code>Reflect(include = All)</code> adds every member, for a type whose author wants a debugger, an inspector or a persistence layer to reach its private state. Code can never widen what the author chose. In test builds, <code>test.reflect(x)</code> sees every member, following 19.2.</li>
@@ -290,6 +303,7 @@ let t = TypeInfo.find("shop.Customer")                // every reflectable type 
 <li><strong>Plugins.</strong> Types of a plugin loaded at run time (<a href="23-targets-and-execution.html">23</a>) that derive <code>Reflect</code> join <code>TypeInfo.find</code> and <code>TypeInfo.all()</code> while the plugin is loaded, so a host can inspect and drive types it was not compiled with.</li>
 </ul>
 <p>Compile-time reflection is still the first choice: a serializer, a mapper or an injector written with it is checked and costs nothing. Runtime reflection is for the moment a program truly meets a type it does not know.</p>
+</details>
 <h2 id="136-annotations-that-act">13.6 Annotations that act</h2>
 <p>An annotation may define <code>apply</code>, which the compiler runs for each use.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Route(method: String, path: String) on Function {
@@ -316,6 +330,7 @@ fun main() {
 <tr><td>Implement the methods of a trait that have no body</td><td><code>@Repository</code>, typed HTTP clients, RPC stubs</td></tr>
 <tr><td>Declare facts that a type's values carry and members that need them</td><td>Loaded relations of the object mapping (24.6), a validated input, an open connection</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p><strong>Implementing a trait.</strong> On a trait, <code>target.implement { method -&gt; ... }</code> gives a body to each method that has none, from what reflection says about it: its name, parameters, result and annotations. It returns the body as code (13.4), or reports a compile error for that method. The generated class is the trait's only implementation, registered as a component when the annotation says so (24.4). This is how <code>@Repository</code> turns <code>findByCode(code)</code> into a query, and any package can do the same for its own kind of interface.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation Rpc(service: String) on Trait {
     comptime fun apply(target: TraitDecl) = target.implement { method -&gt;
@@ -346,9 +361,12 @@ fun main() {
     }
 }</code></pre></div>
 <p>An annotation cannot rewrite the body of a function that has one, add fields to a type, or change code it is not attached to. What a declaration does can always be found by reading it and its annotations.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <ul>
 <li>Status: <code>apply</code> is compiled in two forms.<ul><li><code>target.wrap { call -&gt; ... }</code> wraps a free function or a method. The block is checked again for each function it wraps, with <code>target.argsType</code> and <code>target.returnType</code> bound to its types.</li><li>Inside the block: <code>call.proceed()</code>, <code>call.args</code>, <code>call.argument(name)</code>, <code>call.site</code> (the call's site, as user interfaces need, 30.2), and <code>target.name</code>, <code>target.qualifiedName</code> and <code>target.params</code>.</li><li>A <code>lazy let</code> at the start of the block is made once per wrapped function: the state of <code>@Cached</code> or <code>@CircuitBreaker</code>.</li><li>Several wrapping annotations nest in the order written, the first outermost.</li><li><code>registry.add(entry)</code> collects entries at compile time, such as <code>@On</code>'s event subscriptions. <code>registry.all()</code> lists them in source order.</li><li>A <code>mut fun</code> of a value is wrapped too, and each retry sees what the previous one changed.</li><li>Errors point into the block and say for which types it failed.</li><li>Not yet: static functions, methods of generic types, generic functions, <code>inout</code>, <code>lazy</code> and variadic parameters, <code>quote</code>, <code>implement</code> and facts.</li></ul></li>
 </ul>
+</details>
 <h2 id="137-derive">13.7 <code>@Derive</code></h2>
 <p><code>@Derive(Json)</code> asks the package that declares <code>Json</code> to implement it for the type. That package provides the implementation once, generically, using compile-time reflection as in 13.5. Derivable traits in the standard library: <code>Eq</code>, <code>Hash</code>, <code>Ord</code>, <code>Show</code>, <code>Default</code>, <code>Json</code>, <code>Binary</code>, <code>Row</code> (database row mapping), <code>Args</code> (command-line parsing) and <code>Reflect</code> (runtime reflection, 13.5).</p>
 <p><code>@Data</code> and <code>@Builder</code> are written the same way, with compile-time reflection, in the standard library. They are built in only in the sense that they need no import.</p>

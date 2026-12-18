@@ -183,6 +183,7 @@
 <tr><td><code>ffi</code>, <code>python</code></td><td><code>Ptr</code>, C types; <code>python</code>, CPython embedded (15.3)</td></tr>
 <tr><td><code>compat.java</code>, <code>compat.py</code>, <code>compat.php</code></td><td>Types for migrated code</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p><strong>Database drivers live outside the standard library.</strong> The standard library holds what every program may need and what Dovy defines itself; a driver for one vendor's database is neither, and it follows that vendor's releases rather than Dovy's. The drivers are packages of the repository's <code>db-drivers</code> group, each a dependency like any other (12.4), and each implementing the neutral API of the standard library, so a program written against <code>sql.Database</code> or <code>data.Crud</code> changes database by changing a dependency:</p>
 <div class="table"><table>
 <tr><th>Package</th><th>Directory</th><th>Contents</th></tr>
@@ -192,6 +193,8 @@
 <tr><td><code>mongo</code>, <code>mongo.docs</code></td><td><code>db-drivers/mongo</code></td><td>MongoDB over its wire protocol; <code>mongo.docs</code> holds the document repositories of 24.6</td></tr>
 </table></div>
 <p>Dovy's own database, Dovy-DB, is a module of its own (<code>db/</code>) for the same reason.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>net</code>).</strong> TCP, UDP, Unix sockets and name resolution are written in Dovy under <code>std/net/</code>.</p>
 <ul>
 <li><code>TcpStream.connect</code>, <code>connectUnix</code>, <code>TcpListener.bind</code>, <code>bindUnix</code>, <code>UdpSocket</code>, <code>net.resolve</code>, no-delay, keep-alive and <code>shutdownWrite</code>.</li>
@@ -201,6 +204,7 @@
 <li><code>timeout</code> and cancellation stop a fiber waiting on a socket.</li>
 </ul>
 <p>Not yet: I/O completion ports on Windows, <code>io_uring</code>, reading into a caller's buffer without a copy (17.10) and <code>Seq</code> of chunks (28.6).</p>
+</details>
 <h2 id="173-collections">17.3 Collections</h2>
 <div class="table"><table>
 <tr><th>Type</th><th>Notes</th></tr>
@@ -214,6 +218,7 @@
 <tr><td><code>Seq&lt;T&gt;</code>, <code>ParSeq&lt;T&gt;</code>, <code>Broadcast&lt;T&gt;</code>, <code>Signal&lt;T&gt;</code></td><td>Lazy, parallel and push-based streams</td></tr>
 </table></div>
 <p>How each type is built, the cost of every operation, fusion of pipelines and the streaming API are specified in <a href="28-collections-and-streams.html">chapter 28</a>.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>List</code>, <code>Map</code> and <code>Set</code> are in the prelude; the other collections of 28.3 are in the <code>collections</code> package and the thread-safe ones and atomics in the <code>sync</code> package, both written in Dovy under <code>std/</code>. What each has, and what is still to come, is in the status of <a href="28-collections-and-streams.html#283-the-collections">28.3</a> and <a href="28-collections-and-streams.html#284-thread-safe-collections">28.4</a>.</p>
 <p>Common operations, available on every <code>Iterable</code>:</p>
 <div class="table"><table>
@@ -231,11 +236,13 @@
 <p>Properties are O(1) and have no effects; anything else is a method (<a href="04-type-members.html#44-properties">4.4</a>). So <code>count</code> is a property of every <code>Collection</code> (28.2), and a <code>Seq</code> has none, because counting it runs it to the end and consumes it: <code>seq.countAll()</code> says so. <code>countWhere { ... }</code> counts matching elements on any <code>Iterable</code>.</p>
 <p>In-place operations on a <code>var</code> collection: <code>add</code>, <code>addAll</code>, <code>insert</code>, <code>remove</code>, <code>removeAt</code>, <code>removeWhere</code>, <code>clear</code>, <code>sort</code>, <code>sortBy</code>, <code>reverse</code>.</p>
 <p><strong>Comparing two values.</strong> <code>min(a, b)</code> and <code>max(a, b)</code> take any <code>Ord</code> and return <code>a</code> when the two are equal; <code>clamp(x, low, high)</code> brings <code>x</code> into <code>low...high</code> and fails when <code>low &gt; high</code>. On numbers each is a compare and a conditional move, with no branch, so they cost nothing in a hot loop. More than two values: <code>min(a, min(b, c))</code>; a collection: <code>list.min()</code>. Taken from Zig's <code>@min</code>, Rust's <code>Ord::min</code> and Kotlin's <code>minOf</code> and <code>coerceIn</code> (survey in <code>docs/research/language-survey.md</code>).</p>
+</details>
 <h2 id="174-strings">17.4 Strings</h2>
 <p><code>byteCount</code>, <code>charCount()</code>, <code>graphemeCount()</code>, <code>isEmpty</code>, <code>isBlank</code>, <code>upper</code>, <code>lower</code>, <code>trim</code>, <code>split</code>, <code>lines</code>, <code>chars</code>, <code>graphemes</code>, <code>bytes</code>, <code>contains</code>, <code>startsWith</code>, <code>endsWith</code>, <code>indexOf</code>, <code>indexOfAny</code>, <code>find</code>, <code>replace</code>, <code>take</code>, <code>drop</code>, <code>padStart</code>, <code>padEnd</code>, <code>repeat</code>, <code>reversed</code>, <code>normalized</code>, <code>equalsIgnoringCase</code>, <code>toInt</code>, <code>toFloat</code>, <code>toDecimal</code>, <code>matches(regex)</code>. Lengths always name their unit, and slicing takes the <code>StrIndex</code> positions that searching returns (<a href="02-types.html#23-strings">2.3</a>).</p>
 <p><code>s.byteAt(i)</code> reads one byte of the UTF-8 encoding without copying the string.</p>
 <p><code>a.editDistance(b)</code> is the Levenshtein distance in characters: the fewest insertions, deletions and substitutions that turn <code>a</code> into <code>b</code>. It is what "did you mean" suggestions and fuzzy search call. ASCII strings use the bit-parallel algorithm of Myers and Hyyrö, 64 cells of the table per word operation. Other strings use the two-row Wagner-Fischer algorithm.</p>
 <p>Searching reads sixteen bytes at a time (SSE2 on x86-64, NEON on Arm). This holds for <code>indexOf</code>, <code>contains</code>, <code>split</code>, <code>s.indexOfAny(chars)</code>, <code>Bytes.indexOf(byte)</code> and <code>Bytes.indexOfAny(set)</code>. A text is read about once whatever the needle.</p>
+<details class="deep"><summary>More details</summary>
 <p><code>upper</code> and <code>lower</code> follow the Unicode case mappings, special cases included. Text that is ASCII takes a short way: it is returned as it is when it already has that case, and is mapped eight bytes at a time otherwise, with the same result as the tables give.</p>
 <p><code>split(separator)</code> gives the pieces between each separator, each search starting after the last one found, so <code>"a,,b".split(",")</code> is <code>["a", "", "b"]</code> and a text without the separator is its only piece. It counts the pieces first, makes its list once and puts each piece in it as it is made; a one-byte separator is looked for eight bytes of the text at a time (<code>run/split_pieces.dovy</code>).</p>
 <p><code>toInt</code>, <code>toFloat</code> and <code>toDecimal</code> accept exactly one syntax, the one Dovy literals use, and never depend on the locale; parsing text written for people is <code>i18n.parseNumber(text, locale)</code>.</p>
@@ -246,7 +253,10 @@
 <li><strong>Matching.</strong> A match is the leftmost one, and among those the one the pattern prefers: alternatives in order, greedy repetitions as long as they can be. <code>regex.matches(text)</code> asks for the whole text; <code>find</code>, <code>findAll</code>, <code>containsMatchIn</code>, <code>replace</code> (with <code>$1</code>, <code>${name}</code> and <code>$$</code> in the replacement) and <code>split</code> search. A <code>RegexMatch</code> gives its <code>start</code> and <code>end</code> as <code>StrIndex</code>, its <code>value</code>, and each group by number or name, null for a group that took no part. On <code>String</code>, <code>s.matches(regex)</code> and <code>s.find(regex)</code> (a <code>StrIndex</code>) read the same.</li>
 <li><strong>Patterns made at run time.</strong> <code>Regex.parse(text)</code> is a <code>Result&lt;Regex, RegexError&gt;</code>. <code>Regex(text)</code> with text that is not a literal is checked the first time it is used, and a pattern that is not valid fails there.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> implemented in Dovy in the prelude, a parser, a compiler to instructions and a Pike VM, in every build and the reference interpreter (<code>run/regex.dovy</code>, <code>run/regex_runtime_pattern.dovy</code>). A literal pattern is checked by running the prelude's own parser at compile time (<code>errors/regex_literal.dovy</code>). Match positions agree with a backtracking engine on every pattern of the test set; a group inside a repetition whose body can match nothing may report the last non-empty iteration where a backtracking engine reports an empty one. Not yet: Unicode classes (<code>\p{L}</code>), and a literal prefix scan and a DFA for speed.</p>
+</details>
 <h2 id="175-a-web-service">17.5 A web service</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import http.{Server, Request, Response, Router}
 import sql.{Pool, Row}
@@ -284,6 +294,7 @@ fun main(): Result&lt;Unit&gt; {
 <li>Query parameters are always bound, never interpolated. <code>db.query("... $id")</code> with an interpolated string is a compile error.</li>
 <li><code>req.json&lt;T&gt;()</code> parses and validates in one step, using the <code>Json</code> implementation derived at compile time.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>http</code>).</strong> HTTP/1.1, HTTP/2 and HTTP/3 are written in Dovy.</p>
 <p>Server:</p>
 <ul>
@@ -307,6 +318,7 @@ fun main(): Result&lt;Unit&gt; {
 <li>Handlers returning <code>Result</code>.</li>
 </ul>
 <p>The same service written with declarative routes, dependency injection, configuration and checked queries is in <a href="24-conveniences.html#245-http-endpoints-and-clients">chapter 24</a>.</p>
+</details>
 <h2 id="176-time">17.6 Time</h2>
 <p><code>Instant</code> is a point on the timeline; <code>Duration</code> is a length of time; <code>Date</code>, <code>Time</code> and <code>DateTime</code> are calendar values without a zone; <code>ZonedDateTime</code> has one. They are distinct types, so a local time cannot be compared with an instant by accident. Arithmetic uses operators: <code>deadline - Instant.now() &gt; 5s</code>.</p>
 <div class="table"><table>
@@ -318,6 +330,7 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td><code>ZonedDateTime</code></td><td>A date and time in a time zone</td><td><code>dt.atZone("Europe/Paris")</code></td></tr>
 <tr><td><code>TimeZone</code></td><td>A zone from the IANA time-zone database</td><td><code>TimeZone("America/New_York")</code></td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><code>Duration</code> is exact and <code>Period</code> follows the calendar: adding <code>Period(months = 1)</code> to 31 January gives 28 or 29 February, and adding <code>24h</code> across a daylight-saving change is not the same as adding <code>Period(days = 1)</code>. The types keep the two apart.</li>
 <li>A time-zone name written as a literal, <code>"Europe/Paris"</code>, is checked against the embedded database at compile time.</li>
@@ -326,6 +339,8 @@ fun main(): Result&lt;Unit&gt; {
 <li>The current time comes from the <code>Clock</code> in context (<a href="11-concurrency.html#119-context-values">chapter 11</a>), so tests replace it with <code>test.clock</code>.</li>
 </ul>
 <p><strong>The implementation is Dovy's own</strong>, written in Dovy, not a binding to a platform library. Only the current time and the monotonic clock come from the operating system. This gives the same results on every target, WebAssembly included, with no dependency on what the machine has installed. The IANA time-zone database is embedded in the binary by default, compressed and including only the zones a program can reach when they are known at compile time. <code>[time] tzdata = "system"</code> in <code>dovy.toml</code> uses the operating system's copy instead. The embedded copy is updated with each release of the <code>dovy</code> tool.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>time</code>).</strong> <code>Duration</code> is in the prelude, and the <code>time</code> package is written in Dovy under <code>std/time/</code>.</p>
 <ul>
 <li><code>Duration</code> has its operators, its parts and ISO 8601 text both ways.</li>
@@ -336,10 +351,13 @@ fun main(): Result&lt;Unit&gt; {
 <li>Zone names and patterns written as literals are checked at compile time.</li>
 </ul>
 <p>Not yet: dropping the zones a program cannot reach, <code>[time] tzdata = "system"</code>, the system zone on Windows, the rest of CLDR's locales and the <code>Clock</code> in context.</p>
+</details>
 <h2 id="177-logging-and-observability">17.7 Logging and observability</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">log.info("order placed", orderId = order.id, total = order.total)</code></pre></div>
 <p>Logging is structured: a message plus named fields, written as text in development and JSON in production. Fields from the surrounding context (<a href="11-concurrency.html#119-context-values">chapter 11</a>) are added automatically. <code>trace.span("name") { ... }</code> records timing and propagates across tasks and HTTP calls.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>log</code>, <code>metrics</code> and <code>trace</code> are written in Dovy; what they have is in the status of <a href="24-conveniences.html#248-observability">24.8</a>. Fields are passed as a list (<code>[field("orderId", order.id)]</code>) until named arguments can be collected, and context fields wait for context values (11.9).</p>
+</details>
 <h2 id="178-what-is-written-in-dovy-and-what-is-bound">17.8 What is written in Dovy, and what is bound</h2>
 <p>A standard library that behaves the same on every target has to be mostly Dovy's own. Each area is one of three kinds:</p>
 <ul>
@@ -348,6 +366,7 @@ fun main(): Result&lt;Unit&gt; {
 <li><strong>Host</strong>: provided by the operating system, or by the WebAssembly host through WASI or browser APIs.</li>
 </ul>
 <p>The rule: <strong>Dovy writes its own code wherever behaviour must be identical everywhere and correctness can be tested exhaustively. It binds where an independent implementation would add risk, above all in cryptography. It uses the host only for what only the host can do</strong>: clocks, entropy, files, sockets and the time-zone data when asked to.</p>
+<details class="deep"><summary>More details</summary>
 <div class="table"><table>
 <tr><th>Area</th><th>Kind</th><th>What is in it</th><th>Why</th></tr>
 <tr><td>Collections</td><td>Native</td><td><code>List</code>, <code>Map</code>, <code>Set</code>, <code>Deque</code>, <code>PriorityQueue</code>, <code>SortedMap</code>, <code>SortedSet</code>, <code>BitSet</code>, <code>LinkedList</code>, <code>Seq</code>, concurrent collections</td><td>They depend on value types, copy-on-write and reference counting, which no foreign library knows about</td></tr>
@@ -371,6 +390,7 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>Kafka</td><td>Binding, outside the core</td><td>The package <code>kafka</code>: librdkafka's C API, its event queues polled by parked fibers in place of its callbacks</td><td>The clients of every other language wrap librdkafka; its protocol, batching, idempotence and transactions are years of work, and a binding gets them whole</td></tr>
 <tr><td>Time-zone data</td><td>Embedded, or host</td><td>17.6</td><td></td></tr>
 </table></div>
+</details>
 <h3 id="cryptography">Cryptography</h3>
 <p><strong>Dovy does not implement cryptographic primitives itself.</strong> Writing them correctly is not enough: they must run in constant time, resist side channels and be validated, and an independent implementation is a source of exactly the bugs users can least afford. The <code>crypto</code> module is a Dovy API over one audited library compiled into every binary: <strong>AWS-LC</strong>. It is maintained, fuzzed and formally verified in parts, it includes ML-KEM in a FIPS 140-3 validated module, and it implements ML-DSA.</p>
 <div class="table"><table>
@@ -385,6 +405,7 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>Randomness</td><td><code>crypto.random</code>, from the operating system's secure source</td></tr>
 <tr><td>Certificates</td><td>X.509 parsing, and chain validation as a separate step, PEM and DER; PKCS#8, PKCS#12 and PKCS#7 key stores (17.11)</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Safe by construction.</strong> The API takes and returns typed keys, nonces and tags, not byte arrays: a 256-bit AES key cannot be passed where an Ed25519 key is expected. Nonces for AEAD are generated by default. Comparing secrets is constant-time, and secret types are <code>@Hidden</code> and wiped when freed.</li>
 <li><strong>No obsolete algorithms by default.</strong> MD5, SHA-1, DES, RC4 and unauthenticated modes are absent from <code>crypto</code>. They exist only in <code>crypto.legacy</code>, for reading old data and migrated code, and every use draws a lint. Naming them is another matter: <code>crypto.algorithms</code> identifies every algorithm, obsolete ones included, without implementing any (17.11).</li>
@@ -392,6 +413,8 @@ fun main(): Result&lt;Unit&gt; {
 <li><strong>On WebAssembly</strong>, the same library is compiled into the module and draws entropy from the host, so the same algorithms are available in the browser and at the edge.</li>
 <li><strong>FIPS mode.</strong> <code>[crypto] fips = true</code> in <code>dovy.toml</code> restricts the module to validated algorithms and the validated build of the library.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p>*Status (<code>crypto</code>): the package calls AWS-LC 0.47, linked statically into programs that import <code>crypto</code> or <code>net.tls</code> and into no other. It has <code>digest</code> with SHA-256, SHA-384, SHA-512, SHA3-256 and SHA3-512, <code>hmac</code>, <code>hkdfExtract</code> and <code>hkdfExpand</code>, <code>random</code>, constant-time <code>equal</code>, <code>AeadKey</code> for AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 with generated nonces by default (<code>seal</code>, <code>open</code>) and caller-chosen ones (<code>sealWith</code>), <code>X25519Key</code> and <code>P256Key</code> for agreement, <code>MlKemKey</code> and <code>encapsulate</code> for ML-KEM-768 and ML-KEM-1024, <code>SigningKey</code> for Ed25519 (generated or from a seed), ML-DSA-65 (<code>generateMlDsa65</code>, kept as PKCS #8 with <code>toDer</code> and <code>fromDer</code>), ECDSA and RSA (PKCS #8 DER) with <code>sign</code> and <code>publicKeyInfo</code>, <code>rsaEncrypt</code> and <code>rsaDecrypt</code> with RSA-OAEP over SHA-256 (or SHA-1, <code>RsaOaep.Sha1</code>, for protocols that require it), and <code>verify</code> for ECDSA, RSA-PSS, RSA PKCS #1 v1.5, Ed25519 and ML-DSA-65 against a SubjectPublicKeyInfo, which refuses a key of another algorithm. Secrets are <code>@Hidden</code>. Tested by <code>run/crypto.dovy</code> against the published vectors of FIPS 180-4, FIPS 202, RFC 4231, RFC 5869 and RFC 8439.</p>
 <p><strong>Status (<code>net.tls</code>).</strong> TLS 1.3 is written in Dovy over the <code>net</code> sockets.</p>
 <ul>
@@ -405,6 +428,7 @@ fun main(): Result&lt;Unit&gt; {
 </ul>
 <p>Not yet: a TLS 1.2 server, session resumption, 0-RTT, client certificates, OCSP and revocation, and name constraints.</p>
 <p>Not yet in <code>crypto</code>: ML-DSA, SHAKE and BLAKE2b, Argon2id, scrypt and bcrypt, X.509 parsing, <code>crypto.legacy</code>, wiping freed secrets, FIPS mode, WebAssembly, and targets other than the machine <code>dovy</code> runs on.*</p>
+</details>
 <h2 id="179-stability">17.9 Stability</h2>
 <p>Every public API carries a stability level: stable, <code>@Experimental</code>, or <code>@Deprecated</code>. Stable APIs change only with a new edition. The standard library follows the same visibility and documentation rules as user code and is written almost entirely in Dovy.</p>
 <h2 id="1710-files-bytes-and-memory-for-systems-software">17.10 Files, bytes and memory for systems software</h2>
@@ -419,20 +443,9 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td><code>file.allocate(offset, length)</code></td><td>Reserve space ahead of writes</td></tr>
 <tr><td><code>File.open(path, direct = true)</code></td><td>Direct I/O around the page cache, where the system has it; buffers and offsets must be aligned, which <code>Bytes.aligned</code> gives and the call checks</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p>On Linux these go through <code>io_uring</code> and park only the fiber (<a href="11-concurrency.html#111-fibers">11.1</a>); elsewhere they use the I/O thread pool. In tests, the simulated file system of <a href="19-testing.html#199-concurrency-in-tests">19.9</a> replaces them.</p>
 <p><strong>Views of bytes.</strong> A <code>value</code> whose fields are all fixed-size numbers, arrays of them, or other such values has a canonical little-endian layout (<a href="29-distributed-execution.html#293-what-may-cross-machines">29.3</a>). For exactly those types, <code>bytes.view&lt;T&gt;(at = offset)</code> reads a <code>T</code> in place and <code>bytes.viewList&lt;T&gt;(at = offset, count = n)</code> gives a read-only list over the bytes, without copying; length and alignment are checked once, when the view is made, and <code>bytes.write(at = offset, value)</code> writes one back into a mutable buffer. No pointer and no unsafe code is involved, and a type with any other field is rejected at compile time with the field named.</p>
-<p><strong>Status (bytes and memory).</strong></p>
-<ul>
-<li><code>Bytes</code> and <code>ByteBuffer</code> are in the prelude: hex, base64, slices, search, and integers read and written at an offset in either byte order.</li>
-<li><code>fs</code> reads and writes whole files as bytes. <code>File</code> reads and writes at the cursor or at an offset, and <code>readInto</code> reuses one buffer for a loop of reads.</li>
-<li><code>File.open(path, direct = true)</code> bypasses the page cache. <code>file.allocate</code> reserves space.</li>
-<li><code>bytes.view&lt;T&gt;(at)</code> and <code>viewList&lt;T&gt;</code> read values in place with C's layout. <code>buffer.write(at, value)</code> writes one.</li>
-<li><code>Bytes.allocate(size, hugePages = true)</code> asks Linux for huge pages.</li>
-<li>The <code>memory</code> package has nested <code>Budget</code>s, <code>Lease</code>s that give their bytes back, and stats per budget, per fiber and per size class.</li>
-<li><code>fs.walk</code> and <code>fs.modified</code> are in.</li>
-</ul>
-<p>Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, and slices that do not copy.</p>
-<p><strong>Deleting.</strong> <code>fs.remove(path)</code> deletes a file or a symbolic link, <code>fs.removeDir(path)</code> an empty directory, and <code>fs.removeAll(path)</code> whatever is at <code>path</code>: a file, or a directory with everything in it, however deep. <code>removeAll</code> never follows a symbolic link: a link, given or found inside, is deleted itself and what it leads to stays. Nothing at <code>path</code> is not an error, so a cleanup may run twice; when something cannot be deleted the error says so, and what was deleted before it stays deleted.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import fs
 
 fun rebuilt(out: String): Result&lt;Unit, fs.IoError&gt; {
@@ -491,6 +504,21 @@ fun main() {
 <p><strong>Status (standard streams):</strong> compiled, on Unix and Windows (the runtime maps the files to the process's standard handles), and in the reference interpreter. Tested by <code>run/fs_stdin.dovy</code>; the language server of the compiler written in Dovy reads its messages through <code>fs.stdin()</code>.</p>
 <p><strong>Walking a tree.</strong> <code>fs.walk(root, maxDepth = null, followLinks = false, sameDevice = false)</code> is a lazy <code>Seq</code> over everything under <code>root</code>, parents before their contents and names in sorted order, so two runs give the same sequence. Each element is <code>Entry(path, kind, depth)</code> or <code>Failed(path, error)</code>: a directory that cannot be read, or an entry that vanished, is reported in place and the walk goes on. Symbolic links are reported and not followed; with <code>followLinks = true</code> a directory already on the current path, known by its device and file number, is reported as <code>Failed</code> with <code>LinkLoop</code> instead of being entered again. <code>skip = { entry -&gt; ... }</code> prunes a directory before it is read. Memory is proportional to the depth, not to the size of the tree.</p>
 <p><strong>Memory.</strong> <code>memory.Budget(limit = 8.gib)</code> bounds the memory of one part of a program (<a href="10-memory.html#1010-allocation">10.10</a>); <code>Bytes.aligned(size, alignment = 4096)</code> and <code>Bytes.allocate(size, hugePages = true)</code> give buffers for direct I/O and large caches; <code>memory.stats()</code> reports the allocator's use per size class, per budget and per fiber. A refused reservation is kept as the budget's <code>pressure</code>, which the caches charged to it give back as they work, then <code>relieve</code> (<a href="28-collections-and-streams.html#283-the-collections">28.3</a>).</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status (bytes and memory).</strong></p>
+<ul>
+<li><code>Bytes</code> and <code>ByteBuffer</code> are in the prelude: hex, base64, slices, search, and integers read and written at an offset in either byte order.</li>
+<li><code>fs</code> reads and writes whole files as bytes. <code>File</code> reads and writes at the cursor or at an offset, and <code>readInto</code> reuses one buffer for a loop of reads.</li>
+<li><code>File.open(path, direct = true)</code> bypasses the page cache. <code>file.allocate</code> reserves space.</li>
+<li><code>bytes.view&lt;T&gt;(at)</code> and <code>viewList&lt;T&gt;</code> read values in place with C's layout. <code>buffer.write(at, value)</code> writes one.</li>
+<li><code>Bytes.allocate(size, hugePages = true)</code> asks Linux for huge pages.</li>
+<li>The <code>memory</code> package has nested <code>Budget</code>s, <code>Lease</code>s that give their bytes back, and stats per budget, per fiber and per size class.</li>
+<li><code>fs.walk</code> and <code>fs.modified</code> are in.</li>
+</ul>
+<p>Not yet: arenas charged to a budget, budgets as metrics, huge pages on macOS and Windows, and slices that do not copy.</p>
+<p><strong>Deleting.</strong> <code>fs.remove(path)</code> deletes a file or a symbolic link, <code>fs.removeDir(path)</code> an empty directory, and <code>fs.removeAll(path)</code> whatever is at <code>path</code>: a file, or a directory with everything in it, however deep. <code>removeAll</code> never follows a symbolic link: a link, given or found inside, is deleted itself and what it leads to stays. Nothing at <code>path</code> is not an error, so a cleanup may run twice; when something cannot be deleted the error says so, and what was deleted before it stays deleted.</p>
+</details>
 <h2 id="1711-reading-what-is-not-trusted">17.11 Reading what is not trusted</h2>
 <p>Scanners, monitoring agents, proxies and certificate managers read certificates, keys, sessions and records that they must not trust. Reading and trusting are separate operations, with separate types, so one cannot be mistaken for the other.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import crypto.x509.{Certificate}
@@ -506,6 +534,7 @@ fun isWeak(der: Bytes): Result&lt;Bool&gt; {
     Ok(old or small or not cert.publicKey.algorithm.quantumSafe)
 }</code></pre></div>
 <p><strong>Certificates and keys, parsed without validation.</strong> <code>Certificate.parse</code> takes DER or PEM and checks only that the structure is well formed. An expired, self-signed, MD5-signed certificate with a 512-bit key and extensions nobody knows parses like any other.</p>
+<details class="deep"><summary>More details</summary>
 <div class="table"><table>
 <tr><th>Member</th><th>Gives</th></tr>
 <tr><td><code>version</code>, <code>serial</code></td><td>The serial as a <code>BigInt</code></td></tr>
@@ -570,6 +599,8 @@ fun caa(domain: String): Result&lt;List&lt;String&gt;&gt; {
 <li>Typed records for <code>A</code>, <code>AAAA</code>, <code>CNAME</code>, <code>NS</code>, <code>SOA</code>, <code>PTR</code>, <code>MX</code>, <code>TXT</code>, <code>SRV</code>, <code>CAA</code>, <code>TLSA</code>, <code>HTTPS</code>, <code>SVCB</code>, <code>DNSKEY</code>, <code>DS</code> and <code>RRSIG</code>; any other type comes back as <code>Raw(type, bytes)</code>. An <code>HTTPS</code> record gives its parameters by name, the Encrypted Client Hello configuration included.</li>
 <li><code>Resolver(servers, transport = Udp)</code> also speaks TCP, DNS over TLS and DNS over HTTPS. An <code>Answer</code> carries the records, their time to live, and <code>authenticated</code>: true only when the resolver validated DNSSEC itself (<code>dnssec = true</code>), never on the word of an upstream server over a plain transport.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (17.11).</strong> What exists is what TLS and DNS needed.</p>
 <ul>
 <li><code>encoding.der</code> reads and writes DER, with byte offsets in its errors.</li>
@@ -580,6 +611,7 @@ fun caa(domain: String): Result&lt;List&lt;String&gt;&gt; {
 <li><code>net.dns</code> queries typed records over UDP, TCP, TLS or HTTPS. <code>queryValidated</code> validates DNSSEC itself from the root down.</li>
 </ul>
 <p>Not yet: certificate requests, revocation lists and OCSP, writing key stores, TLS resumption and Encrypted Client Hello. The rest is scheduled in Phase 3, step 4.</p>
+</details>
 <h2 id="1712-running-programs">17.12 Running programs</h2>
 <p><code>os.run</code> starts another program, writes its standard input, collects its standard output and error, and waits for it to end:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import os
@@ -603,6 +635,7 @@ fun compiles(source: String): Result&lt;Bool, IoError&gt; {
 <tr><td><code>group</code></td><td>The program starts a group of its own, and the deadline ends every program in it: those the program started as well. See below</td></tr>
 <tr><td><code>out</code>, <code>err</code></td><td>Where the standard output and the standard error go, each by itself and over <code>inherit</code>: <code>Redirect.Collect</code> (the default), <code>Redirect.Inherit</code>, the caller's own stream, or <code>Redirect.File(path)</code>, a file made or emptied when the program starts. What is not collected is empty in the result</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li>The result is an <code>Output</code>: <code>status</code>, <code>stdout</code>, <code>stderr</code>, <code>timedOut</code>, <code>success</code> (status 0 and not timed out) and <code>signal</code>, the signal that ended the program on Unix, whose <code>status</code> is then minus that signal. Output is text: bytes that are not UTF-8 are each replaced by U+FFFD.</li>
 <li>The error is an <code>IoError</code> naming the program: <code>NotFound</code> when the program or the directory does not exist, <code>PermissionDenied</code> when it may not run, <code>InvalidData</code> for a NUL character in an argument, the directory or a variable, or a variable without a name.</li>
@@ -622,6 +655,7 @@ fun build(log: String): Result&lt;Bool, IoError&gt; {
 <li>The program gets no descriptor or handle of the caller's besides its three standard streams: on Linux and FreeBSD the pipes are made close-on-exec atomically, Apple systems start it with <code>POSIX_SPAWN_CLOEXEC_DEFAULT</code>, and Windows makes the handles inheritable only while one program at a time is started. It starts with no signal blocked and <code>SIGPIPE</code> at its default.</li>
 <li>On Unix it is started with <code>posix_spawnp</code>; on Windows with <code>CreateProcessW</code>, its command line quoted as the C runtime reads it back.</li>
 </ul>
+</details>
 <h3 id="programs-that-keep-running">Programs that keep running</h3>
 <p><code>os.start</code> starts a program and gives back at once, with a <code>Process</code> to drive it: write to its input, read its outputs as they come, wait for it, end it.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import os
@@ -648,6 +682,7 @@ fun sorted(lines: List&lt;String&gt;): Result&lt;List&lt;String&gt;, IoError&gt;
     }
     return out
 }</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <p><code>os.start(program, args, dir, env, clearEnv, stdin, stdout, stderr, group)</code> takes the program, arguments, directory and environment as <code>os.run</code> does, and fails with the same errors. Each of the three streams is a <code>Stdio</code>:</p>
 <div class="table"><table>
 <tr><th><code>Stdio</code></th><th>The program's stream is</th></tr>
@@ -683,6 +718,7 @@ fun sorted(lines: List&lt;String&gt;): Result&lt;List&lt;String&gt;, IoError&gt;
 <li>A wait or a read parks the calling fiber and holds one of the runtime's I/O threads (at most 1,024) for as long as it takes.</li>
 <li>A wait, a read or a write is not interrupted when its fiber is cancelled or its <code>timeout</code> block ends (<a href="11-concurrency.html">11.4</a>): the cancellation shows when the call returns. Use <code>waitFor</code>, or end the program from another fiber, which makes every call on it return.</li>
 </ul>
+</details>
 <h3 id="ending-in-order">Ending in order</h3>
 <p>A program that serves others should not be cut off in the middle of a request: when the system wants it to end, it stops taking work, finishes what it has, and leaves. The system asks before it forces: a terminal sends <code>SIGINT</code> on Ctrl-C, and <code>kill</code>, containers and service managers send <code>SIGTERM</code> and wait some seconds before <code>SIGKILL</code>. <code>os</code> lets a program hear the request.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import http.{HttpError, Router, Server}
@@ -703,6 +739,7 @@ fun main(): Result&lt;Unit, HttpError&gt; {
 <tr><td><code>Shutdown.Interrupt</code></td><td>The user asked: Ctrl-C in the program's terminal (<code>SIGINT</code>); Ctrl-C and Ctrl-Break on Windows</td></tr>
 <tr><td><code>Shutdown.Terminate</code></td><td>The system asked: <code>SIGTERM</code>; on Windows the console closing, logoff and shutdown</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>A program listens from its first call</strong> of either function, and not before: a program that never calls them ends on the first request, as every program does. Once it listens, the first request no longer ends it: ending is the program's to do, by returning from <code>main</code>.</li>
 <li><strong>A second request ends the program at once</strong>, as if it had never listened, with the status a program killed by that signal has (130 after two Ctrl-C in a shell, 143 after two <code>SIGTERM</code>). A program that hangs while it ends can always be stopped, and nothing needs <code>SIGKILL</code> to get there.</li>
@@ -713,7 +750,10 @@ fun main(): Result&lt;Unit, HttpError&gt; {
 <li><code>http.Server.serveUntilShutdown(app)</code> is the example above in one call: it serves until the program is asked to end, stops in order, and returns what asked (<a href="24-conveniences.html">24.5</a>).</li>
 <li>The reference interpreter is never asked: <code>shutdownAsked()</code> is <code>null</code> there, and <code>awaitShutdown()</code> is refused as not supported rather than wait for ever.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p>*Status: implemented in the runtime for Unix (handlers for <code>SIGINT</code> and <code>SIGTERM</code> on the thread's signal stack, system calls restarted) and Windows (a console control handler), in both compilers. A fiber in <code>awaitShutdown</code> is parked and the request wakes it (on Unix the handler writes to a pipe that a thread of the runtime reads; on Windows the handler's own thread wakes it), so a program that waits does not run at all meanwhile. Tested by <code>run/os_shutdown.dovy</code> (nothing asked) in every build and the interpreter, and by the <code>selfhost_unit</code> test <code>programs_end_in_order_when_asked</code>, which builds a program and an HTTP server with both compilers and sends them <code>SIGTERM</code> and <code>SIGINT</code>: each ends in order with status 0, a request being answered is answered, a second request ends a program that hangs with the signal's status, a program that does not listen ends at the first, one request wakes every fiber that waits, a time limit and a cancellation end the wait, and on Linux the threads of a waiting program are seen not to run. Not yet: a Windows service's stop request.*</p>
+</details>
 <h3 id="signals-as-events">Signals as events</h3>
 <p>A service that keeps running is told things without being stopped: by convention <code>SIGHUP</code> means "read the configuration again", and <code>SIGUSR1</code> and <code>SIGUSR2</code> are left to each program (reopen the log files after a rotation, print the state). <code>os.signals</code> gives the arrivals of one of them.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import os
@@ -738,6 +778,7 @@ fun main(): Result&lt;Unit, ConfigError&gt; {
 <tr><td><code>SignalEvents.arrived(): Bool</code></td><td>The same without waiting: whether it arrived since the last arrival told</td></tr>
 <tr><td><code>Signal.Hangup</code>, <code>Signal.User1</code>, <code>Signal.User2</code></td><td><code>SIGHUP</code>, <code>SIGUSR1</code>, <code>SIGUSR2</code></td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>A program listens for a signal from its first <code>os.signals</code> of it</strong>, for as long as it runs, and not before: until then the signal ends the program, as the system has it.</li>
 <li><strong>No arrival is lost, and arrivals are not counted.</strong> One that comes while the program is busy with the last is told by the next <code>next()</code>, at once. Several that come in between are told as one, which is how the system itself delivers signals: a signal says "look again", not how many times.</li>
@@ -747,6 +788,8 @@ fun main(): Result&lt;Unit, ConfigError&gt; {
 <li><strong>Windows has none of these signals</strong>: <code>os.signals</code> works there and no arrival ever comes. A program that must be told on every system listens on a socket or watches a file as well.</li>
 <li>The reference interpreter is reached by no signal: <code>arrived()</code> is <code>false</code> there, and <code>next()</code> is refused as not supported rather than wait for ever.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p>*Status: implemented in the runtime for Unix, with the handler, the pipe and the thread of "Ending in order", in both compilers. Tested by <code>run/os_signals.dovy</code> (nothing arrives) in every build and the interpreter, and by the <code>selfhost_unit</code> test <code>programs_end_in_order_when_asked</code>, which sends <code>SIGHUP</code> and <code>SIGUSR1</code> to a program built by each compiler: each arrival is told to the fiber that waits for that signal, one that comes while the program is busy is told next, a second object has its own arrivals, a time limit ends a wait, and the program ends in order when asked.*</p>
 <p><code>os.target()</code> names the target the program was built for as LLVM and Rust spell it (<code>x86_64-unknown-linux-gnu</code>, <code>aarch64-apple-darwin</code>, <code>x86_64-pc-windows-msvc</code>), when it runs; <code>Target.os()</code> and <code>Target.arch()</code> give the system and architecture at compile time. A program run by the reference interpreter is on the interpreter's machine. <code>os.cpuCount()</code> is the number of processors the system has online, at least 1: how many tasks of computation can run at once (the Dovy compiler sizes its parallel builds with it). Tested by <code>run/os_target.dovy</code>.</p>
 <p><strong>Status (17.12).</strong> Running programs works on Linux, macOS, FreeBSD and Windows, and in the reference interpreter.</p>
@@ -756,6 +799,7 @@ fun main(): Result&lt;Unit, ConfigError&gt; {
 <li><code>group = true</code> ends a program together with what it started.</li>
 </ul>
 <p>Not yet: <code>os.run</code> giving bytes instead of text, resource limits, pipes on the poller instead of a thread each, and a pseudo-terminal.</p>
+</details>
 <h2 id="1713-archives">17.13 Archives</h2>
 <p><code>archive</code> reads and writes tar archives itself: no <code>tar</code> program is needed, so the same code works on every target. With <code>compress.gunzip</code> it covers <code>.tar.gz</code>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import archive
@@ -780,6 +824,7 @@ fun pack(): Bytes = archive.writeTar([
 <tr><td><code>archive.unpackTar(bytes, dest, strip = 0)</code></td><td>Writes the entries under the directory <code>dest</code>, which it creates, and gives the number written. <code>strip</code> drops that many leading components of every path, and the entries with no more than that</td></tr>
 <tr><td><code>archive.unpack(entries, dest, strip = 0)</code></td><td>The same for entries already read, for a caller that leaves some out first</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p>A <code>TarEntry</code> has a <code>path</code>, a <code>kind</code> (<code>File</code>, <code>Directory</code>, <code>Link</code> for a symbolic link, <code>HardLink</code>, <code>Other</code> for devices and pipes), its <code>data</code>, its permission bits in <code>mode</code>, the <code>linkTarget</code> of a link, and <code>modified</code> in seconds since 1970.</p>
 <p><strong>What is read.</strong> The ustar format with its name prefix, the long names and long link targets of GNU tar, and the <code>path</code>, <code>linkpath</code>, <code>size</code> and <code>mtime</code> records of pax headers, numbers in octal or in GNU's binary form. The checksum of every header is checked. An archive that stops inside a header or inside an entry is an error, never a shorter list. An empty input is an archive with no entry.</p>
 <p><strong>What is written.</strong> ustar, with a pax header before an entry whose path or link target does not fit, so every tar program reads the result. Owners are written as 0, and the bytes written depend only on the entries.</p>
@@ -795,7 +840,10 @@ fun pack(): Bytes = archive.writeTar([
 <p><code>linksOutside = true</code>, on both functions, lifts the second rule alone, for an archive trusted to name files of the machine (a toolchain made of links to the installed one): its links are made as written, and still nothing is written through them.</p>
 <p>The entries before the refused one stay on disk: unpack into a directory of its own and remove it on an error. Where the system refuses symbolic links (Windows without the right to create them), a link to a file of the archive becomes a copy of it and any other link is skipped.</p>
 <p>The whole archive is in memory, twice with its unpacked files while they are written: <code>archive</code> is for packages, toolchains and bundles, not for backups of many gigabytes.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p>*Status (17.13): implemented in Dovy (<code>std/archive/tar.dovy</code>) over <code>fs</code>. Tested by <code>run/archive_tar.dovy</code> in every build and the interpreter (round trip with long names, unpacking with <code>strip</code>, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

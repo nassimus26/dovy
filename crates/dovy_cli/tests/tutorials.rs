@@ -35,10 +35,20 @@ enum Block {
     Heading(usize, String),
     Para(String),
     List(Vec<(String, Vec<String>)>),
-    Quote(String),
+    Numbered(Vec<(String, Vec<String>)>),
+    Quote(Vec<Block>),
     Table(Vec<Vec<String>>),
     Code { lang: String, body: String },
     Rule,
+}
+
+/// The text of a numbered list item, `1. text`.
+fn numbered(line: &str) -> Option<&str> {
+    let digits = line.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || digits > 3 {
+        return None;
+    }
+    line[digits..].strip_prefix(". ")
 }
 
 fn parse(md: &str) -> Vec<Block> {
@@ -117,14 +127,43 @@ fn parse(md: &str) -> Vec<Block> {
             out.push(Block::List(items));
             continue;
         }
-        let quote = line.starts_with("> ");
+        if numbered(line).is_some() {
+            let mut items: Vec<(String, Vec<String>)> = Vec::new();
+            while i < lines.len() && (numbered(lines[i]).is_some() || lines[i].starts_with("  ")) {
+                if let Some(item) = numbered(lines[i]) {
+                    items.push((item.to_string(), Vec::new()));
+                } else if let Some(last) = items.last_mut() {
+                    match lines[i].trim_start().strip_prefix("- ") {
+                        Some(sub) => last.1.push(sub.to_string()),
+                        None => {
+                            let text = last.1.last_mut().unwrap_or(&mut last.0);
+                            text.push(' ');
+                            text.push_str(lines[i].trim());
+                        }
+                    }
+                }
+                i += 1;
+            }
+            out.push(Block::Numbered(items));
+            continue;
+        }
+        if line.starts_with('>') {
+            let mut inner = String::new();
+            while i < lines.len() && lines[i].starts_with('>') {
+                inner.push_str(lines[i].strip_prefix("> ").unwrap_or(&lines[i][1..]));
+                inner.push('\n');
+                i += 1;
+            }
+            out.push(Block::Quote(parse(&inner)));
+            continue;
+        }
         let mut text = String::new();
         while i < lines.len() {
             let l = lines[i];
             if l.trim().is_empty() || l.starts_with("```") || l.starts_with('#') || l.starts_with('|') {
                 break;
             }
-            if !quote && (l.starts_with("- ") || l.starts_with("> ")) && !text.is_empty() {
+            if (l.starts_with("- ") || l.starts_with('>') || numbered(l).is_some()) && !text.is_empty() {
                 break;
             }
             if !text.is_empty() {
@@ -133,7 +172,7 @@ fn parse(md: &str) -> Vec<Block> {
             text.push_str(l.strip_prefix("> ").unwrap_or(l).trim());
             i += 1;
         }
-        out.push(if quote { Block::Quote(text) } else { Block::Para(text) });
+        out.push(Block::Para(text));
     }
     out
 }
@@ -230,6 +269,125 @@ fn sentences(s: &str) -> Vec<String> {
     let rest: String = chars[start..].iter().collect::<String>().trim().to_string();
     if !rest.is_empty() {
         out.push(rest);
+    }
+    out
+}
+
+/// Whether a paragraph opens an implementation status (`**Status ...**`).
+fn status_text(t: &str) -> bool {
+    t.trim_start_matches(['*', '_', ' ']).starts_with("Status")
+}
+
+fn is_status(b: &Block) -> bool {
+    match b {
+        Block::Para(t) => status_text(t),
+        Block::Quote(inner) => inner.first().is_some_and(|b| matches!(b, Block::Para(t) if status_text(t))),
+        Block::List(items) | Block::Numbered(items) => items.len() == 1 && status_text(&items[0].0),
+        _ => false,
+    }
+}
+
+/// About how many words a block takes to read.
+fn words(b: &Block) -> usize {
+    match b {
+        Block::Para(t) | Block::Heading(_, t) => t.split_whitespace().count(),
+        Block::Quote(inner) => inner.iter().map(words).sum(),
+        Block::List(items) | Block::Numbered(items) => items
+            .iter()
+            .map(|(t, subs)| {
+                t.split_whitespace().count() + subs.iter().map(|s| s.split_whitespace().count()).sum::<usize>()
+            })
+            .sum(),
+        Block::Table(rows) => rows.iter().flatten().map(|c| c.split_whitespace().count()).sum(),
+        Block::Code { body, .. } => body.lines().count() * 4,
+        Block::Rule => 0,
+    }
+}
+
+/// A page, lighter by default: an implementation status folds under
+/// "Implementation status", and in the specification each long section
+/// shows its opening and folds the rest under "More details", so a reader
+/// sees the idea first and opens the detail when they want it.
+fn render_page(blocks: &[Block], dir: &str) -> String {
+    let deep = dir.starts_with("spec");
+    let mut out = String::new();
+    let mut i = 0;
+    while i < blocks.len() {
+        if let Block::Heading(..) = blocks[i] {
+            out.push_str(&render(&blocks[i..=i], dir));
+            i += 1;
+            continue;
+        }
+        let end = blocks[i..].iter().position(|b| matches!(b, Block::Heading(..))).map_or(blocks.len(), |n| i + n);
+        let section = &blocks[i..end];
+        // The status run: from a status paragraph to the next code example
+        // or the end of the section.
+        let (body, status) = match section.iter().position(is_status) {
+            Some(at) => {
+                let stop = section[at..]
+                    .iter()
+                    .position(|b| matches!(b, Block::Code { .. }))
+                    .map_or(section.len(), |n| at + n);
+                let mut body: Vec<Block> = section[..at].to_vec();
+                body.extend_from_slice(&section[stop..]);
+                (body, section[at..stop].to_vec())
+            }
+            None => (section.to_vec(), Vec::new()),
+        };
+        let mut body = body;
+        // A long list shows its first items; the rest fold with the detail.
+        if deep
+            && let Some(at) =
+                body.iter().position(|b| matches!(b, Block::List(items) if items.len() > 3 && words(b) > 150))
+            && at < 2
+            && let Block::List(items) = body[at].clone()
+        {
+            let mut seen = 0;
+            let cut = items
+                .iter()
+                .position(|(t, subs)| {
+                    seen += t.split_whitespace().count() + subs.len() * 10;
+                    seen > 90
+                })
+                .map_or(items.len(), |n| (n + 1).max(2))
+                .min(items.len() - 1);
+            body[at] = Block::List(items[..cut].to_vec());
+            body.insert(at + 1, Block::List(items[cut..].to_vec()));
+        }
+        let total: usize = body.iter().map(words).sum();
+        let mut shown = body.len();
+        if deep && total > 260 {
+            let mut seen = 0;
+            let mut k = 0;
+            while k < body.len()
+                && (k == 0 || seen < 120)
+                && !(k > 0 && matches!((&body[k - 1], &body[k]), (Block::List(_), Block::List(_))))
+            {
+                seen += words(&body[k]);
+                k += 1;
+            }
+            // Keep a code example (and the output under it) with its text.
+            while k < body.len() && matches!(body[k], Block::Code { .. }) {
+                k += 1;
+            }
+            if body[k..].iter().map(words).sum::<usize>() > 80 {
+                shown = k;
+            }
+        }
+        out.push_str(&render(&body[..shown], dir));
+        if shown < body.len() {
+            out.push_str(&format!(
+                "<details class=\"deep\"><summary>More details</summary>\n{}</details>\n",
+                render(&body[shown..], dir)
+            ));
+        }
+        if !status.is_empty() {
+            out.push_str(&format!(
+                "<details class=\"deep status\"><summary>Implementation status</summary>\n{}</details>\n",
+                render(&status, dir)
+            ));
+        }
+        i = end;
     }
     out
 }
@@ -374,9 +532,10 @@ fn render(blocks: &[Block], dir: &str) -> String {
                 let class = if text.starts_with("**Level ") { " class=\"lead\"" } else { "" };
                 out.push_str(&format!("<p{class}>{}</p>\n", inline(text, dir)));
             }
-            Block::Quote(text) => out.push_str(&format!("<div class=\"note\">{}</div>\n", inline(text, dir))),
-            Block::List(items) => {
-                out.push_str("<ul>\n");
+            Block::Quote(inner) => out.push_str(&format!("<div class=\"note\">{}</div>\n", render(inner, dir))),
+            Block::List(items) | Block::Numbered(items) => {
+                let tag = if matches!(&blocks[i], Block::Numbered(_)) { "ol" } else { "ul" };
+                out.push_str(&format!("<{tag}>\n"));
                 for (item, subs) in items {
                     out.push_str(&format!("<li>{}", inline(item, dir)));
                     if !subs.is_empty() {
@@ -388,7 +547,7 @@ fn render(blocks: &[Block], dir: &str) -> String {
                     }
                     out.push_str("</li>\n");
                 }
-                out.push_str("</ul>\n");
+                out.push_str(&format!("</{tag}>\n"));
             }
             Block::Table(rows) => {
                 out.push_str("<div class=\"table\"><table>\n");
@@ -769,7 +928,7 @@ fn pages(dir: &str) -> Vec<Page> {
                 file: f.file_stem().unwrap().to_string_lossy().to_string(),
                 title: title(&blocks),
                 lead,
-                body: render(&rest, dir),
+                body: render_page(&rest, dir),
             }
         })
         .collect()

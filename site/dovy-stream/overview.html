@@ -106,7 +106,10 @@
 <h1>Overview</h1>
 <p class="hero-lead">Dovy-Stream is an event-streaming broker written in Dovy. Kafka producers and consumers, in any language, connect to it unchanged. Its topics are partitioned logs kept on Dovy-DB's write-ahead log, replicated by Raft, moved automatically when nodes come and go, and tiered to object storage when they grow old.</p>
 </header>
-<div class="note"><strong>Status.</strong> The broker runs as one node or as a cluster (step 5.3 of the <a href="../spec/roadmap.html">roadmap</a>): Kafka's clients and tools produce, consume in groups, commit offsets and manage topics against it, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced, and replicas move by themselves when nodes come and go, transactions give exactly once, compacted topics keep the newest record of each key, and tiered storage keeps older records in a directory or an S3 bucket. The Kafka client for Dovy programs, the <code>kafka</code> package, works and is tested against the broker and librdkafka's mock cluster. See <a href="status.html">Status</a>.</div>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p><strong>Status.</strong> The broker runs as one node or as a cluster (step 5.3 of the <a href="../spec/roadmap.html">roadmap</a>): Kafka's clients and tools produce, consume in groups, commit offsets and manage topics against it, its partitions are stored in Dovy-DB and replicated by Raft, a lost leader is replaced, and replicas move by themselves when nodes come and go, transactions give exactly once, compacted topics keep the newest record of each key, and tiered storage keeps older records in a directory or an S3 bucket. The Kafka client for Dovy programs, the <code>kafka</code> package, works and is tested against the broker and librdkafka's mock cluster. See <a href="status.html">Status</a>.</p>
+</div>
+</details>
 <h2 id="two-parts">Two parts</h2>
 <div class="table"><table>
 <tr><th>Part</th><th>What it is</th><th>Status</th></tr>

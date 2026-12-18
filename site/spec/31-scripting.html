@@ -132,12 +132,16 @@
 <ul>
 <li><strong>The same language.</strong> A script is Dovy source, with the grammar, types, standard library and tools of every other Dovy file. There is no second syntax to learn, document or tool, and a function can move between a script and the application unchanged.</li>
 <li><strong>Checked before it runs.</strong> A script is parsed and type-checked against the host's API when it is loaded. A mistake is reported with its file, line and the same message <code>dovy check</code> gives, and nothing of the script runs. A script never fails halfway because a name was misspelt.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Nothing by default.</strong> A script reaches only what the host gives it: the functions and types of the host's API, the standard library packages the host allows, and the files, hosts and clock it is granted. Everything else is refused when the script is loaded, not when the line is reached.</li>
 <li><strong>Bounded.</strong> Every call into a script has limits on time, memory, tasks and call depth. Reaching one stops the script, not the program.</li>
 <li><strong>The host never fails because of a script.</strong> Every call returns a <code>Result</code> whose error is a <code>ScriptFailure</code>, which keeps the script's stack trace. A script's bug, failure or limit never unwinds through the host's frames.</li>
 <li><strong>Interpreted, never compiled to machine code at run time.</strong> Scripts run in an interpreter of the compiler's MIR, so a shipped binary still generates no machine code (<a href="23-targets-and-execution.html#231-execution-model-no-virtual-machine">23.1</a>), and scripting works where writable and executable memory is forbidden (iOS, hardened kernels, some app stores). A script that has to be fast is built ahead of time into a WebAssembly component, with the same API and the same grants (<a href="#318-faster-scripts-built-ahead-of-time">31.8</a>).</li>
 <li><strong>Paid for only when used.</strong> A program that does not import <code>script</code> links none of it.</li>
 </ul>
+</details>
 <h2 id="312-scripts-plugins-and-webassembly-components">31.2 Scripts, plugins and WebAssembly components</h2>
 <p>Dovy has three ways to add code to a program that is already built. They share one interface style, so a host can accept all three.</p>
 <div class="table"><table>
@@ -165,6 +169,7 @@ pub trait Crm {
 }
 
 class CrmForScripts(repo: DealRepository, mail: Mailer) : Crm { ... }</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <p>A script imports the API by its name and calls it as a package. The host's implementation runs behind each call, on the script's fiber, so a host function that parks (a database query, a network call) parks the script too.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// rules/big-deals.dovy, written by a user of the CRM
 import crm
@@ -179,6 +184,7 @@ pub fun onDealChanged(deal: Deal) {
 <li><strong>Versions.</strong> The rules of plugin interfaces hold: adding a member with a default keeps the version, any other change takes a new one, and a host may keep serving older versions through <code>@Adapts</code> adapters. A script names the version it was written for in its first lines (<code>// script: crm 2</code>) or in its folder's <code>script.toml</code>; a script without one is checked against the host's current version.</li>
 <li><strong>What a script defines.</strong> A script is either a list of statements run from top to bottom (the scripts of <a href="18-tooling.html#187-repl-and-scripts">18.7</a>), or declarations the host calls by name, or both. Its top-level statements run once, when it is loaded.</li>
 </ul>
+</details>
 <h2 id="314-loading-and-calling">31.4 Loading and calling</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script
 
@@ -200,10 +206,14 @@ let price = host.eval&lt;Money&gt;("base * (1 + margin) - discount", vars = ["ba
 <ul>
 <li><strong>Errors and failures.</strong> Loading returns <code>Err(ScriptError)</code> with every diagnostic of the check, as <code>dovy check</code> would print them. A call returns <code>Err(ScriptFailure)</code> when the script fails (a <code>fail</code>, a bug such as an index out of range, a failure of the host function it called) or reaches a limit, with the kind (<code>Failure</code>, <code>Limit(LimitKind)</code>, <code>Cancelled</code>) and the script's stack trace by file and line. A script's own <code>Result</code> errors are values like any other.</li>
 <li><strong>Plugin interfaces.</strong> <code>host.load&lt;I&gt;</code> accepts any <code>@PluginInterface</code> trait, so a host that takes plugins takes scripts implementing the same interface. Members are called through <code>Plugged&lt;I&gt;</code> as in <a href="23-targets-and-execution.html#plugins">23.9</a>.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Sources other than files.</strong> <code>host.compile(name, source)</code> loads a script from a string (a database row, an editor in the application's own UI); the name appears in diagnostics and traces.</li>
 <li><strong>Fibers.</strong> A call runs on the caller's fiber. A script may start tasks with <code>async</code> and use channels; they live in a <code>TaskScope</code> that belongs to the call, so none outlives it, and the <code>tasks</code> limit bounds how many run at once.</li>
 <li><strong>Calls from many fibers.</strong> A loaded script may be called from many fibers at once. Each call has its own locals. As in <a href="18-tooling.html#187-repl-and-scripts">18.7</a>, a script's functions cannot see its top-level <code>let</code> and <code>var</code>, only <code>const</code> and <code>lazy let</code>, which are immutable, so a script keeps no hidden state between calls. State that must last goes through the host's API.</li>
 </ul>
+</details>
 <h2 id="315-the-sandbox">31.5 The sandbox</h2>
 <p>A script is checked against a set of capabilities when it is loaded. What it lacks is a load error naming the line, so a script never discovers a refusal in production.</p>
 <div class="table"><table>
@@ -217,6 +227,7 @@ let price = host.eval&lt;Money&gt;("base * (1 + margin) - discount", vars = ["ba
 <tr><td><code>import c</code>, <code>import py</code>, <code>import java</code>, <code>import rust</code>, <code>unsafe</code>, <code>@Kernel</code></td><td>No</td><td>Never: these are compiled code and the sandbox cannot bound them</td></tr>
 <tr><td>Other Dovy packages</td><td>No</td><td>Bundled by the host (<code>Allow(packages = [...])</code> naming a dependency of the host that is pure Dovy and uses only granted capabilities)</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p>Limits, each per call:</p>
 <div class="table"><table>
 <tr><th>Limit</th><th>What happens when it is reached</th></tr>
@@ -228,6 +239,7 @@ let price = host.eval&lt;Money&gt;("base * (1 + margin) - discount", vars = ["ba
 </table></div>
 <p>When a limit is reached, the call's tasks are cancelled and their cleanups run, its memory is released, and the host gets the failure. The script stays loaded and the next call starts afresh.</p>
 <p><strong>Isolation.</strong> By default a script runs in the host's process (<code>Isolation.InProcess</code>). The interpreter never gives a script an address, so it cannot read memory it was not given. For scripts from people the host does not trust at all (customers of a hosted service, code downloaded from the internet), <code>Isolation.Process</code> runs the interpreter in a child process confined by the operating system (seccomp on Linux, the sandbox profile on macOS, an AppContainer on Windows) and passes calls through a pipe, at the cost of a copy of each argument and result.</p>
+</details>
 <h2 id="316-hot-reload">31.6 Hot reload</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let rules = host.watch(Path("rules/"))?              // every .dovy file in the folder, loaded and checked
 rules.onReload { change -&gt; log.info("rules: ${change.loaded} loaded, ${change.rejected.count} rejected") }
@@ -240,6 +252,8 @@ for script in rules.all() {
 <ul>
 <li><strong>Saved, checked, swapped.</strong> A file that changes is loaded and checked again. If the check passes, the new version replaces the old one for every call that starts after the swap; calls already running finish on the old version, which is freed when the last of them ends. If the check fails, the old version stays in use and the diagnostics are reported (<code>change.rejected</code>), so a typo in a rule never takes the rule away.</li>
 <li><strong>No state to migrate.</strong> Scripts hold no state of their own between calls (31.4), so a reload never has to carry values from one version to the next, the case where hot reload is hardest elsewhere.</li>
+</ul>
+<ul>
 <li><strong>Versions are known.</strong> Each loaded script has a version number and the hash of its source, shown in its failures' traces and in <code>host.stats()</code>, so a log line says which version of a rule ran.</li>
 <li><strong>Cache.</strong> A host may keep checked scripts between runs (<code>ScriptHost(cache = Path(".script-cache"))</code>), keyed by the source's hash, the API's version and the interpreter's version, so a restart does not check every script again.</li>
 <li>This is for scripts. Hot reload of the application's own compiled code in development is <code>dovy run --watch</code> (<a href="20-debugging.html#205-repl-and-hot-reload">20.5</a>).</li>
@@ -275,6 +289,7 @@ for script in rules.all() {
 <li><strong>Load-time checks.</strong> Before anything runs, the checker reports every unknown name (with the nearest known name as a hint), every wrong number of arguments, every import the sandbox does not grant (<code>os</code>, <code>net</code>, other languages' imports, packages not listed in <code>Allow</code>), every call to a member the host's API does not have, and an API version that does not match <code>// script: NAME N</code>.</li>
 <li><strong>The host's API</strong> is a <code>ScriptApi</code> value: functions with their parameter and result types written as Dovy types, records and enums. Each host function is a <code>shared</code> function value, so a loaded script can be called from many fibers at once.</li>
 </ul>
+<details class="deep"><summary>More details</summary>
 <p><code></code><code>kotlin dovy let api = ScriptApi("crm", version = 2) .record("Deal", ["id", "owner", "amount", "stage"]) .enumType("Stage", ["Lead", "Negotiation", "Won"]) .function("tag", ["id: String", "label: String"], call = tagged) let host = ScriptHost(api = api, allow = Allow(packages = ["math", "json"]), limits = Limits(time = 200ms)) let rule = host.compile("big-deals.dovy", source)? rule.call("onDealChanged", [deal])? </code><code></code></p>
 <ul>
 <li><strong>Packages for scripts.</strong> <code>math</code>, <code>text</code> (with <code>escapeHtml</code>, <code>urlEncode</code>), <code>json</code> (<code>parse</code>, <code>encode</code>), <code>time</code> (refused a clock by <code>Allow(clock = false)</code>, which also fixes the random seed) and <code>fs</code> (<code>readText</code>, <code>writeText</code>, <code>appendText</code>, <code>exists</code>, <code>list</code>, <code>remove</code>, only under <code>Allow(files = [...])</code>: paths relative to the host's root, never absolute, never through <code>..</code> out of a grant, never through a symbolic link, writes only where granted).</li>
@@ -286,6 +301,7 @@ for script in rules.all() {
 <li><strong>Targets.</strong> Scripting works on every native tier-1 target and on <code>wasm32-wasi</code> and <code>wasm32-web</code>. It is not available in the <code>embedded</code> and <code>freestanding</code> profiles (<a href="23-targets-and-execution.html#238-embedded-and-freestanding-programs">23.8</a>).</li>
 <li><strong>Tests.</strong> <code>tests/conformance/run/script_language.dovy</code> runs the language of stage 1, <code>script_host.dovy</code> the host API, the checks, the sandbox, each limit, formulas and reload. In stage 2 the conformance suite runs every program of <code>tests/run</code> as a script too, interpreted, and checks the same output; the reference interpreter of <a href="21-implementation.html">21.8</a> runs the scripting tests too, and the two must agree.</li>
 </ul>
+</details>
 <h2 id="3111-shared-hosting-dovy-serve">31.11 Shared hosting: <code>dovy serve</code></h2>
 <p>Most of the web still runs on shared hosting: a folder on a server where <code>.php</code> files sit next to HTML, CSS and images, and each request runs a file. <code>dovy serve</code> gives Dovy the same model, with the sandbox of this chapter around every page.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">site/
@@ -331,6 +347,7 @@ for e in entries() {
 }
 print("&lt;/ul&gt;")
 print("""&lt;form method="post"&gt;&lt;input name="name"&gt;&lt;input name="message"&gt;&lt;button&gt;Sign&lt;/button&gt;&lt;/form&gt;""")</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <p>A page's <code>print</code> (and <code>page.write</code>) goes into the response.</p>
 <ul>
 <li><strong>Pages are scripts.</strong> A request for <code>/x</code> runs <code>x.dovy</code> (or <code>x/index.dovy</code>; <code>/x</code> without its slash is redirected to <code>/x/</code>). The page is parsed and checked on its first request, kept, and checked again when its file changes (by modification time and size), so saving a file publishes it. A page that does not check answers <code>500</code>, with its diagnostics in the server's log (and on the page with <code>debug = true</code>); the other pages keep working.</li>
@@ -351,6 +368,7 @@ print("""&lt;form method="post"&gt;&lt;input name="name"&gt;&lt;input name="mess
 <ul>
 <li><strong>The program.</strong> <code>dovy serve</code> runs <code>dovy-serve</code>, a separate static program (<code>hosting/serve</code>, about 15 MB) found beside <code>dovy</code>, through <code>DOVY_SERVE</code> or on <code>PATH</code>, so the compiler is not needed on the server: a host installs the one file, and a site is only its folder of sources.</li>
 </ul>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

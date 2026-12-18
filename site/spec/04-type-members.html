@@ -181,7 +181,11 @@ let p = Point.polar(1, PI / 2)</code></pre></div>
 }</code></pre></div>
 <p><code>pub(read)</code> lets everyone use and read an <code>Email</code> while only the type itself can construct it (<a href="06-visibility.html#62-rules">chapter 6</a>). Here an <code>Email</code> can be created only through <code>parse</code>.</p>
 <h3 id="order-of-construction">Order of construction</h3>
-<p>1. Parent state, if the type has a stateful trait or a superclass (<a href="05-traits-and-inheritance.html">chapter 5</a>). 2. Header fields. 3. Body fields and <code>init</code> blocks, top to bottom.</p>
+<ol>
+<li>Parent state, if the type has a stateful trait or a superclass (<a href="05-traits-and-inheritance.html">chapter 5</a>).</li>
+<li>Header fields.</li>
+<li>Body fields and <code>init</code> blocks, top to bottom.</li>
+</ol>
 <p>Until step 3 is finished, the object cannot be passed anywhere and no overridable method can be called on it. The compiler enforces this, which removes the classic bug where an overridden method runs on a half-built object.</p>
 <h2 id="43-methods">4.3 Methods</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Account(id: Int, var balance: Money) {
@@ -203,6 +207,8 @@ value Vec(x: f64, y: f64) {
 <li><code>self</code> is implicit. Members are used by name; write <code>self.x</code> only to disambiguate from a local.</li>
 <li>A method of a value that changes it is declared <code>mut fun</code>, and can be called only on a <code>var</code>. The call site needs no marker: <code>v.normalize()</code>.</li>
 <li>A list that is an element of a list is changed where it is: <code>grid[i][j] = v</code> and <code>next[u].add(v)</code> call the <code>mut fun</code> on the element itself, at any depth (<code>cube[i][j][k] = v</code>), when the outermost list is a <code>var</code> or a field that can be assigned. The arguments are evaluated first, then each list on the way is checked for its index and, if another list shares its block, copied, exactly as <code>grid[i] = row</code> would: lists that shared the rows keep what they had. A <code>mut fun</code> that takes a function (<code>removeWhere</code>, <code>sort</code> with a comparison) cannot be called this way, because the function could change the list around the element while it runs; take the element out into a <code>var</code>, change it and store it back. An element of a list that a call returned cannot be changed, since the change would be lost (<code>run/element_lists.dovy</code>, <code>errors/element_lists.dovy</code>).</li>
+</ul>
+<ul>
 <li>Methods of a class may change <code>var</code> fields freely.</li>
 </ul>
 <h2 id="44-properties">4.4 Properties</h2>
@@ -248,8 +254,10 @@ print(t.celsius)          // 30</code></pre></div>
 let p = Person("Ada", 36)
 p.age = 37                // runs the guard</code></pre></div>
 <p>The guard runs on every write, including the value passed to the constructor. Callers still write <code>p.age = 37</code>, so a guard can be added later without changing them.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> setters and guards are implemented in classes (<code>run/setters_lazy_fields.dovy</code>, <code>errors/setters_lazy_fields.dovy</code>). A setter is a method <code>Type.name$set</code> taking the new value, with the type of its property or field, which must be written. <code>x.name = v</code> calls it, and <code>x.name op= v</code> reads the property once, on <code>x</code> evaluated once, then calls it. Every write of a guarded field goes through its guard, inside the class too, except the guard's own writes of the field (<code>field</code>, or the field by name on <code>self</code>); the constructor runs the guards of the class and of its superclasses after the fields are stored, in field order. <code>x.name ??= v</code> evaluates <code>x</code> once and calls the setter only when the property is null (<code>run/setter_null_assign.dovy</code>). Not yet: modifiers (<code>override</code>, <code>open</code>) on a setter.</p>
 <p>A method with no parameters keeps its parentheses. The convention: a property for something that is cheap and has no side effects, a method for anything else.</p>
+</details>
 <h2 id="45-static-members">4.5 Static members</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Color(r: u8, g: u8, b: u8) {
     pub static const BLACK: Color = Color(0, 0, 0)
@@ -261,7 +269,9 @@ Color.BLACK
 Color.hex("#ff8800")</code></pre></div>
 <p><code>static</code> members belong to the type, not to an instance. <code>static const</code> is computed by the compiler and <code>static lazy let</code> follows the rules of a top-level <code>lazy let</code> (<a href="03-bindings-and-functions.html#32-constants-and-top-level-bindings">3.2</a>). There are no companion objects and no static initializer blocks.</p>
 <p>A type has no <code>static var</code> and no <code>static let</code>: what a type holds is fixed (<code>static const</code>) or computed once (<code>static lazy let</code>); state that changes lives in a <code>shared class</code> or an <code>Atomic</code> held by a <code>static lazy let</code>. A constant in a type is always written <code>static const</code>. Like a top-level declaration, a <code>pub</code> static member writes its type. A static member without <code>pub</code> is private to its type. Inside the type, static members are named by their short name (<code>BLACK</code>); outside, through the type (<code>Color.BLACK</code>).</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> implemented in classes, value types and enums (<code>run/static_members.dovy</code>, <code>errors/static_members.dovy</code>): <code>static const</code> is evaluated at compile time like a top-level <code>const</code>, <code>static lazy let</code> is initialized on first read, once, as a top-level <code>lazy let</code>. Assigning either is an error.</p>
+</details>
 <h2 id="46-nested-types">4.6 Nested types</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">class Parser(source: String) {
     pub enum Token { Number(Int), Plus, Minus, End }
@@ -288,11 +298,14 @@ extend List&lt;Int&gt; {
 <p><code>extend</code> adds methods, properties, static members and trait implementations to an existing type, including types from other packages and built-in types. It cannot add fields and cannot see private members.</p>
 <p>To keep behaviour predictable, a trait can be implemented for a type only in the package that declares the trait, the package that declares the type, or a package that declares one of the trait's type arguments. The last case is what lets a matrix library write <code>extend f64 : Mul&lt;Matrix, Matrix&gt;</code>, so that <code>2.0 * m</code> works.</p>
 <p><strong>Where an implementation may be written is not enough on its own.</strong> Two packages can each be allowed to write the same implementation: a geometry package and a units package that both write <code>extend Vector : Mul&lt;Meters&gt;</code>. So the rule has two parts.</p>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Permission</strong>, above, checked in the package that writes the implementation.</li>
 <li><strong>Overlap</strong>, checked over the whole build. Two implementations overlap when one type and one list of trait arguments (all but <code>Out</code>) satisfy both, after substituting each one's type parameters and bounds: <code>extend&lt;T: Num&gt; List&lt;T&gt; : Show</code> and <code>extend List&lt;Int&gt; : Show</code> overlap, <code>List&lt;Int&gt;</code> and <code>List&lt;String&gt;</code> do not. Overlapping implementations are a compile error, <code>overlapping-implementations</code>, which names both packages. A blanket implementation (<code>extend&lt;T: Hash&gt; T : Fingerprint</code>) may only be written in the trait's own package, so two packages cannot both write one. <code>Out</code> is not part of an implementation's identity: two implementations that differ only in <code>Out</code> overlap.</li>
 </ul>
 <p><strong>Several implementations of one operator trait</strong> with different right operands are allowed, <code>Mul&lt;Vector&gt;</code> and <code>Mul&lt;f64&gt;</code> on one type, and do not break the rule that names are not overloaded (<a href="03-bindings-and-functions.html#35-overloading">3.5</a>): an operator is dispatched on the static types of both operands, picking the one implementation whose arguments match exactly. Calling such a member by name needs the trait: <code>Mul&lt;f64&gt;.mul(v, 2.0)</code> or <code>v.mul&lt;f64&gt;(2.0)</code>; <code>v.mul(2.0)</code> alone is ambiguous and an error with both forms as fixes.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (operators and <code>extend</code>).</strong></p>
 <ul>
 <li>One type can implement an operator trait several times, <code>value V(..) : Mul, Mul&lt;f64, V&gt;</code>. The operator picks by the right operand's type. By name, it is <code>v.mul&lt;f64&gt;(2.0)</code>.</li>
@@ -301,6 +314,7 @@ extend List&lt;Int&gt; {
 <li><code>Show</code>, <code>Hash</code>, <code>Eq</code> and <code>Ord</code> come with the language on built-in types and cannot be replaced.</li>
 </ul>
 <p>Not yet: traits for built-in types with type parameters (<code>extend&lt;T&gt; (T, T) : Describe</code>), and static members in <code>extend</code> blocks.</p>
+</details>
 <h2 id="48-generated-members">4.8 Generated members</h2>
 <div class="table"><table>
 <tr><th>Member</th><th><code>value</code></th><th><code>enum</code></th><th><code>class</code></th></tr>

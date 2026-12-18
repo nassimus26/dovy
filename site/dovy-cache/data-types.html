@@ -110,7 +110,8 @@
 <h1>Data types</h1>
 <p class="hero-lead">Dovy-Cache keeps the data types of Redis, with the same commands and the same semantics, so a client written for Redis gets the answers it expects.</p>
 </header>
-<div class="note"><strong>Works on one node today</strong>: every type below, with the encodings Redis reports (<code>OBJECT ENCODING</code>). The in-process <code>Cache&lt;K, V&gt;</code> of the standard library keeps typed Dovy values instead: see <a href="api-reference.html">API reference</a>.</div>
+<div class="note"><p><strong>Works on one node today</strong>: every type below, with the encodings Redis reports (<code>OBJECT ENCODING</code>). The in-process <code>Cache&lt;K, V&gt;</code> of the standard library keeps typed Dovy values instead: see <a href="api-reference.html">API reference</a>.</p>
+</div>
 <div class="table"><table>
 <tr><th>Type</th><th>What it holds</th><th>Typical commands</th></tr>
 <tr><td>String</td><td>Bytes up to 512 MB: text, numbers, serialized values</td><td><code>GET</code>, <code>SET</code> (with <code>EX</code>, <code>PX</code>, <code>NX</code>, <code>XX</code>, <code>KEEPTTL</code>, <code>GET</code>), <code>INCR</code>, <code>INCRBY</code>, <code>INCRBYFLOAT</code>, <code>APPEND</code>, <code>GETRANGE</code>, <code>SETRANGE</code>, <code>MGET</code>, <code>MSET</code></td></tr>
