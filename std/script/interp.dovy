@@ -300,12 +300,12 @@ internal class Interp(internal let prog: Program, internal let cfg: HostConfig, 
         names.add(decl.name)
         lines.add(decl.line)
         let frame = Frame(cells, envs)
-        let r = execBody(decl.kids[0], frame)
+        let r = if decl.up > 0 and decl.up <= prog.code.count { runCode(prog.code[decl.up - 1], frame) } else { execBody(decl.kids[0], frame) }
         _ = names.removeLast()
         _ = lines.removeLast()
         depth -= 1
         var result = match r {
-            Ok(v) -> if isLambda { v } else { NULL }
+            Ok(v) -> if isLambda or decl.up > 0 { v } else { NULL }
             Err(h) -> {
                 if h.kind != H_RETURN {
                     if h.kind != H_FAIL {
@@ -323,6 +323,272 @@ internal class Interp(internal let prog: Program, internal let cfg: HostConfig, 
             }
         }
         return Ok(result)
+    }
+
+    // Runs a function's compact code (vm.dovy) over its frame: its value is
+    // what it returns.
+    internal fun runCode(code: Code, f: Frame): Result<ScriptValue, Halt> {
+        let ops = code.ops
+        var stack: List<ScriptValue> = List()
+        stack.reserve(16)
+        var regs: List<Int> = []
+        var items: List<List<ScriptValue>> = []
+        for _ in 0..<code.loops {
+            regs.addAll([0, 0, 0, 0])
+            items.add([])
+        }
+        var pc = 0
+        while true {
+            let op = ops[pc]
+            match op {
+                C_INT -> {
+                    stack.add(ScriptValue.Integer(ops[pc + 1]))
+                    pc += 2
+                }
+                C_FLOAT -> {
+                    stack.add(ScriptValue.Number(code.floats[ops[pc + 1]]))
+                    pc += 2
+                }
+                C_STR -> {
+                    stack.add(ScriptValue.Str(code.strings[ops[pc + 1]]))
+                    pc += 2
+                }
+                C_NULL -> {
+                    stack.add(NULL)
+                    pc += 1
+                }
+                C_TRUE | C_FALSE -> {
+                    stack.add(ScriptValue.Bool(op == C_TRUE))
+                    pc += 1
+                }
+                C_LOAD | C_LOADRAW -> {
+                    let up = ops[pc + 1]
+                    let slot = ops[pc + 2]
+                    let c = (if up == 0 { f.cells[slot] } else { f.envs[up - 1][slot] }) ?? return Err(bug("a variable is read before it has a value"))
+                    stack.add(if op == C_LOAD { shareValue(c.v) } else { c.v })
+                    pc += 3
+                }
+                C_STORE -> {
+                    let up = ops[pc + 1]
+                    let slot = ops[pc + 2]
+                    let v = stack.removeLast() ?? NULL
+                    let c = (if up == 0 { f.cells[slot] } else { f.envs[up - 1][slot] }) ?? return Err(bug("a variable is assigned before it is declared"))
+                    c.v = v
+                    pc += 3
+                }
+                C_DECL -> {
+                    var v = stack.removeLast() ?? NULL
+                    let t = code.types[ops[pc + 2]]
+                    if t.name != "" {
+                        v = coerce(v, t) ?? return Err(bug("`${code.nodes[ops[pc + 3]].name}` is declared `${t.show()}` but was given ${describeValue(v)}"))
+                    }
+                    f.cells[ops[pc + 1]] = Cell(v)
+                    pc += 4
+                }
+                C_BIN -> {
+                    let b = stack.removeLast() ?? NULL
+                    let a = stack.removeLast() ?? NULL
+                    stack.add(binary(ops[pc + 1], a, b, ops[pc + 2])?)
+                    pc += 3
+                }
+                C_NOT -> {
+                    let v = stack.removeLast() ?? NULL
+                    match v {
+                        Bool(b) -> stack.add(ScriptValue.Bool(not b))
+                        else -> return Err(bug("`not` needs a Bool, not ${describeValue(v)}"))
+                    }
+                    pc += 2
+                }
+                C_NEG -> {
+                    let v = stack.removeLast() ?? NULL
+                    match v {
+                        Integer(x) -> {
+                            let r = (0).checkedSub(x) ?? return Err(bug("integer overflow: -$x"))
+                            stack.add(ScriptValue.Integer(r))
+                        }
+                        Number(x) -> stack.add(ScriptValue.Number(-x))
+                        else -> return Err(bug("`-` needs a number, not ${describeValue(v)}"))
+                    }
+                    pc += 2
+                }
+                C_JUMP -> {
+                    pc = ops[pc + 1]
+                }
+                C_JFALSE -> {
+                    let v = stack.removeLast() ?? NULL
+                    match v {
+                        Bool(b) -> {
+                            pc = if b { pc + 3 } else { ops[pc + 1] }
+                        }
+                        else -> return Err(bug("`${WHAT[ops[pc + 2]]}` needs a Bool, not ${describeValue(v)}"))
+                    }
+                }
+                C_AND | C_OR -> {
+                    let v = stack.removeLast() ?? NULL
+                    match v {
+                        Bool(b) -> {
+                            if b == (op == C_OR) {
+                                stack.add(v)
+                                pc = ops[pc + 1]
+                            } else {
+                                pc += 2
+                            }
+                        }
+                        else -> return Err(bug("`${if op == C_AND { "and" } else { "or" }}` needs a Bool, not ${describeValue(v)}"))
+                    }
+                }
+                C_BOOL -> {
+                    let v = stack[stack.count - 1]
+                    match v {
+                        Bool(_) -> {
+                            pc += 2
+                        }
+                        else -> return Err(bug("`${WHAT[ops[pc + 1]]}` needs a Bool, not ${describeValue(v)}"))
+                    }
+                }
+                C_POP -> {
+                    _ = stack.removeLast()
+                    pc += 1
+                }
+                C_CALL -> {
+                    let argc = ops[pc + 2]
+                    var args: List<ScriptValue> = List()
+                    args.reserve(argc)
+                    let base = stack.count - argc
+                    for i in 0..<argc {
+                        args.add(stack[base + i])
+                    }
+                    for _ in 0..<argc {
+                        _ = stack.removeLast()
+                    }
+                    stack.add(callDecl(code.nodes[ops[pc + 1]], args, [], [], [])?)
+                    pc += 3
+                }
+                C_RET -> return Ok(stack.removeLast() ?? NULL)
+                C_TICK -> {
+                    tick(ops[pc + 1])?
+                    pc += 2
+                }
+                C_EXPR | C_STMT -> {
+                    let n = code.nodes[ops[pc + 1]]
+                    let r = if op == C_EXPR { eval(n, f) } else { exec(n, f) }
+                    match r {
+                        Ok(v) -> {
+                            if op == C_EXPR {
+                                stack.add(v)
+                            }
+                            pc += 4
+                        }
+                        Err(h) -> {
+                            if h.kind == H_RETURN {
+                                return Ok(h.value)
+                            }
+                            if h.kind == H_BREAK and ops[pc + 2] >= 0 {
+                                pc = ops[pc + 2]
+                            } else if h.kind == H_CONTINUE and ops[pc + 3] >= 0 {
+                                pc = ops[pc + 3]
+                            } else {
+                                return Err(h)
+                            }
+                        }
+                    }
+                }
+                C_ITER -> {
+                    // Registers of a loop: the turn, the end, the step, the kind
+                    // (0 a range, 1 items, 2 pairs from a list, 3 keys and values).
+                    let v = stack.removeLast() ?? NULL
+                    let loop = ops[pc + 1]
+                    let two = ops[pc + 2] == 2
+                    let r = loop * 4
+                    match v {
+                        Span(a, e, st) -> {
+                            if two {
+                                return Err(bug("a range gives one value per turn"))
+                            }
+                            regs[r] = a
+                            regs[r + 1] = e
+                            regs[r + 2] = st
+                            regs[r + 3] = 0
+                        }
+                        ListOf(l) -> {
+                            items[loop] = l.items
+                            regs[r] = 0
+                            regs[r + 1] = l.items.count
+                            regs[r + 2] = 1
+                            regs[r + 3] = if two { 2 } else { 1 }
+                        }
+                        MapOf(m) -> {
+                            var flat: List<ScriptValue> = List()
+                            flat.reserve(m.entries.count * 2)
+                            for (k, x) in m.entries {
+                                if two {
+                                    flat.add(keyValue(k))
+                                    flat.add(x)
+                                } else {
+                                    flat.add(ScriptValue.ListOf(ScriptList([keyValue(k), x])))
+                                }
+                            }
+                            items[loop] = flat
+                            regs[r] = 0
+                            regs[r + 1] = flat.count
+                            regs[r + 2] = if two { 2 } else { 1 }
+                            regs[r + 3] = if two { 3 } else { 1 }
+                        }
+                        Str(text) -> {
+                            var cs: List<ScriptValue> = []
+                            for c in text.chars() {
+                                cs.add(ScriptValue.Str("$c"))
+                            }
+                            items[loop] = cs
+                            regs[r] = 0
+                            regs[r + 1] = cs.count
+                            regs[r + 2] = 1
+                            regs[r + 3] = 1
+                        }
+                        else -> return Err(bug("`for` cannot go through ${describeValue(v)}"))
+                    }
+                    pc += 4
+                }
+                C_NEXT -> {
+                    let loop = ops[pc + 1]
+                    let r = loop * 4
+                    let i = regs[r]
+                    let e = regs[r + 1]
+                    let st = regs[r + 2]
+                    if (st > 0 and i < e) or (st < 0 and i > e) {
+                        tick(ops[pc + 4])?
+                        let s0 = ops[pc + 2]
+                        match regs[r + 3] {
+                            0 -> {
+                                f.cells[s0] = Cell(ScriptValue.Integer(i))
+                            }
+                            1 -> {
+                                f.cells[s0] = Cell(items[loop][i])
+                            }
+                            2 -> {
+                                let pair = items[loop][i].asList() ?? return Err(bug("`for (a, b)` needs pairs"))
+                                if pair.count != 2 {
+                                    return Err(bug("`for (a, b)` needs pairs"))
+                                }
+                                f.cells[s0] = Cell(pair[0])
+                                f.cells[ops[pc + 3]] = Cell(pair[1])
+                            }
+                            else -> {
+                                f.cells[s0] = Cell(items[loop][i])
+                                f.cells[ops[pc + 3]] = Cell(items[loop][i + 1])
+                            }
+                        }
+                        regs[r] = i.checkedAdd(st) ?? e
+                        pc += 6
+                    } else {
+                        items[loop] = []
+                        pc = ops[pc + 5]
+                    }
+                }
+                else -> return Err(bug("bad code at $pc"))
+            }
+        }
+        return Ok(NULL)
     }
 
     // A block's statements; its value is the last expression statement's.

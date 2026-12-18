@@ -235,7 +235,7 @@ pub value ScriptHost(
         if not problems.isEmpty {
             return Err(ScriptError(name, problems))
         }
-        let script = Script(name, hash, version, prog, cfg)
+        let script = Script(name, hash, version, compileProgram(prog), cfg)
         if cache {
             store.put(key, script)
         }
