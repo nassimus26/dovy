@@ -55,6 +55,52 @@ import dovydb.{Database, Options}
 import dovystream.{StreamServer, StreamOptions, TierStore, streamLabels, saslMechanisms}
 import objectstore.{StoreAt}
 
+fun usage(): String = r"""
+usage: dovy-stream --data DIR [--listen HOST:PORT] [options]
+
+Serve the topics kept in DIR to Kafka clients until the process is stopped.
+
+  --listen HOST:PORT     where to listen (default 127.0.0.1:9092)
+  --advertise HOST       the host clients are told to connect to
+  --data DIR             where the broker keeps its log (required)
+  --partitions N         partitions of a topic made on first use (1)
+  --no-auto-create       refuse topics no one created
+  --no-sync              acknowledge before the log is synced (in a cluster:
+                         Raft logs synced only on term changes, durability
+                         from the replicas, as with Kafka)
+  --tier-dir DIR         keep tiered segments in DIR (a shared disk)
+  --tier-s3 URL          keep them in S3: s3://BUCKET/PREFIX, with the
+                         credentials and endpoint of the AWS_* variables
+
+A cluster: each node gets an id, its own cluster port and the seeds,
+and waits for `--nodes` nodes before it serves:
+
+  --node-id N            this node's id (1, 2, 3...), also its Kafka id
+  --cluster HOST:PORT    where the node talks to the others
+  --seeds HOST:PORT,...  nodes already running, to join through
+  --nodes K              how many nodes the cluster has (3)
+  --join                 join a cluster already running, as a new node:
+                         it gets replicas from the busiest nodes
+  --reassign-after SECS  how long a node may be lost before its
+                         replicas move to the others (30)
+
+Security and operations:
+
+  --tls-cert FILE        serve clients over TLS 1.3 with this PEM chain
+  --tls-key FILE         and this PKCS#8 PEM key (Kafka's SSL listener)
+  --sasl                 clients authenticate with SASL first (SCRAM-SHA-256,
+                         SCRAM-SHA-512, PLAIN); ACLs then name them
+  --sasl-mechanisms LIST the mechanisms offered, comma-separated
+  --super-users LIST     principals allowed everything (User:admin,...)
+  --acl-default allow|deny  a resource no ACL names: open or closed
+                         (allow; deny with --sasl)
+  --scram-user NAME:FILE give NAME SCRAM credentials for the password in
+                         FILE if it has none (repeatable): the first admin
+  --metrics HOST:PORT    serve Prometheus metrics at /metrics
+  --drain-timeout SECS   on SIGTERM, how long to hand leadership to other
+                         nodes before stopping (30)
+"""
+
 value UsageError(text: String) : Error {
     get message = text
 }
@@ -89,6 +135,10 @@ fun main(args: List<String>): Result<Unit> {
         let a = args[i]
         let next = if i + 1 < args.count { args[i + 1] } else { "" }
         match a {
+            "--help" | "-h" -> {
+                print(usage())
+                return Ok(())
+            }
             "--listen" -> {
                 let parts = next.split(":")
                 if parts.count != 2 {
