@@ -114,8 +114,6 @@
 <h1>Sharing a table between services</h1>
 <p class="hero-lead">One service owns a table. Other services need a copy of it in their own database, kept up to date. Dovy-DB does the copying; this page is about <strong>who decides what</strong>.</p>
 </header>
-<div class="note">Status: runs (2026-12-17), in both compilers. <code>@Published(to = [...])</code>, <code>[subscribers.&lt;name&gt;]</code> in the owner's configuration, grants per version enforced on an authenticated connection, revocation that cuts a live copy off, <code>dovy doc --data</code>, and the runnable example in <a href="https://github.com/nassimus26/dovy/tree/main/db/examples/microservices">db/examples/microservices</a>. The machinery underneath is <a href="cross-database-replication.html">Replicating between databases</a>.</div>
-<p>The rule is simple: <strong>the owner decides who may copy, each consumer decides where its copy goes.</strong></p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">   accounts service (owner)                         billing service (consumer)
   ┌────────────────────────────────┐               ┌──────────────────────────────────┐
   │ config/app.toml                │               │ config/app.toml                  │
@@ -131,6 +129,11 @@
                  │                                  ┌──────────────────────────────────┐
                  └─────────────────────────────────▶│ shipping: @Table("recipients")   │
                                                     └──────────────────────────────────┘</code></pre></div>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p>Status: runs (2026-12-17), in both compilers. <code>@Published(to = [...])</code>, <code>[subscribers.&lt;name&gt;]</code> in the owner's configuration, grants per version enforced on an authenticated connection, revocation that cuts a live copy off, <code>dovy doc --data</code>, and the runnable example in <a href="https://github.com/nassimus26/dovy/tree/main/db/examples/microservices">db/examples/microservices</a>. The machinery underneath is <a href="cross-database-replication.html">Replicating between databases</a>.</p>
+</div>
+<p>The rule is simple: <strong>the owner decides who may copy, each consumer decides where its copy goes.</strong></p>
+</details>
 <h2 id="who-does-what-in-three-steps">Who does what, in three steps</h2>
 <p><strong>① The owner's configuration lists the databases it shares with.</strong> Each one gets a name and a password. The name is how the owner's code refers to it, and the role that database connects as.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># accounts: config/app.toml
@@ -253,7 +256,7 @@ billing: copy healthy</code></pre></div>
 <li><a href="#what-is-enforced-and-where">What is enforced, and where</a></li>
 <li><a href="#watching-it">Watching it</a></li>
 <li><a href="#when-something-fails">When something fails</a></li>
-<li><a href="#coming-from-grant-subscribe-in-sql">Coming from <code>grant subscribe</code> in SQL</a></li>
+<li><a href="#coming-from-grant-subscribe-in-sql">Coming from grant subscribe in SQL</a></li>
 <li><a href="#run-it">Run it</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
@@ -263,12 +266,12 @@ billing: copy healthy</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

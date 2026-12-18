@@ -33,10 +33,10 @@ Releases are pre-1.0 (0.x) and every channel below serves the same binaries, tho
 | Scoop | Windows 10+ (x64, Arm64) | `scoop bucket add dovy https://github.com/nassimus26/dovy-packages` then `scoop install dovy` |
 | winget | Windows 10+ (x64, Arm64) | `winget install NassimMoualek.Dovy`, once Microsoft has accepted the package |
 | Nix | Linux (x86-64, Arm), macOS (Apple silicon, Intel) | `nix profile install github:nassimus26/dovy-packages` |
-| Docker | any system with Docker (linux/amd64, linux/arm64 images) | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run` |
+| Containers | Docker, Podman, Kubernetes (linux/amd64, linux/arm64) | `docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run`; on Quay.io and Docker Hub too ([Container images](25-container-images.md)) |
 | By hand | every system | the archives in the [table above](#downloads) |
 
-The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems build `dovy` from source ([Getting started](01-getting-started.md)).
+The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems take `dovy-linux-x64-musl.tar.gz` or `dovy-linux-arm64-musl.tar.gz` (from 0.3.0), a static `dovy` whose programs are static too, or the `dovy:alpine` image.
 
 ### Homebrew
 
@@ -112,14 +112,13 @@ nix run github:nassimus26/dovy-packages -- --version     # without installing
 
 The flake in [nassimus26/dovy-packages](https://github.com/nassimus26/dovy-packages) installs the release's binary, checked against its SHA-256; on Linux it is patched for the Nix store and finds the C compiler it links programs with. `nix profile upgrade` picks up new releases. It needs flakes enabled (`experimental-features = nix-command flakes`).
 
-### Docker
+### Container images
+
+**Every build of Dovy and of its products runs on the smallest Linux image**: `dovy`, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build are static on musl, so they run on Alpine or on an empty image. The images `dovy`, `dovy:alpine`, `dovy-db`, `dovy-cache` and `dovy-stream`, for amd64 and arm64 on ghcr.io, Quay.io and Docker Hub, have their own page: [Container images](25-container-images.md).
 
 ```sh
-docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
-cd hello && docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run
+docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run
 ```
-
-The image `ghcr.io/nassimus26/dovy` (tags `latest` and each version, such as `0.2.0`, for linux/amd64 and linux/arm64) is Debian with `dovy` and the C toolchain it links with; `dovy` is its entry point and `/work` its working directory. Use it in CI or as the base of your own build image (`FROM ghcr.io/nassimus26/dovy:0.2.0`).
 
 ### By hand
 

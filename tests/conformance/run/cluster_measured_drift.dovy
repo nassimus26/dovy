@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Measured clock drift (29.9): every node samples its peers' monotonic
+// clocks and follows how fast the difference moves. In a simulated
+// cluster whose third node's clock runs 2,000 parts per million fast,
+// against a bound of 500, that node finds it drifts from most of its
+// peers, reports `clock-drift` and holds no lease; the two others find
+// only it far and keep theirs.
+import cluster
+import cluster.{Faults, Simulation}
+import cluster.consensus
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun main() {
+    deterministic(11) {
+        let sim = cluster.simulate(nodes = 3, faults = Faults(seed = 3, drifts = [0, 40, 2000])).ok() ?? fail("start")
+        var tries = 0
+        while not converged(sim, 3) and tries < 400 {
+            sleep(Duration(50000000))
+            tries += 1
+        }
+        print(converged(sim, 3))
+        for i in 0..<3 {
+            let on = sim.at(i) ?? fail("node")
+            sim.run(i, { consensus.clockWatch(on, 500, span = Duration(20000000000)) })
+        }
+        // Before the windows are far enough apart nothing is reported.
+        let early = sim.run(2, { consensus.clockStatus(sim.at(2) ?? fail("node")) })
+        print("early: ok ${early.ok}, measured ${early.drifts.count}")
+        sleep(Duration(45000000000))
+        for i in 0..<3 {
+            let s = sim.run(i, { consensus.clockStatus(sim.at(i) ?? fail("node")) })
+            let far = s.drifts.values.filter({ it > 250 or it < -250 }).count
+            print("node $i: ok ${s.ok}, problem '${s.problem}', peers measured ${s.drifts.count}, far ${far}")
+        }
+        // The fast node sees both peers about 2,000 ppm slow.
+        let fast = sim.run(2, { consensus.clockStatus(sim.at(2) ?? fail("node")) })
+        print(fast.drifts.values.all({ it < -1800 and it > -2200 }))
+        // It holds no lease; a node in range takes it.
+        var leases = List<consensus.Lease>()
+        for i in 0..<3 {
+            let on = sim.at(i) ?? fail("node")
+            leases.add(sim.run(i, { consensus.lease(on, "jobs", Duration(2000000000)) }).ok() ?? fail("lease"))
+        }
+        let drifting: Int? = sim.run(2, { leases[2].acquire() }).ok() ?? null
+        print("the drifting node holds the lease: ${drifting != null}")
+        let steady: Int? = sim.run(0, { leases[0].acquire() }).ok() ?? null
+        print("a node in range holds it: ${steady != null}")
+        sim.close()
+    }
+}

@@ -21,6 +21,8 @@
 //
 //     events.publish(OrderPlaced(order.id, order.total))
 
+import fencing
+
 // When a handler runs for an event published inside a database
 // transaction (24.6, 24.9): after it commits (the default), inside it just
 // before it commits (the handler's work joins it, and a failure rolls it
@@ -84,6 +86,17 @@ shared class Handlers<T>() {
     }
 }
 
+// How many events a topic refused under a stale fence.
+shared class Refusals() {
+    var n = 0
+
+    internal fun add() {
+        n += 1
+    }
+
+    internal fun count(): Int = n
+}
+
 // A subscription to a topic, to cancel it.
 pub value Subscription<T>(pub id: Int, topic: Topic<T>) {
     // Stops the handler from receiving later events; false if it was
@@ -96,6 +109,10 @@ pub value Subscription<T>(pub id: Int, topic: Topic<T>) {
 // publish too.
 pub shared class Topic<T>() {
     let handlers = Handlers<T>()
+    // The newest fencing token admitted per lease, and the events refused
+    // for an older one (29.4).
+    let gate = fencing.FenceGate()
+    let refusals = Refusals()
 
     // Runs `handler` for every event published from now on; inside a
     // database transaction, at the `phase` of it that it names.
@@ -111,6 +128,22 @@ pub shared class Topic<T>() {
 
     // Handlers that failed so far.
     pub get failed: Int = handlers.failures()
+
+    // Events refused because they were published under a fencing token
+    // older than one this topic admitted (29.4): the lease they ran under
+    // has a newer holder, which published since.
+    pub get fenced: Int = refusals.count()
+
+    // Whether an event published now may go: always outside a `fenced`
+    // block; inside one, unless a newer token of its lease went through.
+    fun admitted(): Bool {
+        let f = fencing.fence() ?? return true
+        if gate.admit(f) {
+            return true
+        }
+        refusals.add()
+        return false
+    }
 
     // Runs every handler on its own fiber with `event`, in the current
     // task scope (`TaskScope.current`), and returns at once. A failing
@@ -132,8 +165,12 @@ pub shared class Topic<T>() {
         publishNow(event)
     }
 
-    // As `publish`, but at once, even inside a transaction.
+    // As `publish`, but at once, even inside a transaction. Under a stale
+    // fence the event is dropped and counted in `fenced`.
     pub fun publishNow(event: T) {
+        if not admitted() {
+            return
+        }
         runAll(event, [Phase.AfterCommit, Phase.BeforeCommit, Phase.AfterCompletion])
     }
 
@@ -152,6 +189,15 @@ pub shared class Topic<T>() {
 
     // As `publish`, but gives the first handler failure as an error.
     pub fun publishAndWait(event: T): Result<Unit, Failure> {
+        if not admitted() {
+            let f = fencing.fence()
+            let why = if f != null { "an event under the stale token ${f.token} of lease ${f.name} is refused" } else { "a stale fence" }
+            let caught = catchFailure<Unit> { fail(why) }
+            return match caught {
+                Ok(_) -> Ok(Unit)
+                Err(failure) -> Err(failure)
+            }
+        }
         let outcome = deliver(event)
         let f = outcome.0 ?? return Ok(Unit)
         return Err(f)

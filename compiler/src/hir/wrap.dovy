@@ -12,7 +12,7 @@
 // written in Rust, and writes the same text.
 
 import syntax.{Tree, Kind, parse}
-import types.{INT}
+import types.{INT, TraitRef}
 
 // What an annotation's `apply` does: wrap the function (`lambda` is the
 // block, `call` its parameter) or add an entry to `registry`.
@@ -27,6 +27,26 @@ internal value Made(template: Int, stateNames: List<String>, stateFuncs: List<In
 // The hidden parameter giving a wrapped function its call's site: filled
 // at each call like a `@CallSite` parameter, never written.
 pub const SITE_PARAM: String = "__dovy_site"
+
+// The parameters every component takes without declaring them (30.2),
+// each with the prelude function giving its default.
+internal const VIEW_PARAMS: List<(String, String)> = [
+    ("modifier", "__noViewModifier"),
+    ("key", "__noViewKey"),
+    ("ref", "__noViewRef"),
+]
+
+internal fun viewParamTrait(name: String): String = match name {
+    "modifier" -> "ViewModifier"
+    "key"      -> "Hash"
+    else       -> "ViewRef"
+}
+
+internal fun viewParamText(name: String): String = match name {
+    "modifier" -> "(any ViewModifier)?"
+    "key"      -> "(any Hash)?"
+    else       -> "(any ViewRef)?"
+}
 
 // `comptime let name = Registry<E>()`.
 internal value RegistryDecl(file: Int, tree: Tree, node: Int, name: String, elem: String, public: Bool)
@@ -587,6 +607,20 @@ extend Collector {
         // The body as written, under a name of its own.
         var next = copied(def, "${def.name}\$body")
         funcSpots[next] = spot
+        // A component's `expose { }` block: its body is checked with the
+        // block opened into it and the handle made at its end (30.2).
+        let view = viewTypes["${pkgs.pkgOf(uf)} ${s.name}"]
+        let e = exposedOf(spot.tree, spot.node)
+        if view != null and s.method < 0 and e != null {
+            let text = exposedBody(spot.tree, spot.node, s.name, e)
+            if text != null {
+                let placed = parse(text)
+                let node = firstFun(placed)
+                if node >= 0 {
+                    funcSpots[next] = Spot(spot.file, placed, node)
+                }
+            }
+        }
         var header: List<String> = []
         var i = 0
         while i < s.paramNames.count {
@@ -617,8 +651,39 @@ extend Collector {
         // The outermost annotation reading `call.site`: the function takes
         // its call's site as a hidden last parameter.
         let sited = mades[0].sites
+        // A component takes `modifier`, `key` and `ref` without declaring
+        // them (30.2): optional parameters before the site, handed to the
+        // wrap through `__withView`.
+        var extraNames: List<String> = []
+        var extraAdded: List<Bool> = []
+        if view != null and s.method < 0 {
+            var withExtras = program.funcs[f].params
+            for vp in VIEW_PARAMS {
+                let declared = s.paramNames.contains(vp.0)
+                let tr = lookup(uf, viewParamTrait(vp.0))
+                let fallback = lookup(uf, vp.1)
+                if tr == null or tr.kind != TRAIT or fallback == null or fallback.kind != FUNC {
+                    break
+                }
+                if not declared {
+                    let ty = program.types.nullable(program.types.dynamic(TraitRef(tr.id, [])))
+                    withExtras.add(Param(vp.0, ty, fallback.id, false, false, false))
+                }
+                extraNames.add(vp.0)
+                extraAdded.add(not declared)
+            }
+            if withExtras.count != program.funcs[f].params.count {
+                let old = program.funcs[f]
+                let d = FuncDef(old.name, old.kind, withExtras, old.ret, old.generics)
+                d.owner = old.owner
+                d.index = old.index
+                d.recv = old.recv
+                d.known = old.known
+                program.funcs[f] = d
+            }
+        }
         if sited {
-            var ps = def.params
+            var ps = program.funcs[f].params
             ps.add(Param(SITE_PARAM, INT, -1, false, false, false))
             let d = FuncDef(def.name, def.kind, ps, def.ret, def.generics)
             d.owner = def.owner
@@ -691,8 +756,20 @@ extend Collector {
                 shown = ", names = [${quoted.join(", ")}], shown = { -> [${values.join(", ")}] }"
             }
             let site = if level == 0 and sited then ", site = $SITE_PARAM" else ""
-            let call = "$template($target, WrappedCall($args$shown$site) { $inner(${names.join(", ")}) }${states.build()}$annargs)"
+            var call = "$template($target, WrappedCall($args$shown$site) { $inner(${names.join(", ")}) }${states.build()}$annargs)"
             var heads = header
+            if level == 0 and extraNames.count == VIEW_PARAMS.count {
+                var given: List<String> = []
+                var x = 0
+                while x < extraNames.count {
+                    given.add(if extraAdded[x] then extraNames[x] else "null")
+                    if extraAdded[x] {
+                        heads.add("${extraNames[x]}: ${viewParamText(extraNames[x])}")
+                    }
+                    x += 1
+                }
+                call = "__withView<${s.ret}>(${given.join(", ")}) { $call }"
+            }
             if level == 0 and sited {
                 heads.add("$SITE_PARAM: Int")
             }

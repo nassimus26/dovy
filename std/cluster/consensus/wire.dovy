@@ -131,6 +131,24 @@ internal fun putMessage(out: ByteBuffer, m: Message) {
             out.add(u8(10))
             putInt(out, seq)
         }
+        Message.SnapshotChunk(term, index, snapshotTerm, membership, offset, total, data, seq) -> {
+            out.add(u8(11))
+            putInt(out, term)
+            putInt(out, index)
+            putInt(out, snapshotTerm)
+            putBytes(out, membership.encode())
+            putInt(out, offset)
+            putInt(out, total)
+            putBytes(out, data)
+            putInt(out, seq)
+        }
+        Message.SnapshotAck(term, index, offset, seq) -> {
+            out.add(u8(12))
+            putInt(out, term)
+            putInt(out, index)
+            putInt(out, offset)
+            putInt(out, seq)
+        }
     }
 }
 
@@ -201,6 +219,22 @@ internal fun takeMessage(r: LogReader): Message? {
     }
     if tag == 10 {
         return Message.Alive(r.int())
+    }
+    if tag == 11 {
+        let term = r.int()
+        let index = r.int()
+        let t = r.int()
+        let m = r.take(r.int())
+        let offset = r.int()
+        let total = r.int()
+        let data = r.take(r.int())
+        return Message.SnapshotChunk(term, index, t, Membership.decode(m), offset, total, data, r.int())
+    }
+    if tag == 12 {
+        let term = r.int()
+        let index = r.int()
+        let offset = r.int()
+        return Message.SnapshotAck(term, index, offset, r.int())
     }
     return null
 }

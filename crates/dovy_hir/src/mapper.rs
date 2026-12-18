@@ -403,7 +403,7 @@ pub(crate) fn mapper_classes(parse: &Parse, files: &[Parse], errors: &mut Vec<(T
         }
         written.extend(w.helpers);
         out.push_str(&format!(
-            "\n// Generated for `@Mapper` on `{name}` (chapter 24.11).\npub class {name}Impl() : {name} {{\n{}}}\n",
+            "\n// Generated for `@Mapper` on `{name}` (chapter 24.11), a component of `wire` (24.4).\n@Component\npub class {name}Impl() : {name} {{\n{}}}\n",
             written.join("\n")
         ));
     }

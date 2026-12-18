@@ -5,7 +5,8 @@
 // same tables, which live in ranges across the nodes.
 
 import dovydb.*
-import dovydb_sql.{Session}
+import dovydb_sql.{Session, LiveSql}
+import dovydb_sql.*
 import dovydb_documents
 import cluster
 import cluster.{ClusterConfig}
@@ -291,5 +292,120 @@ test "a join of two tables runs on the nodes, each joining the rows whose join v
     ok(b, "insert into orders values (999, 1, 1)")
     ok(c, "update customers set name = 'changed' where id = 3")
     assert code(b, "commit") == "40001"
+    stop(r)
+}
+
+// Applies a live query's events to `shown` (row id to its first column)
+// until its values, sorted, are `want`, or fails after 30 s.
+internal fun liveUntil(live: LiveSql, shown: inout Map<Int, Int>, want: List<Int>, adds: inout Map<Int, Int>) {
+    let started = __monotonicNanos()
+    let target = want.sorted()
+    while shown.values.sorted() != target {
+        if __monotonicNanos() - started > 30000000000 {
+            fail("the live query shows ${shown.values.sorted()} and not $target")
+        }
+        let e = match live.next() ?? fail("the live query ended") {
+            Ok(v) -> v
+            Err(err) -> fail(err.message)
+        }
+        match e {
+            LiveEvent.Snapshot(rows, _) -> {
+                for row in rows {
+                    shown[row.id] = num(row.values[0])
+                }
+            }
+            LiveEvent.Added(row, _) -> {
+                assert not shown.containsKey(row.id)
+                shown[row.id] = num(row.values[0])
+                adds[row.id] = (adds[row.id] ?? 0) + 1
+            }
+            LiveEvent.Changed(row, _) -> {
+                assert shown.containsKey(row.id)
+                shown[row.id] = num(row.values[0])
+            }
+            LiveEvent.Removed(id, _) -> {
+                assert shown.remove(id) != null
+            }
+        }
+    }
+}
+
+internal fun num(d: Datum): Int = match d {
+    Datum.I(v) -> v
+    else -> -1
+}
+
+test "a live query over a cluster follows every range through splits and transactions across ranges" {
+    let r = ring("live")
+    let a = Session(r.dbs[0])
+    ok(a, "create table nums (n int, tag text)")
+    var i = 0
+    while i < 60 {
+        ok(a, "insert into nums values ($i, 'x')")
+        i += 1
+    }
+    let mid = r.dbs[0].begin().scan("R/nums/".bytes(), "R/nums0".bytes()).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(mid[30].key).id, mid[30].key).must()
+    let c = Session(r.dbs[2])
+    let live = match c.live("select n from nums where n between 10 and 49") {
+        Ok(l) -> l
+        Err(e) -> fail("${e.code} ${e.message}")
+    }
+    var shown = Map<Int, Int>()
+    var adds = Map<Int, Int>()
+    var want = List<Int>()
+    for x in 10..<50 {
+        want.add(x)
+    }
+    liveUntil(live, &shown, want, &adds)
+    // Writes from every node, one transaction across both halves of the
+    // table, a delete, an update out of the filter and one into it.
+    let b = Session(r.dbs[1])
+    ok(b, "insert into nums values (11, 'dup'), (45, 'dup')")
+    ok(a, "begin")
+    ok(a, "update nums set n = 100 where n = 12")
+    ok(a, "update nums set n = 15 where n = 55")
+    ok(a, "commit")
+    ok(c, "delete from nums where n = 40")
+    want.add(11)
+    want.add(45)
+    want.add(15)
+    want = want.filter({ it != 12 and it != 40 })
+    liveUntil(live, &shown, want, &adds)
+    // A split under the live query: the rows go on arriving once.
+    let rows = r.dbs[0].begin().scan("R/nums/".bytes(), "R/nums0".bytes()).must()
+    _ = r.dbs[0].split(r.dbs[0].layout().rangeOf(rows[10].key).id, rows[10].key).must()
+    ok(b, "update nums set tag = 'y' where n >= 20 and n < 30")
+    ok(a, "insert into nums values (33, 'late')")
+    want.add(33)
+    liveUntil(live, &shown, want, &adds)
+    // Every replica applied each change; the query gave each once.
+    for (_, n) in adds.entries {
+        assert n == 1
+    }
+    live.close()
+    // A live top-n over the cluster.
+    let top = match c.live("select n from nums where n >= 0 order by n desc limit 2") {
+        Ok(l) -> l
+        Err(e) -> fail("${e.code} ${e.message}")
+    }
+    match top.next() ?? fail("ended") {
+        Ok(LiveEvent.Snapshot(rows2, _)) -> {
+            assert rows2.map({ num(it.values[0]) }) == [100, 59]
+        }
+        else -> fail("expected the snapshot")
+    }
+    ok(b, "insert into nums values (70, 'top')")
+    var seen = List<String>()
+    while seen.count < 2 {
+        match top.next() ?? fail("ended") {
+            Ok(LiveEvent.Added(row, _)) -> seen.add("+${num(row.values[0])}")
+            Ok(LiveEvent.Removed(_, _)) -> seen.add("-")
+            else -> {}
+        }
+    }
+    assert seen.contains("+70") and seen.contains("-")
+    assert top.rows().map({ num(it.values[0]) }) == [100, 70]
+    top.close()
     stop(r)
 }

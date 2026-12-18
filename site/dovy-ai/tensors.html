@@ -181,7 +181,8 @@ Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])</div></div>
 <h2 id="files">Files</h2>
 <p><code>saveNpy(t, path)</code> and <code>loadNpy&lt;f32&gt;(path)</code> write and read <code>.npy</code> files; <code>openNpy(path)</code> reads one row at a time, for datasets larger than memory. Checkpoints use safetensors (<a href="layers-and-models.html#checkpoints">Layers and models</a>).</p>
 <h2 id="planned">Planned</h2>
-<div class="note"><strong>Planned.</strong> Tensors through the MLIR backend (the <code>dovy.tensor</code> and <code>dovy.kernel</code> dialects), with fusion of element-wise chains into their producers, ragged tensors, and tensors on GPU devices (<a href="gpu.html">GPU</a>). Shapes checked in types are a research item of the specification.</div>
+<div class="note"><p><strong>Planned.</strong> Tensors through the MLIR backend (the <code>dovy.tensor</code> and <code>dovy.kernel</code> dialects), with fusion of element-wise chains into their producers, ragged tensors, and tensors on GPU devices (<a href="gpu.html">GPU</a>). Shapes checked in types are a research item of the specification.</p>
+</div>
 <p>Every complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
 <h2 id="ragged-tensors">Ragged tensors</h2>
 <p>A <code>RaggedTensor&lt;T&gt;</code> is a batch of rows of different lengths (sequences, token lists) held as one tensor of all their items and the offsets where each row starts, with no padding. <code>ragged(rows)</code> builds one, <code>fromPadded(batch, lengths)</code> cuts a dense batch back to its rows, and <code>padded(to)</code> and <code>mask(to)</code> give the dense batch and its mask. Arithmetic and <code>matmul(w)</code> run once over every item, as one tensor; <code>rowSums</code>, <code>rowMeans</code>, <code>rowMax</code>, <code>lastItems</code> and <code>softmax</code> run per row; <code>raggedAttention(q, k, v, heads, causal)</code> attends within each row only, so no padding is computed and no mask is needed.</p>
@@ -217,12 +218,12 @@ fun main() {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

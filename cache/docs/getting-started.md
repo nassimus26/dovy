@@ -49,7 +49,13 @@ Only `Ok` results of a `Result` are kept, so a failed call is tried again next t
 
 ## The server
 
-Build it and start a node (`--maxmemory 100mb --maxmemory-policy allkeys-lru`, `--requirepass`, `--databases` and `--bind` work as in Redis):
+From 0.3.0 the server is an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):
+
+```sh
+docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache
+```
+
+Or build it and start a node (`--maxmemory 100mb --maxmemory-policy allkeys-lru`, `--requirepass`, `--databases` and `--bind` work as in Redis):
 
 ```sh
 dovy build --release cache/server -o dovy-cache

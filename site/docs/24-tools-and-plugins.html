@@ -72,6 +72,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html" aria-current="page">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,6 +85,7 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
@@ -144,10 +146,10 @@
 <tr><td>Scoop</td><td>Windows 10+ (x64, Arm64)</td><td><code>scoop bucket add dovy https://github.com/nassimus26/dovy-packages</code> then <code>scoop install dovy</code></td></tr>
 <tr><td>winget</td><td>Windows 10+ (x64, Arm64)</td><td><code>winget install NassimMoualek.Dovy</code>, once Microsoft has accepted the package</td></tr>
 <tr><td>Nix</td><td>Linux (x86-64, Arm), macOS (Apple silicon, Intel)</td><td><code>nix profile install github:nassimus26/dovy-packages</code></td></tr>
-<tr><td>Docker</td><td>any system with Docker (linux/amd64, linux/arm64 images)</td><td><code>docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></td></tr>
+<tr><td>Containers</td><td>Docker, Podman, Kubernetes (linux/amd64, linux/arm64)</td><td><code>docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code>; on Quay.io and Docker Hub too (<a href="25-container-images.html">Container images</a>)</td></tr>
 <tr><td>By hand</td><td>every system</td><td>the archives in the <a href="#downloads">table above</a></td></tr>
 </table></div>
-<p>The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems build <code>dovy</code> from source (<a href="01-getting-started.html">Getting started</a>).</p>
+<p>The Linux packages and binaries need glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10 and later. Alpine and other musl systems take <code>dovy-linux-x64-musl.tar.gz</code> or <code>dovy-linux-arm64-musl.tar.gz</code> (from 0.3.0), a static <code>dovy</code> whose programs are static too, or the <code>dovy:alpine</code> image.</p>
 <h3 id="homebrew">Homebrew</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">brew install nassimus26/dovy/dovy
 brew upgrade dovy                    # later, to update</code></pre></div>
@@ -182,10 +184,9 @@ scoop install dovy</code></pre></div>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">nix profile install github:nassimus26/dovy-packages
 nix run github:nassimus26/dovy-packages -- --version     # without installing</code></pre></div>
 <p>The flake in <a href="https://github.com/nassimus26/dovy-packages">nassimus26/dovy-packages</a> installs the release's binary, checked against its SHA-256; on Linux it is patched for the Nix store and finds the C compiler it links programs with. <code>nix profile upgrade</code> picks up new releases. It needs flakes enabled (<code>experimental-features = nix-command flakes</code>).</p>
-<h3 id="docker">Docker</h3>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy new hello
-cd hello &amp;&amp; docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
-<p>The image <code>ghcr.io/nassimus26/dovy</code> (tags <code>latest</code> and each version, such as <code>0.2.0</code>, for linux/amd64 and linux/arm64) is Debian with <code>dovy</code> and the C toolchain it links with; <code>dovy</code> is its entry point and <code>/work</code> its working directory. Use it in CI or as the base of your own build image (<code>FROM ghcr.io/nassimus26/dovy:0.2.0</code>).</p>
+<h3 id="container-images">Container images</h3>
+<p><strong>Every build of Dovy and of its products runs on the smallest Linux image</strong>: <code>dovy</code>, Dovy-DB, Dovy-Cache, Dovy-Stream and the programs you build are static on musl, so they run on Alpine or on an empty image. The images <code>dovy</code>, <code>dovy:alpine</code>, <code>dovy-db</code>, <code>dovy-cache</code> and <code>dovy-stream</code>, for amd64 and arm64 on ghcr.io, Quay.io and Docker Hub, have their own page: <a href="25-container-images.html">Container images</a>.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
 <h3 id="by-hand">By hand</h3>
 <p>Unpack the archive and put <code>dovy</code> on your <code>PATH</code>; <code>~/.dovy/bin</code> is a good place for it, and the IntelliJ plugin looks there even when it is not on the <code>PATH</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">mkdir -p ~/.dovy/bin
@@ -216,7 +217,7 @@ cd editors/intellij &amp;&amp; ./gradlew buildPlugin           # build/distribut
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="01-getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="20-cross-platform.html"><small>Next</small>Native cross-platform: write it once, run everywhere</a></nav>
+<nav class="pager"><a class="prev" href="01-getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="25-container-images.html"><small>Next</small>Container images</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
@@ -234,12 +235,12 @@ cd editors/intellij &amp;&amp; ./gradlew buildPlugin           # build/distribut
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

@@ -42,7 +42,15 @@ A database directory holds:
 
 **Tables.** Entries `(key, commit timestamp) -> value or deletion` sorted by key, then newest timestamp first, in data blocks of about 4 KiB; each block ends with its CRC-32C. After the data blocks come an index block (the last key, offset and length of each data block), the Bloom filter (whole bytes, 7 probes), and a 40-byte footer with the index and filter positions and a magic number. A table is opened by reading the footer, then the index and filter, all checked.
 
-**Compaction.** When there are more than `maxTables` tables (4 by default), the newest tables are merged into one, taking older tables in while each is no bigger than those taken together (size-tiered): small tables from recent flushes merge often, and a big old table is rewritten only once the tables above it add up to its size. The merge streams, a block of each table at a time, so it needs little memory however large the tables are. It keeps of each key every version an open snapshot may still read, and drops a deletion only when no older table may hold its key. `Db.compact()` merges every table. A flush applies the same rule to the memtable: versions no snapshot can read are left out, and so is a deletion that is the oldest version of its key when no table may hold the key (checked by each table's Bloom filter), so rows written and then moved to column chunks or deleted before a flush leave nothing for scans to step over. With `Options(backgroundMerges = true)` the merge runs in a fiber of its own while writes go on: it reads tables that no longer change, writes a new file, and the new table replaces the merged ones at the next flush or call (the manifest is written then, so a crash before leaves the old tables in place, and the next open removes the unfinished file). Writes wait for a merge only when the tables reach three times `maxTables`. Leveled compaction (key ranges per level, bounded rewrite per level) is planned.
+**Compaction.** When there are more than `maxTables` tables (4 by default), the newest tables are merged into one (size-tiered).
+
+- Small tables from recent flushes merge often. A big old table is rewritten only once the tables above it add up to its size.
+- The merge streams a block of each table at a time, so it needs little memory.
+- It keeps every version an open snapshot may still read, and drops a deletion only when no older table may hold its key. A flush applies the same rule.
+- `Db.compact()` merges every table.
+- With `Options(backgroundMerges = true)` the merge runs in its own fiber while writes go on. A crash mid-merge leaves the old tables in place. Writes wait only when the tables reach three times `maxTables`.
+
+Leveled compaction is planned.
 
 **Column tables** are not a separate file format. A chunk of up to 65,536 rows is stored as keys of the same engine: per column, the encoded values (run lengths, a dictionary, bit packing from the minimum, or plain, whichever is smallest) and their statistics (minimum, maximum, null count). The row-format delta store and the delete marks are keys too, so column tables get snapshots, locks, recovery and backups from the engine unchanged, and a scan reads only the keys of the columns it names.
 

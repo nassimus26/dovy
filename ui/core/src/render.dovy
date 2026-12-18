@@ -60,6 +60,18 @@ extend Window {
     }
 
     internal fun paint(e: u32, ops: inout List<Op>) {
+        let provided = elTheme[e]
+        if provided == null {
+            self.paintElement(e, &ops)
+            return
+        }
+        let saved = paintTheme
+        paintTheme = provided.peek()
+        self.paintElement(e, &ops)
+        paintTheme = saved
+    }
+
+    internal fun paintElement(e: u32, ops: inout List<Op>) {
         let k = arena.kind[Int(e)]
         if isHidden(e) {
             return

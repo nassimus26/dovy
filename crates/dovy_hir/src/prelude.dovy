@@ -244,6 +244,30 @@ pub value List<T>() : Growable<T>, Buildable<T> {
         __addCopies(filler, n)
     }
 
+    // The `n` elements of `from` from `start` over the elements from `at`,
+    // in one copy of memory. For numbers only, in range (`__setRun`).
+    internal mut fun copyRunRaw(at: Int, from: List<T>, start: Int, n: Int): Unit = intrinsic()
+
+    /// The elements `at..<at + n` replaced by those of `from` from
+    /// `start`, in order: one copy of memory for numbers and `Bool`, as
+    /// the tensors of `std/tensor` need to put parts together. Fails
+    /// unless all of them exist on both sides.
+    pub mut fun __setRun(at: Int, from: List<T>, start: Int, n: Int) {
+        if n <= 0 {
+            return
+        }
+        if at < 0 or start < 0 or at + n > count or start + n > from.count {
+            fail("__setRun: elements ${at}..<${at + n} of ${count} from ${start}..<${start + n} of ${from.count}")
+        }
+        if __sameType<T, f32>() or __sameType<T, f64>() or __sameType<T, Int>() or __sameType<T, i32>() or __sameType<T, u8>() or __sameType<T, Bool>() or __sameType<T, f16>() or __sameType<T, bf16>() {
+            copyRunRaw(at, from, start, n)
+            return
+        }
+        for i in 0..<n {
+            set(at + i, from.get(start + i))
+        }
+    }
+
     /// Adds every element of `elements` at the end, in order.
     pub mut fun addAll(elements: List<T>) {
         for e in elements {
@@ -3210,6 +3234,62 @@ shared class TravelKeys() {
 }
 
 lazy let __travelKeys: TravelKeys = TravelKeys()
+
+/// What a user-interface component publishes about itself (30.2): each
+/// `@View` function `F` declares a handle type `F`, a class implementing
+/// `ViewHandle` and `ViewType`, whose members are what the component's
+/// `expose { }` block declares. A toolkit keeps the last one each
+/// component made, and gives it back typed through `ViewType`.
+pub trait ViewHandle {}
+
+/// The handle type of a component: `T.fromHandle(h)` is `h` when it is a
+/// `T`, else null.
+pub trait ViewType {
+    static fun fromHandle(h: any ViewHandle): Self?
+}
+
+/// Where the code a component's `expose { }` block becomes leaves the
+/// handle it makes: the toolkit sets `__exposing` around the component's
+/// body and reads the box after it.
+pub class __ExposeBox(pub var handle: (any ViewHandle)? = null) {}
+
+pub lazy let __exposing: ContextKey<__ExposeBox> = ContextKey<__ExposeBox>()
+
+/// Called by the code of an `expose { }` block, with the handle it made.
+pub fun __expose(h: any ViewHandle) {
+    let box = __exposing.get() ?? return
+    box.handle = h
+}
+
+/// What a component's `modifier` parameter holds (30.2): every component
+/// takes one without declaring it, and a toolkit's modifier type
+/// implements this.
+pub trait ViewModifier {}
+
+/// What a component's `ref` parameter holds (30.2): the identity it gives
+/// the component's root, and the name of the component type it is for.
+pub trait ViewRef {
+    fun viewKey(): String
+    fun viewTypeName(): String
+}
+
+/// The `modifier`, `key` and `ref` a component was called with, read by
+/// its `@View` wrap.
+pub class __ViewArgs(pub let modifier: (any ViewModifier)?, pub let key: (any Hash)?, pub let ref: (any ViewRef)?) {}
+
+pub lazy let __viewArgs: ContextKey<__ViewArgs> = ContextKey<__ViewArgs>()
+
+/// Runs a component's wrap with the arguments it did not declare.
+pub fun __withView<R>(
+    modifier: (any ViewModifier)?,
+    key: (any Hash)?,
+    ref: (any ViewRef)?,
+    body: () -> R,
+): R = __viewArgs.with(__ViewArgs(modifier, key, ref), body)
+
+pub fun __noViewModifier(): (any ViewModifier)? = null
+pub fun __noViewKey(): (any Hash)? = null
+pub fun __noViewRef(): (any ViewRef)? = null
 
 // The context values that came with the remote task running here, by
 // name, for the keys of this node to read.

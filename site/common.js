@@ -42,6 +42,23 @@ function highlight(el) {
 
 document.querySelectorAll("pre code").forEach(highlight);
 
+// Get started, Containers: the registry the image names and commands use.
+{
+  const regs = [...document.querySelectorAll(".reg-tabs [data-reg]")];
+  const prefix = { ghcr: "ghcr.io/nassimus26/", quay: "quay.io/nassimus26/", docker: "docker.io/nassimus26/" };
+  const pick = (reg, remember) => {
+    regs.forEach((b) => b.setAttribute("aria-pressed", b.dataset.reg === reg));
+    document.querySelectorAll(".reg-prefix").forEach((p) => { p.textContent = prefix[reg]; });
+    document.querySelectorAll(".code-card[data-reg]").forEach((c) => { c.hidden = c.dataset.reg !== reg; });
+    if (remember) { try { localStorage.setItem("dovy-registry", reg); } catch (e) {} }
+  };
+  if (regs.length) {
+    regs.forEach((b) => b.addEventListener("click", () => pick(b.dataset.reg, true)));
+    let saved = null;
+    try { saved = localStorage.getItem("dovy-registry"); } catch (e) {}
+    if (saved && prefix[saved]) pick(saved, false);
+  }
+}
 // A copy button on every code block.
 const COPY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
 document.querySelectorAll(".code-card").forEach((card) => {

@@ -129,7 +129,12 @@ redis-cli -c -p 7301 set user:{42}:name ada</code></pre></div>
 <p>When a leader's node is lost, the group's other replicas elect a new leader within an election timeout, with every acknowledged write. Until then, clients get <code>TRYAGAIN</code> or <code>MOVED</code> to the old leader, and retry. There is no separate sentinel process.</p>
 <h2 id="moving-slots">Moving slots</h2>
 <p>Slots move between groups online, while clients keep using them:</p>
-<p>1. The keys of the slots leave through the old group's log, as one entry: from that point the old group writes those slots no more. 2. They enter the new group through its log. 3. The metadata hands the slots to the new group; clients now get <code>MOVED</code> to its leader. 4. The old group drops its copy through its log.</p>
+<ol>
+<li>The keys of the slots leave through the old group's log, as one entry: from that point the old group writes those slots no more.</li>
+<li>They enter the new group through its log.</li>
+<li>The metadata hands the slots to the new group; clients now get <code>MOVED</code> to its leader.</li>
+<li>The old group drops its copy through its log.</li>
+</ol>
 <p>A write that meets a slot during its move waits until the move ends, then goes to the slot's new leader. Every step can run again, so a new metadata leader finishes a move its predecessor started, and nothing is lost or written twice. A whole slot moves at once, so <code>ASK</code> is not needed.</p>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
@@ -198,12 +203,12 @@ redis-cli -c -p 7301 set user:{42}:name ada</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

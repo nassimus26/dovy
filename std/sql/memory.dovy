@@ -425,6 +425,16 @@ class SqlParser(tokens: List<Token>) {
         }
         let limit = if accept("limit") { expr()? } else { null }
         let offset = if accept("offset") { expr()? } else { null }
+        // Row locks change nothing here: a memory database is used by one
+        // fiber, so nothing writes between a read and its commit.
+        if accept("for") {
+            for w in ["update", "share", "no", "key", "update", "share"] {
+                _ = accept(w)
+            }
+            if accept("nowait") {} else if accept("skip") {
+                _ = accept("locked")
+            }
+        }
         return Ok(Stmt.Select(SelectStmt(t, star, items, f, order, limit, offset, groupBy)))
     }
 

@@ -114,7 +114,9 @@
 <h1>Security: encryption at rest</h1>
 <p class="hero-lead"><strong>Blind indexes.</strong> An index on an encrypted table or collection, or on a column or field sealed <code>deterministic</code>, keeps in its keys a token of each value, 16 bytes of HMAC-SHA-256 under a key of the index's own (<code>FieldKey.token</code>), never the value. It finds rows by equality (<code>=</code>, <code>in</code>, a plain value, <code>$eq</code>, <code>$in</code>) and keeps unique constraints; ranges and ordering run as filters after the read. It reveals which rows share a value, as deterministic sealing does. A column or field sealed <code>randomized</code> refuses an index (<code>0A000</code>), since it promises that equal values look different. Dropping the index erases its key.</p>
 </header>
-<div class="note">Status: all three levels work (2026-12-10), tested in <code>db/core/src/crypt_test.dovy</code>, <code>db/documents</code> and <code>db/sql</code>. Indexes on encrypted data are blind (below). An encrypted geo index (<code>createGeoIndex(encrypted = true, precision = 10)</code>) seals each place's point and payload, keeps its id in keys only as a token, and names in keys only a coarse cell of <code>precision</code> bits per axis (10 bits is about 20 km of latitude): that cell is what the index tells of where a place is, and queries read every place of the coarse cells they touch before keeping the exact matches.</div>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p>Status: all three levels work (2026-12-10), tested in <code>db/core/src/crypt_test.dovy</code>, <code>db/documents</code> and <code>db/sql</code>. Indexes on encrypted data are blind (below). An encrypted geo index (<code>createGeoIndex(encrypted = true, precision = 10)</code>) seals each place's point and payload, keeps its id in keys only as a token, and names in keys only a coarse cell of <code>precision</code> bits per axis (10 bits is about 20 km of latitude): that cell is what the index tells of where a place is, and queries read every place of the coarse cells they touch before keeping the exact matches.</p>
+</div>
 <p>Dovy-DB encrypts data at rest at three levels, which can be combined:</p>
 <div class="table"><table>
 <tr><th>Level</th><th>What is sealed</th><th>Who can read it</th></tr>
@@ -124,6 +126,7 @@
 </table></div>
 <p>The levels are independent: a table can be encrypted inside a plain database (only its values are sealed), and a column can be encrypted inside an encrypted table, to keep its key apart or erase it alone.</p>
 <p>All sealing is AES-256-GCM through the standard library's <code>crypto</code> (AWS-LC), which authenticates as well as encrypts: changed bytes are detected, never read as data.</p>
+</details>
 <h2 id="keys">Keys</h2>
 <p>Keys are in two layers (envelope encryption):</p>
 <ul>
@@ -182,12 +185,12 @@ let people = createCollection(catalog, t, "people", fields = [EncryptedField("ss
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

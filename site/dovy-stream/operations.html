@@ -181,7 +181,11 @@
 <p>Alerts worth having: <code>dovystream_partitions_offline &gt; 0</code> for a minute; the sum of <code>dovystream_metadata_leader</code> over the nodes not 1; consumer lag growing for ten minutes; the 99th percentile of <code>Produce</code> latency above what producers' <code>request.timeout.ms</code> allows; <code>up == 0</code> for a node. *Planned:* traces in OpenTelemetry through Dovy's <code>otel</code> package, and per-topic byte rates.</p>
 <h2 id="rolling-upgrades-works-today">Rolling upgrades (works today)</h2>
 <p>Upgrade, restart or move a node one at a time:</p>
-<p>1. Send the node <code>SIGTERM</code> (<code>systemctl stop</code>, <code>kubectl delete pod</code>, Ctrl-C). It hands the leadership of every Raft group it leads, the metadata's and each partition's, to another live replica (Raft's leadership transfer), waits until it leads nothing or <code>--drain-timeout</code> passes, closes its connections and syncs its database. Clients see <code>NOT_LEADER_OR_FOLLOWER</code>, refresh their metadata and carry on with the new leaders, with no failed request: a producer writing 5,000 records a second while one of three nodes was stopped this way saw no error, a worst latency of 0.6 s, and every record was read back. A second <code>SIGTERM</code> stops it at once. 2. Replace the binary and start the node again with the same <code>--data</code>, <code>--node-id</code> and <code>--cluster</code>. It rejoins, catches up from the Raft logs of its groups (or a snapshot) and leads again when elections give it groups. Its replicas stay where they are as long as it is back within <code>--reassign-after</code> (30 s by default): raise it for upgrades that take longer, or the cluster starts copying its replicas elsewhere. 3. Wait until <code>dovystream_partitions_offline</code> is 0 on every node before the next one.</p>
+<ol>
+<li>Send the node <code>SIGTERM</code> (<code>systemctl stop</code>, <code>kubectl delete pod</code>, Ctrl-C). It hands the leadership of every Raft group it leads, the metadata's and each partition's, to another live replica (Raft's leadership transfer), waits until it leads nothing or <code>--drain-timeout</code> passes, closes its connections and syncs its database. Clients see <code>NOT_LEADER_OR_FOLLOWER</code>, refresh their metadata and carry on with the new leaders, with no failed request: a producer writing 5,000 records a second while one of three nodes was stopped this way saw no error, a worst latency of 0.6 s, and every record was read back. A second <code>SIGTERM</code> stops it at once.</li>
+<li>Replace the binary and start the node again with the same <code>--data</code>, <code>--node-id</code> and <code>--cluster</code>. It rejoins, catches up from the Raft logs of its groups (or a snapshot) and leads again when elections give it groups. Its replicas stay where they are as long as it is back within <code>--reassign-after</code> (30 s by default): raise it for upgrades that take longer, or the cluster starts copying its replicas elsewhere.</li>
+<li>Wait until <code>dovystream_partitions_offline</code> is 0 on every node before the next one.</li>
+</ol>
 <p>Nodes of two releases run side by side while the upgrade goes through the cluster. What they exchange is Raft's messages and the commands of the metadata and partition groups, encoded with <code>encoding.binary</code>; a release adds a new command only at the end of its enum and never changes one that exists, so an older node reads every command it knows. A newer node may propose a command an older one does not know yet, so features that need one (a new kind of metadata) are used once every node runs the new release; a release that changes a stored format says so in its notes. Downgrading is upgrading to the older release the same way, as long as no feature of the newer one was used.</p>
 <h2 id="capacity">Capacity</h2>
 <p>Disk: the local retention of the partitions a node holds, times their replication factor divided by the number of nodes. Memory: the page cache does the heavy lifting, as with Kafka; the broker's own memory is bounded per connection and per fetch. Network: each acknowledged byte crosses the network once to each follower.</p>
@@ -206,12 +210,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

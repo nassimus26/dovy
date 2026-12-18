@@ -106,7 +106,10 @@
 <h1>Retention and tiered storage</h1>
 <p class="hero-lead">A log grows forever unless something removes old records. Dovy-Stream removes them by age or size, or keeps only the latest record per key, and moves old segments to object storage so that keeping data long costs little.</p>
 </header>
-<div class="note"><strong>Status.</strong> Retention by time and size, log compaction and tiered storage work, on one node and in a cluster, and <code>DeleteRecords</code> moves a partition's start. The settings follow Kafka's topic configuration, so the same names apply.</div>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p><strong>Status.</strong> Retention by time and size, log compaction and tiered storage work, on one node and in a cluster, and <code>DeleteRecords</code> moves a partition's start. The settings follow Kafka's topic configuration, so the same names apply.</p>
+</div>
+</details>
 <h2 id="retention-by-time-and-size">Retention by time and size</h2>
 <div class="table"><table>
 <tr><th>Setting</th><th>Effect</th></tr>
@@ -173,12 +176,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

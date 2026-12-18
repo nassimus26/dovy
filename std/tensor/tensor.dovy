@@ -789,8 +789,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             let c = input.contiguous()
             let x = __as<List<T>, List<f32>>(c.data)
             let n = count
-            var out = unset(f32(0), n)
-            geluSlopeRun(&out, x, c.start, n)
+            var out = lanesShared(3, x, c.start, n)
             let s = contiguous().start
             var i = 0
             while i + LANES <= n {
@@ -814,12 +813,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let c = contiguous()
         let x = __as<List<T>, List<f32>>(c.data)
         let n = count
-        var out = unset(f32(0), n)
-        match fn {
-            0 -> expRun(&out, x, c.start, n)
-            1 -> tanhRun(&out, x, c.start, n)
-            else -> geluRun(&out, x, c.start, n)
-        }
+        let out = lanesShared(fn, x, c.start, n)
         return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
     }
 
@@ -1164,30 +1158,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if dotted or packs(m, k, n) {
             // Packing reads each operand through its steps, so views
             // (transposes, heads split out of features) are not copied.
-            var index = repeated(0, r)
-            for s in 0..<stacks {
-                var ao = a.start
-                var bo = b.start
-                for d in 0..<r {
-                    ao += index[d] * a.steps[d]
-                    bo += index[d] * b.steps[d]
-                }
-                if dotted {
-                    dotProducts(a.data, ao, a.steps[r], b.data, bo, b.steps[r + 1], &c, s * m * n, m, k, n, kind.zero)
-                } else {
-                    let strides = Strides(a.steps[r], a.steps[r + 1], b.steps[r], b.steps[r + 1])
-                    gemmStrided(a.data, ao, b.data, bo, strides, &c, s * m * n, m, k, n, kind.zero)
-                }
-                var d = r - 1
-                while d >= 0 {
-                    index[d] += 1
-                    if index[d] < batch[d] {
-                        break
-                    }
-                    index[d] = 0
-                    d -= 1
-                }
-            }
+            // Many small products (attention's, one per example and head)
+            // are shared out by whole products: each too small to share
+            // out by rows.
+            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, dotted, kind.zero)
             return Tensor(c, shape, rowMajor(shape), 0, kind)
         }
         let ac = a.contiguous()
@@ -1919,6 +1893,54 @@ fun tanhRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
     }
 }
 
+// `exp` (0), `tanh` (1), `gelu` (2) or `gelu'` (3) of the `n` elements of
+// `x` from `from`. Each element takes tens of operations, so a long run is
+// shared out in parts of at least `LANES_SHARED` elements, which tasks
+// work out at once; the parts are then copied together.
+fun lanesShared(fn: Int, x: List<f32>, from: Int, n: Int): List<f32> {
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let most = n / LANES_SHARED
+    let parts = if workers < most { workers } else { most }
+    if parts < 2 {
+        var out = unset(f32(0), n)
+        lanesRun(fn, &out, x, from, n)
+        return out
+    }
+    // Whole lanes in every part but the last.
+    let per = (n / parts + LANES - 1) / LANES * LANES
+    var tasks = List<Task<List<f32>>>()
+    var i0 = 0
+    while i0 < n {
+        let len = if n - i0 < per { n - i0 } else { per }
+        let at = from + i0
+        tasks.add(async {
+            var part = unset(f32(0), len)
+            lanesRun(fn, &part, x, at, len)
+            part
+        })
+        i0 += len
+    }
+    var out = unset(f32(0), n)
+    var o = 0
+    for t in tasks {
+        let part = await t
+        copyRun(&out, o, part, 0, part.count)
+        o += part.count
+    }
+    return out
+}
+
+const LANES_SHARED = 32768
+
+fun lanesRun(fn: Int, out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
+    match fn {
+        0 -> expRun(&out, x, from, n)
+        1 -> tanhRun(&out, x, from, n)
+        2 -> geluRun(&out, x, from, n)
+        else -> geluSlopeRun(&out, x, from, n)
+    }
+}
+
 fun geluRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
     let powers = POWERS_OF_TWO
     var i = 0
@@ -2108,18 +2130,10 @@ fun softmaxBackwardRows(out: inout List<f32>, p: List<f32>, pf: Int, g: List<f32
     }
 }
 
-// `out[o + i] = src[from + i]` for `i` below `n`, eight lanes at a time.
+// `out[o + i] = src[from + i]` for `i` below `n`.
 fun copyRun<T: Add + Sub + Mul + Div>(out: inout List<T>, o: Int, src: List<T>, from: Int, n: Int) {
-    var i = 0
-    while i + LANES <= n {
-        let v: Simd<T, 8> = Simd.load(src, from + i)
-        out.store(o + i, v)
-        i += LANES
-    }
-    while i < n {
-        out[o + i] = src[from + i]
-        i += 1
-    }
+    // One copy of memory.
+    out.__setRun(o, src, from, n)
 }
 
 // `out[o + i] = x[xo + i * sx] op y[yo + i * sy]` for `i` below `n`: in
@@ -2584,10 +2598,103 @@ fun gemmStrided<T: Add + Sub + Mul + Div>(
 // a block of `a` (`MC` by `KC`) in the second.
 const MR = 6
 // The fewest multiply-adds worth a task of their own.
-const TASK_WORK = 4194304
+const TASK_WORK = 1048576
 const SLIVER = 8
 const KC = 384
 const MC = 48
+
+// The `stacks` products of a batch (`a @ b` broadcast over `batch`) into
+// `c`. Many small products (attention's, one per example and head) are
+// shared out by whole products: each is too small to share out by rows.
+fun stacksShared<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    aStart: Int,
+    aSteps: List<Int>,
+    b: List<T>,
+    bStart: Int,
+    bSteps: List<Int>,
+    batch: List<Int>,
+    stacks: Int,
+    c: inout List<T>,
+    m: Int,
+    k: Int,
+    n: Int,
+    dotted: Bool,
+    zero: T,
+) {
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let each = m * n * k
+    let byWork = stacks * each / TASK_WORK
+    let most = if stacks < byWork { stacks } else { byWork }
+    let parts = if workers < most { workers } else { most }
+    if parts < 2 or each >= TASK_WORK {
+        stackProducts(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, &c, 0, m, k, n, dotted, zero)
+        return
+    }
+    let per = (stacks + parts - 1) / parts
+    var tasks = List<Task<List<T>>>()
+    var s0 = 0
+    while s0 < stacks {
+        let s1 = if s0 + per < stacks { s0 + per } else { stacks }
+        let first = s0
+        let start = segment(c, s0 * m * n, s1 * m * n)
+        tasks.add(async {
+            var part = start
+            stackProducts(a, aStart, aSteps, b, bStart, bSteps, batch, first, s1, &part, first * m * n, m, k, n, dotted, zero)
+            part
+        })
+        s0 = s1
+    }
+    var at = 0
+    for t in tasks {
+        let part = await t
+        copyRun(&c, at, part, 0, part.count)
+        at += part.count
+    }
+}
+
+// The products `from..<until` of a batch of them (`a @ b` broadcast over
+// `batch`), each `m` by `n`, into `c` from where product `from` goes:
+// `c` holds product `s` at `(s * m * n) - base`.
+fun stackProducts<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    aStart: Int,
+    aSteps: List<Int>,
+    b: List<T>,
+    bStart: Int,
+    bSteps: List<Int>,
+    batch: List<Int>,
+    from: Int,
+    until: Int,
+    c: inout List<T>,
+    base: Int,
+    m: Int,
+    k: Int,
+    n: Int,
+    dotted: Bool,
+    zero: T,
+) {
+    let r = batch.count
+    for s in from..<until {
+        var ao = aStart
+        var bo = bStart
+        var rest = s
+        var d = r - 1
+        while d >= 0 {
+            let at = rest % batch[d]
+            rest = rest / batch[d]
+            ao += at * aSteps[d]
+            bo += at * bSteps[d]
+            d -= 1
+        }
+        if dotted {
+            dotProducts(a, ao, aSteps[r], b, bo, bSteps[r + 1], &c, s * m * n - base, m, k, n, zero)
+        } else {
+            let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
+            gemmStrided(a, ao, b, bo, strides, &c, s * m * n - base, m, k, n, zero)
+        }
+    }
+}
 
 fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
     a: List<T>,

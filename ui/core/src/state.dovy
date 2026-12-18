@@ -66,6 +66,9 @@ pub class State<T>(initial: T, tracker: Tracker, same: (T, T) -> Bool) : Slot {
     var stored: T = initial
     var written: Bool = false
     let subs: Subscribers = Subscribers()
+    // Made by `provide`, so the elements built under it take its value
+    // (a provided theme paints its subtree).
+    internal var provided: Bool = false
 
     override fun changedByProgram(): Bool = written
 

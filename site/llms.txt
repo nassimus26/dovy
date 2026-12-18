@@ -16,6 +16,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 
 - [Getting started](https://dovy.cc/docs/01-getting-started.md): This guide shows how to install the dovy tool, or build it from source, create a project, and build, run, test and debug a program.
 - [Tools and plugins](https://dovy.cc/docs/24-tools-and-plugins.md): Install the dovy command with a package manager, or download it and the editor plugins from the latest GitHub Release: the dovy binary for macOS, Linux and Windows, the extension for VS Code, and the plugin for Android Studio and IntelliJ IDEA.
+- [Container images](https://dovy.cc/docs/25-container-images.md): Dovy and each of its products are published as container images for linux/amd64 and linux/arm64, on three registries, with every release from 0.3.0.
 - [Native cross-platform: write it once, run everywhere](https://dovy.cc/docs/20-cross-platform.md): Dovy is a native cross-platform language: one codebase compiles to a native executable for each operating system and processor.
 - [Language guide](https://dovy.cc/docs/08-language-guide.md): This guide is a compact tour of the whole language, for readers who already program.
 - [The dovy command](https://dovy.cc/docs/06-the-dovy-command.md): One command does everything: it builds, runs, tests, formats and documents programs, and it is also the package manager.
@@ -25,6 +26,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Producers and consumers](https://dovy.cc/docs/21-producer-consumer.md): A producer makes work, a consumer handles it, and a queue between them lets each run at its own speed.
 - [Thread-safe collections](https://dovy.cc/docs/22-thread-safe-collections.md): The plain collections (List, Map, Set and the rest) are values: a fiber changes its own copy, and another fiber that receives it gets a snapshot.
 - [Web services and HTTP](https://dovy.cc/docs/10-web-services.md): The standard library has everything a web service needs: an HTTP server and client for HTTP/1.1, HTTP/2 and HTTP/3, TLS, WebSockets, server-sent events, controllers with validation, typed clients, OpenAPI, gRPC and GraphQL.
+- [Scripting and shared hosting](https://dovy.cc/docs/26-scripting-and-hosting.md): Any Dovy program can run Dovy scripts while it runs: rules, formulas, automations and extensions its users write, checked when they are loaded, sandboxed, and bounded in time and memory.
 - [Application services](https://dovy.cc/docs/11-application-services.md): Services need the same things again and again: configuration, wiring, validation, serialization, logs and metrics, retries, scheduled jobs, events and caches.
 - [Data: repositories, SQL and Dovy-DB](https://dovy.cc/docs/12-data-and-repositories.md): Dovy talks to databases through the sql package and repositories that the compiler writes from your types.
 - [AI and numerical computing](https://dovy.cc/docs/13-ai-and-numbers.md): Dovy's numerical stack is written in Dovy and compiled ahead of time, so a model is ordinary code: type-checked, optimized and shipped as one executable, with no Python runtime.
@@ -71,6 +73,7 @@ Every page below is Markdown. The HTML pages of the site are at the same address
 - [Artificial intelligence](https://dovy.cc/tutorials/13-artificial-intelligence.md): Tensors, gradients the compiler writes, and training a network.
 - [User interfaces with Dovy-UI](https://dovy.cc/tutorials/14-user-interfaces.md): Build an interface from components and state, test it without a screen, and open it in a window on Linux and Windows.
 - [Calling Go](https://dovy.cc/tutorials/15-calling-go.md): Using Go's standard library and Go modules from Dovy, with types the compiler checks, and Dovy libraries from Go.
+- [Scripting and web pages](https://dovy.cc/tutorials/16-scripting-and-web-pages.md): Running Dovy scripts inside your own program, with the sandbox and limits you choose, and serving a folder of .dovy pages as PHP hosting serves .php files.
 
 ## Dovy-DB documentation
 

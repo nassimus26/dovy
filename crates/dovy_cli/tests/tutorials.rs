@@ -35,10 +35,20 @@ enum Block {
     Heading(usize, String),
     Para(String),
     List(Vec<(String, Vec<String>)>),
-    Quote(String),
+    Numbered(Vec<(String, Vec<String>)>),
+    Quote(Vec<Block>),
     Table(Vec<Vec<String>>),
     Code { lang: String, body: String },
     Rule,
+}
+
+/// The text of a numbered list item, `1. text`.
+fn numbered(line: &str) -> Option<&str> {
+    let digits = line.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 || digits > 3 {
+        return None;
+    }
+    line[digits..].strip_prefix(". ")
 }
 
 fn parse(md: &str) -> Vec<Block> {
@@ -117,14 +127,43 @@ fn parse(md: &str) -> Vec<Block> {
             out.push(Block::List(items));
             continue;
         }
-        let quote = line.starts_with("> ");
+        if numbered(line).is_some() {
+            let mut items: Vec<(String, Vec<String>)> = Vec::new();
+            while i < lines.len() && (numbered(lines[i]).is_some() || lines[i].starts_with("  ")) {
+                if let Some(item) = numbered(lines[i]) {
+                    items.push((item.to_string(), Vec::new()));
+                } else if let Some(last) = items.last_mut() {
+                    match lines[i].trim_start().strip_prefix("- ") {
+                        Some(sub) => last.1.push(sub.to_string()),
+                        None => {
+                            let text = last.1.last_mut().unwrap_or(&mut last.0);
+                            text.push(' ');
+                            text.push_str(lines[i].trim());
+                        }
+                    }
+                }
+                i += 1;
+            }
+            out.push(Block::Numbered(items));
+            continue;
+        }
+        if line.starts_with('>') {
+            let mut inner = String::new();
+            while i < lines.len() && lines[i].starts_with('>') {
+                inner.push_str(lines[i].strip_prefix("> ").unwrap_or(&lines[i][1..]));
+                inner.push('\n');
+                i += 1;
+            }
+            out.push(Block::Quote(parse(&inner)));
+            continue;
+        }
         let mut text = String::new();
         while i < lines.len() {
             let l = lines[i];
             if l.trim().is_empty() || l.starts_with("```") || l.starts_with('#') || l.starts_with('|') {
                 break;
             }
-            if !quote && (l.starts_with("- ") || l.starts_with("> ")) && !text.is_empty() {
+            if (l.starts_with("- ") || l.starts_with('>') || numbered(l).is_some()) && !text.is_empty() {
                 break;
             }
             if !text.is_empty() {
@@ -133,7 +172,7 @@ fn parse(md: &str) -> Vec<Block> {
             text.push_str(l.strip_prefix("> ").unwrap_or(l).trim());
             i += 1;
         }
-        out.push(if quote { Block::Quote(text) } else { Block::Para(text) });
+        out.push(Block::Para(text));
     }
     out
 }
@@ -184,7 +223,10 @@ fn href(target: &str, dir: &str) -> String {
             }
         }
     }
-    for section in ["tutorials", "docs"] {
+    if joined == "SPEC.md" {
+        return format!("../spec/index.html{anchor}");
+    }
+    for section in ["tutorials", "docs", "spec"] {
         if let Some(rest) = joined.strip_prefix(&format!("{section}/"))
             && !rest.contains('/')
         {
@@ -198,6 +240,194 @@ fn href(target: &str, dir: &str) -> String {
     }
     let kind = if Path::new(&repo().join(&joined)).is_dir() { "tree" } else { "blob" };
     format!("{}{joined}{anchor}", GITHUB.replace("/blob/", &format!("/{kind}/")))
+}
+
+/// Sentences of a table cell, cut where a sentence ends: after `.` (outside
+/// code spans) followed by a space and a capital letter, a backtick or `(`.
+fn sentences(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut code = false;
+    for i in 0..chars.len() {
+        match chars[i] {
+            '`' => code = !code,
+            '.' if !code
+                && i >= start + 12
+                && i + 2 < chars.len()
+                && chars[i + 1] == ' '
+                && (chars[i + 2].is_uppercase() || chars[i + 2] == '`' || chars[i + 2] == '(')
+                && !(i >= 3 && chars[i - 3..i].iter().collect::<String>().ends_with("e.g"))
+                && !(i >= 2 && chars[i - 2..i].iter().collect::<String>() == "vs") =>
+            {
+                out.push(chars[start..=i].iter().collect::<String>().trim().to_string());
+                start = i + 2;
+            }
+            _ => {}
+        }
+    }
+    let rest: String = chars[start..].iter().collect::<String>().trim().to_string();
+    if !rest.is_empty() {
+        out.push(rest);
+    }
+    out
+}
+
+/// Whether a paragraph opens an implementation status (`**Status ...**`).
+fn status_text(t: &str) -> bool {
+    t.trim_start_matches(['*', '_', ' ']).starts_with("Status")
+}
+
+fn is_status(b: &Block) -> bool {
+    match b {
+        Block::Para(t) => status_text(t),
+        Block::Quote(inner) => inner.first().is_some_and(|b| matches!(b, Block::Para(t) if status_text(t))),
+        Block::List(items) | Block::Numbered(items) => items.len() == 1 && status_text(&items[0].0),
+        _ => false,
+    }
+}
+
+/// About how many words a block takes to read.
+fn words(b: &Block) -> usize {
+    match b {
+        Block::Para(t) | Block::Heading(_, t) => t.split_whitespace().count(),
+        Block::Quote(inner) => inner.iter().map(words).sum(),
+        Block::List(items) | Block::Numbered(items) => items
+            .iter()
+            .map(|(t, subs)| {
+                t.split_whitespace().count() + subs.iter().map(|s| s.split_whitespace().count()).sum::<usize>()
+            })
+            .sum(),
+        Block::Table(rows) => rows.iter().flatten().map(|c| c.split_whitespace().count()).sum(),
+        Block::Code { body, .. } => body.lines().count() * 4,
+        Block::Rule => 0,
+    }
+}
+
+/// A page, lighter by default: an implementation status folds under
+/// "Implementation status", and in the specification each long section
+/// shows its opening and folds the rest under "More details", so a reader
+/// sees the idea first and opens the detail when they want it.
+fn render_page(blocks: &[Block], dir: &str) -> String {
+    let deep = dir.starts_with("spec");
+    let mut out = String::new();
+    let mut i = 0;
+    while i < blocks.len() {
+        if let Block::Heading(..) = blocks[i] {
+            out.push_str(&render(&blocks[i..=i], dir));
+            i += 1;
+            continue;
+        }
+        let end = blocks[i..].iter().position(|b| matches!(b, Block::Heading(..))).map_or(blocks.len(), |n| i + n);
+        let section = &blocks[i..end];
+        // The status run: from a status paragraph to the next code example
+        // or the end of the section.
+        let (body, status) = match section.iter().position(is_status) {
+            Some(at) => {
+                let stop = section[at..]
+                    .iter()
+                    .position(|b| matches!(b, Block::Code { .. }))
+                    .map_or(section.len(), |n| at + n);
+                let mut body: Vec<Block> = section[..at].to_vec();
+                body.extend_from_slice(&section[stop..]);
+                (body, section[at..stop].to_vec())
+            }
+            None => (section.to_vec(), Vec::new()),
+        };
+        let mut body = body;
+        // A long list shows its first items; the rest fold with the detail.
+        if deep
+            && let Some(at) =
+                body.iter().position(|b| matches!(b, Block::List(items) if items.len() > 3 && words(b) > 150))
+            && at < 2
+            && let Block::List(items) = body[at].clone()
+        {
+            let mut seen = 0;
+            let cut = items
+                .iter()
+                .position(|(t, subs)| {
+                    seen += t.split_whitespace().count() + subs.len() * 10;
+                    seen > 90
+                })
+                .map_or(items.len(), |n| (n + 1).max(2))
+                .min(items.len() - 1);
+            body[at] = Block::List(items[..cut].to_vec());
+            body.insert(at + 1, Block::List(items[cut..].to_vec()));
+        }
+        let total: usize = body.iter().map(words).sum();
+        let mut shown = body.len();
+        if deep && total > 260 {
+            let mut seen = 0;
+            let mut k = 0;
+            while k < body.len()
+                && (k == 0 || seen < 120)
+                && !(k > 0 && matches!((&body[k - 1], &body[k]), (Block::List(_), Block::List(_))))
+            {
+                seen += words(&body[k]);
+                k += 1;
+            }
+            // Keep a code example (and the output under it) with its text.
+            while k < body.len() && matches!(body[k], Block::Code { .. }) {
+                k += 1;
+            }
+            if body[k..].iter().map(words).sum::<usize>() > 80 {
+                shown = k;
+            }
+        }
+        out.push_str(&render(&body[..shown], dir));
+        if shown < body.len() {
+            out.push_str(&format!(
+                "<details class=\"deep\"><summary>More details</summary>\n{}</details>\n",
+                render(&body[shown..], dir)
+            ));
+        }
+        if !status.is_empty() {
+            out.push_str(&format!(
+                "<details class=\"deep status\"><summary>Implementation status</summary>\n{}</details>\n",
+                render(&status, dir)
+            ));
+        }
+        i = end;
+    }
+    out
+}
+
+/// Whether byte `at` of `s` is inside a code span.
+fn in_code(s: &str, at: usize) -> bool {
+    s[..at].matches('`').count() % 2 == 1
+}
+
+/// A table cell. A long one (a roadmap step, a decision) shows its first
+/// sentence, and the rest as a list under a "Details" toggle, so a table
+/// stays scannable instead of turning into a wall of text.
+fn long_cell(cell: &str, dir: &str) -> String {
+    if cell.chars().count() <= 420 {
+        return inline(cell, dir);
+    }
+    let mut parts = sentences(cell);
+    // A first sentence that is itself a list: keep its head, move the rest.
+    let head_cut = |h: &str| {
+        let at = |skip: usize, mark: char| {
+            h.char_indices().skip(skip).find(|&(i, c)| c == mark && !in_code(h, i)).map(|(i, _)| i)
+        };
+        at(60, ';').or_else(|| at(60, ':')).or_else(|| at(160, ','))
+    };
+    if parts[0].chars().count() > 300
+        && let Some(cut) = head_cut(&parts[0])
+    {
+        let first = parts[0].clone();
+        parts[0] = first[..cut].to_string();
+        parts.insert(1, first[cut + 1..].trim().to_string());
+    }
+    if parts.len() < 2 {
+        return inline(cell, dir);
+    }
+    let mut html = format!("{}<details class=\"more\"><summary>Details</summary><ul>", inline(&parts[0], dir));
+    for p in &parts[1..] {
+        html.push_str(&format!("<li>{}</li>", inline(p, dir)));
+    }
+    html.push_str("</ul></details>");
+    html
 }
 
 fn inline(s: &str, dir: &str) -> String {
@@ -302,9 +532,10 @@ fn render(blocks: &[Block], dir: &str) -> String {
                 let class = if text.starts_with("**Level ") { " class=\"lead\"" } else { "" };
                 out.push_str(&format!("<p{class}>{}</p>\n", inline(text, dir)));
             }
-            Block::Quote(text) => out.push_str(&format!("<div class=\"note\">{}</div>\n", inline(text, dir))),
-            Block::List(items) => {
-                out.push_str("<ul>\n");
+            Block::Quote(inner) => out.push_str(&format!("<div class=\"note\">{}</div>\n", render(inner, dir))),
+            Block::List(items) | Block::Numbered(items) => {
+                let tag = if matches!(&blocks[i], Block::Numbered(_)) { "ol" } else { "ul" };
+                out.push_str(&format!("<{tag}>\n"));
                 for (item, subs) in items {
                     out.push_str(&format!("<li>{}", inline(item, dir)));
                     if !subs.is_empty() {
@@ -316,7 +547,7 @@ fn render(blocks: &[Block], dir: &str) -> String {
                     }
                     out.push_str("</li>\n");
                 }
-                out.push_str("</ul>\n");
+                out.push_str(&format!("</{tag}>\n"));
             }
             Block::Table(rows) => {
                 out.push_str("<div class=\"table\"><table>\n");
@@ -324,7 +555,7 @@ fn render(blocks: &[Block], dir: &str) -> String {
                     let tag = if r == 0 { "th" } else { "td" };
                     out.push_str("<tr>");
                     for cell in row {
-                        out.push_str(&format!("<{tag}>{}</{tag}>", inline(cell, dir)));
+                        out.push_str(&format!("<{tag}>{}</{tag}>", long_cell(cell, dir)));
                     }
                     out.push_str("</tr>\n");
                 }
@@ -475,7 +706,18 @@ fn on_this_page(body: &str) -> String {
         let id = &after[..q];
         let Some(gt) = after.find('>') else { break };
         let Some(end) = after.find("</h2>") else { break };
-        let text = &after[gt + 1..end];
+        // The heading's text, without the links or code inside it.
+        let mut text = String::new();
+        let mut in_tag = false;
+        for c in after[gt + 1..end].chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                c if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         items.push_str(&format!("<li><a href=\"#{id}\">{text}</a></li>\n"));
         rest = &after[end..];
     }
@@ -499,6 +741,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
     let (section_name, section_title) = match product {
         Some(p) => (format!("{} documentation", p.name), p.name.to_string()),
         None if section == "tutorials" => ("Dovy tutorials".to_string(), "Tutorials".to_string()),
+        None if section == "spec" => ("Dovy specification".to_string(), "Specification".to_string()),
         None => ("Dovy documentation".to_string(), "Documentation".to_string()),
     };
     let crumb = match product {
@@ -581,12 +824,12 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
@@ -618,6 +861,7 @@ fn ld(section: &str, title: &str, seo: &Seo) -> String {
     let (name, index) = match product {
         Some(p) => (format!("{} documentation", p.name), format!("{}/index.html", p.slug)),
         None if section == "tutorials" => ("Tutorials".to_string(), "tutorials/index.html".to_string()),
+        None if section == "spec" => ("Specification".to_string(), "spec/index.html".to_string()),
         None => ("Documentation".to_string(), "docs/index.html".to_string()),
     };
     let about = match product {
@@ -669,11 +913,14 @@ fn pages(dir: &str) -> Vec<Page> {
             let lead = blocks
                 .iter()
                 .find_map(|b| match b {
-                    Block::Para(t) => Some(t.clone()),
+                    Block::Para(t) if !back_link(t) => Some(t.clone()),
                     _ => None,
                 })
                 .unwrap_or_default();
-            let mut rest = blocks.clone();
+            // The specification's chapters open with a link back to its
+            // index, which the site's own navigation replaces.
+            let mut rest: Vec<Block> =
+                blocks.iter().filter(|b| !matches!(b, Block::Para(t) if back_link(t))).cloned().collect();
             if let Some(at) = rest.iter().position(|b| matches!(b, Block::Para(_))) {
                 rest.remove(at);
             }
@@ -681,7 +928,7 @@ fn pages(dir: &str) -> Vec<Page> {
                 file: f.file_stem().unwrap().to_string_lossy().to_string(),
                 title: title(&blocks),
                 lead,
-                body: render(&rest, dir),
+                body: render_page(&rest, dir),
             }
         })
         .collect()
@@ -695,6 +942,7 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
         &[
             "01-getting-started",
             "24-tools-and-plugins",
+            "25-container-images",
             "20-cross-platform",
             "08-language-guide",
             "06-the-dovy-command",
@@ -709,6 +957,7 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
             "21-producer-consumer",
             "22-thread-safe-collections",
             "10-web-services",
+            "26-scripting-and-hosting",
             "11-application-services",
             "12-data-and-repositories",
             "13-ai-and-numbers",
@@ -722,6 +971,56 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("In depth", &["02-memory-model", "05-dovy-for-python-developers", "03-building-by-module"]),
+];
+
+/// A paragraph that is only a link back to an index, such as the
+/// specification's `[Back to the index](../SPEC.md)`.
+fn back_link(text: &str) -> bool {
+    let t = text.trim();
+    t.starts_with("[Back to") && t.ends_with(')') && t.matches("](").count() == 1
+}
+
+/// The specification's pages under the headings of its index: the tour,
+/// the chapters in order, then the design notes.
+const SPEC_GROUPS: &[(&str, &[&str])] = &[
+    ("Start here", &["00-tour"]),
+    (
+        "Chapters",
+        &[
+            "01-lexical",
+            "02-types",
+            "03-bindings-and-functions",
+            "04-type-members",
+            "05-traits-and-inheritance",
+            "06-visibility",
+            "07-expressions",
+            "08-control-flow",
+            "09-errors",
+            "10-memory",
+            "11-concurrency",
+            "12-modules-and-packages",
+            "13-annotations-and-comptime",
+            "14-numerics-and-ai",
+            "15-interop",
+            "16-migration",
+            "17-standard-library",
+            "18-tooling",
+            "19-testing",
+            "20-debugging",
+            "21-implementation",
+            "22-grammar",
+            "23-targets-and-execution",
+            "24-conveniences",
+            "25-semantics",
+            "26-evolution",
+            "27-performance",
+            "28-collections-and-streams",
+            "29-distributed-execution",
+            "30-user-interfaces",
+            "31-scripting",
+        ],
+    ),
+    ("Design and status", &["decisions", "design-foundations", "roadmap"]),
 ];
 
 fn group_of(file: &str) -> (usize, usize) {
@@ -885,6 +1184,8 @@ fn grouped<'a>(section: &str, pages: &'a [Page]) -> Vec<(String, Vec<&'a Page>)>
     for p in pages {
         let name = if section == "docs" {
             DOC_GROUPS.get(group_of(&p.file).0).map_or("More", |(n, _)| n).to_string()
+        } else if section == "spec" {
+            SPEC_GROUPS.get(group_in(SPEC_GROUPS, &p.file).0).map_or("More", |(n, _)| n).to_string()
         } else if let Some(product) = product(section) {
             product.groups.get(group_in(product.groups, &p.file).0).map_or("More", |(n, _)| n).to_string()
         } else {
@@ -918,17 +1219,15 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
     if section == "docs" {
         pages.sort_by_key(|p| (group_of(&p.file), p.file.clone()));
     }
+    if section == "spec" {
+        pages.sort_by_key(|p| (group_in(SPEC_GROUPS, &p.file), p.file.clone()));
+    }
     if let Some(product) = product(section) {
         pages.sort_by_key(|p| (group_in(product.groups, &p.file), p.file.clone()));
     }
     let groups = grouped(section, &pages);
-    let served = if section == "tutorials" {
-        "tutorials"
-    } else if product(section).is_some() {
-        section
-    } else {
-        "docs"
-    };
+    let served =
+        if section == "tutorials" || section == "spec" || product(section).is_some() { section } else { "docs" };
     // The products' documentation, under the documentation's own menu and
     // under each product's.
     let more = if section == "tutorials" { String::new() } else { products_menu(Some(section)) };
@@ -1353,7 +1652,7 @@ fn generated() -> Vec<(String, String)> {
         "tutorials",
         "tutorials",
         "Tutorials",
-        "Learn Dovy step by step: fifteen short lessons, from your first program to concurrency, multithreading, AI, user interfaces and calling Go. \
+        "Learn Dovy step by step: sixteen short lessons, from your first program to concurrency, multithreading, AI, user interfaces, calling Go, and scripting and web pages. \
          Every example on these pages is run against the compiler by its test suite, and their code is in \
          <a href=\"https://github.com/nassimus26/dovy/tree/main/tutorials\">tutorials/</a> on GitHub.",
     ) {
@@ -1364,10 +1663,22 @@ fn generated() -> Vec<(String, String)> {
         "docs",
         "Documentation",
         "Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language \
-         <a href=\"https://github.com/nassimus26/dovy/blob/main/SPEC.md\">specification</a> is on GitHub.",
+         <a href=\"../spec/index.html\">specification</a> is on its own pages.",
     );
     for (name, text) in docs {
         out.push((format!("site/docs/{name}"), text));
+    }
+    // The specification, from the tour to the grammar, the decisions and
+    // the roadmap, on the site as well as on GitHub.
+    for (name, text) in site(
+        "spec",
+        "spec",
+        "Specification",
+        "The Dovy language specification: the tour, then every chapter from lexical structure and types to concurrency, \
+         distributed execution and user interfaces, the grammar and the semantics, with the design decisions and the roadmap. \
+         It is the authority on the language; the <a href=\"../docs/index.html\">documentation</a> teaches it.",
+    ) {
+        out.push((format!("site/spec/{name}"), text));
     }
     for product in PRODUCTS {
         let heading = format!("{} documentation", product.name);

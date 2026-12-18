@@ -89,24 +89,28 @@ keeps it in sync.
 And a generated map you can zoom and
 explore shows it all.
 
-00:01:35.928 --> 00:01:38.663
+00:01:35.928 --> 00:01:41.716
+One static file, on Alpine or in an empty
+container. Dovy-DB, Cache and Stream too.
+
+00:01:42.966 --> 00:01:45.702
 Dovy's cryptography is already
 post-quantum.
 
-00:01:39.913 --> 00:01:45.011
+00:01:46.952 --> 00:01:52.050
 Extensive documentation: many tutorials,
 guides, and a full specification.
 
-00:01:46.261 --> 00:01:50.482
+00:01:53.300 --> 00:01:57.521
 Open to contributions. Join the community
 on dovy.cc.
 
-00:01:51.532 --> 00:01:53.559
+00:01:58.571 --> 00:02:00.598
 Readable code. Native speed.
 
-00:01:53.782 --> 00:01:54.985
+00:02:00.821 --> 00:02:02.024
 Large ecosystem.
 
-00:01:55.759 --> 00:01:56.982
+00:02:02.798 --> 00:02:04.021
 Try Dovy.
 

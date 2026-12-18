@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Fencing tokens checked by the systems themselves (29.4): a `sql`
+// write or transaction inside `fenced(f)` records the lease's token in
+// `dovy_fences` and is refused under an older one (Fenced, 55F01); an
+// `events` topic drops an event published under an older token and
+// counts it in `fenced`. Same token again, newer tokens and other leases
+// go through.
+
+import sql
+import sql.{Migration, DbError, Exec}
+import events
+import fencing
+import fencing.{Fence}
+
+value Shipped(pub id: Int)
+
+fun write(db: sql.Database, f: Fence, id: Int, by: String): Bool {
+    let r: Result<Exec, DbError> = fencing.fenced(f) { db.execute("insert into jobs (id, by) values (?, ?)", [sql.toValue(id), sql.toValue(by)]) }
+    return match r {
+        Ok(_) -> true
+        Err(e) -> {
+            print("refused: ${e.kind} ${e.detail}")
+            false
+        }
+    }
+}
+
+fun main(): Result<Unit> {
+    let db = sql.memory()
+    db.apply([Migration("0001.sql", "create table jobs (id integer primary key, by text)")])?
+    print(write(db, Fence("jobs", 2), 1, "new"))
+    print(write(db, Fence("jobs", 1), 2, "old"))
+    print(write(db, Fence("jobs", 3), 3, "newer"))
+    print(write(db, Fence("jobs", 3), 4, "newer"))
+    print(write(db, Fence("other", 1), 5, "other"))
+    // A transaction under a stale fence is refused before its body runs.
+    let t: Result<Unit, any Error> = fencing.fenced(Fence("jobs", 2)) {
+        db.transaction {
+            print("body ran")
+            Ok(())
+        }
+    }
+    print("stale transaction refused: ${t.isErr()}")
+    let rows = db.query("select id from jobs order by id")?
+    print("rows: ${rows.rows.count}")
+    let topic = events.Topic<Shipped>()
+    _ = topic.subscribe { e -> }
+    let first: Result<Unit, Failure> = fencing.fenced(Fence("ship", 5)) { topic.publishAndWait(Shipped(1)) }
+    let late: Result<Unit, Failure> = fencing.fenced(Fence("ship", 4)) { topic.publishAndWait(Shipped(2)) }
+    print("events: ${first.isOk()} ${late.isErr()} fenced=${topic.fenced}")
+    return Ok(())
+}

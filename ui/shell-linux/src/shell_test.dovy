@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // Application tests (30.12): the real window on an X server (Xvfb in the
-// cloud: `Xvfb :99 & DISPLAY=:99 dovy test`), driven through the X server.
-// Without a display they say so and pass.
+// cloud: `Xvfb :99 & DISPLAY=:99 dovy test`), driven through the X server,
+// and on a Wayland compositor (`weston --backend=headless
+// --socket=wayland-dovy`, then `WAYLAND_DISPLAY=wayland-dovy`). Without a
+// display they say so and pass.
 
 import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View}
 import os
+import fs
 
 class Clicks(pub var n: Int = 0) {}
 
@@ -40,7 +43,7 @@ fun until(app: AppWindow, done: () -> Bool): Bool {
 @Serial
 test "a click through the X server reaches the button, and typing reaches the field" {
     let shown = Clicks()
-    let app = openWindow("counter", 400, 300) { Counter(shown) }.ok()
+    let app = openWindow("counter", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -62,7 +65,7 @@ test "a click through the X server reaches the button, and typing reaches the fi
 @Serial
 test "what the person sees is what the reference renderer drew" {
     let shown = Clicks()
-    let app = openWindow("pixels", 400, 300) { Counter(shown) }.ok()
+    let app = openWindow("pixels", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -86,7 +89,7 @@ test "what the person sees is what the reference renderer drew" {
 @Serial
 test "on a high-density screen the window has twice the pixels, and clicks land in dp" {
     let shown = Clicks()
-    let app = openWindow("hidpi", 400, 300, scale = 2) { Counter(shown) }.ok()
+    let app = openWindow("hidpi", 400, 300, scale = 2, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -109,7 +112,7 @@ test "on a high-density screen the window has twice the pixels, and clicks land 
 @Serial
 test "copy and paste go through the X clipboard, to and from other programs" {
     let shown = Clicks()
-    let app = openWindow("clipboard", 400, 300) { Counter(shown) }.ok()
+    let app = openWindow("clipboard", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
     if app == null {
         print("no X display: application test skipped")
         return Ok(())
@@ -143,4 +146,179 @@ test "copy and paste go through the X clipboard, to and from other programs" {
     assert(out.stdout == "from xclipx")
     d.close()
     app.close()
+}
+
+@Serial
+test "on a Wayland compositor the window maps and shows what the renderer drew" {
+    let shown = Clicks()
+    let app = openWindow("wayland", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    assert(until(app) { app.presented > 0 })
+    let seen = app.screenshot()
+    let drawn = app.window.drawn().rgba()
+    assert(seen.count == 400 * 300 * 4)
+    assert(seen.count == drawn.count)
+    var differ = 0
+    var i = 0
+    while i < seen.count {
+        if seen[i] != drawn[i] and i % 4 != 3 {
+            differ += 1
+        }
+        i += 1
+    }
+    assert(differ == 0)
+    // A change is drawn and given to the compositor again.
+    let before = app.presented
+    shown.n = 0
+    let screen = Screen(app.window)
+    screen.find(byText("Clicked 0")).click()
+    assert(until(app) { app.presented > before })
+    assert(screen.find(byText("Clicked 1")).all().count == 1)
+    app.close()
+    assert(not app.open)
+}
+
+// The arguments of a Wayland event, as libwayland hands them over.
+fun wlArgs(values: List<Int>): Ptr<u8> = unsafe {
+    let p = calloc(u64(values.count + 1), 8) ?? fail("out of memory")
+    for i in 0..<values.count {
+        p.offset(i * 8).cast<i32>().write(i32(values[i]))
+    }
+    p
+}
+
+@Serial
+test "Wayland pointer and key events reach the window as a person's input" {
+    let shown = Clicks()
+    let app = openWindow("wayland input", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    let screen = Screen(app.window)
+    // Motion (x and y in 24.8 fixed point), then the left button.
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    let x = Int((b.x + b.w / 2).floor()) * 256
+    let y = Int((b.y + b.h / 2).floor()) * 256
+    way.pointerEvent(2, wlArgs([0, x, y]))
+    way.pointerEvent(3, wlArgs([1, 0, 0x110, 1]))
+    way.pointerEvent(3, wlArgs([2, 0, 0x110, 0]))
+    assert(until(app) { shown.n == 1 })
+    // Keys go through the compositor's keymap, when its seat has one.
+    if way.xkbState == null {
+        print("no keyboard on this seat: key test skipped")
+        app.close()
+        return Ok(())
+    }
+    let f = screen.find(byLabel("Name")).first() ?? fail("no field")
+    f.focus()
+    // Evdev's KEY_A is 30, KEY_D 32.
+    for code in [30, 32, 30] {
+        way.keyboardEvent(3, wlArgs([0, 0, code, 1]))
+        way.keyboardEvent(3, wlArgs([0, 0, code, 0]))
+    }
+    assert(until(app) { screen.find(byLabel("Name")).first()?.text == "ada" })
+    app.close()
+}
+
+shared class Finished(var done: Bool = false) {
+    pub fun set() {
+        done = true
+    }
+
+    pub fun get(): Bool = done
+}
+
+// What a screen reader does, through the desktop's own client library
+// (pyatspi over libatspi): find the application, walk its elements, then
+// press the button.
+const READER: String = """
+import pyatspi, sys
+desktop = pyatspi.Registry.getDesktop(0)
+app = None
+for i in range(desktop.childCount):
+    a = desktop.getChildAtIndex(i)
+    if a is not None and a.name == "a11y":
+        app = a
+if app is None:
+    print("no application")
+    sys.exit(1)
+def walk(node, depth):
+    print("  " * depth + node.getRoleName() + " " + repr(node.name))
+    for i in range(node.childCount):
+        walk(node.getChildAtIndex(i), depth + 1)
+walk(app, 0)
+button = pyatspi.findDescendant(app, lambda n: n.getRole() == pyatspi.ROLE_PUSH_BUTTON)
+states = button.getState()
+print("focusable", states.contains(pyatspi.STATE_FOCUSABLE))
+print("action", button.queryAction().getName(0))
+c = button.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+print("sized", c.width > 0 and c.height > 0)
+button.queryAction().doAction(0)
+"""
+
+// A Python with pyatspi, the client library screen readers use.
+fun pyatspiPython(): String? {
+    for p in ["python3", "python3.12", "python3.13", "python3.11"] {
+        let r = os.run(p, ["-c", "import pyatspi"], timeout = 10s).ok()
+        if r != null and r.status == 0 {
+            return p
+        }
+    }
+    return null
+}
+
+@Serial
+test "a screen reader finds the window's elements through AT-SPI and presses the button" {
+    let python = pyatspiPython()
+    let registry = "/usr/libexec/at-spi2-registryd"
+    if python == null or not fs.exists(registry) or os.env("DISPLAY") == null {
+        print("no AT-SPI registry or pyatspi: accessibility test skipped")
+        return Ok(())
+    }
+    // A bus of its own for the test, with the registry on it.
+    let bus = os.run("dbus-daemon", ["--session", "--fork", "--print-address=1", "--print-pid=1"], timeout = 10s).ok()
+    if bus == null or bus.status != 0 {
+        print("no dbus-daemon: accessibility test skipped")
+        return Ok(())
+    }
+    let lines = bus.stdout.trim().split("\n")
+    let address = lines[0].trim()
+    let pid = lines[1].trim()
+    test.env.set("AT_SPI_BUS_ADDRESS", address)
+    let reg = os.start(registry, [], stdout = os.Stdio.Null, stderr = os.Stdio.Null)?
+    sleep(500ms)
+    let shown = Clicks()
+    let app = openWindow("a11y", 400, 300, backend = Backend.X11) { Counter(shown) }?
+    let finished = Finished()
+    let reader = async {
+        let out = os.run(python, ["-c", READER], timeout = 30s)
+        finished.set()
+        out
+    }
+    var turns = 0
+    while not finished.get() and turns < 3000 {
+        app.pump()
+        sleep(5ms)
+        turns += 1
+    }
+    let out = (await reader)?
+    print(out.stdout)
+    printError(out.stderr)
+    assert(out.status == 0)
+    assert(out.stdout.contains("frame 'a11y'"))
+    assert(out.stdout.contains("push button 'Clicked 0'"))
+    assert(out.stdout.contains("text 'Name'") or out.stdout.contains("entry 'Name'"))
+    assert(out.stdout.contains("focusable True"))
+    assert(out.stdout.contains("action click"))
+    assert(out.stdout.contains("sized True"))
+    assert(until(app) { shown.n == 1 })
+    app.close()
+    _ = reg.kill()
+    os.run("kill", [pid]).ok()
 }

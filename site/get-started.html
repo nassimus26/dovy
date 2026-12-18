@@ -102,7 +102,7 @@ sudo dnf install dovy</code></pre></div>
           <div class="code-card small"><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh</code></pre></div>
           <p class="how"><strong>Nix</strong><span>flake, Linux and macOS</span></p>
           <div class="code-card small"><pre><code class="sh">nix profile install github:nassimus26/dovy-packages</code></pre></div>
-          <p class="how"><strong>Docker</strong><span>ghcr.io/nassimus26/dovy, amd64 and arm64</span></p>
+          <p class="how"><strong>Containers</strong><span>Docker or Podman, amd64 and arm64, <a href="#containers">every image</a></span></p>
           <div class="code-card small"><pre><code class="sh">docker run --rm -v "$PWD":/work ghcr.io/nassimus26/dovy run</code></pre></div>
           <p class="how-note">x86-64 and Arm, glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, RHEL 10). <code>dovy</code> links programs with <code>gcc</code> or <code>clang</code>.</p>
         </div>
@@ -122,25 +122,50 @@ cd hello
 dovy run</code></pre></div>
         <p>Every way to install, the editor plugins and direct downloads are on the <a href="docs/24-tools-and-plugins.html">download page</a>.</p>
         <p>The <a href="tutorials/index.html">tutorials</a> take you from your first program to concurrency, AI and user interfaces in fifteen short lessons, and the <a href="docs/index.html">documentation</a> covers the tools, the build and the guides.</p>
-        <p><a href="https://github.com/nassimus26/dovy/blob/main/docs/01-getting-started.md">Getting started</a> covers building from source (Rust 1.97 or newer), checking, cross-platform targets and the debugger.</p>
+        <p><a href="docs/01-getting-started.html">Getting started</a> covers building from source (Rust 1.97 or newer), checking, cross-platform targets and the debugger.</p>
       </div>
-      <div>
+      <div class="containers">
+        <h2 id="containers">Containers</h2>
+        <p class="images-lede" id="images"><strong>The smallest Linux image.</strong> Dovy and every product are static programs: they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing else.</p>
+        <div class="seg reg-tabs" role="group" aria-label="Registry"><button type="button" data-reg="ghcr" aria-pressed="true">GitHub</button><button type="button" data-reg="quay" aria-pressed="false">Quay.io</button><button type="button" data-reg="docker" aria-pressed="false">Docker Hub</button></div>
+        <div class="table-wrap"><table class="images"><thead><tr><th>Image</th><th>What it is</th><th>Port</th></tr></thead><tbody>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy</code></td><td>The toolchain, on Debian</td><td>&mdash;</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy:alpine</code></td><td>The toolchain on Alpine; builds static programs</td><td>&mdash;</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-db</code></td><td>Dovy-DB, PostgreSQL protocol</td><td>5432</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-cache</code></td><td>Dovy-Cache, Redis protocol</td><td>6379</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-stream</code></td><td>Dovy-Stream, Kafka protocol</td><td>9092</td></tr>
+        </tbody></table></div>
+        <p class="how"><strong>Dovy-DB</strong><span>PostgreSQL clients, data in a volume</span></p>
+        <div class="code-card small" data-reg="ghcr"><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db</code></pre></div>
+        <div class="code-card small" data-reg="quay" hidden><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data quay.io/nassimus26/dovy-db</code></pre></div>
+        <div class="code-card small" data-reg="docker" hidden><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data docker.io/nassimus26/dovy-db</code></pre></div>
+        <p class="how"><strong>Dovy-Cache</strong><span>Redis clients</span></p>
+        <div class="code-card small" data-reg="ghcr"><pre><code class="sh">docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache --bind 0.0.0.0 --requirepass secret</code></pre></div>
+        <div class="code-card small" data-reg="quay" hidden><pre><code class="sh">docker run -d -p 6379:6379 quay.io/nassimus26/dovy-cache --bind 0.0.0.0 --requirepass secret</code></pre></div>
+        <div class="code-card small" data-reg="docker" hidden><pre><code class="sh">docker run -d -p 6379:6379 docker.io/nassimus26/dovy-cache --bind 0.0.0.0 --requirepass secret</code></pre></div>
+        <p class="how"><strong>Dovy-Stream</strong><span>Kafka clients, data in a volume</span></p>
+        <div class="code-card small" data-reg="ghcr"><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data ghcr.io/nassimus26/dovy-stream</code></pre></div>
+        <div class="code-card small" data-reg="quay" hidden><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data quay.io/nassimus26/dovy-stream</code></pre></div>
+        <div class="code-card small" data-reg="docker" hidden><pre><code class="sh">docker run -d -p 9092:9092 -v stream:/data docker.io/nassimus26/dovy-stream</code></pre></div>
+        <p class="how-note">linux/amd64 and linux/arm64, from 0.3.0; tags <code>latest</code> and each version. Options, clusters and your own program on an empty image: <a href="docs/25-container-images.html">Container images</a>.</p>
+      </div>
+    </div>
+    <div class="wrap read-more">
         <h2>Read more</h2>
         <ul class="reading">
-          <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/00-tour.md">A tour of Dovy</a><span>The language in fifteen minutes</span></li>
-          <li><a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">The specification</a><span>Every chapter, from lexical structure to distributed execution</span></li>
-          <li><a href="https://github.com/nassimus26/dovy/blob/main/docs/02-memory-model.md">Memory without a garbage collector</a><span>Reference counting, moves and cycles, compared with ownership</span></li>
+          <li><a href="spec/00-tour.html">A tour of Dovy</a><span>The language in fifteen minutes</span></li>
+          <li><a href="spec/index.html">The specification</a><span>Every chapter, from lexical structure to distributed execution</span></li>
+          <li><a href="docs/02-memory-model.html">Memory without a garbage collector</a><span>Reference counting, moves and cycles, compared with ownership</span></li>
           <li><a href="docs/23-data-science-libraries.html">Data science libraries</a><span>pandas, Polars, plotting, Jupyter, SciPy, XGBoost, LightGBM, Hugging Face, ONNX and OpenCV, typed: what is bound today</span></li>
-          <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/27-performance.md">Performance goals and gates</a><span>The targets every release must meet</span></li>
-          <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/decisions.md">The decision log</a><span>Why the language is the way it is</span></li>
+          <li><a href="spec/27-performance.html">Performance goals and gates</a><span>The targets every release must meet</span></li>
+          <li><a href="spec/decisions.html">The decision log</a><span>Why the language is the way it is</span></li>
           <li><a href="docs/05-dovy-for-python-developers.html">Dovy for Python developers</a><span>The same ideas side by side, and what changes</span></li>
           <li><a href="docs/09-concurrency.html">Concurrency</a><span>Fibers, threads and shared state, with lock order checked at compile time</span></li>
           <li><a href="docs/10-web-services.html">Web services</a><span>HTTP/1.1 to HTTP/3, WebSockets, gRPC and GraphQL, served on fibers</span></li>
           <li><a href="docs/16-distributed-systems.html">Distributed systems</a><span>Remote tasks, objects and channels, tested on a simulated network</span></li>
           <li><a href="docs/20-cross-platform.html">Cross-platform</a><span>One codebase, a native executable for every target</span></li>
-          <li><a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">Roadmap and status</a><span>What works today, what is being finished, and what comes next</span></li>
+          <li><a href="spec/roadmap.html">Roadmap and status</a><span>What works today, what is being finished, and what comes next</span></li>
         </ul>
-      </div>
     </div>
   </section>
 </main>
@@ -150,7 +175,7 @@ dovy run</code></pre></div>
     <div>
       <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="/community/">Community</a>

@@ -108,7 +108,8 @@
 <h1>GPU</h1>
 <p class="hero-lead">Kernels for the GPU written in Dovy, compiled by the same compiler for CUDA and Metal first, then ROCm, Vulkan and WebGPU, with Dovy's own matrix-product, attention and normalization kernels fused with what surrounds them.</p>
 </header>
-<div class="note"><strong>Planned.</strong> The <code>gpu</code> package and <code>@Kernel</code> are specified (chapters 14.9 and 27.7 of the specification) and not built yet. Dovy-AI trains on the CPU today. The examples below show the design.</div>
+<div class="note"><p><strong>Planned.</strong> The <code>gpu</code> package and <code>@Kernel</code> are specified (chapters 14.9 and 27.7 of the specification) and not built yet. Dovy-AI trains on the CPU today. The examples below show the design.</p>
+</div>
 <h2 id="a-kernel">A kernel</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.*
 
@@ -142,7 +143,11 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>Peak memory of a training step</td><td>At most 70% of the leading eager frameworks, without checkpointing</td></tr>
 </table></div>
 <h2 id="order-of-work">Order of work</h2>
-<p>1. The MLIR backend for tensors, with fusion and CPU kernels. 2. <code>@Kernel</code> for CUDA and Metal; matrix-product, attention and normalization kernels. 3. The reference models trained on CUDA and Metal and benchmarked against PyTorch.</p>
+<ol>
+<li>The MLIR backend for tensors, with fusion and CPU kernels.</li>
+<li><code>@Kernel</code> for CUDA and Metal; matrix-product, attention and normalization kernels.</li>
+<li>The reference models trained on CUDA and Metal and benchmarked against PyTorch.</li>
+</ol>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -163,12 +168,12 @@ fun main(): Result&lt;Unit&gt; {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

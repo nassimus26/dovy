@@ -138,7 +138,9 @@ let n = squares.getOrLoad(12) { 12 * 12 }</code></pre></div>
 fun exchangeRate(from: String, to: String): Result&lt;Decimal&gt; = ratesApi.get(from, to)</code></pre></div>
 <p>Only <code>Ok</code> results of a <code>Result</code> are kept, so a failed call is tried again next time.</p>
 <h2 id="the-server">The server</h2>
-<p>Build it and start a node (<code>--maxmemory 100mb --maxmemory-policy allkeys-lru</code>, <code>--requirepass</code>, <code>--databases</code> and <code>--bind</code> work as in Redis):</p>
+<p>From 0.3.0 the server is an image (on ghcr.io, quay.io and docker.io, for amd64 and arm64):</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">docker run -d -p 6379:6379 ghcr.io/nassimus26/dovy-cache</code></pre></div>
+<p>Or build it and start a node (<code>--maxmemory 100mb --maxmemory-policy allkeys-lru</code>, <code>--requirepass</code>, <code>--databases</code> and <code>--bind</code> work as in Redis):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy build --release cache/server -o dovy-cache
 ./dovy-cache --port 6379</code></pre></div>
 <p>TLS takes Redis's options, with the certificate chain and a PKCS#8 key in PEM files (TLS 1.3):</p>
@@ -171,12 +173,12 @@ redis-cli -p 6379 get greeting</code></pre></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

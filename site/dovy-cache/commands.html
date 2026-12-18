@@ -110,7 +110,8 @@
 <h1>Commands</h1>
 <p class="hero-lead">The Redis commands Dovy-Cache answers, by group. The goal is that Redis clients' own test suites pass against it; a command not listed here is answered with an error that names it, never silently ignored.</p>
 </header>
-<div class="note"><strong>Works today</strong>: 209 commands, listed by <code>COMMAND</code>, with Redis's arity, flags and key positions, on one node and in a cluster, with the cluster commands below.</div>
+<div class="note"><p><strong>Works today</strong>: 209 commands, listed by <code>COMMAND</code>, with Redis's arity, flags and key positions, on one node and in a cluster, with the cluster commands below.</p>
+</div>
 <h2 id="protocol">Protocol</h2>
 <p>RESP2 and RESP3 on the same port. <code>HELLO 3</code> switches a connection to RESP3, with maps, sets, doubles, push messages and client-side caching (<code>CLIENT TRACKING</code>). TLS and <code>AUTH</code> with users and ACLs (<code>ACL SETUSER</code>, <code>ACL WHOAMI</code>) are supported.</p>
 <h2 id="by-group">By group</h2>
@@ -161,12 +162,12 @@
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

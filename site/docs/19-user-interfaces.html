@@ -72,6 +72,7 @@
 <ul>
 <li><a href="01-getting-started.html">Getting started</a></li>
 <li><a href="24-tools-and-plugins.html">Tools and plugins</a></li>
+<li><a href="25-container-images.html">Container images</a></li>
 <li><a href="20-cross-platform.html">Native cross-platform: write it once, run everywhere</a></li>
 <li><a href="08-language-guide.html">Language guide</a></li>
 <li><a href="06-the-dovy-command.html">The dovy command</a></li>
@@ -84,6 +85,7 @@
 <li><a href="21-producer-consumer.html">Producers and consumers</a></li>
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
+<li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
@@ -117,8 +119,11 @@
 <h1>User interfaces: Dovy-UI</h1>
 <p class="hero-lead">Dovy-UI is the <code>ui</code> package: one toolkit for the desktop, the web and phones. It lays out and draws the interface itself, so an application looks and behaves the same everywhere, while what users expect from their system stays native: text input and input methods, the clipboard, the keyboard, the screen's scale, accessibility and dark mode. The <a href="../tutorials/14-user-interfaces.html">Dovy-UI tutorial</a> walks through a first application; the <a href="../dovy-ui/index.html">Dovy-UI guides</a> go into each part.</p>
 </header>
-<div class="note"><strong>Status.</strong> Dovy-UI runs today on Linux (X11) and Windows, drawn by its own rasterizer with its own fonts, and every example on this page is built and tested by the documentation's tests. GPU rendering, Wayland, macOS, the web, iOS and Android are next; <a href="../dovy-ui/status.html">what is done and what is next</a> is kept current.</div>
+<details class="deep status"><summary>Implementation status</summary>
+<div class="note"><p><strong>Status.</strong> Dovy-UI runs today on Linux (X11) and Windows, drawn by its own rasterizer with its own fonts, and every example on this page is built and tested by the documentation's tests. GPU rendering, Wayland, macOS, the web, iOS and Android are next; <a href="../dovy-ui/status.html">what is done and what is next</a> is kept current.</p>
+</div>
 <p>This guide covers the model (components, state, effects), work that loads data, layout on every device, themes, testing, and the design choices behind them.</p>
+</details>
 <h2 id="the-principles">The principles</h2>
 <div class="table"><table>
 <tr><th>Principle</th><th>What it means for your code</th></tr>
@@ -372,7 +377,7 @@ wrote phone.png, tablet.png, desktop.png and dark.png</div></div>
 <h2 id="performance-targets">Performance targets</h2>
 <p>Gated like the compiler's other performance targets: 120 frames a second while scrolling a long list on a mid-range phone; first frame within 100 ms of start on desktop; a desktop application of moderate size under 15 MB; on the web, the runtime and toolkit under 1.5 MB compressed.</p>
 <h2 id="why-draw-everything">Why draw everything</h2>
-<p>Translating to each platform's own widgets would let their differences leak into every application, and rendering through the browser's DOM would make the web the one platform that looks and measures text differently. Drawing everything with one renderer gives the same layout, text and pixels everywhere, tested once; the costs (a semantic layer for accessibility, prerendering for search engines, a download budget) are paid by the toolkit rather than left to each application. The comparison is in <a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md#307-the-web">chapter 30.7 of the specification</a>.</p>
+<p>Translating to each platform's own widgets would let their differences leak into every application, and rendering through the browser's DOM would make the web the one platform that looks and measures text differently. Drawing everything with one renderer gives the same layout, text and pixels everywhere, tested once; the costs (a semantic layer for accessibility, prerendering for search engines, a download budget) are paid by the toolkit rather than left to each application. The comparison is in <a href="../spec/30-user-interfaces.html#307-the-web">chapter 30.7 of the specification</a>.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -399,12 +404,12 @@ wrote phone.png, tablet.png, desktop.png and dark.png</div></div>
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

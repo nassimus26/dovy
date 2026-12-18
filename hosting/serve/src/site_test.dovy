@@ -1,0 +1,139 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A site served from a folder, request by request (chapter 31.11).
+
+import fs
+import os
+
+fun bodyOf(r: PageResponse): String = r.body.decodeUtf8() ?? ""
+
+fun tempSite(name: String): String {
+    let dir = fs.join(os.tempDir(), "dovy-serve-test-$name-${__monotonicNanos()}")
+    _ = fs.createDir(fs.join(dir, "data"), parents = true)
+    _ = fs.createDir(fs.join(dir, "blog"), parents = true)
+    _ = fs.writeText(
+        fs.join(dir, "hello.dovy"),
+        "import page\nprint(\"<p>Hello \${page.escape(page.query(\"n\") ?? \"you\")}</p>\")",
+    )
+    _ = fs.writeText(fs.join(dir, "blog/index.dovy"), "print(\"blog\")")
+    _ = fs.writeText(fs.join(dir, "broken.dovy"), "print(nope)")
+    _ = fs.writeText(fs.join(dir, "loop.dovy"), "while true {\n}")
+    _ = fs.writeText(
+        fs.join(dir, "write.dovy"),
+        "import fs\nimport page\nprint(fs.writeText(\"data/a.txt\", page.param(\"v\") ?? \"\").isOk)",
+    )
+    _ = fs.writeText(fs.join(dir, "escape.dovy"), "import fs\n_ = fs.writeText(\"a.txt\", \"x\")")
+    _ = fs.writeText(fs.join(dir, "about.html"), "<p>static</p>")
+    _ = fs.writeText(fs.join(dir, "data/secret.txt"), "secret")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[site]\ndebug = true\n\n[limits]\ntime = \"100ms\"\n")
+    return dir
+}
+
+fun get(site: Site, path: String, query: String = ""): PageResponse = site.handle(PageRequest("GET", path, query))
+
+test "pages, files and what is never served" {
+    let dir = tempSite("pages")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/hello", "n=%3Cb%3E")) == "<p>Hello &lt;b&gt;</p>\n"
+    assert get(site, "/hello.dovy").status == 200
+    assert get(site, "/blog").status == 301
+    assert bodyOf(get(site, "/blog/")) == "blog\n"
+    assert bodyOf(get(site, "/about.html")) == "<p>static</p>"
+    for path in ["/data/secret.txt", "/site.toml", "/.sessions/x", "/cgi-bin/dovy-serve", "/nothing"] {
+        assert get(site, path).status == 404
+    }
+    assert get(site, "/../etc/passwd").status == 400
+    assert get(site, "/broken").status == 500
+    assert get(site, "/loop").status == 504
+    _ = fs.removeAll(dir)
+}
+
+test "a page writes only under data/" {
+    let dir = tempSite("write")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let r = site.handle(PageRequest("POST", "/write", "", [("content-type", "application/x-www-form-urlencoded")], "v=42".bytes()))
+    assert bodyOf(r) == "true\n"
+    assert fs.readText(fs.join(dir, "data/a.txt")).ok() == "42"
+    // Writing anywhere else stops the page.
+    assert get(site, "/escape").status == 500
+    assert not fs.exists(fs.join(dir, "a.txt"))
+    _ = fs.removeAll(dir)
+}
+
+test "a page changed on disk is checked again" {
+    let dir = tempSite("reload")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/blog/")) == "blog\n"
+    sleep(20ms)
+    _ = fs.writeText(fs.join(dir, "blog/index.dovy"), "print(\"blog, edited\")")
+    assert bodyOf(get(site, "/blog/")) == "blog, edited\n"
+    _ = fs.removeAll(dir)
+}
+
+test "cleanPath and hidden" {
+    assert cleanPath("/a/./b/") == "a/b"
+    assert cleanPath("/a/../../etc") == null
+    assert hidden("data/x")
+    assert hidden("a/.git/config")
+    assert not hidden("css/site.css")
+}
+
+test "a CGI request" {
+    let r = requestFromCgi(["REQUEST_METHOD": "GET", "REQUEST_URI": "/hello?n=1", "QUERY_STRING": "n=1", "HTTP_HOST": "Example.com", "HTTPS": "on"], Bytes.empty())
+    assert r.path == "/hello"
+    assert r.host == "example.com"
+    assert r.https
+}
+
+test "a site in a subfolder of the web root" {
+    assert cgiSite("/home/u/www/demo/cgi-bin/dovy-serve") == "/home/u/www/demo"
+    assert cgiSite("/cgi-bin/dovy-serve") == ""
+    assert cgiSite("/usr/bin/dovy-serve") == null
+    assert underBase("/demo", "/demo") == "/"
+    assert underBase("/demo/blog/", "/demo") == "/blog/"
+    assert underBase("/demonstration", "/demo") == "/demonstration"
+}
+
+test "access and error logs, in the site's files and the server's" {
+    let dir = tempSite("logs")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[log]\naccess = \"logs/access.log\"\nerror = [\"logs/error.log\"]\nmax_size = 300\nkeep = 2\n")
+    _ = fs.writeText(fs.join(dir, "note.dovy"), "import page\npage.log(\"hello from the page\")\nprint(\"ok\")")
+    let serverLog = fs.join(dir, "server-{site}.json")
+    let site = Site.open(dir, SiteConfig(serverAccess = ["json:$serverLog"])).ok() ?? fail("open")
+    _ = site.handle(PageRequest("GET", "/hello", "n=1", [("user-agent", "test \"agent\"")], remote = "203.0.113.9"))
+    _ = site.handle(PageRequest("GET", "/note"))
+    _ = site.handle(PageRequest("GET", "/broken"))
+    let access = fs.readText(fs.join(dir, "logs/access.log")).ok() ?? ""
+    let lines = access.lines()
+    assert lines.count == 3
+    assert lines[0].startsWith("203.0.113.9 - - [")
+    assert lines[0].contains("\"GET /hello?n=1 HTTP/1.1\" 200 ")
+    assert lines[0].endsWith("\"-\" \"test \\\"agent\\\"\"")
+    assert lines[2].contains("\"GET /broken HTTP/1.1\" 500 ")
+    let json = fs.readText(serverLog.replace("{site}", siteFolderName(dir))).ok() ?? ""
+    // (Rotated at 300 bytes too: the last request is in the current file.)
+    assert json.contains("\"path\":\"/broken\",\"query\":\"\",\"status\":500")
+    let errors = fs.readText(fs.join(dir, "logs/error.log")).ok() ?? ""
+    assert errors.contains("[info] ") and errors.contains("note.dovy: hello from the page")
+    assert errors.contains("[error] ") and errors.contains("broken.dovy: not loaded: ")
+    // Logs are never served.
+    assert get(site, "/logs/access.log").status == 404
+    // Past 300 bytes the access log is rotated, two old files kept.
+    for _ in 0..<12 {
+        _ = get(site, "/hello")
+    }
+    assert fs.exists(fs.join(dir, "logs/access.log.1"))
+    assert fs.exists(fs.join(dir, "logs/access.log.2"))
+    assert not fs.exists(fs.join(dir, "logs/access.log.3"))
+    _ = fs.removeAll(dir)
+}
+
+test "a site's logs stay in its folder" {
+    let dir = tempSite("logpath")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[log]\naccess = \"../../tmp/x.log\"\n")
+    assert Site.open(dir, SiteConfig()).ok() == null
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[log]\naccess = \"/etc/x.log\"\n")
+    assert Site.open(dir, SiteConfig()).ok() == null
+    _ = fs.removeAll(dir)
+}

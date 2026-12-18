@@ -119,34 +119,9 @@ The long runs above also passed with 1,000 SQL connections at serializable (abou
 
 Also passed: list-append with 128 clients for 30 s at each level (3,877, 3,764 and 2,970 transactions a second, no anomaly); lock storms at 36,764 lock operations a second with 64 clients and 14,687 with 256; 25 kills of the server with nothing acknowledged lost and the integrity pass clean after each.
 
-## Bugs these runs found
+## What the runs caught
 
-Each was fixed with a regression test in the package where it lived:
-
-- A storage transaction dropped while still open, by a caller that returned early on an error, was never ended. The engine kept its writes, its snapshot and its locks for as long as the database ran. A transaction now rolls back when its last reference goes.
-- A transaction name reused after a node restarted let an old vote decide a new transaction, losing acknowledged commits: names now carry a nonce drawn at each start.
-- A vote was matched to a log entry by its index alone, so a vote for an entry a new leader overwrote counted for the new one: votes carry a fingerprint of the entry.
-- The ranges of a lost node were not always copied back: a restarted node was taken for the lost one, and a failed move was never tried again. A repair loop now runs on the coordinator.
-- A node that had just joined froze: its Raft service blocked on a full channel while the applier copied a range. The applier now reads from an unbounded backlog.
-- `select ... for update` that waited for a lock returned the row as it was before the wait, letting read committed overdraw an account: the row is read again once locked.
-- Two sessions opening a table at the same time kept separate row-id counters and overwrote each other's inserts: one table object per schema.
-- A lock wait that closed two cycles at once was never refused.
-- A node that restarted after missing a range split ran the split's new half from an empty log on its old rows: it could lead that range, serve stale reads and write over rows the others had changed, losing acknowledged commits. A restarted node now runs only the ranges whose bounds it stores, and starts the new half when it applies the split itself.
-- Rows inserted while `alter table ... set storage` rewrote their table were lost: the rewrite read the rows at its snapshot and the writer wrote into the table it replaced. Statements now take PostgreSQL's table locks (AccessShare to read, RowShare to lock rows, RowExclusive to write, Share to create an index, AccessExclusive to rewrite or drop), and a repeatable read or serializable writer whose snapshot is older than a schema change of its table fails with 40001.
-- Lock waits were not first come first: a newcomer could take a lock while earlier waiters still waited, so under a hot row one client waited 60 s while the others went ahead. Waiters now queue in order as in PostgreSQL (a holder strengthening its lock goes first), the deadlock detector follows the queue, and the hot-row run fails if any client waits 30 s. The longest wait fell to 0.3 s and the rate went up by 60%.
-- The fix above left a gap: a node that had missed a split and then caught up from a copy of the parent range never started the new range, so once another of its replicas was lost the range had no majority and stopped. A node now runs every range it is listed in: one whose state it lacks as a passive member, which votes but never stands for leader, and whose entries wait until it holds the range, by applying the split or by a copy from the range's leader.
-- Two transactions updating one row of a column-stored table at read committed: the second, once the first committed, failed with a duplicate key, or wrote over the first with the row as it was before the wait. An update moves a row of a column table to a new id; the old id now points at the new one, and a writer that waited follows it, as PostgreSQL follows a row's update chain. `insert ... on conflict do update` on a column table changed nothing for the same reason.
-- A replica move cut short by a crash, after adding the new replica and before taking the old one out, left the range with one replica too many for ever, and when the extra one was later lost there was no free node to move it to. A move now marks the replica it takes out in the same log entry that adds the new one, the repair loop finishes such moves, and a lost replica that no live node can replace just leaves.
-- A range that moved away from a node and later came back to it reopened the node's old Raft log, with the members the range had back then, so the node could ask old members for votes before the leader reached it. A node a range leaves now erases its log of that range, and comes back from an empty one.
-- Copying a range to a node (a new replica, or one behind a compacted log) also took the bounds of every range whose id starts with the same digits: the scan for range 1's bounds ran up to `Q/g/1\xff`, which holds `Q/g/1009350453`. The receiver dropped or overwrote those ranges' bounds, so a range could lose the writes of a whole span of keys, or keep a leader that could serve nothing. It showed in the 40-round chaos runs as accounts next to each other all short, and as ranges with no reachable leader. A range now takes exactly its own keys. A copy also keeps the rows of the other ranges the node holds.
-- A node's view of the ranges, merged from what other nodes told it, could lack a range for a moment after a split. A scan then skipped that range's rows without an error, and a key lookup in it stopped the client. Scans now refresh the view until the ranges meet, else they fail with 40001, and a lookup goes to the nearest range, which answers that the key moved.
-- A repair copying a range to a node that had not yet heard of the range (a split moments before) could retry for minutes and hold up every other repair. The node is told the layout first, and a copy gives up after 30 s until the next repair.
-- A replica that could not reach its leader when told to copy past a compacted log went on applying later entries to its old state. It now stops serving the range and holds the entries until the copy arrives.
-- `LIKE` ignored escape characters and rejected `ESCAPE`. Every ORM query derived from `StartingWith` or `Containing` failed on Dovy-DB. `LIKE` now takes PostgreSQL's default backslash escape and an `ESCAPE` clause.
-- A failure inside an ORM `@Transactional` method left its transaction open, so the next call committed the failed call's writes.
-- With `@History`, a save refused for a stale `@Version` still wrote a version of the row. Histories then held doubles and could end with no open version.
-- A full disk was reported as a generic I/O error. It is now PostgreSQL's `53100` (no space left on device), and commits go through again as soon as there is room.
-- After every node of a cluster lost power at once, none could come back, as each waited for a seed that was also down: `ClusterConfig(startAlone = true)` starts a node anyway and keeps asking its seeds.
+These runs caught 24 bugs in replication, locking, range splits, recovery and the ORM. Each one is fixed, with a regression test in the package where it lived, so the same runs now pass. The list is kept in the repository's history.
 
 ## Running the tests
 

@@ -108,6 +108,8 @@
 <h1>Parallel and distributed</h1>
 <p class="hero-lead">Dovy-AI trains on every core of a machine and on the machines of a cluster, with the same result as training on the whole batch at once. Both work on the CPU today.</p>
 </header>
+<h2 id="inside-one-step">Inside one step</h2>
+<p>Without any code of yours, one training step already uses every core: large matrix products are split by rows or columns, many small ones (attention's, one per example and head) are handed out whole, and <code>exp</code>, <code>tanh</code> and <code>gelu</code> of a large tensor and its slope are split in parts. Every element is computed the same way whatever the number of cores, so the losses do not depend on it (<code>DOVY_THREADS=1</code> gives the same numbers). Each part is a task, and idle cores stay awake for a millisecond after a task starts so that the next step's tasks start at once (<a href="../spec/11-concurrency.html">spec 11.1</a>).</p>
 <h2 id="over-the-cores-dataparallel">Over the cores: dataParallel</h2>
 <p><code>dataParallel</code> splits each batch over workers, one model replica each, and combines their gradients weighted by their rows, so the result equals training one model on the whole batch. Each worker builds its replica from the function you give, so build the model inside it rather than capturing one. The losses below are the same as one model on the whole batch, whether the batch is split over 4 workers or over more workers than it has rows:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Linear, ReLU, Sequential, Layer, mse, SGD, dataParallel}
@@ -197,7 +199,8 @@ for step in 0..&lt;1000 {
 <h2 id="sharded-tensors">Sharded tensors</h2>
 <p>A <code>ShardedTensor</code> or <code>PerDevice</code> value spreads a tensor over a cluster's devices; the collectives <code>allGather</code>, <code>reduceScatter</code>, <code>allReduce</code> and <code>broadcast</code> move data between them, and are differentiated as their transposes, so a model written with sharded parameters gets its gradients on the same devices (<a href="automatic-differentiation.html#across-devices">Automatic differentiation</a>).</p>
 <h2 id="planned">Planned</h2>
-<div class="note"><strong>Planned.</strong> Collectives on GPUs through NCCL and the vendor libraries, launch graphs that replay a whole step with one call, and pipeline and tensor parallelism for models larger than one device (<a href="gpu.html">GPU</a>).</div>
+<div class="note"><p><strong>Planned.</strong> Collectives on GPUs through NCCL and the vendor libraries, launch graphs that replay a whole step with one call, and pipeline and tensor parallelism for models larger than one device (<a href="gpu.html">GPU</a>).</p>
+</div>
 <p>The complete program on this page is also in the <a href="../docs/13-ai-and-numbers.html">AI and numerical computing guide</a>, where the compiler's test suite runs it and checks its output.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
@@ -207,6 +210,7 @@ for step in 0..&lt;1000 {
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
+<li><a href="#inside-one-step">Inside one step</a></li>
 <li><a href="#over-the-cores-dataparallel">Over the cores: dataParallel</a></li>
 <li><a href="#over-a-cluster-mldistributed">Over a cluster: ml.distributed</a></li>
 <li><a href="#sharded-tensors">Sharded tensors</a></li>
@@ -219,12 +223,12 @@ for step in 0..&lt;1000 {
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
