@@ -34,7 +34,16 @@ Dovy-UI, step 5.5 of the [roadmap](../../spec/roadmap.md), is being built (check
 | The Windows shell (30.3, 30.12): a Win32 window with the same API as the Linux shell (package `uishell`), presenting the reference rasterizer's frames with `SetDIBitsToDevice`, at the screen's dpi or `DOVY_UI_SCALE`; pointer, wheel, keys and shortcuts, typed text as UTF-16 with surrogate pairs (emoji), the input method's composition (IMM32), the Windows clipboard as Unicode text; application tests that click and type through `SendInput` and read the screen back; they pass under Wine | `ui/shell-windows` (package `uishell`) | `shell_test.dovy` |
 | Component tests (30.12): `render { }` with size and direction, run to idle before every action and expectation, `expect(...)` with `toFindOne`, `toFind(n)`, `toHaveText`, `toBeDisabled`, `toBeChecked`, `toBeFocused`, `toHaveBounds` and more, `tabOrder()`, `pressTab()`, `pressArrow()`, rerun counts and the memory report | `ui/core/src/testing.dovy` | every test above |
 
-**Bootstrap, on purpose.** `@View` works today by wrapping each component (chapter 13's annotations that act). Each call of a component, built-in or the program's own, has its own identity from its call site (`@CallSite` and `call.site`, 13.2), so an element keeps its state and focus when a sibling before it comes or goes, and the only call of a component in each arm of an `if`, `match` or `Adaptive` is one place (30.2); each `@View` function `F` also declares its handle type `F`, so `byType<F>()` is checked by the compiler, and its `expose { }` block makes the members of that type; every `@View` takes `modifier`, `key` and `ref` without declaring them, for its root (several roots share the first's modifier until the group element comes); a component called by each turn of a loop without a key is a compile error (30.11, both compilers); the rest of the compiler pass of the [implementation design](#order-of-work) brings the group element for several roots and the other compile-time checks of 30.11. Text is measured with the bundled fonts' own advances and kerning, the same on every machine; shaping with HarfBuzz adds the complex scripts. `override { }` is spelled `setOverride(...)` and `show()` is `reveal()`, because `override` is a keyword and `show()` is every type's text.
+**Bootstrap, on purpose.** `@View` works today by wrapping each component with an annotation (chapter 13), not yet by a compiler pass of its own:
+
+- Each component call has an identity from its call site, so an element keeps its state and focus when a sibling before it comes or goes.
+- Each `@View` function `F` declares a handle type `F`, so `byType<F>()` is checked by the compiler, and `expose { }` defines that type's members.
+- Every `@View` takes `modifier`, `key` and `ref` without declaring them.
+- A component called in a loop without a key is a compile error.
+- Text is measured with the bundled fonts, the same on every machine; HarfBuzz shaping for complex scripts comes later.
+- `override { }` is spelled `setOverride(...)` and `show()` is `reveal()`, because `override` is a keyword and `show()` already exists on every type.
+
+The compiler pass in the [implementation design](#order-of-work) brings the rest of the checks of 30.11.
 
 ## Order of work
 

@@ -19,7 +19,15 @@ This holds at two levels: when you build this repository, and when your own proj
 
 `core` is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's [`dovy.toml`](../dovy.toml) as a [workspace](../spec/12-modules-and-packages.md) with one group per module. The `dovy` tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as `ui/` before Phase 5, is a module with no packages, and building it does nothing.
 
-**The rule between modules.** `core` depends on no other module. Every other module depends on `core` and on the modules it declares, through `path` dependencies in its packages' `dovy.toml`, never by reaching into another module's files. Today `db-drivers` depends on `core` only; `db` may depend on `db-drivers` (its server's tests speak to it with the PostgreSQL driver) and on the Kafka client of `packages` (`db/replicate-stream`, replication into Kafka topics, a package of its own so that only the programs that use it link librdkafka), and its tests alone may use `stream`, as a development dependency: Dovy-Stream is built on Dovy-DB, and that replication is tested against it; `ai` may depend on `db`. Building or testing the `db` group therefore needs librdkafka on the machine (`sudo apt install librdkafka-dev`, `brew install librdkafka`). A test (`modules_depend_only_on_what_they_declare` in `crates/dovy_cli/tests/build.rs`) fails when a package depends on a module it has not declared, so a module never grows a hidden dependency that would force someone to build more than they asked for.
+**The rule between modules.** `core` depends on no other module. Every other module depends on `core` and on the modules it declares, through `path` dependencies in its packages' `dovy.toml`, never by reaching into another module's files. A test fails when a package depends on a module it has not declared, so no module grows a hidden dependency that would make you build more than you asked for.
+
+| Module | May depend on |
+|---|---|
+| `db-drivers` | `core` |
+| `db` | `db-drivers`, and the Kafka client of `packages` (only `db/replicate-stream`, so only programs that use it link librdkafka); its tests also use `stream` |
+| `ai` | `db` |
+
+Building or testing the `db` group needs librdkafka (`sudo apt install librdkafka-dev`, `brew install librdkafka`).
 
 ## 2. Building
 
