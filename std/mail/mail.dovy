@@ -357,7 +357,11 @@ fun attachment(out: StringBuilder, a: Attachment) {
 }
 
 fun header(out: StringBuilder, name: String, value: String) {
-    // Header fields fold before 78 characters where they have spaces.
+    // Header fields fold before 78 characters where they have spaces,
+    // but never right after the field name: a first line holding only
+    // "Subject:" is legal yet a spam filter's fingerprint, and Gmail drops
+    // such mail silently. The first word of the value stays on the name's
+    // line even when that line passes 78 (the hard limit is 998).
     let line = "$name: $value"
     if line.byteCount <= 78 {
         out.append(line).append("\r\n")
@@ -365,8 +369,10 @@ fun header(out: StringBuilder, name: String, value: String) {
     }
     var width = 0
     var first = true
+    var index = 0
     for word in line.split(" ") {
-        if not first and width + 1 + word.byteCount > 76 {
+        index += 1
+        if index > 2 and width + 1 + word.byteCount > 76 {
             out.append("\r\n ")
             width = 1
         } else if not first {
@@ -389,7 +395,9 @@ fun encodedWord(s: String): String {
     var size = 0
     for c in s.chars() {
         let n = "$c".byteCount
-        if size + n > 45 {
+        // 39 bytes make 52 base64 characters: "Subject: " and the first
+        // encoded word fit in 78 columns, so the field never starts folded.
+        if size + n > 39 {
             words.add("=?UTF-8?B?${base64(piece.build().bytes())}?=")
             piece = StringBuilder()
             size = 0
