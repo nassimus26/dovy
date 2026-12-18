@@ -151,6 +151,29 @@ serving site on http://127.0.0.1:8080
 
 Open `http://127.0.0.1:8080/hello?name=Ada`: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart. `page.escape` makes text safe inside HTML; `page.form`, `page.param`, `page.cookie`, `page.setCookie`, `page.redirect` and `page.status` cover forms, cookies and redirects; sessions keep numbers, lists and maps as they are. Pages also have CSRF tokens (`page.csrfField()`, `page.checkCsrf()`), password hashes (`page.hashPassword`, `page.verifyPassword`), file uploads (`page.saveUpload`), mail (`page.mail`), files of the site shared between pages (`import "lib/menu.dovy"`) and, with `[database]` in `site.toml`, the site's MySQL database (`import db`, then `db.query("select * from posts where id = ?", [id])`); [31.11](../spec/31-scripting.md#3111-shared-hosting-dovy-serve) lists them all.
 
+### Pages written as HTML
+
+A page that is mostly HTML reads better as a template: a `.dhtml` file is HTML with marks where Dovy writes values, and runs like a `.dovy` page (`/hello` finds `hello.dhtml` too). The same page:
+
+```html
+{# site/hello.dhtml #}
+{%
+let name = page.query("name") ?? "visitor"
+let visits = (page.session("visits") ?? 0) + 1
+page.setSession("visits", visits)
+let title = "Hello"
+%}
+{% include "_header.dhtml" %}
+  <h1>Hello, {{ name }}!</h1>
+  <p>You have seen this page {{ visits }} times.</p>
+{% if visits > 3 %}
+  <p>Welcome back.</p>
+{% end %}
+{% include "_footer.dhtml" %}
+```
+
+`{{ value }}` writes a value escaped for HTML, so a visitor's `<script>` shows as text and there is no `escape` to forget; `{{{ value }}}` writes HTML the page trusts as it is. `{% if %}`, `{% else %}`, `{% for x in xs %}` and `{% end %}` wrap the parts a page hides or repeats, and other `{% %}` hold any Dovy code. `{% include "_header.dhtml" %}` puts another template in place, which sees the page's variables (here `title`); a file whose name starts with `_` is such a part, never a page. A line holding only tags leaves no blank line in the page, and an error names the template's own line. The server keeps each template's script, in memory and in `.cache/` for CGI, until the file or a part it includes changes.
+
 Each request runs in the site's sandbox: a page may write files only under `data/`, may not run programs or open connections, and stops at the site's limits (2 seconds, 64 MB by default, set lower in `site.toml`). A page that fails answers `500` and the rest of the site goes on; with `debug = true` in `site.toml` the error and the line show on the page while you develop.
 
 ## Putting a site online
@@ -164,11 +187,11 @@ Each request runs in the site's sandbox: a page may write files only under `data
 ```text
 Options -MultiViews
 RewriteEngine On
-RewriteRule ^(data|private|logs|\.sessions)(/|$) - [F]
+RewriteRule ^(data|private|logs|\.sessions|\.cache)(/|$) - [F]
 RewriteRule (^|/)site\.toml$ - [F]
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteCond %{REQUEST_FILENAME} -f
-RewriteCond %{REQUEST_FILENAME} !\.(dovy|php)$
+RewriteCond %{REQUEST_FILENAME} !\.(dovy|dhtml|php)$
 RewriteRule ^ - [L]
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteRule ^ cgi-bin/dovy-serve [L]

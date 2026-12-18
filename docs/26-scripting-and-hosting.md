@@ -115,7 +115,7 @@ $ dovy serve site                 # http://127.0.0.1:8080
 $ dovy serve site --check         # checks every page, for a deployment script
 ```
 
-A request for `/guestbook` runs `site/guestbook.dovy`; `/blog/` runs `site/blog/index.dovy`; other files are served as they are, with caching headers. A page is a script with the `page` API, and what it prints is the response:
+A request for `/guestbook` runs `site/guestbook.dovy` (or the template `guestbook.dhtml`, below); `/blog/` runs `site/blog/index.dovy`; other files are served as they are, with caching headers. A page is a script with the `page` API, and what it prints is the response:
 
 ```kotlin dovy
 import page
@@ -138,6 +138,41 @@ print("<h1>Hello, ${page.escape(name)}!</h1>")
 | `mail(to, subject, text)` | A mail through the SMTP server of `[mail]` in site.toml |
 
 A page can share code with others: `import "lib/menu.dovy"` (relative to the page, `/` for the site's root) brings in that file's functions, constants and types. `text` has what pages format with (`text.format("%s owes %.2f", who, amount)`, `text.formatNumber(1234.5, 2)`, patterns with `text.search`, `text.replacePattern` and `text.splitPattern`, `text.stripTags`, `text.slug`, hashes and base64), and `time` reads and writes dates in a time zone (`time.format(ms, "dd/MM/yyyy HH:mm", "Europe/Paris")`, `time.parse(text, pattern)`).
+
+### Template pages: `.dhtml`
+
+A page that is mostly HTML can be written as HTML, with marks where Dovy fills in values: `guestbook.dhtml` answers `/guestbook` (and `/guestbook.php`) as `guestbook.dovy` would.
+
+```html
+{% import fs %}
+{%
+let title = "Guestbook"
+let book = (fs.readText("data/book.txt").ok() ?? "").lines()
+%}
+{% include "_header.dhtml" %}
+<h1>{{ title }}</h1>
+{% if book.isEmpty %}
+<p>Nobody has signed yet.</p>
+{% else %}
+<ul>
+{% for line in book %}
+  <li>{{ line }}</li>
+{% end %}
+</ul>
+{% end %}
+{% include "_footer.dhtml" %}
+```
+
+| Mark | |
+|---|---|
+| `{{ value }}` | The value as text, escaped for HTML; `null` writes nothing |
+| `{{{ value }}}` | The value as it is, for HTML the page trusts |
+| `{% if c %}`, `{% else if d %}`, `{% else %}`, `{% for x in xs %}`, `{% while c %}`, `{% end %}` | Parts shown under a condition or repeated |
+| `{% include "_part.dhtml" %}` | Another template in place, seeing this page's variables; a path from the page's folder, or from the site's with `/` |
+| `{% import x %}`, `{% any code %}` | Imports, and any Dovy code (`let`, `var`, functions, calls), over one line or several |
+| `{# note #}` | A comment, left out of the page |
+
+Escaping is the default, so a value a visitor typed never becomes HTML unless the page says `{{{ }}}`. A line that holds only `{% %}` or `{# #}` marks leaves no blank line in the page. `import page` is implied. A template whose name starts with `_` is a part that pages include, never a page itself, and like every page's source it is never sent as a file. The server turns a template into a page script once and keeps it, in memory and in the site's `.cache/` folder (for CGI, where each request is a new process), until the template or a part it includes changes; an error names the template's file and line, a part's included.
 
 ### The site's database
 
@@ -169,7 +204,7 @@ for c in db.query("select author, text from comments where post = ? order by id"
 
 ### Moving from PHP
 
-`dovy-serve --from-php site` writes a Dovy page next to each PHP file and lists what it could not translate; `x.php` addresses then run `x.dovy`, and PHP sources are never sent. [Moving from PHP](27-moving-from-php.md) is the guide.
+`dovy-serve --from-php site` writes a Dovy template next to each PHP page, keeping its HTML as it was, and lists what it could not translate; `x.php` addresses then run `x.dhtml`, and PHP sources are never sent. [Moving from PHP](27-moving-from-php.md) is the guide.
 
 ### What a site may do
 

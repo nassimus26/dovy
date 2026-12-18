@@ -369,6 +369,16 @@ pub fun pageApi(): ScriptApi = ScriptApi("page", version = 1)
         call.run.write(call.string(0)?)?
         Ok(ScriptValue.Null)
     }
+    // What a template's `{{ value }}` and `{{{ value }}}` write: the value
+    // as text (nothing for null), escaped for HTML or as it is.
+    .function("writeEscaped", ["value: Any?"]) { call ->
+        call.run.write(escapeHtml(valueText(call.args[0])))?
+        Ok(ScriptValue.Null)
+    }
+    .function("writeValue", ["value: Any?"]) { call ->
+        call.run.write(valueText(call.args[0]))?
+        Ok(ScriptValue.Null)
+    }
     .function("status", ["code: Int"]) { call ->
         let code = call.int(0)?
         if code < 100 or code > 599 {
@@ -738,4 +748,11 @@ fun sendMail(call: HostCall): Result<ScriptValue, String> {
     }
     call.run.values[MAILS] = ScriptValue.int(sent + 1)
     return Ok(ScriptValue.Null)
+}
+
+// A value as a page writes it: text as it is, null as nothing.
+fun valueText(v: ScriptValue): String = match v {
+    ScriptValue.Null   -> ""
+    ScriptValue.Str(s) -> s
+    else               -> v.show()
 }

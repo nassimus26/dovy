@@ -1674,9 +1674,16 @@ that compares their dumps.
    `apt-get install mariadb-server`, start `mariadbd --user=root
    --datadir=/tmp/mdb/data --socket=/tmp/mdb/sock --pid-file=/tmp/mdb/pid`
    after `mariadb-install-db`, then `DOVY_SERVE_MYSQL_URL=mysql://...
-   dovy test` in hosting/serve. Left: classes/objects in pages and in the
-   converter, an HTTP client behind a grant, auto-escaping templates,
-   verifying PHP's bcrypt `$2y$` hashes for migrated user tables, sharing
+   dovy test` in hosting/serve. Template pages (owner, 18 Dec: "why not
+   ... a specific extension like dhtml"): `.dhtml` = HTML with `{{ }}`
+   escaped, `{{{ }}}` raw, `{% if/for/end %}`, `{% include "_part.dhtml" %}`
+   (src/template.dovy, turned into a page script, lines mapped back,
+   kept in `.cache/templates/` for CGI); `--from-php` now writes
+   `x.dhtml` pages and `_x.dhtml` parts for included HTML (`dovyToTemplate`
+   over the converted script). The demo (hosting/serve/demo) is templates
+   with dovy.cc's header and footer (`_header.dhtml`, `_footer.dhtml`;
+   keep them in step with the site's nav). Left: classes/objects in pages
+   and in the converter, an HTTP client behind a grant, sharing
    PHP sessions during a migration, a MySQL database on the OVH demo
    (the free plan has none; the owner must create one).
 

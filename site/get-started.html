@@ -126,14 +126,14 @@ dovy run</code></pre></div>
       </div>
       <div class="containers">
         <h2 id="containers">Containers</h2>
-        <p class="images-lede" id="images"><strong>The smallest Linux image.</strong> Dovy and every product are static programs: they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing else.</p>
+        <p class="images-lede" id="images"><strong>The smallest Linux image.</strong> Dovy and every product are static programs: they run on Alpine, or on an empty image (<code>FROM scratch</code>) that holds nothing else. Each server image is about 10 MB to download.</p>
         <div class="seg reg-tabs" role="group" aria-label="Registry"><button type="button" data-reg="ghcr" aria-pressed="true">GitHub</button><button type="button" data-reg="quay" aria-pressed="false">Quay.io</button><button type="button" data-reg="docker" aria-pressed="false">Docker Hub</button></div>
         <div class="table-wrap"><table class="images"><thead><tr><th>Image</th><th>What it is</th><th>Port</th></tr></thead><tbody>
           <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy</code></td><td>The toolchain, on Debian</td><td>&mdash;</td></tr>
           <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy:alpine</code></td><td>The toolchain on Alpine; builds static programs</td><td>&mdash;</td></tr>
-          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-db</code></td><td>Dovy-DB, PostgreSQL protocol</td><td>5432</td></tr>
-          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-cache</code></td><td>Dovy-Cache, Redis protocol</td><td>6379</td></tr>
-          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-stream</code></td><td>Dovy-Stream, Kafka protocol</td><td>9092</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-db</code></td><td>Dovy-DB, PostgreSQL protocol; 11 MB, <code>FROM scratch</code></td><td>5432</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-cache</code></td><td>Dovy-Cache, Redis protocol; 9.5 MB, <code>FROM scratch</code></td><td>6379</td></tr>
+          <tr><td><code><span class="reg-prefix">ghcr.io/nassimus26/</span>dovy-stream</code></td><td>Dovy-Stream, Kafka protocol; 10 MB, <code>FROM scratch</code></td><td>9092</td></tr>
         </tbody></table></div>
         <p class="how"><strong>Dovy-DB</strong><span>PostgreSQL clients, data in a volume</span></p>
         <div class="code-card small" data-reg="ghcr"><pre><code class="sh">docker run -d -p 5432:5432 -e DOVY_DB_PASSWORD=secret -v dovydb:/data ghcr.io/nassimus26/dovy-db</code></pre></div>

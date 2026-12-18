@@ -207,7 +207,7 @@ fun onDealChanged(deal: Deal) {
 <p>How this compares with PHP on the same shared hosting, for security and measured speed: <a href="https://dovy.cc/dovy-vs-php.html">Dovy instead of PHP</a>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy serve site                 # http://127.0.0.1:8080
 $ dovy serve site --check         # checks every page, for a deployment script</code></pre></div>
-<p>A request for <code>/guestbook</code> runs <code>site/guestbook.dovy</code>; <code>/blog/</code> runs <code>site/blog/index.dovy</code>; other files are served as they are, with caching headers. A page is a script with the <code>page</code> API, and what it prints is the response:</p>
+<p>A request for <code>/guestbook</code> runs <code>site/guestbook.dovy</code> (or the template <code>guestbook.dhtml</code>, below); <code>/blog/</code> runs <code>site/blog/index.dovy</code>; other files are served as they are, with caching headers. A page is a script with the <code>page</code> API, and what it prints is the response:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import page
 
 let name = page.query("name") ?? "visitor"
@@ -226,6 +226,35 @@ print("&lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;")</code></pre></div>
 <tr><td><code>mail(to, subject, text)</code></td><td>A mail through the SMTP server of <code>[mail]</code> in site.toml</td></tr>
 </table></div>
 <p>A page can share code with others: <code>import "lib/menu.dovy"</code> (relative to the page, <code>/</code> for the site's root) brings in that file's functions, constants and types. <code>text</code> has what pages format with (<code>text.format("%s owes %.2f", who, amount)</code>, <code>text.formatNumber(1234.5, 2)</code>, patterns with <code>text.search</code>, <code>text.replacePattern</code> and <code>text.splitPattern</code>, <code>text.stripTags</code>, <code>text.slug</code>, hashes and base64), and <code>time</code> reads and writes dates in a time zone (<code>time.format(ms, "dd/MM/yyyy HH:mm", "Europe/Paris")</code>, <code>time.parse(text, pattern)</code>).</p>
+<h3 id="template-pages-dhtml">Template pages: <code>.dhtml</code></h3>
+<p>A page that is mostly HTML can be written as HTML, with marks where Dovy fills in values: <code>guestbook.dhtml</code> answers <code>/guestbook</code> (and <code>/guestbook.php</code>) as <code>guestbook.dovy</code> would.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{% import fs %}
+{%
+let title = "Guestbook"
+let book = (fs.readText("data/book.txt").ok() ?? "").lines()
+%}
+{% include "_header.dhtml" %}
+&lt;h1&gt;{{ title }}&lt;/h1&gt;
+{% if book.isEmpty %}
+&lt;p&gt;Nobody has signed yet.&lt;/p&gt;
+{% else %}
+&lt;ul&gt;
+{% for line in book %}
+  &lt;li&gt;{{ line }}&lt;/li&gt;
+{% end %}
+&lt;/ul&gt;
+{% end %}
+{% include "_footer.dhtml" %}</code></pre></div>
+<div class="table"><table>
+<tr><th>Mark</th><th></th></tr>
+<tr><td><code>{{ value }}</code></td><td>The value as text, escaped for HTML; <code>null</code> writes nothing</td></tr>
+<tr><td><code>{{{ value }}}</code></td><td>The value as it is, for HTML the page trusts</td></tr>
+<tr><td><code>{% if c %}</code>, <code>{% else if d %}</code>, <code>{% else %}</code>, <code>{% for x in xs %}</code>, <code>{% while c %}</code>, <code>{% end %}</code></td><td>Parts shown under a condition or repeated</td></tr>
+<tr><td><code>{% include "_part.dhtml" %}</code></td><td>Another template in place, seeing this page's variables; a path from the page's folder, or from the site's with <code>/</code></td></tr>
+<tr><td><code>{% import x %}</code>, <code>{% any code %}</code></td><td>Imports, and any Dovy code (<code>let</code>, <code>var</code>, functions, calls), over one line or several</td></tr>
+<tr><td><code>{# note #}</code></td><td>A comment, left out of the page</td></tr>
+</table></div>
+<p>Escaping is the default, so a value a visitor typed never becomes HTML unless the page says <code>{{{ }}}</code>. A line that holds only <code>{% %}</code> or <code>{# #}</code> marks leaves no blank line in the page. <code>import page</code> is implied. A template whose name starts with <code>_</code> is a part that pages include, never a page itself, and like every page's source it is never sent as a file. The server turns a template into a page script once and keeps it, in memory and in the site's <code>.cache/</code> folder (for CGI, where each request is a new process), until the template or a part it includes changes; an error names the template's file and line, a part's included.</p>
 <h3 id="the-sites-database">The site's database</h3>
 <p>With <code>[database]</code> in <code>site.toml</code>, pages query the site's MySQL or MariaDB database, the one shared hosting gives next to PHP:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[database]
@@ -246,7 +275,7 @@ for c in db.query("select author, text from comments where post = ? order by id"
 }</code></pre></div>
 <p><code>db.query</code> gives the rows as maps, <code>db.queryOne</code> the first or null, <code>db.queryValue</code> one value, <code>db.execute</code> the number of rows changed and <code>db.tryExecute</code> a <code>Result</code> for a statement the database may refuse (a duplicate key); <code>db.lastInsertId()</code>, <code>db.begin()</code>, <code>db.commit()</code> and <code>db.rollback()</code> complete it. Values go only as parameters, so what a visitor types never becomes SQL. Each request opens one connection on its first query and closes it at its end.</p>
 <h3 id="moving-from-php">Moving from PHP</h3>
-<p><code>dovy-serve --from-php site</code> writes a Dovy page next to each PHP file and lists what it could not translate; <code>x.php</code> addresses then run <code>x.dovy</code>, and PHP sources are never sent. <a href="27-moving-from-php.html">Moving from PHP</a> is the guide.</p>
+<p><code>dovy-serve --from-php site</code> writes a Dovy template next to each PHP page, keeping its HTML as it was, and lists what it could not translate; <code>x.php</code> addresses then run <code>x.dhtml</code>, and PHP sources are never sent. <a href="27-moving-from-php.html">Moving from PHP</a> is the guide.</p>
 <h3 id="what-a-site-may-do">What a site may do</h3>
 <p>Pages may import <code>page</code>, <code>db</code>, <code>math</code>, <code>text</code>, <code>json</code>, <code>time</code> and <code>fs</code>. <code>fs</code> reaches only the site's folder and writes only under <code>data/</code>. <code>data/</code>, <code>private/</code>, <code>logs/</code>, <code>site.toml</code>, <code>cgi-bin/</code>, every name starting with <code>.</code>, the <code>.dovy</code> sources themselves and the files other servers run (<code>.php</code>, <code>.inc</code>, <code>.env</code>...) are never served. A page that takes longer than its time limit answers <code>504</code>, one that fails answers <code>500</code>, and neither affects other pages or sites. The limits are set in the site's <code>site.toml</code>, under the server's own:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[site]

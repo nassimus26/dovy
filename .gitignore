@@ -20,3 +20,4 @@ last-session.jsonl
 *.jsonl
 # Old video versions: kept locally, not published.
 /videos/archive/
+hosting/serve/demo/.cache/

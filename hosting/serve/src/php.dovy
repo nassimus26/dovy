@@ -518,6 +518,9 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
     // The variables the file's own code reads, in order: those it never
     // sets come from the file that includes it.
     pub var reads: List<String> = []
+    // Included files that become template parts (`_name.dhtml`): included
+    // in place, they see this page's variables as PHP's did.
+    pub var partials: Set<String> = Set()
 
     pub fun isDeclared(name: String): Bool = declared.contains(name)
 
@@ -901,6 +904,10 @@ class Conv(toks: List<Tok>, file: String, includes: Set<String>, includeParams: 
                 let path = e.lit
                 if path == null or not path.endsWith(".php") {
                     note(t.line, "`$word` of a path computed at run time: import the file it names with `import \"file.dovy\"`")
+                    return true
+                }
+                if partials.contains(path) and not inFunction and not inDecl {
+                    emit("__include__(\"${partialName(path)}\")")
                     return true
                 }
                 let target = path.dropLast(4) + ".dovy"
@@ -2985,12 +2992,41 @@ pub fun convertPhp(
     asInclude: Bool = false,
     includes: Set<String> = Set(),
     includeParams: Map<String, List<String>> = [:],
+    partials: Set<String> = Set(),
+    template: Bool = false,
 ): PhpResult {
     let c = Conv(lexPhp(src), file, includes, includeParams)
+    c.partials = partials
     let out = c.convertFile(asInclude)
     let free = c.reads.filter({ not c.isDeclared(it) })
     let header = "// Converted from $file by `dovy-serve --from-php`: read it, test it, then\n// remove the TODO(php) lines once each is handled.\n\n"
-    return PhpResult(header + tidy(out), c.notes, if asInclude { free } else { [] })
+    let code = header + tidy(out)
+    return PhpResult(if template { dovyToTemplate(code) } else { code }, c.notes, if asInclude { free } else { [] })
+}
+
+// The template part an included PHP file becomes: `inc/head.php` is
+// `inc/_head.dhtml`.
+pub fun partialName(path: String): String {
+    let slash = path.lastIndexOf("/")
+    let base = path.dropLast(4)
+    return if slash == null { "_$base.dhtml" } else { "${base.__slice(0, slash.byte + 1)}_${base.__slice(slash.byte + 1, base.byteCount)}.dhtml" }
+}
+
+// An included file that can be a template part: it writes HTML and
+// declares no function or class, which a template's code could not hold
+// once in place.
+pub fun partialFile(src: String): Bool {
+    let toks = lexPhp(src)
+    var html = false
+    for t in toks {
+        if t.kind == K_HTML and t.text.trim() != "" {
+            html = true
+        }
+        if t.kind == K_ID and ["function", "class", "interface", "trait", "return", "namespace", "use"].contains(t.text.lower()) {
+            return false
+        }
+    }
+    return html
 }
 
 // The `\u{0}` that marks a statement given as an expression, removed,
@@ -3037,7 +3073,9 @@ pub fun phpIncludes(src: String): List<String> {
 pub value PhpReport(pub written: List<String>, pub skipped: List<String>, pub notes: List<PhpNote>)
 
 // Converts `path`, a PHP file or a folder of them, writing each
-// `name.dovy` next to its `name.php` unless it exists (or `force`).
+// next to its `name.php` a template `name.dhtml` for a page, a template
+// part `_name.dhtml` for an included file that writes HTML, or `name.dovy`
+// for one that declares functions; each unless it exists (or `force`).
 pub fun convertPhpTree(path: String, force: Bool = false): Result<PhpReport, String> {
     var files: List<String> = []
     var root = path
@@ -3069,14 +3107,34 @@ pub fun convertPhpTree(path: String, force: Bool = false): Result<PhpReport, Str
             ordered.add(f)
         }
     }
+    // Included files that write HTML become template parts, the others
+    // functions; pages become templates.
+    var partials: Set<String> = Set()
+    for f in files {
+        if not included.contains(f) {
+            continue
+        }
+        let src = fs.readText(fs.join(root, f)).ok() ?? continue
+        if partialFile(src) {
+            partials.add(f)
+            let base = if f.contains("/") { f.__slice((f.lastIndexOf("/") ?? fail("")).byte + 1, f.byteCount) } else { f }
+            for inc in included {
+                if inc == base or inc.endsWith("/$base") or normal(inc) == f {
+                    partials.add(inc)
+                }
+            }
+        }
+    }
     for f in ordered {
         let src = match fs.readText(fs.join(root, f)) {
             Ok(s)  -> s
             Err(e) -> return Err("cannot read ${fs.join(root, f)}: ${e.message}")
         }
-        let target = f.dropLast(4) + ".dovy"
+        let isPart = partials.contains(f)
+        let asFunction = included.contains(f) and not isPart
+        let target = if isPart { partialName(f) } else if asFunction { f.dropLast(4) + ".dovy" } else { f.dropLast(4) + ".dhtml" }
         let full = fs.join(root, target)
-        let r = convertPhp(src, f, asInclude = included.contains(f), includes = included, includeParams = params)
+        let r = convertPhp(src, f, asInclude = asFunction, includes = included, includeParams = params, partials = partials, template = not asFunction)
         if not r.free.isEmpty {
             params[f] = r.free
             // As the including files name it, relative to themselves.

@@ -6,20 +6,28 @@ A PHP site on shared hosting can become a Dovy site on the same hosting, page by
 
 ```text
 $ dovy-serve --from-php site
-wrote inc/header.dovy
-wrote index.dovy
-wrote login.dovy
+wrote inc/_header.dhtml
+wrote inc/lib.dovy
+wrote index.dhtml
+wrote login.dhtml
 index.php:47: PHP's `/` of two integers can give a float; Dovy's gives an Int: write `f64(a) / b` where a fraction is meant
-3 files converted, 1 places to check (marked TODO(php) in the files)
+4 files converted, 1 places to check (marked TODO(php) in the files)
 ```
 
-`--from-php` takes a folder or one file and writes `name.dovy` next to each `name.php`; it never replaces a page that exists unless you add `--force`. Everything it could not translate is listed with its file and line, and marked in the page with a `// TODO(php):` line just above. Read each page, test it with `dovy serve site --check` and in a browser, and remove the TODO lines as you go. The PHP files can stay where they are: the server never sends them, and a request for `index.php` runs `index.dovy`, so links and bookmarks keep working.
+`--from-php` takes a folder or one file and writes, next to each PHP file:
 
-A page such as this one:
+- for a page, a [template](26-scripting-and-hosting.md#template-pages-dhtml) `name.dhtml`: the page's HTML as it was, with `{{ value }}` where PHP echoed a value and `{% %}` around its code, loops and conditions;
+- for an included file that writes HTML (a header, a footer), a template part `_name.dhtml`, which the page includes in place, seeing its variables as PHP's include did;
+- for an included file of functions, `name.dovy`, which the page imports.
+
+It never replaces a file that exists unless you add `--force`. Everything it could not translate is listed with its file and line, and marked in the page with a `TODO(php)` comment just above. Read each page, test it with `dovy serve site --check` and in a browser, and remove the TODO lines as you go. The PHP files can stay where they are: the server never sends them, and a request for `index.php` runs `index.dhtml`, so links and bookmarks keep working.
+
+A page such as this one, with its header:
 
 ```text
 <?php
 session_start();
+$title = 'Messages';
 include 'inc/header.php';
 $name = isset($_GET['name']) ? trim($_GET['name']) : 'visitor';
 $_SESSION['visits'] = ($_SESSION['visits'] ?? 0) + 1;
@@ -32,42 +40,61 @@ $stmt->execute();
 <?php endforeach; ?>
 ```
 
-becomes:
-
 ```text
-import db
-import page
-import "inc/header.dovy"
-
-// session_start(): sessions start by themselves (page.session)
-include_inc_header()
-var name = if page.query("name") != null then page.query("name").trim() else "visitor"
-page.setSession("visits", (page.session("visits") ?? 0) + 1)
-var stmt_rows = db.query("SELECT author, body FROM messages ORDER BY id DESC LIMIT 20", [])
-page.write("<h1>Hello ")
-page.write("${page.escape("$name")}")
-page.write("</h1>\n")
-for row in stmt_rows {
-    page.write("  <p><b>")
-    page.write("${page.escape("${row["author"]}")}")
-    page.write("</b>: ")
-    page.write("${page.escape("${row["body"]}")}")
-    page.write("</p>\n")
-}
+<!DOCTYPE html>
+<html>
+<head><title><?= htmlspecialchars($title) ?></title></head>
+<body>
 ```
+
+becomes `index.dhtml`:
+
+```html
+{# Converted from index.php by `dovy-serve --from-php`: read it, test it, then #}
+{# remove the TODO(php) lines once each is handled. #}
+{% import db %}
+{%
+// session_start(): sessions start by themselves (page.session)
+var title = "Messages"
+%}
+{% include "inc/_header.dhtml" %}
+{%
+var name = if page.query("name") != null then page.query("name").trim() else "visitor"
+page.setSession("visits", page.session("visits") ?? 0 + 1)
+// stmt: the statement prepared here runs at its `execute`
+var stmt_rows = db.query("SELECT author, body FROM messages ORDER BY id DESC LIMIT 20", [])
+%}
+<h1>Hello {{ name }}</h1>
+{% for row in stmt_rows %}
+  <p><b>{{ row["author"] }}</b>: {{ row["body"] }}</p>
+{% end %}
+```
+
+and `inc/_header.dhtml`:
+
+```html
+{# Converted from inc/header.php by `dovy-serve --from-php`: read it, test it, then #}
+{# remove the TODO(php) lines once each is handled. #}
+<!DOCTYPE html>
+<html>
+<head><title>{{ title }}</title></head>
+<body>
+```
+
+Every `{{ }}` escapes, so `htmlspecialchars` disappears, and so does every place it was forgotten: a PHP `<?= $x ?>` without it becomes `{{ x }}` too. Where a page really echoed HTML it built itself, the converted page shows the tags as text; write `{{{ x }}}` there.
 
 ## What it translates
 
 | PHP | Dovy page |
 |---|---|
-| HTML around `<?php ?>`, `echo`, `print`, `<?=`, `printf` | `page.write(...)` |
+| HTML around `<?php ?>`, `<?= $x ?>`, `echo`, `print`, `printf` | The HTML as it is, `{{ x }}` (escaped), and `page.write(...)` inside code |
 | `$_GET['x']`, `$_POST['x']`, `$_REQUEST['x']`, `$_COOKIE['x']` | `page.query("x")`, `page.form("x")`, `page.param("x")`, `page.cookie("x")` |
 | `$_SESSION['x']`, `$_SESSION['x'] = v`, `unset($_SESSION['x'])` | `page.session("x")`, `page.setSession("x", v)`, `page.removeSession("x")` |
 | `session_start()`, `session_regenerate_id()`, `session_destroy()` | nothing (sessions start by themselves), `page.renewSession()`, `page.endSession()` |
 | `$_SERVER['REQUEST_METHOD']`, `['REQUEST_URI']`, `['HTTP_HOST']`, `['REMOTE_ADDR']`, `['HTTP_USER_AGENT']` | `page.method()`, `page.path()`, `page.host()`, `page.remoteAddress()`, `page.header("User-Agent")` |
 | `$_FILES['f']`, `move_uploaded_file` | `page.upload("f")`, `page.saveUpload("f", path)` |
 | `header('Location: x')`, `header('A: b')`, `http_response_code(n)`, `setcookie` | `page.redirect("x")`, `page.setHeader("A", "b")`, `page.status(n)`, `page.setCookie(name, value, maxAge)` |
-| `include`, `require`, `include_once`, `require_once` of a `.php` file | `import "file.dovy"` and a call of `include_file()`, the function the included file becomes |
+| `include`, `require`, `include_once`, `require_once` of a `.php` file | `{% include "_file.dhtml" %}` for a file that writes HTML; `import "file.dovy"` and a call of `include_file()` for one that declares functions |
 | `function f(int $a, $b = 1): string` | `fun f(a: Int, b: Any? = 1): String` |
 | `if`, `elseif`, `else`, `while`, `do`, `for`, `foreach`, `switch`, and `endif`, `endforeach`... | `if`, `else if`, `while`, `for i in a..<b`, `for (k, v) in m`, `match` |
 | `.`, `.=`, `"Hi $name"`, `"{$a['b']}"`, `===`, `!==`, `&&`, `\|\|`, `!` | string templates, `+=`, `==`, `!=`, `and`, `or`, `not` |
@@ -87,7 +114,7 @@ PHP is looser than Dovy in a few places, and the converter writes small helpers 
 
 ## What needs you
 
-- **Variables shared with an included file.** PHP runs an included file in the including page's variables. The function an included file becomes takes the variables it reads as named parameters (`include_inc_header(title = title)`); a variable it changes stays changed only inside it: return what the page needs instead.
+- **Variables shared with an included file of functions.** A template part sees the page's variables as PHP's include did. An included file that declares functions becomes a function instead, which takes the variables it reads as named parameters (`include_inc_lib(title = title)`); a variable it changes stays changed only inside it: return what the page needs instead.
 - **Objects and classes**, `new`, `->` on your own objects, `static::`, closures and `array_map` with a callback: write them as Dovy `value` types, maps and lambdas.
 - **References** (`&$x`), `global`, `$$name`, `eval`, `extract`, `compact`, a computed `include`: rewrite them; Dovy has none of these.
 - **SQL whose structure comes from values**, such as a table or column name in a variable: the converter leaves it and says so. Choose the name from a fixed list in the page.

@@ -101,7 +101,7 @@
       <p>PHP fixes its holes quickly. The trouble is that the same kinds keep coming back, year after year, and every site stays exposed until its host installs the fix.</p>
 
       <h2>What you get with Dovy</h2>
-      <p>You write <code>.dovy</code> pages and put them next to your HTML, as you would PHP files. Dovy is built so that the most common attacks have nothing to grab.</p>
+      <p>You write your pages as HTML with a few marks where Dovy fills in values (<code>.dhtml</code> files), and put them next to your other files, as you would PHP files. Dovy is built so that the most common attacks have nothing to grab.</p>
       <table class="vs-table vs-plain">
         <thead><tr><th>What can go wrong</th><th>With PHP</th><th>With Dovy</th></tr></thead>
         <tbody>
@@ -112,6 +112,7 @@
           <tr><td>A page reads files it should not, such as passwords</td><td>Only if the host locks it down</td><td>Pages only see the folders you allow</td></tr>
           <tr><td>One slow or broken page brings the whole site down</td><td>Partly limited</td><td>Each page has limits on time and memory, and is stopped when it passes them</td></tr>
           <tr><td>A visitor's input changes a database query (SQL injection)</td><td>The most common hole on the web</td><td>Much harder: the database functions take the visitor's values apart from the query</td></tr>
+          <tr><td>A visitor's text, shown on a page, runs as a script in other visitors' browsers (cross-site scripting)</td><td>Happens each time a page forgets <code>htmlspecialchars</code></td><td>Not possible by mistake: pages are HTML in which every value Dovy fills in is escaped</td></tr>
           <tr><td>The site's code, with its database password, is downloaded by a visitor</td><td>Happens when PHP stops running on the server</td><td>Not possible: page sources are never sent</td></tr>
         </tbody>
       </table>
@@ -125,7 +126,7 @@
       </ul>
 
       <h2>Moving an existing PHP site</h2>
-      <p>You do not start from zero. Dovy reads your PHP files and writes the Dovy version next to each one: the HTML, forms, sessions, logins, included files, MySQL queries and the usual PHP functions. It lists the few places it could not translate, so you know exactly what to check. Your MySQL database stays as it is, and old addresses such as <code>contact.php</code> keep working.</p>
+      <p>You do not start from zero. Dovy reads your PHP files and writes the Dovy version next to each one, still HTML where yours was HTML: the HTML, forms, sessions, logins, included files, MySQL queries and the usual PHP functions. It lists the few places it could not translate, so you know exactly what to check. Your MySQL database stays as it is, and old addresses such as <code>contact.php</code> keep working.</p>
       <p>Queries that glue a visitor's input into the SQL, the classic way PHP sites get their database stolen, are rewritten so the input travels separately. <a href="docs/27-moving-from-php.html">The migration guide</a> shows the whole process.</p>
 
       <h2>Try it now, on this site</h2>
@@ -159,7 +160,7 @@ fun main() {
 2 shapes, total area 9.14159</div>
         </div>
       </div>
-      <p>More: the <a href="demo/">demo site</a> and its <a href="demo/guestbook">guestbook</a>, both running on this hosting. To set up your own: <a href="tutorials/16-scripting-and-web-pages.html">the tutorial</a>.</p>
+      <p>More: the <a href="demo/">demo site</a> and its <a href="demo/guestbook.php">guestbook</a>, a <code>.php</code> address answered by a Dovy page, both running on this hosting. To set up your own: <a href="tutorials/16-scripting-and-web-pages.html">the tutorial</a>.</p>
 
       <h2>For developers</h2>
       <details class="vs-details">
@@ -203,7 +204,7 @@ SetHandler cgi-script</code></pre>
           <li><strong>Commands:</strong> there is no <code>exec</code>, no <code>system</code>, no <code>mail()</code> to escape.</li>
           <li><strong>Files and network:</strong> a page reads and writes only the folders its <code>site.toml</code> grants; it has no environment variables and no network yet. PHP's <code>open_basedir</code> and <code>disable_functions</code> do part of this, if the host turns them on.</li>
           <li><strong>Limits:</strong> time, memory, output and pages running at once are limited per site; a page past a limit stops with a 500 or 504.</li>
-          <li><strong>HTML:</strong> text is escaped with one call, <code>page.escape(text)</code>, not automatically by templates yet. Pages use the part of Dovy that runs without compiling: no classes or traits yet.</li>
+          <li><strong>HTML:</strong> in a <code>.dhtml</code> page every <code>{{ value }}</code> is escaped; only <code>{{{ value }}}</code> writes HTML as it is, so the unsafe form is the one you have to ask for. Pages use the part of Dovy that runs without compiling: no classes or traits yet.</li>
         </ul>
       </details>
       <details class="vs-details">

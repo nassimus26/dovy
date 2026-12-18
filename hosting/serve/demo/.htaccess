@@ -3,12 +3,12 @@
 Options -MultiViews
 RewriteEngine On
 # Never served: the site's data, private files, settings and sessions.
-RewriteRule ^(data|private|logs|\.sessions)(/|$) - [F]
+RewriteRule ^(data|private|logs|\.sessions|\.cache)(/|$) - [F]
 RewriteRule (^|/)site\.toml$ - [F]
 # A file that exists and is not a page: Apache serves it.
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteCond %{REQUEST_FILENAME} -f
-RewriteCond %{REQUEST_FILENAME} !\.(dovy|php)$
+RewriteCond %{REQUEST_FILENAME} !\.(dovy|dhtml|php)$
 RewriteRule ^ - [L]
 # Everything else is a page.
 RewriteCond %{REQUEST_URI} !/cgi-bin/

@@ -375,7 +375,13 @@ test "a PHP site converted to Dovy pages runs as it did" {
         }
         """)
     let report = convertPhpTree(dir).ok() ?? fail("convert")
-    assert report.written.count == 3
+    // The page becomes a template, the included HTML a part of it, the
+    // file of functions a Dovy file the page imports.
+    assert report.written.sorted() == ["inc/_head.dhtml", "inc/lib.dovy", "shop.dhtml"]
+    let page = fs.readText(fs.join(dir, "shop.dhtml")).ok() ?? ""
+    assert page.contains("<h1>Hi {{ who }} ({{ n }})</h1>")
+    assert page.contains("{% include \"inc/_head.dhtml\" %}")
+    assert not page.contains("page.write(\"<ul>")
     let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
     let r = site.handle(PageRequest("GET", "/shop.php", "who=%3Cada%3E"))
     assert r.status == 200
@@ -397,4 +403,72 @@ test "passwords hashed by PHP's password_hash still check" {
     let php = "\$2y\$04\$KLb7wixzNhRlxmip8phDf.0bzFtKBVg5a3U.aw9lI76Xz8enaY5s6"
     assert verifyPassword("secret", php)
     assert not verifyPassword("Secret", php)
+}
+
+test "template pages fill HTML with escaped values" {
+    let dir = tempSite("dhtml")
+    _ = fs.writeText(fs.join(dir, "_top.dhtml"), "<title>{{ title }}</title>\n")
+    _ = fs.writeText(fs.join(dir, "list.dhtml"), """
+        {# a comment #}
+        {% let title = "A & B" %}
+        {% include "_top.dhtml" %}
+        <p>{{ page.query("who") ?? "you" }} {{{ "<b>ok</b>" }}} {{ null }}</p>
+        {% for n in [1, 2] %}
+          {% if n == 1 %}
+        <i>one</i>
+          {% else %}
+        <i>{{ n }}</i>
+          {% end %}
+        {% end %}
+        """)
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let r = get(site, "/list", "who=%3Cx%3E")
+    assert r.status == 200
+    assert bodyOf(r) == "<title>A &amp; B</title>\n<p>&lt;x&gt; <b>ok</b> </p>\n<i>one</i>\n<i>2</i>\n"
+    // `.php` addresses run templates too; templates and their parts are
+    // never sent as files, and a part is no page.
+    assert get(site, "/list.php").status == 200
+    assert get(site, "/_top.dhtml").status == 404
+    assert get(site, "/_top").status == 404
+    assert not bodyOf(get(site, "/list.dhtml")).contains("{{")
+    // The page script is kept on disk for the next process (CGI).
+    assert fs.exists(fs.join(dir, ".cache/templates/list.dhtml.dovy"))
+    assert get(site, ".cache/templates/list.dhtml.dovy").status == 404
+    let again = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(again, "/list", "who=y")).startsWith("<title>A &amp; B</title>\n<p>y ")
+    // A changed part is read again.
+    _ = fs.writeText(fs.join(dir, "_top.dhtml"), "<title>{{ title }}!</title>\n")
+    let third = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(third, "/list")).startsWith("<title>A &amp; B!</title>")
+    _ = fs.removeAll(dir)
+}
+
+test "a template's errors name the template's lines" {
+    let dir = tempSite("dhtml-errors")
+    _ = fs.writeText(fs.join(dir, "_part.dhtml"), "<p>\n{{ nope }}</p>\n")
+    _ = fs.writeText(fs.join(dir, "a.dhtml"), "<p>a</p>\n\n{% include \"_part.dhtml\" %}\n")
+    _ = fs.writeText(fs.join(dir, "b.dhtml"), "<p>b</p>\n{% for x in [1] %}\n")
+    _ = fs.writeText(fs.join(dir, "c.dhtml"), "<p>c</p>\n<p>\n{{ [1][4] }}</p>\n")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let a = match site.page("a.dhtml") {
+        Ok(_)  -> fail("a")
+        Err(e) -> e
+    }
+    assert a.message.contains("_part.dhtml:2: error: unknown name `nope`")
+    let b = match site.page("b.dhtml") {
+        Ok(_)  -> fail("b")
+        Err(e) -> e
+    }
+    assert b.message.contains("b.dhtml:2: error: `{% for %}` is not closed with `{% end %}`")
+    let debug = Site.open(dir, SiteConfig(debug = true)).ok() ?? fail("open")
+    let c = get(debug, "/c")
+    assert c.status == 500
+    assert bodyOf(c).contains("c.dhtml:3")
+    _ = fs.removeAll(dir)
+}
+
+test "a page script becomes a template that writes the same page" {
+    let code = "import page\nimport fs\n\nvar xs = [\"<a>\", \"b\"]\npage.write(\"<ul>\\n\")\nfor x in xs {\n    page.write(\"  <li>\${page.escape(x)}</li>\\n\")\n}\npage.write(\"</ul>{x}{{\\n\")\n"
+    let t = dovyToTemplate(code)
+    assert t == "{% import fs %}\n{% var xs = [\"<a>\", \"b\"] %}\n<ul>\n{% for x in xs %}\n  <li>{{ x }}</li>\n{% end %}\n</ul>{x}{{ \"{\" }}{\n"
 }

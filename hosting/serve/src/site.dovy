@@ -18,7 +18,7 @@ import toml
 import crypto
 import os
 import script
-import script.{ScriptHost, Script, ScriptValue, ScriptError, Allow, Limits, FileGrant, RunState, FailureKind, LimitKind}
+import script.{ScriptHost, Script, ScriptValue, ScriptError, Diagnostic, Allow, Limits, FileGrant, RunState, FailureKind, LimitKind}
 
 // What `site.toml` sets, with the server's defaults.
 pub value SiteConfig(
@@ -56,7 +56,7 @@ pub value SiteConfig(
 )
 
 // Files a server runs or reads, never sent as they are.
-const SOURCE_EXTENSIONS: List<String> = [".dovy", ".php", ".phtml", ".php3", ".php4", ".php5", ".php7", ".phps", ".inc", ".ini", ".env", ".htpasswd", ".sql", ".bak", ".swp"]
+const SOURCE_EXTENSIONS: List<String> = [".dovy", ".dhtml", ".php", ".phtml", ".php3", ".php4", ".php5", ".php7", ".phps", ".inc", ".ini", ".env", ".htpasswd", ".sql", ".bak", ".swp"]
 
 internal fun sourceFile(path: String): Bool {
     let lower = path.lower()
@@ -220,7 +220,7 @@ fun playgroundOf(t: JsonValue?): Result<PlaygroundConfig, String> {
     }
     let raw = strOf(member(t, "path")) ?? return Err("site.toml: [playground] needs a `path`, such as \"play/run\"")
     let path = cleanPath(raw) ?? return Err("site.toml: [playground] path `$raw` is not a path inside the site")
-    if path.isEmpty or hidden(path) or path.endsWith(".dovy") {
+    if path.isEmpty or hidden(path) or path.endsWith(".dovy") or path.endsWith(".dhtml") {
         return Err("site.toml: [playground] path `$raw` cannot be the site's root, a hidden path or a page")
     }
     var p = PlaygroundConfig(path = path)
@@ -334,7 +334,7 @@ pub value SiteStats(pub pages: Int, pub running: Int, pub served: Int, pub faile
 
 // A page as checked, with the file's state when it was read.
 // A checked page, with the stamp and size of its file and of each file it imports.
-value Kept(stamp: Int, size: Int, script: Script, deps: List<(String, Int, Int)> = [])
+value Kept(stamp: Int, size: Int, script: Script, deps: List<(String, Int, Int)> = [], template: TemplateScript? = null)
 
 // The pages a site has checked, and how many of its pages are running.
 shared class PageCache() {
@@ -410,10 +410,38 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
             Ok(s)  -> s
             Err(e) -> return Err(ScriptError(path, []))
         }
-        let s = host.compile(path, src)?
-        let deps = s.files.map { f -> (f, fs.modified(fs.join(dir, f)).ok() ?? -1, fs.size(fs.join(dir, f)).ok() ?? -1) }
-        cache.put(path, Kept(stamp, size, s, deps))
+        var template: TemplateScript? = null
+        var code = src
+        if path.endsWith(".dhtml") {
+            let site = dir
+            let t = keptTemplate(dir, path) ?? match templateToDovy(src, path, { p -> if throughLink(p) { null } else { fs.readText(fs.join(site, p)).ok() } }) {
+                Ok(made) -> {
+                    keepTemplate(dir, path, made)
+                    made
+                }
+                Err(d) -> return Err(ScriptError(path, [d]))
+            }
+            template = t
+            code = t.code
+        }
+        let s = match host.compile(path, code) {
+            Ok(s)  -> s
+            Err(e) -> {
+                let t = template ?? return Err(e)
+                return Err(ScriptError(path, e.problems.map { d -> templateDiagnostic(t, path, d) }))
+            }
+        }
+        var files = s.files
+        files.addAll(template?.includes ?? [])
+        let deps = files.map { f -> (f, fs.modified(fs.join(dir, f)).ok() ?? -1, fs.size(fs.join(dir, f)).ok() ?? -1) }
+        cache.put(path, Kept(stamp, size, s, deps, template))
         return Ok(s)
+    }
+
+    // A failure's text with the lines of a template page as the template's.
+    internal fun failureText(path: String, text: String): String {
+        let t = cache.get(path)?.template ?? return text
+        return t.mapLines(text, path)
     }
 
     // Checks every page of the site, as `dovy-serve --check` does: the
@@ -483,20 +511,27 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         if config.playground.enabled and path == config.playground.path {
             return playground(r)
         }
-        // A page: `x.dovy`, asked for as `x` or `x.dovy`, or a folder's `index.dovy`.
+        // A page: `x.dovy` or the template `x.dhtml`, asked for as `x`,
+        // `x.dovy` or `x.dhtml`, or a folder's `index.dovy` or `index.dhtml`.
         let candidates = if path == "" {
-            ["index.dovy"]
-        } else if path.endsWith(".dovy") {
+            ["index.dovy", "index.dhtml"]
+        } else if path.endsWith(".dovy") or path.endsWith(".dhtml") {
             [path]
         } else if path.endsWith(".php") {
-            // A site moved from PHP keeps its addresses: `x.php` runs `x.dovy`.
-            [path.dropLast(4) + ".dovy"]
+            // A site moved from PHP keeps its addresses: `x.php` runs
+            // `x.dovy` or `x.dhtml`.
+            [path.dropLast(4) + ".dovy", path.dropLast(4) + ".dhtml"]
         } else {
-            ["$path.dovy", "$path/index.dovy"]
+            ["$path.dovy", "$path.dhtml", "$path/index.dovy", "$path/index.dhtml"]
         }
         for c in candidates {
+            // `_header.dhtml` and the like are parts other templates
+            // include, not pages.
+            if partial(c) {
+                continue
+            }
             if fs.exists(fs.join(dir, c)) and not fs.isDirectory(fs.join(dir, c)) and not throughLink(c) {
-                if c.endsWith("/index.dovy") and not r.path.endsWith("/") {
+                if (c.endsWith("/index.dovy") or c.endsWith("/index.dhtml")) and not r.path.endsWith("/") {
                     return PageResponse(301, [("Location", "${r.path}/${if r.query.isEmpty { "" } else { "?${r.query}" }}")])
                 }
                 return runPage(c, r)
@@ -637,12 +672,13 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         match result {
             Ok(_)  -> {}
             Err(f) -> {
-                logError("error", path, f.message)
+                let message = failureText(path, f.message)
+                logError("error", path, message)
                 let status = match f.kind {
                     FailureKind.Limit(k) -> if k == LimitKind.Time { 504 } else { 500 }
                     else                 -> 500
                 }
-                return errorPage(status, "This page stopped with an error.", if config.debug { f.message } else { "" })
+                return errorPage(status, "This page stopped with an error.", if config.debug { message } else { "" })
             }
         }
         let status = run.values[STATUS]?.asInt() ?? 200
@@ -741,6 +777,19 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
     }
 }
 
+// A template that pages include and that is no page itself: its name
+// starts with `_`.
+pub fun partial(path: String): Bool = path.endsWith(".dhtml") and path.split("/").last?.startsWith("_") == true
+
+// A problem of a template page's script, at the template's file and line.
+fun templateDiagnostic(t: TemplateScript, path: String, d: Diagnostic): Diagnostic {
+    if d.script != path or d.line < 1 or d.line > t.lines.count {
+        return d
+    }
+    let (file, line) = t.lines[d.line - 1]
+    return Diagnostic(file, line, t.mapLines(d.message, path))
+}
+
 // The pages of a site, by path relative to it.
 internal fun pagesUnder(dir: String, prefix: String): List<String> {
     var out: List<String> = []
@@ -756,7 +805,7 @@ internal fun pagesUnder(dir: String, prefix: String): List<String> {
         }
         if fs.isDirectory(full) {
             out.addAll(pagesUnder(dir, rel))
-        } else if n.endsWith(".dovy") {
+        } else if n.endsWith(".dovy") or (n.endsWith(".dhtml") and not partial(n)) {
             out.add(rel)
         }
     }

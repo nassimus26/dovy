@@ -122,15 +122,23 @@
 </header>
 <h2 id="convert-the-site">Convert the site</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy-serve --from-php site
-wrote inc/header.dovy
-wrote index.dovy
-wrote login.dovy
+wrote inc/_header.dhtml
+wrote inc/lib.dovy
+wrote index.dhtml
+wrote login.dhtml
 index.php:47: PHP's `/` of two integers can give a float; Dovy's gives an Int: write `f64(a) / b` where a fraction is meant
-3 files converted, 1 places to check (marked TODO(php) in the files)</code></pre></div>
-<p><code>--from-php</code> takes a folder or one file and writes <code>name.dovy</code> next to each <code>name.php</code>; it never replaces a page that exists unless you add <code>--force</code>. Everything it could not translate is listed with its file and line, and marked in the page with a <code>// TODO(php):</code> line just above. Read each page, test it with <code>dovy serve site --check</code> and in a browser, and remove the TODO lines as you go. The PHP files can stay where they are: the server never sends them, and a request for <code>index.php</code> runs <code>index.dovy</code>, so links and bookmarks keep working.</p>
-<p>A page such as this one:</p>
+4 files converted, 1 places to check (marked TODO(php) in the files)</code></pre></div>
+<p><code>--from-php</code> takes a folder or one file and writes, next to each PHP file:</p>
+<ul>
+<li>for a page, a <a href="26-scripting-and-hosting.html#template-pages-dhtml">template</a> <code>name.dhtml</code>: the page's HTML as it was, with <code>{{ value }}</code> where PHP echoed a value and <code>{% %}</code> around its code, loops and conditions;</li>
+<li>for an included file that writes HTML (a header, a footer), a template part <code>_name.dhtml</code>, which the page includes in place, seeing its variables as PHP's include did;</li>
+<li>for an included file of functions, <code>name.dovy</code>, which the page imports.</li>
+</ul>
+<p>It never replaces a file that exists unless you add <code>--force</code>. Everything it could not translate is listed with its file and line, and marked in the page with a <code>TODO(php)</code> comment just above. Read each page, test it with <code>dovy serve site --check</code> and in a browser, and remove the TODO lines as you go. The PHP files can stay where they are: the server never sends them, and a request for <code>index.php</code> runs <code>index.dhtml</code>, so links and bookmarks keep working.</p>
+<p>A page such as this one, with its header:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">&lt;?php
 session_start();
+$title = 'Messages';
 include 'inc/header.php';
 $name = isset($_GET['name']) ? trim($_GET['name']) : 'visitor';
 $_SESSION['visits'] = ($_SESSION['visits'] ?? 0) + 1;
@@ -141,37 +149,48 @@ $stmt-&gt;execute();
 &lt;?php foreach ($stmt-&gt;fetchAll() as $row): ?&gt;
   &lt;p&gt;&lt;b&gt;&lt;?= htmlspecialchars($row['author']) ?&gt;&lt;/b&gt;: &lt;?= htmlspecialchars($row['body']) ?&gt;&lt;/p&gt;
 &lt;?php endforeach; ?&gt;</code></pre></div>
-<p>becomes:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import db
-import page
-import "inc/header.dovy"
-
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">&lt;!DOCTYPE html&gt;
+&lt;html&gt;
+&lt;head&gt;&lt;title&gt;&lt;?= htmlspecialchars($title) ?&gt;&lt;/title&gt;&lt;/head&gt;
+&lt;body&gt;</code></pre></div>
+<p>becomes <code>index.dhtml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{# Converted from index.php by `dovy-serve --from-php`: read it, test it, then #}
+{# remove the TODO(php) lines once each is handled. #}
+{% import db %}
+{%
 // session_start(): sessions start by themselves (page.session)
-include_inc_header()
+var title = "Messages"
+%}
+{% include "inc/_header.dhtml" %}
+{%
 var name = if page.query("name") != null then page.query("name").trim() else "visitor"
-page.setSession("visits", (page.session("visits") ?? 0) + 1)
+page.setSession("visits", page.session("visits") ?? 0 + 1)
+// stmt: the statement prepared here runs at its `execute`
 var stmt_rows = db.query("SELECT author, body FROM messages ORDER BY id DESC LIMIT 20", [])
-page.write("&lt;h1&gt;Hello ")
-page.write("${page.escape("$name")}")
-page.write("&lt;/h1&gt;\n")
-for row in stmt_rows {
-    page.write("  &lt;p&gt;&lt;b&gt;")
-    page.write("${page.escape("${row["author"]}")}")
-    page.write("&lt;/b&gt;: ")
-    page.write("${page.escape("${row["body"]}")}")
-    page.write("&lt;/p&gt;\n")
-}</code></pre></div>
+%}
+&lt;h1&gt;Hello {{ name }}&lt;/h1&gt;
+{% for row in stmt_rows %}
+  &lt;p&gt;&lt;b&gt;{{ row["author"] }}&lt;/b&gt;: {{ row["body"] }}&lt;/p&gt;
+{% end %}</code></pre></div>
+<p>and <code>inc/_header.dhtml</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">{# Converted from inc/header.php by `dovy-serve --from-php`: read it, test it, then #}
+{# remove the TODO(php) lines once each is handled. #}
+&lt;!DOCTYPE html&gt;
+&lt;html&gt;
+&lt;head&gt;&lt;title&gt;{{ title }}&lt;/title&gt;&lt;/head&gt;
+&lt;body&gt;</code></pre></div>
+<p>Every <code>{{ }}</code> escapes, so <code>htmlspecialchars</code> disappears, and so does every place it was forgotten: a PHP <code>&lt;?= $x ?&gt;</code> without it becomes <code>{{ x }}</code> too. Where a page really echoed HTML it built itself, the converted page shows the tags as text; write <code>{{{ x }}}</code> there.</p>
 <h2 id="what-it-translates">What it translates</h2>
 <div class="table"><table>
 <tr><th>PHP</th><th>Dovy page</th></tr>
-<tr><td>HTML around <code>&lt;?php ?&gt;</code>, <code>echo</code>, <code>print</code>, <code>&lt;?=</code>, <code>printf</code></td><td><code>page.write(...)</code></td></tr>
+<tr><td>HTML around <code>&lt;?php ?&gt;</code>, <code>&lt;?= $x ?&gt;</code>, <code>echo</code>, <code>print</code>, <code>printf</code></td><td>The HTML as it is, <code>{{ x }}</code> (escaped), and <code>page.write(...)</code> inside code</td></tr>
 <tr><td><code>$_GET['x']</code>, <code>$_POST['x']</code>, <code>$_REQUEST['x']</code>, <code>$_COOKIE['x']</code></td><td><code>page.query("x")</code>, <code>page.form("x")</code>, <code>page.param("x")</code>, <code>page.cookie("x")</code></td></tr>
 <tr><td><code>$_SESSION['x']</code>, <code>$_SESSION['x'] = v</code>, <code>unset($_SESSION['x'])</code></td><td><code>page.session("x")</code>, <code>page.setSession("x", v)</code>, <code>page.removeSession("x")</code></td></tr>
 <tr><td><code>session_start()</code>, <code>session_regenerate_id()</code>, <code>session_destroy()</code></td><td>nothing (sessions start by themselves), <code>page.renewSession()</code>, <code>page.endSession()</code></td></tr>
 <tr><td><code>$_SERVER['REQUEST_METHOD']</code>, <code>['REQUEST_URI']</code>, <code>['HTTP_HOST']</code>, <code>['REMOTE_ADDR']</code>, <code>['HTTP_USER_AGENT']</code></td><td><code>page.method()</code>, <code>page.path()</code>, <code>page.host()</code>, <code>page.remoteAddress()</code>, <code>page.header("User-Agent")</code></td></tr>
 <tr><td><code>$_FILES['f']</code>, <code>move_uploaded_file</code></td><td><code>page.upload("f")</code>, <code>page.saveUpload("f", path)</code></td></tr>
 <tr><td><code>header('Location: x')</code>, <code>header('A: b')</code>, <code>http_response_code(n)</code>, <code>setcookie</code></td><td><code>page.redirect("x")</code>, <code>page.setHeader("A", "b")</code>, <code>page.status(n)</code>, <code>page.setCookie(name, value, maxAge)</code></td></tr>
-<tr><td><code>include</code>, <code>require</code>, <code>include_once</code>, <code>require_once</code> of a <code>.php</code> file</td><td><code>import "file.dovy"</code> and a call of <code>include_file()</code>, the function the included file becomes</td></tr>
+<tr><td><code>include</code>, <code>require</code>, <code>include_once</code>, <code>require_once</code> of a <code>.php</code> file</td><td><code>{% include "_file.dhtml" %}</code> for a file that writes HTML; <code>import "file.dovy"</code> and a call of <code>include_file()</code> for one that declares functions</td></tr>
 <tr><td><code>function f(int $a, $b = 1): string</code></td><td><code>fun f(a: Int, b: Any? = 1): String</code></td></tr>
 <tr><td><code>if</code>, <code>elseif</code>, <code>else</code>, <code>while</code>, <code>do</code>, <code>for</code>, <code>foreach</code>, <code>switch</code>, and <code>endif</code>, <code>endforeach</code>...</td><td><code>if</code>, <code>else if</code>, <code>while</code>, <code>for i in a..&lt;b</code>, <code>for (k, v) in m</code>, <code>match</code></td></tr>
 <tr><td><code>.</code>, <code>.=</code>, <code>"Hi $name"</code>, <code>"{$a['b']}"</code>, <code>===</code>, <code>!==</code>, <code>&amp;&amp;</code>, <code>\|\|</code>, <code>!</code></td><td>string templates, <code>+=</code>, <code>==</code>, <code>!=</code>, <code>and</code>, <code>or</code>, <code>not</code></td></tr>
@@ -190,7 +209,7 @@ for row in stmt_rows {
 <p>PHP is looser than Dovy in a few places, and the converter writes small helpers into a page that needs them: <code>truthy(v)</code> where a condition is not a comparison (PHP counts <code>null</code>, <code>0</code>, <code>""</code>, <code>"0"</code> and an empty array as false), <code>valuesOf</code> and <code>entriesOf</code> for a <code>foreach</code> over an array the converter cannot tell is a list or a map. A whole number that computed amounts are added to (<code>$total = 0; $total += $price;</code>) starts as <code>0.0</code>, and whole numbers in an array next to fractions become fractions, because Dovy adds an <code>Int</code> to an <code>f64</code> only when told to; a whole <code>f64</code> still prints as <code>3</code>.</p>
 <h2 id="what-needs-you">What needs you</h2>
 <ul>
-<li><strong>Variables shared with an included file.</strong> PHP runs an included file in the including page's variables. The function an included file becomes takes the variables it reads as named parameters (<code>include_inc_header(title = title)</code>); a variable it changes stays changed only inside it: return what the page needs instead.</li>
+<li><strong>Variables shared with an included file of functions.</strong> A template part sees the page's variables as PHP's include did. An included file that declares functions becomes a function instead, which takes the variables it reads as named parameters (<code>include_inc_lib(title = title)</code>); a variable it changes stays changed only inside it: return what the page needs instead.</li>
 <li><strong>Objects and classes</strong>, <code>new</code>, <code>-&gt;</code> on your own objects, <code>static::</code>, closures and <code>array_map</code> with a callback: write them as Dovy <code>value</code> types, maps and lambdas.</li>
 <li><strong>References</strong> (<code>&amp;$x</code>), <code>global</code>, <code>$$name</code>, <code>eval</code>, <code>extract</code>, <code>compact</code>, a computed <code>include</code>: rewrite them; Dovy has none of these.</li>
 <li><strong>SQL whose structure comes from values</strong>, such as a table or column name in a variable: the converter leaves it and says so. Choose the name from a fixed list in the page.</li>
