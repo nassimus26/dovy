@@ -151,7 +151,11 @@
 <li><strong>Long-term support.</strong> One minor release per year is designated long-term and receives security and soundness fixes for two years.</li>
 </ul>
 <h2 id="264-deprecation">26.4 Deprecation</h2>
-<p>1. A feature or API is marked <code>@Deprecated("message", replacement = ...)</code>. Every use warns, and <code>dovy fix</code> applies the replacement where one is given. 2. It keeps working for at least the rest of the current edition. 3. A new edition may remove it. <code>dovy fix --edition</code> rewrites what can be rewritten and lists the rest.</p>
+<ol>
+<li>A feature or API is marked <code>@Deprecated("message", replacement = ...)</code>. Every use warns, and <code>dovy fix</code> applies the replacement where one is given.</li>
+<li>It keeps working for at least the rest of the current edition.</li>
+<li>A new edition may remove it. <code>dovy fix --edition</code> rewrites what can be rewritten and lists the rest.</li>
+</ol>
 <h2 id="265-changing-the-language">26.5 Changing the language</h2>
 <ul>
 <li><strong>Design proposals.</strong> A change to the language, the standard library's stable API or the tool's interface is proposed as a written document in the language repository: motivation, design, alternatives considered, migration of existing code, and the conformance tests it adds.</li>
@@ -171,6 +175,7 @@
 <li><strong>Code: either the MIT License or the Apache License 2.0, at the user's choice.</strong> This covers the compiler, the runtime, the standard library, the compatibility libraries, <code>dovy migrate</code> and the other tools. The texts are in <code>LICENSE-MIT</code> and <code>LICENSE-APACHE</code>, and the attribution notice required by the Apache licence is in <code>NOTICE</code>.</li>
 <li><strong>Specification and documentation: CC BY-NC-SA 4.0</strong> (<code>LICENSE-DOCS</code>). This covers <code>SPEC.md</code>, <code>spec/</code> and <code>docs/</code>. They are free to read, share, translate and adapt for non-commercial use, with attribution and under the same licence. Commercial use of these texts, such as a paid book, course, training or certification that reproduces or adapts them, needs a commercial licence with a 12% royalty (<code>COMMERCIAL-LICENSE.md</code>). Original material about the language that does not reproduce these texts needs no licence. Code examples in the specification may be used in programs under the code licence.</li>
 </ul>
+<details class="deep"><summary>More details</summary>
 <p><strong>Attribution.</strong> The standard notice requirements of both licences apply: the copyright notice and the licence text are kept in copies and substantial portions of Dovy, and under the Apache licence the <code>NOTICE</code> file is kept as well.</p>
 <p><strong>Programs built with Dovy.</strong> A program's source code belongs to its author, under any licence. The compiled program is different: it contains parts of the runtime and the standard library, which are substantial portions of Dovy. Whoever distributes a compiled program (a binary, a library, a container image, a WebAssembly module, firmware) must include Dovy's copyright notice and licence text with it. There is no runtime exception, by decision of the copyright holder. Running a program on one's own machines or serving it over a network is not distribution and needs nothing. To make this one step:</p>
 <ul>
@@ -180,6 +185,7 @@
 </ul>
 <p>The migration tool is not separated or licensed differently, including when it runs as a hosted or self-hosted service (<a href="16-migration.html#1611-the-migration-service">chapter 16</a>).</p>
 <p>Contributions are accepted with a Developer Certificate of Origin sign-off and no copyright assignment: code under the code licence, and specification or documentation text under CC BY-NC-SA 4.0 together with a grant to the copyright holder to also license that text commercially (<a href="https://github.com/nassimus26/dovy/blob/main/CONTRIBUTING.md#licence-of-contributions">CONTRIBUTING.md</a>).</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

@@ -164,6 +164,9 @@ fun main() {                             // the entry point needs no modifier
 <li><strong>Private by default.</strong> A declaration is seen only by its type or its file until a modifier widens it. Widening is a decision that is written down and can be searched for, and every declaration without a modifier has all of its users in one place, so the compiler can report it as unused, and renaming or changing it never breaks another file.</li>
 <li><strong><code>internal</code></strong> opens a declaration to its whole package. <code>pub</code> marks the API of a library, so the public surface is always explicit.</li>
 <li><strong>A member is never more visible than its type.</strong> <code>pub</code> on a member means "as visible as the type": a <code>pub</code> method of a file-private class is visible in that file.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Fields of a <code>value</code> take the visibility of the value.</strong> A value is plain data: anyone who holds one can already copy, compare and destructure it, so hiding its fields protects nothing. Data that must stay hidden belongs in a class. The header fields of a <code>@Data</code> class follow the same rule.</li>
 <li><strong>Trait members take the visibility of the trait.</strong> The methods and properties a trait declares are its contract, and <code>protected</code> restricts one of them to implementing types. Fields of a trait with state follow the general rule: private to the trait unless marked.</li>
 <li><strong>Implementing and overriding keep the visibility</strong> of the member implemented or overridden, so no modifier is repeated. An <code>open</code> member with no modifier is <code>protected</code>.</li>
@@ -179,6 +182,7 @@ fun main() {                             // the entry point needs no modifier
 <li><strong>Tests</strong> can use every declaration of the project, whatever its visibility, without widening it: test access belongs to the referring test code, exists only in test builds, and never changes a declaration's visibility or the public API (<a href="19-testing.html#192-test-access-every-member-whatever-its-visibility">19.2</a>).</li>
 <li><strong>Compile-time code</strong> attached to a declaration, such as <code>@Derive(Json)</code> or <code>@Controller</code>, sees all of its members, and the code it generates may call them.</li>
 </ul>
+</details>
 <h2 id="63-packages-and-re-exports">6.3 Packages and re-exports</h2>
 <p><code>pub import</code> re-exports a name, so a package can present one flat API over several internal sub-packages:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">// http/api.dovy

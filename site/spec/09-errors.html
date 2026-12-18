@@ -205,9 +205,15 @@ let port = parsePort(input).orFail("bad config")    // treat failure as a bug; t
 <li>In a <code>seq</code> block, <code>?</code> on a <code>Result</code> ends the sequence with that error instead (<a href="28-collections-and-streams.html#286-sequences-lazy-pull-based-streams">28.6</a>).</li>
 <li>On a fallible sequence <code>rows: Seq&lt;T, E&gt;</code>, <code>?</code> is allowed in one place only: as the sequence of a <code>for</code> loop, <code>for row in rows? { ... }</code>. The loop pulls each element with <code>next()</code>, and an <code>Err</code> from it leaves the function there, at the loop, like <code>?</code> on any <code>Result</code>: the loop's own <code>use</code> bindings and locals are cleaned up as for a <code>return</code>, then the sequence's sources are closed. <code>rows?</code> anywhere else (stored, returned, passed to a function, captured) is a compile error, <code>fallible-seq-escapes</code>, with the fix: consume it with a terminal operation, which returns a <code>Result</code> (<code>rows.toList()?</code>), or keep it a <code>Seq&lt;T, E&gt;</code>. So <code>?</code> never leaves a function that has already returned, never runs on another fiber, and never adds a hidden return to a helper's stack. <code>break</code> out of such a loop closes the sources and is not an error.</li>
 </ul>
+<details class="deep"><summary>More details</summary>
 <p><strong>What <code>?</code> cleans up.</strong> Leaving early through <code>?</code> is an ordinary <code>return</code>, with the same cleanup at every point of a chain such as <code>a()?.b()?.c()?</code>:</p>
-<p>1. The temporaries of the current statement that are already built (the results of <code>a()</code> and <code>b()</code> when <code>c()</code> fails) are released, in reverse order of creation. 2. The <code>use</code> bindings of every block being left are closed, innermost block first and in reverse order within a block; a <code>Finish</code> among them is abandoned, not finished (<a href="#97-deterministic-cleanup">9.7</a>). 3. The function's other locals are released, in reverse order of declaration.</p>
+<ol>
+<li>The temporaries of the current statement that are already built (the results of <code>a()</code> and <code>b()</code> when <code>c()</code> fails) are released, in reverse order of creation.</li>
+<li>The <code>use</code> bindings of every block being left are closed, innermost block first and in reverse order within a block; a <code>Finish</code> among them is abandoned, not finished (<a href="#97-deterministic-cleanup">9.7</a>).</li>
+<li>The function's other locals are released, in reverse order of declaration.</li>
+</ol>
 <p>Nothing that was built is leaked, and nothing that was not built is released. The same order applies to <code>return</code>, <code>break</code>, a failure and cancellation.</p>
+</details>
 <h3 id="error-return-traces">Error return traces</h3>
 <p>An error says what went wrong; its <strong>error return trace</strong> says which way it came. Making an <code>Err</code> starts the current fiber's trace with the site where it was made, and each <code>?</code> that passes an <code>Err</code> on adds its own site. When <code>main</code> ends with an <code>Err</code>, and when a <code>test</code> body does, the trace is printed under the message, innermost site first, each with its function:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">error: not a digit: x
@@ -259,7 +265,12 @@ enum ConfigError : Error {
 <tr><td><code>unreachable()</code></td><td>The compiler cannot see that this point is never reached</td><td>All builds</td></tr>
 </table></div>
 <p>A failure is not a return value. It:</p>
-<p>1. unwinds the current fiber, running every pending <code>use</code> cleanup; 2. marks the fiber's task as failed, with the message and stack trace; 3. cancels the other tasks started by the same call, and fails the owning fiber at its next cancellation point, with any later sibling failure attached (<a href="11-concurrency.html#113-structured-concurrency">11.3</a>).</p>
+<ol>
+<li>unwinds the current fiber, running every pending <code>use</code> cleanup;</li>
+<li>marks the fiber's task as failed, with the message and stack trace;</li>
+<li>cancels the other tasks started by the same call, and fails the owning fiber at its next cancellation point, with any later sibling failure attached (<a href="11-concurrency.html#113-structured-concurrency">11.3</a>).</li>
+</ol>
+<details class="deep"><summary>More details</summary>
 <p>In <code>main</code>, an unhandled failure prints <code>failure: </code> with the message, then the stack trace (<a href="20-debugging.html#204-stack-traces">20.4</a>), and exits with status 70. An <code>Err</code> returned from <code>main</code> is not a failure: it prints <code>error: </code> with the error's message and its error return trace (<a href="#error-return-traces">9.4</a>) and exits with status 1 (<a href="03-bindings-and-functions.html#39-program-entry">3.9</a>). Failures that are always bugs include an index out of range, an integer overflow, a failed <code>as</code>, and division by zero.</p>
 <p>A boundary that must survive a bug in the code it runs, such as a server handling one request, isolates it:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">match catchFailure({ handle(request) }) {
@@ -268,7 +279,10 @@ enum ConfigError : Error {
 }</code></pre></div>
 <p><code>catchFailure</code> runs the block in the current fiber and turns a failure into an <code>Err</code>: the failure unwinds only the frames inside the block, running their cleanups. It is for boundaries, not for control flow.</p>
 <p><strong>Stack overflow.</strong> Calls nested until the stack of the fiber is full (a recursion that does not end) end the whole program: it prints <code>failure: stack overflow</code> with the 16 innermost calls and exits with status 70. Nothing can be unwound from a full stack, so <code>catchFailure</code> does not catch it, no cleanup runs and the other fibers end with the program. Recursion over data whose depth an input decides (a parser, a tree walk) therefore bounds its depth with <code>require</code>, or uses a list as its stack. On Linux and macOS the test is in the compiled code: every stack is 8 MB at a multiple of 8 MB, so the low bits of the frame pointer are the bytes left under a frame, and a function whose frame would leave fewer than 64 KB (kept for the runtime's own functions) reports the overflow instead of running; a frame of 4 KB or more counts itself in. The first thread's <code>fun main</code> runs on such a stack too, whatever the system's limit for the thread's own. On Windows the system's guard page finds the overflow.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> done on Linux and macOS (x86-64 and ARM64), in dev and release builds, on the first thread's stack and on fiber stacks. On Windows the system still ends the program without the message.</p>
+</details>
 <h2 id="97-deterministic-cleanup">9.7 Deterministic cleanup</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Closeable {
     fun close()                        // release: cannot fail
@@ -290,6 +304,9 @@ fun copy(from: Path, to: Path): Result&lt;Unit&gt; {
 <li>Only a class can implement <code>Closeable</code>: a value is copied and has no last reference, so there is no one moment to close it.</li>
 <li><code>close()</code> runs at most once per object, whichever of <code>use</code>, an explicit call or the last release reaches it first; later calls do nothing.</li>
 <li>If <code>close()</code> fails while a failure is already unwinding, the first failure goes on and the second is attached to it as suppressed, shown with it in the report. The remaining cleanups still run. The full destruction rules are in <a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li>A <code>Closeable</code> that is not bound with <code>use</code> is closed when its last reference goes away, which reference counting makes prompt. <code>use</code> guarantees the moment, and using the object afterwards is a compile error where the compiler can see it and a failure otherwise.</li>
 </ul>
 <p><strong>Releasing cannot fail; completing can.</strong> Closing a lock, a reader or a socket that is being read releases it and has nothing to report. Closing a file being written, a transaction or a compressed stream is different: it flushes, syncs or commits, and that can fail. A cleanup that hides that failure loses data silently, and a cleanup that raises it from a destructor loses the original error. Dovy separates the two:</p>
@@ -319,6 +336,7 @@ fun copy(from: Path, to: Path): Result&lt;Unit&gt; {
 <li><strong>Cancellation during <code>finish()</code>.</strong> A <code>finish()</code> that has started runs to its end: cancellation is checked before it starts and after it returns, never inside, so a commit is never torn in half by a cancel; its result then follows rule (1) or (3).</li>
 </ul>
 <p>This replaces <code>finally</code>, try-with-resources, context managers and Go's <code>defer</code>.</p>
+</details>
 <h2 id="98-migration-mapping-for-exceptions">9.8 Migration mapping for exceptions</h2>
 <div class="table"><table>
 <tr><th>Source</th><th>Dovy</th></tr>

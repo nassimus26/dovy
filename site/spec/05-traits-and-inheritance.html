@@ -164,6 +164,7 @@ value Circle(radius: f64) : Shape {
 <tr><td>Constants</td><td><code>static const MAX: Int = 12</code>, <code>static lazy let</code></td><td>Shares the trait's one value</td></tr>
 <tr><td>Nested types</td><td>nested declarations</td><td>Names them <code>Trait.Name</code></td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p>Rules:</p>
 <ul>
 <li>A trait cannot be instantiated.</li>
@@ -179,6 +180,7 @@ value Circle(radius: f64) : Shape {
 <li>A trait's <code>static const</code> and <code>static lazy let</code> are values of the trait itself, the same whatever implements it, so their type cannot name the trait's type parameters or <code>Self</code>. As in a type (4.5), the trait's own members name them by their short name and code elsewhere through the trait, <code>Shape.MAX_SIDES</code>; one without <code>pub</code> or <code>internal</code> is private to the trait. A trait extending it reads its visible ones by their short name too. An implementing type does not inherit them: <code>Square.MAX_SIDES</code> is not a member. They are computed once and never assigned, and there is no <code>static var</code> or <code>static let</code>.</li>
 <li>Status: implemented: required members, defaults, properties, <code>mut fun</code>s, traits extending traits, type parameters, static functions (<code>run/trait_static_functions.dovy</code>, <code>errors/trait_static_functions.dovy</code>), static properties (<code>run/trait_static_properties.dovy</code>, <code>errors/trait_static_properties.dovy</code>), constants (<code>run/trait_constants.dovy</code>, <code>errors/trait_constants.dovy</code>) and nested types (<code>run/trait_nested_types.dovy</code>, <code>errors/trait_nested_types.dovy</code>). Not yet: traits with fields (5.3).</li>
 </ul>
+</details>
 <h2 id="53-traits-with-state">5.3 Traits with state</h2>
 <p>A trait may declare fields in a header, exactly like a class. This is what other languages call an abstract class.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Entity(id: Int, var version: Int = 0) {
@@ -236,7 +238,12 @@ class Pirate : Greeter {
 </ul>
 <h3 id="when-two-parents-supply-the-same-member">When two parents supply the same member</h3>
 <p>A type can receive an implementation of a member from several places: a superclass, the defaults of its traits, and its delegates (5.5). The rules are the same for every combination, and none of them depends on the order in which parents are listed:</p>
-<p>1. <strong>A requirement never conflicts.</strong> A required member with no body is satisfied by any one implementation that reaches the type, from any parent. 2. <strong>A more specific implementation wins.</strong> If trait <code>B</code> extends trait <code>A</code> and overrides <code>A</code>'s default, a type that has both gets <code>B</code>'s. The same holds for a superclass method that overrides a trait default. 3. <strong>Otherwise, two implementations are a conflict, and the type must override the member.</strong> The compiler names both sources. Inside the override, <code>super&lt;Greeter&gt;.greet()</code> calls one trait's default, <code>super.greet()</code> calls the superclass, and a delegate is called through its field. 4. <strong>Two members with the same name and different signatures</strong> cannot both be implemented, because one name means one function (<a href="03-bindings-and-functions.html#35-overloading">3.5</a>). The type implements one trait itself and offers the other through a small adapter: <code>fun asPlayer(): any Player = PlayerView(self)</code>.</p>
+<ol>
+<li><strong>A requirement never conflicts.</strong> A required member with no body is satisfied by any one implementation that reaches the type, from any parent.</li>
+<li><strong>A more specific implementation wins.</strong> If trait <code>B</code> extends trait <code>A</code> and overrides <code>A</code>'s default, a type that has both gets <code>B</code>'s. The same holds for a superclass method that overrides a trait default.</li>
+<li><strong>Otherwise, two implementations are a conflict, and the type must override the member.</strong> The compiler names both sources. Inside the override, <code>super&lt;Greeter&gt;.greet()</code> calls one trait's default, <code>super.greet()</code> calls the superclass, and a delegate is called through its field.</li>
+<li><strong>Two members with the same name and different signatures</strong> cannot both be implemented, because one name means one function (<a href="03-bindings-and-functions.html#35-overloading">3.5</a>). The type implements one trait itself and offers the other through a small adapter: <code>fun asPlayer(): any Player = PlayerView(self)</code>.</li>
+</ol>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait Swimmer {
     fun move() = "swims"
 }
@@ -288,6 +295,7 @@ let car = Car(Engine(), Radio())
 car.start()                     // forwarded to the engine
 car.play("Jazz FM")             // forwarded to the radio
 print(car.status())             // moving at 20 km/h, radio on</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <p>Rules:</p>
 <ul>
 <li><strong>What may be delegated.</strong> <code>T by x</code> requires <code>T</code> to be a trait and <code>x</code> to be a header field of the type, not <code>var</code>, whose type implements <code>T</code>. A class is never delegated as such: delegation forwards a trait, so the parts are always reached through a contract. The field may have a concrete type, <code>engine: Engine</code>, and then forwarding calls are direct and inlined; or a trait type, <code>inner: any Repo</code>, and then they go through the part's method table.</li>
@@ -300,6 +308,7 @@ print(car.status())             // moving at 20 km/h, radio on</code></pre></div
 <li><strong>Subtyping.</strong> <code>Car</code> is a subtype of <code>Drivable</code> and <code>Playable</code>, not of <code>Engine</code> or <code>Radio</code>.</li>
 <li>Status: implemented: forwarding to a part of a concrete type, of an <code>any</code> type or of a value type, the traits the delegated trait extends, properties, generic traits, <code>override</code>, and the conflict between two parts (<code>run/delegation.dovy</code>, <code>errors/delegation.dovy</code>). A field of a value is never <code>var</code>, so any field of a value may hold a part. Not yet: forwarding a member with type parameters of its own, or with an <code>inout</code>, <code>lazy</code>, variadic or default parameter; a part whose type does not implement the trait is reported at the type's name as the member the part lacks.</li>
 </ul>
+</details>
 <h2 id="56-class-inheritance">5.6 Class inheritance</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">open class Account(id: Int, var balance: Money) {
     open fun fee(): Money = Money(0)
@@ -322,12 +331,16 @@ class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
 <li><strong>A class is always concrete.</strong> A type that leaves members unimplemented is a trait.</li>
 <li><strong>Values and enums cannot be extended.</strong> A value's size must be known to store it inline.</li>
 <li><strong>A subclass of a <code>shared class</code> is shared.</strong></li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Construction.</strong> The superclass's constructor runs first, with the arguments in the header, <code>: Account(id, balance)</code>. A header parameter named like an inherited field passes the value on; it cannot be <code>var</code> again.</li>
 <li><strong>Overriding.</strong> <code>override</code> must name an <code>open</code> member with the same signature, and keeps its visibility. Replacing a member without <code>override</code> is an error. In an <code>open</code> class an override stays open below. A method with type parameters of its own cannot be <code>open</code>. <code>super.fee()</code> calls the superclass's version directly; <code>super&lt;Polite&gt;.greet()</code> picks a trait's default when two parents supply one. <code>protected</code> members are visible in every descendant.</li>
 <li><strong>Dispatch.</strong> A call to an <code>open</code> method that something below overrides goes through the class's method table; every other call is direct. A subclass converts to its superclass implicitly, and an open class keeps its overrides when used as <code>any Trait</code>.</li>
 <li><strong>Closing.</strong> A <code>Closeable</code> line closes once: <code>close()</code> overridden below runs once even when it calls <code>super.close()</code>.</li>
 <li>Status: implemented: open classes and members, inherited fields, parent construction, overrides, <code>super</code> and <code>super&lt;T&gt;</code> calls, virtual dispatch, upcasts and closing along a line. The subclass's field initializers and <code>init</code> blocks read an inherited field that is not private by its name, and change it when it is a <code>var</code>; a header parameter of the same name wins (<code>run/inherited_fields.dovy</code>). <code>show()</code>, and so <code>print</code> and string templates, name the instance's own class: the generated <code>show()</code> of an open class is open, and each subclass's, generated or written, replaces it (<code>run/dynamic_show.dovy</code>).</li>
 </ul>
+</details>
 <h2 id="57-inheritance-and-composition">5.7 Inheritance and composition</h2>
 <p>This section is normative and states the whole model in one place.</p>
 <div class="table"><table>
@@ -344,6 +357,7 @@ class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
 <li><strong>Fixed layout, fast code.</strong> With one line of state, every field sits at an offset known at compile time, in the type and in all its subtypes, so a field read is one load and a non-<code>open</code> call is direct. Several state-carrying bases would need adjusted pointers or a lookup on every access.</li>
 <li><strong>Less fragility.</strong> A subclass depends on how its superclass calls its own methods. Each extra superclass multiplies those hidden dependencies. Parts reached by delegation keep their own <code>self</code>, so changing one part cannot change how another behaves.</li>
 </ul>
+<details class="deep"><summary>More details</summary>
 <p>What multiple superclasses are usually wanted for, and the Dovy form:</p>
 <div class="table"><table>
 <tr><th>Need</th><th>Dovy</th></tr>
@@ -353,6 +367,7 @@ class BasicAccount(id: Int, balance: Money) : Account(id, balance) {
 <tr><td>Shared fields declared once for unrelated types</td><td>One trait with state; if a second set is needed, a part holding it</td></tr>
 </table></div>
 <p>Delegation gives the composition of many classes that several superclasses promise, with each part's state and behaviour intact, every conflict resolved explicitly, and no change in cost: a forwarded call to a part of a concrete type compiles to a direct call.</p>
+</details>
 <h2 id="58-closed-hierarchies">5.8 Closed hierarchies</h2>
 <p>A set of alternatives known in advance is an <code>enum</code>, not a class hierarchy. <code>match</code> then checks that every case is handled.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">enum Payment {

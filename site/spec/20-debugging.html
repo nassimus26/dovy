@@ -159,7 +159,9 @@
 <li>Stepping stays on the current fiber. Other fibers keep running or are held, as chosen.</li>
 <li>Deadlock detection: when every fiber in a scope is waiting, the debugger and the runtime report the cycle of locks and channels.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p>Status: parked and ready fibers are shown as threads by <code>dovy dap</code>, named <code>fiber N</code>, beside the carriers' OS threads, each with its whole stack (Dovy frames, lines and variables). The runtime keeps its live fibers in a list a debugger reads, <code>dovy_debug_fibers</code> (the field offsets, the stack size and the newest fiber), and <code>dovy dap</code> loads an lldb operating-system plugin that walks it when the program stops and gives each fiber off its carrier the registers its last switch saved, so lldb unwinds it with the program's own tables (x64 and Arm64; Windows waits for the PDB debugger). Not yet: the task tree, what a waiting fiber waits for, logical stacks, holding other fibers while stepping, and deadlock cycles in the debugger.</p>
+</details>
 <h2 id="204-stack-traces">20.4 Stack traces</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">failure: index 12 out of range for list of 10 elements
   at orders.pricing.discount        src/orders/pricing.dovy:58

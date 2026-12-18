@@ -162,6 +162,9 @@
 <li><strong>Reuse.</strong> When a count is one, an update writes in place instead of allocating.</li>
 <li><strong>Drop specialization.</strong> Freeing code is generated per type, with no generic walk.</li>
 <li><strong>Moves.</strong> A store that is a variable's last use moves the reference instead of retaining it and releasing it later, so passing a freshly built object along costs no count update at all. A swap is moves too: <code>let t = a</code>, <code>a = b</code>, <code>b = t</code> updates no count, also for lists and strings changed in place around it (<code>run/swap_moves</code>).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Non-atomic counts.</strong> An object confined to one fiber uses plain increments. Only instances of a <code>shared class</code> and buffers of shareable types pay for atomic counts; the choice is recorded in the object's header when it is allocated, so the same code handles both.</li>
 <li><strong>Adding to a list.</strong> <code>xs.add(v)</code> on a list variable moves a value just made into the list; only a value that stays somewhere else is counted.</li>
 <li><strong>One thread.</strong> A program made only of Dovy code (no foreign function, nothing exported to C) starts on one thread, and the runtime knows when it starts a second one: a worker for the first task, or a thread for blocking input and output. Until then even the atomic counts, such as those of strings, are changed as plain words. From the first other thread on they are atomic for the rest of the run.</li>
@@ -173,15 +176,20 @@
 <li><strong>Rows lent.</strong> In <code>grid[i][j]</code> and <code>grid[i].count</code> the row <code>grid[i]</code> is read only to read from it at once: when the index <code>j</code> only computes (variables, literals, arithmetic), nothing can run between the two readings, so the row is not counted. A grid kept as a list of lists is read at the cost of its two index checks.</li>
 </ul>
 <p>Objects are freed at a known point: when the last reference goes. There is no collector that stops the program; the cost of freeing is paid where the last reference goes, so releasing a large structure takes time in proportion to its size.</p>
+</details>
 <h2 id="105-cycles">10.5 Cycles</h2>
 <p>Reference counting alone leaks cycles.</p>
 <ul>
 <li><strong><code>weak var</code></strong> breaks a known back-pointer, such as a child's link to its parent. It does not count, and reads as null once the object is gone.</li>
 <li><strong>Acyclic by type.</strong> From the field types, the compiler computes which classes can never be part of a cycle. Most can't, and they need nothing more. An object cannot be passed anywhere until its construction ends (4.2), so a reference stored by a constructor always points to an older object, and a cycle needs at least one reference stored later: in a <code>var</code> field, a list element, or something the compiler cannot see into (a trait value, a closure, an instance of an open class's subclass). A class reaches itself in a cycle only along a path through one of those, so a tree node whose children are <code>let</code> fields is acyclic even though its type refers to itself. *Status: implemented; open classes count as unknown.*</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Backup collector.</strong> For the rest, each fiber runs a cycle collector over its own objects (trial deletion). The objects are confined to the fiber, so the collector needs no locks and never stops other fibers. It runs when the fiber is idle or after a threshold of candidate objects.</li>
 <li><strong>Shared objects.</strong> References among instances of <code>shared class</code> must not form a cycle unless one link is <code>weak</code>, and the compiler checks it (<a href="decisions.html#q5">Q5</a>). Only the compatibility runtime used by migrated code runs a concurrent cycle collector for them.</li>
 </ul>
 <p>A lint points to class fields that make a type potentially cyclic and suggests <code>weak</code> where the field looks like a back-pointer.</p>
+</details>
 <h2 id="106-lifetime-of-resources">10.6 Lifetime of resources</h2>
 <p>A class that implements <code>Closeable</code> has <code>close()</code> called when its last reference goes away, unless it was already closed. <code>use</code> closes at the end of a block. A <code>Finish</code> is completed only by an explicit <code>finish()</code> or by <code>use</code> on success; the last reference going away only abandons it. See <a href="09-errors.html#97-deterministic-cleanup">chapter 9</a>.</p>
 <h2 id="107-safety-guarantees">10.7 Safety guarantees</h2>
@@ -226,9 +234,13 @@
 <ul>
 <li>The runtime uses per-thread free lists with size classes; freeing on the allocating thread takes no lock. *Status: implemented for small blocks. Each worker carves blocks of up to 256 bytes from 4 MiB chunks of its own, split into 64 KiB pages of one size class each, 16 bytes apart: a block costs exactly its class, with no allocator header, and its class is found from its address. Freed blocks go on the worker's list for their class and are reused first; a block freed on another worker joins that worker's lists, and one freed on a thread with no worker joins a shared list, so no free takes a lock. Chunk memory is kept for reuse for the life of the program. Binary trees went from 1.45x to about 1.2x its C reference's time with per-worker lists, and to about 1x with pages.*</li>
 <li><code>List.withCapacity(n)</code> and <code>StringBuilder(capacity = n)</code> reserve storage in advance.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><code>Arena</code> in the standard library allocates many objects that are freed together, for parsers and request handlers that build large temporary graphs. Objects in an arena are not counted, so building and dropping the graph costs no count updates. Safety comes from scope: an arena is bound with <code>use</code>, and the compiler checks that a reference to an object in the arena is never stored outside the arena's objects and the locals of its block, returned from that block, captured by a closure that outlives it, or sent to another fiber, as it checks a <code>Task</code> (11.3). A result that must outlive the arena is copied out with <code>arena.export(x)</code>, which copies the graph reachable from <code>x</code> into ordinary counted objects.</li>
 <li><code>memory.Budget</code> bounds the memory of one part of a program, such as a cache or a query: buffers and arenas created with <code>budget = b</code> are charged to it, and an allocation past its limit returns an error instead of growing the process. Budgets nest and report their use as metrics (<a href="17-standard-library.html#1710-files-bytes-and-memory-for-systems-software">17.10</a>).</li>
 </ul>
+</details>
 <h2 id="1011-why-safe-code-is-memory-safe-without-a-borrow-checker">10.11 Why safe code is memory safe without a borrow checker</h2>
 <p>Ownership and borrowing are what other languages use to prove that no reference outlives its object. Dovy proves the same thing differently: every reference that can outlive a call is counted, and the compiler only skips a count where a fact it can check makes the skip safe. The cases, one by one:</p>
 <div class="table"><table>
@@ -242,6 +254,7 @@
 <tr><td>An object is used during or after its own destruction</td><td><code>close()</code> runs when the count is already zero; inside it <code>self</code> is borrowed and cannot be stored, so destruction cannot bring the object back. Its fields are released after <code>close()</code> returns</td></tr>
 <tr><td>An arena object outlives its arena</td><td>Arena references are confined to the arena's block and checked like a <code>Task</code> (<a href="#1010-allocation">10.10</a>)</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p>What this costs, and how the cost is kept down:</p>
 <ul>
 <li><strong>Counting.</strong> Passing a reference down the call stack is free (borrow inference); count updates happen only where a reference is stored, returned after being borrowed, or crosses a fiber. The compiler's <code>--explain</code> report lists the updates left in hot loops, and release builds must have none there (<a href="27-performance.html">27.4</a>).</li>
@@ -250,6 +263,7 @@
 <li><strong>Destruction.</strong> Freeing happens where the last reference goes, in time proportional to what is freed. Only <code>use</code> bindings close at a guaranteed point, the end of their block; anything else may be released at its last use (<a href="25-semantics.html#255-order-of-evaluation-and-initialization">25.5</a>).</li>
 </ul>
 <p>The conformance suite holds a test for each row of the table, written to fail under an implementation that skips the rule, and the runtime's debug builds check every count for underflow.</p>
+</details>
 <h2 id="1012-owners-the-cycle-collector-and-destruction">10.12 Owners, the cycle collector and destruction</h2>
 <p>This section states the invariants the compiler and the runtime maintain together. Each one has conformance tests, and debug builds of the runtime check the ones that can be checked at run time.</p>
 <h3 id="who-owns-an-object">Who owns an object</h3>
@@ -259,9 +273,11 @@
 <li><strong>Nobody in particular</strong>, for an instance of a <code>shared class</code> and for a buffer of shareable elements. Its count is atomic.</li>
 </ul>
 <p><strong>Invariant O1 (confinement).</strong> An object owned by a fiber is reachable only from that fiber: from its stack and from other objects that fiber owns. The shareability rules (<a href="11-concurrency.html#115-what-may-cross-fibers">11.5</a>) are what enforce it: what an <code>async</code> block, <code>spawn</code>, a channel, a shared object's field and a global can hold is shareable, so none of them can hold a reference to a fiber's object.</p>
+<details class="deep"><summary>More details</summary>
 <p><strong>Invariant O2 (no edge from shared to owned).</strong> A shared object never refers to an object owned by a fiber, because its fields are shareable. References go the other way freely: a fiber's object may hold a shared object.</p>
 <p><strong>Transfer.</strong> An owned object changes owner in exactly one way: as part of a task's result. When a task's fiber ends, every object it still owns is reachable only through its result (O1), so at <code>await</code> the awaiting fiber becomes the owner of all of them, together with the ended fiber's cycle candidates. The end of a fiber and the return of <code>await</code> synchronize, so the plain counts written on one OS thread are seen correctly on the other. A <code>Unique&lt;T&gt;</code> handle that moves a structure between running fibers (<a href="decisions.html#q14">Q14</a>) would be a second way, with the same rule: the sender can no longer reach anything it hands over.</p>
 <p>Work stealing moves a fiber between OS threads, not objects between fibers: its objects go with it and stay confined to it, so their counts stay plain.</p>
+</details>
 <h3 id="the-cycle-collector">The cycle collector</h3>
 <p><strong>Invariant C1 (cycles stay in one fiber).</strong> By O1 and O2, a cycle of references is either made only of objects owned by one fiber, or made only of shared objects. A cycle of shared objects is rejected at compile time unless one link is <code>weak</code> (<a href="#105-cycles">10.5</a>). Every cycle the native runtime can meet is therefore inside one fiber, and that fiber's own collector can find it.</p>
 <p><strong>Invariant C2 (no hidden references).</strong> The collector of a fiber runs only on that fiber, at a scheduling point: when it parks or yields, or at an allocation past its threshold. At that moment every reference the fiber holds is in a stack slot or in an object, and every reference in a stack slot either holds a count or is borrowed from one that does (<a href="#1011-why-safe-code-is-memory-safe-without-a-borrow-checker">10.11</a>). Trial deletion treats the counts that come from stack slots and from shared objects as external, so an object still reachable from the stack, or from anything outside the candidate graph, is never collected.</p>
@@ -269,7 +285,11 @@
 <p>The compatibility runtime of migrated code, where O2 does not hold, uses a concurrent collector instead (<a href="decisions.html#q5">Q5</a>).</p>
 <h3 id="destruction">Destruction</h3>
 <p>When an object's count reaches zero, or the collector finds it in a garbage cycle:</p>
-<p>1. <strong>It is marked as dying.</strong> Retaining a dying object fails, so nothing can bring it back. 2. <strong><code>close()</code> runs</strong> if it is <code>Closeable</code> and has not been closed yet. <code>close()</code> runs at most once per object, whether <code>use</code>, an explicit call or the last release reaches it first. Inside it, <code>self</code> is borrowed: it can be read and passed along, but storing it fails (step 1). 3. <strong>Its fields are released</strong> in reverse order of declaration, which may make other counts reach zero.</p>
+<ol>
+<li><strong>It is marked as dying.</strong> Retaining a dying object fails, so nothing can bring it back.</li>
+<li><strong><code>close()</code> runs</strong> if it is <code>Closeable</code> and has not been closed yet. <code>close()</code> runs at most once per object, whether <code>use</code>, an explicit call or the last release reaches it first. Inside it, <code>self</code> is borrowed: it can be read and passed along, but storing it fails (step 1).</li>
+<li><strong>Its fields are released</strong> in reverse order of declaration, which may make other counts reach zero.</li>
+</ol>
 <ul>
 <li><strong>Cascades are iterative.</strong> Releasing a long chain or a deep tree uses a work list, not recursion, so it never overflows the stack. Objects are destroyed depth first, each <code>close()</code> running before that object's fields are released. Release builds take a shortcut that changes none of this: when a field's type is one class exactly (not <code>open</code>, with no superclass) and that class has no <code>close()</code>, the object's drop code destroys the field's instance in place if it holds its only reference, calling that class's drop code directly, up to 48 levels deep; deeper instances, shared ones, and those with weak references or a place in the cycle collector's buffer go to the work list as before. Every <code>close()</code> still runs through the work list in the same order. A block that holds nothing to close or release, such as a string, is freed at its last release without entering the work list.</li>
 <li><strong>Garbage cycles close first, then free.</strong> For a cycle the collector found, every member's <code>close()</code> runs before any member's fields are released, so a <code>close()</code> may still read the other members. The order of the <code>close()</code> calls within one cycle is unspecified.</li>
@@ -308,6 +328,7 @@ fun transfer(flag: Bool) {
         tx.commit()
     }
 }   // error: `tx` holds a `Tx`, which is `@MustConsume`, and reaches the end of its block without being consumed</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <p>The rules, which the compiler checks over each function body:</p>
 <ul>
 <li>A call of a <code>@Consumes</code> method on the local consumes the instance. Calling its other methods and reading its fields keep it to consume.</li>
@@ -317,6 +338,7 @@ fun transfer(flag: Bool) {
 <li>Paths that leave by a failure or by <code>?</code> with an error are exempt. Cleanup on those paths is what <code>use</code> and <code>close</code> are for (<a href="09-errors.html#97-deterministic-cleanup">9.7</a>): a type can be both <code>@MustConsume</code> and <code>Closeable</code>, the second covering the failure paths.</li>
 </ul>
 <p><code>@MustConsume</code> is a compile-time rule only: it changes neither the layout nor the destruction of the type (<code>errors/must_consume.dovy</code>).</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

@@ -195,6 +195,9 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
 <ul>
 <li><strong>Case decides, never scope.</strong> A name that starts with a lowercase letter or <code>_</code> always binds a new variable. A name that starts with an uppercase letter is never a binding: it must resolve to an enum variant, a <code>const</code> or a type, and is a compile error otherwise. So a misspelt variant, <code>Circel</code>, is an error rather than a catch-all that silently swallows every case, and adding or removing an import can never turn a comparison into a binding. To compare against a value held in a lowercase binding, use a guard: <code>n if n == limit</code>.</li>
 <li>A range pattern may be open at either end, and a bound is a literal or the name of a <code>const</code>: <code>..&lt;0</code>, <code>1..</code>, <code>0..&lt;LIMIT</code>. Ranges count toward exhaustiveness: <code>..&lt;0</code>, <code>0</code> and <code>1..</code> cover every <code>Int</code>. Status: implemented, open ends and <code>const</code> bounds included, and ranges count toward exhaustiveness and unreachable arms.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li>A <code>const</code> used as a pattern or a bound is matched by its value, which the compiler computes at compile time (13.4), so <code>match n { LIMIT -&gt; ... }</code> behaves like <code>match n { 10 -&gt; ... }</code>. Its value must be a number, character, <code>Bool</code> or string of the type matched; a constant of any other type is a compile error that suggests a guard (<code>p if p == ORIGIN</code>). An arm repeating a constant's value, written either way, is reported as never matching. Status: implemented.</li>
 <li>A class is taken apart by the fields its constructor's header declares, in their order or by name: <code>User(name, 36)</code>, <code>Node(v, rest)</code>, <code>Pair(first = 1)</code>. A field the code here cannot see is a compile error unless the pattern is <code>_</code>. A subclass instance matches its superclass's pattern. The pattern reads the fields where they are; the object is not copied. Status: implemented (<code>run/class_patterns.dovy</code>).</li>
 <li>Patterns nest: <code>Ok(Point(x, 0))</code>, <code>[Circle(r), ...rest]</code>.</li>
@@ -207,6 +210,7 @@ if shape is Circle and shape.radius &gt; 10 {       // shape is narrowed to Circ
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let (q, r) = divmod(a, b)
 for (key, value) in map { ... }
 if event is KeyPress(key = Enter) { submit() }</code></pre></div>
+</details>
 <h2 id="83-loops">8.3 Loops</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">for user in users { ... }
 for i in 0..&lt;count { ... }
@@ -269,8 +273,10 @@ fibonacci().take(10).toList()</code></pre></div>
         page = api.customers(page = page.next ?? break)?
     }
 }</code></pre></div>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>seq { ... }</code> blocks are in: the block's elements have the type of the expected <code>Seq&lt;T&gt;</code>, written where it is used (<code>fun f(): Seq&lt;Int&gt; = seq { ... }</code>, <code>let s: Seq&lt;Int&gt; = seq { ... }</code>); <code>yield(x)</code> sends <code>x</code> to the consumer and parks until the next element is asked for; under an expected <code>Seq&lt;T, E&gt;</code> the block's value is a <code>Result&lt;Unit, E&gt;</code> (a block that ends without a value ends with <code>Ok(())</code>), and an <code>Err</code>, by <code>?</code> or returned, ends the sequence. Without a written type, as in <code>allCustomers</code> above, the elements have the type all the yielded values fit, and the error the type of the errors its <code>?</code>s return (<code>Never</code> without one); a block that yields nothing needs its type written. The block runs as a producer task that parks between elements, not yet as a state machine, so it captures what an <code>async</code> block may capture: no <code>var</code> of the enclosing function, and only values safe to share (<code>run/seq.dovy</code>, <code>errors/seq_blocks.dovy</code>). (<code>run/seq_inferred.dovy</code>).</p>
 <p>Collection pipelines are eager by default, and release builds fuse them into one loop. <code>list.lazy()</code> gives a <code>Seq</code> whose <code>map</code> and <code>filter</code> run element by element. Concurrent stages, push-based streams, parallel pipelines and I/O streams are in <a href="28-collections-and-streams.html">chapter 28</a>.</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

@@ -132,10 +132,14 @@
 <ul>
 <li><strong>Value semantics everywhere.</strong> Every plain collection is a value with copy-on-write storage; the thread-safe collections of <a href="#284-thread-safe-collections">28.4</a> are shared objects instead. <code>let</code> makes it immutable and <code>var</code> makes it mutable, so there is no separate read-only or mutable family of types; the read-only and mutable traits of <a href="#282-traits">28.2</a> say which operations a function needs. Passing a collection to a function or storing it is O(1); a copy happens only when a shared buffer is about to change, and the compiler skips the check when it can prove the buffer is unique. Two types are exceptions, because their elements are stored inline rather than in a shared buffer: copying an <code>Array&lt;T, N&gt;</code> copies its <code>N</code> elements, and copying a <code>SmallList&lt;T, N&gt;</code> copies its inline elements while it has not spilled to the heap. Both are O(N) for a fixed, small <code>N</code>, which is the point of them; a function that should not copy one takes it as <code>inout</code> or receives a <code>List</code>.</li>
 <li><strong>Flat storage.</strong> Elements of value types are stored inline. A <code>List&lt;Point&gt;</code> is one contiguous buffer of points, with no per-element object and no boxing. Nullable value elements use spare bit patterns where the type has them.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Safe iteration.</strong> A <code>for</code> loop iterates the collection as it was when the loop started. Changing the collection inside the loop is allowed and never invalidates the iteration.</li>
 <li><strong>Complexity is part of the contract.</strong> The costs in 28.3 are guarantees. An implementation that is slower is a defect, and every method's documentation states its cost.</li>
 <li><strong>One type per need.</strong> The table below is the whole set. A type is added only when no existing type meets a need with the stated cost.</li>
 </ul>
+</details>
 <h2 id="282-traits">28.2 Traits</h2>
 <p>Every collection implements one tree of traits, declared in the prelude. At each level a read-only trait has the operations that do not change the collection, and its mutable sub-trait adds those that do:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Iterable&lt;T&gt;
@@ -165,6 +169,7 @@
 <tr><td><code>DoubleEnded&lt;T&gt;</code></td><td><code>first</code>, <code>last</code>, <code>addFirst</code>, <code>addLast</code>, <code>removeFirst</code>, <code>removeLast</code></td><td><code>Deque</code>, <code>ConcurrentDeque</code></td></tr>
 <tr><td><code>Buildable&lt;T&gt;</code></td><td><code>include(x)</code>, adding as the collection's own adding operation does; used by <code>collect(into = ...)</code></td><td>Every collection, with its own element shape: pairs for maps, <code>(start, end)</code> for <code>RangeSet</code>, <code>(row, column, value)</code> for <code>Table</code></td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p>Rules:</p>
 <ul>
 <li><strong>No optional members.</strong> Every member of a trait works on every type that implements it; nothing fails with "unsupported operation". A type that cannot do an operation does not implement the trait that has it: <code>Array&lt;T, N&gt;</code> cannot grow, so it is <code>Indexed</code> but not <code>MutableIndexed</code>, and a <code>RecencyMap</code> moves an entry when it is read, so it is a <code>MutableCollection</code> of entries but not <code>Keyed</code>.</li>
@@ -174,7 +179,10 @@
 <li><strong>Weakest trait first.</strong> Functions take the weakest trait they need: <code>fun total&lt;C: Iterable&lt;Money&gt;&gt;(xs: C)</code> accepts a list, a set, a range or a sequence, with static dispatch and no box (<a href="02-types.html#214-traits">2.14</a>). An <code>any Collection&lt;T&gt;</code> is for heterogeneous storage; it is read-only (<a href="05-traits-and-inheritance.html#59-using-a-trait-as-a-type-any">5.9</a>).</li>
 <li><strong>Cursors.</strong> <code>iterator()</code> returns the collection's own cursor type (<code>ListIterator&lt;T&gt;</code>, <code>MapIterator&lt;K, V&gt;</code>, ...), which implements <code>Iterator&lt;T&gt;</code>; through a trait it is boxed once per loop. A <code>for</code> loop over a concrete collection uses no cursor object at all.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> the tree is in the prelude, with trait inheritance, <code>mut fun</code> members and inherited members through bounds and <code>any</code> (<code>run/collection_traits.dovy</code>, <code>errors/collection_traits.dovy</code>). <code>Table</code>, <code>MultiMap</code>, <code>RangeSet</code>, <code>RangeMap</code>, <code>SortedMultiMap</code> and <code>RecencyMap</code> are <code>MutableCollection</code>s of their entries. <code>MultiSet</code> and <code>SortedMultiSet</code> are <code>MutableCollection</code>s of their elements, repeats included: <code>count</code> is the total, <code>for</code> gives each element as many times as it is there, and <code>countOf(x)</code> counts one element (<code>entries</code> gives each distinct element with its count). <code>WorkStealingDeque</code>, whose ends belong to different fibers, is in no trait of the tree. <code>Buildable</code> is implemented by every collection of 28.3 and 28.4 and by <code>Cache</code>; <code>collect(into = ...)</code> is on <code>List</code>, <code>Set</code>, <code>Map</code> and <code>Seq</code> (a <code>Seq&lt;T, E&gt;</code> gives a <code>Result</code>), adds to what the target already holds, and, for a thread-safe target, fills the object given (<code>run/collection_build.dovy</code>). A bounded <code>ConcurrentQueue</code> or <code>SpscQueue</code> that refuses an element fails <code>include</code>, since dropping it silently would lose data. An extension on every <code>Iterable</code> at once waits for extensions on a bounded type parameter.</p>
+</details>
 <h2 id="283-the-collections">28.3 The collections</h2>
 <p>Costs are worst case unless marked amortized (am.) or average (avg.). *n* is the number of elements. They are the costs on a buffer with one holder. The first mutation after a copy or a snapshot was taken, while that copy is still alive, copies the buffer first and costs O(n) once; the following mutations are at the listed cost again.</p>
 <div class="table"><table>
@@ -206,6 +214,7 @@
 <tr><td><code>Trie&lt;V&gt;</code></td><td>Compressed radix tree over the bytes of <code>String</code> keys</td><td>O(key length)</td><td>O(key length)</td><td>Key order; <code>withPrefix(p)</code> O(p + k)</td></tr>
 <tr><td><code>BloomFilter&lt;T&gt;</code>, <code>CountMinSketch&lt;T&gt;</code>, <code>HyperLogLog&lt;T&gt;</code></td><td>Bit arrays and counters sized from the wanted error rate</td><td>O(k hashes)</td><td>O(k hashes)</td><td>None: they answer questions, not iteration</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Why <code>Map</code> keeps insertion order.</strong> Iteration over a dense entry array is as fast as over a list, and insertion order makes output, tests and serialized documents reproducible whatever the hash seed. One map type serves every use, so there is no separate ordered and unordered map: <code>Map</code> and <code>Set</code> are what Java calls <code>LinkedHashMap</code> and <code>LinkedHashSet</code>, at the cost of a plain hash map. <code>RecencyMap</code> is the access-ordered <code>LinkedHashMap</code>, and with <code>capacity</code> it is an LRU cache with no subclass to write.</li>
 <li><strong>Equality ignores order.</strong> Two maps are equal when they hold the same keys with equal values, and two sets when they hold the same elements, whatever order they were filled in: <code>["x": 1, "y": 2] == ["y": 2, "x": 1]</code>. Order is what iteration gives, not part of the value compared (<code>run/map_equality.dovy</code>).</li>
@@ -222,6 +231,8 @@
 <li><strong>From Java.</strong> <code>ArrayList</code> is <code>List</code>; <code>LinkedHashMap</code> and <code>LinkedHashSet</code> are <code>Map</code> and <code>Set</code>; <code>HashMap</code> and <code>HashSet</code> are also <code>Map</code> and <code>Set</code>, whose order is a bonus; <code>LinkedHashMap(accessOrder = true)</code> is <code>RecencyMap</code>; <code>TreeMap</code> and <code>TreeSet</code> are <code>SortedMap</code> and <code>SortedSet</code>; <code>ArrayDeque</code> and <code>Stack</code> are <code>Deque</code>; <code>PriorityQueue</code> is <code>PriorityQueue</code>; <code>EnumMap</code>, <code>EnumSet</code>, <code>IdentityHashMap</code> and <code>WeakHashMap</code> are <code>EnumMap</code>, <code>EnumSet</code>, <code>IdentityMap</code> and <code>WeakMap</code>; <code>BitSet</code> is <code>BitSet</code>; <code>ConcurrentHashMap</code>, <code>ConcurrentSkipListMap</code>, <code>CopyOnWriteArrayList</code>, <code>ConcurrentLinkedQueue</code> and <code>ArrayBlockingQueue</code> are in 28.4; Guava's <code>Multimap</code>, <code>Multiset</code>, <code>BiMap</code>, <code>Table</code>, <code>RangeMap</code>, <code>RangeSet</code>, <code>BloomFilter</code> and <code>ImmutableList</code> are <code>MultiMap</code>, <code>MultiSet</code>, <code>BiMap</code>, <code>Table</code>, <code>RangeMap</code>, <code>RangeSet</code>, <code>BloomFilter</code> and a <code>let</code> list. <code>dovy migrate</code> maps each one (<a href="16-migration.html">16</a>).</li>
 <li><strong>Literals.</strong> <code>[1, 2, 3]</code> and <code>["a": 1]</code> build the type the context asks for (<a href="01-lexical.html#15-literals">chapter 1</a>), including <code>Deque</code>, <code>SortedSet</code>, <code>PersistentList</code> and the other <code>Buildable</code> types.</li>
 </ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (collections).</strong> <code>List</code>, <code>Map</code> and <code>Set</code> are in the prelude. The <code>collections</code> package is written in Dovy under <code>std/collections/</code>.</p>
 <ul>
 <li>Queues: <code>Deque</code>, <code>PriorityQueue</code>, <code>LinkedList</code> (O(1) moves through a <code>Link</code>).</li>
@@ -234,6 +245,7 @@
 <li>Literals build any of these types where the context expects one.</li>
 <li><code>Map</code>'s index keeps hash bits per entry, so it grows without rehashing keys.</li>
 </ul>
+</details>
 <h2 id="284-thread-safe-collections">28.4 Thread-safe collections</h2>
 <p>The standard library has two families of collections. The plain collections of 28.3 are values: one fiber changes a collection at a time, and other fibers receive snapshots. The thread-safe collections, in <code>sync</code>, are shared objects that any number of fibers and platform threads change at the same time with no lock around them. Both families implement the same traits (<a href="#282-traits">28.2</a>), so code that only reads takes either. Code that changes its argument through a mutable trait takes it <code>inout</code>, so a thread-safe collection held in a <code>let</code> is given to it through a <code>var</code> naming the same object; such code makes each change as one operation, and a read followed by a write in it is not atomic on a thread-safe collection, which is what the compound operations below are for.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import sync.{ConcurrentMap, CopyOnWriteList}
@@ -262,6 +274,7 @@ shared class Sessions {
 <tr><td>Optimistic</td><td>No lock is taken and nothing is written; a read that overlaps a write retries. It finishes once no writer is active, so it depends on writers making progress: a writer suspended in the middle of a write holds readers up until it resumes (writers are short, never park and are preempted only at their end, which keeps this rare)</td></tr>
 <tr><td>Fine-grained locking</td><td>A short internal lock on a small part of the structure (one bin, one end). Its own algorithm holds it for a constant number of steps, never by readers, and never across a call to user code except the function given to <code>getOrPut</code>, <code>compute</code> or <code>merge</code>, and then only for that one bin (below)</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p><strong>What the guarantees count.</strong> The steps above are the algorithm's own steps. Three kinds of work are outside them and are bounded only by what they do: user code the collection calls (<code>hash</code>, <code>==</code>, <code>compare</code> of a key, and the lambdas of <code>getOrPut</code>, <code>compute</code> and <code>merge</code>), which may be slow or park; allocation, which may take a page from the system; and destruction, since removing the last reference to an element runs its drop and <code>close()</code> (<a href="10-memory.html#1012-owners-the-cycle-collector-and-destruction">10.12</a>). The collections never call these while holding a lock other than the one bin's, and run destruction after the operation, outside any lock, on the calling fiber. A key type whose <code>hash</code> or <code>==</code> can park is a compile error for every concurrent collection (the parking proof of <a href="11-concurrency.html#what-the-compiler-proves-about-object-locks">11.6</a> applied to them), so in practice only the <code>getOrPut</code> family's lambdas park.</p>
 <p>Rules that hold for the whole family:</p>
 <ul>
@@ -275,6 +288,7 @@ shared class Sessions {
 <li><strong><code>count</code></strong> is exact when no change is in progress and otherwise a value the collection had at some instant during the call. It costs O(number of cores) on the striped counter.</li>
 <li><strong>Every target.</strong> On single-threaded WebAssembly the same types compile to their plain counterparts plus the same API; with WebAssembly threads they use its atomic instructions. Single-threaded does not mean uninterrupted: fibers still interleave where one parks, so the plain counterpart keeps every operation free of parks between its start and its effect (the lambdas of the <code>getOrPut</code> family run before the bin is changed, and the bin is marked busy while they run), which makes each operation as atomic as on a multi-threaded target.</li>
 </ul>
+</details>
 <h3 id="the-types">The types</h3>
 <div class="table"><table>
 <tr><th>Type</th><th>Built as</th><th>Read</th><th>Write</th><th>Iteration order</th></tr>
@@ -302,6 +316,7 @@ shared class Sessions {
 <tr><td><code>SeqLock&lt;T&gt;</code> for a <code>value</code> type of fixed size</td><td><code>read</code> (a copy), <code>write</code>, <code>update { }</code></td><td><code>read</code>: optimistic (above), never writes to shared memory; it copies the value and retries if a writer was active, so a torn copy is never returned. Writers take turns on one lock and do not park or yield while writing. For small, read-mostly state such as index page headers and routing tables</td></tr>
 </table></div>
 <p><code>update { old -&gt; new }</code> retries its function until its compare-and-swap succeeds, so the function must have no effects other than its result. Every operation is sequentially consistent by default. <code>load(order = Acquire)</code>, <code>store(v, order = Release)</code>, <code>Relaxed</code> and <code>AcqRel</code> are available where profiling shows that the default costs too much; the compiler checks that the order is valid for the operation.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>sync</code>).</strong> The <code>sync</code> package is written in Dovy under <code>std/sync/</code>.</p>
 <ul>
 <li><code>ConcurrentMap</code> and <code>ConcurrentSet</code>: reads take no lock, and a write locks one of 16 bins.</li>
@@ -313,8 +328,16 @@ shared class Sessions {
 <li>Memory is reclaimed by epochs: an unlinked word is released once no thread can still read it.</li>
 </ul>
 <p>Not yet: <code>Atomic</code> on integers as single instructions, and memory orders.</p>
+</details>
 <h2 id="285-pipelines-on-collections">28.5 Pipelines on collections</h2>
 <p>Operations on a collection are eager: <code>orders.filter { it.paid }.map { it.total }</code> returns a <code>List</code>. They are also fused. In a release build, a chain of operations on a collection compiles to one loop with no intermediate collection, when its lambdas have no side effect that another stage could observe, which is the case for nearly every pipeline. A chain whose lambdas do perform such effects runs stage by stage, in the order written, and <code>--explain</code> (<a href="27-performance.html#274-checks-that-cost-nothing-in-hot-loops">27.4</a>) lists it. A failure is such an effect: a chain fails as its stages fail one after the other, so the first stage that fails on any element ends the chain, even when a later stage would fail on an earlier element. A fused chain keeps this without giving up its loop: when at most one of its parts can fail, the loop meets the same failure; when several can, a failure in the loop is dropped and the chain runs again stage by stage from the source it already computed, which fails as written. No action of <code>forEach</code> runs before a stage that fails.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let revenue = orders
+    .filter { it.paid }
+    .groupBy { it.customer }
+    .mapValues { os -&gt; os.sumOf { it.total } }        // one pass over orders, one Map built</code></pre></div>
+<p>Lambdas passed to collection operations are inlined, so there are no closure objects and no indirect calls. <code>sum</code>, <code>min</code>, <code>max</code> and other reductions over numbers are vectorized.</p>
+<p>Results are collected with <code>toList</code>, <code>toSet</code>, <code>toMap</code>, <code>groupBy</code>, <code>partition</code>, <code>associate</code>, <code>join</code>, or <code>collect(into = T())</code> for any <code>Buildable</code> type.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (fusion).</strong> Chains of <code>map</code> and <code>filter</code> that end in <code>fold</code>, <code>sum</code>, <code>sumOf</code>, <code>countWhere</code>, <code>forEach</code>, or a <code>map</code> or <code>filter</code> that builds the result, compile to one loop with no list in between, in every build mode.</p>
 <ul>
 <li>Each lambda must be written in place and use only names, literals, operators, <code>if</code> and <code>let</code>. Elements must hold no reference.</li>
@@ -323,17 +346,15 @@ shared class Sessions {
 </ul>
 <p>Not yet: <code>any</code> and <code>all</code>, elements that hold references, lambdas that call functions, and an <code>--explain</code> entry for a chain that was not fused.</p>
 <p>A chain that ends in <code>.count</code> or <code>countWhere</code> is one loop for elements of any type, strings and other references included: <code>words.map { it.upper() }.filter { it.startsWith("KA") }.count</code> builds no list and keeps each upper-cased word only for its own turn. Its lambdas may also call the <code>String</code> methods that only read their text and cannot fail (<code>upper</code>, <code>lower</code>, <code>trim</code>, <code>startsWith</code>, <code>endsWith</code>, <code>contains</code>, <code>isEmpty</code>, <code>isBlank</code>), and at most one of its parts can fail. Under the same conditions a chain over strings that ends in <code>map</code> or <code>filter</code> builds its one list in one loop: what the last <code>map</code> gave moves into the list, and an element that only passed filters is shared with the source list. A chain over strings or other references that ends in <code>sum</code>, <code>sumOf</code>, <code>fold</code> with a number as its result, or <code>forEach</code> is one loop as well (<code>words.map { it.upper() }.filter { it.startsWith("K") }.sumOf { it.byteCount }</code>), and the lambdas may read <code>byteCount</code>; with <code>forEach</code> no part may fail (<code>run/fuse_fold_strings.dovy</code>).</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let revenue = orders
-    .filter { it.paid }
-    .groupBy { it.customer }
-    .mapValues { os -&gt; os.sumOf { it.total } }        // one pass over orders, one Map built</code></pre></div>
-<p>Lambdas passed to collection operations are inlined, so there are no closure objects and no indirect calls. <code>sum</code>, <code>min</code>, <code>max</code> and other reductions over numbers are vectorized.</p>
-<p>Results are collected with <code>toList</code>, <code>toSet</code>, <code>toMap</code>, <code>groupBy</code>, <code>partition</code>, <code>associate</code>, <code>join</code>, or <code>collect(into = T())</code> for any <code>Buildable</code> type.</p>
+</details>
 <h2 id="286-sequences-lazy-pull-based-streams">28.6 Sequences: lazy, pull-based streams</h2>
 <p><code>Seq&lt;T&gt;</code> is the single stream type for data produced on demand, whether it comes from memory, a computation, a file, a socket or a database. It is described in <a href="08-control-flow.html#86-sequences-and-yield">chapter 8</a>.</p>
 <ul>
 <li><strong>Errors in the type.</strong> <code>Seq&lt;T, E = Never&gt;</code>. A sequence that cannot fail is a <code>Seq&lt;T&gt;</code>, unchanged. A <code>seq</code> block or a stage lambda that uses <code>?</code> on a <code>Result&lt;_, E&gt;</code> makes the sequence a <code>Seq&lt;T, E&gt;</code>; errors of several stages convert into one type with <code>From</code>, as <code>?</code> does. Its iterator's <code>next()</code> returns <code>Result&lt;T?, E&gt;</code>. A failure ends the sequence after closing its sources.</li>
 <li><strong>Consuming a fallible sequence.</strong> Terminal operations return <code>Result&lt;_, E&gt;</code> when <code>E</code> is not <code>Never</code>: <code>s.toList()?</code>, <code>s.fold(0) { ... }?</code>, <code>s.writeTo(out)?</code>. A <code>for</code> loop consumes one directly: <code>for row in rows? { ... }</code> leaves the function with the first <code>Err</code> (<a href="09-errors.html#94-postfix-">9.4</a>). That is the only place <code>?</code> applies to a sequence: a <code>Seq&lt;T, E&gt;</code> is never turned into a <code>Seq&lt;T&gt;</code> that could fail later, somewhere else. Cancellation is not an error of the sequence: it unwinds the consumer's fiber (<a href="11-concurrency.html">chapter 11</a>).</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li><strong>Lazy.</strong> <code>list.lazy()</code>, <code>seq { ... }</code>, ranges and I/O sources produce a <code>Seq</code>. Nothing runs until a terminal operation (<code>for</code>, <code>toList</code>, <code>fold</code>, <code>first</code>, <code>countAll</code>, <code>forEach</code>) pulls elements.</li>
 <li><strong>Asynchronous with no second type.</strong> A <code>Seq</code> may park on I/O. Because fibers have no function colouring (<a href="11-concurrency.html">chapter 11</a>), the same <code>Seq</code>, <code>map</code> and <code>filter</code> serve in-memory data and network streams.</li>
 <li><strong>Backpressure by construction.</strong> A producer runs only when its consumer asks for the next element, so a slow consumer can never be flooded and no buffer grows without bound.</li>
@@ -358,6 +379,8 @@ shared class Sessions {
 <tr><td>terminals</td><td><code>toList(): Result&lt;List&lt;T&gt;, E&gt;</code>, <code>fold&lt;A&gt;(a: A, f: (A, T) -&gt; A): Result&lt;A, E&gt;</code>, <code>first(): Result&lt;T?, E&gt;</code>, <code>forEach(f): Result&lt;Unit, E&gt;</code>, <code>writeTo(w): Result&lt;Unit, Join&lt;E, IoError&gt;&gt;</code>; on a <code>Seq&lt;T&gt;</code> they return the value itself</td></tr>
 </table></div>
 <p>A <code>seq</code> block's error type is the join of the errors its <code>?</code> meets. When a failure ends a sequence, the elements already delivered stay delivered: a consumer that read three items before a read error has those three and then the <code>Err</code>.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status (<code>Seq</code>).</strong> <code>Seq&lt;T, E = Never&gt;</code> is in the prelude, written in Dovy.</p>
 <ul>
 <li>Stages: <code>map</code>, <code>filter</code>, <code>flatMap</code>, <code>tryMap</code>, <code>mapError</code>, <code>take</code>, <code>takeWhile</code>, <code>drop</code>, <code>dropWhile</code>, <code>zip</code>, <code>concat</code>, <code>chunked</code>, <code>scan</code>, <code>onEach</code>, <code>onEnd</code> and <code>pipe</code>.</li>
@@ -366,6 +389,7 @@ shared class Sessions {
 <li>A source is released once, when the sequence ends, fails or is closed early.</li>
 </ul>
 <p>Not yet: joining different error types, <code>for x in s?</code>, and fusion without allocation. I/O sources are in <a href="#2810-io-streams">28.10</a>.</p>
+</details>
 <h2 id="287-concurrent-stages">28.7 Concurrent stages</h2>
 <p>Some pipelines need several fibers: calling a service for each element, reading while writing, or combining sources that produce at their own pace. These operators start their fibers inside the consumer's scope (<a href="11-concurrency.html">structured concurrency</a>), connect them with bounded buffers so backpressure still holds, and cancel them when the consumer stops.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun enrich(ids: Seq&lt;Int&gt;, api: CrmApi): Seq&lt;Customer, CrmError&gt; =
@@ -384,10 +408,14 @@ shared class Sessions {
 <tr><td><code>timeout(d)</code></td><td><code>Seq&lt;T, Join&lt;E, Timeout&gt;&gt;</code>: fail with <code>Timeout</code> if no element arrives in time</td></tr>
 <tr><td><code>Seq.retrying(policy) { makeSource() }</code></td><td>Retry a source made by a factory, with the policies of <a href="24-conveniences.html#247-caching-scheduling-and-resilience">chapter 24</a></td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <p>A failure in any stage cancels the other stages and reaches the consumer as an <code>Err</code> of the sequence's error type (28.6).</p>
 <p><strong>Errors in a stream loop.</strong> An <code>Err</code> of a <code>Seq&lt;T, E&gt;</code> ends it: <code>for x in seq? { }</code> leaves at the first one, like <code>?</code> in a sequential loop (<a href="08-control-flow.html#83-loops">8.3</a>), and the stages are cancelled. When an element's error must not end the stream (Dart's <code>cancelOnError: false</code>), the error is part of the element instead: a <code>Seq&lt;Result&lt;T, F&gt;&gt;</code> (from <code>mapConcurrent(n) { tryIt(it) }</code>) carries every element's outcome, and the loop matches each one. So the type says which errors end the loop and which are data (<a href="11-concurrency.html#errors-from-work-run-at-once">11.3</a>). <code>tryMapConcurrent(n) { f }</code> on a <code>Seq&lt;T, E&gt;</code> with <code>f</code> returning <code>Result&lt;U, F&gt;</code> gives a <code>Seq&lt;U, Join&lt;E, F&gt;&gt;</code>.</p>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>buffer(n)</code>, <code>mapConcurrent(n) { }</code>, <code>mapUnordered(n) { }</code> (the lambda written as for <code>async</code>, safe to share), <code>merge(other)</code>, <code>batch(size, maxWait)</code> and <code>timeout(d)</code> on a <code>Seq&lt;T&gt;</code> (ending with a <code>Timeout</code> error) are in the prelude: their tasks pull the upstream, are connected to the consumer by bounded channels, and are cancelled when the sequence is closed; a failure in a stage fails the consumer (<code>run/seq_concurrent.dovy</code>). So are <code>windowed(period)</code> (windows from the first element of each), <code>throttle(d)</code> (the first element of each <code>d</code>), <code>debounce(d)</code> (an element once <code>d</code> passed without a newer one, the last at the end), <code>sample(d)</code> (the latest of each period), <code>combineLatest(other) { a, b -&gt; }</code>, and <code>tryMapConcurrent</code>, <code>tryMapUnordered</code> and <code>tryFilter</code>, which lift the lambda's error as <code>tryMap</code> does: the sequence's own error type, or the lambda's on a <code>Seq&lt;T&gt;</code> (<code>run/seq_time.dovy</code>). Not yet: <code>timeout</code> on a <code>Seq&lt;T, E&gt;</code> and stages joining two different error types, both waiting on <code>Join</code>, and <code>Seq.retrying</code>.</p>
 <p><strong>Retrying.</strong> A <code>Seq</code> is single pass, so a retry needs a way to make the source again: <code>Seq.retrying(policy, resume = Restart) { makeSource() }</code> calls the factory for each attempt and gives up with the last error, with the same error type. <code>resume</code> says what happens to elements already delivered before a failure: <code>Restart</code> delivers the new attempt from its beginning, so they may come twice, and says so in its name; <code>SkipDelivered</code> drops as many elements as were delivered, for a source that replays in the same order; <code>Resume(token)</code> asks the factory to continue from a position the source supplies (a Kafka offset, a cursor). A source that cannot be made again (a socket accepted once) has no factory, so it cannot be retried, which the type shows.</p>
+</details>
 <h2 id="288-push-based-streams-events-state-and-subscriptions">28.8 Push-based streams: events, state and subscriptions</h2>
 <p>When producers push values to subscribers who did not ask for them, such as events, price ticks or UI state, two types cover the need. Both are read as a <code>Seq</code>, so every operator above applies.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let prices = Broadcast&lt;Tick&gt;(buffer = 1024, overflow = DropOldest)
@@ -405,7 +433,9 @@ for u in user.changes() { render(u) }</code></pre></div>
 <li><strong><code>Signal&lt;T&gt;</code></strong> holds a current value. <code>changes()</code> yields the current value and then every change, skipping intermediate values a slow reader missed. Signals derived with <code>map</code> and <code>combine</code> update when their inputs change.</li>
 <li><strong><code>@On</code> events</strong> of <a href="24-conveniences.html#249-events">chapter 24</a> are built on <code>Broadcast</code>.</li>
 </ul>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>Broadcast&lt;T&gt;(buffer, overflow)</code> with <code>send</code>, <code>subscribe()</code>, <code>subscribers</code> and <code>close</code>, the four <code>Overflow</code> policies (<code>Wait</code> parks the sender, <code>Fail</code> fails the subscriber at its next read), and <code>Signal&lt;T&gt;</code> with <code>value</code>, <code>set</code>, <code>update</code>, <code>changes()</code> and <code>close</code> are in the prelude (<code>run/seq_push.dovy</code>). Signals derived with <code>signal.map { }</code> and <code>Signal.combine(a, b) { x, y -&gt; }</code> compute their value from their inputs when read, and their <code>changes()</code> follow the inputs' changes; setting one fails. Not yet: <code>@On</code> events built on <code>Broadcast</code>.</p>
+</details>
 <h2 id="289-parallel-pipelines">28.9 Parallel pipelines</h2>
 <p><code>collection.parallel()</code> returns a <code>ParSeq&lt;T&gt;</code> that splits the work across all cores with the work-stealing scheduler.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let brightness = pixels.parallel()
@@ -439,7 +469,9 @@ input.chunks()                                    // Seq&lt;Bytes, IoError&gt;, 
 <tr><td>Messaging</td><td>Channels (<a href="11-concurrency.html#117-channels">chapter 11</a>) are <code>Seq</code>s; queue and log clients in packages expose the same form</td></tr>
 </table></div>
 <p><code>pipe</code> applies any function from <code>Seq&lt;A&gt;</code> to <code>Seq&lt;B&gt;</code>, so codecs and user-defined stages compose like built-in operators.</p>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>File</code> has <code>chunks(max)</code>: <code>Seq&lt;Bytes, IoError&gt;</code> and <code>lines()</code>: <code>Seq&lt;String, IoError&gt;</code>, and <code>TcpStream</code> has <code>chunks(max)</code>: <code>Seq&lt;Bytes, NetError&gt;</code>; closing the sequence leaves the file or stream open. <code>decodeUtf8()</code> on a <code>Seq&lt;Bytes, E&gt;</code> puts characters cut by chunk boundaries back together and reads bytes that start no character as U+FFFD (a character cut off by the end as one); <code>encodeUtf8()</code> and <code>lines()</code> on a <code>Seq&lt;String, E&gt;</code> (lines across pieces, without <code>\n</code> or <code>\r\n</code>) are in the prelude. <code>writeTo(file)</code> (imported from <code>fs</code>) writes a <code>Seq&lt;Bytes&gt;</code> or <code>Seq&lt;String&gt;</code>, with no error or <code>IoError</code>, and closes the sequence when a write fails (<code>run/io_streams.dovy</code>, <code>run/io_streams_socket.dovy</code>). Not yet: <code>Reader</code> and <code>Writer</code> traits, so <code>writeTo</code> takes only a <code>File</code>, <code>Join</code> for other error types, the compression codecs and <code>Codec&lt;A, B&gt;</code>, the JSON and CSV stream formats, and HTTP, SQL and messaging bodies as sequences.</p>
+</details>
 <h2 id="2811-performance-requirements">28.11 Performance requirements</h2>
 <p>These join the targets of <a href="27-performance.html#272-targets">chapter 27</a> and its benchmark gates.</p>
 <div class="table"><table>

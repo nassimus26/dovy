@@ -237,9 +237,11 @@ list[i] += v                // list[i] = list[i] + v, the index computed once
 point.x = 3
 points[i].x = 3             // the element is taken out, changed and stored again</code></pre></div>
 <p><code>c[i] op= v</code> reads the element with <code>get</code> and stores the result with <code>set</code>, so it works on any type that has both; on a <code>Map</code>, whose <code>get</code> gives <code>V?</code>, there is nothing to add to when the key is absent, so <code>counts[word] += 1</code> is refused with that advice: the program says what an absent key counts as, <code>counts[word] = (counts[word] ?? 0) + 1</code>, which finds the entry once (<a href="27-performance.html">27.4</a>). An index that is more than names, literals and operators is computed once, before the element is read. A field of an element that is a value (<code>points[i].x = 3</code>, <code>lines[i].to.y += 1</code>) is changed through a copy of the element that is then stored at the same index; for an element that is a class instance, it is the instance that changes.</p>
+<details class="deep"><summary>More details</summary>
 <p><code>a ??= v</code> assigns <code>v</code> when <code>a</code> is null: a <code>T?</code> variable, field or element, <code>v</code> being a <code>T</code>. <code>v</code> is evaluated only then. On a map, <code>cache[key] ??= compute(key)</code> adds an absent key and leaves a present one, the key computed once; a target that is never null is a compile error. Status: implemented (<code>run/null_assign.dovy</code>, <code>errors/null_assign.dovy</code>).</p>
 <p>On a type with an operator trait, and for <code>**=</code> on floats, <code>a.b op= v</code> is <code>a.b = a.b.op(v)</code>: the field is read again, which has no effect since the left side is a variable and its fields. Status: implemented (<code>run/compound_fields.dovy</code>).</p>
 <p>The left side must be a <code>var</code>, a mutable field, an index expression or a property with a setter. There is no <code>++</code> or <code>--</code>.</p>
+</details>
 <h2 id="714-string-interpolation">7.14 String interpolation</h2>
 <p><code>"$name"</code> and <code>"${expr}"</code> call <code>show()</code> on the value. <code>"${x:spec}"</code> passes a format specification:</p>
 <div class="table"><table>
