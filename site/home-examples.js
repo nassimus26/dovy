@@ -39,8 +39,8 @@ window.DOVY_HOME_EXAMPLES = [
  },
  {
   "name": "Recursion",
-  "code": "fun fib(n: Int): Int = if n < 2 then n else fib(n - 1) + fib(n - 2)\n\nfun main() {\n    for n in [10, 20, 25] {\n        print(\"fib($n) = ${fib(n)}\")\n    }\n}",
-  "output": "fib(10) = 55\nfib(20) = 6765\nfib(25) = 75025"
+  "code": "fun fib(n: Int): Int = if n < 2 then n else fib(n - 1) + fib(n - 2)\n\nfun main() {\n    for n in [5, 10, 15, 20] {\n        print(\"fib($n) = ${fib(n)}\")\n    }\n}",
+  "output": "fib(5) = 5\nfib(10) = 55\nfib(15) = 610\nfib(20) = 6765"
  },
  {
   "name": "Enums: a calculator",
