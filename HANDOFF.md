@@ -1646,8 +1646,11 @@ that compares their dumps.
    `.htaccess` of tutorial 16, about 7 ms a request) and nginx (FastCGI).
    Left: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
-   and the speed target (with vm.dovy's compact code, calls are about 18x
-   slower than CPython, loops 3x). Pilot live on dovy.cc's OVH hosting:
+   and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
+   `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython
+   3.13: for-range loop 1x, while 1.5x, calls 12x, list building 3x, maps 6x;
+   bench harness: a tiny project importing script.{ScriptHost}, rebuild
+   `dovy` with cargo first since std is embedded in the binary). Pilot live on dovy.cc's OVH hosting:
    `hosting/serve/demo` is uploaded to www/demo by
    `.github/workflows/pilot-serve.yml` (push to main touching hosting/serve or std/script), with the
    static dovy-serve as CGI (`Options -MultiViews` needed on OVH; CGI costs

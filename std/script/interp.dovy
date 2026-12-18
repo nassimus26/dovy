@@ -292,12 +292,24 @@ internal class Interp(
             )
         }
         let nparams = decl.slot
+        let isLambda = decl.text == "lambda"
+        if isLambda and argNames.isEmpty and args.count == nparams and decl.up > 1 and decl.up <= prog.code.count {
+            // A lambda with code, given one argument per parameter.
+            var cs: List<Cell?> = List()
+            cs.reserve(decl.ival)
+            for a in args {
+                cs.add(Cell(a))
+            }
+            for _ in nparams..<decl.ival {
+                cs.add(null)
+            }
+            return callCode(prog.code[decl.up - 1], cs, envs)
+        }
         var cells: List<Cell?> = List()
         cells.reserve(decl.ival)
         for _ in 0..<decl.ival {
             cells.add(null)
         }
-        let isLambda = decl.text == "lambda"
         if argNames.isEmpty and args.count == nparams and not isLambda {
             // Positional arguments, one for each parameter: the usual call.
             for i in 0..<nparams {
@@ -394,6 +406,46 @@ internal class Interp(
         return Ok(result)
     }
 
+    // Calls a function of the script from code, its slots already filled.
+    internal fun callCode(callee: Code, cells: List<Cell?>, envs: List<List<Cell?>> = []): Result<ScriptValue, Halt> {
+        if depth >= cfg.limits.depth {
+            return Err(
+                limit(
+                    LimitKind.Depth,
+                    "the script's calls nested deeper than its limit (${cfg.limits.depth})",
+                ),
+            )
+        }
+        depth += 1
+        names.add(callee.name)
+        lines.add(callee.line)
+        let r = runCode(callee, Frame(cells, envs))
+        _ = names.removeLast()
+        _ = lines.removeLast()
+        depth -= 1
+        let result = match r {
+            Ok(v)  -> v
+            Err(h) -> {
+                if h.kind != H_RETURN {
+                    if h.kind != H_FAIL {
+                        return Err(bug("`break` or `continue` outside a loop"))
+                    }
+                    return Err(h)
+                }
+                h.value
+            }
+        }
+        let ok = match callee.rkind {
+            K_ANY -> result
+            K_INT -> match result {
+                Integer(_) -> result
+                else       -> coerce(result, callee.rtype)
+            }
+            else  -> coerce(result, callee.rtype)
+        } ?? return Err(bug("`${callee.name}` returns `${callee.rtype.show()}`, not ${describeValue(result)}"))
+        return Ok(ok)
+    }
+
     // Runs a function's compact code (vm.dovy) over its frame: its value is
     // what it returns.
     internal fun runCode(code: Code, f: Frame): Result<ScriptValue, Halt> {
@@ -457,8 +509,77 @@ internal class Interp(
                 C_BIN              -> {
                     let b = stack.removeLast() ?? NULL
                     let a = stack.removeLast() ?? NULL
-                    stack.add(binary(ops[pc + 1], a, b, ops[pc + 2])?)
+                    // Two Ints: the usual case, without a call.
+                    let fast = match a {
+                        Integer(x) -> match b {
+                            Integer(y) -> intBinary(ops[pc + 1], x, y)
+                            else       -> null
+                        }
+                        else       -> null
+                    }
+                    stack.add(fast ?? binary(ops[pc + 1], a, b, ops[pc + 2])?)
                     pc += 3
+                }
+                C_BINLK            -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is read before it has a value"))
+                    let k = ops[pc + 3]
+                    let r = match c.v {
+                        Integer(x) -> intBinary(ops[pc + 4], x, k)
+                        else       -> null
+                    }
+                    stack.add(r ?? binary(ops[pc + 4], shareValue(c.v), ScriptValue.Integer(k), ops[pc + 5])?)
+                    pc += 6
+                }
+                C_BINLL            -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is read before it has a value"))
+                    let d = cellOf(ops[pc + 3], ops[pc + 4], f) ?? return Err(bug("a variable is read before it has a value"))
+                    let r = match c.v {
+                        Integer(x) -> match d.v {
+                            Integer(y) -> intBinary(ops[pc + 5], x, y)
+                            else       -> null
+                        }
+                        else       -> null
+                    }
+                    stack.add(r ?? binary(ops[pc + 5], shareValue(c.v), shareValue(d.v), ops[pc + 6])?)
+                    pc += 7
+                }
+                C_UPDK             -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is assigned before it is declared"))
+                    let k = ops[pc + 3]
+                    let r = match c.v {
+                        Integer(x) -> intBinary(ops[pc + 4], x, k)
+                        else       -> null
+                    }
+                    c.v = r ?? binary(ops[pc + 4], c.v, ScriptValue.Integer(k), ops[pc + 5])?
+                    pc += 6
+                }
+                C_UPDL             -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is assigned before it is declared"))
+                    let d = cellOf(ops[pc + 3], ops[pc + 4], f) ?? return Err(bug("a variable is read before it has a value"))
+                    let r = match c.v {
+                        Integer(x) -> match d.v {
+                            Integer(y) -> intBinary(ops[pc + 5], x, y)
+                            else       -> null
+                        }
+                        else       -> null
+                    }
+                    c.v = r ?? binary(ops[pc + 5], c.v, shareValue(d.v), ops[pc + 6])?
+                    pc += 7
+                }
+                C_JNLK             -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is read before it has a value"))
+                    let k = ops[pc + 3]
+                    let r = match c.v {
+                        Integer(x) -> intBinary(ops[pc + 4], x, k)
+                        else       -> null
+                    }
+                    let v = r ?? binary(ops[pc + 4], shareValue(c.v), ScriptValue.Integer(k), ops[pc + 5])?
+                    match v {
+                        Bool(b) -> {
+                            pc = if b { pc + 8 } else { ops[pc + 6] }
+                        }
+                        else    -> return Err(bug("`${WHAT[ops[pc + 7]]}` needs a Bool, not ${describeValue(v)}"))
+                    }
                 }
                 C_NOT              -> {
                     let v = stack.removeLast() ?? NULL
@@ -521,6 +642,37 @@ internal class Interp(
                 }
                 C_CALL             -> {
                     let argc = ops[pc + 2]
+                    let at = ops[pc + 3]
+                    if at >= 0 {
+                        // A function of the script with all its arguments: its
+                        // slots are filled straight from the stack.
+                        let callee = prog.code[at]
+                        var cells: List<Cell?> = List()
+                        cells.reserve(callee.ncells)
+                        let base = stack.count - argc
+                        for i in 0..<argc {
+                            let v = stack[base + i]
+                            let k = callee.pkinds[i]
+                            let ok = match k {
+                                K_ANY -> v
+                                K_INT -> match v {
+                                    Integer(_) -> v
+                                    else       -> coerce(v, callee.ptypes[i])
+                                }
+                                else  -> coerce(v, callee.ptypes[i])
+                            } ?? return Err(bug("`${callee.name}` takes `${code.nodes[ops[pc + 1]].names[i]}: ${callee.ptypes[i].show()}`, not ${describeValue(v)}"))
+                            cells.add(Cell(ok))
+                        }
+                        for _ in argc..<callee.ncells {
+                            cells.add(null)
+                        }
+                        for _ in 0..<argc {
+                            _ = stack.removeLast()
+                        }
+                        stack.add(callCode(callee, cells)?)
+                        pc += 4
+                        continue
+                    }
                     var args: List<ScriptValue> = List()
                     args.reserve(argc)
                     let base = stack.count - argc
@@ -531,12 +683,80 @@ internal class Interp(
                         _ = stack.removeLast()
                     }
                     stack.add(callDecl(code.nodes[ops[pc + 1]], args, [], [], [])?)
-                    pc += 3
+                    pc += 4
                 }
                 C_RET              -> return Ok(stack.removeLast() ?? NULL)
                 C_TICK             -> {
-                    tick(ops[pc + 1])?
+                    // `tick`, with its clock check every 256 steps.
+                    steps += 1
+                    lines[lines.count - 1] = ops[pc + 1]
+                    if steps & 255 == 0 {
+                        steps -= 1
+                        tick(ops[pc + 1])?
+                    }
                     pc += 2
+                }
+                C_METHOD           -> {
+                    // `x.name(args)` on a local `x`, its arguments on the stack.
+                    let argc = ops[pc + 4]
+                    var args: List<ScriptValue> = List()
+                    args.reserve(argc)
+                    let base = stack.count - argc
+                    for i in 0..<argc {
+                        args.add(stack[base + i])
+                    }
+                    for _ in 0..<argc {
+                        _ = stack.removeLast()
+                    }
+                    let name = code.strings[ops[pc + 3]]
+                    let line = ops[pc + 5]
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("`${code.strings[ops[pc + 7]]}` is read before it has a value"))
+                    if ops[pc + 6] == 1 {
+                        // A method that changes the list or map in the variable.
+                        match c.v {
+                            ListOf(l) -> {
+                                var own = l
+                                if l.shared {
+                                    charge(16 * l.items.count)?
+                                    own = ScriptList(markNested(l.items))
+                                    c.v = ScriptValue.ListOf(own)
+                                }
+                                stack.add(mutateList(self, own, name, args, line)?)
+                                pc += 8
+                                continue
+                            }
+                            MapOf(m)  -> {
+                                var own = m
+                                if m.shared {
+                                    charge(48 * m.entries.count)?
+                                    own = ScriptMap()
+                                    for (k, v) in m.entries {
+                                        own.entries[k] = shareValue(v)
+                                    }
+                                    c.v = ScriptValue.MapOf(own)
+                                }
+                                stack.add(mutateMap(self, own, name, args, line)?)
+                                pc += 8
+                                continue
+                            }
+                            else      -> {}
+                        }
+                    }
+                    stack.add(applyMethod(c.v, name, args, [], line)?)
+                    pc += 8
+                }
+                C_UPD              -> {
+                    let y = stack.removeLast() ?? NULL
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is assigned before it is declared"))
+                    let r = match c.v {
+                        Integer(x) -> match y {
+                            Integer(yi) -> intBinary(ops[pc + 3], x, yi)
+                            else        -> null
+                        }
+                        else       -> null
+                    }
+                    c.v = r ?? binary(ops[pc + 3], c.v, y, ops[pc + 4])?
+                    pc += 5
                 }
                 C_EXPR | C_STMT    -> {
                     let n = code.nodes[ops[pc + 1]]
@@ -625,14 +845,23 @@ internal class Interp(
                     let e = regs[r + 1]
                     let st = regs[r + 2]
                     if (st > 0 and i < e) or (st < 0 and i > e) {
-                        tick(ops[pc + 4])?
                         let s0 = ops[pc + 2]
                         match regs[r + 3] {
                             0    -> {
-                                f.cells[s0] = Cell(ScriptValue.Integer(i))
+                                let old = if ops[pc + 6] == 1 { f.cells[s0] } else { null }
+                                if old != null {
+                                    old.v = ScriptValue.Integer(i)
+                                } else {
+                                    f.cells[s0] = Cell(ScriptValue.Integer(i))
+                                }
                             }
                             1    -> {
-                                f.cells[s0] = Cell(items[loop][i])
+                                let old = if ops[pc + 6] == 1 { f.cells[s0] } else { null }
+                                if old != null {
+                                    old.v = items[loop][i]
+                                } else {
+                                    f.cells[s0] = Cell(items[loop][i])
+                                }
                             }
                             2    -> {
                                 let pair = items[loop][i].asList() ?? return Err(bug("`for (a, b)` needs pairs"))
@@ -648,7 +877,7 @@ internal class Interp(
                             }
                         }
                         regs[r] = i.checkedAdd(st) ?? e
-                        pc += 6
+                        pc += 7
                     } else {
                         items[loop] = []
                         pc = ops[pc + 5]
@@ -1283,18 +1512,24 @@ internal class Interp(
             return Ok(NULL)
         }
         let args = evalArgs(n.kids, 1, f)?
+        return applyMethod(recv, name, args, n.names, n.line)
+    }
+
+    // A method called on a value: built-in methods, `copy` and fields
+    // holding functions.
+    internal fun applyMethod(recv: ScriptValue, name: String, args: List<ScriptValue>, argNames: List<String>, line: Int): Result<ScriptValue, Halt> {
         match recv {
             ListOf(l)         -> {
                 if MUTATORS.contains(name) {
                     // On a temporary: change a copy, which no one sees.
-                    return mutateList(self, ScriptList(l.items), name, args, n.line)
+                    return mutateList(self, ScriptList(l.items), name, args, line)
                 }
             }
             Record(t, fs, vs) -> {
                 if name == "copy" {
                     var nv = vs
                     for i in 0..<args.count {
-                        let nm = if i < n.names.count { n.names[i] } else { "" }
+                        let nm = if i < argNames.count { argNames[i] } else { "" }
                         if nm == "" {
                             return Err(bug("`copy` takes named fields: `copy(x = 1)`"))
                         }
@@ -1307,7 +1542,7 @@ internal class Interp(
                 let fv = recv.field(name)
                 if fv != null {
                     match fv {
-                        Function(fn) -> return callFunction(fn, args, n.names)
+                        Function(fn) -> return callFunction(fn, args, argNames)
                         else         -> {}
                     }
                 }
@@ -1316,7 +1551,7 @@ internal class Interp(
         }
         // A script function called as a method: `x.double()` for `fun double(n: Int)`
         // is not Dovy; only built-in methods are found here.
-        return callMethod(self, recv, name, args, n.line)
+        return callMethod(self, recv, name, args, line)
     }
 
     internal fun evalMatch(n: Node, f: Frame): Result<ScriptValue, Halt> {
@@ -1424,13 +1659,15 @@ internal class Interp(
                 else  -> c >= 0
             }))
         }
-        let da = durationNanos(a)
-        if da != null {
-            return durationBinary(op, da, b)
-        }
-        let db = durationNanos(b)
-        if db != null and op == OP_MUL {
-            return durationBinary(op, db, a)
+        if isRecord(a) or isRecord(b) {
+            let da = durationNanos(a)
+            if da != null {
+                return durationBinary(op, da, b)
+            }
+            let db = durationNanos(b)
+            if db != null and op == OP_MUL {
+                return durationBinary(op, db, a)
+            }
         }
         match a {
             Integer(x) -> {
@@ -1536,10 +1773,12 @@ internal class Interp(
     }
 
     internal fun compare(a: ScriptValue, b: ScriptValue, line: Int): Result<Int, Halt> {
-        let da = durationNanos(a)
-        let db = durationNanos(b)
-        if da != null and db != null {
-            return Ok(if da < db { -1 } else if da > db { 1 } else { 0 })
+        if isRecord(a) and isRecord(b) {
+            let da = durationNanos(a)
+            let db = durationNanos(b)
+            if da != null and db != null {
+                return Ok(if da < db { -1 } else if da > db { 1 } else { 0 })
+            }
         }
         match a {
             Integer(x) -> match b {
@@ -1788,3 +2027,34 @@ internal fun showDuration(d: Duration): String {
 
 // `1 argument`, `2 arguments`.
 internal fun plural(n: Int, word: String): String = if n == 1 { "1 $word" } else { "$n ${word}s" }
+
+// `x op y` on two Ints when it cannot fail; null sends it to `binary`,
+// which reports overflow, division by zero and powers.
+internal fun intBinary(op: Int, x: Int, y: Int): ScriptValue? = match op {
+    OP_ADD -> {
+        let r = x.checkedAdd(y) ?? return null
+        ScriptValue.Integer(r)
+    }
+    OP_SUB -> {
+        let r = x.checkedSub(y) ?? return null
+        ScriptValue.Integer(r)
+    }
+    OP_MUL -> {
+        let r = x.checkedMul(y) ?? return null
+        ScriptValue.Integer(r)
+    }
+    OP_MOD -> if y == 0 or y == -1 { null } else { ScriptValue.Integer(x % y) }
+    OP_DIV -> if y == 0 or y == -1 { null } else { ScriptValue.Integer(x / y) }
+    OP_EQ  -> ScriptValue.Bool(x == y)
+    OP_NE  -> ScriptValue.Bool(x != y)
+    OP_LT  -> ScriptValue.Bool(x < y)
+    OP_LE  -> ScriptValue.Bool(x <= y)
+    OP_GT  -> ScriptValue.Bool(x > y)
+    OP_GE  -> ScriptValue.Bool(x >= y)
+    else   -> null
+}
+
+internal fun isRecord(v: ScriptValue): Bool = match v {
+    ScriptValue.Record(_, _, _) -> true
+    else                        -> false
+}

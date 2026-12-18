@@ -71,6 +71,44 @@ fun main() {
         for i in 10..1 {
             print("never")
         }
+        // Fused forms: a local and an Int, two locals, `x op= y`.
+        var a = 7
+        var b = 3
+        a += b * 2
+        a -= 1
+        a = a * 2
+        var s = "ab"
+        s += "c"
+        s += s
+        print([a, a % b, a / b, b - a, s])
+        var f = 1.5
+        f += 2.0
+        print(f)
+        var big = 9223372036854775806
+        big += 1
+        print(big)
+        // Methods on a variable change its own copy only.
+        var xs = [1, 2]
+        let ys = xs
+        xs.add(3)
+        var m = ["k": 1]
+        let m2 = m
+        m.put("j", 2)
+        print([xs, ys])
+        print([m, m2])
+        print(xs.map { v -> v * 10 }.filter { it > 10 })
+        let sq = { v ->
+            if v > 2 {
+                return v * v
+            }
+            0
+        }
+        print([sq(1), sq(3)])
+        var hits = 0
+        for k in 0..<5 {
+            hits += k
+        }
+        print(hits)
         """
     match host.compile("e.dovy", src) {
         Ok(s) -> print(s.run())
