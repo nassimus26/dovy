@@ -1,0 +1,30 @@
+// The home page of the demo: a greeting, a counter kept in the visitor's
+// session, and the time the page took.
+import page
+import time
+
+let started = time.nowMillis()
+let name = page.query("name") ?? "visitor"
+var visits = (page.session("visits") ?? "0").toInt() ?? 0
+visits += 1
+page.setSession("visits", "$visits")
+
+print("""
+    <!doctype html>
+    <html lang="en">
+    <head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <title>Dovy pages</title>
+      <link rel="stylesheet" href="css/site.css">
+    </head>
+    <body>
+      <h1>Hello, ${page.escape(name)}!</h1>
+      <p>This page is a Dovy script, <code>index.dovy</code>, run for each request by <code>dovy-serve</code>.</p>
+      <p>You have seen it $visits ${if visits == 1 { "time" } else { "times" }} in this session.</p>
+      <form method="get"><input name="name" placeholder="Your name"> <button>Greet me</button></form>
+      <p><a href="guestbook">Guestbook</a> · <a href="https://dovy.cc/docs/26-scripting-and-hosting.html">How it works</a></p>
+      <p class="small">Answered in ${time.nowMillis() - started} ms of script time.</p>
+    </body>
+    </html>
+    """)
