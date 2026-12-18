@@ -177,6 +177,8 @@ h1.as-h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); letter-spacing: normal; }
 .ph { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 20px; }
 .ph-head { display: flex; justify-content: space-between; gap: 12px; }
 .ph-head span { color: var(--ink-2); font-size: .9rem; }
+.ph-head .ph-tag { font-style: normal; font-weight: 600; color: #b8560f; margin-left: .6em; }
+:root:not([data-theme="light"]) .ph-head .ph-tag { color: #f6a04d; }
 .ph.done .ph-head span { color: var(--done); font-weight: 600; }
 .ph.wip .ph-head span { color: var(--wip); font-weight: 600; }
 .ph p { margin: 8px 0 0; color: var(--ink-2); font-size: .93rem; }
