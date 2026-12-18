@@ -146,6 +146,8 @@ internal value GlobalUse(
     internal line: Int,
     internal args: Int,
     internal member: String,
+    // The imported file it is in, or "" for the script itself.
+    internal file: String = "",
 )
 
 // A script as read: what it declares, and its top level as a function
@@ -161,6 +163,8 @@ internal value Program(
     internal apiVersion: Int,
     // The compact code of the main body and each function (vm.dovy).
     internal code: List<Code> = [],
+    // Files it imports by path (`import "parts/layout.dovy"`).
+    internal files: List<ImportDecl> = [],
 )
 
 const KEYWORDS: List<String> = [
@@ -211,7 +215,14 @@ internal const MUTATORS: List<String> = [
 
 // The units of duration literals, longest first where one starts another.
 const DURATION_UNITS: List<(String, Int)> =
-    [("min", 60000000000), ("ms", 1000000), ("us", 1000), ("ns", 1), ("s", 1000000000), ("h", 3600000000000)]
+    [
+        ("min", 60000000000),
+        ("ms", 1000000),
+        ("us", 1000),
+        ("ns", 1),
+        ("s", 1000000000),
+        ("h", 3600000000000),
+    ]
 
 // Words of Dovy a script may not use, with why.
 const REFUSED: List<String> =
@@ -686,6 +697,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
     internal var consts: Map<String, Node> = [:]
     internal var types: Map<String, TypeDecl> = [:]
     internal var imports: List<ImportDecl> = []
+    internal var files: List<ImportDecl> = []
     internal var uses: List<GlobalUse> = []
     internal var apiVersion = 0
 
@@ -815,12 +827,24 @@ internal class Parser(internal let script: String, internal var toks: List<Token
             skipNewlines()
         }
         let mainFun = Node(D_FUN, firstLine, [Node(E_BLOCK, firstLine, body)], "<top level>", ival = main.size, slot = inputs.count, names = inputs)
-        return Program(script, funcs, consts, types, imports, mainFun, uses, apiVersion)
+        return Program(script, funcs, consts, types, imports, mainFun, uses, apiVersion, files = files)
     }
 
     internal fun parseImport() {
         let t = next()
         let kindOrName = peek()
+        if kindOrName.kind == T_STR {
+            // `import "parts/layout.dovy"`: another file of the site, whose
+            // declarations join this script's.
+            _ = next()
+            if kindOrName.exprs.any({ it }) {
+                error(t.line, "the path of an import is plain text, without `\$`")
+                return
+            }
+            files.add(ImportDecl(kindOrName.pieces.join(""), t.line))
+            endStatement()
+            return
+        }
         if kindOrName.kind == T_IDENT and ["c", "py", "java", "rust", "go", "js"].contains(kindOrName.text) and peekAt(1).kind == T_STR {
             error(t.line, "`import ${kindOrName.text}` is not allowed in a script: foreign code cannot be sandboxed")
             return

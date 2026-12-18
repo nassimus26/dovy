@@ -128,9 +128,9 @@ site/
 import page
 
 let name = page.query("name") ?? "visitor"
-var visits = (page.session("visits") ?? "0").toInt() ?? 0
+var visits = page.session("visits") ?? 0
 visits += 1
-page.setSession("visits", "$visits")
+page.setSession("visits", visits)
 
 print("""
     <!doctype html>
@@ -149,7 +149,7 @@ $ dovy serve site
 serving site on http://127.0.0.1:8080
 ```
 
-Open `http://127.0.0.1:8080/hello?name=Ada`: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart. `page.escape` makes text safe inside HTML; `page.form`, `page.param`, `page.cookie`, `page.setCookie`, `page.redirect` and `page.status` cover forms, cookies and redirects ([31.11](../spec/31-scripting.md#3111-shared-hosting-dovy-serve) lists them all).
+Open `http://127.0.0.1:8080/hello?name=Ada`: the page says hello to Ada and counts your visits in a session. Edit the file and reload: the page is checked again on the next request, with no restart. `page.escape` makes text safe inside HTML; `page.form`, `page.param`, `page.cookie`, `page.setCookie`, `page.redirect` and `page.status` cover forms, cookies and redirects; sessions keep numbers, lists and maps as they are. Pages also have CSRF tokens (`page.csrfField()`, `page.checkCsrf()`), password hashes (`page.hashPassword`, `page.verifyPassword`), file uploads (`page.saveUpload`), mail (`page.mail`), files of the site shared between pages (`import "lib/menu.dovy"`) and, with `[database]` in `site.toml`, the site's MySQL database (`import db`, then `db.query("select * from posts where id = ?", [id])`); [31.11](../spec/31-scripting.md#3111-shared-hosting-dovy-serve) lists them all.
 
 Each request runs in the site's sandbox: a page may write files only under `data/`, may not run programs or open connections, and stops at the site's limits (2 seconds, 64 MB by default, set lower in `site.toml`). A page that fails answers `500` and the rest of the site goes on; with `debug = true` in `site.toml` the error and the line show on the page while you develop.
 
@@ -168,11 +168,13 @@ RewriteRule ^(data|private|logs|\.sessions)(/|$) - [F]
 RewriteRule (^|/)site\.toml$ - [F]
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteCond %{REQUEST_FILENAME} -f
-RewriteCond %{REQUEST_FILENAME} !\.dovy$
+RewriteCond %{REQUEST_FILENAME} !\.(dovy|php)$
 RewriteRule ^ - [L]
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteRule ^ cgi-bin/dovy-serve [L]
 ```
+
+Requests for `.php` addresses go to `dovy-serve` too: it runs the Dovy page of the same name, so a site moved from PHP ([Moving from PHP](../docs/27-moving-from-php.md)) keeps its links, and it never sends a PHP file's source.
 
 The site may also be a subfolder of the web space (`www/demo/` with its own `cgi-bin/`): `dovy-serve` takes as its site the folder that holds its `cgi-bin/`, sees paths from there, and turns a page's redirect to `/guestbook` into `/demo/guestbook`, so links between pages are best written relative (`guestbook`, `css/site.css`).
 

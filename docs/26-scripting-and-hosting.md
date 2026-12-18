@@ -126,16 +126,54 @@ print("<h1>Hello, ${page.escape(name)}!</h1>")
 
 | `page.` | |
 |---|---|
-| `method()`, `path()`, `host()`, `isHttps()`, `remoteAddress()` | The request |
-| `query(name)`, `form(name)`, `param(name)`, `params()`, `body()`, `header(name)`, `cookie(name)` | What it sent |
-| `write(text)`, `status(code)`, `setHeader(name, value)`, `setCookie(name, value, maxAge)`, `redirect(url)` | The response |
+| `method()`, `path()`, `url()`, `host()`, `isHttps()`, `remoteAddress()` | The request |
+| `query(name)`, `form(name)`, `param(name)`, `queryAll(name)`, `formAll(name)`, `params()`, `body()`, `header(name)`, `cookie(name)` | What it sent (`queryAll` and `formAll` give every value of a repeated name, such as `tags[]`) |
+| `write(text)`, `status(code)`, `setHeader(name, value)`, `setCookie(name, value, maxAge)`, `setScriptCookie(...)`, `deleteCookie(name)`, `redirect(url)` | The response |
 | `escape(text)` | Text made safe inside HTML |
 | `log(text)` | A line in the site's error log, as PHP's `error_log` |
-| `session(name)`, `setSession(name, value)`, `endSession()` | The visitor's session, kept on the server |
+| `session(name)`, `setSession(name, value)`, `removeSession(name)`, `endSession()`, `renewSession()`, `flash(name, message)`, `takeFlash(name)` | The visitor's session, kept on the server; values keep their type; `renewSession` gives it a new id when a visitor signs in |
+| `csrfToken()`, `csrfField()`, `checkCsrf()` | A form's protection against requests forged by other sites |
+| `hashPassword(password)`, `verifyPassword(password, hash)`, `passwordNeedsRehash(hash)` | Salted PBKDF2-SHA256 hashes to store; `verifyPassword` also checks PHP's bcrypt hashes (`$2y$...`) |
+| `uploads()`, `upload(field)`, `saveUpload(field, path)`, `safeFileName(name)` | Files sent with a form, saved only into folders the site may write |
+| `mail(to, subject, text)` | A mail through the SMTP server of `[mail]` in site.toml |
+
+A page can share code with others: `import "lib/menu.dovy"` (relative to the page, `/` for the site's root) brings in that file's functions, constants and types. `text` has what pages format with (`text.format("%s owes %.2f", who, amount)`, `text.formatNumber(1234.5, 2)`, patterns with `text.search`, `text.replacePattern` and `text.splitPattern`, `text.stripTags`, `text.slug`, hashes and base64), and `time` reads and writes dates in a time zone (`time.format(ms, "dd/MM/yyyy HH:mm", "Europe/Paris")`, `time.parse(text, pattern)`).
+
+### The site's database
+
+With `[database]` in `site.toml`, pages query the site's MySQL or MariaDB database, the one shared hosting gives next to PHP:
+
+```toml
+[database]
+url = "mysql://shop@localhost:3306/shop"
+password_env = "SHOP_DB_PASSWORD"   # or password = "..."
+```
+
+```text
+import db
+import page
+
+let id = (page.query("id") ?? "").toInt() ?? 0
+let post = db.queryOne("select title, body from posts where id = ?", [id])
+if post == null {
+    page.status(404)
+    return
+}
+print("<h1>${page.escape(post["title"])}</h1>")
+for c in db.query("select author, text from comments where post = ? order by id", [id]) {
+    print("<p><b>${page.escape(c["author"])}</b>: ${page.escape(c["text"])}</p>")
+}
+```
+
+`db.query` gives the rows as maps, `db.queryOne` the first or null, `db.queryValue` one value, `db.execute` the number of rows changed and `db.tryExecute` a `Result` for a statement the database may refuse (a duplicate key); `db.lastInsertId()`, `db.begin()`, `db.commit()` and `db.rollback()` complete it. Values go only as parameters, so what a visitor types never becomes SQL. Each request opens one connection on its first query and closes it at its end.
+
+### Moving from PHP
+
+`dovy-serve --from-php site` writes a Dovy page next to each PHP file and lists what it could not translate; `x.php` addresses then run `x.dovy`, and PHP sources are never sent. [Moving from PHP](27-moving-from-php.md) is the guide.
 
 ### What a site may do
 
-Pages may import `page`, `math`, `text`, `json`, `time` and `fs`. `fs` reaches only the site's folder and writes only under `data/`. `data/`, `private/`, `logs/`, `site.toml`, `cgi-bin/`, every name starting with `.` and the `.dovy` sources themselves are never served. A page that takes longer than its time limit answers `504`, one that fails answers `500`, and neither affects other pages or sites. The limits are set in the site's `site.toml`, under the server's own:
+Pages may import `page`, `db`, `math`, `text`, `json`, `time` and `fs`. `fs` reaches only the site's folder and writes only under `data/`. `data/`, `private/`, `logs/`, `site.toml`, `cgi-bin/`, every name starting with `.`, the `.dovy` sources themselves and the files other servers run (`.php`, `.inc`, `.env`...) are never served. A page that takes longer than its time limit answers `504`, one that fails answers `500`, and neither affects other pages or sites. The limits are set in the site's `site.toml`, under the server's own:
 
 ```toml
 [site]

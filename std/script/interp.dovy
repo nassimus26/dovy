@@ -71,10 +71,19 @@ pub value ScriptFailure(
     }
 }
 
+// Something the host opens for one run, such as a database connection,
+// which its functions reach through `HostCall.run.resources` and which
+// `RunState.closeResources` closes when the run is over.
+pub trait RunResource {
+    fun close()
+}
+
 // What one run of a script has: the host's context value, values the
-// host's functions keep for the run, and what the script printed.
+// host's functions keep for the run, what it opened for the run, and what
+// the script printed.
 pub class RunState(pub context: ScriptValue = ScriptValue.Null) {
     pub var values: Map<String, ScriptValue> = [:]
+    pub var resources: Map<String, any RunResource> = [:]
     internal var out: StringBuilder = StringBuilder()
     internal var outBytes = 0
     // Print what the script prints on the program's standard output, as
@@ -102,6 +111,14 @@ pub class RunState(pub context: ScriptValue = ScriptValue.Null) {
 
     pub fun clearOutput() {
         out.clear()
+    }
+
+    // Closes what the host opened for the run, in the order it was added.
+    pub fun closeResources() {
+        for (_, r) in resources {
+            r.close()
+        }
+        resources = [:]
     }
 }
 

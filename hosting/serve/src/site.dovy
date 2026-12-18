@@ -16,6 +16,7 @@ import time
 import time.{Instant}
 import toml
 import crypto
+import os
 import script
 import script.{ScriptHost, Script, ScriptValue, ScriptError, Allow, Limits, FileGrant, RunState, FailureKind, LimitKind}
 
@@ -48,7 +49,19 @@ pub value SiteConfig(
     pub log: LogConfig = LogConfig(),
     // `[playground]`: an address running visitors' scripts (off by default).
     pub playground: PlaygroundConfig = PlaygroundConfig(),
+    // `[mail]`: how pages send mail (`page.mail`); none by default.
+    pub mail: MailSettings? = null,
+    // `[database]`: the MySQL or MariaDB database pages query (`page.query`).
+    pub database: DatabaseSettings? = null,
 )
+
+// Files a server runs or reads, never sent as they are.
+const SOURCE_EXTENSIONS: List<String> = [".dovy", ".php", ".phtml", ".php3", ".php4", ".php5", ".php7", ".phps", ".inc", ".ini", ".env", ".htpasswd", ".sql", ".bak", ".swp"]
+
+internal fun sourceFile(path: String): Bool {
+    let lower = path.lower()
+    return SOURCE_EXTENSIONS.any({ lower.endsWith(it) }) or lower.endsWith("~")
+}
 
 // The value of `key` in a TOML table, or null.
 fun member(t: JsonValue?, key: String): JsonValue? = t?.get(key)
@@ -150,7 +163,53 @@ pub fun loadConfig(dir: String, max: SiteConfig): Result<SiteConfig, String> {
         c = c.copy(readable = r)
     }
     c = c.copy(playground = playgroundOf(member(doc, "playground"))?)
+    c = c.copy(mail = mailOf(member(doc, "mail"))?)
+    c = c.copy(database = databaseOf(member(doc, "database"))?)
     return Ok(c.copy(log = logsOf(dir, max, member(doc, "log"))?))
+}
+
+// `[database]`: where the site's database is. The password may stay out
+// of the file, in an environment variable the host sets.
+fun databaseOf(t: JsonValue?): Result<DatabaseSettings?, String> {
+    if t == null {
+        return Ok(null)
+    }
+    let url = strOf(member(t, "url")) ?? return Err("site.toml: [database] needs a `url`, such as \"mysql://user@host:3306/name\"")
+    if not (url.startsWith("mysql://") or url.startsWith("mariadb://")) {
+        return Err("site.toml: [database] url starts with mysql:// or mariadb://, not `$url`")
+    }
+    var password = strOf(member(t, "password")) ?? ""
+    let env = strOf(member(t, "password_env"))
+    if env != null {
+        password = os.env(env) ?? return Err("site.toml: [database] password_env names `$env`, which is not set")
+    }
+    return Ok(DatabaseSettings(url, password = password))
+}
+
+// `[mail]`: the SMTP server pages send through, and the sender.
+fun mailOf(t: JsonValue?): Result<MailSettings?, String> {
+    if t == null {
+        return Ok(null)
+    }
+    let host = strOf(member(t, "host")) ?? return Err("site.toml: [mail] needs a `host`, the SMTP server")
+    let from = strOf(member(t, "from")) ?? return Err("site.toml: [mail] needs `from`, the address mails are sent from")
+    let security = strOf(member(t, "security")) ?? "starttls"
+    if not ["starttls", "tls", "none"].contains(security) {
+        return Err("site.toml: [mail] security is `starttls`, `tls` or `none`, not `$security`")
+    }
+    let per = intOf(member(t, "per_request")) ?? 5
+    if per < 1 or per > 50 {
+        return Err("site.toml: [mail] per_request is between 1 and 50")
+    }
+    return Ok(MailSettings(
+        host,
+        port = intOf(member(t, "port")) ?? (if security == "tls" { 465 } else { 587 }),
+        security = security,
+        username = strOf(member(t, "username")) ?? "",
+        password = strOf(member(t, "password")) ?? "",
+        from = from,
+        perRequest = per,
+    ))
 }
 
 // `[playground]`: its address and limits, each at most the defaults'
@@ -274,7 +333,8 @@ pub fun siteFolderName(dir: String): String {
 pub value SiteStats(pub pages: Int, pub running: Int, pub served: Int, pub failed: Int)
 
 // A page as checked, with the file's state when it was read.
-value Kept(stamp: Int, size: Int, script: Script)
+// A checked page, with the stamp and size of its file and of each file it imports.
+value Kept(stamp: Int, size: Int, script: Script, deps: List<(String, Int, Int)> = [])
 
 // The pages a site has checked, and how many of its pages are running.
 shared class PageCache() {
@@ -327,6 +387,7 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         }
         let host = ScriptHost(
             api = pageApi(),
+            apis = [dbApi()],
             allow = Allow(packages = config.packages, files = grants),
             limits = Limits(time = config.time, memory = config.memory, output = config.output, depth = config.depth),
             root = dir,
@@ -342,7 +403,7 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         let stamp = fs.modified(full).ok() ?? 0
         let size = fs.size(full).ok() ?? 0
         let kept = cache.get(path)
-        if kept != null and kept.stamp == stamp and kept.size == size {
+        if kept != null and kept.stamp == stamp and kept.size == size and kept.deps.all({ (f, st, sz) -> (fs.modified(fs.join(dir, f)).ok() ?? -1) == st and (fs.size(fs.join(dir, f)).ok() ?? -1) == sz }) {
             return Ok(kept.script)
         }
         let src = match fs.readText(full) {
@@ -350,7 +411,8 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
             Err(e) -> return Err(ScriptError(path, []))
         }
         let s = host.compile(path, src)?
-        cache.put(path, Kept(stamp, size, s))
+        let deps = s.files.map { f -> (f, fs.modified(fs.join(dir, f)).ok() ?? -1, fs.size(fs.join(dir, f)).ok() ?? -1) }
+        cache.put(path, Kept(stamp, size, s, deps))
         return Ok(s)
     }
 
@@ -426,6 +488,9 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
             ["index.dovy"]
         } else if path.endsWith(".dovy") {
             [path]
+        } else if path.endsWith(".php") {
+            // A site moved from PHP keeps its addresses: `x.php` runs `x.dovy`.
+            [path.dropLast(4) + ".dovy"]
         } else {
             ["$path.dovy", "$path/index.dovy"]
         }
@@ -437,7 +502,9 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
                 return runPage(c, r)
             }
         }
-        if path.endsWith(".dovy") {
+        // Source files are never sent: a page's code, and PHP's, which
+        // may hold passwords.
+        if sourceFile(path) {
             return notFound()
         }
         return staticFile(path, r)
@@ -525,14 +592,45 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         if not cache.enter(config.concurrency) {
             return PageResponse(503, [("Retry-After", "1"), ("Content-Type", "text/plain; charset=utf-8")], "The site is busy, try again\n".bytes())
         }
-        let run = RunState(requestValue(r))
+        // Files sent with a form wait in a folder of their own until the
+        // page saves them; the rest is removed when the request ends.
+        var uploads: List<Upload> = []
+        var fields: List<(String, String)>? = null
+        var uploadDir = ""
+        let boundary = multipartBoundary(r.header("Content-Type") ?? "")
+        if boundary != null {
+            let mp = parseMultipart(r.body, boundary) ?? return PageResponse.text(400, "Malformed multipart body\n")
+            fields = mp.fields
+            if not mp.files.isEmpty {
+                uploadDir = fs.join(fs.join(dir, ".uploads"), crypto.random(12).hex())
+                _ = fs.createDir(uploadDir, parents = true)
+                var n = 0
+                for f in mp.files {
+                    let tmp = fs.join(uploadDir, "$n")
+                    n += 1
+                    if fs.writeBytes(tmp, f.data).ok() == null {
+                        continue
+                    }
+                    uploads.add(Upload(f.field, f.name, f.type, f.data.count, tmp))
+                }
+            }
+        }
+        let run = RunState(requestValue(r, uploads, fields, PageSite(dir, config.writable, config.mail)))
         run.echo = false
         let session = loadSession(r)
         if session != null {
             run.values[SESSION] = session.1
         }
+        let db = config.database
+        if db != null {
+            run.resources[DB_RESOURCE] = PageDatabase(db)
+        }
         let result = script.run([], run)
+        run.closeResources()
         cache.leave(result is Ok)
+        if uploadDir != "" {
+            _ = fs.removeAll(uploadDir)
+        }
         for line in run.values[LOG]?.asList() ?? [] {
             logError("info", path, line.asString() ?? "")
         }
@@ -563,7 +661,8 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         }
         headers.add(("X-Content-Type-Options", "nosniff"))
         if run.values[SESSION_CHANGED]?.asBool() ?? false {
-            let cookie = saveSession(r, session?.0, run.values[SESSION]?.asMap() ?? [:])
+            let renew = run.values[SESSION_NEW_ID]?.asBool() ?? false
+            let cookie = saveSession(r, session?.0, run.values[SESSION]?.asMap() ?? [:], renew)
             if cookie != null {
                 headers.add(("Set-Cookie", cookie))
             }
@@ -596,9 +695,13 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         return (id, script.fromJson(j))
     }
 
-    internal fun saveSession(r: PageRequest, existing: String?, values: Map<String, ScriptValue>): String? {
+    internal fun saveSession(r: PageRequest, old: String?, values: Map<String, ScriptValue>, renew: Bool = false): String? {
         _ = fs.createDir(sessionDir(), parents = true)
         let secure = if r.https { "; Secure" } else { "" }
+        if renew and old != null {
+            _ = fs.remove(fs.join(sessionDir(), "$old.json"))
+        }
+        let existing = if renew { null } else { old }
         let id = existing ?? crypto.random(16).hex()
         let file = fs.join(sessionDir(), "$id.json")
         if values.isEmpty {
@@ -615,7 +718,7 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
             firstOne = false
             sb.append(quote(k))
             sb.append(":")
-            sb.append(quote(v.asString() ?? ""))
+            sb.append(valueJson(v))
         }
         sb.append("}")
         let tmp = "$file.tmp"
@@ -735,6 +838,25 @@ pub fun logLine(text: String) {
 }
 
 // `text` as a JSON string.
+// A session value as JSON: text, numbers, booleans, null, lists and maps
+// of them; anything else as its text.
+pub fun valueJson(v: ScriptValue): String = match v {
+    ScriptValue.Null       -> "null"
+    ScriptValue.Bool(b)    -> if b { "true" } else { "false" }
+    ScriptValue.Integer(n) -> "$n"
+    ScriptValue.Number(x)  -> if x.isFinite { "$x" } else { "null" }
+    ScriptValue.Str(t)     -> quote(t)
+    ScriptValue.ListOf(_)  -> "[${(v.asList() ?? []).map { valueJson(it) }.join(",")}]"
+    ScriptValue.MapOf(_)   -> {
+        var parts: List<String> = []
+        for (k, x) in v.asMap() ?? [:] {
+            parts.add("${quote(k)}:${valueJson(x)}")
+        }
+        "{${parts.join(",")}}"
+    }
+    else                   -> quote(v.show())
+}
+
 pub fun quote(text: String): String {
     let sb = StringBuilder()
     sb.append("\"")

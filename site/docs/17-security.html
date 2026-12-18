@@ -86,6 +86,7 @@
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
 <li><a href="26-scripting-and-hosting.html">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
@@ -341,6 +342,7 @@ sent 1120 bytes of key material</div></div>
 <tr><td>RSA encryption</td><td><code>crypto.rsaEncrypt</code>, <code>rsaDecrypt</code> with OAEP</td></tr>
 <tr><td>Random bytes and comparisons</td><td><code>crypto.random(n)</code> from the system's secure source, <code>crypto.equal(a, b)</code> in constant time</td></tr>
 <tr><td>Certificates and key stores</td><td><code>crypto.x509</code> (parse, verify chains, describe), <code>crypto.keystore</code> (PKCS #12, PKCS #8, PEM)</td></tr>
+<tr><td>Passwords</td><td><code>crypto.pbkdf2</code> with a random salt for new hashes; <code>crypto.bcrypt</code> (<code>bcrypt.verify</code>, <code>bcrypt.hash</code>) for the <code>$2y$</code> hashes of user tables moved from PHP, Python or Ruby</td></tr>
 <tr><td>Old protocols</td><td><code>crypto.legacy</code> (MD5, SHA-1), only to talk to old systems</td></tr>
 </table></div>
 <p>Errors are values: a malformed key, a ciphertext that does not authenticate or an invalid public key give a <code>CryptoError</code> with a <code>kind</code> and a message, never a crash or a silent wrong answer.</p>

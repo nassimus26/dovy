@@ -111,6 +111,8 @@
           <tr><td>A page is tricked into running commands on the server</td><td>Possible</td><td>Not possible: pages cannot run commands at all</td></tr>
           <tr><td>A page reads files it should not, such as passwords</td><td>Only if the host locks it down</td><td>Pages only see the folders you allow</td></tr>
           <tr><td>One slow or broken page brings the whole site down</td><td>Partly limited</td><td>Each page has limits on time and memory, and is stopped when it passes them</td></tr>
+          <tr><td>A visitor's input changes a database query (SQL injection)</td><td>The most common hole on the web</td><td>Much harder: the database functions take the visitor's values apart from the query</td></tr>
+          <tr><td>The site's code, with its database password, is downloaded by a visitor</td><td>Happens when PHP stops running on the server</td><td>Not possible: page sources are never sent</td></tr>
         </tbody>
       </table>
       <p>And it runs on the hosting you already pay for: no special server, no help from your host. PHP keeps working beside it.</p>
@@ -118,9 +120,13 @@
       <h2>What it costs you today</h2>
       <ul>
         <li><strong>A little slower on cheap hosting:</strong> a Dovy page answers about 0.04&nbsp;s later than a PHP page (0.14&nbsp;s instead of 0.10&nbsp;s on this site), because the host starts Dovy afresh for each visit. Dovy itself needs only a few thousandths of a second; on hosting that keeps it running, the gap disappears.</li>
-        <li><strong>No MySQL yet:</strong> pages can store data in files, but not in a database. Most PHP sites need one, so this comes next.</li>
+        <li><strong>Some reading when you move:</strong> Dovy converts your PHP pages for you, but a few things (objects, references) need a person, and every page should be tested before it goes live.</li>
         <li><strong>New:</strong> Dovy is young. Try it on a small page or a new site first.</li>
       </ul>
+
+      <h2>Moving an existing PHP site</h2>
+      <p>You do not start from zero. Dovy reads your PHP files and writes the Dovy version next to each one: the HTML, forms, sessions, logins, included files, MySQL queries and the usual PHP functions. It lists the few places it could not translate, so you know exactly what to check. Your MySQL database stays as it is, and old addresses such as <code>contact.php</code> keep working.</p>
+      <p>Queries that glue a visitor's input into the SQL, the classic way PHP sites get their database stolen, are rewritten so the input travels separately. <a href="docs/27-moving-from-php.html">The migration guide</a> shows the whole process.</p>
 
       <h2>Try it now, on this site</h2>
       <p>dovy.cc runs on an ordinary shared hosting plan, the kind that runs PHP. Press Run: the code runs there, safely sandboxed, and the answer comes back in about a tenth of a second. Change it and run it again.</p>

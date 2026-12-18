@@ -86,6 +86,7 @@
 <li><a href="22-thread-safe-collections.html">Thread-safe collections</a></li>
 <li><a href="10-web-services.html">Web services and HTTP</a></li>
 <li><a href="26-scripting-and-hosting.html" aria-current="page">Scripting and shared hosting</a></li>
+<li><a href="27-moving-from-php.html">Moving from PHP</a></li>
 <li><a href="11-application-services.html">Application services</a></li>
 <li><a href="12-data-and-repositories.html">Data: repositories, SQL and Dovy-DB</a></li>
 <li><a href="13-ai-and-numbers.html">AI and numerical computing</a></li>
@@ -213,15 +214,41 @@ let name = page.query("name") ?? "visitor"
 print("&lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;")</code></pre></div>
 <div class="table"><table>
 <tr><th><code>page.</code></th><th></th></tr>
-<tr><td><code>method()</code>, <code>path()</code>, <code>host()</code>, <code>isHttps()</code>, <code>remoteAddress()</code></td><td>The request</td></tr>
-<tr><td><code>query(name)</code>, <code>form(name)</code>, <code>param(name)</code>, <code>params()</code>, <code>body()</code>, <code>header(name)</code>, <code>cookie(name)</code></td><td>What it sent</td></tr>
-<tr><td><code>write(text)</code>, <code>status(code)</code>, <code>setHeader(name, value)</code>, <code>setCookie(name, value, maxAge)</code>, <code>redirect(url)</code></td><td>The response</td></tr>
+<tr><td><code>method()</code>, <code>path()</code>, <code>url()</code>, <code>host()</code>, <code>isHttps()</code>, <code>remoteAddress()</code></td><td>The request</td></tr>
+<tr><td><code>query(name)</code>, <code>form(name)</code>, <code>param(name)</code>, <code>queryAll(name)</code>, <code>formAll(name)</code>, <code>params()</code>, <code>body()</code>, <code>header(name)</code>, <code>cookie(name)</code></td><td>What it sent (<code>queryAll</code> and <code>formAll</code> give every value of a repeated name, such as <code>tags[]</code>)</td></tr>
+<tr><td><code>write(text)</code>, <code>status(code)</code>, <code>setHeader(name, value)</code>, <code>setCookie(name, value, maxAge)</code>, <code>setScriptCookie(...)</code>, <code>deleteCookie(name)</code>, <code>redirect(url)</code></td><td>The response</td></tr>
 <tr><td><code>escape(text)</code></td><td>Text made safe inside HTML</td></tr>
 <tr><td><code>log(text)</code></td><td>A line in the site's error log, as PHP's <code>error_log</code></td></tr>
-<tr><td><code>session(name)</code>, <code>setSession(name, value)</code>, <code>endSession()</code></td><td>The visitor's session, kept on the server</td></tr>
+<tr><td><code>session(name)</code>, <code>setSession(name, value)</code>, <code>removeSession(name)</code>, <code>endSession()</code>, <code>renewSession()</code>, <code>flash(name, message)</code>, <code>takeFlash(name)</code></td><td>The visitor's session, kept on the server; values keep their type; <code>renewSession</code> gives it a new id when a visitor signs in</td></tr>
+<tr><td><code>csrfToken()</code>, <code>csrfField()</code>, <code>checkCsrf()</code></td><td>A form's protection against requests forged by other sites</td></tr>
+<tr><td><code>hashPassword(password)</code>, <code>verifyPassword(password, hash)</code>, <code>passwordNeedsRehash(hash)</code></td><td>Salted PBKDF2-SHA256 hashes to store; <code>verifyPassword</code> also checks PHP's bcrypt hashes (<code>$2y$...</code>)</td></tr>
+<tr><td><code>uploads()</code>, <code>upload(field)</code>, <code>saveUpload(field, path)</code>, <code>safeFileName(name)</code></td><td>Files sent with a form, saved only into folders the site may write</td></tr>
+<tr><td><code>mail(to, subject, text)</code></td><td>A mail through the SMTP server of <code>[mail]</code> in site.toml</td></tr>
 </table></div>
+<p>A page can share code with others: <code>import "lib/menu.dovy"</code> (relative to the page, <code>/</code> for the site's root) brings in that file's functions, constants and types. <code>text</code> has what pages format with (<code>text.format("%s owes %.2f", who, amount)</code>, <code>text.formatNumber(1234.5, 2)</code>, patterns with <code>text.search</code>, <code>text.replacePattern</code> and <code>text.splitPattern</code>, <code>text.stripTags</code>, <code>text.slug</code>, hashes and base64), and <code>time</code> reads and writes dates in a time zone (<code>time.format(ms, "dd/MM/yyyy HH:mm", "Europe/Paris")</code>, <code>time.parse(text, pattern)</code>).</p>
+<h3 id="the-sites-database">The site's database</h3>
+<p>With <code>[database]</code> in <code>site.toml</code>, pages query the site's MySQL or MariaDB database, the one shared hosting gives next to PHP:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[database]
+url = "mysql://shop@localhost:3306/shop"
+password_env = "SHOP_DB_PASSWORD"   # or password = "..."</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">import db
+import page
+
+let id = (page.query("id") ?? "").toInt() ?? 0
+let post = db.queryOne("select title, body from posts where id = ?", [id])
+if post == null {
+    page.status(404)
+    return
+}
+print("&lt;h1&gt;${page.escape(post["title"])}&lt;/h1&gt;")
+for c in db.query("select author, text from comments where post = ? order by id", [id]) {
+    print("&lt;p&gt;&lt;b&gt;${page.escape(c["author"])}&lt;/b&gt;: ${page.escape(c["text"])}&lt;/p&gt;")
+}</code></pre></div>
+<p><code>db.query</code> gives the rows as maps, <code>db.queryOne</code> the first or null, <code>db.queryValue</code> one value, <code>db.execute</code> the number of rows changed and <code>db.tryExecute</code> a <code>Result</code> for a statement the database may refuse (a duplicate key); <code>db.lastInsertId()</code>, <code>db.begin()</code>, <code>db.commit()</code> and <code>db.rollback()</code> complete it. Values go only as parameters, so what a visitor types never becomes SQL. Each request opens one connection on its first query and closes it at its end.</p>
+<h3 id="moving-from-php">Moving from PHP</h3>
+<p><code>dovy-serve --from-php site</code> writes a Dovy page next to each PHP file and lists what it could not translate; <code>x.php</code> addresses then run <code>x.dovy</code>, and PHP sources are never sent. <a href="27-moving-from-php.html">Moving from PHP</a> is the guide.</p>
 <h3 id="what-a-site-may-do">What a site may do</h3>
-<p>Pages may import <code>page</code>, <code>math</code>, <code>text</code>, <code>json</code>, <code>time</code> and <code>fs</code>. <code>fs</code> reaches only the site's folder and writes only under <code>data/</code>. <code>data/</code>, <code>private/</code>, <code>logs/</code>, <code>site.toml</code>, <code>cgi-bin/</code>, every name starting with <code>.</code> and the <code>.dovy</code> sources themselves are never served. A page that takes longer than its time limit answers <code>504</code>, one that fails answers <code>500</code>, and neither affects other pages or sites. The limits are set in the site's <code>site.toml</code>, under the server's own:</p>
+<p>Pages may import <code>page</code>, <code>db</code>, <code>math</code>, <code>text</code>, <code>json</code>, <code>time</code> and <code>fs</code>. <code>fs</code> reaches only the site's folder and writes only under <code>data/</code>. <code>data/</code>, <code>private/</code>, <code>logs/</code>, <code>site.toml</code>, <code>cgi-bin/</code>, every name starting with <code>.</code>, the <code>.dovy</code> sources themselves and the files other servers run (<code>.php</code>, <code>.inc</code>, <code>.env</code>...) are never served. A page that takes longer than its time limit answers <code>504</code>, one that fails answers <code>500</code>, and neither affects other pages or sites. The limits are set in the site's <code>site.toml</code>, under the server's own:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[site]
 debug = true       # errors on the page, while developing
 
@@ -271,7 +298,7 @@ site_runs_per_minute = 600 # for the whole site (default 300)</code></pre></div>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
-<nav class="pager"><a class="prev" href="10-web-services.html"><small>Previous</small>Web services and HTTP</a><a class="next" href="11-application-services.html"><small>Next</small>Application services</a></nav>
+<nav class="pager"><a class="prev" href="10-web-services.html"><small>Previous</small>Web services and HTTP</a><a class="next" href="27-moving-from-php.html"><small>Next</small>Moving from PHP</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>

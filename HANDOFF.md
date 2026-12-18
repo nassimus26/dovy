@@ -1653,7 +1653,7 @@ that compares their dumps.
    `dovy` with cargo first since std is embedded in the binary). Pilot live on dovy.cc's OVH hosting:
    `hosting/serve/demo` is uploaded to www/demo by
    `.github/workflows/pilot-serve.yml` (push to main touching hosting/serve or std/script), with the
-   static dovy-serve as CGI (`Options -MultiViews` needed on OVH; CGI costs
+   static dovy-serve as CGI (`Options -MultiViews` needed on OVH; on OVH
    a request costs PHP ~96 ms vs Dovy ~134 ms TTFB; a one-line shell CGI probe at demo/probe/cgi/sh.cgi costs the same ~127 ms, so the gap is OVH starting CGI processes; OVH has no mod_fcgid for uploaded programs, probed 18 Dec). Logs (`[log]`, `--access-log`), the
    playground (`[playground]`, dovy.cc/playground.html) and Run buttons on the
    site's Dovy blocks (common.js reads `site/run-snippets.json`; regenerate
@@ -1662,6 +1662,23 @@ that compares their dumps.
    subset runs get a button (few today: classes, traits, tuples, chars,
    annotations and generics in scripts would add most). OVH letter drafted,
    not sent: the owner sends it only once the demo is ready.
+   PHP migration (owner, 18 Dec: "dovy script must support all php
+   scripting features like session"): pages have file imports, uploads,
+   typed sessions, flash, CSRF, password hashes, mail ([mail]), MySQL
+   ([database] + `import db`, hosting/serve/src/database.dovy over
+   db-drivers/mysql), and `text`/`time` got sprintf-style format, number
+   format, patterns, hashes, date format/parse in zones
+   (run/script_php_helpers). `dovy-serve --from-php PATH` (src/php.dovy)
+   converts PHP pages; `.php` URLs run `.dovy`, PHP sources never served;
+   guide docs/27-moving-from-php.md. To test the database part locally:
+   `apt-get install mariadb-server`, start `mariadbd --user=root
+   --datadir=/tmp/mdb/data --socket=/tmp/mdb/sock --pid-file=/tmp/mdb/pid`
+   after `mariadb-install-db`, then `DOVY_SERVE_MYSQL_URL=mysql://...
+   dovy test` in hosting/serve. Left: classes/objects in pages and in the
+   converter, an HTTP client behind a grant, auto-escaping templates,
+   verifying PHP's bcrypt `$2y$` hashes for migrated user tables, sharing
+   PHP sessions during a migration, a MySQL database on the OVH demo
+   (the free plan has none; the owner must create one).
 
 ## Deploying dovy.cc
 
