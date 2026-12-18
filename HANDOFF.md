@@ -1652,7 +1652,7 @@ that compares their dumps.
    `.github/workflows/pilot-serve.yml` (push to the lane branch), with the
    static dovy-serve as CGI (`Options -MultiViews` needed on OVH; CGI costs
    about 150-200 ms a request there). Logs (`[log]`, `--access-log`), the
-   playground (`[playground]`, dovy.cc/demo/play/) and Run buttons on the
+   playground (`[playground]`, dovy.cc/playground.html) and Run buttons on the
    site's Dovy blocks (common.js reads `site/run-snippets.json`; regenerate
    it with `dovy-serve --runnable site > site/run-snippets.json` after the
    site's pages or the interpreter change). Only the blocks the script

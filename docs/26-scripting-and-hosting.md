@@ -169,7 +169,7 @@ A site's own log files are inside its folder (`logs/` is never served); without 
 
 ### A playground
 
-A site can let its visitors run Dovy: `dovy.cc` does it at [dovy.cc/demo/play/](https://dovy.cc/demo/play/), and the examples of these pages that run as scripts have a Run button that sends them there.
+A site can let its visitors run Dovy: `dovy.cc` does it at [dovy.cc/playground.html](https://dovy.cc/playground.html), and the examples of these pages that run as scripts have a Run button that sends them there.
 
 ```toml
 # site.toml
