@@ -1705,7 +1705,8 @@ fn generated() -> Vec<(String, String)> {
          <url><loc>https://dovy.cc/interop/java.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
          <url><loc>https://dovy.cc/interop/cpp.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
          <url><loc>https://dovy.cc/interop/javascript.html</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>\n\
-         <url><loc>https://dovy.cc/faq.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n",
+         <url><loc>https://dovy.cc/faq.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n\
+         <url><loc>https://dovy.cc/services.html</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>\n",
     );
     for (path, _) in &out {
         let served = path.trim_start_matches("site/");
