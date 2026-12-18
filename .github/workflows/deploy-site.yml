@@ -47,9 +47,12 @@ jobs:
               port=22; [ "$proto" = ftp ] && port=21
               echo "Trying $proto://$h:$port"
               # No --delete: files put on the server outside the repo survive deploys.
+              # --transfer-all: every page is sent again, so an older upload with a
+              # newer date on the server (a stale deploy.sh) never wins; videos,
+              # which are large, go up only when they changed.
               if lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$port" "$proto://$h" -e "
                   set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
-                  mirror --reverse --verbose --exclude-glob .DS_Store target/site www; bye"; then
+                  mirror --reverse --verbose --transfer-all --exclude-glob .DS_Store --exclude-glob videos/ target/site www; mirror --reverse --verbose --exclude-glob .DS_Store target/site/videos www/videos; bye"; then
                 echo "Deployed via $proto://$h"; exit 0
               fi
             done
