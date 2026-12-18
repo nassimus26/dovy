@@ -53,7 +53,7 @@ jobs:
               if lftp --env-password -u "$DOVY_DEPLOY_USER" -p "$port" "$proto://$h" -e "
                   set sftp:auto-confirm yes; set ftp:ssl-allow yes; set net:max-retries 2; set net:timeout 20;
                   mirror --reverse --verbose hosting/serve/demo www/demo;
-                  chmod 755 www/demo/cgi-bin/dovy-serve; chmod 755 www/demo/probe/cgi/sh.cgi www/demo/probe/fcgi/test.fcgi; ls -la www/demo www/demo/cgi-bin; bye"; then
+                  chmod 755 www/demo/cgi-bin/dovy-serve; chmod 755 www/demo/probe/cgi/sh.cgi; rm -f www/demo/probe/fcgi/test.fcgi www/demo/probe/fcgi/.htaccess; ls -la www/demo www/demo/cgi-bin; bye"; then
                 echo "Uploaded via $proto://$h"; exit 0
               fi
             done
@@ -62,7 +62,7 @@ jobs:
       - name: Ask the live site
         run: |
           sleep 5
-          for u in probe/cgi/sh.cgi probe/fcgi/test.fcgi "" "?name=Pilot" guestbook css/site.css site.toml data/guestbook.json cgi-bin/dovy-serve nothing; do
+          for u in probe/cgi/sh.cgi "" "?name=Pilot" guestbook css/site.css site.toml data/guestbook.json cgi-bin/dovy-serve nothing; do
             code=$(curl -s -o page.txt -w '%{http_code} %{time_total}s' "https://dovy.cc/demo/$u")
             echo "== /demo/$u -> $code"
             head -c 400 page.txt; echo

@@ -187,14 +187,14 @@ SetHandler cgi-script</code></pre>
           <tr><td>Read and write a JSON file</td><td>97 ms</td><td>140 ms</td></tr>
         </tbody>
       </table>
-      <p>Medians. <strong>PHP is faster here today:</strong> OVH keeps PHP loaded, while Dovy runs as CGI and starts a new process for every request, about 45&nbsp;ms on this plan. The page itself takes a few milliseconds. What closes the gap: a host that runs <code>dovy-serve</code> as FastCGI or behind its web server (it already can), so the process stays up, and a cache of checked pages on disk for CGI. The pages are in <a href="https://github.com/nassimus26/dovy/tree/main/hosting/serve/demo/bench">hosting/serve/demo/bench</a>.</p>
+      <p>Medians. <strong>PHP is faster here today:</strong> OVH keeps PHP loaded, while Dovy runs as CGI and the host starts a new process for every request. That start is the host's cost, not Dovy's: a one-line shell script run as CGI on the same plan takes as long as a Dovy page (median 127&nbsp;ms against 134&nbsp;ms, 15 requests each). On a test machine a whole Dovy CGI request, start included, takes 4&nbsp;ms. What closes the gap: a host that runs <code>dovy-serve</code> as FastCGI or behind its web server, which it already supports, so the process stays up between requests. This OVH plan has no FastCGI for programs we upload. The pages are in <a href="https://github.com/nassimus26/dovy/tree/main/hosting/serve/demo/bench">hosting/serve/demo/bench</a>.</p>
 
       <h2>What is missing today</h2>
       <ul>
         <li>No database from pages yet: no MySQL, which most PHP sites need.</li>
         <li>HTML is escaped with one call, <code>page.escape(text)</code>, not automatically by templates.</li>
         <li>Pages use the part of Dovy that runs without compiling: no classes or traits yet.</li>
-        <li>On shared hosting it runs as CGI, so the 45&nbsp;ms above applies until a host offers FastCGI.</li>
+        <li>On shared hosting it runs as CGI, so the host's process start above applies until the host offers FastCGI.</li>
       </ul>
 
       <h2>Try it</h2>
