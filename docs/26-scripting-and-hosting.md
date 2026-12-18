@@ -104,7 +104,7 @@ Each call has `Limits(time = 1s, memory = 64 * 1024 * 1024, depth = 200, output 
 
 ### The language of scripts
 
-Scripts are Dovy: `let`, `var`, `const`, functions with default and named arguments, lambdas, `value` records and `enum`s, `if`, `match`, loops, strings with interpolation, lists, maps, ranges, `T?`, `Result` and `?`. Lists and maps are values, as in compiled Dovy. Classes, traits, `async` and `shared` are not available in scripts yet: the first version of the engine covers what rules, formulas and pages need, and later versions run the whole language with the compiler's own front end (31.10).
+Scripts are Dovy: `let`, `var`, `const`, functions with default and named arguments, lambdas, `value` records and `enum`s, `if`, `match`, loops, strings with interpolation, lists, maps, ranges, `T?`, `Result` and `?`, durations and `sleep`. Lists and maps are values, as in compiled Dovy. `async`, `await` and `parMap` work, but a script runs the tasks one after the other: same results, not the speed. Classes, traits and `shared` are not available in scripts yet: the first version of the engine covers what rules, formulas and pages need, and later versions run the whole language with the compiler's own front end (31.10).
 
 ## Websites: `dovy serve`
 

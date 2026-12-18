@@ -228,28 +228,44 @@ if (navToggle) {
     b.innerHTML = "▶ <span>Run</span>";
     const note = document.createElement("small");
     note.textContent = "Edit the code and run it on dovy.cc";
-    const out = document.createElement("pre");
-    out.className = "run-out";
-    out.hidden = true;
+    // A block that already shows its output (`$ dovy run` and what it
+    // printed) shows the new output there; others get a box under the code.
+    const shown = card.querySelector(".code-out");
+    const out = shown || document.createElement("pre");
     out.setAttribute("aria-live", "polite");
     bar.append(b, note);
-    pre.after(bar, out);
+    if (shown) {
+      pre.after(bar);
+    } else {
+      out.className = "run-out";
+      out.hidden = true;
+      pre.after(bar, out);
+    }
+    const prompt = shown && shown.querySelector(".prompt");
+    const show = (text, failed) => {
+      out.hidden = false;
+      if (shown) {
+        out.textContent = "";
+        if (prompt) out.append(prompt, "\n");
+        out.append(text);
+        out.classList.toggle("run-err", !!failed);
+      } else {
+        out.className = "run-out" + (failed ? " run-err" : "");
+        out.textContent = text;
+      }
+    };
     b.addEventListener("click", async () => {
       b.disabled = true;
       b.querySelector("span").textContent = "Running";
-      out.hidden = false;
-      out.className = "run-out";
-      out.textContent = "…";
+      show("…", false);
       try {
         const r = await fetch(RUN_URL, { method: "POST", headers: { "Content-Type": "text/plain; charset=utf-8" }, body: code.textContent });
         const j = await r.json();
-        out.textContent = (j.output || "") + (j.error ? (j.output ? "\n" : "") + j.error : "");
-        if (!out.textContent) out.textContent = "(no output)";
-        if (!j.ok) out.classList.add("run-err");
-        note.textContent = j.ok ? `Ran in ${j.ms} ms on dovy.cc` : "Edit the code and run it again";
+        const text = ((j.output || "") + (j.error ? (j.output ? "\n" : "") + j.error : "")).replace(/\n$/, "");
+        show(text || "(no output)", !j.ok);
+        note.textContent = j.ok ? "Ran on dovy.cc" : "Edit the code and run it again";
       } catch (e) {
-        out.textContent = "Could not reach the playground: " + e.message;
-        out.classList.add("run-err");
+        show("Could not reach the server: " + e.message, true);
       }
       b.disabled = false;
       b.querySelector("span").textContent = "Run";

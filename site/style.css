@@ -554,3 +554,5 @@ details.vs-more[open]>summary::before{content:"▾ "}
 .play-card textarea { display: block; width: 100%; min-height: 360px; box-sizing: border-box; border: 0; resize: vertical; padding: 18px 20px; background: transparent; color: var(--code-ink); font: 13.5px/1.6 var(--mono); tab-size: 4; outline: none; }
 .play-out { margin: 16px 0 !important; min-height: 60px; }
 .play-fine { margin-top: 18px; max-width: 75ch; }
+.code-out.run-err { color: #ffb4b4; }
+.code-card .run-bar { padding-top: 0; }

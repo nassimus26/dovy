@@ -1120,6 +1120,7 @@ internal class Interp(
                 let v = eval(n.kids[0], f)?
                 return Ok(ScriptValue.Bool(isType(v, n.types[0])))
             }
+            E_DUR    -> return Ok(durationValue(n.ival))
             E_IN     -> {
                 let v = eval(n.kids[0], f)?
                 let c = eval(n.kids[1], f)?
@@ -1423,6 +1424,14 @@ internal class Interp(
                 else  -> c >= 0
             }))
         }
+        let da = durationNanos(a)
+        if da != null {
+            return durationBinary(op, da, b)
+        }
+        let db = durationNanos(b)
+        if db != null and op == OP_MUL {
+            return durationBinary(op, db, a)
+        }
         match a {
             Integer(x) -> {
                 let y = match b {
@@ -1506,7 +1515,32 @@ internal class Interp(
         return Err(bug("`${opName(op)}` does not apply to ${describeValue(a)} and ${describeValue(b)}"))
     }
 
+    // `a + b`, `a - b` on durations, `d * n` and `d / n` with an Int.
+    internal fun durationBinary(op: Int, x: Int, b: ScriptValue): Result<ScriptValue, Halt> {
+        let other = durationNanos(b)
+        let r: Int? = match op {
+            OP_ADD -> if other != null { x.checkedAdd(other) } else { null }
+            OP_SUB -> if other != null { x.checkedSub(other) } else { null }
+            OP_MUL -> match b {
+                Integer(k) -> x.checkedMul(k)
+                else       -> null
+            }
+            OP_DIV -> match b {
+                Integer(k) -> if k == 0 { return Err(bug("division by zero")) } else { x / k }
+                else       -> null
+            }
+            else   -> null
+        }
+        let v = r ?? return Err(bug("`${opName(op)}` does not apply to a Duration and ${describeValue(b)}"))
+        return Ok(durationValue(v))
+    }
+
     internal fun compare(a: ScriptValue, b: ScriptValue, line: Int): Result<Int, Halt> {
+        let da = durationNanos(a)
+        let db = durationNanos(b)
+        if da != null and db != null {
+            return Ok(if da < db { -1 } else if da > db { 1 } else { 0 })
+        }
         match a {
             Integer(x) -> match b {
                 Integer(y) -> return Ok(if x < y { -1 } else if x > y { 1 } else { 0 })

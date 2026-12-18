@@ -22,6 +22,8 @@ const T_NL: Int = 1
 const T_IDENT: Int = 2
 const T_INT: Int = 3
 const T_FLOAT: Int = 4
+// `50ms`, `2s`, `1h`: `ival` nanoseconds.
+const T_DUR: Int = 90
 const T_STR: Int = 5
 const T_OP: Int = 6
 
@@ -82,6 +84,8 @@ internal const E_IS: Int = 26
 internal const E_BLOCK: Int = 27
 internal const E_PKG: Int = 28
 internal const E_IN: Int = 29
+// A duration literal (`50ms`): `ival` nanoseconds.
+internal const E_DUR: Int = 30
 
 // Statements.
 internal const S_LET: Int = 40
@@ -205,9 +209,13 @@ internal const MUTATORS: List<String> = [
     "set",
 ]
 
+// The units of duration literals, longest first where one starts another.
+const DURATION_UNITS: List<(String, Int)> =
+    [("min", 60000000000), ("ms", 1000000), ("us", 1000), ("ns", 1), ("s", 1000000000), ("h", 3600000000000)]
+
 // Words of Dovy a script may not use, with why.
 const REFUSED: List<String> =
-    ["class", "trait", "extend", "async", "await", "unsafe", "shared", "defer", "spawn"]
+    ["class", "trait", "extend", "unsafe", "shared", "defer", "spawn"]
 
 internal class Lexer(
     internal let src: String,
@@ -350,6 +358,20 @@ internal class Lexer(
             }
         }
         let text = src.__slice(start, pos).replace("_", "")
+        // A unit right after the digits makes a duration.
+        for (unit, nanos) in DURATION_UNITS {
+            let end = pos + unit.byteCount
+            if end <= src.byteCount and src.__slice(pos, end) == unit and not isIdentStart(byte(end)) and not isDigit(byte(end)) {
+                let amount = text.toFloat() ?? 0.0
+                let n = amount * f64(nanos)
+                if n > 9.0e18 {
+                    fail("$text$unit does not fit a Duration")
+                }
+                pos = end
+                tokens.add(Token(T_DUR, "$text$unit", Int(n.round()), 0.0, line, [], [], []))
+                return
+            }
+        }
         if isFloat {
             let x = text.toFloat() ?? 0.0
             tokens.add(Token(T_FLOAT, text, 0, x, line, [], [], []))
@@ -725,6 +747,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
         T_STR   -> "a string"
         T_INT   -> "`${t.text}`"
         T_FLOAT -> "`${t.text}`"
+        T_DUR   -> "`${t.text}`"
         else    -> "`${t.text}`"
     }
 
@@ -1129,7 +1152,7 @@ internal class Parser(internal let script: String, internal var toks: List<Token
 
     internal fun refusedWhy(word: String): String = match word {
         "class" | "trait" | "extend" -> ": a script declares functions, `value` types and enums; state that lasts goes through the host"
-        "async" | "await" | "spawn"  -> " yet: tasks in scripts come with the next version of the interpreter"
+        "spawn"                      -> " yet: tasks in scripts come with the next version of the interpreter"
         else                         -> ": scripts run in a sandbox"
     }
 
@@ -1399,6 +1422,19 @@ internal class Parser(internal let script: String, internal var toks: List<Token
             }
             return Node(E_NEG, t.line, [e])
         }
+        // `async { ... }` and `await t`: a script runs a task's block at
+        // once, where it is started, and `await` gives its value; the
+        // results are those of running the tasks at the same time.
+        let w = peek()
+        if w.kind == T_IDENT and w.text == "async" and isOp(peekAt(1), "{") {
+            _ = next()
+            let lam = parseLambda()
+            return parsePostfix(Node(E_CALL, w.line, [lam, Node(E_NULL, w.line)], names = [""]))
+        }
+        if w.kind == T_IDENT and w.text == "await" {
+            _ = next()
+            return parseUnary()
+        }
         return parsePostfix(parsePrimary())
     }
 
@@ -1585,6 +1621,10 @@ internal class Parser(internal let script: String, internal var toks: List<Token
             T_FLOAT -> {
                 _ = next()
                 return Node(E_FLOAT, t.line, fval = t.fval)
+            }
+            T_DUR   -> {
+                _ = next()
+                return Node(E_DUR, t.line, ival = t.ival)
             }
             T_STR   -> {
                 _ = next()
