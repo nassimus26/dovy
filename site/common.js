@@ -201,7 +201,7 @@ if (navToggle) {
 
 // Dovy blocks the playground can run get a Run button and can be edited;
 // the code runs on dovy.cc's own hosting, in Dovy's script sandbox
-// (/demo/play/). run-snippets.json lists the blocks that run as written
+// (playground.html; the address /demo/play/run). run-snippets.json lists the blocks that run as written
 // (dovy-serve --runnable site/ writes it); the others are marked as
 // needing the compiler.
 {

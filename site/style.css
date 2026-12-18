@@ -546,3 +546,11 @@ details.vs-more[open]>summary::before{content:"▾ "}
 .code-card.runnable code[contenteditable] { outline: none; display: block; caret-color: #fff; }
 .code-card.runnable code[contenteditable]:focus { box-shadow: inset 2px 0 0 var(--cyan, #5ee0ff); }
 .compiled-only { position: absolute; right: 12px; bottom: 8px; font: 600 10.5px var(--font); letter-spacing: .02em; color: #8f9bc4; opacity: .7; cursor: help; }
+
+/* Playground page */
+.play-bar { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: 22px 0 14px; }
+.play-bar select { font: inherit; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.play-note, .play-fine { color: var(--ink-2); font-size: .9rem; }
+.play-card textarea { display: block; width: 100%; min-height: 360px; box-sizing: border-box; border: 0; resize: vertical; padding: 18px 20px; background: transparent; color: var(--code-ink); font: 13.5px/1.6 var(--mono); tab-size: 4; outline: none; }
+.play-out { margin: 16px 0 !important; min-height: 60px; }
+.play-fine { margin-top: 18px; max-width: 75ch; }
