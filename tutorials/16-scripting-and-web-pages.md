@@ -165,12 +165,14 @@ Each request runs in the site's sandbox: a page may write files only under `data
 RewriteEngine On
 RewriteRule ^(data|private|\.sessions)(/|$) - [F]
 RewriteRule (^|/)site\.toml$ - [F]
-RewriteCond %{REQUEST_URI} !^/cgi-bin/
+RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteCond %{REQUEST_FILENAME} -f
 RewriteCond %{REQUEST_FILENAME} !\.dovy$
 RewriteRule ^ - [L]
-RewriteCond %{REQUEST_URI} !^/cgi-bin/
+RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteRule ^ cgi-bin/dovy-serve [L]
 ```
+
+The site may also be a subfolder of the web space (`www/demo/` with its own `cgi-bin/`): `dovy-serve` takes as its site the folder that holds its `cgi-bin/`, sees paths from there, and turns a page's redirect to `/guestbook` into `/demo/guestbook`, so links between pages are best written relative (`guestbook`, `css/site.css`).
 
 One server can also host many sites: `dovy serve --sites /srv/sites` serves `/srv/sites/example.com` for requests to `example.com` and `www.example.com`. Before publishing, `dovy serve site --check` checks every page and exits with an error if one would fail.
