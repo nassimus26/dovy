@@ -94,32 +94,33 @@ Dovy-DB: every data model, in one
 transaction, across many nodes.
 
 22
-00:01:18,143 --> 00:01:19,650
-One database per service.
+00:01:18,143 --> 00:01:22,081
+Dovy keeps data in sync across several
+independent databases.
 
 23
-00:01:20,900 --> 00:01:24,328
-The owner decides who receives a table, in
-one annotation.
+00:01:23,331 --> 00:01:27,703
+The owner decides which databases receive
+a table, in one annotation.
 
 24
-00:01:25,578 --> 00:01:28,680
-Each service picks where to keep it. Dovy
-keeps it in sync.
+00:01:28,953 --> 00:01:31,837
+Each database keeps its own copy, always
+in sync.
 
 25
-00:01:29,930 --> 00:01:33,178
+00:01:33,087 --> 00:01:36,335
 And a generated map you can zoom and
 explore shows it all.
 
 26
-00:01:35,928 --> 00:01:41,680
+00:01:39,085 --> 00:01:44,838
 Dovy and all it builds are one static
 file, even on Alpine, the smallest Linux
 image.
 
 27
-00:01:42,930 --> 00:01:54,172
+00:01:46,088 --> 00:01:57,330
 No virtual machine to install. It answers
 in nine milliseconds, where Java takes two
 hundred thirty, which makes it suitable
@@ -127,40 +128,40 @@ for serverless functions, such as AWS
 Lambda.
 
 28
-00:01:55,422 --> 00:02:00,216
+00:01:58,580 --> 00:02:03,374
 The exact same language also runs as
 scripts: checked, sandboxed, and limited.
 
 29
-00:02:01,466 --> 00:02:08,709
+00:02:04,624 --> 00:02:11,866
 Web pages on PHP hosting, without the
 usual hacks: uploads never run, and pages
 cannot run commands.
 
 30
-00:02:09,959 --> 00:02:12,694
+00:02:13,116 --> 00:02:15,851
 Dovy's cryptography is already
 post-quantum.
 
 31
-00:02:13,944 --> 00:02:19,042
+00:02:17,101 --> 00:02:22,199
 Extensive documentation: many tutorials,
 guides, and a full specification.
 
 32
-00:02:20,292 --> 00:02:24,513
+00:02:23,449 --> 00:02:27,670
 Open to contributions. Join the community
 on dovy.cc.
 
 33
-00:02:25,563 --> 00:02:27,590
+00:02:28,720 --> 00:02:30,747
 Readable code. Native speed.
 
 34
-00:02:27,813 --> 00:02:29,017
+00:02:30,970 --> 00:02:32,174
 Large ecosystem.
 
 35
-00:02:29,790 --> 00:02:31,013
+00:02:32,947 --> 00:02:34,170
 Try Dovy.
 

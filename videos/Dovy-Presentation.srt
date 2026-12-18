@@ -188,30 +188,32 @@ existing PostgreSQL drivers connect as
 they are.
 
 38
-00:02:53,961 --> 00:02:57,144
-With microservices, each service owns its
-database.
+00:02:53,961 --> 00:02:59,872
+Dovy keeps data in sync across several
+independent databases, however your
+services are split.
 
 39
-00:02:58,394 --> 00:03:05,788
-To share a table, the owner lists the
-services that may receive it, in one
-annotation, with their credentials in its
-config.
+00:03:01,122 --> 00:03:10,017
+To share a table with other databases, the
+owner lists the services that may receive
+it, in one annotation, with their
+credentials in its config.
 
 40
-00:03:07,038 --> 00:03:12,655
-Each service picks where to keep its copy,
-and Dovy keeps it in sync, through crashes
-and restores.
+00:03:11,267 --> 00:03:18,005
+Each receiving database keeps its own
+copy, and Dovy keeps every copy in sync,
+through crashes and restores.
 
 41
-00:03:13,905 --> 00:03:18,900
-And dovy doc draws the map: who publishes
-what, to whom, and who keeps a copy where.
+00:03:19,255 --> 00:03:25,241
+And dovy doc draws the map: which database
+publishes what, to whom, and where each
+copy lives.
 
 42
-00:03:21,950 --> 00:03:35,355
+00:03:28,291 --> 00:03:41,696
 Dovy and every program it builds are one
 static file. They run on Alpine, the
 smallest Linux image, or in a completely
@@ -219,7 +221,7 @@ empty container. Dovy-DB, Dovy-Cache and
 Dovy-Stream run the same way.
 
 43
-00:03:36,605 --> 00:04:04,300
+00:03:42,946 --> 00:04:10,642
 There is no virtual machine and no runtime
 to install. A small Dovy web service ships
 as a twelve megabyte file, against
@@ -234,7 +236,7 @@ for serverless functions, such as AWS
 Lambda.
 
 44
-00:04:05,550 --> 00:04:19,642
+00:04:11,892 --> 00:04:25,984
 The exact same language, compiled or
 scripted: no second language to learn. Any
 Dovy program can load the rules and
@@ -243,7 +245,7 @@ they run, sandboxed, and limited in time
 and memory.
 
 45
-00:04:20,892 --> 00:04:37,962
+00:04:27,234 --> 00:04:44,303
 On the shared hosting that runs PHP, Dovy
 pages sit next to your HTML. The usual
 ways sites get hacked simply do not work:
@@ -252,59 +254,59 @@ files never run, and pages cannot run
 commands. dovy.cc runs this way.
 
 46
-00:04:39,212 --> 00:04:48,065
+00:04:45,553 --> 00:04:54,407
 Dovy's cryptography is already
 post-quantum: ML-KEM and ML-DSA, and TLS
 prefers the post-quantum hybrid by
 default.
 
 47
-00:04:48,965 --> 00:04:55,023
+00:04:55,307 --> 00:05:01,365
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
 48
-00:04:55,715 --> 00:05:01,982
+00:05:02,057 --> 00:05:08,324
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
 49
-00:05:02,840 --> 00:05:08,250
+00:05:09,182 --> 00:05:14,592
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
 50
-00:05:08,782 --> 00:05:10,999
+00:05:15,124 --> 00:05:17,341
 AI can write the next thousand lines.
 
 51
-00:05:11,379 --> 00:05:13,361
+00:05:17,721 --> 00:05:19,703
 Your team still owns every one of them.
 
 52
-00:05:14,099 --> 00:05:25,514
+00:05:20,441 --> 00:05:31,856
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
 53
-00:05:26,764 --> 00:05:34,954
+00:05:33,106 --> 00:05:41,295
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
 54
-00:05:36,021 --> 00:05:38,047
+00:05:42,362 --> 00:05:44,388
 Readable code. Native speed.
 
 55
-00:05:38,254 --> 00:05:39,457
+00:05:44,595 --> 00:05:45,799
 Large ecosystem.
 
 56
-00:05:40,247 --> 00:05:41,227
+00:05:46,588 --> 00:05:47,568
 Try Dovy.
 
