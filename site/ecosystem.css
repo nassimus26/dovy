@@ -181,16 +181,11 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 .product-guides a.card span { color: var(--ink-2); font-size: .95rem; }
 .product-guides a.card:hover { border-color: var(--cyan); }
 
-/* The showcase band of the home page gives each product a colour of its
-   own, apart from the site's link colour, in both themes. */
-.poc-band .p-db { --p: #059669; --p2: #10b981; }
-.poc-band .p-cache { --p: #dc4a0b; --p2: #f97316; }
-.poc-band .p-stream { --p: #7c3aed; --p2: #a78bfa; }
-.poc-band .p-ai { --p: #c0267a; --p2: #f472b6; }
-.poc-band .p-ui { --p: #b45309; --p2: #f59e0b; }
-:root:not([data-theme="light"]) .poc-band .p-db { --p: #34d399; --p2: #10b981; }
-:root:not([data-theme="light"]) .poc-band .p-cache { --p: #fb923c; --p2: #f97316; }
-:root:not([data-theme="light"]) .poc-band .p-stream { --p: #a78bfa; --p2: #8b5cf6; }
-:root:not([data-theme="light"]) .poc-band .p-ai { --p: #f472b6; --p2: #ec4899; }
-:root:not([data-theme="light"]) .poc-band .p-ui { --p: #fbbf24; --p2: #f59e0b; }
+/* The showcase band of the home page has a style of its own: the cards use
+   --poc and --poc2 only, so changing them changes nothing else on the site
+   (links, buttons and the ecosystem page keep their colours). */
+.poc-band { --poc: #3f7f86; --poc2: #6aa9ae; }
+:root:not([data-theme="light"]) .poc-band { --poc: #8cc2c4; --poc2: #5e9fa3; }
+.poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui),
+:root:not([data-theme="light"]) .poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui) { --p: var(--poc); --p2: var(--poc2); }
 .poc-band a.poc-tile, .poc-band a.poc-tile:visited { color: var(--ink); }
