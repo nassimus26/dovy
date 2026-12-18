@@ -118,17 +118,23 @@ fun hostPort(text: String): Result<(String, Int), BadOption> {
 }
 
 fun main(args: List<String>): Result<Unit> {
+    // Started by a web server as a CGI program: it sets GATEWAY_INTERFACE,
+    // and may pass the words of a query without `=` as arguments, which are
+    // not options.
+    let underCgi = (os.env("GATEWAY_INTERFACE") ?? "") != ""
+    let named = args.any({ it.startsWith("--") })
+    let opts = if underCgi and not named { [] } else { args }
     var dir = "."
     var listen = "127.0.0.1:8080"
     var fastcgi = ""
-    var cgi = false
+    var cgi = underCgi
     var check = false
     var perHost = false
     var max = SiteConfig()
     var connections = 64
     var i = 0
-    while i < args.count {
-        let opt = args[i]
+    while i < opts.count {
+        let opt = opts[i]
         if opt == "--help" or opt == "-h" {
             print(usage())
             return Ok(())
@@ -153,11 +159,11 @@ fun main(args: List<String>): Result<Unit> {
             i += 1
             continue
         }
-        if i + 1 >= args.count {
+        if i + 1 >= opts.count {
             printError(usage())
             return Err(BadOption("$opt needs a value"))
         }
-        let v = args[i + 1]
+        let v = opts[i + 1]
         let bad = BadOption("bad value for $opt: $v")
         match opt {
             "--listen" -> {

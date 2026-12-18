@@ -485,13 +485,14 @@ pub fun cleanPath(raw: String): String? {
 }
 
 // What is never served: names starting with `.`, the site's settings, and
-// the folders for its data and private files.
+// the folders for its data and private files, and `cgi-bin/`, where the
+// server itself may sit on CGI hosting.
 pub fun hidden(path: String): Bool {
     if path == "site.toml" {
         return true
     }
     let parts = path.split("/")
-    if not parts.isEmpty and (parts[0] == "data" or parts[0] == "private") {
+    if not parts.isEmpty and (parts[0] == "data" or parts[0] == "private" or parts[0] == "cgi-bin") {
         return true
     }
     for p in parts {

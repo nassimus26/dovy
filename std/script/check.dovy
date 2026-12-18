@@ -40,7 +40,7 @@ internal fun checkProgram(prog: Program, cfg: HostConfig): List<Diagnostic> {
             if api != null {
                 let f = api.functions[u.member]
                 if f == null {
-                    out.add(Diagnostic(name, u.line, "`${u.name}` has no function `${u.member}`"))
+                    out.add(Diagnostic(name, u.line, "`${u.name}` has no function `${u.member}`${closest(api.functions.keys, u.member)}"))
                 } else if u.args == -1 {
                     out.add(Diagnostic(name, u.line, "`${u.name}.${u.member}` is a function: call it with parentheses"))
                 } else if u.args != f.types.count {
@@ -52,7 +52,7 @@ internal fun checkProgram(prog: Program, cfg: HostConfig): List<Diagnostic> {
             if members != null {
                 let arity = members[u.member]
                 if arity == null {
-                    out.add(Diagnostic(name, u.line, "`${u.name}` has no member `${u.member}` in scripts"))
+                    out.add(Diagnostic(name, u.line, "`${u.name}` has no member `${u.member}` in scripts${closest(members.keys, u.member)}"))
                 } else if arity == -1 and u.args != -1 {
                     out.add(Diagnostic(name, u.line, "`${u.name}.${u.member}` is a constant, not a function"))
                 } else if arity >= 0 and u.args == -1 {
@@ -120,6 +120,20 @@ fun allowedHint(cfg: HostConfig): String {
         return ""
     }
     return " (it allows ${names.map { "`$it`" }.join(", ")})"
+}
+
+// The closest of a package's members to a misspelt one.
+fun closest(names: List<String>, wrong: String): String {
+    var best = ""
+    var bestDist = 3
+    for c in names {
+        let d = wrong.editDistance(c)
+        if d < bestDist {
+            bestDist = d
+            best = c
+        }
+    }
+    return if best == "" { "" } else { ": did you mean `$best`?" }
 }
 
 // A guess at what was meant, by the closest declared name.
