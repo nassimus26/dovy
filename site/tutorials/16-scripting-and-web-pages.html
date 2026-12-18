@@ -224,9 +224,10 @@ serving site on http://127.0.0.1:8080</code></pre></div>
 <ul>
 <li><strong>Behind a reverse proxy</strong>: <code>dovy serve site --listen 127.0.0.1:8080</code>, with nginx, Apache or Caddy in front for HTTPS.</li>
 <li><strong>As a FastCGI server</strong>, as PHP-FPM runs: <code>dovy serve site --fastcgi 127.0.0.1:9000</code>, then <code>fastcgi_pass 127.0.0.1:9000;</code> in nginx or <code>ProxyPass "/" "fcgi://127.0.0.1:9000/"</code> in Apache.</li>
-<li><strong>As a CGI program</strong>, on hosting that runs CGI scripts but no server of yours: put <code>dovy-serve</code> in the site's <code>cgi-bin/</code> and send the pages to it from <code>.htaccess</code>, while Apache serves the other files itself:</li>
+<li><strong>As a CGI program</strong>, on hosting that runs CGI scripts but no server of yours: put <code>dovy-serve</code> in the site's <code>cgi-bin/</code> and send the pages to it from <code>.htaccess</code>, while Apache serves the other files itself (<code>Options -MultiViews</code> stops Apache from looking for a <code>guestbook.*</code> file itself and answering 404). This is how the demo at <a href="https://dovy.cc/demo/">dovy.cc/demo</a> runs, on OVHcloud's shared hosting:</li>
 </ul>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">RewriteEngine On
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">Options -MultiViews
+RewriteEngine On
 RewriteRule ^(data|private|\.sessions)(/|$) - [F]
 RewriteRule (^|/)site\.toml$ - [F]
 RewriteCond %{REQUEST_URI} !/cgi-bin/

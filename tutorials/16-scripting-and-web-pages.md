@@ -159,9 +159,10 @@ Each request runs in the site's sandbox: a page may write files only under `data
 
 - **Behind a reverse proxy**: `dovy serve site --listen 127.0.0.1:8080`, with nginx, Apache or Caddy in front for HTTPS.
 - **As a FastCGI server**, as PHP-FPM runs: `dovy serve site --fastcgi 127.0.0.1:9000`, then `fastcgi_pass 127.0.0.1:9000;` in nginx or `ProxyPass "/" "fcgi://127.0.0.1:9000/"` in Apache.
-- **As a CGI program**, on hosting that runs CGI scripts but no server of yours: put `dovy-serve` in the site's `cgi-bin/` and send the pages to it from `.htaccess`, while Apache serves the other files itself:
+- **As a CGI program**, on hosting that runs CGI scripts but no server of yours: put `dovy-serve` in the site's `cgi-bin/` and send the pages to it from `.htaccess`, while Apache serves the other files itself (`Options -MultiViews` stops Apache from looking for a `guestbook.*` file itself and answering 404). This is how the demo at [dovy.cc/demo](https://dovy.cc/demo/) runs, on OVHcloud's shared hosting:
 
 ```text
+Options -MultiViews
 RewriteEngine On
 RewriteRule ^(data|private|\.sessions)(/|$) - [F]
 RewriteRule (^|/)site\.toml$ - [F]
