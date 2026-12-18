@@ -773,7 +773,7 @@ internal fun callHost(it: Interp, api: ScriptApi, hf: HostFunction, args: List<S
     }
     var checked: List<ScriptValue> = List()
     for i in 0..<args.count {
-        let c = it.coerce(args[i], hf.types[i]) ?? {
+        let c = it.coerce(args[i], hf.types[i], deep = true) ?? {
             return Err(it.bug("`${api.name}.${hf.name}` takes `${hf.params[i]}`, not ${describeValue(args[i])}"))
         }
         checked.add(c)
