@@ -109,6 +109,21 @@ fun main() {
             hits += k
         }
         print(hits)
+        // Elements and fields of a variable; `??`.
+        var grid = [1, 2, 3]
+        let keep = grid
+        grid[0] = 9
+        var counts: Map<String, Int> = [:]
+        for w in ["a", "b", "a"] {
+            counts[w] = (counts[w] ?? 0) + 1
+        }
+        let missing: Int? = null
+        let fallback = missing ?? {
+            let t = 40
+            t + 2
+        }
+        print([grid, keep, grid[2]])
+        print([counts, counts["z"] ?? -1, fallback])
         """
     match host.compile("e.dovy", src) {
         Ok(s) -> print(s.run())

@@ -1394,6 +1394,9 @@ internal class Parser(internal let script: String, internal var toks: List<Token
             } else if atWord("break") or atWord("continue") {
                 let bt = next()
                 l = Node(E_ELVIS, t.line, [l, Node(E_BLOCK, bt.line, [Node(if bt.text == "break" { S_BREAK } else { S_CONTINUE }, bt.line)])])
+            } else if atOp("{") {
+                // `x ?? { ... }`: a block, whose value is its last expression.
+                l = Node(E_ELVIS, t.line, [l, parseBlock()])
             } else {
                 l = Node(E_ELVIS, t.line, [l, parsePow()])
             }

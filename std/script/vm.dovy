@@ -97,6 +97,10 @@ internal const C_ITER: Int = 17       // loop slots node: pop what a `for` goes 
 internal const C_NEXT: Int = 18       // loop slot0 slot1 line exit reuse: the next turn, or leave
 internal const C_UPD: Int = 32        // up slot op line: pop y; x = x op y
 internal const C_METHOD: Int = 33     // up slot name argc line mutates varName: x.name(args)
+internal const C_INDEXL: Int = 34     // up slot line: pop i; push x[i]
+internal const C_MEMBERL: Int = 35    // up slot name line: push x.name
+internal const C_ELVIS: Int = 36      // target: the top not null: keep it and jump; else pop it
+internal const C_SETIDXL: Int = 37    // up slot line: pop i, v; x[i] = v
 internal const C_AND: Int = 19        // target: pop a Bool; false: push it and jump
 internal const C_OR: Int = 20         // target: pop a Bool; true: push it and jump
 internal const C_BOOL: Int = 21       // what: the top must be a Bool
@@ -249,7 +253,12 @@ internal class Compiler(prog: Program) {
             S_ASSIGN   -> {
                 let target = n.kids[0]
                 let rhs = n.kids[1]
-                if target.kind == E_LOCAL and n.ival > 0 and rhs.kind != E_INT and rhs.kind != E_LOCAL {
+                if target.kind == E_INDEX and n.ival == 0 and target.kids[0].kind == E_LOCAL {
+                    let base = target.kids[0]
+                    compileExpr(rhs)
+                    compileExpr(target.kids[1])
+                    ops.addAll([C_SETIDXL, base.up, base.slot, n.line])
+                } else if target.kind == E_LOCAL and n.ival > 0 and rhs.kind != E_INT and rhs.kind != E_LOCAL {
                     compileExpr(rhs)
                     ops.addAll([C_UPD, target.up, target.slot, n.ival, n.line])
                 } else if target.kind == E_LOCAL and n.ival > 0 and rhs.kind == E_INT {
@@ -437,6 +446,32 @@ internal class Compiler(prog: Program) {
                 ops[end] = ops.count
             }
             E_BLOCK      -> compileBlock(n, true)
+            E_INDEX      -> {
+                let base = n.kids[0]
+                if base.kind != E_LOCAL {
+                    tree(C_EXPR, n)
+                    return
+                }
+                compileExpr(n.kids[1])
+                ops.addAll([C_INDEXL, base.up, base.slot, n.line])
+            }
+            E_MEMBER     -> {
+                let base = n.kids[0]
+                if base.kind != E_LOCAL or n.ival != 0 {
+                    tree(C_EXPR, n)
+                    return
+                }
+                strings.add(n.name)
+                ops.addAll([C_MEMBERL, base.up, base.slot, strings.count - 1, n.line])
+            }
+            E_ELVIS      -> {
+                compileExpr(n.kids[0])
+                ops.add(C_ELVIS)
+                let at = ops.count
+                ops.add(-1)
+                compileBranch(n.kids[1])
+                ops[at] = ops.count
+            }
             E_METHOD     -> {
                 let recv = n.kids[0]
                 if recv.kind != E_LOCAL or n.ival != 0 or n.names.any({ it != "" }) {

@@ -745,6 +745,63 @@ internal class Interp(
                     stack.add(applyMethod(c.v, name, args, [], line)?)
                     pc += 8
                 }
+                C_INDEXL           -> {
+                    let i = stack.removeLast() ?? NULL
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is read before it has a value"))
+                    stack.add(shareValue(index(c.v, i, ops[pc + 3])?))
+                    pc += 4
+                }
+                C_MEMBERL          -> {
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is read before it has a value"))
+                    stack.add(shareValue(member(c.v, code.strings[ops[pc + 3]], ops[pc + 4])?))
+                    pc += 5
+                }
+                C_ELVIS            -> {
+                    if stack[stack.count - 1].isNull {
+                        _ = stack.removeLast()
+                        pc += 2
+                    } else {
+                        pc = ops[pc + 1]
+                    }
+                }
+                C_SETIDXL          -> {
+                    let i = stack.removeLast() ?? NULL
+                    let v = stack.removeLast() ?? NULL
+                    let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is assigned before it is declared"))
+                    match c.v {
+                        ListOf(l) -> {
+                            var own = l
+                            if l.shared {
+                                charge(16 * l.items.count)?
+                                own = ScriptList(markNested(l.items))
+                                c.v = ScriptValue.ListOf(own)
+                            }
+                            let at = i.asInt() ?? return Err(bug("a list index must be an Int, not ${describeValue(i)}"))
+                            if at < 0 or at >= own.items.count {
+                                return Err(bug("index $at is out of range for a list of ${own.items.count}"))
+                            }
+                            own.items[at] = v
+                        }
+                        MapOf(m)  -> {
+                            var own = m
+                            if m.shared {
+                                charge(48 * m.entries.count)?
+                                own = ScriptMap()
+                                for (k, x) in m.entries {
+                                    own.entries[k] = shareValue(x)
+                                }
+                                c.v = ScriptValue.MapOf(own)
+                            }
+                            let k = keyOf(i) ?? return Err(bug("${describeValue(i)} cannot key a map"))
+                            if not own.entries.containsKey(k) {
+                                charge(48)?
+                            }
+                            own.entries[k] = v
+                        }
+                        else      -> return Err(bug("${describeValue(c.v)} has no elements to assign"))
+                    }
+                    pc += 4
+                }
                 C_UPD              -> {
                     let y = stack.removeLast() ?? NULL
                     let c = cellOf(ops[pc + 1], ops[pc + 2], f) ?? return Err(bug("a variable is assigned before it is declared"))
