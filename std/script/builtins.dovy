@@ -26,6 +26,7 @@ internal const BUILTIN_ARITY: Map<String, Int> = [
     "fail": 1,
     "require": -1,
     "Some": 1,
+    "sleep": 1,
 ]
 
 // The members of each script package, with their argument counts (-1: a
@@ -112,6 +113,16 @@ internal fun callBuiltin(
                 }
             }
             else       -> Err(it.bug("`Int` converts a number, not ${describeValue(args[0])}"))
+        }
+        "sleep"       -> {
+            let n = durationNanos(args[0]) ?? return Err(it.bug("`sleep` takes a Duration, such as `50ms`"))
+            if n > 0 {
+                if __monotonicNanos() + n > it.deadline {
+                    return Err(it.limit(LimitKind.Time, "the script would sleep past its time limit (${showDuration(it.cfg.limits.time)})"))
+                }
+                sleep(Duration(n))
+            }
+            return Ok(NULL)
         }
         "fail"        -> return Err(it.bug(showValue(args[0], false)))
         "require"     -> {
@@ -464,6 +475,17 @@ internal fun listMethod(it: Interp, items: List<ScriptValue>, name: String, args
                 }
             }
             return Ok(NULL)
+        }
+        // `parMap` runs one element after the other in a script; the
+        // results are the same, in the same order.
+        "parMap"                      -> {
+            let f = if args.isEmpty { return Err(it.bug("`parMap` needs a lambda")) } else { args[args.count - 1] }
+            it.charge(16 * items.count)?
+            var out: List<ScriptValue> = List()
+            for x in items {
+                out.add(it.callValue(f, [x])?)
+            }
+            return Ok(ScriptValue.list(out))
         }
         "map"                         -> {
             want(it, args, 1, name)?

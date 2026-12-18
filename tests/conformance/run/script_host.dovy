@@ -127,4 +127,8 @@ fun main() {
     print("-- reading a list or map in place copies nothing")
     let counts = host.compile("counts.dovy", "var m: Map<String, Int> = [:]\nvar xs: List<Int> = []\nfor i in 0..<20000 {\n    let k = \"k\${i % 100}\"\n    m[k] = (m[k] ?? 0) + 1\n    xs.add(xs.count)\n}\nprint(\"\${m.count} \${m[\"k7\"]} \${xs[19999]}\")").ok() ?? fail("counts")
     print(counts.run())
+
+    print("-- tasks and durations")
+    let tasks = host.compile("tasks.dovy", "fun load(n: Int): Int {\n    sleep(5ms)\n    return n * 2\n}\nlet a = async { load(1) }\nlet b = async { load(2) }\nprint([await a, await b].parMap { it + 1 })\nprint(1500ms + 2min)\nprint(3 * 1s > 2s)").ok() ?? fail("tasks")
+    print(tasks.run())
 }
