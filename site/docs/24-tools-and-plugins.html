@@ -157,7 +157,7 @@ brew upgrade dovy                    # later, to update</code></pre></div>
 <h3 id="install-script">Install script</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">curl -fsSL https://dovy.cc/install.sh | sh
 curl -fsSL https://dovy.cc/install.sh | sh -s -- --modify-path        # also add ~/.dovy/bin to the PATH in your shell profile
-curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.2.0     # a given release</code></pre></div>
+curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.3.0     # a given release</code></pre></div>
 <p>The script downloads the archive for your system and processor, checks it against the release's <code>SHA256SUMS</code>, and puts <code>dovy</code> in <code>~/.dovy/bin</code> (<code>--dir</code> or <code>DOVY_INSTALL_DIR</code> to choose another folder). It writes nothing else unless <code>--modify-path</code> is given. Run it again to update. Read it first at <a href="https://dovy.cc/install.sh">dovy.cc/install.sh</a> if you prefer.</p>
 <h3 id="debian-and-ubuntu-apt">Debian and Ubuntu (apt)</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">curl -fsSL https://dovy.cc/apt.sh | sudo sh

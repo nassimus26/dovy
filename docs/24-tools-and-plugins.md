@@ -52,7 +52,7 @@ The formula lives in the tap [nassimus26/homebrew-dovy](https://github.com/nassi
 ```sh
 curl -fsSL https://dovy.cc/install.sh | sh
 curl -fsSL https://dovy.cc/install.sh | sh -s -- --modify-path        # also add ~/.dovy/bin to the PATH in your shell profile
-curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.2.0     # a given release
+curl -fsSL https://dovy.cc/install.sh | sh -s -- --version v0.3.0     # a given release
 ```
 
 The script downloads the archive for your system and processor, checks it against the release's `SHA256SUMS`, and puts `dovy` in `~/.dovy/bin` (`--dir` or `DOVY_INSTALL_DIR` to choose another folder). It writes nothing else unless `--modify-path` is given. Run it again to update. Read it first at [dovy.cc/install.sh](https://dovy.cc/install.sh) if you prefer.
