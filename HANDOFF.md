@@ -1646,8 +1646,8 @@ that compares their dumps.
    `.htaccess` of tutorial 16, about 7 ms a request) and nginx (FastCGI).
    Left: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
-   and the speed target (stage 1 is about 9x slower than CPython on
-   fib + loops); a pilot on a real shared host (OVH letter drafted, not
+   and the speed target (with vm.dovy's compact code, calls are about 18x
+   slower than CPython, loops 3x); a pilot on a real shared host (OVH letter drafted, not
    sent: the owner sends it only once a demo is ready).
 
 ## Deploying dovy.cc

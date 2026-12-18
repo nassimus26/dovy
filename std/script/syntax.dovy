@@ -135,7 +135,9 @@ internal value Program(
     internal imports: List<ImportDecl>,
     internal main: Node,
     internal uses: List<GlobalUse>,
-    internal apiVersion: Int
+    internal apiVersion: Int,
+    // The compact code of the main body and each function (vm.dovy).
+    internal code: List<Code> = []
 )
 
 const KEYWORDS: List<String> = [
