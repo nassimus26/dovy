@@ -61,7 +61,7 @@
   // Dark by default; the reader's choice is remembered.
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
-<link rel="stylesheet" href="style.css?v=20261218alp">
+<link rel="stylesheet" href="style.css?v=20261218alp2">
 <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-T9MTMV98"></script>
 <script>
   window.dataLayer = window.dataLayer || [];
@@ -104,7 +104,7 @@
         <p class="eyebrow">Native cross-platform · AI, mathematics and the web</p>
         <h1><span class="line">Write it like Python or Kotlin.</span> <span class="line">Run it faster than C.</span> <span class="line grad">Ship it as one file.</span></h1>
         <p class="punch"><span class="grad">Write it once, run everywhere.</span> Natively.</p>
-        <p class="platforms" aria-label="Native targets"><span>macOS</span><span>Windows</span><span>Linux</span><span>x64 · arm64</span><span class="soon">WebAssembly</span><span class="soon">iOS</span><span class="soon">Android</span><span class="tiny-linux">Runs on Alpine, the tiniest Linux</span></p>
+        <p class="platforms" aria-label="Native targets"><span>macOS</span><span>Windows</span><span>Linux</span><span>x64 · arm64</span><span class="soon">WebAssembly</span><span class="soon">iOS</span><span class="soon">Android</span></p>
         <p class="lead">Dovy is a native cross-platform language: one codebase compiles ahead of time to machine code for every operating system and processor, with no virtual machine and no runtime to install. Types are inferred, there is no garbage collector pausing your program, no borrow checker to fight, and every change to the compiler is benchmarked against C.</p>
         <div class="cta">
           <a class="btn primary" href="get-started.html">Get started</a>
@@ -112,6 +112,7 @@
           <a class="btn ghost" href="spec/index.html">Read the specification</a>
         </div>
         <p class="poc-chips"><span>Built in Dovy:</span><a class="poc-chip p-db" href="dovy-db.html">Dovy-DB</a><a class="poc-chip p-cache" href="dovy-cache.html">Dovy-Cache</a><a class="poc-chip p-stream" href="dovy-stream.html">Dovy-Stream</a><a class="poc-chip p-ai" href="dovy-ai.html">Dovy-AI</a><a class="poc-chip p-ui" href="dovy-ui.html">Dovy-UI</a></p>
+        <p class="tiny-linux">Dovy and each product run on Alpine, the tiniest Linux image.</p>
         <aside class="script-panel" aria-label="Compiled or scripted">
           <p><strong>Compiled or scripted, one language.</strong> The same Dovy that compiles to native code also runs as a script, with no build step: inside any Dovy program, or on a web server like PHP. That is how the examples here run when you press Run, on dovy.cc's own server. <a href="docs/26-scripting-and-hosting.html">How scripting works</a></p>
           <p class="script-php"><a href="dovy-vs-php.html">Dovy pages on your PHP hosting, with fewer ways to be attacked &rarr;</a></p>

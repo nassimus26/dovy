@@ -367,7 +367,7 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 .side .side-tabs a[aria-current="page"] { border-left: 0; }
 .platforms { display: flex; flex-wrap: wrap; gap: 8px; margin: -6px 0 22px; padding: 0; }
 .platforms span { font-size: .82rem; font-weight: 600; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
-.platforms .tiny-linux { border-color: color-mix(in srgb, var(--done) 55%, var(--line)); color: var(--done); }
+.tiny-linux { margin: 10px 0 0; font-size: .9rem; font-weight: 600; color: var(--done); }
 .platforms span.soon { color: var(--ink-2); border-style: dashed; }
 #cross-platform .card-head { justify-content: space-between; }
 #cross-platform .card .pill { margin-bottom: 0; }
