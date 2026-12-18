@@ -771,11 +771,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
 <meta property="og:description" content="{description}">
 <meta property="og:url" content="{url}">
 <meta property="og:image" content="{site}img/dovy-app-icon-gradient-512.png">
-<meta property="og:image:width" content="512">
-<meta property="og:image:height" content="512">
-<meta property="og:image:alt" content="Dovy logo">
 <meta name="twitter:card" content="summary">
-<meta name="twitter:image" content="{site}img/dovy-app-icon-gradient-512.png">
 <script type="application/ld+json">
 {ld}
 </script>
