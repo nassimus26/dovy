@@ -203,6 +203,75 @@ fn href(target: &str, dir: &str) -> String {
     format!("{}{joined}{anchor}", GITHUB.replace("/blob/", &format!("/{kind}/")))
 }
 
+/// Sentences of a table cell, cut where a sentence ends: after `.` (outside
+/// code spans) followed by a space and a capital letter, a backtick or `(`.
+fn sentences(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut code = false;
+    for i in 0..chars.len() {
+        match chars[i] {
+            '`' => code = !code,
+            '.' if !code
+                && i >= start + 12
+                && i + 2 < chars.len()
+                && chars[i + 1] == ' '
+                && (chars[i + 2].is_uppercase() || chars[i + 2] == '`' || chars[i + 2] == '(')
+                && !(i >= 3 && chars[i - 3..i].iter().collect::<String>().ends_with("e.g"))
+                && !(i >= 2 && chars[i - 2..i].iter().collect::<String>() == "vs") =>
+            {
+                out.push(chars[start..=i].iter().collect::<String>().trim().to_string());
+                start = i + 2;
+            }
+            _ => {}
+        }
+    }
+    let rest: String = chars[start..].iter().collect::<String>().trim().to_string();
+    if !rest.is_empty() {
+        out.push(rest);
+    }
+    out
+}
+
+/// Whether byte `at` of `s` is inside a code span.
+fn in_code(s: &str, at: usize) -> bool {
+    s[..at].matches('`').count() % 2 == 1
+}
+
+/// A table cell. A long one (a roadmap step, a decision) shows its first
+/// sentence, and the rest as a list under a "Details" toggle, so a table
+/// stays scannable instead of turning into a wall of text.
+fn long_cell(cell: &str, dir: &str) -> String {
+    if cell.chars().count() <= 420 {
+        return inline(cell, dir);
+    }
+    let mut parts = sentences(cell);
+    // A first sentence that is itself a list: keep its head, move the rest.
+    let head_cut = |h: &str| {
+        let at = |skip: usize, mark: char| {
+            h.char_indices().skip(skip).find(|&(i, c)| c == mark && !in_code(h, i)).map(|(i, _)| i)
+        };
+        at(60, ';').or_else(|| at(60, ':')).or_else(|| at(160, ','))
+    };
+    if parts[0].chars().count() > 300
+        && let Some(cut) = head_cut(&parts[0])
+    {
+        let first = parts[0].clone();
+        parts[0] = first[..cut].to_string();
+        parts.insert(1, first[cut + 1..].trim().to_string());
+    }
+    if parts.len() < 2 {
+        return inline(cell, dir);
+    }
+    let mut html = format!("{}<details class=\"more\"><summary>Details</summary><ul>", inline(&parts[0], dir));
+    for p in &parts[1..] {
+        html.push_str(&format!("<li>{}</li>", inline(p, dir)));
+    }
+    html.push_str("</ul></details>");
+    html
+}
+
 fn inline(s: &str, dir: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::new();
@@ -327,7 +396,7 @@ fn render(blocks: &[Block], dir: &str) -> String {
                     let tag = if r == 0 { "th" } else { "td" };
                     out.push_str("<tr>");
                     for cell in row {
-                        out.push_str(&format!("<{tag}>{}</{tag}>", inline(cell, dir)));
+                        out.push_str(&format!("<{tag}>{}</{tag}>", long_cell(cell, dir)));
                     }
                     out.push_str("</tr>\n");
                 }
@@ -691,7 +760,8 @@ fn pages(dir: &str) -> Vec<Page> {
                 .unwrap_or_default();
             // The specification's chapters open with a link back to its
             // index, which the site's own navigation replaces.
-            let mut rest: Vec<Block> = blocks.iter().filter(|b| !matches!(b, Block::Para(t) if back_link(t))).cloned().collect();
+            let mut rest: Vec<Block> =
+                blocks.iter().filter(|b| !matches!(b, Block::Para(t) if back_link(t))).cloned().collect();
             if let Some(at) = rest.iter().position(|b| matches!(b, Block::Para(_))) {
                 rest.remove(at);
             }
@@ -997,13 +1067,8 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
         pages.sort_by_key(|p| (group_in(product.groups, &p.file), p.file.clone()));
     }
     let groups = grouped(section, &pages);
-    let served = if section == "tutorials" || section == "spec" {
-        section
-    } else if product(section).is_some() {
-        section
-    } else {
-        "docs"
-    };
+    let served =
+        if section == "tutorials" || section == "spec" || product(section).is_some() { section } else { "docs" };
     // The products' documentation, under the documentation's own menu and
     // under each product's.
     let more = if section == "tutorials" { String::new() } else { products_menu(Some(section)) };
