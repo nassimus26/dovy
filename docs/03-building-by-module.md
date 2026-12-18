@@ -14,6 +14,7 @@ This holds at two levels: when you build this repository, and when your own proj
 | `stream` | `stream/` | Dovy-Stream ([docs](../stream/docs/README.md)), Phase 5: `stream/broker` (the broker: Kafka's wire protocol over partitions stored in Dovy-DB), `stream/server` (the `dovy-stream` command) | `dovy` |
 | `ui` | `ui/` | Dovy-UI ([chapter 30](../spec/30-user-interfaces.md)), Phase 5 | `dovy` |
 | `ai` | `ai/` | Dovy-AI, Phase 5 | `dovy` |
+| `hosting` | `hosting/` | Shared hosting ([chapter 31.11](../spec/31-scripting.md)): `hosting/serve`, the `dovy-serve` program behind `dovy serve`, which serves a folder of `.dovy` pages over HTTP, FastCGI or CGI | `dovy` |
 | `kafka` | `packages/kafka*` | The Kafka client | `dovy` |
 | `keystores` | `packages/keystore-*` | Key stores (Java key stores) | `dovy` |
 

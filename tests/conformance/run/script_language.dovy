@@ -1,0 +1,162 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scripts in a running program (chapter 31, 31.1): a script is Dovy
+// source, run by the `script` package's interpreter with Dovy's meaning:
+// values, enums, lists and maps that are values, null, results and `?`,
+// closures, strings, and the script editions of `math`, `text` and `json`.
+
+import script.{ScriptHost, Allow}
+
+fun run(host: ScriptHost, name: String, src: String) {
+    print("-- $name")
+    match host.compile("$name.dovy", src) {
+        Ok(s) -> {
+            match s.run() {
+                Ok(_) -> {}
+                Err(e) -> print("failed: ${e.message}")
+            }
+        }
+        Err(e) -> print(e.message)
+    }
+}
+
+fun main() {
+    let host = ScriptHost(allow = Allow(packages = ["math", "text", "json"]))
+    run(host, "basics", """
+        let name = "Ada"
+        var visits = 1
+        visits += 1
+        print("\$name visited \$visits times")
+        let big = [3, 12, 7].filter { it > 5 }.map { n -> n * 10 }
+        print(big)
+        print(if visits > 1 then "again" else "first")
+        print(7 / 2)
+        print(2 ** 10)
+        print(1.5 * 2.0)
+        """)
+    run(host, "functions", """
+        fun fib(n: Int): Int = if n < 2 then n else fib(n - 1) + fib(n - 2)
+
+        fun greet(name: String, greeting: String = "Hello"): String = "\$greeting, \$name!"
+
+        print(fib(20))
+        print(greet("Lin"))
+        print(greet(greeting = "Bonjour", name = "Zoé"))
+        """)
+    run(host, "values and enums", """
+        value Point(x: Int, y: Int)
+
+        enum Shape {
+            Circle(radius: f64)
+            Rect(width: f64, height: f64)
+        }
+
+        fun area(s: Shape): f64 = match s {
+            Circle(r) -> 3.0 * r * r
+            Rect(w, h) -> w * h
+        }
+
+        let p = Point(1, 2)
+        print(p.copy(y = 5))
+        var q = p
+        q.x = 10
+        print("\$p \$q")
+        print(area(Shape.Rect(2.0, 3.0)))
+        print(area(Shape.Circle(1.0)))
+        """)
+    run(host, "lists and maps are values", """
+        var xs = [7]
+        let before = xs
+        xs.add(1)
+        print("\$before \$xs")
+        var stock = ["apples": 3, "pears": 0]
+        stock["kiwis"] = 5
+        for (fruit, n) in stock {
+            let label = match {
+                n == 0 -> "out"
+                n < 5 -> "low"
+                else -> "ok"
+            }
+            print("\$fruit: \$label")
+        }
+        print(stock["plums"] ?? 0)
+        var grid = [[1], [2]]
+        let copy = grid
+        grid[0].add(9)
+        print("\$copy \$grid")
+        var big: List<Int> = []
+        for i in 0..<100000 {
+            big.add(i)
+        }
+        print(big.count)
+        _ = big.removeLast()
+        value Box(items: List<Int>)
+        var b1 = Box([1])
+        let b2 = b1
+        b1.items.add(2)
+        print("\$b1 \$b2")
+        print([3, 1, 2].sorted())
+        print(["b", "a"].sortedBy { it })
+        print([1, 2, 3, 4].fold(0) { a, b -> a + b })
+        """)
+    run(host, "null and results", """
+        fun parsePort(text: String): Result<Int, String> {
+            let n = text.toInt() ?? return Err("not a port: \$text")
+            if n < 1 or n > 65535 {
+                return Err("out of range: \$n")
+            }
+            return Ok(n)
+        }
+
+        fun plusOne(text: String): Result<Int, String> {
+            let p = parsePort(text)?
+            return Ok(p + 1)
+        }
+
+        let nick: String? = null
+        print(nick?.upper() ?? "no nickname")
+        print(parsePort("http"))
+        print(parsePort("99999").ok() ?? 80)
+        print(plusOne("8080"))
+        print(plusOne("x"))
+        """)
+    run(host, "closures", """
+        var count = 0
+        let bump = { count += 1 }
+        bump()
+        bump()
+        print(count)
+        var fs: List<() -> Int> = []
+        for i in 0..<3 {
+            fs.add({ i * 10 })
+        }
+        print(fs.map { f -> f() })
+        """)
+    run(host, "packages", """
+        import math
+        import text
+        import json
+
+        print(math.sqrt(16.0))
+        print(math.PI > 3.0)
+        print(text.escapeHtml("<b>Tom & Jerry</b>"))
+        let data = json.parse("{\\"a\\": [1, 2, {\\"b\\": true}]}")
+        print(data)
+        print(json.encode(["x": 1, "y": [true, null]]))
+        """)
+    run(host, "strings", """
+        let s = "  Hello, World  "
+        print(s.trim().lower())
+        print("a,b,c".split(","))
+        print("dovy".upper().reversed())
+        print("é".byteCount)
+        print("line1\\nline2".lines().count)
+        let multi = \"\"\"
+            <ul>
+              <li>one</li>
+            </ul>
+            \"\"\"
+        print(multi)
+        """)
+}

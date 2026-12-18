@@ -1,0 +1,52 @@
+-- basics
+Ada visited 2 times
+[120, 70]
+again
+3
+1024
+3
+-- functions
+6765
+Hello, Lin!
+Bonjour, Zoé!
+-- values and enums
+Point(x=1, y=5)
+Point(x=1, y=2) Point(x=10, y=2)
+6
+3
+-- lists and maps are values
+[7] [7, 1]
+apples: low
+pears: out
+kiwis: ok
+0
+[[1], [2]] [[1, 9], [2]]
+100000
+Box(items=[1, 2]) Box(items=[1])
+[1, 2, 3]
+[a, b]
+10
+-- null and results
+no nickname
+Err(not a port: http)
+80
+Ok(8081)
+Err(not a port: x)
+-- closures
+2
+[0, 10, 20]
+-- packages
+4
+true
+&lt;b&gt;Tom &amp; Jerry&lt;/b&gt;
+Ok([a: [1, 2, [b: true]]])
+{"x":1,"y":[true,null]}
+-- strings
+hello, world
+[a, b, c]
+YVOD
+2
+2
+<ul>
+  <li>one</li>
+</ul>
