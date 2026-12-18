@@ -184,7 +184,10 @@ fn href(target: &str, dir: &str) -> String {
             }
         }
     }
-    for section in ["tutorials", "docs"] {
+    if joined == "SPEC.md" {
+        return format!("../spec/index.html{anchor}");
+    }
+    for section in ["tutorials", "docs", "spec"] {
         if let Some(rest) = joined.strip_prefix(&format!("{section}/"))
             && !rest.contains('/')
         {
