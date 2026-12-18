@@ -192,7 +192,7 @@ jobs:
       - name: The servers start on an empty image
         run: |
           sudo chown -R "$(id -u)" dist
-          for name in dovy-db dovy-cache dovy-stream; do
+          for name in dovy-db dovy-cache dovy-stream dovy-serve; do
             mkdir -p "ctx/$name" && tar -xzf "dist/$name-linux-${{ matrix.arch }}.tar.gz" -C "ctx/$name" --strip-components 1
             printf 'FROM scratch\nCOPY %s /s\nENTRYPOINT ["/s"]\n' "$name" > "ctx/$name.Dockerfile"
             docker build -q -t "smoke-$name" -f "ctx/$name.Dockerfile" "ctx/$name"

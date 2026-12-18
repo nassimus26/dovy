@@ -1,0 +1,167 @@
+# Scripting and shared hosting
+
+Any Dovy program can run Dovy scripts while it runs: rules, formulas, automations and extensions its users write, checked when they are loaded, sandboxed, and bounded in time and memory. The same engine serves websites: `dovy serve` runs a folder of `.dovy` pages next to HTML, CSS and images, as PHP hosting runs `.php` files. This page is the guide; [chapter 31](../spec/31-scripting.md) of the specification is the reference, and the [tutorial](../tutorials/16-scripting-and-web-pages.md) builds both step by step.
+
+## Scripts in your program
+
+The `script` package of the standard library holds the whole engine: parser, checker, interpreter and sandbox, written in Dovy. A program that does not import it links none of it.
+
+```kotlin dovy
+import script.{ScriptHost, ScriptValue, Allow, Limits}
+
+fun main() {
+    let host = ScriptHost(allow = Allow(packages = ["math", "text"]), limits = Limits(time = 50ms, depth = 100))
+
+    // A formula with named inputs.
+    let vars = ["price": ScriptValue.float(19.9), "qty": ScriptValue.int(3)]
+    print(host.eval("price * f64(qty) * 0.8", vars))
+
+    // A script with functions, called by name.
+    let s = host.compile("greet.dovy", """
+        import text
+
+        fun greet(name: String, times: Int = 1): String {
+            var parts: List<String> = []
+            for i in 1..times {
+                parts.add("Hello, \${text.escapeHtml(name)}!")
+            }
+            return parts.join(" ")
+        }
+        """).ok() ?? fail("not loaded")
+    print(s.call("greet", [ScriptValue.text("<Ada>"), ScriptValue.int(2)]))
+
+    // What the sandbox refuses, before anything runs.
+    for src in ["import os\nprint(os.env(\"HOME\"))", "fun total(): Int = 1\nprint(totl())"] {
+        match host.compile("bad.dovy", src) {
+            Ok(_) -> print("loaded")
+            Err(e) -> print(e.message)
+        }
+    }
+
+    // A limit stops the script, never the program.
+    let deep = host.compile("deep.dovy", "fun f(n: Int): Int = f(n + 1)\nprint(f(0))").ok() ?? fail("not loaded")
+    match deep.run() {
+        Ok(_) -> print("finished")
+        Err(e) -> print("stopped: ${e.text}")
+    }
+}
+```
+
+```text
+Ok(47.76)
+Ok(Hello, &lt;Ada&gt;! Hello, &lt;Ada&gt;!)
+bad.dovy:1: error: the package `os` is not available to this script: processes and the environment are never available to scripts
+bad.dovy:2: error: unknown name `totl`: did you mean `total`?
+stopped: the script's calls nested deeper than its limit (100)
+```
+
+| Call | What it does |
+|---|---|
+| `ScriptHost(api, apis, allow, limits, root)` | The engine with what scripts may use: the host's API (one `ScriptApi`, or several in `apis`), the packages and files in `allow`, the limits of each call, and the folder file grants are relative to |
+| `host.load(path)`, `host.compile(name, source)` | Parses and checks a script: `Ok(Script)`, or `Err(ScriptError)` listing every problem by file and line. Checked scripts are kept by source, so loading the same source again costs nothing |
+| `host.check(source)` | The problems alone, for an editor inside the application |
+| `host.eval(expression, vars)` | One expression with named inputs: formulas, filters, computed fields |
+| `script.call(name, args)`, `script.run()` | Calls a function of the script, or runs its top-level statements: `Ok(ScriptValue)` or `Err(ScriptFailure)` |
+| `host.watch(dir)`, `folder.refresh()` | Every `.dovy` file of a folder, reloaded when it changes; a new version that does not check leaves the old one in use |
+
+### The host's API
+
+A script imports the host's API by its name and calls it as a package. The host declares it with `ScriptApi`: functions with their parameter and result types written as in Dovy, and the record and enum types they use. The function behind each one gets a `HostCall` (`call.string(0)`, `call.int(1)`, `call.args`, and `call.run`, the state of the current call) and returns `Ok(ScriptValue)`, or `Err(text)`, which stops the script with that message:
+
+```kotlin dovy
+let api = ScriptApi("crm", version = 2)
+    .record("Deal", ["id", "owner", "amount", "stage"])
+    .enumType("Stage", ["Lead", "Negotiation", "Won"])
+    .function("deal", ["id: String"], result = "Deal?", call = findDeal)
+    .function("tag", ["id: String", "label: String"], call = tagDeal)
+```
+
+```kotlin dovy
+// rules/big-deals.dovy, written by a user of the CRM
+// script: crm 2
+import crm
+
+fun onDealChanged(deal: Deal) {
+    if deal.amount > 50_000 and deal.stage == Stage.Negotiation {
+        crm.tag(deal.id, "big")
+    }
+}
+```
+
+The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (`// script: crm 1`). Arguments and results are checked against the declared types when they cross. `api.declarations()` gives the API as Dovy declarations, to publish for script writers.
+
+### The sandbox and the limits
+
+| A script may use | Granted by |
+|---|---|
+| The host's API | `api =`, `apis =` |
+| `math`, `text`, `json`, `time` | `Allow(packages = [...])` |
+| The clock and random numbers | Yes by default; `Allow(clock = false)` makes every run the same |
+| Files | `Allow(packages = ["fs"], files = [FileGrant("data", write = true)])`: paths relative to the host's `root`, never absolute, never through `..` out of a grant or through a symbolic link |
+| Processes, the environment, the network, other languages | Never |
+
+Each call has `Limits(time = 1s, memory = 64 * 1024 * 1024, depth = 200, output = 8 * 1024 * 1024)` by default (memory and output in bytes). Time is counted in the interpreter's steps and checked against a deadline, so a loop that calls nothing is stopped too; memory is charged for every string, list and map the script makes; depth bounds recursion with the interpreter's own stack. A limit, a `fail`, or a bug in the script (an index out of range, an overflow) ends the call with a `ScriptFailure` that gives its kind and the script's stack trace by line, and the program goes on.
+
+### The language of scripts
+
+Scripts are Dovy: `let`, `var`, `const`, functions with default and named arguments, lambdas, `value` records and `enum`s, `if`, `match`, loops, strings with interpolation, lists, maps, ranges, `T?`, `Result` and `?`. Lists and maps are values, as in compiled Dovy. Classes, traits, `async` and `shared` are not available in scripts yet: the first version of the engine covers what rules, formulas and pages need, and later versions run the whole language with the compiler's own front end (31.10).
+
+## Websites: `dovy serve`
+
+```text
+$ dovy serve site                 # http://127.0.0.1:8080
+$ dovy serve site --check         # checks every page, for a deployment script
+```
+
+A request for `/guestbook` runs `site/guestbook.dovy`; `/blog/` runs `site/blog/index.dovy`; other files are served as they are, with caching headers. A page is a script with the `page` API, and what it prints is the response:
+
+```kotlin dovy
+import page
+
+let name = page.query("name") ?? "visitor"
+print("<h1>Hello, ${page.escape(name)}!</h1>")
+```
+
+| `page.` | |
+|---|---|
+| `method()`, `path()`, `host()`, `isHttps()`, `remoteAddress()` | The request |
+| `query(name)`, `form(name)`, `param(name)`, `params()`, `body()`, `header(name)`, `cookie(name)` | What it sent |
+| `write(text)`, `status(code)`, `setHeader(name, value)`, `setCookie(name, value, maxAge)`, `redirect(url)` | The response |
+| `escape(text)` | Text made safe inside HTML |
+| `session(name)`, `setSession(name, value)`, `endSession()` | The visitor's session, kept on the server |
+
+### What a site may do
+
+Pages may import `page`, `math`, `text`, `json`, `time` and `fs`. `fs` reaches only the site's folder and writes only under `data/`. `data/`, `private/`, `site.toml`, `cgi-bin/`, every name starting with `.` and the `.dovy` sources themselves are never served. A page that takes longer than its time limit answers `504`, one that fails answers `500`, and neither affects other pages or sites. The limits are set in the site's `site.toml`, under the server's own:
+
+```toml
+[site]
+debug = true       # errors on the page, while developing
+
+[limits]
+time = "2s"
+memory = "64mb"
+concurrency = 16   # pages running at once; past it, 503
+body = "8mb"       # largest request; past it, 413
+```
+
+### Hosting it
+
+| How | Command |
+|---|---|
+| Alone, or behind nginx, Apache or Caddy as a reverse proxy | `dovy serve site --listen 127.0.0.1:8080` |
+| FastCGI, as PHP-FPM | `dovy serve site --fastcgi 127.0.0.1:9000` |
+| CGI, on hosting that runs CGI scripts | `dovy-serve` in the site's `cgi-bin/`, with the rewrite rules of the [tutorial](../tutorials/16-scripting-and-web-pages.md#putting-a-site-online) |
+| Many sites, by host name | `dovy serve --sites /srv/sites --listen ...` |
+
+`dovy serve` runs `dovy-serve`, one static program (about 15 MB, no dependency) from the release archives, so the server needs neither the compiler nor anything installed besides that file. With nginx in front, a FastCGI configuration is:
+
+```text
+location / {
+    include fastcgi_params;
+    fastcgi_param REQUEST_URI $request_uri;
+    fastcgi_pass 127.0.0.1:9000;
+}
+```
+
+The server's options `--time`, `--memory`, `--output`, `--max-body`, `--concurrency` and `--connections` cap the limits of every site it serves, and each site can only lower them.

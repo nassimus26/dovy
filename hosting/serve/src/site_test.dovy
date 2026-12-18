@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A site served from a folder, request by request (chapter 31.11).
+
+import fs
+import os
+
+fun bodyOf(r: PageResponse): String = r.body.decodeUtf8() ?? ""
+
+fun tempSite(name: String): String {
+    let dir = fs.join(os.tempDir(), "dovy-serve-test-$name-${__monotonicNanos()}")
+    _ = fs.createDir(fs.join(dir, "data"), parents = true)
+    _ = fs.createDir(fs.join(dir, "blog"), parents = true)
+    _ = fs.writeText(fs.join(dir, "hello.dovy"), "import page\nprint(\"<p>Hello \${page.escape(page.query(\"n\") ?? \"you\")}</p>\")")
+    _ = fs.writeText(fs.join(dir, "blog/index.dovy"), "print(\"blog\")")
+    _ = fs.writeText(fs.join(dir, "broken.dovy"), "print(nope)")
+    _ = fs.writeText(fs.join(dir, "loop.dovy"), "while true {\n}")
+    _ = fs.writeText(fs.join(dir, "write.dovy"), "import fs\nimport page\nprint(fs.writeText(\"data/a.txt\", page.param(\"v\") ?? \"\").isOk)")
+    _ = fs.writeText(fs.join(dir, "escape.dovy"), "import fs\n_ = fs.writeText(\"a.txt\", \"x\")")
+    _ = fs.writeText(fs.join(dir, "about.html"), "<p>static</p>")
+    _ = fs.writeText(fs.join(dir, "data/secret.txt"), "secret")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[site]\ndebug = true\n\n[limits]\ntime = \"100ms\"\n")
+    return dir
+}
+
+fun get(site: Site, path: String, query: String = ""): PageResponse = site.handle(PageRequest("GET", path, query))
+
+test "pages, files and what is never served" {
+    let dir = tempSite("pages")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/hello", "n=%3Cb%3E")) == "<p>Hello &lt;b&gt;</p>\n"
+    assert get(site, "/hello.dovy").status == 200
+    assert get(site, "/blog").status == 301
+    assert bodyOf(get(site, "/blog/")) == "blog\n"
+    assert bodyOf(get(site, "/about.html")) == "<p>static</p>"
+    for path in ["/data/secret.txt", "/site.toml", "/.sessions/x", "/cgi-bin/dovy-serve", "/nothing"] {
+        assert get(site, path).status == 404
+    }
+    assert get(site, "/../etc/passwd").status == 400
+    assert get(site, "/broken").status == 500
+    assert get(site, "/loop").status == 504
+    _ = fs.removeAll(dir)
+}
+
+test "a page writes only under data/" {
+    let dir = tempSite("write")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    let r = site.handle(PageRequest("POST", "/write", "", [("content-type", "application/x-www-form-urlencoded")], "v=42".bytes()))
+    assert bodyOf(r) == "true\n"
+    assert fs.readText(fs.join(dir, "data/a.txt")).ok() == "42"
+    // Writing anywhere else stops the page.
+    assert get(site, "/escape").status == 500
+    assert not fs.exists(fs.join(dir, "a.txt"))
+    _ = fs.removeAll(dir)
+}
+
+test "a page changed on disk is checked again" {
+    let dir = tempSite("reload")
+    let site = Site.open(dir, SiteConfig()).ok() ?? fail("open")
+    assert bodyOf(get(site, "/blog/")) == "blog\n"
+    sleep(20ms)
+    _ = fs.writeText(fs.join(dir, "blog/index.dovy"), "print(\"blog, edited\")")
+    assert bodyOf(get(site, "/blog/")) == "blog, edited\n"
+    _ = fs.removeAll(dir)
+}
+
+test "cleanPath and hidden" {
+    assert cleanPath("/a/./b/") == "a/b"
+    assert cleanPath("/a/../../etc") == null
+    assert hidden("data/x")
+    assert hidden("a/.git/config")
+    assert not hidden("css/site.css")
+}
+
+test "a CGI request" {
+    let r = requestFromCgi(["REQUEST_METHOD": "GET", "REQUEST_URI": "/hello?n=1", "QUERY_STRING": "n=1", "HTTP_HOST": "Example.com", "HTTPS": "on"], Bytes.empty())
+    assert r.path == "/hello"
+    assert r.host == "example.com"
+    assert r.https
+}

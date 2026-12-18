@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: CC-BY-NC-SA-4.0
+// From the tutorial "Scripting and web pages" (tutorials/16-scripting-and-web-pages.md), licensed like the documentation (LICENSE-DOCS).
+
+// file: rules/scripts/discount.dovy
+// script: shop 1
+import shop
+
+const LOYAL: Int = 5
+
+// The discount, in percent, for an order: written by the shop's owner.
+fun discount(order: Order): Int {
+    var percent = 0
+    if order.total >= 100 {
+        percent += 5
+    }
+    if shop.ordersOf(order.customer) >= LOYAL {
+        percent += 10
+    }
+    return min(percent, 20)
+}

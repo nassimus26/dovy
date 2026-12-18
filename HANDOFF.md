@@ -1633,6 +1633,23 @@ that compares their dumps.
    `pool::stats` call `leaks::report()` and run with
    `DOVY_CHECK_LEAKS=list` (slow: about 18 ops/s).
 
+16. **Scripting and shared hosting** (cloud thread "Build Dovy scripting and
+   shared hosting", 18 Dec, branch `claude/project-thread-t8946t`). Done and
+   on main: `std/script` (stage 1 of spec 31.10: a tree-walking interpreter
+   written in Dovy, embeddable in any program: `ScriptHost`, `ScriptApi`,
+   checks at load, sandbox, limits, `watch`/`refresh`), tests
+   `run/script_language` and `run/script_host`; `hosting/serve`
+   (`dovy-serve`, 31.11: `.dovy` pages over HTTP, FastCGI, CGI; `dovy test`
+   in hosting/serve), `dovy serve` in both compilers, `dovy-serve` in the
+   musl release archives; docs/26, tutorial 16; Phase 7 rows "Scripts" 35%
+   and "Shared hosting" 85%. Tested under a real Apache (CGI with the
+   `.htaccess` of tutorial 16, about 7 ms a request) and nginx (FastCGI).
+   Left: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   tasks, network grants, `Isolation.Process`, disk cache, editor support)
+   and the speed target (stage 1 is about 9x slower than CPython on
+   fib + loops); a pilot on a real shared host (OVH letter drafted, not
+   sent: the owner sends it only once a demo is ready).
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
