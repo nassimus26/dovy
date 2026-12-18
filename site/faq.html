@@ -169,7 +169,7 @@
   <section class="poc-why" id="glance">
     <div class="wrap">
       <h2>Dovy against each language, in one line</h2>
-      <p class="section-lead">Where a feature is not compiled yet, it says so. Statuses come from the <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a>, which counts only what is on <code>main</code> with its tests passing.</p>
+      <p class="section-lead">Where a feature is not compiled yet, it says so. Statuses come from the <a href="spec/roadmap.html">roadmap</a>, which counts only what is on <code>main</code> with its tests passing.</p>
       <div class="lang-grid">
         <div class="lang">
           <div class="lang-top"><strong>Go</strong></div>
@@ -268,7 +268,7 @@ extend Int : Describe {
           </tbody>
         </table>
       </div>
-      <p class="note"><strong>Why one superclass?</strong> Two superclasses that share an ancestor can reach a method along two paths, and need an ordering rule that changes when a base class adds a method far away. With one line of state, every field sits at a fixed offset and a call that nothing overrides is direct. Delegation gives the composition of many classes without either problem. <a href="https://github.com/nassimus26/dovy/blob/main/spec/05-traits-and-inheritance.md">Specification, chapter 5 →</a></p>
+      <p class="note"><strong>Why one superclass?</strong> Two superclasses that share an ancestor can reach a method along two paths, and need an ordering rule that changes when a base class adds a method far away. With one line of state, every field sits at a fixed offset and a call that nothing overrides is direct. Delegation gives the composition of many classes without either problem. <a href="spec/05-traits-and-inheritance.html">Specification, chapter 5 →</a></p>
     </div>
   </section>
 
@@ -406,7 +406,7 @@ extend Int : Describe {
         </details>
         <details class="qa" id="q3">
           <summary>Does Dovy have inheritance?</summary>
-          <p>Yes, single inheritance: a class may extend one <code>open class</code> and implement any number of traits. Interfaces and abstract classes are one construct, <code>trait</code>; several classes are combined by delegation (<code>Drivable by engine</code>), never by multiple inheritance; and a closed set of cases is an <code>enum</code>. Read <a href="#hierarchy">the type hierarchy</a> above, or <a href="https://github.com/nassimus26/dovy/blob/main/spec/05-traits-and-inheritance.md">chapter 5 of the specification</a>.</p>
+          <p>Yes, single inheritance: a class may extend one <code>open class</code> and implement any number of traits. Interfaces and abstract classes are one construct, <code>trait</code>; several classes are combined by delegation (<code>Drivable by engine</code>), never by multiple inheritance; and a closed set of cases is an <code>enum</code>. Read <a href="#hierarchy">the type hierarchy</a> above, or <a href="spec/05-traits-and-inheritance.html">chapter 5 of the specification</a>.</p>
         </details>
         <details class="qa" id="q4">
           <summary>Do I have to write async everywhere?</summary>
@@ -430,7 +430,7 @@ extend Int : Describe {
         </details>
         <details class="qa" id="q9">
           <summary>Is Dovy ready for production?</summary>
-          <p>Not yet: Dovy is before 1.0. The whole language compiles and runs natively, with a debugger, IDE plugins and a compiler written in Dovy itself, and the <a href="ecosystem.html">Ecosystem</a> products are being built to prove it on real workloads. The <a href="https://github.com/nassimus26/dovy/blob/main/spec/roadmap.md">roadmap</a> shows what works today.</p>
+          <p>Not yet: Dovy is before 1.0. The whole language compiles and runs natively, with a debugger, IDE plugins and a compiler written in Dovy itself, and the <a href="ecosystem.html">Ecosystem</a> products are being built to prove it on real workloads. The <a href="spec/roadmap.html">roadmap</a> shows what works today.</p>
         </details>
         <details class="qa" id="q10">
           <summary>Which platforms does it run on?</summary>
@@ -463,7 +463,7 @@ extend Int : Describe {
     <div>
       <img class="foot-icon" src="img/dovy-icon-128.png" alt="Dovy" width="64" height="64">
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
+      <p>Compiler, runtime and tools: MIT or Apache 2.0. The <a href="spec/index.html">specification</a> and <a href="https://github.com/nassimus26/dovy/tree/main/docs">documentation</a>, and the texts of this site, are licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>; commercial use of these texts needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). Programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="index.html">Home</a>

@@ -184,7 +184,10 @@ fn href(target: &str, dir: &str) -> String {
             }
         }
     }
-    for section in ["tutorials", "docs"] {
+    if joined == "SPEC.md" {
+        return format!("../spec/index.html{anchor}");
+    }
+    for section in ["tutorials", "docs", "spec"] {
         if let Some(rest) = joined.strip_prefix(&format!("{section}/"))
             && !rest.contains('/')
         {
@@ -475,7 +478,18 @@ fn on_this_page(body: &str) -> String {
         let id = &after[..q];
         let Some(gt) = after.find('>') else { break };
         let Some(end) = after.find("</h2>") else { break };
-        let text = &after[gt + 1..end];
+        // The heading's text, without the links or code inside it.
+        let mut text = String::new();
+        let mut in_tag = false;
+        for c in after[gt + 1..end].chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                c if !in_tag => text.push(c),
+                _ => {}
+            }
+        }
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         items.push_str(&format!("<li><a href=\"#{id}\">{text}</a></li>\n"));
         rest = &after[end..];
     }
@@ -499,6 +513,7 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
     let (section_name, section_title) = match product {
         Some(p) => (format!("{} documentation", p.name), p.name.to_string()),
         None if section == "tutorials" => ("Dovy tutorials".to_string(), "Tutorials".to_string()),
+        None if section == "spec" => ("Dovy specification".to_string(), "Specification".to_string()),
         None => ("Dovy documentation".to_string(), "Documentation".to_string()),
     };
     let crumb = match product {
@@ -581,12 +596,12 @@ fn page(section: &str, title: &str, content: &str, pager: &str, seo: &Seo, frame
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
@@ -618,6 +633,7 @@ fn ld(section: &str, title: &str, seo: &Seo) -> String {
     let (name, index) = match product {
         Some(p) => (format!("{} documentation", p.name), format!("{}/index.html", p.slug)),
         None if section == "tutorials" => ("Tutorials".to_string(), "tutorials/index.html".to_string()),
+        None if section == "spec" => ("Specification".to_string(), "spec/index.html".to_string()),
         None => ("Documentation".to_string(), "docs/index.html".to_string()),
     };
     let about = match product {
@@ -669,11 +685,13 @@ fn pages(dir: &str) -> Vec<Page> {
             let lead = blocks
                 .iter()
                 .find_map(|b| match b {
-                    Block::Para(t) => Some(t.clone()),
+                    Block::Para(t) if !back_link(t) => Some(t.clone()),
                     _ => None,
                 })
                 .unwrap_or_default();
-            let mut rest = blocks.clone();
+            // The specification's chapters open with a link back to its
+            // index, which the site's own navigation replaces.
+            let mut rest: Vec<Block> = blocks.iter().filter(|b| !matches!(b, Block::Para(t) if back_link(t))).cloned().collect();
             if let Some(at) = rest.iter().position(|b| matches!(b, Block::Para(_))) {
                 rest.remove(at);
             }
@@ -724,6 +742,56 @@ const DOC_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("In depth", &["02-memory-model", "05-dovy-for-python-developers", "03-building-by-module"]),
+];
+
+/// A paragraph that is only a link back to an index, such as the
+/// specification's `[Back to the index](../SPEC.md)`.
+fn back_link(text: &str) -> bool {
+    let t = text.trim();
+    t.starts_with("[Back to") && t.ends_with(')') && t.matches("](").count() == 1
+}
+
+/// The specification's pages under the headings of its index: the tour,
+/// the chapters in order, then the design notes.
+const SPEC_GROUPS: &[(&str, &[&str])] = &[
+    ("Start here", &["00-tour"]),
+    (
+        "Chapters",
+        &[
+            "01-lexical",
+            "02-types",
+            "03-bindings-and-functions",
+            "04-type-members",
+            "05-traits-and-inheritance",
+            "06-visibility",
+            "07-expressions",
+            "08-control-flow",
+            "09-errors",
+            "10-memory",
+            "11-concurrency",
+            "12-modules-and-packages",
+            "13-annotations-and-comptime",
+            "14-numerics-and-ai",
+            "15-interop",
+            "16-migration",
+            "17-standard-library",
+            "18-tooling",
+            "19-testing",
+            "20-debugging",
+            "21-implementation",
+            "22-grammar",
+            "23-targets-and-execution",
+            "24-conveniences",
+            "25-semantics",
+            "26-evolution",
+            "27-performance",
+            "28-collections-and-streams",
+            "29-distributed-execution",
+            "30-user-interfaces",
+            "31-scripting",
+        ],
+    ),
+    ("Design and status", &["decisions", "design-foundations", "roadmap"]),
 ];
 
 fn group_of(file: &str) -> (usize, usize) {
@@ -887,6 +955,8 @@ fn grouped<'a>(section: &str, pages: &'a [Page]) -> Vec<(String, Vec<&'a Page>)>
     for p in pages {
         let name = if section == "docs" {
             DOC_GROUPS.get(group_of(&p.file).0).map_or("More", |(n, _)| n).to_string()
+        } else if section == "spec" {
+            SPEC_GROUPS.get(group_in(SPEC_GROUPS, &p.file).0).map_or("More", |(n, _)| n).to_string()
         } else if let Some(product) = product(section) {
             product.groups.get(group_in(product.groups, &p.file).0).map_or("More", |(n, _)| n).to_string()
         } else {
@@ -920,12 +990,15 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
     if section == "docs" {
         pages.sort_by_key(|p| (group_of(&p.file), p.file.clone()));
     }
+    if section == "spec" {
+        pages.sort_by_key(|p| (group_in(SPEC_GROUPS, &p.file), p.file.clone()));
+    }
     if let Some(product) = product(section) {
         pages.sort_by_key(|p| (group_in(product.groups, &p.file), p.file.clone()));
     }
     let groups = grouped(section, &pages);
-    let served = if section == "tutorials" {
-        "tutorials"
+    let served = if section == "tutorials" || section == "spec" {
+        section
     } else if product(section).is_some() {
         section
     } else {
@@ -1366,10 +1439,22 @@ fn generated() -> Vec<(String, String)> {
         "docs",
         "Documentation",
         "Everything you need to write Dovy, the native cross-platform language: write it once, run everywhere. Start with the getting-started guide and the language guide, then the guides for concurrency, web services, data, AI, testing and the rest of the platform. The examples in the guides are run against the compiler by its tests, and the full language \
-         <a href=\"https://github.com/nassimus26/dovy/blob/main/SPEC.md\">specification</a> is on GitHub.",
+         <a href=\"../spec/index.html\">specification</a> is on its own pages.",
     );
     for (name, text) in docs {
         out.push((format!("site/docs/{name}"), text));
+    }
+    // The specification, from the tour to the grammar, the decisions and
+    // the roadmap, on the site as well as on GitHub.
+    for (name, text) in site(
+        "spec",
+        "spec",
+        "Specification",
+        "The Dovy language specification: the tour, then every chapter from lexical structure and types to concurrency, \
+         distributed execution and user interfaces, the grammar and the semantics, with the design decisions and the roadmap. \
+         It is the authority on the language; the <a href=\"../docs/index.html\">documentation</a> teaches it.",
+    ) {
+        out.push((format!("site/spec/{name}"), text));
     }
     for product in PRODUCTS {
         let heading = format!("{} documentation", product.name);

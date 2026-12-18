@@ -183,7 +183,7 @@ background done</div></div>
 <li>A failure inside a task reaches whoever awaits it, as if the call had failed there, and cancels the other tasks of the same call. A task that fails and is never awaited fails its block, so failures are never lost (<a href="#every-way-a-task-can-end">every way a task can end</a>).</li>
 </ul>
 <h2 id="every-way-a-task-can-end">Every way a task can end</h2>
-<p>Structured concurrency is only as good as its edge cases. Java's <code>StructuredTaskScope</code>, Python's <code>TaskGroup</code> and Dart's <code>Future.wait</code> each answer them differently; Dovy answers every one in the language, with no scope object to forget (<a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md#113-structured-concurrency">spec 11.3</a>). Each example below is compiled and run by the documentation's tests.</p>
+<p>Structured concurrency is only as good as its edge cases. Java's <code>StructuredTaskScope</code>, Python's <code>TaskGroup</code> and Dart's <code>Future.wait</code> each answer them differently; Dovy answers every one in the language, with no scope object to forget (<a href="../spec/11-concurrency.html#113-structured-concurrency">spec 11.3</a>). Each example below is compiled and run by the documentation's tests.</p>
 <h3 id="await-in-a-loop-and-running-iterations-at-once"><code>await</code> in a loop, and running iterations at once</h3>
 <p><code>await</code> inside a loop waits for each task before the next turn starts, exactly as a plain call does, and the code after the loop runs once every turn has finished. To run the turns at once, start every task first and await them afterwards:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun fetch(page: Int, ms: Int): String {
@@ -343,7 +343,7 @@ fun main() {
 dashboard failed: orders service returned garbage
 also attached: true</div></div>
 <h3 id="expected-errors-are-values">Expected errors are values</h3>
-<p>A task that returns a <code>Result</code> succeeded, whatever the <code>Result</code> holds: an <code>Err</code> cancels nothing, and <code>?</code> after <code>await</code> passes it on. <code>tryParMap</code> is the loop that stops the others on the first <code>Err</code> (<a href="https://github.com/nassimus26/dovy/blob/main/spec/11-concurrency.md#errors-from-work-run-at-once">Errors from work run at once</a>).</p>
+<p>A task that returns a <code>Result</code> succeeded, whatever the <code>Result</code> holds: an <code>Err</code> cancels nothing, and <code>?</code> after <code>await</code> passes it on. <code>tryParMap</code> is the loop that stops the others on the first <code>Err</code> (<a href="../spec/11-concurrency.html#errors-from-work-run-at-once">Errors from work run at once</a>).</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">fun parse(text: String): Result&lt;Int, String&gt; {
     if text.byteCount &gt; 3 {
         return Err("too long: $text")
@@ -1053,12 +1053,12 @@ true
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

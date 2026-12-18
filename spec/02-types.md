@@ -59,7 +59,14 @@ The standard library adds `BigInt` (unbounded integer) and `Decimal` (128-bit de
 - Ordering with `<` is by code point, which is also UTF-8 byte order, so it is fast and stable. `s.compare(other, locale)` is the locale-aware collation for text shown to people.
 - Case mapping, `upper()` and `lower()`, follows the Unicode default rules and never depends on the machine's locale; `upper(locale = tr)` is the explicit form. `reversed()` reverses grapheme clusters, so accents stay on their letters.
 
-**Status:** implemented in dev, release and mixed builds and the reference interpreter (`run/string_api.dovy`, `run/string_parse.dovy`, `run/string_builder.dovy`, `run/char_conversions.dovy`). The compiler provides four operations on bytes (read one, copy a range, search, make a string from checked bytes) and the prelude writes the rest of 17.4 in Dovy over them: the three measures, `chars()`, `bytes()`, `graphemes()`, `StrIndex` from `indexOf` and `lastIndexOf`, `contains`, `startsWith`, `endsWith`, `take`, `drop`, `takeLast`, `dropLast`, `split`, `lines`, `trim`, `trimStart`, `trimEnd`, `upper`, `lower` and `caseFolded` with the full mappings (`ß` to `SS`, the final `Σ` to `ς`), `equalsIgnoringCase` by full case folding, `normalized` in the four forms of UAX #15 (`NormalForm.NFC` by default), grapheme clusters by every rule of UAX #29 including Indic conjuncts and emoji sequences, `padStart`, `padEnd`, `repeat`, `reversed`, `replace`, `toInt`, `toFloat`, `StringBuilder` and `bytes.decodeUtf8()` on a `List<u8>` (`run/unicode_text.dovy`). The Unicode tables are generated into the prelude by `tools/unicode/gen.py`, now from Unicode 15.1 (`unicodeVersion()`), and agree with that version's reference on case mapping, folding and the four forms. Slicing is written `s.slice(from, until)` until the `Index` trait gives `s[start..<end]`. Not yet: `compare(locale)`, `upper(locale = ...)`, `toDecimal`, `matches` and `find` with a `Regex`, and `prefix`.
+**Status.** Strings are done in every build and the reference interpreter. The compiler provides four byte operations, and the prelude writes the rest of 17.4 in Dovy over them.
+
+- Measures, `chars()`, `bytes()`, `graphemes()` (every rule of UAX #29, emoji included) and `StrIndex` from `indexOf`.
+- Search, slicing, `split`, `lines`, `trim`, padding, `repeat`, `reversed`, `replace`, `toInt`, `toFloat` and `StringBuilder`.
+- Full case mapping and folding (`ß` to `SS`) and the four normal forms of UAX #15, from Unicode 15.1 tables.
+- Slicing is `s.slice(from, until)` until the `Index` trait gives `s[start..<end]`.
+
+Not yet: `compare(locale)`, `upper(locale = ...)`, `toDecimal`, `matches` and `find` with a `Regex`, and `prefix`.
 
 ## 2.4 Value types *(Locked)*
 

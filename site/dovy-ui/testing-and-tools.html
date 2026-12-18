@@ -108,7 +108,7 @@
 <h1>Testing and tools</h1>
 <p class="hero-lead">A fast loop while building an interface, and two kinds of tests: component tests that need no running application, and application tests that launch the real application and use it as a person would.</p>
 </header>
-<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md">chapter 30 of the specification</a>) and ## Two kinds of tests</div>
+<div class="note"><strong>Planned.</strong> Dovy-UI is specified (<a href="../spec/30-user-interfaces.html">chapter 30 of the specification</a>) and ## Two kinds of tests</div>
 <div class="table"><table>
 <tr><th></th><th>Component tests</th><th>Application tests</th></tr>
 <tr><td>Runs the application</td><td>No: components rendered in the test's process</td><td>Yes: the real build, in its own process, on each platform</td></tr>
@@ -153,7 +153,7 @@ dovy test --app --browser all --shard 1/4 # Chromium, Firefox and WebKit, a quar
 dovy test --app --watch                   # keep the application running, rerun after each change
 dovy test --record                        # use the application and get the test written for you</code></pre></div>
 <p>A failing application test leaves a video, a screenshot and element tree at each step, the application's logs and a trace that <code>dovy dap</code> replays. A test that passes only on a retry is reported as flaky.</p>
-<p>What Dovy-UI takes from Flutter's test APIs (<code>WidgetTester</code>, finders, matchers, <code>integration_test</code>, golden files, the accessibility guidelines and Patrol) is listed in <a href="https://github.com/nassimus26/dovy/blob/main/spec/30-user-interfaces.md#3012-testing-component-tests-and-application-tests">30.12 of the specification</a>.</p>
+<p>What Dovy-UI takes from Flutter's test APIs (<code>WidgetTester</code>, finders, matchers, <code>integration_test</code>, golden files, the accessibility guidelines and Patrol) is listed in <a href="../spec/30-user-interfaces.html#3012-testing-component-tests-and-application-tests">30.12 of the specification</a>.</p>
 <p>, contrast, target sizes) and layouts at every size class and at 200% text size run with <code>dovy test</code>.</p>
 <h2 id="live-reload">Live reload</h2>
 <p>A development build reloads changed component functions into the running application and keeps its state, through the compiler's per-function machine-code reuse.</p>
@@ -182,12 +182,12 @@ dovy test --record                        # use the application and get the test
   <div class="wrap foot-grid">
     <div>
       <p>Copyright © 2026 Nassim MOUALEK.</p>
-      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
     </div>
     <div class="foot-links">
       <a href="../newsletter.html">Newsletter</a>
       <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
-      <a href="https://github.com/nassimus26/dovy/blob/main/SPEC.md">Specification</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
       <a href="https://github.com/nassimus26/dovy">GitHub</a>
       <a href="../llms.txt">llms.txt</a>
       <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>

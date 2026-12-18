@@ -443,7 +443,20 @@ table.data thead th { color: var(--ink-2); font-weight: 600; }
 @media (max-width: 440px) { .news-row button { width: 100%; } }
 
 /* Get started: install commands per system. */
-.install-tabs { margin: 4px 0 6px; }
+.install-tabs { margin: 4px 0 6px; flex-wrap: wrap; }
+.images-lede { margin: 0 0 14px; }
+.read-more { margin-top: 56px; }
+.read-more .reading { display: grid; grid-template-columns: 1fr 1fr; column-gap: 48px; }
+@media (max-width: 760px) { .read-more .reading { grid-template-columns: 1fr; } }
+.reg-tabs { margin: 0 0 10px; }
+.reg-tabs button { font-size: .82rem; padding: 5px 11px; }
+table.images { width: 100%; border-collapse: collapse; font-size: .86rem; margin: 0 0 6px; }
+table.images th, table.images td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: baseline; }
+table.images th { color: var(--ink-2); font-weight: 600; font-size: .8rem; }
+table.images td:first-child { white-space: nowrap; }
+table.images td:last-child, table.images th:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+table.images .reg-prefix { color: var(--ink-2); }
+.code-card[hidden] { display: none; }
 .install[hidden] { display: none; }
 .how { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 18px 0 8px; }
 .how strong { font-weight: 600; }
