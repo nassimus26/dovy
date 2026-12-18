@@ -14,7 +14,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: deploy-site
+  group: pilot-serve
   cancel-in-progress: false
 jobs:
   pilot:

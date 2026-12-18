@@ -108,6 +108,8 @@ Scripts are Dovy: `let`, `var`, `const`, functions with default and named argume
 
 ## Websites: `dovy serve`
 
+How this compares with PHP on the same shared hosting, for security and measured speed: [Dovy instead of PHP](https://dovy.cc/dovy-vs-php.html).
+
 ```text
 $ dovy serve site                 # http://127.0.0.1:8080
 $ dovy serve site --check         # checks every page, for a deployment script
