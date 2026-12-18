@@ -164,7 +164,7 @@ Each request runs in the site's sandbox: a page may write files only under `data
 ```text
 Options -MultiViews
 RewriteEngine On
-RewriteRule ^(data|private|\.sessions)(/|$) - [F]
+RewriteRule ^(data|private|logs|\.sessions)(/|$) - [F]
 RewriteRule (^|/)site\.toml$ - [F]
 RewriteCond %{REQUEST_URI} !/cgi-bin/
 RewriteCond %{REQUEST_FILENAME} -f
@@ -175,5 +175,7 @@ RewriteRule ^ cgi-bin/dovy-serve [L]
 ```
 
 The site may also be a subfolder of the web space (`www/demo/` with its own `cgi-bin/`): `dovy-serve` takes as its site the folder that holds its `cgi-bin/`, sees paths from there, and turns a page's redirect to `/guestbook` into `/demo/guestbook`, so links between pages are best written relative (`guestbook`, `css/site.css`).
+
+Every request can be written to an access log in Apache's format, which hosting dashboards already read, and every error, with the lines pages write with `page.log("...")`, to an error log: name the files in `site.toml` (`[log]` with `access = "logs/access.log"` and `error = "logs/error.log"`) or, for every site of a server, with `--access-log` and `--error-log`.
 
 One server can also host many sites: `dovy serve --sites /srv/sites` serves `/srv/sites/example.com` for requests to `example.com` and `www.example.com`. Before publishing, `dovy serve site --check` checks every page and exits with an error if one would fail.

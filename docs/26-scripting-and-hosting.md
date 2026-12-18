@@ -128,11 +128,12 @@ print("<h1>Hello, ${page.escape(name)}!</h1>")
 | `query(name)`, `form(name)`, `param(name)`, `params()`, `body()`, `header(name)`, `cookie(name)` | What it sent |
 | `write(text)`, `status(code)`, `setHeader(name, value)`, `setCookie(name, value, maxAge)`, `redirect(url)` | The response |
 | `escape(text)` | Text made safe inside HTML |
+| `log(text)` | A line in the site's error log, as PHP's `error_log` |
 | `session(name)`, `setSession(name, value)`, `endSession()` | The visitor's session, kept on the server |
 
 ### What a site may do
 
-Pages may import `page`, `math`, `text`, `json`, `time` and `fs`. `fs` reaches only the site's folder and writes only under `data/`. `data/`, `private/`, `site.toml`, `cgi-bin/`, every name starting with `.` and the `.dovy` sources themselves are never served. A page that takes longer than its time limit answers `504`, one that fails answers `500`, and neither affects other pages or sites. The limits are set in the site's `site.toml`, under the server's own:
+Pages may import `page`, `math`, `text`, `json`, `time` and `fs`. `fs` reaches only the site's folder and writes only under `data/`. `data/`, `private/`, `logs/`, `site.toml`, `cgi-bin/`, every name starting with `.` and the `.dovy` sources themselves are never served. A page that takes longer than its time limit answers `504`, one that fails answers `500`, and neither affects other pages or sites. The limits are set in the site's `site.toml`, under the server's own:
 
 ```toml
 [site]
@@ -144,6 +145,27 @@ memory = "64mb"
 concurrency = 16   # pages running at once; past it, 503
 body = "8mb"       # largest request; past it, 413
 ```
+
+### Logs
+
+Each request is written to the site's access logs and each failure, and each line a page writes with `page.log`, to its error logs. Access logs use Apache's `combined` (the default) or `common` format, or JSON lines, so a hosting dashboard that shows a customer's Apache logs shows these too; error logs are text or JSON. The host chooses files for every site, and a site may add its own:
+
+```text
+$ dovy serve --sites /srv/sites --access-log "/var/log/dovy/{site}/access.log" --error-log "json:/var/log/dovy/{site}/error.json"
+```
+
+```toml
+# site.toml
+[log]
+access = ["logs/access.log", "logs/access.json"]   # several files
+format = "combined"
+error = "logs/error.log"
+level = "info"          # "error" leaves out page.log lines
+max_size = "10mb"       # then logs/access.log.1, .2 ... up to keep
+keep = 5
+```
+
+A site's own log files are inside its folder (`logs/` is never served); without an error log, errors go to standard error, which under CGI and FastCGI is the web server's error log.
 
 ### Hosting it
 

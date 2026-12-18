@@ -216,10 +216,11 @@ print("&lt;h1&gt;Hello, ${page.escape(name)}!&lt;/h1&gt;")</code></pre></div>
 <tr><td><code>query(name)</code>, <code>form(name)</code>, <code>param(name)</code>, <code>params()</code>, <code>body()</code>, <code>header(name)</code>, <code>cookie(name)</code></td><td>What it sent</td></tr>
 <tr><td><code>write(text)</code>, <code>status(code)</code>, <code>setHeader(name, value)</code>, <code>setCookie(name, value, maxAge)</code>, <code>redirect(url)</code></td><td>The response</td></tr>
 <tr><td><code>escape(text)</code></td><td>Text made safe inside HTML</td></tr>
+<tr><td><code>log(text)</code></td><td>A line in the site's error log, as PHP's <code>error_log</code></td></tr>
 <tr><td><code>session(name)</code>, <code>setSession(name, value)</code>, <code>endSession()</code></td><td>The visitor's session, kept on the server</td></tr>
 </table></div>
 <h3 id="what-a-site-may-do">What a site may do</h3>
-<p>Pages may import <code>page</code>, <code>math</code>, <code>text</code>, <code>json</code>, <code>time</code> and <code>fs</code>. <code>fs</code> reaches only the site's folder and writes only under <code>data/</code>. <code>data/</code>, <code>private/</code>, <code>site.toml</code>, <code>cgi-bin/</code>, every name starting with <code>.</code> and the <code>.dovy</code> sources themselves are never served. A page that takes longer than its time limit answers <code>504</code>, one that fails answers <code>500</code>, and neither affects other pages or sites. The limits are set in the site's <code>site.toml</code>, under the server's own:</p>
+<p>Pages may import <code>page</code>, <code>math</code>, <code>text</code>, <code>json</code>, <code>time</code> and <code>fs</code>. <code>fs</code> reaches only the site's folder and writes only under <code>data/</code>. <code>data/</code>, <code>private/</code>, <code>logs/</code>, <code>site.toml</code>, <code>cgi-bin/</code>, every name starting with <code>.</code> and the <code>.dovy</code> sources themselves are never served. A page that takes longer than its time limit answers <code>504</code>, one that fails answers <code>500</code>, and neither affects other pages or sites. The limits are set in the site's <code>site.toml</code>, under the server's own:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[site]
 debug = true       # errors on the page, while developing
 
@@ -228,6 +229,18 @@ time = "2s"
 memory = "64mb"
 concurrency = 16   # pages running at once; past it, 503
 body = "8mb"       # largest request; past it, 413</code></pre></div>
+<h3 id="logs">Logs</h3>
+<p>Each request is written to the site's access logs and each failure, and each line a page writes with <code>page.log</code>, to its error logs. Access logs use Apache's <code>combined</code> (the default) or <code>common</code> format, or JSON lines, so a hosting dashboard that shows a customer's Apache logs shows these too; error logs are text or JSON. The host chooses files for every site, and a site may add its own:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy serve --sites /srv/sites --access-log "/var/log/dovy/{site}/access.log" --error-log "json:/var/log/dovy/{site}/error.json"</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># site.toml
+[log]
+access = ["logs/access.log", "logs/access.json"]   # several files
+format = "combined"
+error = "logs/error.log"
+level = "info"          # "error" leaves out page.log lines
+max_size = "10mb"       # then logs/access.log.1, .2 ... up to keep
+keep = 5</code></pre></div>
+<p>A site's own log files are inside its folder (<code>logs/</code> is never served); without an error log, errors go to standard error, which under CGI and FastCGI is the web server's error log.</p>
 <h3 id="hosting-it">Hosting it</h3>
 <div class="table"><table>
 <tr><th>How</th><th>Command</th></tr>

@@ -137,6 +137,7 @@ pub const STATUS: String = "page:status"
 pub const HEADERS: String = "page:headers"
 pub const SESSION: String = "page:session"
 pub const SESSION_CHANGED: String = "page:sessionChanged"
+pub const LOG: String = "page:log"
 
 fun addHeader(call: HostCall, name: String, value: String) {
     var hs = call.run.values[HEADERS]?.asList() ?? []
@@ -258,5 +259,16 @@ pub fun pageApi(): ScriptApi = ScriptApi("page", version = 1)
     .function("endSession", []) { call ->
         call.run.values[SESSION] = ScriptValue.map([:])
         call.run.values[SESSION_CHANGED] = ScriptValue.bool(true)
+        Ok(ScriptValue.Null)
+    }
+// A line in the site's error log, at the level `info` (`error_log` in PHP):
+// at most 100 lines of 4 KB each for a request.
+    .function("log", ["message: String"]) { call ->
+        let text = call.string(0)?
+        var lines = call.run.values[LOG]?.asList() ?? []
+        if lines.count < 100 {
+            lines.add(ScriptValue.text(if text.byteCount > 4096 { text.take(4096) } else { text }))
+            call.run.values[LOG] = ScriptValue.list(lines)
+        }
         Ok(ScriptValue.Null)
     }

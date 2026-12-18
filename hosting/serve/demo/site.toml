@@ -6,3 +6,9 @@ time = "1s"
 memory = "32mb"
 concurrency = 8
 body = "64kb"
+
+[log]
+access = "logs/access.log"
+error = "logs/error.log"
+max_size = "2mb"
+keep = 3

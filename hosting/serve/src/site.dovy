@@ -13,6 +13,7 @@ import fs
 import json
 import json.{JsonValue}
 import time
+import time.{Instant}
 import toml
 import crypto
 import script
@@ -39,6 +40,12 @@ pub value SiteConfig(
     pub maxBody: Int = 8 * 1024 * 1024,
     // How long a session lasts after its last change.
     pub sessionTtl: Duration = 24h,
+    // The server's log files for every site (`--access-log`, `--error-log`:
+    // `PATH` or `FORMAT:PATH`, `{site}` replaced by the site's folder name).
+    pub serverAccess: List<String> = [],
+    pub serverErrors: List<String> = [],
+    // The site's logs, from both the server's and its own `[log]`.
+    pub log: LogConfig = LogConfig(),
 )
 
 // The value of `key` in a TOML table, or null.
@@ -96,7 +103,7 @@ pub fun durationOf(v: JsonValue?): Duration? {
 pub fun loadConfig(dir: String, max: SiteConfig): Result<SiteConfig, String> {
     let path = fs.join(dir, "site.toml")
     if not fs.exists(path) {
-        return Ok(max.copy(debug = false))
+        return Ok(max.copy(debug = false, log = logsOf(dir, max, null)?))
     }
     let text = fs.readText(path).ok() ?? return Err("cannot read $path")
     let doc = match toml.parse(text) {
@@ -140,7 +147,74 @@ pub fun loadConfig(dir: String, max: SiteConfig): Result<SiteConfig, String> {
     if r != null {
         c = c.copy(readable = r)
     }
-    return Ok(c)
+    return Ok(c.copy(log = logsOf(dir, max, member(doc, "log"))?))
+}
+
+// One path or a list of them.
+fun pathsOf(v: JsonValue?): List<String> {
+    let one = strOf(v)
+    if one != null {
+        return if one.isEmpty { [] } else { [one] }
+    }
+    return strsOf(v) ?? []
+}
+
+// The site's logs: the server's files, then those the site's `[log]` names
+// (inside the site's folder only: a site never writes a log elsewhere).
+fun logsOf(dir: String, max: SiteConfig, t: JsonValue?): Result<LogConfig, String> {
+    let name = siteFolderName(dir)
+    var access = targetsOf(max.serverAccess, name, "combined", ACCESS_FORMATS)?
+    var errors = targetsOf(max.serverErrors, name, "text", ERROR_FORMATS)?
+    var cfg = max.log
+    if t != null {
+        let format = strOf(member(t, "format")) ?? "combined"
+        if not ACCESS_FORMATS.contains(format) {
+            return Err("site.toml: [log] format must be one of ${ACCESS_FORMATS.join(", ")}, not `$format`")
+        }
+        let errorFormat = strOf(member(t, "error_format")) ?? "text"
+        if not ERROR_FORMATS.contains(errorFormat) {
+            return Err("site.toml: [log] error_format must be one of ${ERROR_FORMATS.join(", ")}, not `$errorFormat`")
+        }
+        for p in pathsOf(member(t, "access")) {
+            access.add(LogTarget(insideSite(dir, p)?, format))
+        }
+        for p in pathsOf(member(t, "error")) {
+            errors.add(LogTarget(insideSite(dir, p)?, errorFormat))
+        }
+        let level = strOf(member(t, "level")) ?? cfg.level
+        if level != "info" and level != "error" {
+            return Err("site.toml: [log] level must be `info` or `error`, not `$level`")
+        }
+        cfg = cfg.copy(level = level)
+        let size = sizeOf(member(t, "max_size"))
+        if size != null {
+            cfg = cfg.copy(maxSize = size)
+        }
+        let keep = intOf(member(t, "keep"))
+        if keep != null {
+            cfg = cfg.copy(keep = clamp(keep, 0, 100))
+        }
+    }
+    return Ok(cfg.copy(access = access, errors = errors))
+}
+
+// A log file the site names, as a path inside its folder.
+fun insideSite(dir: String, p: String): Result<String, String> {
+    let rel = cleanPath(p) ?? return Err("site.toml: the log `$p` must be a path inside the site's folder")
+    if p.startsWith("/") or p.contains(":") or rel.isEmpty {
+        return Err("site.toml: the log `$p` must be a path inside the site's folder")
+    }
+    return Ok(fs.join(dir, rel))
+}
+
+// The last part of a folder's path: the `{site}` of log paths.
+pub fun siteFolderName(dir: String): String {
+    var d = dir
+    while d.endsWith("/") and d.byteCount > 1 {
+        d = d.dropLast(1)
+    }
+    let at = d.lastIndexOf("/") ?? return d
+    return d.__slice(at.byte + 1, d.byteCount)
 }
 
 // What a site has done: pages checked and kept, pages running now,
@@ -186,7 +260,7 @@ shared class PageCache() {
     pub fun stats(): SiteStats = SiteStats(pages.count, running, served, failed)
 }
 
-pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHost, internal cache: PageCache = PageCache()) {
+pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHost, internal cache: PageCache = PageCache(), internal rotations: Rotations = Rotations()) {
     pub static fun open(dir: String, max: SiteConfig): Result<Site, String> {
         if not fs.isDirectory(dir) {
             return Err("`$dir` is not a folder")
@@ -244,7 +318,47 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
     pub fun stats(): SiteStats = cache.stats()
 
     // Answers one request.
+    // Answers a request, and writes it to the site's access logs.
     pub fun handle(r: PageRequest): PageResponse {
+        let t0 = __monotonicNanos()
+        let resp = answer(r)
+        let log = config.log
+        if not log.access.isEmpty {
+            let at = Instant.now()
+            let e = AccessEntry(
+                siteFolderName(dir),
+                r.remote,
+                r.method,
+                r.path,
+                r.query,
+                resp.status,
+                resp.body.count,
+                r.header("referer") ?? "",
+                r.header("user-agent") ?? "",
+                r.host,
+                (__monotonicNanos() - t0) / 1000000,
+            )
+            writeLog(log.access, log.access.map { accessLine(e, it.format, at) }, log, rotations)
+        }
+        return resp
+    }
+
+    // Writes to the site's error logs (standard error when it has none).
+    pub fun logError(level: String, path: String, message: String) {
+        if level == "info" and config.log.level == "error" {
+            return
+        }
+        let at = Instant.now()
+        let name = if config.name.isEmpty { siteFolderName(dir) } else { config.name }
+        let log = config.log
+        if log.errors.isEmpty {
+            printError(errorLine(name, level, path, message, "text", at))
+            return
+        }
+        writeLog(log.errors, log.errors.map { errorLine(name, level, path, message, it.format, at) }, log, rotations)
+    }
+
+    internal fun answer(r: PageRequest): PageResponse {
         if r.body.count > config.maxBody {
             return PageResponse.text(413, "Request body too large\n")
         }
@@ -325,7 +439,7 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         let script = match page(path) {
             Ok(s)  -> s
             Err(e) -> {
-                logLine("${config.name} $path: not loaded\n${e.message}")
+                logError("error", path, "not loaded: ${e.message}")
                 return errorPage(500, "This page has errors.", if config.debug { e.message } else { "" })
             }
         }
@@ -340,10 +454,13 @@ pub value Site(pub dir: String, pub config: SiteConfig, internal host: ScriptHos
         }
         let result = script.run([], run)
         cache.leave(result is Ok)
+        for line in run.values[LOG]?.asList() ?? [] {
+            logError("info", path, line.asString() ?? "")
+        }
         match result {
             Ok(_)  -> {}
             Err(f) -> {
-                logLine("${config.name} $path: ${f.message}")
+                logError("error", path, f.message)
                 let status = match f.kind {
                     FailureKind.Limit(k) -> if k == LimitKind.Time { 504 } else { 500 }
                     else                 -> 500
@@ -485,14 +602,14 @@ pub fun cleanPath(raw: String): String? {
 }
 
 // What is never served: names starting with `.`, the site's settings, and
-// the folders for its data and private files, and `cgi-bin/`, where the
-// server itself may sit on CGI hosting.
+// the folders for its data, private files and logs, and `cgi-bin/`, where
+// the server itself may sit on CGI hosting.
 pub fun hidden(path: String): Bool {
     if path == "site.toml" {
         return true
     }
     let parts = path.split("/")
-    if not parts.isEmpty and (parts[0] == "data" or parts[0] == "private" or parts[0] == "cgi-bin") {
+    if not parts.isEmpty and (parts[0] == "data" or parts[0] == "private" or parts[0] == "cgi-bin" or parts[0] == "logs") {
         return true
     }
     for p in parts {
