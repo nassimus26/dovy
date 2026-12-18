@@ -188,4 +188,6 @@ a.poc-tile:hover { text-decoration: none; transform: translateY(-3px); border-co
 :root:not([data-theme="light"]) .poc-band { --poc: #00abc9; --poc2: #005697; }
 .poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui),
 :root:not([data-theme="light"]) .poc-band :is(.p-db, .p-cache, .p-stream, .p-ai, .p-ui) { --p: var(--poc); --p2: var(--poc2); }
+/* Home cards only: the percentage bars run the other way (--poc2 to --poc). */
+.poc-band .poc-meter .track i { background: linear-gradient(90deg, var(--p2), var(--p)); }
 .poc-band a.poc-tile, .poc-band a.poc-tile:visited { color: var(--ink); }
