@@ -22,6 +22,7 @@ if page.method() == "POST" {
         var all = entries()
         all.add(["name": who.take(40), "message": what.take(300)])
         _ = fs.writeText(BOOK, json.encode(all.drop(max(0, all.count - 50))))
+        page.log("guestbook signed by ${who.take(40)}")
     }
     page.redirect("/guestbook")
     return

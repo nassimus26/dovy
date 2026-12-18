@@ -259,7 +259,7 @@ print("""<form method="post"><input name="name"><input name="message"><button>Si
 A page's `print` (and `page.write`) goes into the response.
 
 - **Pages are scripts.** A request for `/x` runs `x.dovy` (or `x/index.dovy`; `/x` without its slash is redirected to `/x/`). The page is parsed and checked on its first request, kept, and checked again when its file changes (by modification time and size), so saving a file publishes it. A page that does not check answers `500`, with its diagnostics in the server's log (and on the page with `debug = true`); the other pages keep working.
-- **The `page` API.** `method()`, `path()`, `host()`, `isHttps()`, `remoteAddress()`, `query(name)`, `form(name)`, `param(name)` (form, then query), `params()`, `body()`, `header(name)`, `cookie(name)`, `write(text)`, `status(code)`, `setHeader(name, value)` (refusing line breaks and the headers that frame the response), `setCookie(name, value, maxAge)` (always `HttpOnly` and `SameSite=Lax`, `Secure` over HTTPS), `redirect(url)`, `escape(text)`, `session(name)`, `setSession(name, value)`, `endSession()`. Sessions are JSON files under `.sessions/` named by a random id in the `DOVYSESSID` cookie, and expire after `sessionTtl`.
+- **The `page` API.** `method()`, `path()`, `host()`, `isHttps()`, `remoteAddress()`, `query(name)`, `form(name)`, `param(name)` (form, then query), `params()`, `body()`, `header(name)`, `cookie(name)`, `write(text)`, `status(code)`, `setHeader(name, value)` (refusing line breaks and the headers that frame the response), `setCookie(name, value, maxAge)` (always `HttpOnly` and `SameSite=Lax`, `Secure` over HTTPS), `redirect(url)`, `escape(text)`, `log(text)`, `session(name)`, `setSession(name, value)`, `endSession()`. Sessions are JSON files under `.sessions/` named by a random id in the `DOVYSESSID` cookie, and expire after `sessionTtl`.
 - **The sandbox of a page.** A page may import `page`, `math`, `text`, `json`, `time` and `fs`; `fs` reaches only the site's folder, writes only under `data/`, and never leaves it. Each request has a time limit (2 s by default, `504` when reached), a memory limit (64 MB), an output limit (16 MB) and a call depth limit; a site has a number of requests it may run at once (16; past it, `503`) and a largest request body (8 MB; past it, `413`). A failing page answers `500` and never stops the server or another site.
 - **`site.toml`.**
 
@@ -282,7 +282,19 @@ A page's `print` (and `page.write`) goes into the response.
   ```
 
   A site may lower the server's limits, never raise them.
-- **Files.** Other files are served as they are, with their type, `ETag`, `Last-Modified`, `304 Not Modified` and `X-Content-Type-Options: nosniff`. `.dovy` sources, `site.toml`, `data/`, `private/` and every name starting with `.` are never served (`404`), and a path that would leave the site's folder is `404`.
+- **Logs.** Every request goes to the site's access logs, in Apache's `combined` or `common` format or as JSON lines (time, site, host, remote address, method, path, query, status, bytes, milliseconds, referer, user agent), so the log tools and hosting dashboards that read Apache's logs read these. Failures and the lines pages write with `page.log(text)` (PHP's `error_log`) go to its error logs, as text (`[time] [level] site path: message`) or JSON. A host names files for every site (`--access-log [FORMAT:]PATH`, `--error-log [FORMAT:]PATH`, repeatable, with `{site}` for the site's folder name, such as `/var/log/dovy/{site}/access.log`), and a site names more in its `[log]` table, inside its own folder only (`logs/` is never served). Without an error log, errors go to standard error, which is the web server's error log under CGI and FastCGI. A file past `max_size` is rotated to `NAME.1`, keeping `keep` old files.
+
+  ```toml
+  [log]
+  access = "logs/access.log"            # or a list of files
+  error = ["logs/error.log"]
+  format = "combined"                   # combined, common or json
+  error_format = "text"                 # text or json
+  level = "info"                        # info keeps page.log lines; error only failures
+  max_size = "10mb"
+  keep = 5
+  ```
+- **Files.** Other files are served as they are, with their type, `ETag`, `Last-Modified`, `304 Not Modified` and `X-Content-Type-Options: nosniff`. `.dovy` sources, `site.toml`, `data/`, `private/`, `logs/`, `cgi-bin/` and every name starting with `.` are never served (`404`), and a path that would leave the site's folder is `404`.
 - **Modes.**
 
   | Command | Use |

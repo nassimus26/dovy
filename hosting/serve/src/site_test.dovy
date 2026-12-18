@@ -94,3 +94,46 @@ test "a site in a subfolder of the web root" {
     assert underBase("/demo/blog/", "/demo") == "/blog/"
     assert underBase("/demonstration", "/demo") == "/demonstration"
 }
+
+test "access and error logs, in the site's files and the server's" {
+    let dir = tempSite("logs")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[log]\naccess = \"logs/access.log\"\nerror = [\"logs/error.log\"]\nmax_size = 300\nkeep = 2\n")
+    _ = fs.writeText(fs.join(dir, "note.dovy"), "import page\npage.log(\"hello from the page\")\nprint(\"ok\")")
+    let serverLog = fs.join(dir, "server-{site}.json")
+    let site = Site.open(dir, SiteConfig(serverAccess = ["json:$serverLog"])).ok() ?? fail("open")
+    _ = site.handle(PageRequest("GET", "/hello", "n=1", [("user-agent", "test \"agent\"")], remote = "203.0.113.9"))
+    _ = site.handle(PageRequest("GET", "/note"))
+    _ = site.handle(PageRequest("GET", "/broken"))
+    let access = fs.readText(fs.join(dir, "logs/access.log")).ok() ?? ""
+    let lines = access.lines()
+    assert lines.count == 3
+    assert lines[0].startsWith("203.0.113.9 - - [")
+    assert lines[0].contains("\"GET /hello?n=1 HTTP/1.1\" 200 ")
+    assert lines[0].endsWith("\"-\" \"test \\\"agent\\\"\"")
+    assert lines[2].contains("\"GET /broken HTTP/1.1\" 500 ")
+    let json = fs.readText(serverLog.replace("{site}", siteFolderName(dir))).ok() ?? ""
+    // (Rotated at 300 bytes too: the last request is in the current file.)
+    assert json.contains("\"path\":\"/broken\",\"query\":\"\",\"status\":500")
+    let errors = fs.readText(fs.join(dir, "logs/error.log")).ok() ?? ""
+    assert errors.contains("[info] ") and errors.contains("note.dovy: hello from the page")
+    assert errors.contains("[error] ") and errors.contains("broken.dovy: not loaded: ")
+    // Logs are never served.
+    assert get(site, "/logs/access.log").status == 404
+    // Past 300 bytes the access log is rotated, two old files kept.
+    for _ in 0..<12 {
+        _ = get(site, "/hello")
+    }
+    assert fs.exists(fs.join(dir, "logs/access.log.1"))
+    assert fs.exists(fs.join(dir, "logs/access.log.2"))
+    assert not fs.exists(fs.join(dir, "logs/access.log.3"))
+    _ = fs.removeAll(dir)
+}
+
+test "a site's logs stay in its folder" {
+    let dir = tempSite("logpath")
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[log]\naccess = \"../../tmp/x.log\"\n")
+    assert Site.open(dir, SiteConfig()).ok() == null
+    _ = fs.writeText(fs.join(dir, "site.toml"), "[log]\naccess = \"/etc/x.log\"\n")
+    assert Site.open(dir, SiteConfig()).ok() == null
+    _ = fs.removeAll(dir)
+}

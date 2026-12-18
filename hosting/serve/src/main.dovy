@@ -19,6 +19,11 @@
 //   --connections N      connections answered at once (64)
 //   --max-body SIZE      request bodies (8mb)
 //   --debug              show a failing page's error to the visitor
+//
+// Logs, for every site, besides those its `site.toml` names (repeat the
+// option for more files; `{site}` is the site's folder name):
+//   --access-log [FORMAT:]PATH   requests: combined (default), common, json
+//   --error-log [FORMAT:]PATH    failures and page.log lines: text, json
 
 import fs
 import http
@@ -27,7 +32,7 @@ import json.{JsonValue}
 import os
 
 fun usage(): String =
-    "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--debug]"
+    "usage: dovy-serve [DIR] [--listen HOST:PORT | --fastcgi HOST:PORT | --cgi | --check] [--sites DIR] [--time 2s] [--memory 64mb] [--output 16mb] [--concurrency N] [--connections N] [--max-body 8mb] [--access-log [FORMAT:]PATH]... [--error-log [FORMAT:]PATH]... [--debug]"
 
 value BadOption(text: String) : Error {
     get message = text
@@ -194,6 +199,16 @@ fun main(args: List<String>): Result<Unit> {
             }
             "--connections" -> {
                 connections = v.toInt(10) ?? return Err(bad)
+            }
+            "--access-log"  -> {
+                var more = max.serverAccess
+                more.add(v)
+                max = max.copy(serverAccess = more)
+            }
+            "--error-log"   -> {
+                var more = max.serverErrors
+                more.add(v)
+                max = max.copy(serverErrors = more)
             }
             else            -> {
                 printError(usage())
