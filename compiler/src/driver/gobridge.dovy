@@ -364,6 +364,10 @@ internal fun addGoBindings(unit: BuildUnit): Result<Unit, String> {
         }
     }
     var env: Map<String, String?> = ["CGO_ENABLED": "1", "GOFLAGS": "-mod=mod"]
+    if unit.offline {
+        // Only Go's module cache: a module not in it fails the build.
+        env["GOPROXY"] = "off"
+    }
     env["GOTOOLCHAIN"] = if pinned == "" or pinned == "system" { "local" } else { "go${goStrip(pinned, "go")}" }
     var targetEnv = env
     targetEnv["GOOS"] = goos

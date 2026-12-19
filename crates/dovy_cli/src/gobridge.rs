@@ -311,6 +311,10 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     }
     let mut env: Vec<(&str, String)> = vec![("CGO_ENABLED", "1".into()), ("GOFLAGS", "-mod=mod".into())];
+    if crate::OFFLINE.get().copied().unwrap_or(false) {
+        // Only Go's module cache: a module not in it fails the build.
+        env.push(("GOPROXY", "off".into()));
+    }
     match pinned.as_deref() {
         Some("system") | None => env.push(("GOTOOLCHAIN", "local".into())),
         Some(v) => env.push(("GOTOOLCHAIN", format!("go{}", v.trim_start_matches("go")))),

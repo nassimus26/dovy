@@ -199,6 +199,77 @@ Go panic: Root(-4): negative
 5050
 ```
 
+## Functions, channels and buffers
+
+A Go function that takes a `func` takes a Dovy lambda, a Go channel with a direction is a Dovy `Channel`, and a `[]byte` that Go fills is written with `&`. Two more Go functions in the module show the first two:
+
+```go
+// file: shapes/go/geom/more.go
+package geom
+
+// Scale replaces the side of each shape by what f gives for it.
+func Scale(shapes []*Shape, f func(name string, side float64) float64) {
+	for _, s := range shapes {
+		s.Side = f(s.Name, s.Side)
+	}
+}
+
+// Sides sends the number of sides of each shape, then closes the channel.
+func Sides(shapes []*Shape) <-chan int {
+	ch := make(chan int)
+	go func() {
+		for _, s := range shapes {
+			ch <- s.Sides
+		}
+		close(ch)
+	}()
+	return ch
+}
+```
+
+```kotlin dovy
+// file: shapes/src/main.dovy
+import go "example.com/geom"
+import go "strings"
+import go "bytes"
+
+fun main() {
+    print(strings.Map({ c -> if c == 'o' { '0' } else { c } }, "go dovy go"))
+
+    let shapes: List<geom.Shape?> = [geom.NewShape("square", 4, 2.0), geom.NewShape("hexagon", 6, 1.0)]
+    let factor = 1.5
+    geom.Scale(shapes, { name, side -> if name == "square" { side * factor } else { side } })
+    print(shapes.map { it?.Side() ?? 0.0 })
+
+    var total = 0
+    for n in geom.Sides(shapes) {
+        total += n
+    }
+    print("$total sides")
+
+    var data = "hello, go".bytes()
+    let reader = bytes.NewReader(&data) ?? fail("no reader")
+    var buf = Bytes.zeros(5)
+    print(reader.Read(&buf))
+    print(buf.decodeUtf8() ?? "")
+}
+```
+
+```text
+shapes$ dovy run
+g0 d0vy g0
+[3, 1]
+10 sides
+Ok(5)
+hello
+```
+
+What happened:
+
+- `Scale` takes a `shared (String, f64) -> f64`: Go calls the lambda for each shape. It is `shared` because Go may call it from any goroutine, so it may capture `factor`, a `let`, but not a `var`. A lambda for a Go func whose last result is an `error` returns a `Result`, and `Err(golang.error("why"))` is the error Go gets.
+- `Sides` returns a `Channel<Int>`: a goroutine moves what Go sends into it, and closes it when Go closes its channel, which ends the `for`. A `Channel` passed where Go takes a `<-chan T` goes the other way.
+- `Read` takes `buf` as `inout Bytes`: Go writes into it, and the bytes come back to `buf`. Every `[]byte` parameter is written this way, `&data` too, since Go might change it.
+
 ## Modules from the internet
 
 A published module is added by a package path, at its newest version or the one after `@`:
@@ -226,6 +297,7 @@ go = "example.com/mathlib"
 
 - `import go "path"` binds a Go package; Go's standard library needs nothing more, other modules go in `[go-dependencies]` with `dovy add --go`.
 - Scalars, strings, byte slices, slices and maps are copied into Dovy types; every other Go value is a handle class, nullable where Go allows `nil`.
+- A Go `func` parameter takes a `shared` Dovy lambda, a directional Go channel is a `Channel<T>`, and a `[]byte` parameter is `inout Bytes` (`&buf`), which gets what Go wrote.
 - An `error` result is a `Result<T, golang.GoError>`; a panic fails the fiber.
 - Every Go package of a program shares one Go runtime, built into the executable.
 

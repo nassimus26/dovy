@@ -259,6 +259,64 @@ fun main() {
 <div class="code-card"><div class="code-out"><span class="prompt">shapes $ dovy run</span>
 Go panic: Root(-4): negative
 5050</div></div>
+<h2 id="functions-channels-and-buffers">Functions, channels and buffers</h2>
+<p>A Go function that takes a <code>func</code> takes a Dovy lambda, a Go channel with a direction is a Dovy <code>Channel</code>, and a <code>[]byte</code> that Go fills is written with <code>&amp;</code>. Two more Go functions in the module show the first two:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shapes/go/geom/more.go</em></div><pre><code class="go">package geom
+
+// Scale replaces the side of each shape by what f gives for it.
+func Scale(shapes []*Shape, f func(name string, side float64) float64) {
+	for _, s := range shapes {
+		s.Side = f(s.Name, s.Side)
+	}
+}
+
+// Sides sends the number of sides of each shape, then closes the channel.
+func Sides(shapes []*Shape) &lt;-chan int {
+	ch := make(chan int)
+	go func() {
+		for _, s := range shapes {
+			ch &lt;- s.Sides
+		}
+		close(ch)
+	}()
+	return ch
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>shapes/src/main.dovy</em></div><pre><code class="dovy">import go "example.com/geom"
+import go "strings"
+import go "bytes"
+
+fun main() {
+    print(strings.Map({ c -&gt; if c == 'o' { '0' } else { c } }, "go dovy go"))
+
+    let shapes: List&lt;geom.Shape?&gt; = [geom.NewShape("square", 4, 2.0), geom.NewShape("hexagon", 6, 1.0)]
+    let factor = 1.5
+    geom.Scale(shapes, { name, side -&gt; if name == "square" { side * factor } else { side } })
+    print(shapes.map { it?.Side() ?? 0.0 })
+
+    var total = 0
+    for n in geom.Sides(shapes) {
+        total += n
+    }
+    print("$total sides")
+
+    var data = "hello, go".bytes()
+    let reader = bytes.NewReader(&amp;data) ?? fail("no reader")
+    var buf = Bytes.zeros(5)
+    print(reader.Read(&amp;buf))
+    print(buf.decodeUtf8() ?? "")
+}</code></pre></div>
+<div class="code-card"><div class="code-out"><span class="prompt">shapes $ dovy run</span>
+g0 d0vy g0
+[3, 1]
+10 sides
+Ok(5)
+hello</div></div>
+<p>What happened:</p>
+<ul>
+<li><code>Scale</code> takes a <code>shared (String, f64) -&gt; f64</code>: Go calls the lambda for each shape. It is <code>shared</code> because Go may call it from any goroutine, so it may capture <code>factor</code>, a <code>let</code>, but not a <code>var</code>. A lambda for a Go func whose last result is an <code>error</code> returns a <code>Result</code>, and <code>Err(golang.error("why"))</code> is the error Go gets.</li>
+<li><code>Sides</code> returns a <code>Channel&lt;Int&gt;</code>: a goroutine moves what Go sends into it, and closes it when Go closes its channel, which ends the <code>for</code>. A <code>Channel</code> passed where Go takes a <code>&lt;-chan T</code> goes the other way.</li>
+<li><code>Read</code> takes <code>buf</code> as <code>inout Bytes</code>: Go writes into it, and the bytes come back to <code>buf</code>. Every <code>[]byte</code> parameter is written this way, <code>&amp;data</code> too, since Go might change it.</li>
+</ul>
 <h2 id="modules-from-the-internet">Modules from the internet</h2>
 <p>A published module is added by a package path, at its newest version or the one after <code>@</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add --go github.com/google/uuid
@@ -274,6 +332,7 @@ go = "example.com/mathlib"</code></pre></div>
 <ul>
 <li><code>import go "path"</code> binds a Go package; Go's standard library needs nothing more, other modules go in <code>[go-dependencies]</code> with <code>dovy add --go</code>.</li>
 <li>Scalars, strings, byte slices, slices and maps are copied into Dovy types; every other Go value is a handle class, nullable where Go allows <code>nil</code>.</li>
+<li>A Go <code>func</code> parameter takes a <code>shared</code> Dovy lambda, a directional Go channel is a <code>Channel&lt;T&gt;</code>, and a <code>[]byte</code> parameter is <code>inout Bytes</code> (<code>&amp;buf</code>), which gets what Go wrote.</li>
 <li>An <code>error</code> result is a <code>Result&lt;T, golang.GoError&gt;</code>; a panic fails the fiber.</li>
 <li>Every Go package of a program shares one Go runtime, built into the executable.</li>
 </ul>
@@ -288,6 +347,7 @@ go = "example.com/mathlib"</code></pre></div>
 <li><a href="#gos-standard-library">Go's standard library</a></li>
 <li><a href="#a-go-module-of-your-own">A Go module of your own</a></li>
 <li><a href="#panics-and-fibers">Panics and fibers</a></li>
+<li><a href="#functions-channels-and-buffers">Functions, channels and buffers</a></li>
 <li><a href="#modules-from-the-internet">Modules from the internet</a></li>
 <li><a href="#dovy-from-go">Dovy from Go</a></li>
 <li><a href="#what-to-remember">What to remember</a></li>

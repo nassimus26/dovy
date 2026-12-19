@@ -373,6 +373,7 @@ for job in jobs {              // ends when the channel is closed and empty
 | `receive()` | `T?`; parks while empty; null once closed and empty |
 | `trySend(x)` / `tryReceive()` | Never park |
 | `close()` | No more sends; pending items can still be received |
+| `capacity` | How many items it holds before `send` parks; 0 for a rendezvous |
 
 `Channel<T>(capacity = 0)` is a rendezvous: each `send` waits for a `receive`.
 

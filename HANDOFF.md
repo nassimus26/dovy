@@ -1602,11 +1602,36 @@ that compares their dumps.
    Go turns nil dereferences into panics. Tests: `selfhost_go` (skips
    without `go`; the cloud container has Go 1.24.7) and the tutorial
    `tutorials/15-calling-go.md` (skipped by `tutorials.rs` without Go or
-   on MSVC). Left: Dovy closures as Go func values; generic functions and
-   types; channels as Dovy channels; `[]byte` parameters Go writes into
-   (they are copies, so `Reader.Read` fills a copy); `--offline` and
-   `dovy vendor` (GOPROXY=off, GOFLAGS=-mod=vendor); `[[foreign]]`
-   entries in `dovy.lock` instead of `dovy-go.sum`; cross builds are
+   on MSVC). 19 Dec (generator `dovy-gobridge 2`): Dovy lambdas as Go
+   `func` parameters (`shared (A) -> R`, `Result<R, golang.GoError>` for a
+   trailing `error`): `std/golang` keeps them in a `Callbacks` registry
+   under a number; Go calls `dispatch` through a C function pointer set
+   by `dovygo_set_dispatch` (C side in the generated `dovycb.go`), a
+   Dovy failure comes back as a Go panic `Dovy failure: ...`, and a Go
+   finalizer lists the number as dead for the next `register` to forget.
+   Directional channels are `Channel<T>` (elements: scalars, String,
+   Bytes, `struct{}` as Unit): goroutines in `dovyrt.go` (`dovyPumpIn`,
+   `dovyPumpOut`) move values through registered channel ends (op 0
+   send/receive, op 2 the goroutine ended); the runtime counts them
+   (`dovy_rt_external`, fiber.rs `EXTERNAL`) so a fiber waiting on such
+   a channel is not reported as a deadlock. `Channel` got `pub let
+   capacity` (prelude) for the Go channel's buffer. `[]byte` parameters
+   are `inout Bytes` (Go works on a copy, copied back after the call,
+   also on error). `--offline` sets `GOPROXY=off` (both compilers;
+   `BuildUnit.offline` in dovyc). Tests: `selfhost_go`
+   `both_compilers_pass_closures_channels_and_buffers`,
+   `both_compilers_build_go_offline`; tutorial section "Functions,
+   channels and buffers". Caveat found: the main fiber cannot be stolen
+   (it runs on its thread's own stack), so while `main` is inside a Go
+   call that waits on a Dovy channel, a producer fiber that `main` made
+   ready on the same carrier waits; spec 15.11 says to feed the channel
+   from an `async` and call Go from `main`. Left: generic functions and
+   types; bidirectional channels and channels of handles (handle classes
+   are not shareable), Go funcs returned to Dovy, nil func arguments,
+   func types with lists or maps; `dovy vendor` for Go (`go mod vendor
+   -o vendor/go` from the bridge's go.mod, then `-mod=vendor` with the
+   vendor directory copied into the bridge); `[[foreign]]` entries in
+   `dovy.lock` instead of `dovy-go.sum`; cross builds are
    wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
    (link.exe cannot link Go's c-archive); dependency projects' Go modules
    are found by walking up to the nearest `dovy.toml`.
