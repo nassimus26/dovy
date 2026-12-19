@@ -63,87 +63,87 @@ and user interfaces.
 00:01:02.660 --> 00:01:04.630
 Dovy-UI runs on desktop,
 
-00:01:03.200 --> 00:01:06.950
-Its tests drive the real app
-like a person: click, type, scroll.
-
 00:01:04.630 --> 00:01:06.710
 mobile, and the web.
 
-00:01:07.410 --> 00:01:15.744
+00:01:07.083 --> 00:01:11.516
+Its tests drive the real app like a person:
+they click, type and scroll.
+
+00:01:12.243 --> 00:01:20.577
 Web services with every protocol: REST,
 GraphQL, gRPC, WebSockets, and generated
 OpenAPI docs.
 
-00:01:16.994 --> 00:01:23.601
+00:01:21.827 --> 00:01:28.434
 Its database, cache, and event streaming
 are written in Dovy too, and all three run
 as distributed clusters.
 
-00:01:24.851 --> 00:01:35.254
+00:01:29.684 --> 00:01:40.087
 Dovy-DB holds every kind of data: tables,
 documents, key-value, vectors, places,
 graphs and time series, with ACID
 transactions, even across nodes.
 
-00:01:36.504 --> 00:01:40.443
+00:01:41.337 --> 00:01:45.276
 Dovy keeps data in sync across several
 independent databases.
 
-00:01:41.693 --> 00:01:46.064
+00:01:46.526 --> 00:01:50.897
 The owner decides which databases receive
 a table, in one annotation.
 
-00:01:47.314 --> 00:01:52.636
+00:01:52.147 --> 00:01:57.469
 Not only tables: any query, with joins and
 totals, stays in sync, like a live view.
 
-00:01:53.886 --> 00:01:56.770
+00:01:58.719 --> 00:02:01.603
 Each database keeps its own copy, always
 in sync.
 
-00:01:58.020 --> 00:02:01.268
+00:02:02.853 --> 00:02:06.101
 And a generated map you can zoom and
 explore shows it all.
 
-00:02:04.018 --> 00:02:09.771
+00:02:08.851 --> 00:02:14.604
 Dovy and all it builds are one static
 file, even on Alpine, the smallest Linux
 image.
 
-00:02:11.021 --> 00:02:22.263
+00:02:15.854 --> 00:02:27.096
 No virtual machine to install. It answers
 in nine milliseconds, where Java takes two
 hundred thirty, which makes it suitable
 for serverless functions, such as AWS
 Lambda.
 
-00:02:23.513 --> 00:02:28.307
+00:02:28.346 --> 00:02:33.140
 The exact same language also runs as
 scripts: checked, sandboxed, and limited.
 
-00:02:29.557 --> 00:02:36.799
+00:02:34.390 --> 00:02:41.632
 Web pages on PHP hosting, without the
 usual hacks: uploads never run, and pages
 cannot run commands.
 
-00:02:38.049 --> 00:02:40.784
+00:02:42.882 --> 00:02:45.617
 Dovy's cryptography is already
 post-quantum.
 
-00:02:42.034 --> 00:02:47.132
+00:02:46.867 --> 00:02:51.965
 Extensive documentation: many tutorials,
 guides, and a full specification.
 
-00:02:48.382 --> 00:02:52.603
+00:02:53.215 --> 00:02:57.436
 Open to contributions. Join the community
 on dovy.cc.
 
-00:02:53.653 --> 00:02:55.680
+00:02:58.486 --> 00:03:00.513
 Readable code. Native speed.
 
-00:02:55.903 --> 00:02:57.107
+00:03:00.736 --> 00:03:01.940
 Large ecosystem.
 
-00:02:57.880 --> 00:02:59.103
+00:03:02.713 --> 00:03:03.936
 Try Dovy.
