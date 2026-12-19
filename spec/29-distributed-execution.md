@@ -388,6 +388,9 @@ Training across machines:
 - `ml.cluster.DataParallel` trains one model on every node's share of the batch. It survives a lost node, takes in new nodes, and saves and resumes on any number of nodes.
 - The workers keep a replica of the run (parameters, buffers, optimizer state) and add their gradients up between themselves: a reduce-scatter, where each worker sums one span of every share's gradients in row order, then an all-gather, after which each worker steps its replica with an optimizer rebuilt from `optimizer.recipe()`. No gradient reaches the caller; `trainer.pull()` (and `save`) brings the caller's model up to date, and a node that joins fetches the replica from one that has it. An optimizer without a recipe, or `allReduce = false`, gathers the gradients on the caller instead.
 - Buffers come back from the workers averaged by rows: BatchNorm's running mean is the one a model on the whole batch keeps, its running variance the mean of the shares'.
+- `ml.cluster.SyncBatchNorm2d` normalizes by the statistics of the whole batch: the workers of a step exchange their partial sums node to node in the forward and the backward pass, so a step matches one model with `BatchNorm2d` on the whole batch, running statistics included. Outside such a step it is `BatchNorm2d`. Because the shares meet, a node lost in any phase makes the whole step run again on the nodes left.
+- `trainer.stepLoaded(batch, rows)` has the workers load their own rows: each job names its rows (`job.rows`), and the block passes a named loading function to `runJob(model, job, loss, data = load)`, so no row crosses machines from the caller.
+- `trainer.onPhase` is called between the phases of a step (`"reduce"`, `"apply"`), where tests of a simulated cluster lose nodes.
 
 Sharded tensors (`on.mesh(nodes, perNode)`):
 
@@ -401,7 +404,6 @@ Sharded tensors (`on.mesh(nodes, perNode)`):
 
 Not yet:
 
-- BatchNorm statistics synchronized across workers during the forward pass (SyncBatchNorm): each worker normalizes by its own rows.
 - GPU devices, vendor collective libraries and RDMA.
 - Automatic sharding for tensor code outside a plan or an `@AutoShard` function.
 
