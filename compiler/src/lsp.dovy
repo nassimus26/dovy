@@ -20,7 +20,7 @@
 
 import configfiles
 import configfiles.{Meta, Severity, formatOf, isConfigFile, projectFiles}
-import driver.{loadUnit, unitLayout, findRoot, restd, BuildUnit, SourceFile, shownOf}
+import driver.{TOOLCHAIN_VERSION, loadUnit, unitLayout, findRoot, restd, BuildUnit, SourceFile, shownOf}
 import fs
 import fs.File
 import json
@@ -39,7 +39,7 @@ const REQUEST_FAILED: Int = -32803
 
 // The version `serverInfo` gives, and the directory of the library's
 // sources written out for the editor.
-internal const VERSION: String = "0.2.0"
+internal const VERSION: String = TOOLCHAIN_VERSION
 
 // An answer to a request, or why it failed.
 internal value Reply(
