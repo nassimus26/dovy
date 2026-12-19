@@ -201,27 +201,35 @@ it, in one annotation, with their
 credentials in its config.
 
 40
-00:03:11,267 --> 00:03:18,005
+00:03:11,267 --> 00:03:23,736
+And it is not limited to tables. The owner
+can publish any query, with joins,
+filters, computed columns and totals, and
+each copy stays in sync, like a live view
+kept in another database.
+
+41
+00:03:24,986 --> 00:03:31,724
 Each receiving database keeps its own
 copy, and Dovy keeps every copy in sync,
 through crashes and restores.
 
-41
-00:03:19,255 --> 00:03:25,241
+42
+00:03:32,974 --> 00:03:38,960
 And dovy doc draws the map: which database
 publishes what, to whom, and where each
 copy lives.
 
-42
-00:03:28,291 --> 00:03:41,696
+43
+00:03:42,010 --> 00:03:55,415
 Dovy and every program it builds are one
 static file. They run on Alpine, the
 smallest Linux image, or in a completely
 empty container. Dovy-DB, Dovy-Cache and
 Dovy-Stream run the same way.
 
-43
-00:03:42,946 --> 00:04:10,642
+44
+00:03:56,665 --> 00:04:24,361
 There is no virtual machine and no runtime
 to install. A small Dovy web service ships
 as a twelve megabyte file, against
@@ -235,8 +243,8 @@ native image too, which makes it suitable
 for serverless functions, such as AWS
 Lambda.
 
-44
-00:04:11,892 --> 00:04:25,984
+45
+00:04:25,611 --> 00:04:39,702
 The exact same language, compiled or
 scripted: no second language to learn. Any
 Dovy program can load the rules and
@@ -244,8 +252,8 @@ extensions its users write, checked before
 they run, sandboxed, and limited in time
 and memory.
 
-45
-00:04:27,234 --> 00:04:44,303
+46
+00:04:40,952 --> 00:04:58,022
 On the shared hosting that runs PHP, Dovy
 pages sit next to your HTML. The usual
 ways sites get hacked simply do not work:
@@ -253,60 +261,60 @@ the engine cannot corrupt memory, uploaded
 files never run, and pages cannot run
 commands. dovy.cc runs this way.
 
-46
-00:04:45,553 --> 00:04:54,407
+47
+00:04:59,272 --> 00:05:08,126
 Dovy's cryptography is already
 post-quantum: ML-KEM and ML-DSA, and TLS
 prefers the post-quantum hybrid by
 default.
 
-47
-00:04:55,307 --> 00:05:01,365
+48
+00:05:09,026 --> 00:05:15,084
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
-48
-00:05:02,057 --> 00:05:08,324
+49
+00:05:15,776 --> 00:05:22,043
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
-49
-00:05:09,182 --> 00:05:14,592
+50
+00:05:22,901 --> 00:05:28,311
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
-50
-00:05:15,124 --> 00:05:17,341
+51
+00:05:28,843 --> 00:05:31,060
 AI can write the next thousand lines.
 
-51
-00:05:17,721 --> 00:05:19,703
+52
+00:05:31,440 --> 00:05:33,422
 Your team still owns every one of them.
 
-52
-00:05:20,441 --> 00:05:31,856
+53
+00:05:34,160 --> 00:05:45,575
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
-53
-00:05:33,106 --> 00:05:41,295
+54
+00:05:46,825 --> 00:05:55,014
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
-54
-00:05:42,362 --> 00:05:44,388
+55
+00:05:56,081 --> 00:05:58,107
 Readable code. Native speed.
 
-55
-00:05:44,595 --> 00:05:45,799
+56
+00:05:58,314 --> 00:05:59,518
 Large ecosystem.
 
-56
-00:05:46,588 --> 00:05:47,568
+57
+00:06:00,307 --> 00:06:01,287
 Try Dovy.
 
