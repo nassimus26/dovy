@@ -4,8 +4,15 @@ A PHP site on shared hosting can become a Dovy site on the same hosting, page by
 
 ## Convert the site
 
-```text
+Migrating an existing PHP site to Dovy is simple and straightforward: **you only need one command**:
+
+```bash
 $ dovy-serve --from-php site
+```
+
+This runs cleanly in a single step with the following result:
+
+```text
 wrote inc/_header.dhtml
 wrote inc/lib.dovy
 wrote index.dhtml
@@ -83,7 +90,8 @@ and `inc/_header.dhtml`:
 
 Every `{{ }}` escapes, so `htmlspecialchars` disappears, and so does every place it was forgotten: a PHP `<?= $x ?>` without it becomes `{{ x }}` too. Where a page really echoed HTML it built itself, the converted page shows the tags as text; write `{{{ x }}}` there.
 
-## What it translates
+<details class="vs-more">
+<summary>What it translates</summary>
 
 | PHP | Dovy page |
 |---|---|
@@ -111,6 +119,8 @@ Every `{{ }}` escapes, so `htmlspecialchars` disappears, and so does every place
 | `beginTransaction`, `commit`, `rollBack` | `db.begin()`, `db.commit()`, `db.rollback()` |
 
 PHP is looser than Dovy in a few places, and the converter writes small helpers into a page that needs them: `truthy(v)` where a condition is not a comparison (PHP counts `null`, `0`, `""`, `"0"` and an empty array as false), `valuesOf` and `entriesOf` for a `foreach` over an array the converter cannot tell is a list or a map. A whole number that computed amounts are added to (`$total = 0; $total += $price;`) starts as `0.0`, and whole numbers in an array next to fractions become fractions, because Dovy adds an `Int` to an `f64` only when told to; a whole `f64` still prints as `3`.
+
+</details>
 
 ## What needs you
 

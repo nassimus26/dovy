@@ -40,6 +40,7 @@ enum Block {
     Table(Vec<Vec<String>>),
     Code { lang: String, body: String },
     Rule,
+    Details(String, Vec<Block>),
 }
 
 /// The text of a numbered list item, `1. text`.
@@ -145,6 +146,32 @@ fn parse(md: &str) -> Vec<Block> {
                 i += 1;
             }
             out.push(Block::Numbered(items));
+            continue;
+        }
+        if line.starts_with("<details") {
+            let mut details_lines = Vec::new();
+            let mut summary = String::new();
+            i += 1;
+            while i < lines.len() && !lines[i].contains("</details>") {
+                let l = lines[i];
+                if l.contains("<summary>") && l.contains("</summary>") {
+                    let start = l.find("<summary>").unwrap() + 9;
+                    let end = l.find("</summary>").unwrap();
+                    summary = l[start..end].to_string();
+                } else if let Some(s) = l.strip_prefix("<summary>") {
+                    if let Some(sum) = s.strip_suffix("</summary>") {
+                        summary = sum.to_string();
+                    } else {
+                        summary = s.to_string();
+                    }
+                } else {
+                    details_lines.push(l);
+                }
+                i += 1;
+            }
+            i += 1; // skip </details>
+            let inner_md = details_lines.join("\n");
+            out.push(Block::Details(summary, parse(&inner_md)));
             continue;
         }
         if line.starts_with('>') {
@@ -301,6 +328,7 @@ fn words(b: &Block) -> usize {
         Block::Table(rows) => rows.iter().flatten().map(|c| c.split_whitespace().count()).sum(),
         Block::Code { body, .. } => body.lines().count() * 4,
         Block::Rule => 0,
+        Block::Details(s, inner) => s.split_whitespace().count() + inner.iter().map(words).sum::<usize>(),
     }
 }
 
@@ -533,6 +561,13 @@ fn render(blocks: &[Block], dir: &str) -> String {
                 out.push_str(&format!("<p{class}>{}</p>\n", inline(text, dir)));
             }
             Block::Quote(inner) => out.push_str(&format!("<div class=\"note\">{}</div>\n", render(inner, dir))),
+            Block::Details(summary, inner) => {
+                out.push_str(&format!(
+                    "<details class=\"vs-more\"><summary>{}</summary>\n{}</details>\n",
+                    inline(summary, dir),
+                    render(inner, dir)
+                ));
+            }
             Block::List(items) | Block::Numbered(items) => {
                 let tag = if matches!(&blocks[i], Block::Numbered(_)) { "ol" } else { "ul" };
                 out.push_str(&format!("<{tag}>\n"));

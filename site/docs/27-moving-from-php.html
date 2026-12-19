@@ -127,8 +127,10 @@
 <p class="hero-lead">A PHP site on shared hosting can become a Dovy site on the same hosting, page by page: Dovy pages sit in the same folder, answer the same addresses, keep their visitors' sessions in files, send mail and query the same MySQL database. What changes is what can go wrong: a Dovy page runs in a sandbox, cannot be tricked into running a visitor's SQL, never has its source sent to a browser, and is checked before it runs. <a href="https://dovy.cc/dovy-vs-php.html">Dovy instead of PHP</a> explains why; this page is how.</p>
 </header>
 <h2 id="convert-the-site">Convert the site</h2>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy-serve --from-php site
-wrote inc/_header.dhtml
+<p>Migrating an existing PHP site to Dovy is simple and straightforward: <strong>you only need one command</strong>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">$ dovy-serve --from-php site</code></pre></div>
+<p>This runs cleanly in a single step with the following result:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">wrote inc/_header.dhtml
 wrote inc/lib.dovy
 wrote index.dhtml
 wrote login.dhtml
@@ -186,7 +188,7 @@ var stmt_rows = db.query("SELECT author, body FROM messages ORDER BY id DESC LIM
 &lt;head&gt;&lt;title&gt;{{ title }}&lt;/title&gt;&lt;/head&gt;
 &lt;body&gt;</code></pre></div>
 <p>Every <code>{{ }}</code> escapes, so <code>htmlspecialchars</code> disappears, and so does every place it was forgotten: a PHP <code>&lt;?= $x ?&gt;</code> without it becomes <code>{{ x }}</code> too. Where a page really echoed HTML it built itself, the converted page shows the tags as text; write <code>{{{ x }}}</code> there.</p>
-<h2 id="what-it-translates">What it translates</h2>
+<details class="vs-more"><summary>What it translates</summary>
 <div class="table"><table>
 <tr><th>PHP</th><th>Dovy page</th></tr>
 <tr><td>HTML around <code>&lt;?php ?&gt;</code>, <code>&lt;?= $x ?&gt;</code>, <code>echo</code>, <code>print</code>, <code>printf</code></td><td>The HTML as it is, <code>{{ x }}</code> (escaped), and <code>page.write(...)</code> inside code</td></tr>
@@ -213,6 +215,7 @@ var stmt_rows = db.query("SELECT author, body FROM messages ORDER BY id DESC LIM
 <tr><td><code>beginTransaction</code>, <code>commit</code>, <code>rollBack</code></td><td><code>db.begin()</code>, <code>db.commit()</code>, <code>db.rollback()</code></td></tr>
 </table></div>
 <p>PHP is looser than Dovy in a few places, and the converter writes small helpers into a page that needs them: <code>truthy(v)</code> where a condition is not a comparison (PHP counts <code>null</code>, <code>0</code>, <code>""</code>, <code>"0"</code> and an empty array as false), <code>valuesOf</code> and <code>entriesOf</code> for a <code>foreach</code> over an array the converter cannot tell is a list or a map. A whole number that computed amounts are added to (<code>$total = 0; $total += $price;</code>) starts as <code>0.0</code>, and whole numbers in an array next to fractions become fractions, because Dovy adds an <code>Int</code> to an <code>f64</code> only when told to; a whole <code>f64</code> still prints as <code>3</code>.</p>
+</details>
 <h2 id="what-needs-you">What needs you</h2>
 <ul>
 <li><strong>Variables shared with an included file of functions.</strong> A template part sees the page's variables as PHP's include did. An included file that declares functions becomes a function instead, which takes the variables it reads as named parameters (<code>include_inc_lib(title = title)</code>); a variable it changes stays changed only inside it: return what the page needs instead.</li>
@@ -251,7 +254,6 @@ write = ["data", "uploads"]        # folders pages may write</code></pre></div>
 <p>On this page</p>
 <ul>
 <li><a href="#convert-the-site">Convert the site</a></li>
-<li><a href="#what-it-translates">What it translates</a></li>
 <li><a href="#what-needs-you">What needs you</a></li>
 <li><a href="#settings">Settings</a></li>
 <li><a href="#put-it-online">Put it online</a></li>
