@@ -33,8 +33,11 @@ test "an ambient value reaches the components below, and a change reruns its rea
     expect(screen.find(byText("12 km"))).toFindOne()
 }
 
-test "an ambient with no provider fails, naming the component" {
-    let r = catchFailure { render { Distance(5) } }
+// Content given as a value is out of the compiler's sight (30.11), so
+// the read fails at run time instead.
+test "an ambient with no provider the compiler can see fails, naming the component" {
+    let content: () -> Unit = { Distance(5) }
+    let r = catchFailure { render(content = content) }
     let message = match r {
         Ok(_)  -> ""
         Err(f) -> f.message

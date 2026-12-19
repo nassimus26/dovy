@@ -110,6 +110,29 @@ internal fun sameArgs<A>(sc: Scope, args: A): Bool {
 /// the wrapping that gives a component of the program its own scope.
 pub annotation Component on Function
 
+// What the compiler checks of components (30.11), matched by name: the
+// marks below tell it which functions read, provide and end ambient
+// values, and which modifiers place a child in which parents.
+
+/// Marks `ambient<T>()`: a component that reads a `T` requires it, and so
+/// does each caller, up to a `provide` of a `T` or a root.
+pub annotation AmbientRead on Function
+/// Marks `provide(value) { }`: its content has a value of the type given.
+pub annotation AmbientProvide on Function
+/// Marks a parameter whose lambda builds a window: every ambient value its
+/// content requires must be provided inside it, or it does not compile.
+pub annotation AmbientRoot on Parameter
+/// Marks a type every window provides, such as `Theme`: reading it needs
+/// no `provide`.
+pub annotation AmbientDefault on Type
+/// Marks a modifier that places a child in its parent: it compiles only in
+/// the `modifier` of a component inside one of the components named,
+/// separated by spaces, when that parent is a `@Container`.
+pub annotation ChildOf(parents: String) on Function
+/// Marks a component that lays out its children itself, so a child
+/// modifier of another parent is an error inside it.
+pub annotation Container on Function
+
 pub annotation View on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->
         let w =

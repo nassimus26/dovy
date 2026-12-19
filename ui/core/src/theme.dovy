@@ -22,6 +22,8 @@ pub value Palette(
 ) {}
 
 /// A theme: colours, the sizes of the type scale and the spacing unit.
+/// Every window provides one.
+@AmbientDefault
 pub value Theme(
     palette: Palette,
     body: f32 = 14,
@@ -109,6 +111,7 @@ internal fun ambientName<T>(): String {
 /// Provides `value` to everything `content` builds, which reads it with
 /// `ambient<T>()`. When the value changes, the components that read it
 /// run again.
+@AmbientProvide
 pub fun provide<T>(value: T, content: () -> Unit) {
     comptime if T.name == "" {
         fail("a type without a name")
@@ -123,9 +126,11 @@ pub fun provide<T>(value: T, content: () -> Unit) {
     w.ambients = saved
 }
 
-/// The value of `T` provided above this component. Without a provider it
-/// fails, naming the component (the compiler's check of 30.2 comes with
-/// the `@View` pass).
+/// The value of `T` provided above this component. The compiler checks
+/// that each read has a provider above it on every path from a window
+/// (30.11); one it cannot see, such as content passed as a value, fails
+/// here, naming the component.
+@AmbientRead
 pub fun ambient<T>(): T {
     comptime if T.name == "" {
         fail("a type without a name")

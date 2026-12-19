@@ -174,6 +174,7 @@ internal fun line(
 
 /// Children side by side; arrows Left and Right move focus along it.
 @Component
+@Container
 pub fun Row(
     gap: Dp = 0.dp,
     align: Align = Align.Start,
@@ -186,6 +187,7 @@ pub fun Row(
 
 /// Children one under the other; arrows Up and Down move focus along it.
 @Component
+@Container
 pub fun Column(
     gap: Dp = 0.dp,
     align: Align = Align.Start,
@@ -198,6 +200,7 @@ pub fun Column(
 
 /// Children on top of each other, the last on top.
 @Component
+@Container
 pub fun Stack(
     align: Align = Align.Start,
     modifier: Modifier = Modifier.NONE,
@@ -209,6 +212,7 @@ pub fun Stack(
 
 /// Children left to right, wrapping into lines.
 @Component
+@Container
 pub fun Flow(
     gap: Dp = 0.dp,
     modifier: Modifier = Modifier.NONE,
@@ -220,6 +224,7 @@ pub fun Flow(
 
 /// A container with no layout of its own: its children are stacked.
 @Component
+@Container
 pub fun Box(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0, content: () -> Unit) {
     line(K_BOX, 0.dp, Align.Start, modifier, site, content)
 }
@@ -227,6 +232,7 @@ pub fun Box(modifier: Modifier = Modifier.NONE, @CallSite site: Int = 0, content
 /// Children in columns of fixed, fraction or automatic size; arrows move
 /// focus by row and column.
 @Component
+@Container
 pub fun Grid(
     columns: List<Track>,
     gap: Dp = 0.dp,
@@ -252,6 +258,7 @@ pub fun Grid(
 
 /// Content larger than the space given, scrolled.
 @Component
+@Container
 pub fun Scroll(
     vertical: Bool = true,
     modifier: Modifier = Modifier.NONE,

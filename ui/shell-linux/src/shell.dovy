@@ -7,7 +7,7 @@
 // is drawn by the reference rasterizer and put on the screen. The GPU
 // renderer comes next (design 11).
 
-import ui.{Window, InputEvent, Key, KeyMods}
+import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot}
 import os
 import time.{Instant}
 
@@ -382,7 +382,7 @@ pub fun openWindow(
     height: Int = 600,
     scale: f32 = 0,
     backend: Backend = Backend.Auto,
-    content: () -> Unit,
+    @AmbientRoot content: () -> Unit,
 ): Result<AppWindow, ShellError> {
     let ui = Window(title, content)
     ui.width = f32(width)
@@ -495,7 +495,7 @@ pub fun run(
     title: String,
     width: Int = 800,
     height: Int = 600,
-    content: () -> Unit,
+    @AmbientRoot content: () -> Unit,
 ): Result<Unit, ShellError> {
     let app = openWindow(title, width, height, content = content)?
     app.run()

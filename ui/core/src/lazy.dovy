@@ -12,6 +12,7 @@
 /// for good; `label` lets `find(byLabel(...))` reach items that are not
 /// built, from the data alone.
 @Component
+@Container
 pub fun LazyColumn<T, K: Hash>(
     items: List<T>,
     key: (T) -> K,
@@ -27,6 +28,7 @@ pub fun LazyColumn<T, K: Hash>(
 
 /// A horizontal list that builds only what is seen.
 @Component
+@Container
 pub fun LazyRow<T, K: Hash>(
     items: List<T>,
     key: (T) -> K,
@@ -44,6 +46,7 @@ pub fun LazyRow<T, K: Hash>(
 /// the rows on screen. It is a `Role.Grid`: `cell(row, column)` reaches
 /// any cell, built or not.
 @Component
+@Container
 pub fun LazyGrid<T, K: Hash>(
     items: List<T>,
     columns: Int,

@@ -110,7 +110,9 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
     pub static fun fillWidth(): Modifier = Modifier([ModItem.FillWidth])
     pub static fun fillHeight(): Modifier = Modifier([ModItem.FillHeight])
     pub static fun fill(): Modifier = Modifier([ModItem.FillWidth, ModItem.FillHeight])
-    /// A share of the space left in a `Row` or `Column`.
+    /// A share of the space left in a `Row` or `Column`; in any other
+    /// container it does not compile (30.11).
+    @ChildOf("Row Column")
     pub static fun weight(v: f32): Modifier = Modifier([ModItem.Weight(v)])
     pub static fun background(c: Color): Modifier = Modifier([ModItem.Background(c)])
     /// A name that `byId` finds, unique in its window.
@@ -131,9 +133,11 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
     /// the window out again before anything is drawn (30.10).
     pub static fun onLayout(f: (Rect) -> Unit): Modifier = Modifier([ModItem.OnLayout(f)])
     /// The tracks a child of a `Grid` covers.
+    @ChildOf("Grid")
     pub static fun span(columns: Int = 1, rows: Int = 1): Modifier =
         Modifier([ModItem.Span(columns, rows)])
     /// The cell a child of a `Grid` starts in (indices from 0).
+    @ChildOf("Grid")
     pub static fun cellAt(row: Int, column: Int): Modifier = Modifier([ModItem.GridAt(row, column)])
 
     /// Rounds the corners of the background, border and shadow.

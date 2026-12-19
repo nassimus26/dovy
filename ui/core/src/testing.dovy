@@ -143,7 +143,7 @@ pub fun render(
     width: f32 = 800,
     height: f32 = 600,
     rtl: Bool = false,
-    content: () -> Unit,
+    @AmbientRoot content: () -> Unit,
 ): Screen {
     let w = Window("test", content)
     w.width = width

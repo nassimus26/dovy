@@ -7,7 +7,7 @@
 // `SetDIBitsToDevice`. Direct3D comes with the GPU renderer (design 11).
 
 @When(os = "windows")
-import ui.{Window, InputEvent, Key, KeyMods}
+import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot}
 @When(os = "windows")
 import os
 @When(os = "windows")
@@ -455,7 +455,7 @@ pub fun openWindow(
     width: Int = 800,
     height: Int = 600,
     scale: f32 = 0,
-    content: () -> Unit,
+    @AmbientRoot content: () -> Unit,
 ): Result<AppWindow, ShellError> {
     let ui = Window(title, content)
     ui.width = f32(width)
@@ -510,7 +510,7 @@ pub fun run(
     title: String,
     width: Int = 800,
     height: Int = 600,
-    content: () -> Unit,
+    @AmbientRoot content: () -> Unit,
 ): Result<Unit, ShellError> {
     let app = openWindow(title, width, height, content = content)?
     app.run()
