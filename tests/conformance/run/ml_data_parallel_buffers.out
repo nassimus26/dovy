@@ -1,0 +1,10 @@
+workers add the gradients up: true, false
+running mean moved: true
+running mean as one model on the batch: true
+gathered on the caller too: true
+same losses either way: true
+learns: true
+gradients and buffers sent to the caller: 0, 183
+same parameters and buffers: true
+same evaluation: true
+nodes keeping the run after release: 0
