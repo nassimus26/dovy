@@ -80,106 +80,113 @@ and user interfaces.
 Dovy-UI runs on desktop,
 
 19
-00:01:03,200 --> 00:01:06,950
-Its tests drive the real app
-like a person: click, type, scroll.
-
-20
 00:01:04,630 --> 00:01:06,710
 mobile, and the web.
 
+20
+00:01:07,083 --> 00:01:11,516
+Its tests drive the real app like a person:
+they click, type and scroll.
+
 21
-00:01:07,410 --> 00:01:15,744
+00:01:12,243 --> 00:01:20,577
 Web services with every protocol: REST,
 GraphQL, gRPC, WebSockets, and generated
 OpenAPI docs.
 
 22
-00:01:16,994 --> 00:01:23,601
+00:01:21,880 --> 00:01:33,200
+Coming from Spring Boot? Dependency injection,
+repositories, relations, transactions and mappers
+are all here, generated when you compile,
+with no reflection at run time.
+
+23
+00:01:34,160 --> 00:01:40,767
 Its database, cache, and event streaming
 are written in Dovy too, and all three run
 as distributed clusters.
 
-23
-00:01:24,851 --> 00:01:35,254
+24
+00:01:42,017 --> 00:01:52,420
 Dovy-DB holds every kind of data: tables,
 documents, key-value, vectors, places,
 graphs and time series, with ACID
 transactions, even across nodes.
 
-24
-00:01:36,504 --> 00:01:40,443
+25
+00:01:53,670 --> 00:01:57,609
 Dovy keeps data in sync across several
 independent databases.
 
-25
-00:01:41,693 --> 00:01:46,064
+26
+00:01:58,859 --> 00:02:03,230
 The owner decides which databases receive
 a table, in one annotation.
 
-26
-00:01:47,314 --> 00:01:52,636
+27
+00:02:04,480 --> 00:02:09,802
 Not only tables: any query, with joins and
 totals, stays in sync, like a live view.
 
-27
-00:01:53,886 --> 00:01:56,770
+28
+00:02:11,052 --> 00:02:13,936
 Each database keeps its own copy, always
 in sync.
 
-28
-00:01:58,020 --> 00:02:01,268
+29
+00:02:15,186 --> 00:02:18,434
 And a generated map you can zoom and
 explore shows it all.
 
-29
-00:02:04,018 --> 00:02:09,771
-Dovy and all it builds are one static
-file, even on Alpine, the smallest Linux
-image.
-
 30
-00:02:11,021 --> 00:02:22,263
+00:02:21,184 --> 00:02:29,190
+Dovy and all it builds are one static file.
+It runs on Alpine, the smallest Linux image,
+or even in an empty container.
+
+31
+00:02:30,447 --> 00:02:41,689
 No virtual machine to install. It answers
 in nine milliseconds, where Java takes two
 hundred thirty, which makes it suitable
 for serverless functions, such as AWS
 Lambda.
 
-31
-00:02:23,513 --> 00:02:28,307
+32
+00:02:42,939 --> 00:02:47,733
 The exact same language also runs as
 scripts: checked, sandboxed, and limited.
 
-32
-00:02:29,557 --> 00:02:36,799
+33
+00:02:48,983 --> 00:02:56,225
 Web pages on PHP hosting, without the
 usual hacks: uploads never run, and pages
 cannot run commands.
 
-33
-00:02:38,049 --> 00:02:40,784
+34
+00:02:57,475 --> 00:03:00,210
 Dovy's cryptography is already
 post-quantum.
 
-34
-00:02:42,034 --> 00:02:47,132
+35
+00:03:01,460 --> 00:03:06,558
 Extensive documentation: many tutorials,
 guides, and a full specification.
 
-35
-00:02:48,382 --> 00:02:52,603
+36
+00:03:07,808 --> 00:03:12,029
 Open to contributions. Join the community
 on dovy.cc.
 
-36
-00:02:53,653 --> 00:02:55,680
+37
+00:03:13,079 --> 00:03:15,106
 Readable code. Native speed.
 
-37
-00:02:55,903 --> 00:02:57,107
+38
+00:03:15,329 --> 00:03:16,533
 Large ecosystem.
 
-38
-00:02:57,880 --> 00:02:59,103
+39
+00:03:17,306 --> 00:03:18,529
 Try Dovy.
