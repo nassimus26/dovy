@@ -95,7 +95,8 @@ pub(crate) fn check(cx: &crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
     for (i, def) in hir.funcs.iter().enumerate() {
         let Some(body) = &def.body else { continue };
         let Some(root) = body.root else { continue };
-        let mut w = Walk { hir, reflect: &cx.reflect, m: &m, body, roots: Vec::new(), out: &mut out, stack: Vec::new() };
+        let mut w =
+            Walk { hir, reflect: &cx.reflect, m: &m, body, roots: Vec::new(), out: &mut out, stack: Vec::new() };
         let mut own = Needs::default();
         w.walk(root, &mut own, &mut Vec::new());
         needs[i] = own;
@@ -255,7 +256,8 @@ impl Walk<'_> {
                     continue;
                 }
                 if !lambda && params.get(p).is_some_and(|x| x.name == "modifier") {
-                    let parent = if component { self.stack.len().checked_sub(2) } else { self.stack.len().checked_sub(1) };
+                    let parent =
+                        if component { self.stack.len().checked_sub(2) } else { self.stack.len().checked_sub(1) };
                     let parent = parent.map(|i| self.stack[i]);
                     self.modifiers(c, parent);
                 }
