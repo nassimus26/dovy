@@ -4,8 +4,9 @@
 // Layout (30.4): constraints go down, sizes come up, in one pass. A parent
 // measures each child with `measureEl` and places it by setting its box,
 // relative to the parent. Padding, fixed sizes and filling come from the
-// element's modifiers. `FocusGroup` is transparent to layout: its children
-// are laid out as children of its parent.
+// element's modifiers. `FocusGroup` and the group root of a component with
+// several roots are transparent to layout: their children are laid out as
+// children of their parent, and their own box is then made to cover them.
 
 internal const LINE_HEIGHT: f32 = 1.25
 
@@ -17,6 +18,7 @@ extend Window {
         arena.y[Int(root)] = 0
         arena.w[Int(root)] = width
         arena.h[Int(root)] = height
+        ungroupBoxes(root)
         measureStack(root, c, Align.Start)
         // Modal surfaces, centred over the window.
         for d in openTraps() {
@@ -26,6 +28,7 @@ extend Window {
             arena.y[Int(d)] = (height - s.h) / 2 - p.y
         }
         self.layoutPopups()
+        groupBoxes(root)
     }
 
     // The children that take part in layout, with focus groups opened.
@@ -35,19 +38,99 @@ extend Window {
         while c != 0 {
             if arena.kind[Int(c)] == K_DIALOG or arena.kind[Int(c)] == K_POPUP {
                 // Laid out over the window, not in its parent's flow.
-            } else if arena.kind[Int(c)] == K_GROUP {
+            } else if isTransparent(c) {
                 for k in layoutKids(c) {
                     out.add(k)
                 }
-                // The group's own box covers its members.
-                arena.x[Int(c)] = 0
-                arena.y[Int(c)] = 0
             } else if not isHidden(c) {
                 out.add(c)
             }
             c = arena.next[Int(c)]
         }
         return out
+    }
+
+    internal fun isTransparent(e: u32): Bool =
+        arena.kind[Int(e)] == K_GROUP or arena.kind[Int(e)] == K_FRAGMENT
+
+    // Gives each transparent group the box of the members laid out in it,
+    // deepest first, its members moved to stay where they are, so hit
+    // testing, painting and queries see it where its members are.
+    internal fun groupBoxes(e: u32) {
+        var c = arena.first[Int(e)]
+        while c != 0 {
+            if not isHidden(c) {
+                groupBoxes(c)
+            }
+            c = arena.next[Int(c)]
+        }
+        if not isTransparent(e) {
+            return
+        }
+        var any = false
+        var x0: f32 = 0
+        var y0: f32 = 0
+        var x1: f32 = 0
+        var y1: f32 = 0
+        var k = arena.first[Int(e)]
+        while k != 0 {
+            let kind = arena.kind[Int(k)]
+            if kind != K_DIALOG and kind != K_POPUP and not isHidden(k) {
+                let kx = arena.x[Int(k)]
+                let ky = arena.y[Int(k)]
+                let kx1 = kx + arena.w[Int(k)]
+                let ky1 = ky + arena.h[Int(k)]
+                if not any {
+                    x0 = kx
+                    y0 = ky
+                    x1 = kx1
+                    y1 = ky1
+                    any = true
+                } else {
+                    x0 = min(x0, kx)
+                    y0 = min(y0, ky)
+                    x1 = max(x1, kx1)
+                    y1 = max(y1, ky1)
+                }
+            }
+            k = arena.next[Int(k)]
+        }
+        arena.x[Int(e)] = x0
+        arena.y[Int(e)] = y0
+        arena.w[Int(e)] = x1 - x0
+        arena.h[Int(e)] = y1 - y0
+        // Every child keeps its place on the window, dialogs and popups too.
+        k = arena.first[Int(e)]
+        while k != 0 {
+            arena.x[Int(k)] = arena.x[Int(k)] - x0
+            arena.y[Int(k)] = arena.y[Int(k)] - y0
+            k = arena.next[Int(k)]
+        }
+    }
+
+    // Undoes `groupBoxes` before a layout, outermost first, so members are
+    // placed relative to the container that lays them out, with the group
+    // at its origin, whether or not this layout reaches them.
+    internal fun ungroupBoxes(e: u32) {
+        if isTransparent(e) {
+            let gx = arena.x[Int(e)]
+            let gy = arena.y[Int(e)]
+            if gx != 0 or gy != 0 {
+                var k = arena.first[Int(e)]
+                while k != 0 {
+                    arena.x[Int(k)] = arena.x[Int(k)] + gx
+                    arena.y[Int(k)] = arena.y[Int(k)] + gy
+                    k = arena.next[Int(k)]
+                }
+                arena.x[Int(e)] = 0
+                arena.y[Int(e)] = 0
+            }
+        }
+        var c = arena.first[Int(e)]
+        while c != 0 {
+            ungroupBoxes(c)
+            c = arena.next[Int(c)]
+        }
     }
 
     // Measures `e` within `c`, lays out its children, and returns its size.
@@ -104,7 +187,10 @@ extend Window {
         K_BUTTON   -> measureButton(e, c)
         K_FIELD    -> {
             let p = fields.get(arena.props[Int(e)])
-            if p.multiline then Size(c.clampW(240), c.clampH(f32(p.rows) * 17.5 + 20)) else Size(c.clampW(200), c.clampH(40))
+            if p.multiline then Size(
+                c.clampW(240),
+                c.clampH(f32(p.rows) * 17.5 + 20),
+            ) else Size(c.clampW(200), c.clampH(40))
         }
         K_CHECK    -> measureCheck(e, c)
         K_CONTROL  -> self.measureControl(e, c)
@@ -125,7 +211,12 @@ extend Window {
 
     // Text is measured with the bundled fonts' advances and kerning
     // (`typeface.dovy`), the same numbers the rasterizer draws with.
-    internal fun textSize(text: String, size: f32, maxW: f32, weight: Weight = Weight.Regular): Size {
+    internal fun textSize(
+        text: String,
+        size: f32,
+        maxW: f32,
+        weight: Weight = Weight.Regular,
+    ): Size {
         let lineH = size * LINE_HEIGHT
         // Whole dp, so that what follows text stays on the pixel grid.
         let whole = textWidth(text, size, weight).ceil()
@@ -142,7 +233,12 @@ extend Window {
 
     // The lines `text` is wrapped into within `maxW`: at spaces, greedily,
     // and inside a word longer than a line.
-    internal fun textLines(text: String, size: f32, maxW: f32, weight: Weight = Weight.Regular): List<String> {
+    internal fun textLines(
+        text: String,
+        size: f32,
+        maxW: f32,
+        weight: Weight = Weight.Regular,
+    ): List<String> {
         if maxW >= INF or textWidth(text, size, weight) <= maxW {
             return [text]
         }
@@ -174,7 +270,8 @@ extend Window {
 
     internal fun measureText(e: u32, c: Constraints): Size {
         let p = texts.get(arena.props[Int(e)])
-        let s = textSize(p.text, p.size, c.maxW, if p.heading then Weight.SemiBold else Weight.Regular)
+        let s =
+            textSize(p.text, p.size, c.maxW, if p.heading then Weight.SemiBold else Weight.Regular)
         return Size(c.clampW(s.w), c.clampH(s.h))
     }
 

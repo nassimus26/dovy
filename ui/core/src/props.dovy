@@ -26,6 +26,10 @@ internal const K_LAZY: u16 = 18
 internal const K_LAZY_ITEM: u16 = 19
 internal const K_CONTROL: u16 = 20
 internal const K_POPUP: u16 = 21
+// The root made for a component that emits several elements or none,
+// when it is given `modifier` or `ref` (30.2): transparent to layout and
+// focus, it carries them.
+internal const K_FRAGMENT: u16 = 22
 
 internal fun kindName(k: u16): String = match k {
     K_ROOT      -> "Window"
@@ -49,6 +53,7 @@ internal fun kindName(k: u16): String = match k {
     K_LAZY_ITEM -> "LazyItem"
     K_CONTROL   -> "Control"
     K_POPUP     -> "Popup"
+    K_FRAGMENT  -> "Fragment"
     else        -> "?"
 }
 

@@ -1232,7 +1232,16 @@ that compares their dumps.
    rows; not yet tested with Orca, focus events untested. ui/core tests
    SIGSEGV about 1 run in 10 on main too (flaky, not investigated).
    PAUSED 12-17 22:55Z at the user's ask.
-   Left, in order: a group element for components with several roots, the
+   19 Dec (local session): the group root of 30.2 is in. A component
+   given `modifier`/`ref` whose body emits several elements or none runs
+   inside a `K_FRAGMENT` element (window.dovy `runBody`/`rootCount`,
+   `Scope.grouped`); the shape is decided after a run and the body runs
+   again once when it changes. Transparent groups (`FocusGroup` and
+   fragments) now get the box covering their members after layout
+   (layout.dovy `groupBoxes`, undone by `ungroupBoxes` before the next
+   layout); before this, taps on anything inside a `FocusGroup` were
+   lost, since its box was 0x0. Tests in components_test.dovy.
+   Left, in order: the
    other compile-time checks of 30.11 (M2 rest: `ambient<T>()` against its
    providers, child modifiers typed by their parent), Wayland rest
    (clipboard via wl_data_device, text-input-v3, fractional scale, own
