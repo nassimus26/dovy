@@ -1,0 +1,68 @@
+// `@ScriptApi` (31.3): the compiler writes `crmScriptApi(impl)`, the API
+// scripts see, from the trait's methods and the types they name. Both
+// engines call the same implementation.
+import script.{ScriptHost, Engine}
+
+pub enum Stage { Lead, Won }
+
+pub value Owner(pub name: String, pub email: String?)
+
+pub value Deal(pub id: String, pub amount: Int, pub stage: Stage, pub owner: Owner)
+
+@ScriptApi(name = "crm", version = 2)
+pub trait Crm {
+    fun deal(id: String): Deal?
+    fun tag(id: String, label: String)
+    fun close(id: String): Result<Int, String>
+    fun reopen(id: String): Result<Unit, String>
+    fun stages(): List<Stage>
+    fun tags(): Int
+}
+
+shared class Memory() : Crm {
+    var count: Int = 0
+    fun deal(id: String): Deal? =
+        if id == "d1" then Deal("d1", 900, Stage.Won, Owner("ana", null)) else null
+    @ParksLocked
+    fun tag(id: String, label: String) { count += 1 }
+    fun close(id: String): Result<Int, String> = if id == "d1" then Ok(900) else Err("no deal $id")
+    fun reopen(id: String): Result<Unit, String> = if id == "d1" then Ok(()) else Err("no deal $id")
+    fun stages(): List<Stage> = [Stage.Lead, Stage.Won]
+    fun tags(): Int = count
+}
+
+fun main() {
+    let memory = Memory()
+    let api = crmScriptApi(memory)
+    print("${api.name} ${api.version}")
+    let src = """
+        import crm
+        fun go(): String {
+            let d = crm.deal("d1")
+            crm.tag("d1", "big")
+            let owner = d?.owner
+            return "\${d?.amount} \${d?.stage} \${owner?.name} \${owner?.email} \${crm.deal("x")}"
+        }
+        fun results(): String = "\${crm.close("d1")} \${crm.close("d9")} \${reopened("d1")} \${reopened("d9")}"
+        fun reopened(id: String): String = match crm.reopen(id) {
+            Ok(_) -> "reopened"
+            Err(e) -> e
+        }
+        fun count(): Int = crm.stages().count + crm.tags()
+        """
+    for engine in [Engine.Compact, Engine.Full] {
+        let host = ScriptHost(api = api, engine = engine)
+        match host.compile("rule.dovy", src) {
+            Ok(s)  -> {
+                print(s.call("go", []))
+                print(s.call("results", []))
+                print(s.call("count", []))
+            }
+            Err(e) -> print(e)
+        }
+    }
+    print(memory.tags())
+    let wrong =
+        ScriptHost(api = api).compile("wrong.dovy", "import crm\nfun go(): Int = crm.tags(1)")
+    print(wrong.ok() == null)
+}

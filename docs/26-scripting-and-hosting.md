@@ -88,6 +88,29 @@ fun onDealChanged(deal: Deal) {
 }
 ```
 
+A trait marked `@ScriptApi` writes all of that for you: the compiler gives it a function `<name>ScriptApi(impl)` that builds the `ScriptApi` from the trait's methods, with the value and enum types they name (and the types of those types' fields) as records and enums, and each host function calling the implementation you pass. `name` defaults to the trait's name with a lower first letter, `version` to 1. The implementation is a `shared class` (or a value), since the host calls it from any script's fiber:
+
+```kotlin dovy
+pub enum Stage { Lead, Won }
+
+pub value Deal(pub id: String, pub amount: Int, pub stage: Stage)
+
+@ScriptApi(name = "crm", version = 2)
+pub trait Crm {
+    fun deal(id: String): Deal?
+    fun close(id: String): Result<Int, String>
+}
+
+shared class CrmForScripts() : Crm {
+    fun deal(id: String): Deal? = if id == "d1" then Deal("d1", 900, Stage.Won) else null
+    fun close(id: String): Result<Int, String> = if id == "d1" then Ok(900) else Err("no deal $id")
+}
+
+let host = ScriptHost(api = crmScriptApi(CrmForScripts()))
+```
+
+An `Err` of a method reaches the script as an `Err` holding its text. Enums whose cases carry fields are left out of the API for now, and a method with type parameters or a receiver is not offered to scripts.
+
 The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (`// script: crm 1`). Arguments and results are checked against the declared types when they cross. `api.declarations()` gives the API as Dovy declarations, to publish for script writers.
 
 ### The sandbox and the limits
@@ -98,7 +121,22 @@ The checker refuses a call to a function the API does not have (with the nearest
 | `math`, `text`, `json`, `time` | `Allow(packages = [...])` |
 | The clock and random numbers | Yes by default; `Allow(clock = false)` makes every run the same |
 | Files | `Allow(packages = ["fs"], files = [FileGrant("data", write = true)])`: paths relative to the host's `root`, never absolute, never through `..` out of a grant or through a symbolic link |
-| Processes, the environment, the network, other languages | Never |
+| The network, as a client | `Allow(connect = ["api.example.com"])` with `ScriptHost(fetcher = ...)`: the script imports `http` |
+| Processes, the environment, listening on the network, other languages | Never |
+
+A script reaches the network only through the host. `Allow(connect)` names the hosts (`"api.example.com"` for ports 80 and 443, `"data.example.com:8443"` for another), and the host hands `ScriptHost` a `Fetcher`, the function that makes each request with whatever client it likes: its HTTP client, a proxy, a cache, recorded answers in a test. A script then calls `http.get(url)`, `http.post(url, body, contentType)` or `http.send(method, url, headers, body)` and gets `Result<Response, String>`; a host no grant names stops the script:
+
+```kotlin dovy
+import script.{ScriptHost, Allow, Fetcher, FetchRequest, FetchResponse}
+import http as web
+
+fun fetch(r: FetchRequest): Result<FetchResponse, String> {
+    let answer = web.get(r.url).ok() ?? return Err("cannot reach ${r.url}")
+    return Ok(FetchResponse(answer.status, body = answer.body.decodeUtf8() ?? ""))
+}
+
+let host = ScriptHost(allow = Allow(connect = ["api.example.com"]), fetcher = Fetcher { r -> fetch(r) })
+```
 
 Each call has `Limits(time = 1s, memory = 64 * 1024 * 1024, depth = 200, output = 8 * 1024 * 1024)` by default (memory and output in bytes). Time is counted in the interpreter's steps and checked against a deadline, so a loop that calls nothing is stopped too; memory is charged for every string, list and map the script makes; depth bounds recursion with the interpreter's own stack. A limit, a `fail`, or a bug in the script (an index out of range, an overflow) ends the call with a `ScriptFailure` that gives its kind and the script's stack trace by line, and the program goes on.
 

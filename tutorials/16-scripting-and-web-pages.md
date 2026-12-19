@@ -94,6 +94,23 @@ Four things to notice:
 - **Bounded.** Each call has a time, memory, call depth and output limit. Reaching one returns `Err(ScriptFailure)` with its kind (`Limit(Time)` here) and the script's stack trace; the program is never stopped by a script.
 - **Values cross the boundary.** Arguments and results are `ScriptValue`s: numbers, strings, lists, maps, records and enum cases. Their types are checked against the API's and the script's declarations at each crossing.
 
+When the API grows, write it as a trait instead and mark it `@ScriptApi`: the compiler writes the `ScriptApi` for you, with the records and enums the methods name, and every call goes to the implementation you hand it.
+
+```kotlin dovy
+@ScriptApi(name = "shop", version = 1)
+pub trait Shop {
+    fun ordersOf(customer: String): Int
+}
+
+shared class ShopForScripts(db: Orders) : Shop {
+    fun ordersOf(customer: String): Int = db.count(customer)
+}
+
+let host = ScriptHost(api = shopScriptApi(ShopForScripts(db)))
+```
+
+A rule that needs the network gets it from the host, never directly: list the hosts in `Allow(connect = ["rates.example.com"])` and give `ScriptHost(fetcher = ...)` the function that makes the requests, and the rule may `import http` and call `http.get(url)`. A URL on any other host stops the rule.
+
 ## Rules that change while the program runs
 
 `host.watch(dir)` loads every `.dovy` file of a folder. `refresh()` loads the files that changed since, and keeps the previous version of a file whose new version does not check, so a typo saved by mistake never takes a rule away:

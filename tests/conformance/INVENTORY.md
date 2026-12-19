@@ -327,9 +327,9 @@ with no program is a gap of the suite (chapter 25.10).
 | 30.14 What it builds on | none |
 | 31.1 Principles | run/script_language.dovy, run/script_php_helpers.dovy |
 | 31.2 Scripts, plugins and WebAssembly components | none |
-| 31.3 The host API | run/script_host.dovy |
+| 31.3 The host API | run/script_api.dovy, run/script_host.dovy |
 | 31.4 Loading and calling | run/script_host.dovy |
-| 31.5 The sandbox | run/script_host.dovy |
+| 31.5 The sandbox | run/script_host.dovy, run/script_net.dovy |
 | 31.6 Hot reload | run/script_host.dovy |
 | 31.7 Tools for script writers | none |
 | 31.8 Faster scripts built ahead of time | none |

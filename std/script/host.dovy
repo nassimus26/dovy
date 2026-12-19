@@ -66,6 +66,11 @@ pub value ScriptApi(
         return self.copy(types = ts)
     }
 
+    // A host value as the script value of `type` (written as in Dovy),
+    // records and enums of this API included: what the functions that
+    // `@ScriptApi` generates give their results with (31.3).
+    pub fun encode<T>(x: T, type: String): ScriptValue = encodeFor(self, x, type)
+
     // The declarations file of this API for script writers and editors
     // (31.7): its functions and types, as a script sees them.
     pub fun declarations(): String {
@@ -108,6 +113,9 @@ pub value Allow(
     // the same numbers on every run.
     pub clock: Bool = true,
     pub files: List<FileGrant> = [],
+    // The hosts scripts may reach through `http`, `"name"` (ports 80 and
+    // 443) or `"name:port"`, with the host's `fetcher` (31.5).
+    pub connect: List<String> = [],
 )
 
 // The limits of each call into a script (31.5).
@@ -239,6 +247,8 @@ pub value ScriptHost(
     // The `dovy` command of the full engine; "" for `DOVY_SCRIPT_WORKER`,
     // else `dovy` from the `PATH`.
     pub dovy: String = "",
+    // What makes the requests of scripts granted the network.
+    pub fetcher: Fetcher? = null,
     internal store: ScriptStore = ScriptStore(),
     internal worker: ScriptWorker = ScriptWorker(),
     internal token: Channel<Int> = workerToken(),
@@ -250,6 +260,11 @@ pub value ScriptHost(
         let one = api
         if one != null {
             list.add(one)
+        }
+        let net = netApi(allow.connect, fetcher, limits.memory)
+        let named = list.map { it.name }
+        if net != null and not named.contains(NET_API) {
+            list.add(net)
         }
         for a in list {
             all[a.name] = a
@@ -479,6 +494,7 @@ fun sourceKey(source: String, inputs: List<String>, cfg: HostConfig): String {
     for g in cfg.allow.files {
         sb.append("|${g.path}:${g.write}")
     }
+    sb.append("|${cfg.allow.connect.join(",")}")
     sb.append("|${cfg.root}\u{0}")
     sb.append(source)
     return sb.build()

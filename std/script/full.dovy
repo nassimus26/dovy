@@ -181,6 +181,16 @@ internal fun apiSource(cfg: HostConfig): String {
             let send = "__dovyHost(\"${a.name}\", \"${f.name}\", [$args])"
             if f.result == "Unit" or f.result == "" {
                 sb.append("    pub static fun ${f.name}(${f.params.join(", ")}) {\n        $send\n    }\n")
+            } else if parseTypeText(f.result).name == "Result" and not parseTypeText(f.result).nullable {
+                let r = parseTypeText(f.result)
+                let ok = r.args.first?.show() ?? "Unit"
+                let err = if r.args.count > 1 { r.args[1].show() } else { "String" }
+                let wrong = "fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")"
+                let okValue = if ok == "Unit" { "()" } else { "json.decode<$ok>(t.drop(6).dropLast(1)).ok() ?? $wrong" }
+                sb.append("    pub static fun ${f.name}(${f.params.join(", ")}): ${f.result} {\n")
+                sb.append("        let t = $send\n")
+                sb.append("        if t.startsWith(\"[\\\"Ok\\\",\") {\n            return Ok($okValue)\n        }\n")
+                sb.append("        return Err(json.decode<$err>(t.drop(7).dropLast(1)).ok() ?? $wrong)\n    }\n")
             } else {
                 sb.append("    pub static fun ${f.name}(${f.params.join(", ")}): ${f.result} =\n")
                 sb.append("        json.decode<${f.result}>($send).ok() ?? fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")\n")
@@ -215,7 +225,7 @@ internal fun toJsonText(v: ScriptValue): String = match v {
         }
         "{${parts.join(",")}}"
     }
-    Variant(_, name, _, values) -> if values.isEmpty then quoted(name) else "{${quoted(name)}:[${values.map { toJsonText(it) }.join(",")}]}"
+    Variant(type, name, _, values) -> if type == "Result" and values.count == 1 then "[${quoted(name)},${toJsonText(values[0])}]" else if values.isEmpty then quoted(name) else "{${quoted(name)}:[${values.map { toJsonText(it) }.join(",")}]}"
     Span(a, b, s) -> "[$a,$b,$s]"
     Function(_) -> "null"
 }
@@ -535,7 +545,7 @@ internal fun hostAnswer(script: Script, call: JsonValue, run: RunState): String 
     }
     return match f.call(HostCall(args, run, script.name, 0)) {
         Ok(v) -> "{\"ok\":${quoted(toJsonText(v))}}"
-        Err(e) -> "{\"err\":${quoted(e)}}"
+        Err(e) -> "{\"err\":${quoted("`$apiName.$fname` failed: $e")}}"
     }
 }
 
@@ -546,4 +556,24 @@ internal fun scalarType(v: ScriptValue): String? = match v {
     Number(_) -> "f64"
     Str(_) -> "String"
     else -> null
+}
+
+// The argument at `i` of a host call as a `T`: what the functions that
+// `@ScriptApi` generates read their parameters with (31.3).
+pub fun argument<T>(call: HostCall, i: Int): Result<T, String> {
+    if i >= call.args.count {
+        return Err("argument ${i + 1} is missing")
+    }
+    return match json.decode<T>(toJsonText(call.args[i])) {
+        Ok(v) -> Ok(v)
+        Err(_) -> Err("argument ${i + 1} is not a `${T.name}`: ${call.args[i].show()}")
+    }
+}
+
+// A host value as the script value of `type`, written as in Dovy, with the
+// records and enums of `api`.
+internal fun encodeFor<T>(api: ScriptApi, x: T, type: String): ScriptValue {
+    let v = json.parse(json.encode(x)).ok() ?? JsonValue.Null
+    let cfg = HostConfig([api.name: api], api.types, Allow(), Limits(), "")
+    return valueOfJson(v, type, cfg)
 }
