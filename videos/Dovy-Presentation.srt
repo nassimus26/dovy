@@ -85,81 +85,81 @@ Run independent tasks on lightweight
 fibers.
 
 19
-00:01:00,469 --> 00:01:03,661
-Use async and await to keep the flow easy
-to follow.
+00:00:58,100 --> 00:01:00,400
+No colored functions:
+any function can block.
 
 20
-00:01:04,113 --> 00:01:07,018
+00:01:00,513 --> 00:01:03,418
 The compiler even traces how your code
 takes locks.
 
 21
-00:01:07,313 --> 00:01:10,437
+00:01:03,713 --> 00:01:06,837
 It can flag potential deadlocks before
 your program runs.
 
 22
-00:01:10,913 --> 00:01:12,683
+00:01:07,313 --> 00:01:09,083
 Keep the libraries you rely on.
 
 23
-00:01:12,973 --> 00:01:15,757
+00:01:09,373 --> 00:01:12,157
 Call C directly and import Python modules.
 
 24
-00:01:16,143 --> 00:01:18,386
+00:01:12,543 --> 00:01:14,786
 Add Rust crates with automatic bindings.
 
 25
-00:01:19,543 --> 00:01:22,430
+00:01:15,943 --> 00:01:18,830
 Dovy is built for math, data science, and
 AI.
 
 26
-00:01:23,680 --> 00:01:29,020
+00:01:20,080 --> 00:01:25,420
 Write math the way it reads, with
 matrices, operators, and statistics, at
 native speed.
 
 27
-00:01:30,270 --> 00:01:34,305
+00:01:26,670 --> 00:01:30,705
 Explore data with typed data frames,
 plots, and a Jupyter kernel.
 
 28
-00:01:35,155 --> 00:01:40,652
+00:01:31,555 --> 00:01:37,052
 Dovy brings tensors, neural networks, and
 machine learning algorithms together in
 native code.
 
 29
-00:01:41,322 --> 00:01:47,869
+00:01:37,722 --> 00:01:44,269
 Train models with automatic
 differentiation, run them on the GPU, and
 ship them in one native binary.
 
 30
-00:01:49,119 --> 00:01:53,018
+00:01:45,519 --> 00:01:49,418
 Define a model's layers, then train it
 with Adam, in a dozen lines.
 
 31
-00:01:54,268 --> 00:02:03,400
+00:01:50,668 --> 00:01:59,800
 Train one model across a cluster of
 machines. If a node is lost, its work runs
 again on the others, new nodes join, and
 checkpoints resume the run.
 
 32
-00:02:04,650 --> 00:02:14,246
+00:02:01,050 --> 00:02:10,646
 Training the same models, Dovy needs up to
 twenty-eight times less memory than
 PyTorch, with no warm-up: each model is
 one small native executable.
 
 33
-00:02:15,496 --> 00:02:38,255
+00:02:11,896 --> 00:02:34,655
 Build web services with every protocol
 they need: REST controllers with
 validation, GraphQL with live
@@ -171,35 +171,35 @@ clients call other services, checked when
 you compile.
 
 34
-00:02:39,138 --> 00:02:42,870
+00:02:35,538 --> 00:02:39,270
 Dovy checks SQL against your schema at
 compile time.
 
 35
-00:02:43,758 --> 00:02:47,671
+00:02:40,158 --> 00:02:44,071
 And the screen your customer sees? Here's
 Dovy-UI.
 
 36
-00:02:44,400 --> 00:02:53,300
+00:02:40,800 --> 00:02:49,700
 Its tests drive the real app
 like a person: click, type, scroll.
 
 37
-00:02:47,901 --> 00:02:52,988
+00:02:44,301 --> 00:02:49,388
 One interface adapts to desktop and
 mobile, and reaches the browser through
 WebAssembly.
 
 38
-00:02:53,788 --> 00:03:03,886
+00:02:50,188 --> 00:03:00,286
 Around the language, a whole ecosystem is
 written in Dovy: a distributed database, a
 distributed cache, event streaming, AI,
 and user interfaces.
 
 39
-00:03:05,136 --> 00:03:30,652
+00:03:01,536 --> 00:03:27,052
 Dovy-DB keeps every kind of data in one
 database: relational tables with SQL, JSON
 documents, key-value, vectors for
@@ -212,20 +212,20 @@ cluster, and existing PostgreSQL drivers
 and tools connect as they are.
 
 40
-00:03:31,902 --> 00:03:37,813
+00:03:28,302 --> 00:03:34,213
 Dovy keeps data in sync across several
 independent databases, however your
 services are split.
 
 41
-00:03:39,063 --> 00:03:47,958
+00:03:35,463 --> 00:03:44,358
 To share a table with other databases, the
 owner lists the services that may receive
 it, in one annotation, with their
 credentials in its config.
 
 42
-00:03:49,208 --> 00:04:01,677
+00:03:45,608 --> 00:03:58,077
 And it is not limited to tables. The owner
 can publish any query, with joins,
 filters, computed columns and totals, and
@@ -233,19 +233,19 @@ each copy stays in sync, like a live view
 kept in another database.
 
 43
-00:04:02,927 --> 00:04:09,664
+00:03:59,327 --> 00:04:06,064
 Each receiving database keeps its own
 copy, and Dovy keeps every copy in sync,
 through crashes and restores.
 
 44
-00:04:10,914 --> 00:04:16,901
+00:04:07,314 --> 00:04:13,301
 And dovy doc draws the map: which database
 publishes what, to whom, and where each
 copy lives.
 
 45
-00:04:19,951 --> 00:04:33,356
+00:04:16,351 --> 00:04:29,756
 Dovy and every program it builds are one
 static file. They run on Alpine, the
 smallest Linux image, or in a completely
@@ -253,7 +253,7 @@ empty container. Dovy-DB, Dovy-Cache and
 Dovy-Stream run the same way.
 
 46
-00:04:34,606 --> 00:05:02,302
+00:04:31,006 --> 00:04:58,702
 There is no virtual machine and no runtime
 to install. A small Dovy web service ships
 as a twelve megabyte file, against
@@ -268,7 +268,7 @@ for serverless functions, such as AWS
 Lambda.
 
 47
-00:05:03,552 --> 00:05:17,643
+00:04:59,952 --> 00:05:14,043
 The exact same language, compiled or
 scripted: no second language to learn. Any
 Dovy program can load the rules and
@@ -277,7 +277,7 @@ they run, sandboxed, and limited in time
 and memory.
 
 48
-00:05:18,893 --> 00:05:35,963
+00:05:15,293 --> 00:05:32,363
 On the shared hosting that runs PHP, Dovy
 pages sit next to your HTML. The usual
 ways sites get hacked simply do not work:
@@ -286,58 +286,58 @@ files never run, and pages cannot run
 commands. dovy.cc runs this way.
 
 49
-00:05:37,213 --> 00:05:46,067
+00:05:33,613 --> 00:05:42,467
 Dovy's cryptography is already
 post-quantum: ML-KEM and ML-DSA, and TLS
 prefers the post-quantum hybrid by
 default.
 
 50
-00:05:46,967 --> 00:05:53,025
+00:05:43,367 --> 00:05:49,425
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
 51
-00:05:53,717 --> 00:05:59,984
+00:05:50,117 --> 00:05:56,384
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
 52
-00:06:00,842 --> 00:06:06,252
+00:05:57,242 --> 00:06:02,652
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
 53
-00:06:06,784 --> 00:06:09,001
+00:06:03,184 --> 00:06:05,401
 AI can write the next thousand lines.
 
 54
-00:06:09,381 --> 00:06:11,363
+00:06:05,781 --> 00:06:07,763
 Your team still owns every one of them.
 
 55
-00:06:12,101 --> 00:06:23,516
+00:06:08,501 --> 00:06:19,916
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
 56
-00:06:24,766 --> 00:06:32,955
+00:06:21,166 --> 00:06:29,355
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
 57
-00:06:34,022 --> 00:06:36,048
+00:06:30,422 --> 00:06:32,448
 Readable code. Native speed.
 
 58
-00:06:36,255 --> 00:06:37,459
+00:06:32,655 --> 00:06:33,859
 Large ecosystem.
 
 59
-00:06:38,248 --> 00:06:39,228
+00:06:34,648 --> 00:06:35,628
 Try Dovy.
