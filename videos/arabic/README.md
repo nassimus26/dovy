@@ -11,9 +11,9 @@ The narration is in Arabic and keeps the technical terms in English. On-screen t
 `*-ar.srt` are the Arabic subtitles.
 
 - The voice is Microsoft `ar-SA-HamedNeural` (edge-tts), a native Arabic voice, English terms included.
-  No Arabic voice says "Dovy" (they all say "Duffy"), so `tools/ar_hamed.py` cuts in only that word
-  (and Dovy-UI, Dovy-DB, dovy.cc...) from `en-US-BrianMultilingualNeural`, pitched toward Hamed and matched in
-  loudness. Brian voicing whole lines was tried and dropped: he guesses the language and slipped into Hebrew.
+  No Arabic voice says "Dovy" (they all say "Duffy"), so the name (and Dovy-UI, Dovy-DB, dovy.cc...) is said by
+  `en-US-BrianMultilingualNeural` and converted into Hamed's own voice with the OpenVoice V2 tone converter
+  (`tools/names_to_hamed.py`), then cut in by `tools/ar_hamed.py`: one voice throughout.
 - The lines are in `presentation.ar.json` and `presentation-mobile.ar.json`, keyed by the cue number of the
   English subtitles. Commands are written as "يمكنك …" ("you can …"), and tests are "automated tests".
 - `tools/ar_tts.py` voices whole lines with one voice (used for comparison).
