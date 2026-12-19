@@ -1,0 +1,525 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `dovy script-worker`: the full engine of `std/script` (chapter 31.10,
+//! stage 2). A host that imports `script` starts one of these and sends
+//! it requests, one JSON object a line, on its standard input; each answer
+//! is one JSON line on its standard output.
+//!
+//! A script is checked by the compiler's own front end, so it has the
+//! whole language and the messages of `dovy check`, then lowered to MIR,
+//! which the reference interpreter of chapter 21.8 runs: no machine code is
+//! made at run time (31.1). The worker keeps each checked program and runs
+//! a call on it from its declarations, so a call keeps no state of the
+//! last one (31.4).
+//!
+//! The host's API is a part the host writes (its types, and a class per
+//! API whose static functions forward each call to the host), added at the
+//! end of the script with the code that dispatches calls; the script's
+//! own `import API` lines are blanked, so every line keeps its number in
+//! diagnostics and traces. A call into the host is a printed line that
+//! starts with a marker only this program knows: the worker sends it to
+//! the host, and the answer is the next line the script's `readLine()`
+//! reads.
+//!
+//! Requests:
+//! - `{"op":"compile","name":N,"source":S,"api":A,"apis":[names],"allow":[packages]}`
+//!   gives `{"id":I,"functions":[{"name","params":[types],"result"}]}`, or
+//!   `{"error":TEXT}` with the diagnostics as `dovy check` prints them.
+//! - `{"op":"call","id":I,"fn":F,"args":[JSON],"limits":L}` and
+//!   `{"op":"run","id":I,"limits":L}` (the top-level statements) give
+//!   `{"result":JSON?,"out":TEXT}` or `{"failure":TEXT,"kind":K,"out":TEXT}`,
+//!   with `{"host":[api,fn,args...]}` sent while the call runs, each
+//!   answered by `{"ok":JSON}` or `{"err":TEXT}`. `L` is
+//!   `{"timeMs","depth","output"}`; `K` is `failure`, `time`, `depth`,
+//!   `output` or `unsupported`.
+//! - `{"op":"drop","id":I}` forgets a program.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use dovy_syntax::ast::{self, AstNode};
+use dovy_syntax::{SyntaxKind, SyntaxNode};
+use serde_json::{Value, json};
+
+/// The packages a script may never import, whatever the host allows: they
+/// reach the machine, which the sandbox cannot bound here (31.5).
+const NEVER: &[&str] = &[
+    "os",
+    "fs",
+    "net",
+    "http",
+    "sql",
+    "python",
+    "golang",
+    "cluster",
+    "grpc",
+    "mail",
+    "objectstore",
+    "jupyter",
+    "memory",
+    "term",
+    "cli",
+    "otel",
+    "trace",
+    "metrics",
+    "log",
+];
+
+struct Compiled {
+    program: dovy_mir::Program,
+    marker: Vec<u8>,
+    /// The path the script was checked at, and its name for the host.
+    path: String,
+    name: String,
+    /// Lines past this one are the host's, not the script's.
+    lines: usize,
+}
+
+pub fn run() -> Result<(), String> {
+    // Every call changes fibers only at polls, as in `dovy interpret`.
+    dovy_mir::opt::poll_every_turn();
+    let dir = std::env::temp_dir().join(format!("dovy-script-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let mut programs: HashMap<u64, Compiled> = HashMap::new();
+    let mut next = 1u64;
+    let stdin = std::io::stdin();
+    loop {
+        let mut line = String::new();
+        if stdin.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let Ok(req) = serde_json::from_str::<Value>(line.trim()) else {
+            reply(&json!({"error": "the request is not JSON"}));
+            continue;
+        };
+        let op = req["op"].as_str().unwrap_or("");
+        let answer = match op {
+            "compile" => match compile(&req, &dir, next) {
+                Ok((c, functions)) => {
+                    programs.insert(next, c);
+                    next += 1;
+                    json!({"id": next - 1, "functions": functions})
+                }
+                Err(text) => json!({"error": text}),
+            },
+            "call" | "run" => match programs.get(&req["id"].as_u64().unwrap_or(0)) {
+                Some(c) => call(c, &req, op == "run"),
+                None => json!({"failure": "the script is not loaded", "kind": "failure", "out": ""}),
+            },
+            "drop" => {
+                programs.remove(&req["id"].as_u64().unwrap_or(0));
+                json!({})
+            }
+            _ => json!({"error": format!("unknown request `{op}`")}),
+        };
+        reply(&answer);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+fn reply(v: &Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+/// A top-level function the host may call: its name, the types of its
+/// parameters and its result, as written.
+struct Signature {
+    name: String,
+    params: Vec<String>,
+    result: String,
+}
+
+fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String> {
+    let name = req["name"].as_str().unwrap_or("script.dovy").to_string();
+    let source = req["source"].as_str().unwrap_or("").replace("\r\n", "\n");
+    let api_text = req["api"].as_str().unwrap_or("");
+    let apis: Vec<&str> =
+        req["apis"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let allow: Vec<&str> =
+        req["allow"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+
+    let parse = dovy_syntax::parse_snippet(&source);
+    let file = parse.tree();
+    let mut problems = String::new();
+    let mut text = source.clone();
+    let mut imported_json = false;
+    let mut used_apis: Vec<&str> = Vec::new();
+    let mut has_main = false;
+    let mut has_statements = false;
+    let mut sigs: Vec<Signature> = Vec::new();
+    let src = crate::diag::Source { path: &name, text: &source };
+    let mut refuse = |node: &SyntaxNode, message: String, help: Option<&str>| {
+        problems.push_str(&crate::diag::render(&crate::diag::Diagnostic {
+            source: &src,
+            range: node.text_range(),
+            message: &message,
+            help,
+        }));
+    };
+    for decl in file.decls() {
+        let kind = decl.kind();
+        if kind == SyntaxKind::IMPORT {
+            if ast::ForeignImport::of(&decl).is_some() {
+                refuse(&decl, "a script cannot import code of another language".into(), None);
+                continue;
+            }
+            let path = decl.children().find(|n| n.kind() == SyntaxKind::PATH).map(|p| p.text().to_string());
+            let first = path.as_deref().unwrap_or("").split('.').next().unwrap_or("").trim().to_string();
+            if apis.contains(&first.as_str()) {
+                used_apis.extend(apis.iter().filter(|a| **a == first));
+                // Blank the line, keeping its length and the lines after.
+                let r = decl.text_range();
+                let (s, e) = (usize::from(r.start()), usize::from(r.end()));
+                let blank: String = source[s..e].chars().map(|c| if c == '\n' { '\n' } else { ' ' }).collect();
+                text.replace_range(s..e, &blank);
+            } else if first == "json" && path.as_deref() == Some("json") {
+                imported_json = allow.contains(&"json");
+                if !imported_json {
+                    refuse(
+                        &decl,
+                        "the host does not allow `json`".into(),
+                        Some("the host lists what scripts may import in `Allow(packages = [...])`"),
+                    );
+                }
+            } else if NEVER.contains(&first.as_str()) {
+                refuse(&decl, format!("a script cannot import `{first}`"), None);
+            } else if !allow.contains(&first.as_str()) {
+                refuse(
+                    &decl,
+                    format!("the host does not allow `{first}`"),
+                    Some("the host lists what scripts may import in `Allow(packages = [...])`"),
+                );
+            }
+            continue;
+        }
+        if kind == SyntaxKind::FUN_DECL {
+            let Some(f) = ast::FunDecl::cast(decl.clone()) else { continue };
+            let fname = f.name().map(|n| n.text()).unwrap_or_default();
+            if fname == "main" {
+                has_main = true;
+            }
+            if f.has_receiver() || f.has_type_params() || fname.starts_with("__dovy") {
+                continue;
+            }
+            let mut params = Vec::new();
+            let mut ok = true;
+            for p in f.param_list().iter().flat_map(|l| l.params().collect::<Vec<_>>()) {
+                let ty = p.syntax().children().find(|n| format!("{:?}", n.kind()).ends_with("_TYPE"));
+                match ty {
+                    Some(t) => params.push(t.text().to_string()),
+                    None => ok = false,
+                }
+            }
+            let result = f
+                .ret_type()
+                .and_then(|r| r.syntax().children().find(|n| format!("{:?}", n.kind()).ends_with("_TYPE")))
+                .map(|t| t.text().to_string())
+                .unwrap_or_else(|| "Unit".into());
+            // A function whose result is inferred from its expression body
+            // is called, but its result is not given back.
+            let inferred = f.ret_type().is_none() && f.body().and_then(|b| b.expr()).is_some();
+            if ok {
+                sigs.push(Signature { name: fname, params, result: if inferred { "?".into() } else { result } });
+            }
+            continue;
+        }
+        let item = format!("{kind:?}").ends_with("_DECL") && kind != SyntaxKind::LET_DECL;
+        let lazy = kind == SyntaxKind::LET_DECL && decl.text().to_string().trim_start().starts_with("lazy");
+        if !item && !lazy {
+            has_statements = true;
+        }
+    }
+    for t in parse.syntax().descendants_with_tokens().filter_map(|e| e.into_token()) {
+        if t.kind() == SyntaxKind::UNSAFE_KW {
+            let node = t.parent().unwrap_or_else(|| parse.syntax());
+            refuse(&node, "a script cannot use `unsafe`".into(), None);
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+
+    let nonce = format!(
+        "{:x}{:x}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64
+            ^ id
+    );
+    let marker = format!("\u{1}{nonce}");
+    let original_lines = source.lines().count().max(1);
+
+    // The functions whose wrapper did not check (a parameter or result
+    // that does not cross as JSON) are left out, and the check runs again.
+    let mut left_out: Vec<String> = Vec::new();
+    // Functions with an inferred result whose value does not cross as
+    // JSON: called for what they do, giving null.
+    let mut as_unit: Vec<String> = Vec::new();
+    loop {
+        let callable: Vec<&Signature> = sigs.iter().filter(|s| !left_out.contains(&s.name)).collect();
+        let mut full = text.clone();
+        if !full.ends_with('\n') {
+            full.push('\n');
+        }
+        // Generated lines start here; a diagnostic past it names one of them.
+        let generated_from = full.lines().count() + 1;
+        let mut arms: Vec<(usize, String)> = Vec::new();
+        let mut g = String::new();
+        g.push_str("// Added by the script host (chapter 31.10).\n");
+        if !has_main && !has_statements {
+            g.push_str("fun main() {\n}\n");
+        }
+        g.push_str(api_text);
+        if !api_text.ends_with('\n') {
+            g.push('\n');
+        }
+        // A part of the API the script did not import is not reachable.
+        let _ = &used_apis;
+        g.push_str(&format!(
+            "fun __dovyHost(api: String, name: String, args: List<String>): String {{\n    var all: List<String> = [api, name]\n    for x in args {{\n        all.add(x)\n    }}\n    print(\"\\u{{1}}{nonce}H\" + json.encode(all))\n    let r = readLine() ?? fail(\"the host did not answer\")\n    if r.startsWith(\"!\") {{\n        fail(r.drop(1))\n    }}\n    return r.drop(1)\n}}\n"
+        ));
+        g.push_str(&format!("fun __dovyResult(text: String) {{\n    print(\"\\u{{1}}{nonce}R\" + text)\n}}\n"));
+        g.push_str("fun __dovyCall() {\n    let a = json.decode<List<String>>(readLine() ?? \"\").ok() ?? fail(\"the call was not understood\")\n    match a[0] {\n");
+        for s in &callable {
+            let args: Vec<String> = s
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    format!(
+                        "json.decode<{t}>(a[{}]).ok() ?? fail(\"argument {} of `{}` is not a `{}`\")",
+                        i + 1,
+                        i + 1,
+                        s.name,
+                        t.replace('"', "")
+                    )
+                })
+                .collect();
+            let call = format!("{}({})", s.name, args.join(", "));
+            let line = generated_from + g.lines().count();
+            let arm = if s.result == "Unit" || (s.result == "?" && as_unit.contains(&s.name)) {
+                format!(
+                    "        \"{}\" -> {{\n            {call}\n            __dovyResult(\"null\")\n        }}\n",
+                    s.name
+                )
+            } else if s.result.starts_with("Result<") {
+                format!(
+                    "        \"{}\" -> match {call} {{\n            Ok(v) -> __dovyResult(\"[\\\"Ok\\\",\" + json.encode(v) + \"]\")\n            Err(e) -> __dovyResult(\"[\\\"Err\\\",\" + json.encode(\"$e\") + \"]\")\n        }}\n",
+                    s.name
+                )
+            } else {
+                format!("        \"{}\" -> __dovyResult(json.encode({call}))\n", s.name)
+            };
+            let lines = arm.lines().count();
+            g.push_str(&arm);
+            arms.push((line, s.name.clone()));
+            arms.push((line + lines - 1, s.name.clone()));
+        }
+        g.push_str("        else -> fail(\"the script has no function `${a[0]}` the host can call\")\n    }\n}\n");
+        if !imported_json {
+            g.push_str("import json\n");
+        }
+        full.push_str(&g);
+
+        let path = dir.join(safe_name(&name));
+        std::fs::write(&path, &full).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        match crate::frontend(Some(&path), dir) {
+            Ok((_, program)) => {
+                let functions: Vec<Value> = callable
+                    .iter()
+                    .map(|s| {
+                        let result = if as_unit.contains(&s.name) { "Unit" } else { s.result.as_str() };
+                        json!({"name": s.name, "params": s.params, "result": result})
+                    })
+                    .collect();
+                let c = Compiled {
+                    program,
+                    marker: marker.into_bytes(),
+                    path: path.display().to_string(),
+                    name,
+                    lines: original_lines,
+                };
+                return Ok((c, Value::Array(functions)));
+            }
+            Err(_) => {
+                let text = diagnostics(&path, dir);
+                // Which generated arms the errors are in.
+                let mut bad: Vec<String> = Vec::new();
+                let mut user_errors = false;
+                for l in text.lines() {
+                    let Some(rest) = l.trim_start().strip_prefix("--> ") else { continue };
+                    let n: usize = rest.rsplit(':').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0);
+                    if n == 0 || n < generated_from || !rest.starts_with(&safe_name(&name)) {
+                        user_errors = true;
+                        continue;
+                    }
+                    let near = arms.iter().rev().find(|(at, _)| *at <= n).map(|(_, f)| f.clone());
+                    match near {
+                        Some(f) if n < arms.last().map_or(0, |a| a.0 + 1) => bad.push(f),
+                        _ => user_errors = true,
+                    }
+                }
+                if user_errors || bad.is_empty() {
+                    let shown = keep_user_lines(&text, generated_from);
+                    return Err(shown.replace(&format!("--> {}:", safe_name(&name)), &format!("--> {name}:")));
+                }
+                for f in bad {
+                    let inferred = sigs.iter().any(|s| s.name == f && s.result == "?");
+                    if inferred && !as_unit.contains(&f) {
+                        as_unit.push(f);
+                    } else if !left_out.contains(&f) {
+                        left_out.push(f);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The diagnostics of the file, as `dovy check` prints them.
+fn diagnostics(path: &Path, dir: &Path) -> String {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dovy"));
+    let out = std::process::Command::new(exe)
+        .arg("check")
+        .arg(path.file_name().unwrap_or_default())
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .output();
+    match out {
+        Ok(o) => String::from_utf8_lossy(&o.stderr).into_owned(),
+        Err(e) => format!("error: cannot check the script: {e}\n"),
+    }
+}
+
+/// The errors of a check, without the closing count, without the
+/// warnings, which a script's host has no use for, and without the errors
+/// in the code the host added when the script has its own.
+fn keep_user_lines(text: &str, generated_from: usize) -> String {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut keep = false;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("error: could not compile") {
+            keep = false;
+            continue;
+        }
+        if line.starts_with("error") {
+            keep = true;
+            blocks.push(String::new());
+        } else if line.starts_with("warning") {
+            keep = false;
+        }
+        if keep && let Some(b) = blocks.last_mut() {
+            b.push_str(line);
+        }
+    }
+    let line_of = |b: &str| -> usize {
+        b.lines()
+            .find_map(|l| l.trim_start().strip_prefix("--> "))
+            .and_then(|r| r.rsplit(':').nth(1))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0)
+    };
+    let own: Vec<&String> = blocks.iter().filter(|b| line_of(b) < generated_from).collect();
+    if own.is_empty() { blocks.concat() } else { own.into_iter().map(String::as_str).collect() }
+}
+
+fn safe_name(name: &str) -> String {
+    let base = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("script.dovy");
+    let mut s: String =
+        base.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+    if !s.ends_with(".dovy") {
+        s.push_str(".dovy");
+    }
+    s
+}
+
+fn call(c: &Compiled, req: &Value, top: bool) -> Value {
+    let limits = &req["limits"];
+    let time_ms = limits["timeMs"].as_u64().unwrap_or(1000);
+    let depth = limits["depth"].as_u64().unwrap_or(200) as usize;
+    let output = limits["output"].as_u64().unwrap_or(8 << 20) as usize;
+    let result: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+    let keep = result.clone();
+    let host = move |payload: &[u8]| -> Vec<u8> {
+        let text = String::from_utf8_lossy(payload);
+        match text.as_bytes().first() {
+            Some(b'R') => {
+                *keep.lock().unwrap() = Some(text[1..].to_string());
+                Vec::new()
+            }
+            Some(b'H') => {
+                let call: Value = serde_json::from_str(&text[1..]).unwrap_or(Value::Null);
+                reply(&json!({ "host": call }));
+                let mut line = String::new();
+                if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+                    return b"!the host closed the channel".to_vec();
+                }
+                let answer: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                if let Some(ok) = answer["ok"].as_str() {
+                    format!("={ok}").into_bytes()
+                } else {
+                    format!("!{}", answer["err"].as_str().unwrap_or("the host function failed")).into_bytes()
+                }
+            }
+            _ => Vec::new(),
+        }
+    };
+    let input = if top {
+        Vec::new()
+    } else {
+        let mut v = vec![Value::String(req["fn"].as_str().unwrap_or("").to_string())];
+        for a in req["args"].as_array().into_iter().flatten() {
+            v.push(Value::String(a.as_str().unwrap_or("null").to_string()));
+        }
+        let mut s = Value::Array(v).to_string();
+        s.push('\n');
+        s.into_bytes()
+    };
+    let start = std::time::Instant::now();
+    let options = dovy_interp::Options {
+        args: &["script".to_string()],
+        stdin: dovy_interp::Input::Bytes(&input),
+        steps: u64::MAX,
+        check_leaks: false,
+        schedule_seed: None,
+        script: Some(dovy_interp::ScriptRun {
+            marker: c.marker.clone(),
+            host: Arc::new(host),
+            deadline: Some(start + std::time::Duration::from_millis(time_ms)),
+            // The wrapper and the prelude's own calls are not the script's.
+            depth: depth + 24,
+            output,
+            entry: if top { None } else { Some("__dovyCall".into()) },
+        }),
+    };
+    match dovy_interp::run(&c.program, &options) {
+        Ok(outcome) => {
+            let out = String::from_utf8_lossy(&outcome.stdout).into_owned();
+            if outcome.status != 0 {
+                let text = String::from_utf8_lossy(&outcome.stderr).replace(&c.path, &c.name);
+                // The frames of the code the host added are not the script's.
+                let theirs = |l: &&str| -> bool {
+                    let Some(at) = l.trim_start().strip_prefix("at ") else { return true };
+                    let line = at.rsplit(':').next().and_then(|n| n.trim().parse::<usize>().ok()).unwrap_or(0);
+                    !at.contains("__dovy") && (line <= c.lines || !at.contains(&c.name))
+                };
+                let text: Vec<&str> = text.lines().filter(theirs).collect();
+                return json!({"failure": text.join("\n"), "kind": "failure", "out": out});
+            }
+            let r = result.lock().unwrap().clone();
+            json!({"result": r, "out": out})
+        }
+        Err(dovy_interp::Error::Limit(what)) => {
+            json!({"failure": format!("the script reached its {what} limit"), "kind": what, "out": ""})
+        }
+        Err(dovy_interp::Error::TooLong) => {
+            json!({"failure": "the script reached its time limit", "kind": "time", "out": ""})
+        }
+        Err(e) => json!({"failure": e.to_string(), "kind": "unsupported", "out": ""}),
+    }
+}

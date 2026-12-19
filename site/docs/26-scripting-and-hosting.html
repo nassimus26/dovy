@@ -127,7 +127,7 @@
 <p class="hero-lead">Any Dovy program can run Dovy scripts while it runs: rules, formulas, automations and extensions its users write, checked when they are loaded, sandboxed, and bounded in time and memory. The same engine serves websites: <code>dovy serve</code> runs a folder of <code>.dovy</code> pages next to HTML, CSS and images, as PHP hosting runs <code>.php</code> files. This page is the guide; <a href="../spec/31-scripting.html">chapter 31</a> of the specification is the reference, and the <a href="../tutorials/16-scripting-and-web-pages.html">tutorial</a> builds both step by step.</p>
 </header>
 <h2 id="scripts-in-your-program">Scripts in your program</h2>
-<p>The <code>script</code> package of the standard library holds the whole engine: parser, checker, interpreter and sandbox, written in Dovy. A program that does not import it links none of it.</p>
+<p>The <code>script</code> package of the standard library holds the engine: parser, checker, interpreter and sandbox, written in Dovy. A program that does not import it links none of it. It has two interpreters: the compact one, in your program, runs the part of the language rules and formulas need, and the full one runs the whole language with the compiler's own front end (<a href="#the-whole-language-enginefull">below</a>).</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{ScriptHost, ScriptValue, Allow, Limits}
 
 fun main() {
@@ -173,7 +173,7 @@ bad.dovy:2: error: unknown name `totl`: did you mean `total`?
 stopped: the script's calls nested deeper than its limit (100)</div></div>
 <div class="table"><table>
 <tr><th>Call</th><th>What it does</th></tr>
-<tr><td><code>ScriptHost(api, apis, allow, limits, root)</code></td><td>The engine with what scripts may use: the host's API (one <code>ScriptApi</code>, or several in <code>apis</code>), the packages and files in <code>allow</code>, the limits of each call, and the folder file grants are relative to</td></tr>
+<tr><td><code>ScriptHost(api, apis, allow, limits, root, engine)</code></td><td>The engine with what scripts may use: the host's API (one <code>ScriptApi</code>, or several in <code>apis</code>), the packages and files in <code>allow</code>, the limits of each call, the folder file grants are relative to, and which interpreter runs them (<code>Engine.Auto</code> by default)</td></tr>
 <tr><td><code>host.load(path)</code>, <code>host.compile(name, source)</code></td><td>Parses and checks a script: <code>Ok(Script)</code>, or <code>Err(ScriptError)</code> listing every problem by file and line. Checked scripts are kept by source, so loading the same source again costs nothing</td></tr>
 <tr><td><code>host.check(source)</code></td><td>The problems alone, for an editor inside the application</td></tr>
 <tr><td><code>host.eval(expression, vars)</code></td><td>One expression with named inputs: formulas, filters, computed fields</td></tr>
@@ -208,7 +208,47 @@ fun onDealChanged(deal: Deal) {
 </table></div>
 <p>Each call has <code>Limits(time = 1s, memory = 64 * 1024 * 1024, depth = 200, output = 8 * 1024 * 1024)</code> by default (memory and output in bytes). Time is counted in the interpreter's steps and checked against a deadline, so a loop that calls nothing is stopped too; memory is charged for every string, list and map the script makes; depth bounds recursion with the interpreter's own stack. A limit, a <code>fail</code>, or a bug in the script (an index out of range, an overflow) ends the call with a <code>ScriptFailure</code> that gives its kind and the script's stack trace by line, and the program goes on.</p>
 <h3 id="the-language-of-scripts">The language of scripts</h3>
-<p>Scripts are Dovy: <code>let</code>, <code>var</code>, <code>const</code>, functions with default and named arguments, lambdas, <code>value</code> records and <code>enum</code>s, <code>if</code>, <code>match</code>, loops, strings with interpolation, lists, maps, ranges, <code>T?</code>, <code>Result</code> and <code>?</code>, durations and <code>sleep</code>. Lists and maps are values, as in compiled Dovy. <code>async</code>, <code>await</code> and <code>parMap</code> work, but a script runs the tasks one after the other: same results, not the speed. Classes, traits and <code>shared</code> are not available in scripts yet: the first version of the engine covers what rules, formulas and pages need, and later versions run the whole language with the compiler's own front end (31.10).</p>
+<p>Scripts are Dovy. The compact interpreter takes <code>let</code>, <code>var</code>, <code>const</code>, functions with default and named arguments, lambdas, <code>value</code> records and <code>enum</code>s, <code>if</code>, <code>match</code>, loops, strings with interpolation, lists, maps, ranges, <code>T?</code>, <code>Result</code> and <code>?</code>, durations and <code>sleep</code>. Lists and maps are values, as in compiled Dovy. <code>async</code>, <code>await</code> and <code>parMap</code> work, but a script runs the tasks one after the other: same results, not the speed. Classes, traits, tuples and generics need the full interpreter.</p>
+<h3 id="the-whole-language-enginefull">The whole language: <code>Engine.Full</code></h3>
+<p>The full interpreter checks a script with the compiler's own front end, so a script may use the whole language (classes, traits, <code>any</code>, tuples, generic functions, enums with fields) and its mistakes get the messages of <code>dovy check</code>. The checked program is lowered to the compiler's MIR and run by its reference interpreter, in a worker process the host starts once, <code>dovy script-worker</code>: no machine code is made while the program runs, and a script that crashes takes only the worker with it. The host finds <code>dovy</code> in <code>DOVY_SCRIPT_WORKER</code>, <code>ScriptHost(dovy = ...)</code> or the <code>PATH</code>.</p>
+<p><code>Engine.Auto</code>, the default, keeps the compact interpreter for every script it accepts and gives the full one the scripts that use more, when every field and parameter of the host's API has a type (<code>"amount: Int"</code>, not <code>"amount"</code>), since the compiler checks the script against them. <code>Engine.Full</code> sends every script there; <code>Engine.Compact</code> none.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{ScriptHost, ScriptApi, ScriptValue, Engine}
+
+fun main() {
+    let api = ScriptApi("shop", version = 1)
+        .record("Order", ["customer: String", "total: Int"])
+        .function("ordersOf", ["customer: String"], result = "Int") { call -&gt; Ok(ScriptValue.int(7)) }
+    let host = ScriptHost(api = api, engine = Engine.Full)
+    let rules = host.compile("discount.dovy", """
+        import shop
+
+        trait Rule {
+            fun percent(o: Order): Int
+        }
+
+        class Loyal(min: Int) : Rule {
+            pub fun percent(o: Order): Int = if shop.ordersOf(o.customer) &gt;= min then 10 else 0
+        }
+
+        class Big() : Rule {
+            pub fun percent(o: Order): Int = if o.total &gt;= 100 then 5 else 0
+        }
+
+        fun discount(o: Order): Int {
+            let rules: List&lt;any Rule&gt; = [Loyal(5), Big()]
+            return min(rules.map { it.percent(o) }.sum(), 20)
+        }
+        """).ok() ?? fail("not loaded")
+    let order = ScriptValue.record("Order", ["customer": ScriptValue.text("ada"), "total": ScriptValue.int(120)])
+    print("${rules.engine}: ${rules.call("discount", [order])}")
+    match host.compile("typo.dovy", "fun f(): Int = \"one\"") {
+        Ok(_) -&gt; print("loaded")
+        Err(e) -&gt; print(e.message)
+    }
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+Full: Ok(15)
+typo.dovy:1: error: expected `Int`, found `String`</div></div>
+<p>The full interpreter's sandbox refuses <code>import os</code>, <code>fs</code>, <code>net</code>, <code>http</code> and other packages that reach the machine, code of other languages and <code>unsafe</code>, whatever <code>Allow</code> lists; the other packages of the standard library are refused unless <code>Allow(packages = [...])</code> names them. It has the <code>time</code>, <code>depth</code> and <code>output</code> limits; the memory and task limits are the compact interpreter's only, for now. Values cross as JSON: numbers, strings, <code>Bool</code>, lists, maps with <code>String</code> keys, <code>T?</code>, records, enum cases without fields and <code>Result</code> (a script's <code>Err</code> as its text). A function whose parameters or result cannot cross is not callable by the host (<code>script.has(name)</code> is false). Loading takes about 140 ms (the compiler checks the prelude with the script), a call about 1 ms, and a script runs 4 to 25 times slower than CPython 3.13 on loops and calls (the compact interpreter: 2 to 12 times); a faster interpreter of the same MIR comes next (31.10).</p>
 <h2 id="websites-dovy-serve">Websites: <code>dovy serve</code></h2>
 <p>How this compares with PHP on the same shared hosting, for security and measured speed: <a href="https://dovy.cc/dovy-vs-php.html">Dovy instead of PHP</a>.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy serve site                 # http://127.0.0.1:8080
