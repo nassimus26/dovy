@@ -550,7 +550,7 @@ Added go github.com/google/uuid v1.6.0
   use  import go "github.com/google/uuid"
 ```
 
-`dovy add --go <package>[@version]` finds the module holding the package and writes its version; `--path` adds a local module. Checksums go into `dovy-go.sum` beside `dovy.toml`: commit it, and a module that changed on its server fails the build. A build that changes no Go file, module or Go version does not run Go at all.
+`dovy add --go <package>[@version]` finds the module holding the package and writes its version; `--path` adds a local module. Checksums go into `dovy.lock` as `[[foreign]]` entries of kind `go`: commit it, and a module that changed on its server fails the build. `dovy vendor` copies the modules into `vendor/go`, and `--offline` keeps Go off the network. A build that changes no Go file, module or Go version does not run Go at all.
 
 ### Go calling Dovy
 

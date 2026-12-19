@@ -469,7 +469,8 @@ Added go github.com/google/uuid v1.6.0
 - `dovy` uses the installed `go` (1.21 or newer), found from `DOVY_GO`, the `PATH`, or the usual install places (`/usr/local/go`, `~/go`, `~/sdk`, Homebrew). `[go] version = "1.23.4"` pins a release, which Go's own toolchain management downloads (`GOTOOLCHAIN`); otherwise `GOTOOLCHAIN=local`. A module that needs a newer Go fails with Go's message and a hint to pin one.
 - Go code needs cgo, so a C compiler: the one `dovy` links with. For another target ([23.4](23-targets-and-execution.md#234-cross-compilation)) `GOOS` and `GOARCH` come from the target and `CC` is `clang --target=<triple>`. Windows with the MSVC tools cannot link Go's archives, and says so; the `windows-gnu` targets can.
 - `--offline` builds with `GOPROXY=off`: Go uses only its module cache, and a module not in it fails the build with Go's message.
-- Checksums of every module are kept in `dovy-go.sum` beside `dovy.toml`, Go's `go.sum` format, written by the first build and checked by every later one, so a module that changed on its server fails the build. Commit it like `dovy.lock`.
+- Checksums of every module are `[[foreign]]` entries of kind `go` in `dovy.lock` ([12.11](12-modules-and-packages.md#1211-foreign-dependencies)), Go's `h1:` hashes of the module and of its `go.mod`, written by the first build and given back to Go by every later one, so a module that changed on its server fails the build. An older `dovy-go.sum` is read once and moved into `dovy.lock`.
+- `dovy vendor` copies the packages of the program's Go modules into `vendor/go` (`go mod vendor`, after a build of the project that writes the bridge); later builds give Go that copy with `-mod=vendor`, and use neither its module cache nor the network. Local modules of `[go-dependencies]` are read where they are, and a project of only those needs no vendoring. Deleting `vendor/go` goes back to the module cache.
 
 ### How it is built
 
@@ -540,8 +541,8 @@ go = "example.com/mathlib"
 
 ### Status
 
-- Implemented, in both compilers: `import go`, `[go-dependencies]` with versions and paths, `[go] version`, `dovy add --go`, `dovy remove --go`, `dovy-go.sum`, the types, handles, errors and panics above, Dovy functions as Go funcs, directional channels as `Channel<T>`, `[]byte` parameters as `inout Bytes`, `--offline`, the stamp that skips Go, Go packages of C libraries, cross builds through clang; tested on Linux with Go 1.24 (`selfhost_go`).
-- Not yet: generic functions and types; bidirectional channels and channels of handles other than as handles; Go funcs returned to Dovy (handles that cannot be called); `dovy vendor` for Go modules (Go's module cache is used); `[[foreign]]` entries in `dovy.lock` (`dovy-go.sum` holds the checksums); Windows with the MSVC tools.
+- Implemented, in both compilers: `import go`, `[go-dependencies]` with versions and paths, `[go] version`, `dovy add --go`, `dovy remove --go`, checksums in `dovy.lock`, `dovy vendor`, the types, handles, errors and panics above, Dovy functions as Go funcs, directional channels as `Channel<T>`, `[]byte` parameters as `inout Bytes`, `--offline`, the stamp that skips Go, Go packages of C libraries, cross builds through clang; tested on Linux with Go 1.24 (`selfhost_go`).
+- Not yet: generic functions and types; bidirectional channels and channels of handles other than as handles; Go funcs returned to Dovy (handles that cannot be called); Windows with the MSVC tools.
 
 
 ---

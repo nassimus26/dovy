@@ -643,6 +643,128 @@ fn both_compilers_build_go_offline() {
     }
 }
 
+/// The checksums of Go modules are `[[foreign]]` entries of kind `go` in
+/// `dovy.lock`; an older `dovy-go.sum` is moved there. Both compilers
+/// write the same lock file.
+#[test]
+fn both_compilers_lock_go_checksums() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut locks = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go-dependencies]\n\"example.com/cb\" = { path = \"go/cb\" }\n",
+                ),
+                ("go/cb/go.mod", "module example.com/cb\n\ngo 1.22\n"),
+                ("go/cb/cb.go", "package cb\n\n// Twice doubles.\nfunc Twice(n int) int { return 2 * n }\n"),
+                (
+                    "dovy-go.sum",
+                    "example.com/other v1.2.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nexample.com/other v1.2.0/go.mod h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nexample.com/other v1.1.0/go.mod h1:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=\n",
+                ),
+                ("src/main.dovy", "import go \"example.com/cb\"\n\nfun main() {\n    print(cb.Twice(21))\n}\n"),
+            ],
+        );
+        let exe = base.join(format!("app-{side}"));
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        assert_eq!(stdout(&Command::new(&exe).output().unwrap()), "42\n", "{side}");
+        assert!(!app.join("dovy-go.sum").exists(), "{side}: dovy-go.sum is still there");
+        locks.push(std::fs::read_to_string(app.join("dovy.lock")).unwrap());
+    }
+    assert_eq!(locks[0], locks[1], "the lock files of dovy, then dovyc");
+    assert!(
+        locks[0].contains(
+            "[[foreign]]\nkind     = \"go\"\nname     = \"example.com/other\"\nsource   = \"go\"\nversion  = \"v1.1.0\"\ngomod    = \"h1:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=\"\n\n[[foreign]]\nkind     = \"go\"\nname     = \"example.com/other\"\nsource   = \"go\"\nversion  = \"v1.2.0\"\nsha256   = \"h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ngomod    = \"h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\"\n"
+        ),
+        "{}",
+        locks[0]
+    );
+}
+
+/// `vendor` copies the Go modules into `vendor/go`, and a later build
+/// uses them with no module cache and no network. Needs Go's module
+/// proxy for the first build; skipped without it.
+#[test]
+fn both_compilers_vendor_go_modules() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let probe = Command::new("go")
+        .args(["mod", "download", "-json", "github.com/google/uuid@v1.6.0"])
+        .env("GOFLAGS", "-mod=mod")
+        .output();
+    if !probe.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: Go's module proxy cannot be reached");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go-dependencies]\n\"github.com/google/uuid\" = \"v1.6.0\"\n",
+                ),
+                (
+                    "src/main.dovy",
+                    "import go \"github.com/google/uuid\"\n\nfun main() {\n    print(uuid.NewString().byteCount)\n}\n",
+                ),
+            ],
+        );
+        let mut vendor = if side == "rust" { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(&dovyc) };
+        let o = vendor
+            .arg("vendor")
+            .current_dir(&app)
+            .env("NO_COLOR", "1")
+            .env("DOVY_STD", root().join("std"))
+            .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+            .env("DOVY_RUNTIME_DIR", &runtime)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        assert!(stderr(&o).contains("Vendored 1 Go module into vendor/go"), "{side}: {}", stderr(&o));
+        assert!(app.join("vendor/go/github.com/google/uuid/uuid.go").is_file(), "{side}");
+        let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+        assert!(lock.contains("name     = \"github.com/google/uuid\""), "{side}: {lock}");
+        let _ = std::fs::remove_dir_all(app.join("target"));
+        let exe = base.join(format!("app-{side}"));
+        let mut c = if side == "rust" { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(&dovyc) };
+        c.args(["build", ".", "--offline", "-o", exe.to_str().unwrap()])
+            .current_dir(&app)
+            .env("NO_COLOR", "1")
+            .env("GOMODCACHE", base.join(format!("empty-cache-{side}")));
+        if side == "dovy" {
+            c.arg("--std")
+                .arg(root().join("std"))
+                .arg("--prelude")
+                .arg(root().join("crates/dovy_hir/src"))
+                .arg("--runtime")
+                .arg(&runtime);
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        assert_eq!(stdout(&Command::new(&exe).output().unwrap()), "36\n", "{side}");
+        assert!(!base.join(format!("empty-cache-{side}")).join("github.com").exists(), "{side}: Go fetched the module");
+    }
+}
+
 /// A package outside Go's standard library must come from a module of
 /// `[go-dependencies]`; both compilers say so the same way.
 #[test]

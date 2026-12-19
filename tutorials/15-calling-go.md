@@ -279,7 +279,7 @@ dovy add --go github.com/google/uuid
 dovy add --go golang.org/x/text/language@v0.21.0
 ```
 
-`dovy add --go` asks Go which module holds the package and writes its version into `[go-dependencies]`; Go downloads it from its module proxy at the first build, and the checksums of every module go into `dovy-go.sum`, which you commit with `dovy.lock`. `dovy remove --go github.com/google/uuid` takes it out. `[go] version = "1.23.4"` in `dovy.toml` pins the Go release, which Go fetches by itself.
+`dovy add --go` asks Go which module holds the package and writes its version into `[go-dependencies]`; Go downloads it from its module proxy at the first build, and the checksums of every module go into `dovy.lock`, which you commit. `dovy vendor` copies the Go modules into `vendor/go`, which later builds use without Go's module cache or the network. `dovy remove --go github.com/google/uuid` takes it out. `[go] version = "1.23.4"` in `dovy.toml` pins the Go release, which Go fetches by itself.
 
 ## Dovy from Go
 
