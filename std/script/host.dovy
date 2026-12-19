@@ -148,13 +148,22 @@ pub value Script(
     // The files it imports by path, relative to the host's root, which a
     // host that reloads scripts watches too.
     pub files: List<String> = [],
+    // Set when the full engine (stage 2) loaded it.
+    internal full: FullScript? = null,
 ) {
+    // The engine that runs it: `Engine.Compact` or `Engine.Full`.
+    pub get engine: Engine = if full != null then Engine.Full else Engine.Compact
+
     // Calls the script's function `name`.
     pub fun call(
         name: String,
         args: List<ScriptValue> = [],
         run: RunState = RunState(),
     ): Result<ScriptValue, ScriptFailure> {
+        let f = full
+        if f != null {
+            return fullCall(self, f, name, args, run)
+        }
         let it = Interp(program, config, run)
         return it.callNamed(name, args)
     }
@@ -165,6 +174,13 @@ pub value Script(
         inputs: List<ScriptValue> = [],
         run: RunState = RunState(),
     ): Result<ScriptValue, ScriptFailure> {
+        let f = full
+        if f != null {
+            if not inputs.isEmpty {
+                return Err(ScriptFailure(FailureKind.Failure, "a script of the full engine takes no inputs"))
+            }
+            return fullCall(self, f, "", [], run)
+        }
         let it = Interp(program, config, run)
         if inputs.count != program.main.slot {
             return Err(
@@ -178,13 +194,32 @@ pub value Script(
     }
 
     // Whether the script declares the function `name`.
-    pub fun has(name: String): Bool = program.funcs.containsKey(name)
+    pub fun has(name: String): Bool {
+        let f = full
+        if f != null {
+            return f.functions.containsKey(name)
+        }
+        return program.funcs.containsKey(name)
+    }
 
     // The names of the functions the script declares.
-    pub get functions: List<String> = program.funcs.keys
+    pub get functions: List<String> {
+        let f = full
+        if f != null {
+            return f.functions.keys
+        }
+        return program.funcs.keys
+    }
 
     // How many parameters the function `name` takes, or null.
-    pub fun arity(name: String): Int? = program.funcs[name]?.slot
+    pub fun arity(name: String): Int? {
+        let f = full
+        if f != null {
+            let fn = f.functions[name] ?? return null
+            return fn.params.count
+        }
+        return program.funcs[name]?.slot
+    }
 }
 
 // Loads scripts for one host: its API, what it allows and the limits of
@@ -199,7 +234,14 @@ pub value ScriptHost(
     pub root: String = "",
     // Whether scripts are kept once checked.
     pub cache: Bool = true,
+    // Which interpreter runs the scripts (31.10).
+    pub engine: Engine = Engine.Auto,
+    // The `dovy` command of the full engine; "" for `DOVY_SCRIPT_WORKER`,
+    // else `dovy` from the `PATH`.
+    pub dovy: String = "",
     internal store: ScriptStore = ScriptStore(),
+    internal worker: ScriptWorker = ScriptWorker(),
+    internal token: Channel<Int> = workerToken(),
 ) {
     internal fun config(): HostConfig {
         var all: Map<String, ScriptApi> = [:]
@@ -236,7 +278,7 @@ pub value ScriptHost(
         inputs: List<String> = [],
     ): Result<Script, ScriptError> {
         let cfg = config()
-        let key = sourceKey(source, inputs, cfg)
+        let key = sourceKey(source, inputs, cfg) + "\u{0}" + "${engine}"
         let hash = sourceHash(source)
         if cache {
             let kept = store.get(key)
@@ -244,6 +286,49 @@ pub value ScriptHost(
                 return Ok(kept.copy(name = name))
             }
         }
+        if engine is Full {
+            let s = fullCompile(self, cfg, name, source, hash)?
+            if cache {
+                store.put(key, s)
+            }
+            return Ok(s)
+        }
+        let compact = compactCompile(cfg, name, source, inputs, hash)
+        var refused = false
+        match compact {
+            Err(e) -> {
+                for d in e.problems {
+                    if d.message.contains("not available in scripts") or d.message.contains("expected") {
+                        refused = true
+                    }
+                }
+            }
+            Ok(_) -> {}
+        }
+        if refused and engine is Auto and inputs.isEmpty and untypedApi(cfg) == null {
+            // What stage 1 refuses, the full engine may take.
+            if true {
+                let s = fullCompile(self, cfg, name, source, hash)?
+                if cache {
+                    store.put(key, s)
+                }
+                return Ok(s)
+            }
+        }
+        let script = compact?
+        if cache and script.files.isEmpty {
+            store.put(key, script)
+        }
+        return Ok(script)
+    }
+
+    internal fun compactCompile(
+        cfg: HostConfig,
+        name: String,
+        source: String,
+        inputs: List<String>,
+        hash: String,
+    ): Result<Script, ScriptError> {
         let parsed = match parseProgram(name, source, inputs) {
             Ok(p)   -> p
             Err(ds) -> return Err(ScriptError(name, ds))
@@ -276,11 +361,7 @@ pub value ScriptHost(
         if not problems.isEmpty {
             return Err(ScriptError(name, problems))
         }
-        let script = Script(name, hash, version, compileProgram(prog), cfg, merger.seen)
-        if cache and merger.seen.isEmpty {
-            store.put(key, script)
-        }
-        return Ok(script)
+        return Ok(Script(name, hash, version, compileProgram(prog), cfg, merger.seen))
     }
 
     // The problems of a script, without loading it: for an editor inside
@@ -302,11 +383,33 @@ pub value ScriptHost(
             names.add(k)
             values.add(v)
         }
+        if engine is Full {
+            return fullEval(expression, names, values, run)
+        }
         let script = match compile("<eval>", "return ($expression)", names) {
             Ok(s)  -> s
             Err(e) -> return Err(ScriptFailure(FailureKind.Failure, e.message))
         }
         return script.run(values, run)
+    }
+
+    // A formula in the full engine: a function of its inputs, called once.
+    internal fun fullEval(
+        expression: String,
+        names: List<String>,
+        values: List<ScriptValue>,
+        run: RunState,
+    ): Result<ScriptValue, ScriptFailure> {
+        var params: List<String> = []
+        for i in 0..<names.count {
+            let t = scalarType(values[i]) ?? return Err(ScriptFailure(FailureKind.Failure, "the full engine takes numbers, strings and booleans as inputs of a formula; `${names[i]}` is a ${values[i].typeName}"))
+            params.add("${names[i]}: $t")
+        }
+        let script = match compile("<eval>", "fun __eval(${params.join(", ")}) = ($expression)\n") {
+            Ok(s)  -> s
+            Err(e) -> return Err(ScriptFailure(FailureKind.Failure, e.message))
+        }
+        return script.call("__eval", values, run)
     }
 
     // How many checked scripts are kept.

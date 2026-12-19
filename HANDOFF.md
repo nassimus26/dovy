@@ -1723,7 +1723,42 @@ that compares their dumps.
    musl release archives; docs/26, tutorial 16; Phase 7 rows "Scripts" 35%
    and "Shared hosting" 85%. Tested under a real Apache (CGI with the
    `.htaccess` of tutorial 16, about 7 ms a request) and nginx (FastCGI).
-   Left: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   Stage 2, first part (19 Dec, branch `claude/adoring-goldberg-txspws`):
+   DONE and on main: the full engine. `std/script/full.dovy` (`Engine.Full`,
+   `Engine.Auto` the default, `Engine.Compact`; `ScriptHost(engine, dovy)`,
+   `script.engine`) talks JSON lines to `dovy script-worker`
+   (crates/dovy_cli/src/script_worker.rs), which checks the script with the
+   Rust front end (whole language, `dovy check` messages, the script's own
+   line numbers: API imports are blanked and the generated API, host-call
+   stubs and `__dovyCall` dispatcher are appended) and runs it in the
+   reference MIR interpreter (crates/dovy_interp: `Options.script` =
+   `ScriptRun` with the host-call marker, deadline, depth, output and a
+   named entry). Auto goes to the full engine only when stage 1 refuses
+   ("not available in scripts"/"expected") and every API field and param
+   is typed, so stage-1 outputs are unchanged. Test
+   `tests/conformance/run/script_full` (passes dev, release, mixed; the
+   conformance and tutorials runners set `DOVY_SCRIPT_WORKER`); docs/26
+   section "The whole language", tutorial 16 section "Rules that use the
+   whole language"; speed harness committed as `bench/script` (README has
+   the 19 Dec table: stage 1 1.9x/3.1x/11.5x/3.0x/3.7x CPython 3.13 on
+   loop/while/calls/lists/maps, the full engine 4.5x/3.9x/23x/10.6x/144x,
+   load 140 ms). Roadmap: Scripts 40% -> 52%, Phase 7 20% -> 21%, overall
+   83.2 -> 83.3 units; site/index.html not touched: on the next deploy the
+   Phase 7 figure on dovy.cc can go to 21% and 7.1's step "The whole
+   language in scripts through the compiler's front end" can say "Partly
+   (worker)". `dovyc` has no `script-worker` (as it has no `interpret`):
+   the worker is the Rust `dovy`. Left: `@ScriptApi` traits (needs both
+   compilers to generate a `ScriptApi` from the trait, or std reflection
+   over trait methods; generic `ScriptValue` <-> T converters by
+   reflection, like `json.encode`), `function<F>`, `load<I>`, network
+   grants (`Allow(connect = [...])`; stage 1 cannot import std `http`
+   without linking TLS into every host: give it a host-supplied fetcher;
+   the full engine could serve `http` as a built-in API answered by the
+   host), tasks and the memory limit in the full engine, seccomp/sandbox
+   confinement of the worker, enums with fields and tuples across the
+   boundary (std json writes neither), the Dovy-written front end + fast
+   MIR interpreter in-process (the real stage 2), disk cache, editor
+   support. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
    and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
    `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython
