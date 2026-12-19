@@ -496,6 +496,26 @@ pub trait Optimizer {
     // Takes back what `stateTensors` gave, by name; an error, changing
     // nothing, when one is missing or has another shape.
     fun restoreState(state: Map<String, Tensor<f32>>): Result<Unit>
+    // How to build this optimizer again on other parameters, as a value
+    // that crosses machines (29.10: `ml.cluster.DataParallel` steps a
+    // replica on each worker node with it); null when it cannot be.
+    fun recipe(): OptimizerRecipe? = null
+}
+
+// An optimizer's kind and settings, without its parameters or state:
+// `make` builds it on `parameters`. Kinds are `sgd` (rate, momentum) and
+// `adam` (rate, beta1, beta2, epsilon, weightDecay).
+pub value OptimizerRecipe(pub kind: String, pub settings: List<f32>) {
+    pub fun make(parameters: List<Parameter>): any Optimizer {
+        let s = settings
+        if kind == "sgd" {
+            return SGD(parameters, rate = s[0], momentum = s[1])
+        }
+        if kind == "adam" {
+            return Adam(parameters, rate = s[0], beta1 = s[1], beta2 = s[2], epsilon = s[3], weightDecay = s[4])
+        }
+        fail("no optimizer of kind `${kind}`")
+    }
 }
 
 // `wanted`'s tensors found in `state` with the same shapes, or the first
@@ -524,6 +544,8 @@ fun countOf(t: Tensor<f32>): Int {
 // `rate` can change between steps, for a schedule such as `cosineRate`.
 pub class SGD(parameters: List<Parameter>, pub var rate: f32 = f32(0.01), momentum: f32 = f32(0)) : ParameterUpdater<Tensor<f32>>, Optimizer {
     let velocity: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
+
+    pub override fun recipe(): OptimizerRecipe? = OptimizerRecipe("sgd", [rate, momentum])
 
     pub fun stateTensors(): List<(String, Tensor<f32>)> {
         var out: List<(String, Tensor<f32>)> = [("rate", tensor([rate], [1]))]
@@ -585,6 +607,8 @@ pub class Adam(
     let first: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
     let second: List<Moment> = parameters.map { Moment(zerosLike(it.value)) }
     var steps: Int = 0
+
+    pub override fun recipe(): OptimizerRecipe? = OptimizerRecipe("adam", [rate, beta1, beta2, epsilon, weightDecay])
 
     pub fun stateTensors(): List<(String, Tensor<f32>)> {
         var out: List<(String, Tensor<f32>)> = [("rate", tensor([rate], [1])), ("steps", countTensor(steps))]

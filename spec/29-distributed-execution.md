@@ -386,6 +386,8 @@ Distributed collections (`on.distributed(items)`):
 Training across machines:
 
 - `ml.cluster.DataParallel` trains one model on every node's share of the batch. It survives a lost node, takes in new nodes, and saves and resumes on any number of nodes.
+- The workers keep a replica of the run (parameters, buffers, optimizer state) and add their gradients up between themselves: a reduce-scatter, where each worker sums one span of every share's gradients in row order, then an all-gather, after which each worker steps its replica with an optimizer rebuilt from `optimizer.recipe()`. No gradient reaches the caller; `trainer.pull()` (and `save`) brings the caller's model up to date, and a node that joins fetches the replica from one that has it. An optimizer without a recipe, or `allReduce = false`, gathers the gradients on the caller instead.
+- Buffers come back from the workers averaged by rows: BatchNorm's running mean is the one a model on the whole batch keeps, its running variance the mean of the shares'.
 
 Sharded tensors (`on.mesh(nodes, perNode)`):
 
@@ -399,7 +401,7 @@ Sharded tensors (`on.mesh(nodes, perNode)`):
 
 Not yet:
 
-- `DataParallel` adding gradients between workers (an all-reduce) instead of on the calling node.
+- BatchNorm statistics synchronized across workers during the forward pass (SyncBatchNorm): each worker normalizes by its own rows.
 - GPU devices, vendor collective libraries and RDMA.
 - Automatic sharding for tensor code outside a plan or an `@AutoShard` function.
 

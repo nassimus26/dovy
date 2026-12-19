@@ -1143,6 +1143,10 @@ impl<'p> Machine<'p> {
                     Callee::Runtime(r) => self.runtime(*r, &values)?,
                     // The C math library's functions the prelude declares
                     // (14.4): computed here as a compiled program would.
+                    // The runtime's worker count, which `tensor` and `ml`
+                    // split work by (their results do not depend on it):
+                    // the interpreter runs one carrier.
+                    Callee::Foreign(id) if self.p.foreigns[id.0 as usize].symbol == "dovy_rt_worker_count" => Some(1),
                     Callee::Foreign(id) => {
                         let c = &self.p.foreigns[id.0 as usize];
                         let float = |t: MTy| matches!(t, MTy::F64 | MTy::F32);

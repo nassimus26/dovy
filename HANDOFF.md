@@ -1511,9 +1511,39 @@ that compares their dumps.
    run/ml_data_parallel (crash, restart, checkpoint, resume; same output
    from dovyc). A remote block cannot capture function values, and the
    types it captures or returns must be imported in its file (generated
-   task text names them unqualified). Left, in order: all-reduce between
-   workers instead of gathering on the caller, buffers (BatchNorm stats)
-   from workers. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   task text names them unqualified). 19 Dec (cloud lane "distributed
+   ML"): both items done. All-reduce between workers: each worker keeps a
+   `Replica` of the run (parameters, buffers, optimizer state at step v)
+   in a per-node `RunStore` (std/ml/cluster/trainer.dovy); a share's
+   gradients and buffers, weighted by rows, stay on its node; the caller
+   then drives a reduce-scatter (`reduceSpan`: each node that ran a share
+   sums one span of every share's vector in row order, fetching only the
+   span node to node) and an all-gather (`applyStep`: each fetches every
+   span and steps its replica to v+1 with an optimizer rebuilt from the
+   new `Optimizer.recipe()` / `ml.OptimizerRecipe`, kinds sgd and adam;
+   the caller's current rate is used, so schedules work). Remote blocks
+   written inside std/ml/cluster work (no new task in `cluster`). New
+   nodes fetch the replica from a holder (`Job.peers`), or from `Job.seed`
+   on the first step and after `resume`; a node lost in the compute,
+   reduce or apply phase makes the step run again without it (versions
+   keep the previous replica until the next apply). `trainer.pull()`
+   brings the caller's model/optimizer up to date (`save` pulls),
+   `release()` drops the replicas, `holders`, `lastGathered` (0 with
+   all-reduce), `allReduce = false` or an optimizer without a recipe keep
+   the old gather on the caller. Buffers: `WorkerResult.buffers`,
+   `shipBuffers`, `workerStep(buffers =)`; `gather` and the all-reduce
+   average them by rows (running mean exact, running variance the shares'
+   mean). Tests run/ml_data_parallel (extended), run/ml_data_parallel_buffers
+   (BatchNorm, SGD momentum, rate change, all-reduce = gather path, buffers
+   = one model's after a step), same in run, run --release, interpret and
+   dovyc. The interpreter now answers `dovy_rt_worker_count` (1), so the
+   ml/tensor programs no longer skip as "C functions". Left: SyncBatchNorm
+   (batch statistics across workers in the forward pass), a test that
+   loses a node between the reduce and apply phases (the code handles it,
+   the simulation cannot time it yet), the caller still ships the batch
+   rows (a data loader on the workers would not), a data-parallel timing
+   next to bench/results/2026-12-17-ai-cpu (on a real multi-machine
+   cluster; the simulation shares one process). AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
@@ -1553,7 +1583,7 @@ that compares their dumps.
    PAUSED 17 Dec 22:55Z at the user's request (all lanes but the
    Cartocrypt video). Next when resumed: refresh bench/README + charts,
    then the all-reduce of gradients between DataParallel workers
-   (persistent replicas on nodes, mesh-style reduceScatter+allGather). Then: LayerNorm backward temporaries, loops/`var`s inside
+   (done 19 Dec, see above). Then: LayerNorm backward temporaries, loops/`var`s inside
    branches of @Differentiable code, MLIR and fusion, the `gpu` package
    with CUDA and Metal, genta.
 
@@ -1925,3 +1955,12 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   than guess. Wine does not reproduce scheduler or socket timing.
 - Dovy gotchas found by lanes are collected in `docs/ai/dovy-essentials.md`.
   Add new ones there.
+- dovyc's version is ONE constant, `TOOLCHAIN_VERSION` in
+  `compiler/src/driver/bill.dovy` (`dovyc lsp`'s `serverInfo` and cbuild's
+  `BUILDER` cache key read it). Bump it with the workspace `version` in
+  Cargo.toml; `dovyc_version_is_the_workspace_version` (selfhost_unit)
+  fails otherwise. Fixed 19 Dec with the stale 0.2.0, the missing
+  `crypto.bcrypt` in `driver/stdlib.dovy`, and selfhost.rs's
+  `whole_projects`, which copies a project with a `../dovy/...` path
+  dependency (tutorial 14's `hotel`) next to a `dovy` link in its temp dir
+  as tutorials.rs does (no link in the repo).
