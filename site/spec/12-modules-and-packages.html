@@ -529,7 +529,7 @@ chart = "npm:chart.js@4.4"                          # for wasm32-web only</code>
 <tr><td>Python</td><td>PyPI or any compatible index, Git, or a path</td><td>Versions, extras and markers follow the Python packaging standards. Resolved and installed by uv, which <code>dovy</code> provides, into an environment of the project's own (<a href="15-interop.html#153-python">15.3</a>). Each package resolves to one wheel per target platform, recorded with its hash. Source distributions are built only with <code>allow-source = true</code></td></tr>
 <tr><td>Java</td><td>Maven Central or other Maven repositories</td><td>Coordinates resolve with their transitive dependencies using Maven's own mediation rules, so a library gets the versions it was tested with. Jars are verified against the repository's checksums, and against signatures where published</td></tr>
 <tr><td>Rust</td><td>crates.io, another Cargo registry, Git or a path</td><td>Resolved by Cargo's resolver and built by Cargo with the toolchain <code>[rust]</code> pins, all crates of the program into one static library with the bridge <code>dovy</code> generates for the items the program uses (<a href="15-interop.html#154-rust">15.4</a>). An entry takes Cargo's own keys: <code>version</code>, <code>features</code>, <code>default-features</code>, <code>git</code> with <code>tag</code>, <code>branch</code> or <code>rev</code>, <code>path</code>, <code>registry</code>, <code>package</code> for a renamed crate</td></tr>
-<tr><td>Go</td><td>The Go module proxy (<code>GOPROXY</code>, proxy.golang.org by default), a version-control host, or a path</td><td>Resolved and built by the Go toolchain with minimal version selection, all Go packages of the program into one cgo archive with the bridge <code>dovy</code> generates (<a href="15-interop.html#1511-go">15.11</a>). A value is a module version (<code>"v1.6.0"</code>) or <code>{ version = ... }</code>, <code>{ path = ... }</code> for a local module. <code>[go] version</code> pins the Go release. Checksums are kept in <code>dovy-go.sum</code> beside the manifest</td></tr>
+<tr><td>Go</td><td>The Go module proxy (<code>GOPROXY</code>, proxy.golang.org by default), a version-control host, or a path</td><td>Resolved and built by the Go toolchain with minimal version selection, all Go packages of the program into one cgo archive with the bridge <code>dovy</code> generates (<a href="15-interop.html#1511-go">15.11</a>).<details class="more"><summary>Details</summary><ul><li>A value is a module version (<code>"v1.6.0"</code>) or <code>{ version = ... }</code>, <code>{ path = ... }</code> for a local module.</li><li><code>[go] version</code> pins the Go release.</li><li>Checksums are <code>[[foreign]]</code> entries of kind <code>go</code> in <code>dovy.lock</code>; <code>dovy vendor</code> copies the modules into <code>vendor/go</code></li></ul></details></td></tr>
 <tr><td>JavaScript</td><td>npm</td><td>For <code>wasm32-web</code>: modules are resolved and bundled with the generated loader</td></tr>
 </table></div>
 <details class="deep"><summary>More details</summary>
@@ -576,7 +576,16 @@ name     = "sqlite3"
 source   = "vcpkg"
 version  = "3.46.1"
 baseline = "c82f74667287d3dc386bce81e44964370c91a289"
-sha256   = "e2c7a..."                                # the port's source archive</code></pre></div>
+sha256   = "e2c7a..."                                # the port's source archive
+
+[[foreign]]
+kind     = "go"
+name     = "github.com/google/uuid"
+source   = "go"
+version  = "v1.6.0"
+sha256   = "h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0="    # Go's hash of the module's files
+gomod    = "h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo="    # and of its go.mod</code></pre></div>
+<p>A Go module has one entry per version Go's <code>go.sum</code> names, the modules Go only read the <code>go.mod</code> of included, with Go's own <code>h1:</code> hashes (<a href="15-interop.html#1511-go">15.11</a>).</p>
 <p>Every crate of the Cargo graph has its own entry, which <code>dovy</code> writes back into the bridge crate's <code>Cargo.lock</code> before each build, so Cargo builds exactly the locked graph. A checksum mismatch fails the build, as for Dovy packages. <code>dovy fetch</code>, <code>dovy vendor</code> and <code>--offline</code> cover foreign artifacts too: <code>vendor/</code> then holds wheels, jars, source archives and interpreters, everything except system libraries, which are checked but never copied.</p>
 <h3 id="targets-and-cross-compilation">Targets and cross-compilation</h3>
 <p>Each foreign dependency is resolved for every target the build asks for, and the answer is known before any code is compiled.</p>

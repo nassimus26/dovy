@@ -572,7 +572,7 @@ version = "1.23.4"                                 # optional: pins the Go relea
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --go github.com/google/uuid
 Added go github.com/google/uuid v1.6.0
   use  import go "github.com/google/uuid"</code></pre></div>
-<p><code>dovy add --go &lt;package&gt;[@version]</code> finds the module holding the package and writes its version; <code>--path</code> adds a local module. Checksums go into <code>dovy-go.sum</code> beside <code>dovy.toml</code>: commit it, and a module that changed on its server fails the build. A build that changes no Go file, module or Go version does not run Go at all.</p>
+<p><code>dovy add --go &lt;package&gt;[@version]</code> finds the module holding the package and writes its version; <code>--path</code> adds a local module. Checksums go into <code>dovy.lock</code> as <code>[[foreign]]</code> entries of kind <code>go</code>: commit it, and a module that changed on its server fails the build. <code>dovy vendor</code> copies the modules into <code>vendor/go</code>, and <code>--offline</code> keeps Go off the network. A build that changes no Go file, module or Go version does not run Go at all.</p>
 <h3 id="go-calling-dovy">Go calling Dovy</h3>
 <p>A Dovy C library with a Go module path also writes a Go package:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[lib]

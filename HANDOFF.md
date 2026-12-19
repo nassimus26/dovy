@@ -1655,13 +1655,16 @@ that compares their dumps.
    (it runs on its thread's own stack), so while `main` is inside a Go
    call that waits on a Dovy channel, a producer fiber that `main` made
    ready on the same carrier waits; spec 15.11 says to feed the channel
-   from an `async` and call Go from `main`. Left: generic functions and
+   from an `async` and call Go from `main`. Checksums are `[[foreign]]`
+   kind `go` entries in `dovy.lock` (`sha256` = module h1, `gomod` = go.mod
+   h1; a legacy `dovy-go.sum` is read once and removed), and `dovy vendor`
+   runs `go mod vendor -o vendor/go` in the bridge; a build with
+   `vendor/go/modules.txt` copies it into the bridge and uses
+   `-mod=vendor` (test `both_compilers_vendor_go_modules`, skipped when
+   proxy.golang.org is unreachable). Left: generic functions and
    types; bidirectional channels and channels of handles (handle classes
    are not shareable), Go funcs returned to Dovy, nil func arguments,
-   func types with lists or maps; `dovy vendor` for Go (`go mod vendor
-   -o vendor/go` from the bridge's go.mod, then `-mod=vendor` with the
-   vendor directory copied into the bridge); `[[foreign]]` entries in
-   `dovy.lock` instead of `dovy-go.sum`; cross builds are
+   func types with lists or maps; cross builds are
    wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
    (link.exe cannot link Go's c-archive); dependency projects' Go modules
    are found by walking up to the nearest `dovy.toml`.
