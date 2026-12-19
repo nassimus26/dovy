@@ -39,6 +39,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("crypto.x509", "crypto/x509.dovy"),
     StdFile("crypto.keystore", "crypto/keystore.dovy"),
     StdFile("crypto.legacy", "crypto/legacy.dovy"),
+    StdFile("crypto.bcrypt", "crypto/bcrypt.dovy"),
     StdFile("compat.py", "compat/py.dovy"),
     StdFile("compat.py", "compat/pyobject.dovy"),
     StdFile("compat.py", "compat/pyformat.dovy"),

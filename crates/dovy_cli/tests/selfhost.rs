@@ -591,6 +591,49 @@ fn projects(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// Every project of the repository, sorted. A tutorial's project that
+/// reaches the repository as `../dovy/...` (Dovy-UI's `hotel`) finds it
+/// only in the tutorials test, which puts the project next to a link named
+/// `dovy`: such a project is copied under `work` beside such a link, as
+/// tutorials.rs does, and found there.
+fn whole_projects(work: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    projects(&root(), &mut found);
+    found.sort();
+    for (i, project) in found.iter_mut().enumerate() {
+        let manifest = std::fs::read_to_string(project.join("dovy.toml")).unwrap();
+        if !manifest.contains("\"../dovy/") {
+            continue;
+        }
+        let place = work.join(format!("beside{i}"));
+        std::fs::create_dir_all(&place).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root(), place.join("dovy")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(root(), place.join("dovy")).unwrap();
+        let copy = place.join(project.file_name().unwrap());
+        copy_project(project, &copy);
+        *project = copy;
+    }
+    found
+}
+
+/// Copies a project's files, without its build outputs.
+fn copy_project(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap().flatten() {
+        let name = entry.file_name();
+        if name == "target" || name == ".dovy-build" {
+            continue;
+        }
+        if entry.path().is_dir() {
+            copy_project(&entry.path(), &to.join(&name));
+        } else {
+            std::fs::copy(entry.path(), to.join(&name)).unwrap();
+        }
+    }
+}
+
 /// Whole projects, with their packages, imports and dependencies: the
 /// compiler written in Dovy collects the same signatures from each, and
 /// checks, evaluates and proves the bodies of the project's own files as
@@ -602,9 +645,7 @@ fn projects(dir: &Path, out: &mut Vec<PathBuf>) {
 fn the_dovy_compiler_collects_the_signatures_of_whole_projects() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dovyc(dir.path());
-    let mut found = Vec::new();
-    projects(&root(), &mut found);
-    found.sort();
+    let found = whole_projects(dir.path());
     assert!(found.len() > 10, "only {} projects found", found.len());
     let (mut checked, mut bodies) = (0, 0);
     for (i, project) in found.iter().enumerate() {
@@ -759,9 +800,7 @@ fn the_dovy_compiler_warns_as_the_rust_compiler_does() {
         warned += want.lines().count();
     }
     assert!(warned > 20, "only {warned} warnings in the files");
-    let mut found = Vec::new();
-    projects(&root(), &mut found);
-    found.sort();
+    let found = whole_projects(dir.path());
     let mut unused = 0;
     for (i, project) in found.iter().enumerate() {
         let out = dir.path().join(format!("unit{i}"));

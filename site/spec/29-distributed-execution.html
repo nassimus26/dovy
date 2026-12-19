@@ -483,6 +483,8 @@ let balance = ledger.read { it.balance(id) }?   // reads the agreed state</code>
 <p>Training across machines:</p>
 <ul>
 <li><code>ml.cluster.DataParallel</code> trains one model on every node's share of the batch. It survives a lost node, takes in new nodes, and saves and resumes on any number of nodes.</li>
+<li>The workers keep a replica of the run (parameters, buffers, optimizer state) and add their gradients up between themselves: a reduce-scatter, where each worker sums one span of every share's gradients in row order, then an all-gather, after which each worker steps its replica with an optimizer rebuilt from <code>optimizer.recipe()</code>. No gradient reaches the caller; <code>trainer.pull()</code> (and <code>save</code>) brings the caller's model up to date, and a node that joins fetches the replica from one that has it. An optimizer without a recipe, or <code>allReduce = false</code>, gathers the gradients on the caller instead.</li>
+<li>Buffers come back from the workers averaged by rows: BatchNorm's running mean is the one a model on the whole batch keeps, its running variance the mean of the shares'.</li>
 </ul>
 <p>Sharded tensors (<code>on.mesh(nodes, perNode)</code>):</p>
 <ul>
@@ -496,7 +498,7 @@ let balance = ledger.read { it.balance(id) }?   // reads the agreed state</code>
 </ul>
 <p>Not yet:</p>
 <ul>
-<li><code>DataParallel</code> adding gradients between workers (an all-reduce) instead of on the calling node.</li>
+<li>BatchNorm statistics synchronized across workers during the forward pass (SyncBatchNorm): each worker normalizes by its own rows.</li>
 <li>GPU devices, vendor collective libraries and RDMA.</li>
 <li>Automatic sharding for tensor code outside a plan or an <code>@AutoShard</code> function.</li>
 </ul>
