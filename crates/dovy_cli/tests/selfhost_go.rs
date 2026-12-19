@@ -5,7 +5,8 @@
 //! standard library and of a local module of `[go-dependencies]` (structs,
 //! methods, fields, maps, lists, bytes, errors, panics, nil dereferences,
 //! goroutines, constants, package variables, many fibers calling Go at
-//! once), `dovy add --go` and `dovy remove --go`, and a C library with
+//! once; Dovy functions as Go funcs, Go channels as Dovy channels, and
+//! `[]byte` parameters Go writes into), `dovy add --go` and `dovy remove --go`, and a C library with
 //! `[lib] go` called from a Go program. `dovy` (crates/dovy_cli/src/
 //! gobridge.rs) and `dovyc` (compiler/src/driver/gobridge.dovy) must
 //! print the same and write the same files. Skipped where the Go
@@ -248,7 +249,8 @@ fun main() {
     let wc = mathx.WordCount("a b a c b a")
     print("${wc["a"]} ${mathx.Keys(wc)}")
     print(mathx.Squares([1, 2, 3, 4]))
-    print(mathx.Reverse(Bytes.of([u8(1), u8(2), u8(3)])))
+    var raw = Bytes.of([u8(1), u8(2), u8(3)])
+    print(mathx.Reverse(&raw))
     print(mathx.Center([p, mathx.NewPoint(5, 5)]))
     print(mathx.Weekday_String(mathx.Monday))
     print("${mathx.Pi} ${mathx.Greeting.trimEnd()}")
@@ -358,6 +360,286 @@ fn both_compilers_call_go() {
         "/// Sum adds numbers; it fails on an empty list.",
     ] {
         assert!(b.contains(want), "the bindings lack `{want}`:\n{b}");
+    }
+}
+
+const CB_GO: &str = r#"// Package cb tests callbacks, channels and byte buffers.
+package cb
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+)
+
+// Apply calls f on each number.
+func Apply(xs []int, f func(int) int) []int {
+	out := make([]int, len(xs))
+	for i, x := range xs {
+		out[i] = f(x)
+	}
+	return out
+}
+
+// Visitor is called for each name.
+type Visitor func(name string, depth int) error
+
+// Walk visits names until the visitor fails.
+func Walk(names []string, v Visitor) (int, error) {
+	for i, n := range names {
+		if err := v(n, i); err != nil {
+			return i, fmt.Errorf("walk stopped at %s: %w", n, err)
+		}
+	}
+	return len(names), nil
+}
+
+// ErrStop stops a walk.
+var ErrStop = errors.New("stop")
+
+// Parallel calls f from n goroutines and sums.
+func Parallel(n int, f func(int) int) int {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	total := 0
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v := f(i)
+			mu.Lock()
+			total += v
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return total
+}
+
+// Count sends 1..n and closes.
+func Count(n int) <-chan int {
+	ch := make(chan int)
+	go func() {
+		for i := 1; i <= n; i++ {
+			ch <- i
+		}
+		close(ch)
+	}()
+	return ch
+}
+
+// Produce sends words on out.
+func Produce(words []string, out chan<- string) {
+	go func() {
+		for _, w := range words {
+			out <- w
+		}
+		close(out)
+	}()
+}
+
+// Sum receives until closed.
+func Sum(in <-chan int) int {
+	t := 0
+	for v := range in {
+		t += v
+	}
+	return t
+}
+
+// Fill writes b's index into each byte.
+func Fill(b []byte) int {
+	for i := range b {
+		b[i] = byte(i + 1)
+	}
+	return len(b)
+}
+
+// Pair gives two results.
+func Pair(f func(string) (string, int)) string {
+	s, n := f("go")
+	return fmt.Sprintf("%s/%d", s, n)
+}
+
+// Ticks closes after n empty values.
+func Ticks(n int) <-chan struct{} {
+	ch := make(chan struct{}, n)
+	for i := 0; i < n; i++ {
+		ch <- struct{}{}
+	}
+	close(ch)
+	return ch
+}
+
+// Panicky calls f and passes its panic on.
+func Panicky(f func() int) int { return f() + 1 }
+"#;
+
+const CB_MAIN: &str = r#"import go "example.com/cb"
+import go "strings"
+import go "bytes"
+import go "errors"
+import golang
+
+fun main() {
+    let k = 10
+    print(cb.Apply([1, 2, 3], { it * k }))
+    print(strings.Map({ c -> if c == 'a' { 'A' } else { c } }, "banana"))
+    print(strings.FieldsFunc("a1b2c3", { c -> c >= '0' and c <= '9' }))
+    match cb.Walk(["x", "y", "z"], { name, depth -> if name == "y" { Err(golang.error("no y")) } else { Ok(()) } }) {
+        Ok(n) -> print(n)
+        Err(e) -> print(e.message)
+    }
+    match cb.Walk(["x", "y"], { name, depth -> Err(e2()) }) {
+        Ok(n) -> print(n)
+        Err(e) -> print("${e.message} ${errors.Is(e.value, cb.ErrStop())}")
+    }
+    print(cb.Parallel(100, { it * 2 }))
+    var total = 0
+    for v in cb.Count(5) {
+        total += v
+    }
+    print(total)
+    let words = Channel<String>(capacity = 2)
+    cb.Produce(["a", "b", "c"], words)
+    var got: List<String> = []
+    for w in words {
+        got.add(w)
+    }
+    print(got)
+    let nums = Channel<Int>(capacity = 4)
+    let producer = async {
+        for i in 1..10 {
+            nums.send(i)
+        }
+        nums.close()
+    }
+    print(cb.Sum(nums))
+    await producer
+    var buf = Bytes.zeros(4)
+    print(cb.Fill(&buf))
+    print(buf)
+    let r = bytes.NewReader(&buf)
+    var dst = Bytes.zeros(3)
+    print(r?.Read(&dst))
+    print(dst)
+    print(cb.Pair({ s -> (s.upper(), 7) }))
+    var n = 0
+    for _ in cb.Ticks(3) {
+        n += 1
+    }
+    print(n)
+    match catchFailure({ cb.Panicky({ fail("from Dovy") }) }) {
+        Ok(v) -> print(v)
+        Err(e) -> print(e.message.lines()[0])
+    }
+    print(golang.liveCallbacks() > 0)
+}
+
+fun e2(): golang.GoError = golang.GoError("stop", "", cb.ErrStop())
+"#;
+
+const CB_EXPECTED: &str = "[10, 20, 30]
+bAnAnA
+[a, b, c]
+walk stopped at y: no y
+walk stopped at x: stop true
+9900
+15
+[a, b, c]
+55
+4
+Bytes(01020304)
+Ok(3)
+Bytes(010203)
+GO/7
+3
+Go panic: Dovy failure: from Dovy
+true
+";
+
+/// Dovy functions passed as Go funcs (called back on the same thread and
+/// from goroutines, with errors, tuples and failures), Go channels as
+/// Dovy channels both ways, and `[]byte` parameters Go writes into, the
+/// same from both compilers.
+#[test]
+fn both_compilers_pass_closures_channels_and_buffers() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut bindings = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go-dependencies]\n\"example.com/cb\" = { path = \"go/cb\" }\n",
+                ),
+                ("go/cb/go.mod", "module example.com/cb\n\ngo 1.22\n"),
+                ("go/cb/cb.go", CB_GO),
+                ("src/main.dovy", CB_MAIN),
+            ],
+        );
+        let exe = base.join(format!("app-{side}"));
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        let ran = Command::new(&exe).output().unwrap();
+        assert!(ran.status.success(), "{side}: {}", stderr(&ran));
+        assert_eq!(stdout(&ran), CB_EXPECTED, "{side}");
+        let generated = app.join("target/dev/go/__go_example_com_cb.dovy");
+        bindings
+            .push(std::fs::read_to_string(&generated).unwrap_or_else(|_| panic!("{side}: no {}", generated.display())));
+    }
+    assert_eq!(bindings[0], bindings[1], "the bindings of dovy, then dovyc");
+    let b = &bindings[0];
+    for want in [
+        "pub fun Apply(xs: List<Int>, f: shared (Int) -> Int): List<Int> = unsafe {",
+        "pub fun Walk(names: List<String>, v: shared (String, Int) -> Result<Unit, golang.GoError>): Result<Int, golang.GoError> = unsafe {",
+        "pub fun Pair(f: shared (String) -> (String, Int)): String = unsafe {",
+        "pub fun Count(n: Int): Channel<Int> = unsafe {",
+        "pub fun Produce(words: List<String>, out: Channel<String>): Unit = unsafe {",
+        "pub fun Sum(in_: Channel<Int>): Int = unsafe {",
+        "pub fun Ticks(n: Int): Channel<Unit> = unsafe {",
+        "pub fun Fill(b: inout Bytes): Int = unsafe {",
+    ] {
+        assert!(b.contains(want), "the bindings lack `{want}`:\n{b}");
+    }
+}
+
+/// `--offline` keeps Go off the network (`GOPROXY=off`): a module that is
+/// not in Go's module cache fails the build in both compilers.
+#[test]
+fn both_compilers_build_go_offline() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go-dependencies]\n\"example.com/nowhere\" = \"v1.2.3\"\n",
+                ),
+                ("src/main.dovy", "import go \"example.com/nowhere\"\n\nfun main() {\n    print(nowhere.Name())\n}\n"),
+            ],
+        );
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "--offline"]);
+        assert!(!o.status.success(), "{side}");
+        assert!(stderr(&o).contains("GOPROXY=off"), "{side}: {}", stderr(&o));
     }
 }
 
