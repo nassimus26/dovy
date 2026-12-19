@@ -341,6 +341,18 @@ The **owner** declares each publication version on the type that describes it: i
 value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active: Bool)
 ```
 
+A publication can be any query, not only a table: joins, filters, computed columns and totals, kept in sync as a live view in each subscriber's database. A long query is written over several lines with a `"""` string (dedented as anywhere else), or held in a constant of the package, `+` of constants included:
+
+```dovy
+@Published("customer_totals", version = 1, to = ["billing"], query = """
+    select c.id, c.name, sum(o.total) as spent
+    from customers c join orders o on o.customer_id = c.id
+    where o.paid
+    group by c.id, c.name
+    """)
+value CustomerTotalsV1(@Id id: Int, name: String, spent: Int)
+```
+
 `to` names the databases that may copy it; each is listed in the owner's configuration, `[subscribers.billing]` with the password it authenticates with, and the build fails on a name that is not ([Sharing a table between services](sharing-tables-between-services.md) walks through the three steps).
 
 The owner ships these types as a package of its own, its **contracts** (`accounts-contracts`), versioned like any package. A consumer depends on a version of it, as a typed API client depends on an API's description: the compiler needs the publication's contract, never the source's schema.

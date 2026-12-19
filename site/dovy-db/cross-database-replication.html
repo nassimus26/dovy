@@ -361,6 +361,14 @@ let running = Replications.start(db, kinds = streamTargets())?</code></pre></div
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Published("customers", version = 1, to = ["billing", "shipping"])
 @Table("accounts")
 value CustomerV1(@Id id: Int, name: String, email: String, city: String?, active: Bool)</code></pre></div>
+<p>A publication can be any query, not only a table: joins, filters, computed columns and totals, kept in sync as a live view in each subscriber's database. A long query is written over several lines with a <code>"""</code> string (dedented as anywhere else), or held in a constant of the package, <code>+</code> of constants included:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@Published("customer_totals", version = 1, to = ["billing"], query = """
+    select c.id, c.name, sum(o.total) as spent
+    from customers c join orders o on o.customer_id = c.id
+    where o.paid
+    group by c.id, c.name
+    """)
+value CustomerTotalsV1(@Id id: Int, name: String, spent: Int)</code></pre></div>
 <p><code>to</code> names the databases that may copy it; each is listed in the owner's configuration, <code>[subscribers.billing]</code> with the password it authenticates with, and the build fails on a name that is not (<a href="sharing-tables-between-services.html">Sharing a table between services</a> walks through the three steps).</p>
 <p>The owner ships these types as a package of its own, its <strong>contracts</strong> (<code>accounts-contracts</code>), versioned like any package. A consumer depends on a version of it, as a typed API client depends on an API's description: the compiler needs the publication's contract, never the source's schema.</p>
 <p>When the owner ships no such package, the consumer pulls one from a running source: <code>dovy db contracts pull accounts --url postgresql://billing@accounts-db:5432/accounts --password-env ACCOUNTS_SYNC_PASSWORD</code> asks the source which publications the role may subscribe to (<code>dovy_publications</code>, over the PostgreSQL protocol) and writes <code>contracts/accounts</code>, a package <code>accounts_contracts</code> with one <code>@Published</code> type per publication version (<code>CustomersV1</code>, <code>CustomersV2</code>...), its columns and key as the source states them. Pull again to update it; <code>dovy db contracts check accounts</code> fails when the source no longer offers a version the package holds, which suits a CI step.</p>

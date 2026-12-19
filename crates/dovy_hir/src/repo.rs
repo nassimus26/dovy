@@ -409,7 +409,12 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
 
 /// Text put inside a Dovy string literal.
 pub(crate) fn literal(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
 }
 
 /// The type `T` of `Result<T>` or `Result<T, E>`, as written.

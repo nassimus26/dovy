@@ -18,11 +18,83 @@ use crate::schema::{Tok, tokens};
 use crate::web::{annotation_named, annotation_string};
 
 /// The string given to an annotation's argument `name`, only when it is
-/// written with that name.
-fn named_string(a: &SyntaxNode, name: &str) -> Option<String> {
-    named_arg(a, name).and_then(|arg| {
-        arg.descendants().find(|n| n.kind() == STRING_LIT).map(|l| unescape(l.text().to_string().trim_matches('"')))
-    })
+/// written with that name: a string literal (a `"""` one dedented as
+/// anywhere else), a constant of the file or of `files` holding one, or
+/// `+` of those (chapter 24.6, so a long `query` can be laid out).
+fn named_string(a: &SyntaxNode, name: &str, files: &[Parse]) -> Option<String> {
+    let arg = named_arg(a, name)?;
+    if let Some(e) = arg.children().filter(|n| n.kind() != NAME).last() {
+        if let Some(v) = string_expr(&e, files, 0) {
+            return Some(v);
+        }
+    }
+    arg.descendants().find(|n| n.kind() == STRING_LIT).map(|l| unescape(l.text().to_string().trim_matches('"')))
+}
+
+/// A `"""` string's text without its first and last line breaks and its
+/// common indentation, as the language reads it (chapter 4).
+fn dedent(raw: &str) -> String {
+    let raw = raw.replace("\r\n", "\n");
+    let mut lines: Vec<&str> = raw.split('\n').collect();
+    let blank = |l: &str| l.chars().all(|c| c == ' ');
+    if lines.len() > 1 && blank(lines[0]) {
+        lines.remove(0);
+    }
+    if lines.len() > 1 && blank(lines[lines.len() - 1]) {
+        lines.pop();
+    }
+    let indent =
+        lines.iter().filter(|l| !blank(l)).map(|l| l.len() - l.trim_start_matches(' ').len()).min().unwrap_or(0);
+    lines.iter().map(|l| if blank(l) { "" } else { &l[indent..] }).collect::<Vec<_>>().join("\n")
+}
+
+/// The text an annotation's argument stands for, when it is known while
+/// compiling: string literals, constants and `+` of them.
+fn string_expr(e: &SyntaxNode, files: &[Parse], depth: u32) -> Option<String> {
+    if depth > 32 {
+        return None;
+    }
+    match e.kind() {
+        STRING_LIT => {
+            let triple = e.children_with_tokens().any(|t| t.kind() == STR_OPEN && t.to_string() == "\"\"\"");
+            if !triple {
+                return Some(unescape(e.text().to_string().trim_matches('"')));
+            }
+            if e.children().any(|n| n.kind() == INTERP) {
+                return None;
+            }
+            let raw: String =
+                e.children_with_tokens().filter(|t| t.kind() == STR_TEXT).map(|t| t.to_string()).collect();
+            Some(unescape(&dedent(&raw)))
+        }
+        PAREN_EXPR => string_expr(&e.children().next()?, files, depth + 1),
+        BIN_EXPR => {
+            if !e.children_with_tokens().any(|t| t.kind() == PLUS) {
+                return None;
+            }
+            let mut sides = e.children();
+            let left = string_expr(&sides.next()?, files, depth + 1)?;
+            let right = string_expr(&sides.next()?, files, depth + 1)?;
+            Some(left + &right)
+        }
+        PATH_EXPR => {
+            let refs: Vec<SyntaxNode> = e.descendants().filter(|n| n.kind() == NAME_REF).collect();
+            let [r] = refs.as_slice() else { return None };
+            let name = r.text().to_string();
+            let own = e.ancestors().last();
+            let roots = own.into_iter().chain(files.iter().map(|p| p.syntax()));
+            for root in roots {
+                for decl in root.children().filter(|n| n.kind() == CONST_DECL) {
+                    if name_of(&decl).as_deref() == Some(name.as_str()) {
+                        let value = decl.children().filter(|n| n.kind() != NAME).last()?;
+                        return string_expr(&value, files, depth + 1);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 fn named_arg(a: &SyntaxNode, name: &str) -> Option<SyntaxNode> {
@@ -89,7 +161,7 @@ pub fn published_to(files: &[Parse]) -> Vec<(String, String, i64, Vec<String>, T
             let Some(a) = annotation_named(&decl, "Published") else { continue };
             let Some(to) = named_strings(&a, "to") else { continue };
             let ty = name_of(&decl).unwrap_or_default();
-            let name = named_string(&a, "name").or_else(|| annotation_string(&a)).unwrap_or_default();
+            let name = named_string(&a, "name", &[]).or_else(|| annotation_string(&a)).unwrap_or_default();
             let range = named_arg(&a, "to").map(|n| n.text_range()).unwrap_or(a.text_range());
             out.push((ty, name, named_int(&a, "version", 1), to, range));
         }
@@ -216,7 +288,7 @@ fn published(files: &[Parse], publication: &str, version: i64) -> Option<(Syntax
                 continue;
             }
             let Some(a) = annotation_named(&decl, "Published") else { continue };
-            let name = named_string(&a, "name").or_else(|| annotation_string(&a)).unwrap_or_default();
+            let name = named_string(&a, "name", files).or_else(|| annotation_string(&a)).unwrap_or_default();
             if name == publication && named_int(&a, "version", 1) == version {
                 let ty = name_of(&decl).unwrap_or_default();
                 return Some((decl, ty));
@@ -257,7 +329,7 @@ pub(crate) fn replication_functions(parse: &Parse, files: &[Parse], errors: &mut
             }
         }
         if let Some(a) = annotation_named(&decl, "Published") {
-            match publication(&decl, &a) {
+            match publication(&decl, &a, files) {
                 Ok(text) => out.push_str(&text),
                 Err(m) => errors.push((name_range(&decl), m)),
             }
@@ -300,12 +372,12 @@ fn check_repository(decl: &SyntaxNode, files: &[Parse], errors: &mut Vec<(TextRa
 
 fn subscription(decl: &SyntaxNode, a: &SyntaxNode, files: &[Parse]) -> Result<String, String> {
     let ty = name_of(decl).unwrap_or_default();
-    let from = named_string(a, "from")
+    let from = named_string(a, "from", files)
         .ok_or_else(|| format!("`@Replicated` of `{ty}` needs `from`, the database it copies"))?;
-    let publication = named_string(a, "publication")
+    let publication = named_string(a, "publication", files)
         .ok_or_else(|| format!("`@Replicated` of `{ty}` needs `publication`, the publication it copies"))?;
     let version = named_int(a, "version", 1);
-    let filter = named_string(a, "filter").unwrap_or_default();
+    let filter = named_string(a, "filter", files).unwrap_or_default();
     let table = annotation_named(decl, "Table")
         .and_then(|t| annotation_string(&t))
         .ok_or_else(|| format!("`{ty}` has no `@Table(\"name\")`, the table its subscription keeps"))?;
@@ -401,13 +473,13 @@ fn subscription(decl: &SyntaxNode, a: &SyntaxNode, files: &[Parse]) -> Result<St
     ))
 }
 
-fn publication(decl: &SyntaxNode, a: &SyntaxNode) -> Result<String, String> {
+fn publication(decl: &SyntaxNode, a: &SyntaxNode, files: &[Parse]) -> Result<String, String> {
     let ty = name_of(decl).unwrap_or_default();
-    let name = named_string(a, "name")
+    let name = named_string(a, "name", files)
         .or_else(|| annotation_string(a))
         .ok_or_else(|| format!("`@Published` of `{ty}` needs the publication's name"))?;
     let version = named_int(a, "version", 1);
-    let query = named_string(a, "query").unwrap_or_default();
+    let query = named_string(a, "query", files).unwrap_or_default();
     let to = subscribers_of(&ty, a)?;
     let fields = columns_of(decl);
     if fields.is_empty() {
@@ -511,6 +583,7 @@ pub fn data_model(service: &str, files: &[Parse], deps: &[Parse], own_text: &str
     let mut replicas: Vec<(String, String)> = Vec::new();
     let all = files.iter().map(|p| (p, true)).chain(deps.iter().map(|p| (p, false)));
     for (parse, own) in all {
+        let scope = if own { files } else { deps };
         for decl in parse.tree().decls() {
             if !matches!(decl.kind(), VALUE_DECL | CLASS_DECL) {
                 continue;
@@ -525,9 +598,9 @@ pub fn data_model(service: &str, files: &[Parse], deps: &[Parse], own_text: &str
             let table = annotation_named(&decl, "Table").and_then(|t| annotation_string(&t));
             let cols = columns_of(&decl);
             if let Some(a) = annotation_named(&decl, "Published") {
-                let name = named_string(&a, "name").or_else(|| annotation_string(&a)).unwrap_or_default();
+                let name = named_string(&a, "name", scope).or_else(|| annotation_string(&a)).unwrap_or_default();
                 let version = named_int(&a, "version", 1);
-                let query = named_string(&a, "query").unwrap_or_default();
+                let query = named_string(&a, "query", scope).unwrap_or_default();
                 // A contract of another service's publication, read and
                 // not published here.
                 if query.is_empty() && table.is_none() {
@@ -560,10 +633,10 @@ pub fn data_model(service: &str, files: &[Parse], deps: &[Parse], own_text: &str
                         "{{\"table\":{},\"type\":{},\"from\":{},\"publication\":{},\"version\":{},\"filter\":{},\"maxLag\":{},\"columns\":{}}}",
                         json(&table),
                         json(&ty),
-                        json(&named_string(&a, "from").unwrap_or_default()),
-                        json(&named_string(&a, "publication").unwrap_or_default()),
+                        json(&named_string(&a, "from", scope).unwrap_or_default()),
+                        json(&named_string(&a, "publication", scope).unwrap_or_default()),
                         named_int(&a, "version", 1),
-                        json(&named_string(&a, "filter").unwrap_or_default()),
+                        json(&named_string(&a, "filter", scope).unwrap_or_default()),
                         json(&lag),
                         json_columns(&cols)
                     ),
