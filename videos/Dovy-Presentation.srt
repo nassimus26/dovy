@@ -86,8 +86,8 @@ fibers.
 
 19
 00:00:58,100 --> 00:01:00,400
-No colored functions:
-any function can block.
+No async/await needed: any function
+can block, and only its fiber waits.
 
 20
 00:01:00,513 --> 00:01:03,418
