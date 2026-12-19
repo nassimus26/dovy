@@ -439,7 +439,7 @@ internal fun fullCall(
     let cfg = script.config
     var resultType = "Unit"
     let lim = cfg.limits
-    let limits = "{\"timeMs\":${lim.time.nanos / 1000000},\"depth\":${lim.depth},\"output\":${lim.output}}"
+    let limits = "{\"timeMs\":${lim.time.nanos / 1000000},\"depth\":${lim.depth},\"output\":${lim.output},\"memory\":${lim.memory},\"tasks\":${lim.tasks}}"
     var request = ""
     if name == "" {
         request = "{\"op\":\"run\",\"id\":${fs.id},\"limits\":$limits}"
@@ -472,9 +472,22 @@ internal fun fullCall(
             "time" -> FailureKind.Limit(LimitKind.Time)
             "depth" -> FailureKind.Limit(LimitKind.Depth)
             "output" -> FailureKind.Limit(LimitKind.Output)
+            "memory" -> FailureKind.Limit(LimitKind.Memory)
+            "tasks" -> FailureKind.Limit(LimitKind.Tasks)
             else -> FailureKind.Failure
         }
-        return Err(failureOf(kind, failure))
+        // A limit reads as in the compact engine.
+        let said = match kind {
+            Limit(k) -> match k {
+                Time -> "the script ran past its time limit (${showDuration(lim.time)})"
+                Memory -> "the script used more than its memory limit (${lim.memory} bytes)"
+                Tasks -> "the script started more tasks at once than its limit (${lim.tasks})"
+                Depth -> "the script's calls nested deeper than its limit (${lim.depth})"
+                Output -> "the script printed more than its output limit (${lim.output} bytes)"
+            }
+            else -> failure
+        }
+        return Err(failureOf(kind, said))
     }
     let r = textOf(memberOf(reply, "result")) ?? return Ok(ScriptValue.Null)
     let v = json.parse(r).ok() ?? return Ok(ScriptValue.text(r))

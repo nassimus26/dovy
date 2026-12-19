@@ -15,10 +15,12 @@ Ok(0.25)
 false
 -- failures and limits
 boom: Failure: index out of range [boom@36]
-spin: Limit(kind=Time): the script reached its time limit []
-down: Limit(kind=Depth): the script reached its depth limit []
-shout: Limit(kind=Output): the script reached its output limit []
-ask: Failure: `crm.refuse` failed: refused: no [ask@48]
+spin: Limit(kind=Time): the script ran past its time limit (300ms) []
+down: Limit(kind=Depth): the script's calls nested deeper than its limit (60) []
+shout: Limit(kind=Output): the script printed more than its output limit (400 bytes) []
+hoard: Limit(kind=Memory): the script used more than its memory limit (4000000 bytes) []
+crowd: Limit(kind=Tasks): the script started more tasks at once than its limit (2) []
+ask: Failure: `crm.refuse` failed: refused: no [ask@66]
 onDealChanged: Failure: argument 1 of `onDealChanged` is not a `Deal` []
 onDealChanged: Failure: `onDealChanged` takes 1 argument, not 0 []
 missing: Failure: the script has no function `missing` the host can call []

@@ -96,6 +96,12 @@ pub struct ScriptRun {
     pub output: usize,
     /// The function to run instead of `fun main`, by its Dovy name.
     pub entry: Option<String>,
+    /// Bytes of heap the run may hold at once, else `Error::Limit("memory")`;
+    /// 0 for no limit.
+    pub memory: usize,
+    /// Tasks that may run at once beside the run's own, else
+    /// `Error::Limit("tasks")`; 0 for no limit.
+    pub tasks: usize,
 }
 
 /// Where `readLine()` reads from.
@@ -146,7 +152,10 @@ fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
             .ok_or_else(|| Error::Unsupported(format!("no function `{name}` in the program")))?,
         None => program.entry.ok_or_else(|| Error::Unsupported("a program without `fun main`".into()))?,
     };
-    let result = m.call(entry, &[], None);
+    let mut result = m.call(entry, &[], None);
+    if m.over_memory {
+        result = Err(Raise::Error(Error::Limit("memory")));
+    }
     match result {
         Ok(_) => {}
         Err(Raise::Failure(f)) => {
@@ -292,6 +301,11 @@ struct Machine<'p> {
     globals: Vec<u64>,
     /// Blocks allocated and not freed.
     live: usize,
+    /// Bytes of the heap blocks allocated and not freed.
+    heap: usize,
+    /// Whether an allocation went past the script's memory limit: it got an
+    /// empty block, and the statement under way stops with the limit.
+    over_memory: bool,
     out: Outcome,
     stdin: Vec<u8>,
     stdin_at: usize,
@@ -353,6 +367,8 @@ impl<'p> Machine<'p> {
             type_infos: Vec::new(),
             globals: Vec::new(),
             live: 0,
+            heap: 0,
+            over_memory: false,
             out: Outcome::default(),
             stdin: match options.stdin {
                 Input::Bytes(b) => b.to_vec(),
@@ -432,6 +448,15 @@ impl<'p> Machine<'p> {
     // ------------------------------------------------------------ memory
 
     fn block(&mut self, size: usize, kind: Kind) -> u64 {
+        let mut size = size;
+        if kind == Kind::Heap {
+            let limit = self.script.as_ref().map_or(0, |s| s.memory);
+            if limit > 0 && self.heap + size > limit {
+                self.over_memory = true;
+                size = 0;
+            }
+            self.heap += size;
+        }
         let block = Some(Block { bytes: vec![0; size], kind });
         let id = if self.freed.len() > QUARANTINE {
             let id = self.freed.pop_front().expect("a freed block") as usize;
@@ -451,8 +476,9 @@ impl<'p> Machine<'p> {
         let id = (a >> 32) as usize;
         match self.blocks.get_mut(id) {
             Some(slot @ Some(_)) if a & 0xFFFF_FFFF == 0 => {
-                if slot.as_ref().is_some_and(|b| b.kind == Kind::Heap) {
+                if let Some(b) = slot.as_ref().filter(|b| b.kind == Kind::Heap) {
                     self.live -= 1;
+                    self.heap = self.heap.saturating_sub(b.bytes.len());
                 }
                 *slot = None;
                 self.freed.push_back(id as u32);
@@ -991,7 +1017,11 @@ impl<'p> Machine<'p> {
                 if let Some(top) = self.stack.last_mut() {
                     top.at = s.loc;
                 }
-                match self.stmt(f, locals, s) {
+                let done = self.stmt(f, locals, s);
+                if self.over_memory {
+                    return Err(Raise::Error(Error::Limit("memory")));
+                }
+                match done {
                     Ok(()) => {}
                     Err(Raise::Failure(fail)) => match s.unwind {
                         Some(h) => {
