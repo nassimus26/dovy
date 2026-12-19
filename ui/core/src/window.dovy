@@ -560,13 +560,31 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         tracker.readers.add(sc)
         runCounts[sc.name] = (runCounts[sc.name] ?? 0) + 1
         let body = sc.body ?? fail("a component without a body")
-        let savedRoot = rootMods
-        let savedRootParent = rootParent
-        rootMods = sc.rootMods
-        rootParent = cursorParent
-        body()
-        rootMods = savedRoot
-        rootParent = savedRootParent
+        self.runBody(sc, body)
+        // A component given `modifier` or `ref` puts them on its root: the
+        // single element its body emits, or a group made for it when it
+        // emits several or none (30.2). Which one is known after a run;
+        // when it changed, the body runs again in the other shape, and what
+        // the first run left is dropped.
+        if sc.rootMods != null {
+            let want = self.rootCount(before, sc.grouped) != 1
+            if want != sc.grouped {
+                sc.grouped = want
+                cursorPrev = before
+                ordinals = [:]
+                keyStack = []
+                sc.slotNext = 0
+                sc.keyedSeen = []
+                self.dropCommands(id)
+                self.runBody(sc, body)
+                var c = candidate()
+                while c != 0 and scopeWithin(arena.scope[Int(c)], id) {
+                    let nx = arena.next[Int(c)]
+                    removeElement(c)
+                    c = nx
+                }
+            }
+        }
         tracker.readers.removeLast()
         // Children that did not run or move this time are gone.
         var gone: List<u64> = []
@@ -628,6 +646,56 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         ordinals = savedOrdinals
         keyStack = savedKeys
         ambients = savedAmbients
+    }
+
+    // Runs a component's body at the cursor, its root modifier waiting for
+    // the first element it emits there, inside a group root when it has one.
+    internal fun runBody(sc: Scope, body: () -> Unit) {
+        let savedRoot = rootMods
+        let savedRootParent = rootParent
+        rootMods = sc.rootMods
+        rootParent = cursorParent
+        if sc.grouped and sc.rootMods != null {
+            let g = emit(K_FRAGMENT, Modifier.NONE)
+            open(g)
+            body()
+            close(g)
+        } else {
+            body()
+        }
+        rootMods = savedRoot
+        rootParent = savedRootParent
+    }
+
+    // How many roots the run that started after `before` gave: the
+    // elements it left at the cursor's level, or those inside its group.
+    internal fun rootCount(before: u32, grouped: Bool): Int {
+        let first = if before == 0 then arena.first[Int(cursorParent)] else arena.next[Int(before)]
+        if cursorPrev == before or first == 0 {
+            return 0
+        }
+        var e = first
+        if grouped {
+            if arena.kind[Int(first)] != K_FRAGMENT {
+                return 0
+            }
+            var n = 0
+            var k = arena.first[Int(first)]
+            while k != 0 {
+                n += 1
+                k = arena.next[Int(k)]
+            }
+            return n
+        }
+        var n = 0
+        while e != 0 {
+            n += 1
+            if e == cursorPrev {
+                break
+            }
+            e = arena.next[Int(e)]
+        }
+        return n
     }
 
     // Runs a dirty scope again on its own, at the place of its elements.

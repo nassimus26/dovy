@@ -401,3 +401,83 @@ test "every component takes ref without declaring it (30.2)" {
     screen.idle()
     assert(r.handle?.text == "held 1")
 }
+
+@View
+fun LabelledTally(name: String, both: Bool = true) {
+    Text("$name:")
+    if both {
+        Tally(name)
+    }
+}
+
+@View
+fun Nothing() {}
+
+test "a component with several roots gets a group for its modifier (30.2)" {
+    var both: State<Bool>? = null
+    let screen = render(width = 300, height = 400) {
+        let b = state(true)
+        both = b
+        Column {
+            Text("top")
+            LabelledTally("p", both = b.value, modifier = Modifier.id("pair"))
+            Text("bottom")
+        }
+    }
+    // One element carries the modifier, and it holds both roots.
+    expect(screen.find(byId("pair"))).toFindOne()
+    expect(screen.find(byText("p:").inside(byId("pair")))).toFindOne()
+    expect(screen.find(byLabel("p 0").inside(byId("pair")))).toFindOne()
+    // The group takes no part in layout: its members stack in the column
+    // as if called there, and its box covers them.
+    let top = screen.find(byText("top")).first()?.bounds ?? fail("no top")
+    let label = screen.find(byText("p:")).first()?.bounds ?? fail("no label")
+    let button = screen.find(byLabel("p 0")).first()?.bounds ?? fail("no button")
+    let bottom = screen.find(byText("bottom")).first()?.bounds ?? fail("no bottom")
+    let group = screen.find(byId("pair")).first()?.bounds ?? fail("no group")
+    assert(label.x == top.x and label.y >= top.y + top.h)
+    assert(button.y >= label.y + label.h and bottom.y >= button.y + button.h)
+    assert(group.x == label.x and group.y == label.y)
+    assert(group.y + group.h == button.y + button.h)
+    // A tap reaches a member through the group.
+    screen.tap(screen.find(byLabel("p 0")))
+    expect(screen.find(byLabel("p 1"))).toFindOne()
+    // With one root left, the modifier goes back to that element.
+    let b = both ?? fail("no state")
+    b.value = false
+    screen.idle()
+    expect(screen.find(byId("pair"))).toHaveText("p:")
+    b.value = true
+    screen.idle()
+    expect(screen.find(byId("pair"))).toFindOne()
+    expect(screen.find(byText("p:").inside(byId("pair")))).toFindOne()
+}
+
+test "a component that emits nothing still has a root for its ref (30.2)" {
+    var got: Ref<Nothing>? = null
+    render(width = 300, height = 200) {
+        let r = ref<Nothing>()
+        got = r
+        Column {
+            Nothing(ref = r)
+        }
+    }
+    let r = got ?? fail("no ref")
+    assert(r.attached)
+}
+
+test "a tap reaches a button inside a focus group" {
+    var taps = 0
+    let screen = render(width = 300, height = 200) {
+        Column {
+            Text("title")
+            FocusGroup {
+                Button("one") { taps += 1 }
+                Button("two") { taps += 10 }
+            }
+        }
+    }
+    screen.tap(screen.find(byLabel("two")))
+    screen.tap(screen.find(byLabel("one")))
+    assert(taps == 11)
+}
