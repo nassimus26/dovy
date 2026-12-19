@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A child modifier is typed by its parent (30.11): `weight` places a child
+// of a `Row` or a `Column`, `span` a child of a `Grid`, and either one in
+// the `modifier` of a component inside another container does not
+// compile. Under a component that is not a container, or at the top of a
+// component, the parent is not known and nothing is reported. The `ui`
+// package marks its functions with these annotations; the compiler knows
+// them by name.
+
+annotation Component on Function
+annotation Container on Function
+annotation ChildOf(parents: String) on Function
+
+value Modifier(size: Int) : Add<Modifier, Modifier> {
+    pub fun add(other: Modifier): Modifier = Modifier(size + other.size)
+
+    pub static fun padding(v: Int): Modifier = Modifier(v)
+    @ChildOf("Row Column")
+    pub static fun weight(v: Int): Modifier = Modifier(v)
+    @ChildOf("Grid")
+    pub static fun span(columns: Int): Modifier = Modifier(columns)
+}
+
+@Component
+@Container
+fun Row(content: () -> Unit) {
+    content()
+}
+
+@Component
+@Container
+fun Stack(content: () -> Unit) {
+    content()
+}
+
+@Component
+@Container
+fun Grid(content: () -> Unit) {
+    content()
+}
+
+// A group whose children belong to the container around it.
+@Component
+fun Group(content: () -> Unit) {
+    content()
+}
+
+@Component
+fun Text(text: String, modifier: Modifier = Modifier(0)) {
+    print("$text ${modifier.size}")
+}
+
+fun key(k: Int, content: () -> Unit) {
+    content()
+}
+
+fun Screen() {
+    Stack {
+        Text("a", modifier = Modifier.weight(1))
+        Text("b", modifier = Modifier.padding(4) + Modifier.span(2))
+    }
+    Row {
+        Text("c", modifier = Modifier.weight(1))
+        if true {
+            key(1) { Text("d", modifier = Modifier.weight(2)) }
+        }
+        Text("e", modifier = Modifier.span(2))
+        Group { Text("f", modifier = Modifier.span(2)) }
+    }
+    Grid {
+        Text("g", modifier = Modifier.span(2))
+    }
+    Text("h", modifier = Modifier.weight(1))
+}
+
+fun main() {
+    Screen()
+}

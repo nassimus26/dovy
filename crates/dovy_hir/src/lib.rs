@@ -48,6 +48,7 @@ pub mod testing;
 mod tx;
 pub mod ty;
 pub mod uses;
+mod views;
 mod web;
 pub mod when;
 mod wrap;
@@ -2206,6 +2207,10 @@ fn after_bodies(cx: &mut collect::Cx, diags: &mut Vec<Diagnostic>, needs_main: b
     if diags.is_empty() {
         let parking = effects::check(&cx.hir, &mut cx.incr, diags);
         mark_pure_stages(cx, &parking);
+    }
+    // Ambient values and child modifiers of Dovy-UI (spec 30.11).
+    if diags.is_empty() {
+        views::check(cx, diags);
     }
 }
 

@@ -1241,9 +1241,31 @@ that compares their dumps.
    (layout.dovy `groupBoxes`, undone by `ungroupBoxes` before the next
    layout); before this, taps on anything inside a `FocusGroup` were
    lost, since its box was 0x0. Tests in components_test.dovy.
-   Left, in order: the
-   other compile-time checks of 30.11 (M2 rest: `ambient<T>()` against its
-   providers, child modifiers typed by their parent), Wayland rest
+   19 Dec (cloud): the other compile-time checks of 30.11 are in, in
+   both compilers, as one pass after the bodies (crates/dovy_hir/src/
+   views.rs = compiler/src/check/views.dovy `viewChecks`, last in
+   `after_bodies`/`afterBodies`). They key on annotations declared in
+   ui/core/src/scope.dovy and matched by name (non-builtin defs):
+   `@AmbientRead` (ambient), `@AmbientProvide` (provide), `@AmbientRoot`
+   on the content parameter of `render` and of both shells' `openWindow`/
+   `run`, `@AmbientDefault` (Theme), `@ChildOf("Row Column")` on
+   `Modifier.weight` and `@ChildOf("Grid")` on `span`/`cellAt`,
+   `@Container` on Row/Column/Stack/Flow/Box/Grid/Scroll/Lazy*.
+   Ambient: requirements flow through every function (plain helpers too)
+   to callers, cut by a `provide` lambda of that type, solved to a fixed
+   point; a root lambda left with one is an error at the root call naming
+   the smallest reader name. `ambient`/`provide` are reflective
+   (`comptime if T.name`), so calls go to expansions: the pass maps them
+   to `cx.reflect.expansions[f].template` / `ck.expansions` and takes T
+   from the bindings. Child modifiers: the parent is the nearest enclosing
+   `@Component`/`@View` call; only a `@Container` not named is an error.
+   Rules and rejected options in spec/decisions.md (two 2026-12-19 rows),
+   detail list under the 30.11 table. Tests: errors/view_ambient,
+   errors/view_child_modifier (dovyc check gives the same text). The
+   runtime test of a missing provider now passes content as a value.
+   Left, in order: the rest
+   of 30.11's compiler column (an unbounded child in a scroll where the
+   types show it; inferred requirements shown by the IDE), Wayland rest
    (clipboard via wl_data_device, text-input-v3, fractional scale, own
    title bar for GNOME; shell-linux/src/wayland.dovy, test needs
    `weston --backend=headless --socket=wayland-dovy` with

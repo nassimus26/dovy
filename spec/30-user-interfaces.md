@@ -268,6 +268,24 @@ Dovy-UI is designed against the failures that make Flutter hard to use. Each rul
 | Gestures and scrolling | Gesture-arena conflicts; nested scrolling through slivers and `NestedScrollView` | One scroll model in which nested scrolls hand over to each other by default; collapsing headers are a parameter of `Scroll`; gesture priority is declared (`Modifier.gesturePriority`) | Runtime, `ui.test` |
 | Animation | `AnimationController`, `Tween`, `Ticker` and mixins for anything not implicit | `animate(value, spec)` on state, and `Timeline` for sequences; nothing to dispose | Runtime |
 
+The compiler's checks of this table, in detail:
+
+- **Keys in loops.** A component called by each turn of a `for` or `while` loop needs `key = ...` or a `key(...) { }` around it inside the loop.
+- **Ambient values.** A function that reads `ambient<T>()` requires a `T`, and so does each function that calls it, unless the call is inside the content of a `provide` of a `T`. Requirements end at the content of a window (`render { }` in tests, a shell's `openWindow { }` and `run { }`): one left there is an error naming the type and a component that reads it. Content passed as a value rather than written in place is not followed, and its read fails at run time instead. `ambientOr(default)` and the toolkit's own ambients (`theme()`) never require.
+
+  ```kotlin dovy
+  render { Profile() }                              // error: `Profile` reads `ambient<Session>()`, and nothing above it here provides a `Session`
+  render { provide(session) { Profile() } }         // compiles
+  ```
+
+- **Child modifiers.** `Modifier.weight` places a child of a `Row` or a `Column`, and `Modifier.span` and `Modifier.cellAt` a child of a `Grid`. In the `modifier` of a component directly inside another container (`Stack`, `Box`, `Flow`, `Scroll`, a lazy list), seen through `if`, `for` and `key(...) { }`, it is an error. Inside a component that is not a container (`FocusGroup`, `Card`, a component of the program), or at the top of a component, the parent is its caller's and is not checked.
+
+  ```kotlin dovy
+  Stack { Text("a", modifier = Modifier.weight(1)) } // error: `weight` places a child of a `Row` or a `Column`, and this is in a `Stack`
+  ```
+
+The `ui` package tells the compiler which functions these are with annotations of its own (`@AmbientRead`, `@AmbientProvide`, `@AmbientRoot`, `@AmbientDefault`, `@ChildOf`, `@Container`), recognised by name like `@View` and `@Component`; another toolkit may mark its own functions the same way.
+
 ## 30.12 Testing: component tests and application tests
 
 Dovy-UI has two kinds of interface tests, with one API between them. **Component tests** check a part of the interface without running the application; **application tests** build and launch the real application and use it as a person would, then check what it shows. Both find elements and act on them with the finders and handles of [30.10](#3010-direct-manipulation-of-any-element), so a step written in one reads the same in the other, and so does the code that drives the interface at run time.

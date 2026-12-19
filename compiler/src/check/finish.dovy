@@ -5,7 +5,8 @@
 // lib.rs: `@MustUse` (annotations.rs), the entry point, a checker that
 // gave up without a reason, the build facts known only at compile time,
 // initialization cycles (init_cycles.rs), then constants and the proofs
-// about object locks. Each runs only while there are no errors.
+// about object locks, and the checks of Dovy-UI (views.rs). Each runs
+// only while there are no errors.
 
 import types.{TypeKind}
 import hir.{FuncKind, Collected, SOURCE_CONST, SOURCE_DEFAULT}
@@ -43,6 +44,10 @@ pub fun afterBodies(ck: Checker, known: Int, needsMain: Bool): List<BodyError> {
         if found.count == 0 {
             locks.markPureStages()
         }
+    }
+    // Ambient values and child modifiers of Dovy-UI (spec 30.11).
+    if found.count == 0 {
+        found = viewChecks(ck)
     }
     return found
 }
