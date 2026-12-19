@@ -28,3 +28,7 @@ of a repository and a transactional service, with what each part gives.
   OFL, from Google Fonts). `services a|b|ma plate.png outDir frames 30 voice1At voice2At`.
 - `scenes/clip.py`: frames + the video's own music (music-only stretches chained with cross-fades)
   + the voice at +10 dB, limited; then the clip is cut into the video at a scene boundary.
+
+## Alpine line (mobile, 19 Dec 2026)
+
+The deploy scene now says "or even in an empty container" (`alpine-m.wav`, `scenes/make_alpine.py`); its caption was redrawn with `scenes/cap.swift` over a patch that erases the old one, and the scene holds its last still frame 2.26 s longer. The desktop video already said it.
