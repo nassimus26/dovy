@@ -47,8 +47,25 @@ use serde_json::{Value, json};
 /// The packages a script may never import, whatever the host allows: they
 /// reach the machine, which the sandbox cannot bound here (31.5).
 const NEVER: &[&str] = &[
-    "os", "fs", "net", "http", "sql", "python", "golang", "cluster", "grpc", "mail", "objectstore", "jupyter",
-    "memory", "term", "cli", "otel", "trace", "metrics", "log",
+    "os",
+    "fs",
+    "net",
+    "http",
+    "sql",
+    "python",
+    "golang",
+    "cluster",
+    "grpc",
+    "mail",
+    "objectstore",
+    "jupyter",
+    "memory",
+    "term",
+    "cli",
+    "otel",
+    "trace",
+    "metrics",
+    "log",
 ];
 
 struct Compiled {
@@ -122,7 +139,8 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
     let name = req["name"].as_str().unwrap_or("script.dovy").to_string();
     let source = req["source"].as_str().unwrap_or("").replace("\r\n", "\n");
     let api_text = req["api"].as_str().unwrap_or("");
-    let apis: Vec<&str> = req["apis"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let apis: Vec<&str> =
+        req["apis"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let allow: Vec<&str> =
         req["allow"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
 
@@ -163,7 +181,11 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
             } else if first == "json" && path.as_deref() == Some("json") {
                 imported_json = allow.contains(&"json");
                 if !imported_json {
-                    refuse(&decl, "the host does not allow `json`".into(), Some("the host lists what scripts may import in `Allow(packages = [...])`"));
+                    refuse(
+                        &decl,
+                        "the host does not allow `json`".into(),
+                        Some("the host lists what scripts may import in `Allow(packages = [...])`"),
+                    );
                 }
             } else if NEVER.contains(&first.as_str()) {
                 refuse(&decl, format!("a script cannot import `{first}`"), None);
@@ -219,7 +241,6 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
             refuse(&node, "a script cannot use `unsafe`".into(), None);
         }
     }
-    drop(refuse);
     if !problems.is_empty() {
         return Err(problems);
     }
@@ -227,7 +248,8 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
     let nonce = format!(
         "{:x}{:x}",
         std::process::id(),
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64 ^ id
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) as u64
+            ^ id
     );
     let marker = format!("\u{1}{nonce}");
     let original_lines = source.lines().count().max(1);
@@ -281,7 +303,10 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
             let call = format!("{}({})", s.name, args.join(", "));
             let line = generated_from + g.lines().count();
             let arm = if s.result == "Unit" || (s.result == "?" && as_unit.contains(&s.name)) {
-                format!("        \"{}\" -> {{\n            {call}\n            __dovyResult(\"null\")\n        }}\n", s.name)
+                format!(
+                    "        \"{}\" -> {{\n            {call}\n            __dovyResult(\"null\")\n        }}\n",
+                    s.name
+                )
             } else if s.result.starts_with("Result<") {
                 format!(
                     "        \"{}\" -> match {call} {{\n            Ok(v) -> __dovyResult(\"[\\\"Ok\\\",\" + json.encode(v) + \"]\")\n            Err(e) -> __dovyResult(\"[\\\"Err\\\",\" + json.encode(\"$e\") + \"]\")\n        }}\n",
@@ -312,7 +337,13 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                         json!({"name": s.name, "params": s.params, "result": result})
                     })
                     .collect();
-                let c = Compiled { program, marker: marker.into_bytes(), path: path.display().to_string(), name, lines: original_lines };
+                let c = Compiled {
+                    program,
+                    marker: marker.into_bytes(),
+                    path: path.display().to_string(),
+                    name,
+                    lines: original_lines,
+                };
                 return Ok((c, Value::Array(functions)));
             }
             Err(_) => {
@@ -327,7 +358,7 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
                         user_errors = true;
                         continue;
                     }
-                    let near = arms.iter().filter(|(at, _)| *at <= n).last().map(|(_, f)| f.clone());
+                    let near = arms.iter().rev().find(|(at, _)| *at <= n).map(|(_, f)| f.clone());
                     match near {
                         Some(f) if n < arms.last().map_or(0, |a| a.0 + 1) => bad.push(f),
                         _ => user_errors = true,
@@ -399,7 +430,8 @@ fn keep_user_lines(text: &str, generated_from: usize) -> String {
 
 fn safe_name(name: &str) -> String {
     let base = Path::new(name).file_name().and_then(|n| n.to_str()).unwrap_or("script.dovy");
-    let mut s: String = base.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
+    let mut s: String =
+        base.chars().map(|c| if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }).collect();
     if !s.ends_with(".dovy") {
         s.push_str(".dovy");
     }
@@ -482,8 +514,12 @@ fn call(c: &Compiled, req: &Value, top: bool) -> Value {
             let r = result.lock().unwrap().clone();
             json!({"result": r, "out": out})
         }
-        Err(dovy_interp::Error::Limit(what)) => json!({"failure": format!("the script reached its {what} limit"), "kind": what, "out": ""}),
-        Err(dovy_interp::Error::TooLong) => json!({"failure": "the script reached its time limit", "kind": "time", "out": ""}),
+        Err(dovy_interp::Error::Limit(what)) => {
+            json!({"failure": format!("the script reached its {what} limit"), "kind": what, "out": ""})
+        }
+        Err(dovy_interp::Error::TooLong) => {
+            json!({"failure": "the script reached its time limit", "kind": "time", "out": ""})
+        }
         Err(e) => json!({"failure": e.to_string(), "kind": "unsupported", "out": ""}),
     }
 }

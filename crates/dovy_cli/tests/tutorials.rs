@@ -2049,15 +2049,14 @@ fn the_site_pages_are_generated_from_the_markdown() {
 // ------------------------------------------------------------ examples
 
 fn dovy(dir: &Path, args: &[&str]) -> String {
-    let out =
-        Command::new(env!("CARGO_BIN_EXE_dovy"))
-            .args(args)
-            .current_dir(dir)
-            .env("NO_COLOR", "1")
-            // The full engine of `script` (chapter 31.10) runs in this `dovy`.
-            .env("DOVY_SCRIPT_WORKER", env!("CARGO_BIN_EXE_dovy"))
-            .output()
-            .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        // The full engine of `script` (chapter 31.10) runs in this `dovy`.
+        .env("DOVY_SCRIPT_WORKER", env!("CARGO_BIN_EXE_dovy"))
+        .output()
+        .unwrap();
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     if !out.status.success() && !args.contains(&"test") {
