@@ -1890,3 +1890,12 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   than guess. Wine does not reproduce scheduler or socket timing.
 - Dovy gotchas found by lanes are collected in `docs/ai/dovy-essentials.md`.
   Add new ones there.
+- dovyc's version is ONE constant, `TOOLCHAIN_VERSION` in
+  `compiler/src/driver/bill.dovy` (`dovyc lsp`'s `serverInfo` and cbuild's
+  `BUILDER` cache key read it). Bump it with the workspace `version` in
+  Cargo.toml; `dovyc_version_is_the_workspace_version` (selfhost_unit)
+  fails otherwise. Fixed 19 Dec with the stale 0.2.0, the missing
+  `crypto.bcrypt` in `driver/stdlib.dovy`, and selfhost.rs's
+  `whole_projects`, which copies a project with a `../dovy/...` path
+  dependency (tutorial 14's `hotel`) next to a `dovy` link in its temp dir
+  as tutorials.rs does (no link in the repo).

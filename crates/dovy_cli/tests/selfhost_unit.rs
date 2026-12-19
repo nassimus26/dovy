@@ -751,6 +751,27 @@ fn dovyc_lays_out_the_units_of_dovy() {
     assert!(failures.is_empty(), "{} of {} projects differ:\n{}", failures.len(), projects.len(), failures.join("\n"));
 }
 
+/// `dovyc` has the toolchain's version once, `TOOLCHAIN_VERSION` in
+/// `driver/bill.dovy` (the bill, `dovyc lsp`'s `serverInfo` and the C build
+/// cache keys read it), and it is the workspace version of Cargo.toml, the
+/// `CARGO_PKG_VERSION` this compiler uses in the same places.
+#[test]
+fn dovyc_version_is_the_workspace_version() {
+    let bill = std::fs::read_to_string(root().join("compiler/src/driver/bill.dovy")).unwrap();
+    let line =
+        bill.lines().find(|l| l.starts_with("pub const TOOLCHAIN_VERSION: String = ")).expect("TOOLCHAIN_VERSION");
+    let version = line.rsplit('=').next().unwrap().trim().trim_matches('"');
+    assert_eq!(
+        version,
+        env!("CARGO_PKG_VERSION"),
+        "compiler/src/driver/bill.dovy: TOOLCHAIN_VERSION is not Cargo.toml's version"
+    );
+    for file in ["compiler/src/lsp.dovy", "compiler/src/driver/cbuild.dovy"] {
+        let text = std::fs::read_to_string(root().join(file)).unwrap();
+        assert!(text.contains("TOOLCHAIN_VERSION"), "{file} no longer reads TOOLCHAIN_VERSION");
+    }
+}
+
 /// `dovyc` reads the standard library's files from `std/` in the order
 /// `dovy` lists them, which is the order a unit holds them in.
 #[test]
