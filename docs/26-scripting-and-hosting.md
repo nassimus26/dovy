@@ -4,7 +4,7 @@ Any Dovy program can run Dovy scripts while it runs: rules, formulas, automation
 
 ## Scripts in your program
 
-The `script` package of the standard library holds the whole engine: parser, checker, interpreter and sandbox, written in Dovy. A program that does not import it links none of it.
+The `script` package of the standard library holds the engine: parser, checker, interpreter and sandbox, written in Dovy. A program that does not import it links none of it. It has two interpreters: the compact one, in your program, runs the part of the language rules and formulas need, and the full one runs the whole language with the compiler's own front end ([below](#the-whole-language-enginefull)).
 
 ```kotlin dovy
 import script.{ScriptHost, ScriptValue, Allow, Limits}
@@ -57,7 +57,7 @@ stopped: the script's calls nested deeper than its limit (100)
 
 | Call | What it does |
 |---|---|
-| `ScriptHost(api, apis, allow, limits, root)` | The engine with what scripts may use: the host's API (one `ScriptApi`, or several in `apis`), the packages and files in `allow`, the limits of each call, and the folder file grants are relative to |
+| `ScriptHost(api, apis, allow, limits, root, engine)` | The engine with what scripts may use: the host's API (one `ScriptApi`, or several in `apis`), the packages and files in `allow`, the limits of each call, the folder file grants are relative to, and which interpreter runs them (`Engine.Auto` by default) |
 | `host.load(path)`, `host.compile(name, source)` | Parses and checks a script: `Ok(Script)`, or `Err(ScriptError)` listing every problem by file and line. Checked scripts are kept by source, so loading the same source again costs nothing |
 | `host.check(source)` | The problems alone, for an editor inside the application |
 | `host.eval(expression, vars)` | One expression with named inputs: formulas, filters, computed fields |
@@ -104,7 +104,57 @@ Each call has `Limits(time = 1s, memory = 64 * 1024 * 1024, depth = 200, output 
 
 ### The language of scripts
 
-Scripts are Dovy: `let`, `var`, `const`, functions with default and named arguments, lambdas, `value` records and `enum`s, `if`, `match`, loops, strings with interpolation, lists, maps, ranges, `T?`, `Result` and `?`, durations and `sleep`. Lists and maps are values, as in compiled Dovy. `async`, `await` and `parMap` work, but a script runs the tasks one after the other: same results, not the speed. Classes, traits and `shared` are not available in scripts yet: the first version of the engine covers what rules, formulas and pages need, and later versions run the whole language with the compiler's own front end (31.10).
+Scripts are Dovy. The compact interpreter takes `let`, `var`, `const`, functions with default and named arguments, lambdas, `value` records and `enum`s, `if`, `match`, loops, strings with interpolation, lists, maps, ranges, `T?`, `Result` and `?`, durations and `sleep`. Lists and maps are values, as in compiled Dovy. `async`, `await` and `parMap` work, but a script runs the tasks one after the other: same results, not the speed. Classes, traits, tuples and generics need the full interpreter.
+
+### The whole language: `Engine.Full`
+
+The full interpreter checks a script with the compiler's own front end, so a script may use the whole language (classes, traits, `any`, tuples, generic functions, enums with fields) and its mistakes get the messages of `dovy check`. The checked program is lowered to the compiler's MIR and run by its reference interpreter, in a worker process the host starts once, `dovy script-worker`: no machine code is made while the program runs, and a script that crashes takes only the worker with it. The host finds `dovy` in `DOVY_SCRIPT_WORKER`, `ScriptHost(dovy = ...)` or the `PATH`.
+
+`Engine.Auto`, the default, keeps the compact interpreter for every script it accepts and gives the full one the scripts that use more, when every field and parameter of the host's API has a type (`"amount: Int"`, not `"amount"`), since the compiler checks the script against them. `Engine.Full` sends every script there; `Engine.Compact` none.
+
+```kotlin dovy
+import script.{ScriptHost, ScriptApi, ScriptValue, Engine}
+
+fun main() {
+    let api = ScriptApi("shop", version = 1)
+        .record("Order", ["customer: String", "total: Int"])
+        .function("ordersOf", ["customer: String"], result = "Int") { call -> Ok(ScriptValue.int(7)) }
+    let host = ScriptHost(api = api, engine = Engine.Full)
+    let rules = host.compile("discount.dovy", """
+        import shop
+
+        trait Rule {
+            fun percent(o: Order): Int
+        }
+
+        class Loyal(min: Int) : Rule {
+            pub fun percent(o: Order): Int = if shop.ordersOf(o.customer) >= min then 10 else 0
+        }
+
+        class Big() : Rule {
+            pub fun percent(o: Order): Int = if o.total >= 100 then 5 else 0
+        }
+
+        fun discount(o: Order): Int {
+            let rules: List<any Rule> = [Loyal(5), Big()]
+            return min(rules.map { it.percent(o) }.sum(), 20)
+        }
+        """).ok() ?? fail("not loaded")
+    let order = ScriptValue.record("Order", ["customer": ScriptValue.text("ada"), "total": ScriptValue.int(120)])
+    print("${rules.engine}: ${rules.call("discount", [order])}")
+    match host.compile("typo.dovy", "fun f(): Int = \"one\"") {
+        Ok(_) -> print("loaded")
+        Err(e) -> print(e.message)
+    }
+}
+```
+
+```text
+Full: Ok(15)
+typo.dovy:1: error: expected `Int`, found `String`
+```
+
+The full interpreter's sandbox refuses `import os`, `fs`, `net`, `http` and other packages that reach the machine, code of other languages and `unsafe`, whatever `Allow` lists; the other packages of the standard library are refused unless `Allow(packages = [...])` names them. It has the `time`, `depth` and `output` limits; the memory and task limits are the compact interpreter's only, for now. Values cross as JSON: numbers, strings, `Bool`, lists, maps with `String` keys, `T?`, records, enum cases without fields and `Result` (a script's `Err` as its text). A function whose parameters or result cannot cross is not callable by the host (`script.has(name)` is false). Loading takes about 140 ms (the compiler checks the prelude with the script), a call about 1 ms, and a script runs 4 to 25 times slower than CPython 3.13 on loops and calls (the compact interpreter: 2 to 12 times); a faster interpreter of the same MIR comes next (31.10).
 
 ## Websites: `dovy serve`
 

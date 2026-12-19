@@ -39,6 +39,7 @@ mod publish;
 mod pystubs;
 mod python;
 mod sbom;
+mod script_worker;
 mod scripts;
 mod serve;
 mod sign;
@@ -388,6 +389,10 @@ enum Command {
     /// Run a program in the reference MIR interpreter (chapter 21.8),
     /// which checks every memory access. Arguments after `--` go to the
     /// program.
+    /// The full engine of the `script` package (chapter 31.10): checks
+    /// and runs the scripts of the program that started it.
+    #[command(hide = true)]
+    ScriptWorker,
     #[command(hide = true)]
     Interpret {
         path: Option<PathBuf>,
@@ -660,6 +665,7 @@ fn command(cli: Cli) -> ExitCode {
             .map_err(Failure::from)
         }
         Command::Interpret { path, args } => interpret(path.as_deref(), &args),
+        Command::ScriptWorker => script_worker::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
         Command::BenchGate(args) => bench::run(&args).map_err(Failure::from),
         Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
             print!("{program}");
@@ -2083,6 +2089,7 @@ fn interpret(path: Option<&Path>, args: &[String]) -> Result<ExitCode, Failure> 
         steps: u64::MAX,
         check_leaks: std::env::var_os("DOVY_CHECK_LEAKS").is_some(),
         schedule_seed: std::env::var("DOVY_SCHEDULE_SEED").ok().and_then(|s| s.parse().ok()),
+        script: None,
     };
     let outcome = dovy_interp::run(&program, &options).map_err(|e| format!("interpreter: {e}"))?;
     let _ = std::io::stdout().write_all(&outcome.stdout);

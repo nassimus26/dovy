@@ -194,6 +194,15 @@ for s in rules.all() {
         _ = s.call("onOrder", [order("ada", 120)])
     }
 }</code></pre></div>
+<h2 id="rules-that-use-the-whole-language">Rules that use the whole language</h2>
+<p>The interpreter that ran the rule above lives in your program and takes the part of Dovy rules and formulas need. When the shop's owner wants more, classes, traits, tuples or generic functions, the host gives the script to the full interpreter: the compiler's own front end checks it, with the messages of <code>dovy check</code>, and the compiler's MIR interpreter runs it, in a worker process the host starts (<code>dovy script-worker</code>). Nothing in the rule or the calls changes. Give every field and parameter of the API its type, so the compiler can check the script against them, and the default <code>Engine.Auto</code> picks the full interpreter for the scripts that need it:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let api = ScriptApi("shop", version = 1)
+    .record("Order", ["customer: String", "total: Int"])
+    .function("ordersOf", ["customer: String"], result = "Int", call = ordersOf)
+let host = ScriptHost(api = api, allow = Allow(packages = ["math"]))
+let rules = host.load("scripts/tiers.dovy")?    // a rule written with a trait and classes
+print(rules.engine)                             // Full; a rule stage 1 accepts stays Compact</code></pre></div>
+<p>The host finds <code>dovy</code> through <code>DOVY_SCRIPT_WORKER</code>, <code>ScriptHost(dovy = ...)</code> or the <code>PATH</code>, so ship it with the program when its scripts need the full interpreter. <code>Engine.Full</code> sends every script there and <code>Engine.Compact</code> none. <a href="../docs/26-scripting-and-hosting.html">The guide</a> lists what crosses between the two and the speed of each.</p>
 <h2 id="web-pages">Web pages</h2>
 <p><code>dovy serve</code> serves a folder as a website. A <code>.dovy</code> file is a page: a script with the <code>page</code> API, run for each request, whose <code>print</code> output is the response. Everything else is served as a file:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">site/
@@ -273,6 +282,7 @@ RewriteRule ^ cgi-bin/dovy-serve [L]</code></pre></div>
 <li><a href="#a-rule-written-by-a-user">A rule written by a user</a></li>
 <li><a href="#the-program-that-runs-it">The program that runs it</a></li>
 <li><a href="#rules-that-change-while-the-program-runs">Rules that change while the program runs</a></li>
+<li><a href="#rules-that-use-the-whole-language">Rules that use the whole language</a></li>
 <li><a href="#web-pages">Web pages</a></li>
 <li><a href="#putting-a-site-online">Putting a site online</a></li>
 </ul>
