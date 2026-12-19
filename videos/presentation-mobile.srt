@@ -95,91 +95,98 @@ GraphQL, gRPC, WebSockets, and generated
 OpenAPI docs.
 
 22
-00:01:21,827 --> 00:01:28,434
+00:01:21,880 --> 00:01:33,200
+Coming from Spring Boot? Dependency injection,
+repositories, relations, transactions and mappers
+are all here, generated when you compile,
+with no reflection at run time.
+
+23
+00:01:34,160 --> 00:01:40,767
 Its database, cache, and event streaming
 are written in Dovy too, and all three run
 as distributed clusters.
 
-23
-00:01:29,684 --> 00:01:40,087
+24
+00:01:42,017 --> 00:01:52,420
 Dovy-DB holds every kind of data: tables,
 documents, key-value, vectors, places,
 graphs and time series, with ACID
 transactions, even across nodes.
 
-24
-00:01:41,337 --> 00:01:45,276
+25
+00:01:53,670 --> 00:01:57,609
 Dovy keeps data in sync across several
 independent databases.
 
-25
-00:01:46,526 --> 00:01:50,897
+26
+00:01:58,859 --> 00:02:03,230
 The owner decides which databases receive
 a table, in one annotation.
 
-26
-00:01:52,147 --> 00:01:57,469
+27
+00:02:04,480 --> 00:02:09,802
 Not only tables: any query, with joins and
 totals, stays in sync, like a live view.
 
-27
-00:01:58,719 --> 00:02:01,603
+28
+00:02:11,052 --> 00:02:13,936
 Each database keeps its own copy, always
 in sync.
 
-28
-00:02:02,853 --> 00:02:06,101
+29
+00:02:15,186 --> 00:02:18,434
 And a generated map you can zoom and
 explore shows it all.
 
-29
-00:02:08,851 --> 00:02:14,604
+30
+00:02:21,184 --> 00:02:26,937
 Dovy and all it builds are one static
 file, even on Alpine, the smallest Linux
 image.
 
-30
-00:02:15,854 --> 00:02:27,096
+31
+00:02:28,187 --> 00:02:39,429
 No virtual machine to install. It answers
 in nine milliseconds, where Java takes two
 hundred thirty, which makes it suitable
 for serverless functions, such as AWS
 Lambda.
 
-31
-00:02:28,346 --> 00:02:33,140
+32
+00:02:40,679 --> 00:02:45,473
 The exact same language also runs as
 scripts: checked, sandboxed, and limited.
 
-32
-00:02:34,390 --> 00:02:41,632
+33
+00:02:46,723 --> 00:02:53,965
 Web pages on PHP hosting, without the
 usual hacks: uploads never run, and pages
 cannot run commands.
 
-33
-00:02:42,882 --> 00:02:45,617
+34
+00:02:55,215 --> 00:02:57,950
 Dovy's cryptography is already
 post-quantum.
 
-34
-00:02:46,867 --> 00:02:51,965
+35
+00:02:59,200 --> 00:03:04,298
 Extensive documentation: many tutorials,
 guides, and a full specification.
 
-35
-00:02:53,215 --> 00:02:57,436
+36
+00:03:05,548 --> 00:03:09,769
 Open to contributions. Join the community
 on dovy.cc.
 
-36
-00:02:58,486 --> 00:03:00,513
+37
+00:03:10,819 --> 00:03:12,846
 Readable code. Native speed.
 
-37
-00:03:00,736 --> 00:03:01,940
+38
+00:03:13,069 --> 00:03:14,273
 Large ecosystem.
 
-38
-00:03:02,713 --> 00:03:03,936
+39
+00:03:15,046 --> 00:03:16,269
 Try Dovy.

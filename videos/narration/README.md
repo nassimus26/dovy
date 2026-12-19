@@ -13,3 +13,18 @@ Added lines in the narrator's voice (Kokoro `af_heart`, speed 1.0, 24 kHz), made
 Used on 19 Dec 2026:
 desktop `51.6:tests-private.wav:74.72:51.35 60.35:no-async.wav:74.72:60.30 169.55:ui-tests.wav:180.31:169.25`,
 mobile `66.85:ui-tests.wav:33.02:66.60`.
+
+## Services scenes (19 Dec 2026)
+
+Two scenes after "SQL checks at compile time" in the desktop video (at 2:51.2, 19.3 s and 18.7 s),
+one after "Web services" in the mobile video (at 1:21.4, 12.3 s): Spring Boot's building blocks
+(dependency injection, repositories, relations, transactions, configuration, mappers) and the code
+of a repository and a transactional service, with what each part gives.
+
+- `scenes/make_services.py`: the voice lines (`services-*.wav`).
+- `scenes/plate.py`: a clean background plate from the video's own frames (most common value per
+  pixel over 41 frames, content areas filled smoothly, the 54 px dot grid redrawn).
+- `scenes/services.swift`: draws the frames (Red Hat Display and Red Hat Mono, the videos' fonts,
+  OFL, from Google Fonts). `services a|b|ma plate.png outDir frames 30 voice1At voice2At`.
+- `scenes/clip.py`: frames + the video's own music (music-only stretches chained with cross-fades)
+  + the voice at +10 dB, limited; then the clip is cut into the video at a scene boundary.

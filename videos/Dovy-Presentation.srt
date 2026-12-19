@@ -176,30 +176,54 @@ Dovy checks SQL against your schema at
 compile time.
 
 35
-00:02:51,324 --> 00:02:55,237
+00:02:51,650 --> 00:03:04,000
+Coming from Spring Boot? Dovy has the same building
+blocks: dependency injection, repositories, relations
+like Hibernate, transactions, typed configuration,
+and mappers like MapStruct.
+
+36
+00:03:04,650 --> 00:03:09,950
+The compiler generates all of it, so there is
+no container and no reflection at run time.
+
+37
+00:03:10,980 --> 00:03:20,100
+A service lists what it needs in its constructor,
+and the compiler wires it. A repository method's
+name becomes SQL, checked against your schema.
+
+38
+00:03:20,600 --> 00:03:28,650
+Relations load only what you ask for: no hidden
+queries, no N+1. And a field left out of a
+mapping is a compile error.
+
+39
+00:03:29,357 --> 00:03:33,270
 And the screen your customer sees? Here's
 Dovy-UI.
 
-36
-00:02:55,467 --> 00:03:00,554
+40
+00:03:33,500 --> 00:03:38,587
 One interface adapts to desktop and
 mobile, and reaches the browser through
 WebAssembly.
 
-37
-00:03:00,949 --> 00:03:05,382
+41
+00:03:38,982 --> 00:03:43,415
 Its tests drive the real app like a person:
 they click, type and scroll.
 
-38
-00:03:06,187 --> 00:03:16,285
+42
+00:03:44,220 --> 00:03:54,318
 Around the language, a whole ecosystem is
 written in Dovy: a distributed database, a
 distributed cache, event streaming, AI,
 and user interfaces.
 
-39
-00:03:17,535 --> 00:03:43,051
+43
+00:03:55,568 --> 00:04:21,084
 Dovy-DB keeps every kind of data in one
 database: relational tables with SQL, JSON
 documents, key-value, vectors for
@@ -211,49 +235,49 @@ even across the nodes of a self-balancing
 cluster, and existing PostgreSQL drivers
 and tools connect as they are.
 
-40
-00:03:44,301 --> 00:03:50,212
+44
+00:04:22,334 --> 00:04:28,245
 Dovy keeps data in sync across several
 independent databases, however your
 services are split.
 
-41
-00:03:51,462 --> 00:04:00,357
+45
+00:04:29,495 --> 00:04:38,390
 To share a table with other databases, the
 owner lists the services that may receive
 it, in one annotation, with their
 credentials in its config.
 
-42
-00:04:01,607 --> 00:04:14,076
+46
+00:04:39,640 --> 00:04:52,109
 And it is not limited to tables. The owner
 can publish any query, with joins,
 filters, computed columns and totals, and
 each copy stays in sync, like a live view
 kept in another database.
 
-43
-00:04:15,326 --> 00:04:22,063
+47
+00:04:53,359 --> 00:05:00,096
 Each receiving database keeps its own
 copy, and Dovy keeps every copy in sync,
 through crashes and restores.
 
-44
-00:04:23,313 --> 00:04:29,300
+48
+00:05:01,346 --> 00:05:07,333
 And dovy doc draws the map: which database
 publishes what, to whom, and where each
 copy lives.
 
-45
-00:04:32,350 --> 00:04:45,755
+49
+00:05:10,383 --> 00:05:23,788
 Dovy and every program it builds are one
 static file. They run on Alpine, the
 smallest Linux image, or in a completely
 empty container. Dovy-DB, Dovy-Cache and
 Dovy-Stream run the same way.
 
-46
-00:04:47,005 --> 00:05:14,701
+50
+00:05:25,038 --> 00:05:52,734
 There is no virtual machine and no runtime
 to install. A small Dovy web service ships
 as a twelve megabyte file, against
@@ -267,8 +291,8 @@ native image too, which makes it suitable
 for serverless functions, such as AWS
 Lambda.
 
-47
-00:05:15,951 --> 00:05:30,042
+51
+00:05:53,984 --> 00:06:08,075
 The exact same language, compiled or
 scripted: no second language to learn. Any
 Dovy program can load the rules and
@@ -276,8 +300,8 @@ extensions its users write, checked before
 they run, sandboxed, and limited in time
 and memory.
 
-48
-00:05:31,292 --> 00:05:48,362
+52
+00:06:09,325 --> 00:06:26,395
 On the shared hosting that runs PHP, Dovy
 pages sit next to your HTML. The usual
 ways sites get hacked simply do not work:
@@ -285,59 +309,59 @@ the engine cannot corrupt memory, uploaded
 files never run, and pages cannot run
 commands. dovy.cc runs this way.
 
-49
-00:05:49,612 --> 00:05:58,466
+53
+00:06:27,645 --> 00:06:36,499
 Dovy's cryptography is already
 post-quantum: ML-KEM and ML-DSA, and TLS
 prefers the post-quantum hybrid by
 default.
 
-50
-00:05:59,366 --> 00:06:05,424
+54
+00:06:37,399 --> 00:06:43,457
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
-51
-00:06:06,116 --> 00:06:12,383
+55
+00:06:44,149 --> 00:06:50,416
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
-52
-00:06:13,241 --> 00:06:18,651
+56
+00:06:51,274 --> 00:06:56,684
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
-53
-00:06:19,183 --> 00:06:21,400
+57
+00:06:57,216 --> 00:06:59,433
 AI can write the next thousand lines.
 
-54
-00:06:21,780 --> 00:06:23,762
+58
+00:06:59,813 --> 00:07:01,795
 Your team still owns every one of them.
 
-55
-00:06:24,500 --> 00:06:35,915
+59
+00:07:02,533 --> 00:07:13,948
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
-56
-00:06:37,165 --> 00:06:45,354
+60
+00:07:15,198 --> 00:07:23,387
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
-57
-00:06:46,421 --> 00:06:48,447
+61
+00:07:24,454 --> 00:07:26,480
 Readable code. Native speed.
 
-58
-00:06:48,654 --> 00:06:49,858
+62
+00:07:26,687 --> 00:07:27,891
 Large ecosystem.
 
-59
-00:06:50,647 --> 00:06:51,627
+63
+00:07:28,680 --> 00:07:29,660
 Try Dovy.
