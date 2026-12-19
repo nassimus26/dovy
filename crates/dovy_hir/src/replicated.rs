@@ -23,10 +23,10 @@ use crate::web::{annotation_named, annotation_string};
 /// `+` of those (chapter 24.6, so a long `query` can be laid out).
 fn named_string(a: &SyntaxNode, name: &str, files: &[Parse]) -> Option<String> {
     let arg = named_arg(a, name)?;
-    if let Some(e) = arg.children().filter(|n| n.kind() != NAME).last() {
-        if let Some(v) = string_expr(&e, files, 0) {
-            return Some(v);
-        }
+    if let Some(e) = arg.children().filter(|n| n.kind() != NAME).last()
+        && let Some(v) = string_expr(&e, files, 0)
+    {
+        return Some(v);
     }
     arg.descendants().find(|n| n.kind() == STRING_LIT).map(|l| unescape(l.text().to_string().trim_matches('"')))
 }
