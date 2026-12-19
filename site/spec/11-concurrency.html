@@ -446,6 +446,7 @@ for job in jobs {              // ends when the channel is closed and empty
 <tr><td><code>receive()</code></td><td><code>T?</code>; parks while empty; null once closed and empty</td></tr>
 <tr><td><code>trySend(x)</code> / <code>tryReceive()</code></td><td>Never park</td></tr>
 <tr><td><code>close()</code></td><td>No more sends; pending items can still be received</td></tr>
+<tr><td><code>capacity</code></td><td>How many items it holds before <code>send</code> parks; 0 for a rendezvous</td></tr>
 </table></div>
 <p><code>Channel&lt;T&gt;(capacity = 0)</code> is a rendezvous: each <code>send</code> waits for a <code>receive</code>.</p>
 <p>Waiting on several channels at once:</p>

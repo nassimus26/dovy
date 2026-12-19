@@ -1554,9 +1554,50 @@ that compares their dumps.
    run/ml_data_parallel (crash, restart, checkpoint, resume; same output
    from dovyc). A remote block cannot capture function values, and the
    types it captures or returns must be imported in its file (generated
-   task text names them unqualified). Left, in order: all-reduce between
-   workers instead of gathering on the caller, buffers (BatchNorm stats)
-   from workers. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   task text names them unqualified). 19 Dec (cloud lane "distributed
+   ML"): both items done. All-reduce between workers: each worker keeps a
+   `Replica` of the run (parameters, buffers, optimizer state at step v)
+   in a per-node `RunStore` (std/ml/cluster/trainer.dovy); a share's
+   gradients and buffers, weighted by rows, stay on its node; the caller
+   then drives a reduce-scatter (`reduceSpan`: each node that ran a share
+   sums one span of every share's vector in row order, fetching only the
+   span node to node) and an all-gather (`applyStep`: each fetches every
+   span and steps its replica to v+1 with an optimizer rebuilt from the
+   new `Optimizer.recipe()` / `ml.OptimizerRecipe`, kinds sgd and adam;
+   the caller's current rate is used, so schedules work). Remote blocks
+   written inside std/ml/cluster work (no new task in `cluster`). New
+   nodes fetch the replica from a holder (`Job.peers`), or from `Job.seed`
+   on the first step and after `resume`; a node lost in the compute,
+   reduce or apply phase makes the step run again without it (versions
+   keep the previous replica until the next apply). `trainer.pull()`
+   brings the caller's model/optimizer up to date (`save` pulls),
+   `release()` drops the replicas, `holders`, `lastGathered` (0 with
+   all-reduce), `allReduce = false` or an optimizer without a recipe keep
+   the old gather on the caller. Buffers: `WorkerResult.buffers`,
+   `shipBuffers`, `workerStep(buffers =)`; `gather` and the all-reduce
+   average them by rows (running mean exact, running variance the shares'
+   mean). Tests run/ml_data_parallel (extended), run/ml_data_parallel_buffers
+   (BatchNorm, SGD momentum, rate change, all-reduce = gather path, buffers
+   = one model's after a step), same in run, run --release, interpret and
+   dovyc. The interpreter now answers `dovy_rt_worker_count` (1), so the
+   ml/tensor programs no longer skip as "C functions". 19 Dec, second
+   part: `ml.cluster.SyncBatchNorm2d` (std/ml/cluster/syncbn.dovy, listed
+   in stdlib.rs and driver/stdlib.dovy; same names as BatchNorm2d): the
+   shares of a step meet through a `SyncPoint` in the `syncKey` context
+   that `runJob` sets, exchanging partial sums (count+sum, centered
+   squares, then the backward sums scaled by the share's weight) node to
+   node, keyed by step, attempt and exchange number. Shares with
+   all-reduce now run in one round and any lost node reruns the whole
+   step (`computeIndexed(once = true)`, `Job.nodes`, `Job.attempt`).
+   `stepLoaded(batch, rows)` + `Rows` + `runJob(data = load)`: workers
+   load their own rows. `onPhase` hook ("reduce"/"apply") lets tests crash
+   nodes between phases. Test run/ml_data_parallel_sync (matches one
+   model with BatchNorm2d per step and in parameters/running stats with
+   SGD; with Adam a conv bias before BN drifts on float noise, its true
+   gradient being zero; crashes before reduce and before apply). Left: a
+   data-parallel timing next to bench/results/2026-12-17-ai-cpu (needs a
+   real multi-machine cluster; the simulation shares one process), GPU
+   collectives, tensor/pipeline parallelism through `ml.cluster`. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
@@ -1596,7 +1637,7 @@ that compares their dumps.
    PAUSED 17 Dec 22:55Z at the user's request (all lanes but the
    Cartocrypt video). Next when resumed: refresh bench/README + charts,
    then the all-reduce of gradients between DataParallel workers
-   (persistent replicas on nodes, mesh-style reduceScatter+allGather). Then: LayerNorm backward temporaries, loops/`var`s inside
+   (done 19 Dec, see above). Then: LayerNorm backward temporaries, loops/`var`s inside
    branches of @Differentiable code, MLIR and fusion, the `gpu` package
    with CUDA and Metal, genta.
 
@@ -1645,11 +1686,36 @@ that compares their dumps.
    Go turns nil dereferences into panics. Tests: `selfhost_go` (skips
    without `go`; the cloud container has Go 1.24.7) and the tutorial
    `tutorials/15-calling-go.md` (skipped by `tutorials.rs` without Go or
-   on MSVC). Left: Dovy closures as Go func values; generic functions and
-   types; channels as Dovy channels; `[]byte` parameters Go writes into
-   (they are copies, so `Reader.Read` fills a copy); `--offline` and
-   `dovy vendor` (GOPROXY=off, GOFLAGS=-mod=vendor); `[[foreign]]`
-   entries in `dovy.lock` instead of `dovy-go.sum`; cross builds are
+   on MSVC). 19 Dec (generator `dovy-gobridge 2`): Dovy lambdas as Go
+   `func` parameters (`shared (A) -> R`, `Result<R, golang.GoError>` for a
+   trailing `error`): `std/golang` keeps them in a `Callbacks` registry
+   under a number; Go calls `dispatch` through a C function pointer set
+   by `dovygo_set_dispatch` (C side in the generated `dovycb.go`), a
+   Dovy failure comes back as a Go panic `Dovy failure: ...`, and a Go
+   finalizer lists the number as dead for the next `register` to forget.
+   Directional channels are `Channel<T>` (elements: scalars, String,
+   Bytes, `struct{}` as Unit): goroutines in `dovyrt.go` (`dovyPumpIn`,
+   `dovyPumpOut`) move values through registered channel ends (op 0
+   send/receive, op 2 the goroutine ended); the runtime counts them
+   (`dovy_rt_external`, fiber.rs `EXTERNAL`) so a fiber waiting on such
+   a channel is not reported as a deadlock. `Channel` got `pub let
+   capacity` (prelude) for the Go channel's buffer. `[]byte` parameters
+   are `inout Bytes` (Go works on a copy, copied back after the call,
+   also on error). `--offline` sets `GOPROXY=off` (both compilers;
+   `BuildUnit.offline` in dovyc). Tests: `selfhost_go`
+   `both_compilers_pass_closures_channels_and_buffers`,
+   `both_compilers_build_go_offline`; tutorial section "Functions,
+   channels and buffers". Caveat found: the main fiber cannot be stolen
+   (it runs on its thread's own stack), so while `main` is inside a Go
+   call that waits on a Dovy channel, a producer fiber that `main` made
+   ready on the same carrier waits; spec 15.11 says to feed the channel
+   from an `async` and call Go from `main`. Left: generic functions and
+   types; bidirectional channels and channels of handles (handle classes
+   are not shareable), Go funcs returned to Dovy, nil func arguments,
+   func types with lists or maps; `dovy vendor` for Go (`go mod vendor
+   -o vendor/go` from the bridge's go.mod, then `-mod=vendor` with the
+   vendor directory copied into the bridge); `[[foreign]]` entries in
+   `dovy.lock` instead of `dovy-go.sum`; cross builds are
    wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
    (link.exe cannot link Go's c-archive); dependency projects' Go modules
    are found by walking up to the nearest `dovy.toml`.
@@ -1713,7 +1779,42 @@ that compares their dumps.
    musl release archives; docs/26, tutorial 16; Phase 7 rows "Scripts" 35%
    and "Shared hosting" 85%. Tested under a real Apache (CGI with the
    `.htaccess` of tutorial 16, about 7 ms a request) and nginx (FastCGI).
-   Left: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   Stage 2, first part (19 Dec, branch `claude/adoring-goldberg-txspws`):
+   DONE and on main: the full engine. `std/script/full.dovy` (`Engine.Full`,
+   `Engine.Auto` the default, `Engine.Compact`; `ScriptHost(engine, dovy)`,
+   `script.engine`) talks JSON lines to `dovy script-worker`
+   (crates/dovy_cli/src/script_worker.rs), which checks the script with the
+   Rust front end (whole language, `dovy check` messages, the script's own
+   line numbers: API imports are blanked and the generated API, host-call
+   stubs and `__dovyCall` dispatcher are appended) and runs it in the
+   reference MIR interpreter (crates/dovy_interp: `Options.script` =
+   `ScriptRun` with the host-call marker, deadline, depth, output and a
+   named entry). Auto goes to the full engine only when stage 1 refuses
+   ("not available in scripts"/"expected") and every API field and param
+   is typed, so stage-1 outputs are unchanged. Test
+   `tests/conformance/run/script_full` (passes dev, release, mixed; the
+   conformance and tutorials runners set `DOVY_SCRIPT_WORKER`); docs/26
+   section "The whole language", tutorial 16 section "Rules that use the
+   whole language"; speed harness committed as `bench/script` (README has
+   the 19 Dec table: stage 1 1.9x/3.1x/11.5x/3.0x/3.7x CPython 3.13 on
+   loop/while/calls/lists/maps, the full engine 4.5x/3.9x/23x/10.6x/144x,
+   load 140 ms). Roadmap: Scripts 40% -> 52%, Phase 7 20% -> 21%, overall
+   83.2 -> 83.3 units; site/index.html not touched: on the next deploy the
+   Phase 7 figure on dovy.cc can go to 21% and 7.1's step "The whole
+   language in scripts through the compiler's front end" can say "Partly
+   (worker)". `dovyc` has no `script-worker` (as it has no `interpret`):
+   the worker is the Rust `dovy`. Left: `@ScriptApi` traits (needs both
+   compilers to generate a `ScriptApi` from the trait, or std reflection
+   over trait methods; generic `ScriptValue` <-> T converters by
+   reflection, like `json.encode`), `function<F>`, `load<I>`, network
+   grants (`Allow(connect = [...])`; stage 1 cannot import std `http`
+   without linking TLS into every host: give it a host-supplied fetcher;
+   the full engine could serve `http` as a built-in API answered by the
+   host), tasks and the memory limit in the full engine, seccomp/sandbox
+   confinement of the worker, enums with fields and tuples across the
+   boundary (std json writes neither), the Dovy-written front end + fast
+   MIR interpreter in-process (the real stage 2), disk cache, editor
+   support. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
    and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
    `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython
@@ -1935,3 +2036,12 @@ project, under 90 forks, 90 watchers or 225 stars. Revisit then.
   than guess. Wine does not reproduce scheduler or socket timing.
 - Dovy gotchas found by lanes are collected in `docs/ai/dovy-essentials.md`.
   Add new ones there.
+- dovyc's version is ONE constant, `TOOLCHAIN_VERSION` in
+  `compiler/src/driver/bill.dovy` (`dovyc lsp`'s `serverInfo` and cbuild's
+  `BUILDER` cache key read it). Bump it with the workspace `version` in
+  Cargo.toml; `dovyc_version_is_the_workspace_version` (selfhost_unit)
+  fails otherwise. Fixed 19 Dec with the stale 0.2.0, the missing
+  `crypto.bcrypt` in `driver/stdlib.dovy`, and selfhost.rs's
+  `whole_projects`, which copies a project with a `../dovy/...` path
+  dependency (tutorial 14's `hotel`) next to a `dovy` link in its temp dir
+  as tutorials.rs does (no link in the repo).

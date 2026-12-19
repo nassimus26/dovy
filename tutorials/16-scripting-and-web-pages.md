@@ -110,6 +110,21 @@ for s in rules.all() {
 }
 ```
 
+## Rules that use the whole language
+
+The interpreter that ran the rule above lives in your program and takes the part of Dovy rules and formulas need. When the shop's owner wants more, classes, traits, tuples or generic functions, the host gives the script to the full interpreter: the compiler's own front end checks it, with the messages of `dovy check`, and the compiler's MIR interpreter runs it, in a worker process the host starts (`dovy script-worker`). Nothing in the rule or the calls changes. Give every field and parameter of the API its type, so the compiler can check the script against them, and the default `Engine.Auto` picks the full interpreter for the scripts that need it:
+
+```kotlin dovy
+let api = ScriptApi("shop", version = 1)
+    .record("Order", ["customer: String", "total: Int"])
+    .function("ordersOf", ["customer: String"], result = "Int", call = ordersOf)
+let host = ScriptHost(api = api, allow = Allow(packages = ["math"]))
+let rules = host.load("scripts/tiers.dovy")?    // a rule written with a trait and classes
+print(rules.engine)                             // Full; a rule stage 1 accepts stays Compact
+```
+
+The host finds `dovy` through `DOVY_SCRIPT_WORKER`, `ScriptHost(dovy = ...)` or the `PATH`, so ship it with the program when its scripts need the full interpreter. `Engine.Full` sends every script there and `Engine.Compact` none. [The guide](../docs/26-scripting-and-hosting.md) lists what crosses between the two and the speed of each.
+
 ## Web pages
 
 `dovy serve` serves a folder as a website. A `.dovy` file is a page: a script with the `page` API, run for each request, whose `print` output is the response. Everything else is served as a file:

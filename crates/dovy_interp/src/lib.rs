@@ -45,6 +45,9 @@ pub enum Error {
     Fault(String),
     /// It ran longer than its step limit.
     TooLong,
+    /// A script run reached one of the limits of its `ScriptRun`: `time`,
+    /// `depth` or `output`.
+    Limit(&'static str),
 }
 
 impl std::fmt::Display for Error {
@@ -53,6 +56,7 @@ impl std::fmt::Display for Error {
             Error::Unsupported(what) => write!(f, "not supported by the interpreter yet: {what}"),
             Error::Fault(what) => write!(f, "undefined behaviour in the MIR: {what}"),
             Error::TooLong => write!(f, "the program ran past the interpreter's step limit"),
+            Error::Limit(what) => write!(f, "the script reached its {what} limit"),
         }
     }
 }
@@ -71,6 +75,27 @@ pub struct Options<'a> {
     /// scheduler picks among the ready fibers, and preempts, at random,
     /// the same way for the same seed.
     pub schedule_seed: Option<u64>,
+    /// Limits and the host channel of a script run (chapter 31): see
+    /// `ScriptRun`. `None` for a program.
+    pub script: Option<ScriptRun>,
+}
+
+/// What a script host (`dovy script-worker`, chapter 31.10) adds to a run.
+#[derive(Clone)]
+pub struct ScriptRun {
+    /// A printed line that starts with these bytes is not output: the rest
+    /// goes to `host`, and its answer is the next line `readLine()` gives.
+    pub marker: Vec<u8>,
+    pub host: std::sync::Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>,
+    /// The run stops with `Error::Limit("time")` past this instant,
+    /// checked every 1,024 statements, so a loop without calls stops too.
+    pub deadline: Option<std::time::Instant>,
+    /// Calls that may be under way at once, else `Error::Limit("depth")`.
+    pub depth: usize,
+    /// Bytes the run may print, else `Error::Limit("output")`.
+    pub output: usize,
+    /// The function to run instead of `fun main`, by its Dovy name.
+    pub entry: Option<String>,
 }
 
 /// Where `readLine()` reads from.
@@ -111,7 +136,16 @@ fn run_here(program: &Program, options: &Options<'_>) -> Result<Outcome, Error> 
 
 fn run_main(m: &mut Machine<'_>, options: &Options<'_>) -> Result<(), Error> {
     let program = m.p;
-    let entry = program.entry.ok_or_else(|| Error::Unsupported("a program without `fun main`".into()))?;
+    let named = options.script.as_ref().and_then(|s| s.entry.as_deref());
+    let entry = match named {
+        Some(name) => program
+            .functions
+            .iter()
+            .position(|f| f.name == name || f.name.ends_with(&format!(".{name}")))
+            .map(|i| FuncId(i as u32))
+            .ok_or_else(|| Error::Unsupported(format!("no function `{name}` in the program")))?,
+        None => program.entry.ok_or_else(|| Error::Unsupported("a program without `fun main`".into()))?,
+    };
     let result = m.call(entry, &[], None);
     match result {
         Ok(_) => {}
@@ -273,6 +307,7 @@ struct Machine<'p> {
     fs_status: i64,
     steps: u64,
     limit: u64,
+    script: Option<ScriptRun>,
     stack: Vec<Frame>,
     /// The cycle collector's candidate roots, and what a trace found.
     roots: Vec<u64>,
@@ -332,6 +367,7 @@ impl<'p> Machine<'p> {
             fs_status: 0,
             steps: 0,
             limit: options.steps,
+            script: options.script.clone(),
             stack: Vec::new(),
             roots: Vec::new(),
             collecting: false,
@@ -876,6 +912,11 @@ impl<'p> Machine<'p> {
         if self.stack.len() > 100_000 {
             return unsupported("recursion deeper than 100000 calls");
         }
+        if let Some(sr) = &self.script
+            && self.stack.len() >= sr.depth
+        {
+            return Err(Raise::Error(Error::Limit("depth")));
+        }
         let mut locals = Vec::with_capacity(f.locals.len());
         for ty in &f.locals {
             let n = self.p.size_of(*ty).max(1) as usize;
@@ -926,10 +967,26 @@ impl<'p> Machine<'p> {
         loop {
             let b = &f.blocks[block];
             let mut next = None;
+            // A loop of blocks with no statements still counts.
+            if b.stmts.is_empty() && self.script.is_some() {
+                self.steps += 1;
+                if self.steps & 1023 == 0
+                    && let Some(d) = self.script.as_ref().and_then(|s| s.deadline)
+                    && std::time::Instant::now() > d
+                {
+                    return Err(Raise::Error(Error::Limit("time")));
+                }
+            }
             for s in &b.stmts {
                 self.steps += 1;
                 if self.steps > self.limit {
                     return Err(Raise::Error(Error::TooLong));
+                }
+                if self.steps & 1023 == 0
+                    && let Some(d) = self.script.as_ref().and_then(|s| s.deadline)
+                    && std::time::Instant::now() > d
+                {
+                    return Err(Raise::Error(Error::Limit("time")));
                 }
                 if let Some(top) = self.stack.last_mut() {
                     top.at = s.loc;
@@ -1086,6 +1143,10 @@ impl<'p> Machine<'p> {
                     Callee::Runtime(r) => self.runtime(*r, &values)?,
                     // The C math library's functions the prelude declares
                     // (14.4): computed here as a compiled program would.
+                    // The runtime's worker count, which `tensor` and `ml`
+                    // split work by (their results do not depend on it):
+                    // the interpreter runs one carrier.
+                    Callee::Foreign(id) if self.p.foreigns[id.0 as usize].symbol == "dovy_rt_worker_count" => Some(1),
                     Callee::Foreign(id) => {
                         let c = &self.p.foreigns[id.0 as usize];
                         let float = |t: MTy| matches!(t, MTy::F64 | MTy::F32);
@@ -1288,6 +1349,18 @@ impl<'p> Machine<'p> {
             }
             R::Print => {
                 let mut t = self.str_bytes(arg(0)?)?;
+                if let Some(sr) = &self.script {
+                    if let Some(rest) = t.strip_prefix(sr.marker.as_slice()) {
+                        let host = sr.host.clone();
+                        let mut answer = host(rest);
+                        answer.push(b'\n');
+                        self.stdin.extend_from_slice(&answer);
+                        return Ok(None);
+                    }
+                    if self.out.stdout.len() + t.len() + 1 > sr.output {
+                        return Err(Raise::Error(Error::Limit("output")));
+                    }
+                }
                 t.push(b'\n');
                 self.out.stdout.extend_from_slice(&t);
                 None

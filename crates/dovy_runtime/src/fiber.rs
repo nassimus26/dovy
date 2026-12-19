@@ -943,6 +943,10 @@ static mut NEXT_TIMER: u64 = 1;
 static mut IO_PENDING: usize = 0;
 /// Fibers waiting for a descriptor (see [`wait_fd`]).
 static mut FD_WAITING: usize = 0;
+/// Sources outside Dovy that may still make a fiber ready: the goroutines
+/// that move values between Go channels and Dovy channels (chapter
+/// 15.11). While there are any, an idle pool is no deadlock.
+static mut EXTERNAL: usize = 0;
 /// The queue of blocking calls, oldest first.
 static mut IO_HEAD: *mut Job = null_mut();
 static mut IO_TAIL: *mut Job = null_mut();
@@ -975,6 +979,19 @@ const TICK: u64 = 2_000_000;
 /// program's output or a wait for it holds its thread for as long as the
 /// program takes, and each of those needs one.
 const IO_MAX: usize = 1024;
+
+/// One more (`delta` 1) or one less (-1) source outside Dovy that may make
+/// a fiber ready, such as a goroutine that calls into Dovy to send on a
+/// channel (`std/golang`, chapter 15.11).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_external(delta: i64) {
+    lock();
+    // SAFETY: `EXTERNAL` changes only with `LOCK` held.
+    unsafe {
+        EXTERNAL = (EXTERNAL as i64 + delta).max(0) as usize;
+    }
+    unlock();
+}
 
 /// Set up the main thread as the first worker. Called before `main`.
 pub fn init() {
@@ -2338,7 +2355,7 @@ fn park_locked() {
             (*w).idle = true;
             qunlock(w);
             RUNNING -= 1;
-            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 && FD_WAITING == 0 && !LIBRARY {
+            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 && FD_WAITING == 0 && EXTERNAL == 0 && !LIBRARY {
                 unlock();
                 crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
             }
