@@ -1537,13 +1537,24 @@ that compares their dumps.
    (BatchNorm, SGD momentum, rate change, all-reduce = gather path, buffers
    = one model's after a step), same in run, run --release, interpret and
    dovyc. The interpreter now answers `dovy_rt_worker_count` (1), so the
-   ml/tensor programs no longer skip as "C functions". Left: SyncBatchNorm
-   (batch statistics across workers in the forward pass), a test that
-   loses a node between the reduce and apply phases (the code handles it,
-   the simulation cannot time it yet), the caller still ships the batch
-   rows (a data loader on the workers would not), a data-parallel timing
-   next to bench/results/2026-12-17-ai-cpu (on a real multi-machine
-   cluster; the simulation shares one process). AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   ml/tensor programs no longer skip as "C functions". 19 Dec, second
+   part: `ml.cluster.SyncBatchNorm2d` (std/ml/cluster/syncbn.dovy, listed
+   in stdlib.rs and driver/stdlib.dovy; same names as BatchNorm2d): the
+   shares of a step meet through a `SyncPoint` in the `syncKey` context
+   that `runJob` sets, exchanging partial sums (count+sum, centered
+   squares, then the backward sums scaled by the share's weight) node to
+   node, keyed by step, attempt and exchange number. Shares with
+   all-reduce now run in one round and any lost node reruns the whole
+   step (`computeIndexed(once = true)`, `Job.nodes`, `Job.attempt`).
+   `stepLoaded(batch, rows)` + `Rows` + `runJob(data = load)`: workers
+   load their own rows. `onPhase` hook ("reduce"/"apply") lets tests crash
+   nodes between phases. Test run/ml_data_parallel_sync (matches one
+   model with BatchNorm2d per step and in parameters/running stats with
+   SGD; with Adam a conv bias before BN drifts on float noise, its true
+   gradient being zero; crashes before reduce and before apply). Left: a
+   data-parallel timing next to bench/results/2026-12-17-ai-cpu (needs a
+   real multi-machine cluster; the simulation shares one process), GPU
+   collectives, tensor/pipeline parallelism through `ml.cluster`. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
