@@ -608,15 +608,13 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 /* Search box on the home page: placed in the hero's top padding, out of the flow, so nothing else moves. */
 .hero-grid { position: relative; }
 .site-search { position: absolute; top: -60px; right: 0; width: min(520px, 46%); z-index: 20; display: flex; align-items: center; gap: 8px;
-  background: var(--surface, #121a2e); border: 1px solid var(--line, #26314d); border-radius: 12px; padding: 5px 5px 5px 12px; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
+  background: var(--surface, #121a2e); border: 1px solid var(--line, #26314d); border-radius: 12px; padding: 5px 10px 5px 12px; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
 .site-search:focus-within { border-color: #2fb6f0; }
 .site-search-icon { color: var(--axis, #8b95ad); flex: none; }
 .site-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; font-size: 15px; padding: 7px 2px; }
 .site-search input::-webkit-search-cancel-button { display: none; }
 .site-search kbd { font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--axis, #8b95ad); border: 1px solid var(--line, #26314d); border-radius: 5px; padding: 3px 6px; }
-.site-search button { border: 0; border-radius: 8px; padding: 8px 14px; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; color: #04122e; background: linear-gradient(90deg, #00b8f0, #0088c8); }
-:root[data-theme="light"] .site-search button { color: #fff; background: var(--navy, #0b1b3f); }
-.site-search-results { position: absolute; top: calc(100% + 6px); left: 0; right: 0; margin: 0; padding: 6px; list-style: none; max-height: 60vh; overflow: auto;
+:root[data-theme="light"] .site-search-results { position: absolute; top: calc(100% + 6px); left: 0; right: 0; margin: 0; padding: 6px; list-style: none; max-height: 60vh; overflow: auto;
   background: var(--surface, #121a2e); border: 1px solid var(--line, #26314d); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
 .site-search-results a { display: block; padding: 9px 10px; border-radius: 8px; color: inherit; text-decoration: none; }
 .site-search-results a:hover, .site-search-results a.active { background: rgba(47,182,240,.12); }
