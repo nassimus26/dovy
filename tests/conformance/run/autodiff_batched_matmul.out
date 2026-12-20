@@ -1,0 +1,5 @@
+batched [2, 3, 4] [2, 4, 5] true true
+broadcast [4, 5] true true
+broadcast left [3, 4] true true
+attention true true true
+vector [4] true true
