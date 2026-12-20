@@ -1,0 +1,9 @@
+two nodes, four micro-batches: GPipe 10 ticks (8 busy), 1F1B 10 ticks (8 busy)
+interleaved, two chunks a node: 18 ticks of half-stages (16 busy), idle 2 half-stages against 2 stages
+four nodes, eight micro-batches: 1F1B idle 6 of 22, interleaved idle 6 of 38 half-stages
+interleaved, same as the whole model: true, parameters: true, learns: true
+nodes of the pipeline: 2, chunk copies each kept: [6, 4]
+parts moved after losing a node: 1
+resumed, same steps: true, steps: 9
+two interleaved pipelines, same as the whole model: true, parameters: true
+three micro-batches on two nodes: an interleaved pipeline of 2 nodes takes a multiple of 2 micro-batches, not 3
