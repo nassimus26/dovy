@@ -12,6 +12,7 @@ mod changed;
 mod cimport;
 mod clib;
 mod config;
+mod confine;
 mod coverage;
 mod dap;
 mod db;

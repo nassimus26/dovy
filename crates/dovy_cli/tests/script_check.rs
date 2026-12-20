@@ -53,3 +53,34 @@ fn a_script_folder_is_checked_against_its_api_file() {
     assert!(err.contains("did you mean `deal`?"), "{err}");
     assert!(!err.contains("good.dovy"), "{err}");
 }
+
+/// The worker gives up what scripts never need (31.5): on Linux, starting
+/// programs and opening sockets are refused by seccomp, and where the
+/// kernel has Landlock, writing outside the worker's folder too.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_script_worker_is_confined() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside.txt");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .arg("script-worker")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("runs the worker");
+    let request = format!("{{\"op\":\"confinement\",\"outside\":{:?}}}\n", outside.display().to_string());
+    child.stdin.take().unwrap().write_all(request.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let answer: serde_json::Value =
+        serde_json::from_str(String::from_utf8_lossy(&out.stdout).lines().next().unwrap()).unwrap();
+    assert_eq!(answer["read"], true, "{answer}");
+    if answer["seccomp"] == true {
+        assert_eq!(answer["exec"], true, "{answer}");
+        assert_eq!(answer["socket"], true, "{answer}");
+    }
+    if answer["landlock"] == true {
+        assert_eq!(answer["write"], true, "{answer}");
+        assert!(!outside.exists());
+    }
+}

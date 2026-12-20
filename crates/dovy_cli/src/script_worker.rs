@@ -83,6 +83,13 @@ pub fn run() -> Result<(), String> {
     dovy_mir::opt::poll_every_turn();
     let dir = std::env::temp_dir().join(format!("dovy-script-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    capture_into(&dir);
+    // Nothing the worker does from here needs more than its folder.
+    let confined = if std::env::var_os("DOVY_SCRIPT_UNCONFINED").is_some() {
+        crate::confine::Confined::default()
+    } else {
+        crate::confine::confine(&dir)
+    };
     let mut programs: HashMap<u64, Compiled> = HashMap::new();
     let mut next = 1u64;
     let stdin = std::io::stdin();
@@ -113,6 +120,17 @@ pub fn run() -> Result<(), String> {
                 programs.remove(&req["id"].as_u64().unwrap_or(0));
                 json!({})
             }
+            // What the operating system confines, and whether a socket, a
+            // program or a file outside the folder is refused (for tests).
+            "confinement" => json!({
+                "seccomp": confined.seccomp,
+                "landlock": confined.landlock,
+                "sandbox": confined.sandbox,
+                "socket": std::net::TcpListener::bind("127.0.0.1:0").is_err(),
+                "exec": std::process::Command::new("/bin/sh").arg("-c").arg("true").output().is_err(),
+                "write": req["outside"].as_str().is_some_and(|p| std::fs::write(p, "x").is_err()),
+                "read": std::fs::read_to_string("/etc/hostname").is_ok() || !Path::new("/etc/hostname").exists(),
+            }),
             _ => json!({"error": format!("unknown request `{op}`")}),
         };
         reply(&answer);
@@ -328,6 +346,7 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
 
         let path = dir.join(safe_name(&name));
         std::fs::write(&path, &full).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        capture_reset();
         match crate::frontend(Some(&path), dir) {
             Ok((_, program)) => {
                 let functions: Vec<Value> = callable
@@ -381,8 +400,51 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
     }
 }
 
+/// Where the front end's diagnostics go: the worker points its standard
+/// error at a file of its folder, so that it reads them back without
+/// starting `dovy check`, which the confinement would refuse.
+#[cfg(unix)]
+static CAPTURE: std::sync::OnceLock<(std::fs::File, PathBuf)> = std::sync::OnceLock::new();
+
+#[cfg(unix)]
+fn capture_into(dir: &Path) {
+    use std::os::fd::AsRawFd;
+    let path = dir.join("diagnostics.txt");
+    let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path) else {
+        return;
+    };
+    // SAFETY: standard error becomes a copy of a descriptor that stays
+    // open as long as the worker.
+    if unsafe { libc::dup2(file.as_raw_fd(), 2) } < 0 {
+        return;
+    }
+    // SAFETY: set before any thread starts.
+    unsafe { std::env::set_var("NO_COLOR", "1") };
+    let _ = CAPTURE.set((file, path));
+}
+
+#[cfg(not(unix))]
+fn capture_into(_dir: &Path) {}
+
+#[cfg(unix)]
+fn capture_reset() {
+    use std::io::Seek;
+    if let Some((file, _)) = CAPTURE.get() {
+        let _ = file.set_len(0);
+        let _ = (&*file).seek(std::io::SeekFrom::Start(0));
+    }
+}
+
+#[cfg(not(unix))]
+fn capture_reset() {}
+
 /// The diagnostics of the file, as `dovy check` prints them.
 fn diagnostics(path: &Path, dir: &Path) -> String {
+    #[cfg(unix)]
+    if let Some((_, at)) = CAPTURE.get() {
+        let text = std::fs::read_to_string(at).unwrap_or_default();
+        return text.replace(&format!("{}/", dir.display()), "");
+    }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dovy"));
     let out = std::process::Command::new(exe)
         .arg("check")
