@@ -2103,7 +2103,28 @@ that compares their dumps.
        vectors, geo, graphs, time series; each with diff from its annotated
        types, migration steps and startup validation.
    Order: SQL first (1 to 10), then the models in the order of 11.
-   State: scope recorded; code starting.
+   State (20 Dec): items 1 to 10 done (7.2 at 82%), item 11 not started.
+   What is where: `db-drivers/migrate/src/` (files.dovy: step files,
+   sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
+   trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
+   schema.dovy: `db.schema(mode)`, `Tables`, `SchemaConfig`;
+   command.dovy: what `dovy db --url` runs). `dovy db ... --url` writes
+   and builds `target/db/runner` (crates/dovy_cli/src/dbrunner.rs; the
+   same text in compiler/src/dbcmd.dovy, `runnerFiles`). Drivers report
+   `Driver.dialect()`. Tests: `DOVY_DRIVERS=migrate cargo test -p dovy_cli
+   --test db_drivers` (checks/migrate_memory, migrate_sqlite; the
+   `// with: sqlite` line adds a driver), `cargo test -p dovy_cli --test
+   db_url` (SQLite always; `DOVY_POSTGRES_URL` and `DOVY_MYSQL_URL` for
+   servers), `--test db`, and selfhost_unit
+   `dovyc_manages_migrations_as_dovy_does`. PostgreSQL in a container:
+   `apt` has postgresql-16; MariaDB: `apt-get update && apt-get install
+   mariadb-server`, `mariadb-install-db --user=root --datadir=/tmp/mdb/data`,
+   then `mariadbd --user=root --datadir=/tmp/mdb/data
+   --socket=/tmp/mdb/sock --pid-file=/tmp/mdb/pid --port=3306`. Not run
+   yet: a `dovydb://` URL against a Dovy-DB server. `db.apply` and
+   `db.migrate` in std are deprecated but not forwarders (std cannot
+   depend on a package); remove them after one release. Next: item 11,
+   documents first.
 18. **Language and library gaps for ML ports** (cloud thread, 19-20 Dec;
    branch `claude/beautiful-brown-g7kurz`). Gaps found while porting a
    Python ML code base, each landed on its own in both compilers with

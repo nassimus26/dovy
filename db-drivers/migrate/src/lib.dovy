@@ -1,0 +1,574 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Database schema versioning (chapter 24.6), the best of Flyway,
+// Liquibase and Hibernate:
+//
+// - Flyway's model: versioned SQL files applied in order and recorded in
+//   `dovy_migrations` with their checksum, a lock so that instances
+//   starting together apply each once, `baseline` and `repair`;
+// - Liquibase's rollback (`-- down`), preconditions and contexts, in plain
+//   SQL comments rather than XML;
+// - Hibernate's schema from the model, but only for tests (`Create`,
+//   `CreateDrop` from the types) or as a migration a developer reviews
+//   (`dovy db diff`), never as `update` on a live database.
+//
+//   let m = Migrator(db)
+//   m.migrate()?                    // apply what is pending
+//   use s = db.schema(Mode.Validate)?   // at startup, in production
+//
+// `dovy db migrate|status|validate|baseline|repair|undo --url ...` runs the
+// same code against a database from the command line.
+
+import fs
+import sql
+import sql.{Database, Driver, DbError, DbErrorKind, SqlValue, Rows}
+import config
+
+
+// A row of the history table.
+pub value Applied(
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub kind: Kind,
+    pub checksum: String?,
+    pub installedOn: String,
+    pub executionMs: Int,
+    pub success: Bool,
+)
+
+// Where a migration stands against the history.
+pub enum State {
+    Applied
+    Pending
+    // Applied, and its file changed since: refused until repaired.
+    Changed
+    // Its last run failed (MySQL, where DDL is not transactional).
+    Failed
+    // In the history, but no longer among the files.
+    Missing
+    // Older than the latest applied version and not applied: refused
+    // unless `outOfOrder`.
+    OutOfOrder
+    // Up to the baseline's version: taken as applied.
+    BelowBaseline
+    // Not for the active contexts.
+    Ignored
+    // The baseline itself.
+    Baseline
+}
+
+pub value Line(pub name: String, pub state: State, pub detail: String = "")
+
+// What `migrate` did.
+pub value Report(pub applied: List<String>, pub skipped: List<String> = [])
+
+// The code of a code migration: `fun up(db: Database): Result<Unit>`.
+pub type Code = (Database) -> Result<Unit>
+
+// Migrations from `dir` (or `steps`), applied to `db`.
+pub class Migrator(
+    pub db: Database,
+    pub dir: String = "migrations",
+    // Steps given in code instead of read from `dir`.
+    pub steps: List<Step> = [],
+    // The code of each code migration, by its name (`0007_backfill.dovy`),
+    // and the code that undoes it.
+    pub code: Map<String, Code> = Map(),
+    pub undoCode: Map<String, Code> = Map(),
+    // Apply a migration older than the latest applied one, rather than
+    // refusing it.
+    pub outOfOrder: Bool = false,
+    // The active contexts: a step with `-- context:` runs only in one of
+    // them.
+    pub contexts: List<String> = [],
+    // A driver outside this repository passes its own.
+    pub dialectOf: (any Dialect)? = null,
+    // Told about each step as it runs.
+    pub log: (String) -> Unit = { _ -> },
+) {
+    var ready = false
+    var pieces: (any Dialect)? = null
+
+    pub fun dialect(): any Dialect {
+        let known = pieces
+        if known != null {
+            return known
+        }
+        let chosen = dialectOf ?? dialectFor(db.primary())
+        pieces = chosen
+        return chosen
+    }
+
+    fun driver(): any Driver = db.primary()
+
+    // The steps for this database: `steps` when given, else the files of
+    // `dir` with the overrides of `dir/<dialect>/`.
+    pub fun load(): Result<List<Step>, DbError> {
+        if steps.count > 0 {
+            return Ok(ordered(steps))
+        }
+        return read(dir, dialect().name())
+    }
+
+    // Make the history table, and bring an older one (`name` alone, from
+    // `sql`'s deprecated `apply`) up to date.
+    fun prepare(): Result<Unit, DbError> {
+        if ready {
+            return Ok(())
+        }
+        let d = driver()
+        // MySQL keys no `text` column: the name is a `varchar` there.
+        let key = if dialect().name() == "mysql" then "varchar(255)" else "text"
+        d.execute("create table if not exists dovy_migrations (name $key primary key, version text, description text, kind text, checksum text, installed_on text, execution_ms bigint, success boolean)", [])?
+        let r = d.query("select * from dovy_migrations limit 1", [])?
+        let have = r.columns.map { it.lower() }
+        for (column, type) in [("version", "text"), ("description", "text"), ("kind", "text"), ("checksum", "text"), ("installed_on", "text"), ("execution_ms", "bigint"), ("success", "boolean")] {
+            if not have.contains(column) {
+                d.execute("alter table dovy_migrations add column $column $type", [])?
+            }
+        }
+        ready = true
+        return Ok(())
+    }
+
+    // The history, in the order the rows were written.
+    pub fun history(): Result<List<Applied>, DbError> {
+        prepare()?
+        let r = driver().query("select name, version, description, kind, checksum, installed_on, execution_ms, success from dovy_migrations", [])?
+        var out: List<Applied> = []
+        for row in r.rows {
+            let name = text(row[0]) ?? continue
+            out.add(Applied(
+                name,
+                text(row[1]) ?? "",
+                text(row[2]) ?? "",
+                kindNamed(text(row[3]) ?? "sql"),
+                text(row[4]),
+                text(row[5]) ?? "",
+                int(row[6]) ?? 0,
+                bool(row[7]) ?? true,
+            ))
+        }
+        return Ok(out.sortedBy { it.installedOn })
+    }
+
+    fun active(s: Step): Bool = s.contexts.count == 0 or s.contexts.any { contexts.contains(it) }
+
+    // Each migration and where it stands, then each row of the history
+    // whose file is gone.
+    pub fun status(): Result<List<Line>, DbError> {
+        let all = load()?
+        let done = history()?
+        let base = baselineOf(done)
+        let latest = latestApplied(done)
+        var out: List<Line> = []
+        for b in done.filter({ it.kind == Kind.Baseline }) {
+            out.add(Line(b.name, State.Baseline, "up to ${b.version}"))
+        }
+        for s in all {
+            let row = done.find { it.name == s.name }
+            let state = if row != null {
+                if not row.success {
+                    State.Failed
+                } else if row.checksum != null and row.checksum != s.checksum {
+                    if s.kind == Kind.Repeatable then State.Pending else State.Changed
+                } else {
+                    State.Applied
+                }
+            } else if not active(s) {
+                State.Ignored
+            } else if s.kind != Kind.Repeatable and base != null and not versionBefore(base, s.version) {
+                State.BelowBaseline
+            } else if s.kind != Kind.Repeatable and latest != null and versionBefore(s.version, latest) {
+                if outOfOrder then State.Pending else State.OutOfOrder
+            } else {
+                State.Pending
+            }
+            out.add(Line(s.name, state, s.description))
+        }
+        for row in done {
+            if row.kind != Kind.Baseline and not all.any({ it.name == row.name }) {
+                out.add(Line(row.name, State.Missing, "applied, and gone from the migrations"))
+            }
+        }
+        return Ok(out)
+    }
+
+    fun baselineOf(done: List<Applied>): String? = done.filter { it.kind == Kind.Baseline }.last?.version
+
+    fun latestApplied(done: List<Applied>): String? {
+        var latest: String? = null
+        for row in done {
+            if row.kind == Kind.Repeatable or row.version == "" {
+                continue
+            }
+            let l = latest
+            if l == null or versionBefore(l, row.version) {
+                latest = row.version
+            }
+        }
+        return latest
+    }
+
+    // Refuse to go on when an applied migration changed, failed or is
+    // gone, or one is out of order: what `migrate` checks before it
+    // applies anything.
+    fun refuse(lines: List<Line>): Result<Unit, DbError> {
+        var problems: List<String> = []
+        for l in lines {
+            match l.state {
+                State.Changed -> problems.add("${l.name} changed after it was applied: write a new migration, or run `dovy db repair` once the edit is reviewed")
+                State.Failed -> problems.add("${l.name} failed when it was applied: fix the database by hand, then run `dovy db repair`")
+                State.Missing -> problems.add("${l.name} was applied and is gone from the migrations")
+                State.OutOfOrder -> problems.add("${l.name} is older than the latest applied migration: apply it with `outOfOrder = true`, or give it a newer number")
+                else -> {}
+            }
+        }
+        if problems.count > 0 {
+            return Err(DbError(DbErrorKind.Schema, problems.join("\n")))
+        }
+        return Ok(())
+    }
+
+    // Apply every pending migration in order, each in its own transaction
+    // under the lock, then the repeatable ones that changed.
+    pub fun migrate(): Result<Report, DbError> {
+        let lines = status()?
+        refuse(lines)?
+        let all = load()?
+        var applied: List<String> = []
+        var skipped: List<String> = []
+        for s in all {
+            let line = lines.find { it.name == s.name } ?? continue
+            if line.state != State.Pending {
+                continue
+            }
+            match applyStep(s)? {
+                true -> applied.add(s.name)
+                false -> skipped.add(s.name)
+            }
+        }
+        return Ok(Report(applied, skipped))
+    }
+
+    // Apply one step, under the lock: true when it ran, false when another
+    // instance applied it meanwhile or its precondition skipped it.
+    fun applyStep(s: Step): Result<Bool, DbError> {
+        let d = driver()
+        let dl = dialect()
+        let runner = if s.kind == Kind.Code then null else s.up
+        if s.kind == Kind.Code and code[s.name] == null {
+            return Err(DbError(DbErrorKind.Driver, "${s.name} is a code migration this program does not hold: pass it in `code`, or apply it with `dovy db migrate`"))
+        }
+        dl.begin(d, s.transactional)?
+        // Under the lock: applied by another instance meanwhile?
+        let now = match d.query("select checksum, success from dovy_migrations where name = ?", [SqlValue.Text(s.name)]) {
+            Ok(r) -> r
+            Err(e) -> {
+                _ = dl.end(d, s.transactional, false)
+                return Err(e)
+            }
+        }
+        if now.rows.count > 0 and (s.kind != Kind.Repeatable or text(now.rows[0][0]) == s.checksum) {
+            dl.end(d, s.transactional, true)?
+            return Ok(false)
+        }
+        let p = s.precondition
+        if p != null {
+            let holds = match d.query(p, []) {
+                Ok(r) -> truthy(r)
+                Err(e) -> {
+                    _ = dl.end(d, s.transactional, false)
+                    return Err(DbError(e.kind, "${s.name}: its precondition failed to run: ${e.detail}"))
+                }
+            }
+            if not holds {
+                match s.onFail {
+                    "mark-ran" -> {
+                        log("${s.name}: precondition false, marked as ran")
+                        record(s, 0, true, now.rows.count > 0)?
+                        dl.end(d, s.transactional, true)?
+                        return Ok(true)
+                    }
+                    "skip" -> {
+                        log("${s.name}: precondition false, skipped")
+                        dl.end(d, s.transactional, true)?
+                        return Ok(false)
+                    }
+                    else -> {
+                        _ = dl.end(d, s.transactional, false)
+                        return Err(DbError(DbErrorKind.Schema, "${s.name}: its precondition is false: $p"))
+                    }
+                }
+            }
+        }
+        let started = __wallNanos()
+        let ran: Result<Unit, DbError> = if runner != null {
+            runSql(d, runner)
+        } else {
+            let f = code[s.name] ?? fail("checked above")
+            match f(db) {
+                Ok(_) -> Ok(())
+                Err(e) -> Err(DbError(DbErrorKind.Driver, e.message))
+            }
+        }
+        let ms = (__wallNanos() - started) / 1000000
+        match ran {
+            Ok(_) -> {
+                match record(s, ms, true, now.rows.count > 0) {
+                    Ok(_) -> {}
+                    Err(e) -> {
+                        _ = dl.end(d, s.transactional, false)
+                        return Err(e)
+                    }
+                }
+                dl.end(d, s.transactional, true)?
+                log("applied ${s.name} (${ms} ms)")
+                return Ok(true)
+            }
+            Err(e) -> {
+                if dl.transactionalDdl() and s.transactional {
+                    _ = dl.end(d, s.transactional, false)
+                } else {
+                    // What ran stays: record the failure, so that nothing
+                    // runs again until it is repaired.
+                    _ = record(s, ms, false, now.rows.count > 0)
+                    _ = dl.end(d, s.transactional, true)
+                }
+                return Err(DbError(e.kind, "${s.name}: ${e.detail}"))
+            }
+        }
+    }
+
+    fun record(s: Step, ms: Int, success: Bool, exists: Bool): Result<Unit, DbError> {
+        let d = driver()
+        let at = stamp()
+        if exists {
+            d.execute("update dovy_migrations set version = ?, description = ?, kind = ?, checksum = ?, installed_on = ?, execution_ms = ?, success = ? where name = ?",
+                [SqlValue.Text(s.version), SqlValue.Text(s.description), SqlValue.Text(s.kind.label()), SqlValue.Text(s.checksum), SqlValue.Text(at), SqlValue.Integer(ms), SqlValue.Boolean(success), SqlValue.Text(s.name)])?
+        } else {
+            d.execute("insert into dovy_migrations (name, version, description, kind, checksum, installed_on, execution_ms, success) values (?, ?, ?, ?, ?, ?, ?, ?)",
+                [SqlValue.Text(s.name), SqlValue.Text(s.version), SqlValue.Text(s.description), SqlValue.Text(s.kind.label()), SqlValue.Text(s.checksum), SqlValue.Text(at), SqlValue.Integer(ms), SqlValue.Boolean(success)])?
+        }
+        return Ok(())
+    }
+
+    // Check the database against the migrations, changing nothing: every
+    // migration applied and unchanged, none failed or missing, and every
+    // table and column the migrations build present in the live schema.
+    // The error lists every difference.
+    pub fun validate(): Result<Unit, DbError> {
+        let lines = status()?
+        var problems: List<String> = []
+        match refuse(lines) {
+            Ok(_) -> {}
+            Err(e) -> problems.add(e.detail)
+        }
+        for l in lines {
+            if l.state == State.Pending {
+                problems.add("${l.name} is not applied")
+            }
+        }
+        let all = load()?
+        let expected = expectedOf(all.filter { it.kind == Kind.Versioned and active(it) })
+        let live = dialect().liveSchema(driver())?
+        for p in compare(expected, live) {
+            problems.add(p)
+        }
+        if problems.count > 0 {
+            return Err(DbError(DbErrorKind.Schema, "the database does not match the migrations:\n  ${problems.join("\n  ")}"))
+        }
+        return Ok(())
+    }
+
+    // Take an existing database as migrated up to `version`: the
+    // migrations up to it are not applied, the later ones are (Flyway's
+    // baseline). Refused once anything is applied.
+    pub fun baseline(version: String, description: String = "baseline"): Result<Unit, DbError> {
+        let done = history()?
+        if done.count > 0 {
+            return Err(DbError(DbErrorKind.Schema, "the database already has a migration history: baseline is for one that has none"))
+        }
+        let s = Step("<< baseline $version >>", version, description, Kind.Baseline, "", null, "")
+        let d = driver()
+        let dl = dialect()
+        dl.begin(d, true)?
+        match record(s, 0, true, false) {
+            Ok(_) -> dl.end(d, true, true)?
+            Err(e) -> {
+                _ = dl.end(d, true, false)
+                return Err(e)
+            }
+        }
+        return Ok(())
+    }
+
+    // After a reviewed fix: forget failed runs, take the checksums of the
+    // files as they are now, and forget migrations whose file is gone.
+    // What changed, one line each.
+    pub fun repair(): Result<List<String>, DbError> {
+        let all = load()?
+        let done = history()?
+        let d = driver()
+        let dl = dialect()
+        var out: List<String> = []
+        dl.begin(d, true)?
+        for row in done {
+            if row.kind == Kind.Baseline {
+                continue
+            }
+            let file = all.find { it.name == row.name }
+            let outcome: Result<Unit, DbError> = if not row.success {
+                out.add("removed the failed run of ${row.name}")
+                unit(d.execute("delete from dovy_migrations where name = ?", [SqlValue.Text(row.name)]))
+            } else if file == null {
+                out.add("removed ${row.name}, gone from the migrations")
+                unit(d.execute("delete from dovy_migrations where name = ?", [SqlValue.Text(row.name)]))
+            } else if row.checksum != file.checksum and file.kind != Kind.Repeatable {
+                out.add("took the new checksum of ${row.name}")
+                unit(d.execute("update dovy_migrations set checksum = ?, description = ?, version = ?, kind = ? where name = ?",
+                    [SqlValue.Text(file.checksum), SqlValue.Text(file.description), SqlValue.Text(file.version), SqlValue.Text(file.kind.label()), SqlValue.Text(row.name)]))
+            } else {
+                Ok(())
+            }
+            match outcome {
+                Ok(_) -> {}
+                Err(e) -> {
+                    _ = dl.end(d, true, false)
+                    return Err(e)
+                }
+            }
+        }
+        dl.end(d, true, true)?
+        return Ok(out)
+    }
+
+    // Undo the last `n` applied migrations, newest first, with their
+    // `-- down` sections (or `undoCode` for code migrations); the names
+    // undone. Repeatable migrations with a `-- down` section are taken
+    // down first, and applied again by the next `migrate`.
+    pub fun undo(n: Int = 1): Result<List<String>, DbError> {
+        let all = load()?
+        var done = (history()?).filter { it.success and (it.kind == Kind.Versioned or it.kind == Kind.Code) }
+        done.sortWith { a, b -> if versionBefore(a.version, b.version) then 1 else if versionBefore(b.version, a.version) then -1 else b.installedOn.compare(a.installedOn) }
+        var out: List<String> = []
+        let d = driver()
+        let dl = dialect()
+        if done.count == 0 {
+            return Ok(out)
+        }
+        // Views, functions and triggers may read what is undone: the
+        // repeatable migrations with a `-- down` section go first, and the
+        // next `migrate` builds them again.
+        for row in (history()?).filter({ it.kind == Kind.Repeatable }) {
+            let file = all.find { it.name == row.name } ?? continue
+            let down = file.down ?? continue
+            dl.begin(d, true)?
+            match runSql(d, down) {
+                Ok(_) -> {
+                    match d.execute("delete from dovy_migrations where name = ?", [SqlValue.Text(row.name)]) {
+                        Ok(_) -> dl.end(d, true, true)?
+                        Err(e) -> {
+                            _ = dl.end(d, true, false)
+                            return Err(e)
+                        }
+                    }
+                }
+                Err(e) -> {
+                    _ = dl.end(d, true, false)
+                    return Err(DbError(e.kind, "taking down ${row.name}: ${e.detail}"))
+                }
+            }
+        }
+        for row in done.take(n) {
+            let file = all.find { it.name == row.name } ?? return Err(DbError(DbErrorKind.Schema, "${row.name} cannot be undone: its file is gone"))
+            let down = file.down
+            let back = undoCode[row.name]
+            if down == null and back == null {
+                return Err(DbError(DbErrorKind.Schema, "${row.name} has no `-- down` section, so it cannot be undone"))
+            }
+            dl.begin(d, file.transactional)?
+            let ran: Result<Unit, DbError> = if down != null {
+                runSql(d, down)
+            } else {
+                let f = back ?? fail("checked above")
+                match f(db) {
+                    Ok(_) -> Ok(())
+                    Err(e) -> Err(DbError(DbErrorKind.Driver, e.message))
+                }
+            }
+            match ran {
+                Ok(_) -> {
+                    match d.execute("delete from dovy_migrations where name = ?", [SqlValue.Text(row.name)]) {
+                        Ok(_) -> {}
+                        Err(e) -> {
+                            _ = dl.end(d, file.transactional, false)
+                            return Err(e)
+                        }
+                    }
+                    dl.end(d, file.transactional, true)?
+                    log("undid ${row.name}")
+                    out.add(row.name)
+                }
+                Err(e) -> {
+                    _ = dl.end(d, file.transactional, false)
+                    return Err(DbError(e.kind, "undoing ${row.name}: ${e.detail}"))
+                }
+            }
+        }
+        return Ok(out)
+    }
+}
+
+fun runSql(d: any Driver, text: String): Result<Unit, DbError> {
+    for statement in statements(text) {
+        if sql.reads(statement) {
+            d.query(statement, [])?
+        } else {
+            d.execute(statement, [])?
+        }
+    }
+    return Ok(())
+}
+
+fun stamp(): String = "${sql.Instant.now()}"
+
+fun truthy(r: Rows): Bool {
+    if r.rows.count == 0 or r.rows[0].count == 0 {
+        return false
+    }
+    return match r.rows[0][0] {
+        SqlValue.Boolean(b) -> b
+        SqlValue.Integer(n) -> n != 0
+        SqlValue.Real(x) -> x != 0.0
+        SqlValue.Text(t) -> t == "t" or t == "true" or t == "1"
+        else -> false
+    }
+}
+
+fun text(v: SqlValue): String? = match v {
+    SqlValue.Text(s) -> s
+    SqlValue.Null -> null
+    SqlValue.Integer(n) -> "$n"
+    else -> v.show()
+}
+
+fun int(v: SqlValue): Int? = match v {
+    SqlValue.Integer(n) -> n
+    SqlValue.Text(s) -> s.toInt()
+    else -> null
+}
+
+fun bool(v: SqlValue): Bool? = match v {
+    SqlValue.Boolean(b) -> b
+    SqlValue.Integer(n) -> n != 0
+    SqlValue.Text(s) -> s == "t" or s == "true" or s == "1"
+    else -> null
+}
+
+fun unit<T>(r: Result<T, DbError>): Result<Unit, DbError> = match r {
+    Ok(_) -> Ok(())
+    Err(e) -> Err(e)
+}
