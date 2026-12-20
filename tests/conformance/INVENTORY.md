@@ -306,7 +306,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 29.7 Channels across machines | run/cluster_channels.dovy |
 | 29.8 Code identity and rolling upgrades | none |
 | 29.9 Agreement: leases, leaders and replicated state | run/cluster_measured_drift.dovy, run/raft_compact_bytes.dovy, run/raft_consensus.dovy, run/raft_file_log.dovy, run/raft_lease.dovy, run/raft_replicated.dovy, run/raft_replicated_moves.dovy, run/raft_service.dovy, run/raft_shared_log.dovy |
-| 29.10 Data-parallel work on a cluster | run/autodiff_mesh.dovy, run/cluster_distributed.dovy, run/cluster_mesh.dovy, run/cluster_sources.dovy, run/cluster_text_files.dovy, run/ml_data_parallel.dovy, run/ml_data_parallel_buffers.dovy, run/ml_distributed.dovy, errors/autodiff_mesh.dovy, errors/distributed.dovy |
+| 29.10 Data-parallel work on a cluster | run/autodiff_mesh.dovy, run/cluster_distributed.dovy, run/cluster_mesh.dovy, run/cluster_sources.dovy, run/cluster_text_files.dovy, run/ml_data_parallel.dovy, run/ml_data_parallel_buffers.dovy, run/ml_data_parallel_sync.dovy, run/ml_distributed.dovy, run/ml_pipeline_parallel.dovy, run/ml_tensor_parallel.dovy, errors/autodiff_mesh.dovy, errors/distributed.dovy |
 | 29.11 Observability, debugging and testing | run/cluster_clock_drift.dovy, run/cluster_deterministic.dovy, run/cluster_simulation.dovy |
 | 29.12 WebAssembly and other targets | none |
 | 29.13 Performance requirements | none |
@@ -334,7 +334,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 31.7 Tools for script writers | none |
 | 31.8 Faster scripts built ahead of time | none |
 | 31.9 Performance and size targets | none |
-| 31.10 How it is built | run/script_compact_code.dovy |
+| 31.10 How it is built | run/script_compact_code.dovy, run/script_full.dovy |
 | 31.11 Shared hosting: `dovy serve` | none |
 | 5.1 Database: Dovy-DB: 100% | none |
 | 5.2 Distributed cache: Dovy-Cache: 100% | run/trait_constants.dovy, run/trait_nested_types.dovy, run/trait_object_supertrait.dovy, run/trait_static_functions.dovy, run/trait_static_properties.dovy, errors/collection_traits.dovy, errors/declaration_mistakes.dovy, errors/trait_constants.dovy, errors/trait_static_functions.dovy, errors/trait_static_properties.dovy |

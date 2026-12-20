@@ -141,6 +141,8 @@ const FILES: &[(&str, &str, &str)] = &[
     ("ml", "ml/parallel.dovy", include_str!("../../../std/ml/parallel.dovy")),
     ("ml", "ml/distributed.dovy", include_str!("../../../std/ml/distributed.dovy")),
     ("ml.cluster", "ml/cluster/trainer.dovy", include_str!("../../../std/ml/cluster/trainer.dovy")),
+    ("ml.cluster", "ml/cluster/syncbn.dovy", include_str!("../../../std/ml/cluster/syncbn.dovy")),
+    ("ml.cluster", "ml/cluster/model_parallel.dovy", include_str!("../../../std/ml/cluster/model_parallel.dovy")),
     ("ml", "ml/functional.dovy", include_str!("../../../std/ml/functional.dovy")),
     ("learn", "learn/learn.dovy", include_str!("../../../std/learn/learn.dovy")),
     ("learn", "learn/linalg.dovy", include_str!("../../../std/learn/linalg.dovy")),

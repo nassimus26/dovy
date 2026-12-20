@@ -92,8 +92,10 @@ pub(crate) struct Pool {
     /// The chunk pages are taken from, and its next free page.
     chunk: *mut u8,
     page: usize,
-    /// When `spill` last looked at the lists (`sys::now`).
+    /// When `spill` last looked at the lists (`sys::now`), and how long
+    /// it waits before it looks again.
     spilled_at: u64,
+    spill_every: u64,
     /// Fiber switches and blocks freed by the runtime, counted to call
     /// `spill` now and then (`spill_sometimes`).
     ticks: u32,
@@ -114,6 +116,7 @@ impl Pool {
             chunk: core::ptr::null_mut(),
             page: PAGES,
             spilled_at: 0,
+            spill_every: SPILL_EVERY,
             ticks: 0,
         }
     }
@@ -401,10 +404,19 @@ const KEEP_BYTES: usize = 256 * 1024;
 const SPILL_AT_ONCE: usize = 64 * 1024;
 /// How often a worker may spill, in nanoseconds.
 const SPILL_EVERY: u64 = 2_000_000;
+/// How long a worker waits between spills at most: a spill that moved
+/// nothing doubles the wait up to this, one that moved blocks sets it back
+/// to `SPILL_EVERY`. Finding nothing to move still walks `KEEP_BYTES` of
+/// each class through memory that is no longer in the cache (some 55,000
+/// blocks when the lists are full), and idle carriers of a server that
+/// spilled every 2 ms spent most of their time there (40% of a
+/// Dovy-Stream node's processor time).
+const SPILL_EVERY_MAX: u64 = 256_000_000;
 
 /// Move the free blocks this worker holds past `KEEP_BYTES` of each class
 /// to the shared lists, where a worker short of blocks takes them. Called
-/// by a worker that has nothing to run, at most every `SPILL_EVERY`.
+/// by a worker that has nothing to run, at most every `SPILL_EVERY`, and
+/// less often while it finds nothing to move (`SPILL_EVERY_MAX`).
 ///
 /// # Safety
 /// `pool` is null or this thread's own pool, and no other code of this
@@ -417,10 +429,11 @@ pub(crate) unsafe fn spill(pool: *mut Pool) {
     // SAFETY: guaranteed by the caller: the pool and its lists are this
     // thread's, and every block on them is free and of its class.
     unsafe {
-        if now.saturating_sub((*pool).spilled_at) < SPILL_EVERY {
+        if now.saturating_sub((*pool).spilled_at) < (*pool).spill_every {
             return;
         }
         (*pool).spilled_at = now;
+        let mut moved_any = false;
         for class in 1..CLASSES {
             let keep = KEEP_BYTES / (class * STEP);
             // The last block kept.
@@ -449,6 +462,7 @@ pub(crate) unsafe fn spill(pool: *mut Pool) {
                 moved += 1;
             }
             last.cast::<*mut u8>().write(tail.cast::<*mut u8>().read());
+            moved_any = true;
             let list = &ORPHANS[class];
             let mut head = list.load(Ordering::Relaxed);
             loop {
@@ -459,6 +473,7 @@ pub(crate) unsafe fn spill(pool: *mut Pool) {
                 }
             }
         }
+        (*pool).spill_every = if moved_any { SPILL_EVERY } else { ((*pool).spill_every * 2).min(SPILL_EVERY_MAX) };
     }
 }
 

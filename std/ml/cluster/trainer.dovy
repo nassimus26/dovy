@@ -38,7 +38,9 @@ import fs
 // The state of a run as a worker node keeps it: the parameter values and
 // buffers in the order of `parameters()` and `buffers()`, and the
 // optimizer's named state.
-pub value Replica(pub values: List<Shipment>, pub buffers: List<Shipment>, pub names: List<String>, pub state: List<Shipment>) {
+// For a shard of a tensor-parallel model, `axes` gives the axis each
+// parameter is split along, or -1 when every shard has all of it.
+pub value Replica(pub values: List<Shipment>, pub buffers: List<Shipment>, pub names: List<String>, pub state: List<Shipment>, pub axes: List<Int> = []) {
     pub get isEmpty: Bool = values.isEmpty
 }
 
@@ -58,14 +60,53 @@ pub value Job(
     pub weight: f32 = f32(1),
     pub peers: List<Node> = [],
     pub seed: Replica? = null,
+    pub nodes: List<Node> = [],
+    pub rows: Rows? = null,
+    pub attempt: Int = 0,
 )
+
+// Rows `from..<to` of batch `batch`, which a worker loads itself when
+// the caller steps with `stepLoaded`.
+pub value Rows(pub batch: Int, pub from: Int, pub to: Int)
+
+// What a step trains on: the rows of `x` and `y`, sent with each job,
+// or `rows` rows of batch `batch` that the workers load.
+value Source(rows: Int, x: Tensor<f32>?, y: Tensor<f32>?, batch: Int) {
+    // The inputs, targets and rows to load of share `s`.
+    internal fun of(s: Share): (Shipment, Shipment, Rows?) {
+        let xs = x
+        let ys = y
+        if xs != null and ys != null {
+            return (shipRows(xs, s.from, s.to), shipRows(ys, s.from, s.to), null)
+        }
+        return (Shipment([0], []), Shipment([0], []), Rows(batch, s.from, s.to))
+    }
+}
 
 // On a worker node, inside the remote task: `model` (built there, shaped
 // as the trained one) takes the job's values and computes the gradients
-// of `loss` on its rows.
-pub fun runJob(model: any Layer, job: Job, loss: (Tensor<f32>, Tensor<f32>) -> Loss): WorkerResult {
+// of `loss` on its rows: those the job carries, or those `data` loads on
+// this node for a step of `stepLoaded`.
+pub fun runJob(
+    model: any Layer,
+    job: Job,
+    loss: (Tensor<f32>, Tensor<f32>) -> Loss,
+    data: ((Rows) -> (Tensor<f32>, Tensor<f32>))? = null,
+): WorkerResult {
+    var x = job.x
+    var y = job.y
+    let rows = job.rows
+    if rows != null {
+        let load = data ?? fail("the job's rows are loaded by the worker: pass `data` to `runJob`")
+        let (lx, ly) = load(rows)
+        if lx.shape[0] != rows.to - rows.from or ly.shape[0] != lx.shape[0] {
+            fail("`data` gave ${lx.shape[0]} rows of inputs and ${ly.shape[0]} of targets for rows ${rows.from}..<${rows.to}")
+        }
+        x = ship(lx)
+        y = ship(ly)
+    }
     if job.run == "" {
-        return workerStep(model, job.values, job.x, job.y, loss, buffers = job.buffers)
+        return workerStep(model, job.values, x, y, loss, buffers = job.buffers)
     }
     let me = cluster.here() ?? fail("a data-parallel job runs on a node")
     let replica = replicaFor(me, job)
@@ -81,9 +122,16 @@ pub fun runJob(model: any Layer, job: Job, loss: (Tensor<f32>, Tensor<f32>) -> L
     for (i, (_, b)) in buffers.indexed() {
         b.value = replica.buffers[i].unpacked()
     }
-    let x = job.x.unpacked()
-    let l = loss(model.forward(x), job.y.unpacked())
-    model.backwardParameters(l.grad)
+    let input = x.unpacked()
+    let target = y.unpacked()
+    // Synchronized layers (`SyncBatchNorm2d`) meet the step's other
+    // shares through this point.
+    let point = SyncPoint(job.run, job.version, job.attempt, job.share, job.nodes, job.weight)
+    let l = syncKey.with(point) {
+        let got = loss(model.forward(input), target)
+        model.backwardParameters(got.grad)
+        got
+    }
     // The share's gradients, then its buffers, weighted, as one vector.
     var flat: List<f32> = []
     for p in parameters {
@@ -93,7 +141,7 @@ pub fun runJob(model: any Layer, job: Job, loss: (Tensor<f32>, Tensor<f32>) -> L
         flat.addAll((b.value * job.weight).toList())
     }
     runs.putVector(slotOf(me, job.run, job.version, "share", job.share), flat)
-    return WorkerResult(x.shape[0], l.value, [])
+    return WorkerResult(input.shape[0], l.value, [])
 }
 
 // The replica of `job.run` at its version on this node: kept here, or
@@ -230,13 +278,38 @@ fun applyStep(run: String, version: Int, reducers: List<Node>, recipe: Optimizer
 
 fun replicaKey(me: Cluster, run: String, version: Int): String = "${me.node.id}|${run}|${version}|replica"
 
-fun slotOf(me: Cluster, run: String, version: Int, kind: String, index: Int): String = "${me.node.id}|${run}|${version}|${kind}|${index}"
+internal fun slotOf(me: Cluster, run: String, version: Int, kind: String, index: Int): String = "${me.node.id}|${run}|${version}|${kind}|${index}"
 
 // What the runs keep on the nodes of this process, by node, run, step
 // and kind.
 shared class RunStore() {
     var replicas: Map<String, Replica> = [:]
     var vectors: Map<String, List<f32>> = [:]
+    var parcels: Map<String, Shipment> = [:]
+    var marks: Map<String, Bool> = [:]
+
+    internal fun putParcel(key: String, p: Shipment) {
+        parcels[key] = p
+    }
+
+    // The tensor under `key` once it is put, taken out of the store, or
+    // null once `failed` is marked.
+    internal fun whenParcel(key: String, failed: String): Shipment? {
+        waitUntil { parcels[key] != null or marks[failed] != null }
+        let got = parcels[key]
+        parcels.remove(key)
+        return got
+    }
+
+    internal fun mark(key: String) {
+        marks[key] = true
+    }
+
+    // The vector under `key` once it is put, or null once `failed` is.
+    internal fun whenPutOr(key: String, failed: String): List<f32>? {
+        waitUntil { vectors[key] != null or marks[failed] != null }
+        return vectors[key]
+    }
 
     internal fun replica(key: String): Replica? = replicas[key]
 
@@ -248,6 +321,12 @@ shared class RunStore() {
 
     internal fun putVector(key: String, v: List<f32>) {
         vectors[key] = v
+    }
+
+    // The vector under `key`, once it is put.
+    internal fun whenPut(key: String): List<f32> {
+        waitUntil { vectors[key] != null }
+        return vectors[key] ?? []
     }
 
     // Drops what `prefix` keeps for steps before `version`.
@@ -269,6 +348,28 @@ shared class RunStore() {
         }
         for k in oldVectors {
             vectors.remove(k)
+        }
+        dropOthers(prefix, version)
+    }
+
+    fun dropOthers(prefix: String, version: Int) {
+        var oldParcels: List<String> = []
+        for k in parcels.keys {
+            if stepOf(k, prefix) < version {
+                oldParcels.add(k)
+            }
+        }
+        for k in oldParcels {
+            parcels.remove(k)
+        }
+        var oldMarks: List<String> = []
+        for k in marks.keys {
+            if stepOf(k, prefix) < version {
+                oldMarks.add(k)
+            }
+        }
+        for k in oldMarks {
+            marks.remove(k)
         }
     }
 
@@ -292,6 +393,7 @@ shared class RunStore() {
         for k in oldVectors {
             vectors.remove(k)
         }
+        dropOthers(prefix, 9223372036854775807)
     }
 }
 
@@ -306,7 +408,7 @@ fun stepOf(k: String, prefix: String): Int {
     return parts[0].toInt() ?? 9223372036854775807
 }
 
-lazy let runs: RunStore = RunStore()
+internal lazy let runs: RunStore = RunStore()
 
 shared class RunIds() {
     var next = 0
@@ -317,7 +419,7 @@ shared class RunIds() {
     }
 }
 
-lazy let runIds: RunIds = RunIds()
+internal lazy let runIds: RunIds = RunIds()
 
 // On a node: drops everything kept for `run`.
 fun forgetRun(run: String): Int {
@@ -368,6 +470,9 @@ pub class DataParallel(
     var current: Bool = true
     // The name the run's state has on the nodes; a new one after `resume`.
     var run: String = ""
+    // Called with "reduce" or "apply" and the step's number between the
+    // phases of a step with all-reduce: tests lose nodes there.
+    pub var onPhase: (String, Int) -> Unit = { _, _ -> }
 
     // The live nodes that take shares, ordered by id.
     pub fun workers(): List<Node> = on.nodes(label)
@@ -384,12 +489,31 @@ pub class DataParallel(
         if y.shape[0] != rows {
             return Err(TrainError("${rows} rows of inputs and ${y.shape[0]} of targets"))
         }
+        return stepOn(Source(rows, x, y, 0), run)
+    }
+
+    // One step on `rows` rows of batch `batch` that the workers load
+    // themselves, so no row crosses machines from here: each job names
+    // its rows (`job.rows`), and the block passes a named function that
+    // loads them to `runJob`, typically
+    // `{ node, job -> on.run(node) { runJob(makeModel(), job, lossOf, data = load) } }`.
+    pub fun stepLoaded(batch: Int, rows: Int, run: shared (Node, Job) -> Result<WorkerResult, RemoteError>): Result<f32, TrainError> {
+        if rows < 1 {
+            return Err(TrainError("a step takes at least one row, not ${rows}"))
+        }
+        return stepOn(Source(rows, null, null, batch), run)
+    }
+
+    fun stepOn(src: Source, run: shared (Node, Job) -> Result<WorkerResult, RemoteError>): Result<f32, TrainError> {
         if reducing {
-            return reducedStep(x, y, run)
+            return reducedStep(src, run)
         }
         let values = shipParameters(model)
         let buffers = shipBuffers(model)
-        let (done, retried) = computeShares(x, y, run) { s -> Job(values, shipRows(x, s.from, s.to), shipRows(y, s.from, s.to), buffers = buffers) }?
+        let (done, retried, _) = computeIndexed(src.rows, run, [], false) { s, _ ->
+            let (x, y, rows) = src.of(s)
+            Job(values, x, y, buffers = buffers, rows = rows)
+        }?
         let ordered = done.sortedBy { it.0.from }
         let loss = gather(model, ordered.map { it.1 })
         optimizer.step()
@@ -400,15 +524,17 @@ pub class DataParallel(
         return Ok(loss)
     }
 
-    // A step with all-reduce: the shares, then the reduce-scatter and the
-    // all-gather between the nodes that computed them. A node lost in the
-    // middle has the step taken again from its start without it; once a
-    // node has stepped its replica, the step is done.
-    fun reducedStep(x: Tensor<f32>, y: Tensor<f32>, run: shared (Node, Job) -> Result<WorkerResult, RemoteError>): Result<f32, TrainError> {
+    // A step with all-reduce: the shares, all at once, then the
+    // reduce-scatter and the all-gather between the nodes that computed
+    // them. A node lost in any phase has the step taken again from its
+    // start without it (the shares meet in `SyncBatchNorm2d`, so they
+    // run again together); once a node has stepped its replica, the step
+    // is done.
+    fun reducedStep(src: Source, run: shared (Node, Job) -> Result<WorkerResult, RemoteError>): Result<f32, TrainError> {
         if self.run == "" {
             self.run = "dp-${on.node.id}-${runIds.take()}"
         }
-        let rows = x.shape[0]
+        let rows = src.rows
         let name = self.run
         let version = steps
         let recipe = optimizer.recipe() ?? return Err(TrainError("the optimizer has no recipe"))
@@ -432,8 +558,20 @@ pub class DataParallel(
                 return Err(TrainError("every node that kept the run was lost: resume it from a checkpoint"))
             }
             let seed: Replica? = if peers.isEmpty { replicaOf(model, optimizer) } else { null }
-            let (done, again) = computeIndexed(x, y, run, gone) { s, index -> Job([], shipRows(x, s.from, s.to), shipRows(y, s.from, s.to), run = name, version = version, share = index, weight = f32(s.to - s.from) / f32(rows), peers = peers, seed = seed) }?
+            let (done, again, lostIds) = computeIndexed(rows, run, gone, true) { s, nodes ->
+                let (x, y, loaded) = src.of(s)
+                Job([], x, y, run = name, version = version, share = s.index, weight = f32(s.to - s.from) / f32(rows), peers = peers, seed = seed, nodes = nodes, rows = loaded, attempt = round)
+            }?
             retried += again
+            if again > 0 {
+                for id in lostIds {
+                    if not gone.contains(id) {
+                        gone.add(id)
+                    }
+                }
+                holders = peers
+                continue
+            }
             let ordered = done.sortedBy { it.0.from }
             let holdersOfShares = ordered.map { it.0.node }
             let indices = ordered.map { it.0.index }
@@ -443,6 +581,7 @@ pub class DataParallel(
                     reducers.add(n)
                 }
             }
+            phase("reduce", version)
             let size = vectorSize(model)
             let spans = splitRows(size, reducers.count)
             var scatter = List<Task<Result<Int, RemoteError>>>()
@@ -474,6 +613,7 @@ pub class DataParallel(
                 retried += 1
                 continue
             }
+            phase("apply", version)
             var apply = List<Task<Result<Int, RemoteError>>>()
             for node in reducers {
                 let rs = reducers
@@ -519,14 +659,17 @@ pub class DataParallel(
         }
     }
 
-    // Runs every share of the batch, in rounds until each has run on a
-    // live node, each share's job made by `job`.
-    fun computeShares(x: Tensor<f32>, y: Tensor<f32>, run: shared (Node, Job) -> Result<WorkerResult, RemoteError>, job: (Share) -> Job): Result<(List<(Share, WorkerResult)>, Int), TrainError> {
-        return computeIndexed(x, y, run, []) { s, _ -> job(s) }
+    fun phase(name: String, version: Int) {
+        let hook = onPhase
+        hook(name, version)
     }
 
-    fun computeIndexed(x: Tensor<f32>, y: Tensor<f32>, run: shared (Node, Job) -> Result<WorkerResult, RemoteError>, gone: List<String>, job: (Share, Int) -> Job): Result<(List<(Share, WorkerResult)>, Int), TrainError> {
-        let rows = x.shape[0]
+    // Runs every share of the `rows` rows, in rounds until each has run
+    // on a live node (one round only when `once`), each share's job made
+    // by `job` from the share and the nodes of its round's shares by
+    // index. Gives the shares that ran, how many were lost, and the ids
+    // of the nodes lost.
+    fun computeIndexed(rows: Int, run: shared (Node, Job) -> Result<WorkerResult, RemoteError>, gone: List<String>, once: Bool, job: (Share, List<Node>) -> Job): Result<(List<(Share, WorkerResult)>, Int, List<String>), TrainError> {
         var pending: List<(Int, Int)> = [(0, rows)]
         var done: List<(Share, WorkerResult)> = []
         var lost: List<String> = gone
@@ -557,8 +700,9 @@ pub class DataParallel(
                 }
             }
             var tasks = List<Task<Result<WorkerResult, RemoteError>>>()
+            let roundNodes = shares.map { it.node }
             for s in shares {
-                let j = job(s, s.index)
+                let j = job(s, roundNodes)
                 let node = s.node
                 tasks.add(async { run(node, j) })
             }
@@ -591,8 +735,11 @@ pub class DataParallel(
                 return Err(TrainError("a worker failed", failure))
             }
             pending = again
+            if once and again.count > 0 {
+                return Ok((done, retried, lost))
+            }
         }
-        return Ok((done, retried))
+        return Ok((done, retried, lost))
     }
 
     // Brings `model` and `optimizer` up to the run's state on the nodes,
@@ -688,11 +835,11 @@ pub class DataParallel(
 
 // Whether a remote failure is a node lost or out of reach, whose work may
 // run again elsewhere.
-fun lostNode(e: RemoteError): Bool =
+internal fun lostNode(e: RemoteError): Bool =
     e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut or e.message.contains("lost replica") or e.message.contains("lost share") or e.message.contains("lost sum")
 
 // The id of the node `e` says is down (not only something it kept).
-fun downNode(e: RemoteError): String? {
+internal fun downNode(e: RemoteError): String? {
     if e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut {
         return e.node?.id
     }
