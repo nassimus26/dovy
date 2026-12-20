@@ -10,7 +10,7 @@ import tensor.{Tensor, zeros, tensor}
 // Self-attention over `size` features split into `heads` heads of
 // `size / heads`. When `causal`, position `i` sees positions up to `i`
 // only. Its projections are `query`, `key`, `value` and `output`.
-pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: Int = 0) : Layer {
+pub class MultiHeadAttention(size: Int, pub heads: Int, pub causal: Bool = true, seed: Int = 0) : Layer {
     pub let query: Linear = Linear(size, size, seed = seed * 4 + 1)
     pub let key: Linear = Linear(size, size, seed = seed * 4 + 2)
     pub let value: Linear = Linear(size, size, seed = seed * 4 + 3)

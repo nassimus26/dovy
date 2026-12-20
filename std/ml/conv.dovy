@@ -11,7 +11,7 @@ import tensor.{Tensor, zeros, ones, tensor}
 // `filters` filters of `channels x kernel x kernel`, moved by `stride`
 // over the input padded with `padding` zeros on each side. The weight is
 // `[filters, channels, kernel, kernel]`, initialized as `Linear`'s (He).
-pub class Conv2d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padding: Int = 0, seed: Int = 0) : Layer {
+pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int = 1, pub padding: Int = 0, seed: Int = 0) : Layer {
     pub let weight: Parameter = Parameter(
         scaledNormal([filters, channels, kernel, kernel], (2.0 / f64(channels * kernel * kernel)).sqrt(), seed),
     )
@@ -229,7 +229,7 @@ pub class ConvTranspose2d(channels: Int, filters: Int, kernel: Int, stride: Int 
 
 // The largest element of each `kernel x kernel` window, moved by
 // `stride` (by default the kernel, so windows do not overlap).
-pub class MaxPool2d(kernel: Int, stride: Int = 0) : Layer {
+pub class MaxPool2d(pub kernel: Int, pub stride: Int = 0) : Layer {
     var picked: List<Int> = []
     var shape: List<Int> = []
 
@@ -335,7 +335,7 @@ pub class MaxPool2d(kernel: Int, stride: Int = 0) : Layer {
 // by `weight` and shifted by `bias`. The running estimates are buffers
 // (`running_mean`, `running_var`), updated by `momentum`, the variance
 // unbiased, as in PyTorch.
-pub class BatchNorm2d(channels: Int, momentum: f32 = f32(0.1), epsilon: f32 = f32(1e-5)) : Layer {
+pub class BatchNorm2d(channels: Int, momentum: f32 = f32(0.1), pub epsilon: f32 = f32(1e-5)) : Layer {
     pub let weight: Parameter = Parameter(ones([channels]))
     pub let bias: Parameter = Parameter(zeros([channels]))
     pub let runningMean: Parameter = Parameter(zeros([channels]))
@@ -405,7 +405,7 @@ pub class BatchNorm2d(channels: Int, momentum: f32 = f32(0.1), epsilon: f32 = f3
 
 // The mean of each `kernel x kernel` window, moved by `stride` (by
 // default the kernel).
-pub class AvgPool2d(kernel: Int, stride: Int = 0) : Layer {
+pub class AvgPool2d(pub kernel: Int, pub stride: Int = 0) : Layer {
     var shape: List<Int> = []
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {

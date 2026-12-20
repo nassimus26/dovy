@@ -1,0 +1,104 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+import os
+import tensor.{Tensor, tensor}
+
+fun Result<T, XGBoostError>.mustOk<T>(): T = match self {
+    Ok(v) -> v
+    Err(e) -> fail(e.message)
+}
+
+fun Result<T, XGBoostError>.mustErr<T>(): String = match self {
+    Ok(_) -> fail("an error was expected")
+    Err(e) -> e.message
+}
+
+// y = 3 a - 2 b on a grid of 200 points.
+fun grid(): (Tensor<f32>, List<f32>) {
+    var xs: List<f32> = []
+    var ys: List<f32> = []
+    for i in 0..<200 {
+        let a = f32(i % 20) / f32(20)
+        let b = f32(i / 20) / f32(10)
+        xs.add(a)
+        xs.add(b)
+        ys.add(f32(3) * a - f32(2) * b)
+    }
+    return (tensor(xs, [200, 2]), ys)
+}
+
+fun mse(p: List<f32>, y: List<f32>): f64 {
+    var s = 0.0
+    for i in 0..<y.count {
+        let d = f64(p[i] - y[i])
+        s = s + d * d
+    }
+    return s / f64(y.count)
+}
+
+test "the version is XGBoost's" {
+    assert version().split(".").count == 3
+}
+
+test "a model trains, predicts, explains itself, and saves and loads" {
+    let (x, y) = grid()
+    let data = Matrix.of(x, y).mustOk()
+    assert data.rows == 200
+    assert data.columns == 2
+    let m = train(Params(maxDepth = 4, eta = 0.3, seed = 1), data, 50).mustOk()
+    assert m.rounds == 50
+    let p = m.predict(data).mustOk()
+    assert p.count == 200
+    assert mse(p, y) < 0.01
+    let imp = m.importance().mustOk()
+    assert imp.keys.sorted() == ["f0", "f1"]
+    assert (m.importance("weight").mustOk()["f0"] ?? 0.0) > 0.0
+    let (metric, value) = m.evaluate(data).mustOk()
+    assert metric == "rmse"
+    assert value < 0.1
+    let path = "${os.tempDir()}/dovy-xgb-test.json"
+    m.save(path).mustOk()
+    let back = load(path).mustOk()
+    assert back.rounds == 50
+    assert back.predict(data).mustOk() == p
+    assert not load("/nope/missing.json").mustErr().isEmpty
+}
+
+test "training stops early on its validation set and keeps the best round" {
+    let (x, y) = grid()
+    let data = Matrix.of(x, y).mustOk()
+    var noisy: List<f32> = []
+    for i in 0..<y.count {
+        noisy.add(y[i] + (if i % 2 == 0 { f32(0.8) } else { f32(-0.8) }))
+    }
+    let valid = Matrix.of(x, noisy).mustOk()
+    let m = train(Params(maxDepth = 6, eta = 0.5), data, 200, validation = valid, earlyStopping = 5).mustOk()
+    let best = m.bestIteration ?? fail("no best round")
+    assert m.rounds == best + 1
+    assert m.rounds < 200
+}
+
+test "bad input is an error with XGBoost's message" {
+    let (x, y) = grid()
+    let data = Matrix.of(x, y).mustOk()
+    assert train(Params(objective = "nope"), data, 5).mustErr().contains("nope")
+    assert Matrix.of(x, [f32(1)]).mustErr() == "1 labels for 200 rows"
+    assert Matrix.of(tensor([f32(1)], [1])).mustErr().contains("matrix")
+}
+
+test "rows of numbers make a matrix and classes come back as probabilities" {
+    var rows: List<List<f64>> = []
+    var labels: List<f64> = []
+    for i in 0..<90 {
+        rows.add([f64(i % 3), f64(i % 7)])
+        labels.add(f64(i % 3))
+    }
+    let data = Matrix.ofRows(rows, labels).mustOk()
+    let m = train(Params(objective = "multi:softprob", numClass = 3, maxDepth = 2), data, 10).mustOk()
+    let t = m.predictTensor(data).mustOk()
+    assert t.shape == [90, 3]
+    let p = t.toList()
+    assert p[0] > p[1] and p[0] > p[2]
+    assert p[4] > p[3] and p[4] > p[5]
+}

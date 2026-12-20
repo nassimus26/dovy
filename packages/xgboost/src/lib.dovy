@@ -1,0 +1,476 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// XGBoost through its C API (roadmap 5.4), as the Kafka client binds
+// librdkafka: gradient-boosted trees trained, saved, loaded and run in a
+// Dovy binary with no Python. It reads the same model files as
+// `python.xgboost` and XGBoost's own bindings, so a model trained in a
+// notebook is served here.
+//
+// - `Matrix.of(features, labels)` copies a 2-D `Tensor<f32>` of features,
+//   rows by columns, and one label per row into XGBoost's memory.
+// - `train(params, data, rounds)` boosts; with `validation` and
+//   `earlyStopping` it stops once the validation metric has not improved
+//   for that many rounds, and keeps the trees up to the best round.
+// - `Booster` predicts, gives feature importances, evaluates and saves;
+//   `load(path)` reads a model saved here or by any XGBoost.
+//
+// Every failure, bad parameters included, is an `XGBoostError` with
+// XGBoost's own message. Handles are freed with their last reference.
+
+import tensor.{Tensor, tensor}
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+@Foreign
+unsafe fun XGBoostVersion(major: Ptr<u8>?, minor: Ptr<u8>?, patch: Ptr<u8>?)
+
+@Foreign
+unsafe fun XGBGetLastError(): c.Str
+
+@Foreign
+unsafe fun XGDMatrixCreateFromMat(data: Ptr<u8>?, rows: u64, columns: u64, missing: f32, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun XGDMatrixSetFloatInfo(handle: Ptr<Unit>?, field: c.Str, data: Ptr<u8>?, count: u64): c.Int
+
+@Foreign
+unsafe fun XGDMatrixNumRow(handle: Ptr<Unit>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun XGDMatrixNumCol(handle: Ptr<Unit>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun XGDMatrixFree(handle: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun XGBoosterCreate(matrices: Ptr<u8>?, count: u64, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun XGBoosterFree(handle: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun XGBoosterSetParam(handle: Ptr<Unit>?, name: c.Str, value: c.Str): c.Int
+
+@Foreign
+unsafe fun XGBoosterUpdateOneIter(handle: Ptr<Unit>?, iteration: c.Int, train: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun XGBoosterEvalOneIter(handle: Ptr<Unit>?, iteration: c.Int, matrices: Ptr<u8>?, names: Ptr<u8>?, count: u64, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun XGBoosterBoostedRounds(handle: Ptr<Unit>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun XGBoosterSlice(handle: Ptr<Unit>?, begin: c.Int, end: c.Int, step: c.Int, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun XGBoosterPredictFromDMatrix(handle: Ptr<Unit>?, matrix: Ptr<Unit>?, config: c.Str, shape: Ptr<u8>?, dims: Ptr<u8>?, result: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun XGBoosterFeatureScore(
+    handle: Ptr<Unit>?,
+    config: c.Str,
+    featureCount: Ptr<u8>?,
+    features: Ptr<u8>?,
+    dims: Ptr<u8>?,
+    shape: Ptr<u8>?,
+    scores: Ptr<u8>?,
+): c.Int
+
+@Foreign
+unsafe fun XGBoosterSaveModel(handle: Ptr<Unit>?, path: c.Str): c.Int
+
+@Foreign
+unsafe fun XGBoosterLoadModel(handle: Ptr<Unit>?, path: c.Str): c.Int
+
+// A failure XGBoost reported, with its message.
+pub value XGBoostError(pub message: String) : Error {
+    pub fun describe(): String = message
+}
+
+// The version of the XGBoost library linked in, as `3.4.1`.
+pub fun version(): String {
+    unsafe {
+        let p = malloc(u64(12)) ?? fail("out of memory")
+        XGBoostVersion(p, p.offset(4), p.offset(8))
+        let ints = p.cast<i32>()
+        let v = "${ints.read()}.${ints.offset(1).read()}.${ints.offset(2).read()}"
+        free(p)
+        return v
+    }
+}
+
+// XGBoost's message for the call that just failed.
+fun lastError(): XGBoostError = unsafe { XGBoostError(String.fromC(XGBGetLastError())) }
+
+// `Ok` when an XGBoost call returned 0.
+fun check(rc: c.Int): Result<Unit, XGBoostError> = if Int(rc) == 0 { Ok(()) } else { Err(lastError()) }
+
+// A copy of `values` in C memory, which the caller frees.
+fun floats(values: List<f32>): Ptr<u8> {
+    unsafe {
+        let p = malloc(u64(4 * (if values.count == 0 { 1 } else { values.count }))) ?? fail("out of memory")
+        let f = p.cast<f32>()
+        for i in 0..<values.count {
+            f.offset(i).write(values[i])
+        }
+        return p
+    }
+}
+
+// A copy of `count` floats at `p`.
+fun floatsAt(p: Ptr<u8>?, count: Int): List<f32> {
+    var out: List<f32> = []
+    unsafe {
+        let f = (p ?? return out).cast<f32>()
+        for i in 0..<count {
+            out.add(f.offset(i).read())
+        }
+    }
+    return out
+}
+
+// An 8-byte cell for an out parameter.
+fun cell(): Ptr<u8> = unsafe { malloc(u64(8)) ?? fail("out of memory") }
+
+// Features, rows by columns, with a label per row when it trains
+// (XGBoost's `DMatrix`). Its memory is XGBoost's.
+pub class Matrix(internal handle: Ptr<Unit>?) : Closeable {
+    var closed = false
+
+    // A matrix of `features` (2-D, rows by columns) and, to train, one label
+    // per row. NaN marks a missing value, or `missing` when it is given.
+    pub static fun of(features: Tensor<f32>, labels: List<f32>? = null, missing: f32? = null): Result<Matrix, XGBoostError> {
+        if features.shape.count != 2 {
+            return Err(XGBoostError("the features must be a matrix, rows by columns, not of shape ${features.shape}"))
+        }
+        let rows = features.shape[0]
+        let columns = features.shape[1]
+        if labels != null and labels.count != rows {
+            return Err(XGBoostError("${labels.count} labels for ${rows} rows"))
+        }
+        unsafe {
+            let data = floats(features.toList())
+            let out = cell()
+            let nan = f32(0) / f32(0)
+            let rc = XGDMatrixCreateFromMat(data, u64(rows), u64(columns), missing ?? nan, out)
+            free(data)
+            let handle = out.cast<Ptr<Unit>?>().read()
+            free(out)
+            check(rc)?
+            let m = Matrix(handle)
+            if labels != null {
+                let l = floats(labels)
+                let set = XGDMatrixSetFloatInfo(handle, "label".toC(), l, u64(labels.count))
+                free(l)
+                check(set)?
+            }
+            return Ok(m)
+        }
+    }
+
+    // A matrix of rows of features, each a list of the same length.
+    pub static fun ofRows(rows: List<List<f64>>, labels: List<f64>? = null): Result<Matrix, XGBoostError> {
+        let columns = if rows.isEmpty { 0 } else { rows[0].count }
+        var flat: List<f32> = []
+        for r in rows {
+            if r.count != columns {
+                return Err(XGBoostError("rows of ${columns} and ${r.count} features"))
+            }
+            for v in r {
+                flat.add(f32(v))
+            }
+        }
+        let l: List<f32>? = if labels == null { null } else { labels.map({ f32(it) }) }
+        return of(tensor(flat, [rows.count, columns]), l)
+    }
+
+    pub get rows: Int = count(true)
+    pub get columns: Int = count(false)
+
+    fun count(rows: Bool): Int {
+        unsafe {
+            let out = cell()
+            let rc = if rows { XGDMatrixNumRow(handle, out) } else { XGDMatrixNumCol(handle, out) }
+            let n = Int(out.cast<u64>().read())
+            free(out)
+            check(rc).orFail("the size of a matrix")
+            return n
+        }
+    }
+
+    pub fun close() {
+        if not closed {
+            closed = true
+            unsafe { XGDMatrixFree(handle) }
+        }
+    }
+}
+
+// The common training parameters; `extra` holds any other by its XGBoost
+// name. The same as `python.xgboost.Params`.
+pub value Params(
+    // `reg:squarederror`, `binary:logistic`, `multi:softprob`, `rank:ndcg`, ...
+    pub objective: String = "reg:squarederror",
+    pub maxDepth: Int = 6,
+    // The learning rate.
+    pub eta: f64 = 0.3,
+    pub subsample: f64 = 1.0,
+    pub colsampleByTree: f64 = 1.0,
+    pub minChildWeight: f64 = 1.0,
+    // L2 and L1 regularization.
+    pub lambda: f64 = 1.0,
+    pub alpha: f64 = 0.0,
+    // For `multi:` objectives.
+    pub numClass: Int = 0,
+    // `hist` (the default), `approx` or `exact`.
+    pub treeMethod: String = "hist",
+    pub seed: Int = 0,
+    pub evalMetric: String = "",
+    pub extra: Map<String, String> = [:],
+) {
+    // The parameters by their XGBoost names, in a fixed order.
+    pub fun toList(): List<(String, String)> {
+        var out: List<(String, String)> = [
+            ("objective", objective), ("max_depth", "$maxDepth"), ("eta", "$eta"), ("subsample", "$subsample"),
+            ("colsample_bytree", "$colsampleByTree"), ("min_child_weight", "$minChildWeight"), ("lambda", "$lambda"),
+            ("alpha", "$alpha"), ("tree_method", treeMethod), ("seed", "$seed"), ("verbosity", "0"),
+        ]
+        if numClass > 0 {
+            out.add(("num_class", "$numClass"))
+        }
+        if not evalMetric.isEmpty {
+            out.add(("eval_metric", evalMetric))
+        }
+        for (k, v) in extra.entries {
+            out.add((k, v))
+        }
+        return out
+    }
+}
+
+// A model trained for `rounds` boosting rounds on `data`. With
+// `validation`, each round is scored on it, and with `earlyStopping` above
+// 0 training stops once the score has not improved for that many rounds;
+// the model keeps the trees up to its best round (`bestIteration`).
+pub fun train(params: Params, data: Matrix, rounds: Int, validation: Matrix? = null, earlyStopping: Int = 0): Result<Booster, XGBoostError> {
+    var sets: List<Matrix> = [data]
+    if validation != null {
+        sets.add(validation)
+    }
+    var b = create(sets)?
+    for (k, v) in params.toList() {
+        b.set(k, v)?
+    }
+    var best = -1
+    var bestScore = 0.0
+    var maximize = false
+    for i in 0..<rounds {
+        unsafe { check(XGBoosterUpdateOneIter(b.handle, i32(i), data.handle))? }
+        if validation == null {
+            continue
+        }
+        let (metric, score) = b.score(validation, "validation", i)?
+        maximize = higherIsBetter(metric)
+        if best < 0 or (if maximize { score > bestScore } else { score < bestScore }) {
+            best = i
+            bestScore = score
+        } else if earlyStopping > 0 and i - best >= earlyStopping {
+            break
+        }
+    }
+    if validation != null and earlyStopping > 0 and best >= 0 and best + 1 < b.rounds {
+        b = b.slice(best + 1)?
+    }
+    if validation != null and best >= 0 {
+        b.best = best
+        b.bestScore = bestScore
+    }
+    return Ok(b)
+}
+
+// Metrics where a larger value is better.
+fun higherIsBetter(metric: String): Bool =
+    ["auc", "aucpr", "map", "ndcg", "pre", "interval-regression-accuracy"].any({ metric == it or metric.startsWith("$it@") })
+
+fun create(data: List<Matrix>): Result<Booster, XGBoostError> {
+    unsafe {
+        let arr = malloc(u64(8 * (if data.isEmpty { 1 } else { data.count }))) ?? fail("out of memory")
+        for i in 0..<data.count {
+            arr.cast<Ptr<Unit>?>().offset(i).write(data[i].handle)
+        }
+        let out = cell()
+        let rc = XGBoosterCreate(arr, u64(data.count), out)
+        free(arr)
+        let handle = out.cast<Ptr<Unit>?>().read()
+        free(out)
+        check(rc)?
+        return Ok(Booster(handle))
+    }
+}
+
+// A model loaded from a file `save` wrote, or any XGBoost did (`.json`,
+// `.ubj`, or the older binary format).
+pub fun load(path: String): Result<Booster, XGBoostError> {
+    let b = create([])?
+    unsafe { check(XGBoosterLoadModel(b.handle, path.toC()))? }
+    return Ok(b)
+}
+
+// A trained model (XGBoost's `Booster`).
+pub class Booster(internal handle: Ptr<Unit>?) : Closeable {
+    var closed = false
+    // The best round on the validation set, when training scored one.
+    pub var best: Int? = null
+    // Its validation score.
+    pub var bestScore: f64? = null
+
+    pub get bestIteration: Int? = best
+
+    // The number of boosting rounds in the model.
+    pub get rounds: Int {
+        unsafe {
+            let out = cell()
+            let rc = XGBoosterBoostedRounds(handle, out)
+            let n = Int(out.cast<i32>().read())
+            free(out)
+            check(rc).orFail("the rounds of a model")
+            return n
+        }
+    }
+
+    internal fun set(name: String, value: String): Result<Unit, XGBoostError> = unsafe { check(XGBoosterSetParam(handle, name.toC(), value.toC())) }
+
+    // The model's metric on `data` after round `iteration`: its name and value.
+    internal fun score(data: Matrix, name: String, iteration: Int): Result<(String, f64), XGBoostError> {
+        unsafe {
+            let ms = cell()
+            let ns = cell()
+            ms.cast<Ptr<Unit>?>().write(data.handle)
+            let cname = name.toC()
+            ns.cast<c.Str>().write(cname)
+            let out = cell()
+            let rc = XGBoosterEvalOneIter(handle, i32(iteration), ms, ns, u64(1), out)
+            let text = String.fromC(out.cast<Ptr<u8>?>().read() ?? fail("no evaluation"))
+            free(ms)
+            free(ns)
+            free(out)
+            check(rc)?
+            // "[3]\tvalidation-rmse:0.0123", the last metric first in XGBoost's order.
+            let field = text.split("\t").last ?? return Err(XGBoostError("no metric in `$text`"))
+            let parts = field.split(":")
+            if parts.count != 2 {
+                return Err(XGBoostError("no metric in `$text`"))
+            }
+            let metric = parts[0].replace("$name-", "")
+            return Ok((metric, parts[1].toFloat() ?? return Err(XGBoostError("no metric in `$text`"))))
+        }
+    }
+
+    // The model's evaluation metric on `data`: its name and value.
+    pub fun evaluate(data: Matrix): Result<(String, f64), XGBoostError> = score(data, "data", rounds)
+
+    // The model keeping its first `rounds` rounds.
+    internal fun slice(rounds: Int): Result<Booster, XGBoostError> {
+        unsafe {
+            let out = cell()
+            let rc = XGBoosterSlice(handle, i32(0), i32(rounds), i32(1), out)
+            let h = out.cast<Ptr<Unit>?>().read()
+            free(out)
+            check(rc)?
+            return Ok(Booster(h))
+        }
+    }
+
+    // One prediction per row of `data`, or one row of class probabilities
+    // per row for `multi:softprob`: the values and their shape.
+    pub fun predictShaped(data: Matrix): Result<(List<f32>, List<Int>), XGBoostError> {
+        unsafe {
+            let shape = cell()
+            let dims = cell()
+            let result = cell()
+            let config = "{\"type\": 0, \"training\": false, \"iteration_begin\": 0, \"iteration_end\": 0, \"strict_shape\": false}"
+            let rc = XGBoosterPredictFromDMatrix(handle, data.handle, config.toC(), shape, dims, result)
+            if Int(rc) != 0 {
+                free(shape)
+                free(dims)
+                free(result)
+                return Err(lastError())
+            }
+            let n = Int(dims.cast<u64>().read())
+            let sp = shape.cast<Ptr<u8>?>().read() ?? fail("no shape")
+            var sizes: List<Int> = []
+            var total = 1
+            for i in 0..<n {
+                let s = Int(sp.cast<u64>().offset(i).read())
+                sizes.add(s)
+                total = total * s
+            }
+            let values = floatsAt(result.cast<Ptr<u8>?>().read(), total)
+            free(shape)
+            free(dims)
+            free(result)
+            return Ok((values, sizes))
+        }
+    }
+
+    // One prediction per row of `data` (for `multi:softprob`, the class
+    // probabilities of each row, one after the other).
+    pub fun predict(data: Matrix): Result<List<f32>, XGBoostError> {
+        let (values, _) = predictShaped(data)?
+        return Ok(values)
+    }
+
+    // The predictions as a tensor of their shape.
+    pub fun predictTensor(data: Matrix): Result<Tensor<f32>, XGBoostError> {
+        let (values, shape) = predictShaped(data)?
+        return Ok(tensor(values, shape))
+    }
+
+    // Each feature's importance, `f0`, `f1`, ... by its column:
+    // `gain`, `weight`, `cover`, `total_gain` or `total_cover`.
+    pub fun importance(kind: String = "gain"): Result<Map<String, f64>, XGBoostError> {
+        unsafe {
+            let nf = cell()
+            let fs = cell()
+            let dims = cell()
+            let shape = cell()
+            let scores = cell()
+            let config = "{\"importance_type\": \"$kind\"}"
+            let rc = XGBoosterFeatureScore(handle, config.toC(), nf, fs, dims, shape, scores)
+            var out: Map<String, f64> = [:]
+            if Int(rc) == 0 {
+                let n = Int(nf.cast<u64>().read())
+                let names = fs.cast<Ptr<u8>?>().read()
+                let values = floatsAt(scores.cast<Ptr<u8>?>().read(), n)
+                if names != null {
+                    for i in 0..<n {
+                        out[String.fromC(names.cast<Ptr<u8>?>().offset(i).read() ?? fail("no name"))] = f64(values[i])
+                    }
+                }
+            }
+            free(nf)
+            free(fs)
+            free(dims)
+            free(shape)
+            free(scores)
+            check(rc)?
+            return Ok(out)
+        }
+    }
+
+    // The model saved to `path`: JSON for `.json`, binary JSON for `.ubj`.
+    pub fun save(path: String): Result<Unit, XGBoostError> = unsafe { check(XGBoosterSaveModel(handle, path.toC())) }
+
+    pub fun close() {
+        if not closed {
+            closed = true
+            unsafe { XGBoosterFree(handle) }
+        }
+    }
+}

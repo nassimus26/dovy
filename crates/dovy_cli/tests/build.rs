@@ -1297,6 +1297,119 @@ fn the_kafka_package_passes_its_tests() {
     assert!(both.contains("8 passed, 0 failed"), "{both}");
 }
 
+/// Whether the shared library `name` (`libxgboost`) is installed where
+/// the linker looks by default.
+fn has_shared_library(name: &str) -> bool {
+    let dirs =
+        ["/usr/lib", "/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/opt/homebrew/lib"];
+    dirs.iter().any(|d| ["so", "dylib"].iter().any(|ext| Path::new(d).join(format!("{name}.{ext}")).is_file()))
+}
+
+/// The packages that bind XGBoost, LightGBM and ONNX Runtime through
+/// their C APIs (roadmap 5.4) pass their tests where the library is
+/// installed; elsewhere `build.sh --test ml-native` runs them.
+#[test]
+fn the_native_data_science_packages_pass_their_tests() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (package, library, count) in
+        [("xgboost", "libxgboost", 5), ("lightgbm", "lib_lightgbm", 4), ("onnxruntime", "libonnxruntime", 7)]
+    {
+        if !has_shared_library(library) {
+            eprintln!("{library} is not installed: the {package} package's tests are skipped");
+            continue;
+        }
+        let out = dovy(&root.join("packages").join(package), &["test"]);
+        let both = stdout(&out) + &stderr(&out);
+        assert!(out.status.success(), "{package}: {both}");
+        assert!(both.contains(&format!("{count} passed, 0 failed")), "{package}: {both}");
+    }
+}
+
+/// A model trained with XGBoost's and LightGBM's Python packages, as in a
+/// notebook, runs in a Dovy binary through their C APIs with the same
+/// predictions: the native packages read the files Python writes.
+#[test]
+fn models_trained_in_python_run_in_a_dovy_binary() {
+    if !has_shared_library("libxgboost") || !has_shared_library("lib_lightgbm") {
+        return;
+    }
+    let python = Command::new("python3").args(["-c", "import xgboost, lightgbm"]).output();
+    if !python.is_ok_and(|o| o.status.success()) {
+        eprintln!("XGBoost or LightGBM is not installed for Python: skipped");
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let train = r#"
+import numpy as np, xgboost as xgb, lightgbm as lgb
+x = np.array([[(i % 20) / 20.0, (i // 20) / 10.0] for i in range(200)], dtype=np.float32)
+y = (3 * x[:, 0] - 2 * x[:, 1] + np.sin(7 * x[:, 0])).astype(np.float32)
+b = xgb.train({"max_depth": 4, "eta": 0.3, "seed": 1}, xgb.DMatrix(x, label=y), 30)
+b.save_model("py.json")
+np.savetxt("xgb.txt", b.predict(xgb.DMatrix(x)), fmt="%.9g")
+l = lgb.train({"num_leaves": 8, "min_data_in_leaf": 5, "verbosity": -1, "deterministic": True, "num_threads": 1}, lgb.Dataset(x, label=y), 40)
+l.save_model("py.txt")
+np.savetxt("lgb.txt", l.predict(x), fmt="%.17g")
+"#;
+    let out = Command::new("python3").args(["-c", train]).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    std::fs::write(
+        dir.join("dovy.toml"),
+        format!(
+            "[package]\nname = \"served\"\nversion = \"0.1.0\"\n\n[dependencies]\nxgboost = {{ path = \"{0}/packages/xgboost\" }}\nlightgbm = {{ path = \"{0}/packages/lightgbm\" }}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(
+        dir.join("src/main.dovy"),
+        r#"import fs
+import xgboost
+import lightgbm
+import tensor.{tensor}
+
+fun expected(path: String): List<f64> = fs.readText(path).orFail(path).trim().split("\n").map({ it.toFloat() ?? fail(it) })
+
+fun main() {
+    var xs: List<f32> = []
+    for i in 0..<200 {
+        xs.add(f32(i % 20) / f32(20))
+        xs.add(f32(i / 20) / f32(10))
+    }
+    let x = tensor(xs, [200, 2])
+    let b = xgboost.load("py.json").orFail("load py.json")
+    let p = b.predict(xgboost.Matrix.of(x).orFail("matrix")).orFail("predict")
+    let want = expected("xgb.txt")
+    var worst = 0.0
+    for i in 0..<200 {
+        let d = (f64(p[i]) - want[i]).abs()
+        if d > worst {
+            worst = d
+        }
+    }
+    print("xgboost ${b.rounds} ${worst < 0.000001}")
+    let l = lightgbm.load("py.txt").orFail("load py.txt")
+    let q = l.predict(x).orFail("predict")
+    let wantL = expected("lgb.txt")
+    var worstL = 0.0
+    for i in 0..<200 {
+        let d = (q[i] - wantL[i]).abs()
+        if d > worstL {
+            worstL = d
+        }
+    }
+    print("lightgbm ${l.rounds} ${worstL < 0.000000001}")
+}
+"#,
+    )
+    .unwrap();
+    let out = dovy(dir, &["run"]);
+    assert!(out.status.success(), "{}{}", stdout(&out), stderr(&out));
+    assert_eq!(stdout(&out), "xgboost 30 true\nlightgbm 40 true\n", "{}", stderr(&out));
+}
+
 /// Dovy-DB's packages pass their tests (Phase 5): the storage engine's
 /// recovery, snapshots, serializable commits, compaction and model check.
 #[test]
