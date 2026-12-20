@@ -27,6 +27,7 @@ mod fmt;
 mod gobridge;
 mod java;
 mod jupyter;
+mod kernels;
 mod link;
 mod lockfile;
 mod lsp;
@@ -1225,6 +1226,31 @@ fn check_and_lower(
                 })
             );
             eprintln!("error: could not compile `{}`: 1 error", unit.name);
+            return Err(Failure::Reported);
+        }
+        // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in
+        // the program.
+        let mut program = program;
+        let refused = kernels::embed(&mut program);
+        if !refused.is_empty() {
+            for r in &refused {
+                let file = (r.loc.file as usize).min(sources.len() - 1);
+                let text = sources[file].text;
+                let start = offset_of(text, r.loc.line as usize, r.loc.col as usize);
+                eprint!(
+                    "{}",
+                    diag::render(&diag::Diagnostic {
+                        source: &sources[file],
+                        range: dovy_syntax::TextRange::new((start as u32).into(), (start as u32).into()),
+                        message: &r.message,
+                        help: Some(
+                            "a kernel uses numbers, value types, `GpuSlice`, `math` and branches (chapter 27.7)"
+                        ),
+                    })
+                );
+            }
+            let errors = refused.len();
+            eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
             return Err(Failure::Reported);
         }
         // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered

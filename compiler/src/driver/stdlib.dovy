@@ -102,6 +102,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("mail", "mail/mail.dovy"),
     StdFile("term", "term/term.dovy"),
     StdFile("jupyter", "jupyter/jupyter.dovy"),
+    StdFile("gpu", "gpu/gpu.dovy"),
     StdFile("parquet", "parquet/parquet.dovy"),
     StdFile("parquet", "parquet/snappy.dovy"),
     StdFile("parquet", "parquet/nested.dovy"),

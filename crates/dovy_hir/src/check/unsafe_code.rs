@@ -104,6 +104,12 @@ impl BodyCk<'_> {
         if t == Ty::Error || crate::foreign::crosses(self.cx, t) {
             return;
         }
+        // `T: CLayout`: each type `T` stands for crosses.
+        if let Ty::Param(p) = t
+            && self.cx.hir.params[p.0 as usize].bounds.iter().any(|b| Some(b.trait_) == self.cx.hir.c_layout_trait)
+        {
+            return;
+        }
         let shown = self.show(t);
         self.error_help(
             range,

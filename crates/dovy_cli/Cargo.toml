@@ -19,6 +19,7 @@ dovy_interp.workspace = true
 dovy_codegen.workspace = true
 dovy_codegen_cranelift.workspace = true
 dovy_codegen_llvm.workspace = true
+dovy_codegen_gpu.workspace = true
 dovy_pkg.workspace = true
 clap = { version = "4.6.10", features = ["derive"] }
 serde_json = "1"

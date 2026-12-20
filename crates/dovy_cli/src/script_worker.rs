@@ -59,6 +59,7 @@ const NEVER: &[&str] = &[
     "mail",
     "objectstore",
     "jupyter",
+    "gpu",
     "memory",
     "term",
     "cli",

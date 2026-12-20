@@ -356,6 +356,23 @@ pub(crate) fn read_imports(cx: &mut Cx, files: &[Parse]) {
         for decl in parse.tree().decls().filter(|d| d.kind() == IMPORT) {
             read_import(cx, file, &decl, files);
         }
+        // A file with kernels sees `gpu` as `__gpu`, which the functions
+        // generated next to them name (`kernel.rs`).
+        if let Some(k) = parse.tree().decls().find(crate::kernel::is_kernel)
+            && let Some(pkg) = cx.pkgs.find_from(file, "gpu")
+            && pkg != cx.pkgs.pkg_of(file)
+        {
+            let range = k.text_range();
+            let bind = crate::kernel::GPU_ALIAS.to_string();
+            cx.pkgs.imports[file].push(Import {
+                kind: ImportKind::Package,
+                pkg,
+                name: String::new(),
+                bind,
+                range,
+                public: false,
+            });
+        }
     }
 }
 
@@ -660,7 +677,7 @@ pub(crate) fn unused_imports(cx: &Cx) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for (file, imports) in cx.pkgs.imports.iter().enumerate() {
         for (k, i) in imports.iter().enumerate() {
-            if i.public || used.contains(&(file, k)) {
+            if i.public || used.contains(&(file, k)) || i.bind == crate::kernel::GPU_ALIAS {
                 continue;
             }
             // Calls of these name a `@Differentiable` function and were

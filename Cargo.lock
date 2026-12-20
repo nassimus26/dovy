@@ -660,6 +660,7 @@ dependencies = [
  "clap",
  "dovy_codegen",
  "dovy_codegen_cranelift",
+ "dovy_codegen_gpu",
  "dovy_codegen_llvm",
  "dovy_hir",
  "dovy_interp",
@@ -697,6 +698,13 @@ dependencies = [
  "gimli",
  "object",
  "target-lexicon",
+]
+
+[[package]]
+name = "dovy_codegen_gpu"
+version = "0.3.0"
+dependencies = [
+ "dovy_mir",
 ]
 
 [[package]]
