@@ -1177,9 +1177,19 @@ that compares their dumps.
    via LOCK on every queue fill (`TICKER_LINGER`): ticker futex 27k ->
    21k, rates unchanged within noise. Syncs are already batched: one
    fdatasync of raft/shared.log per Raft round for all groups, ~245/s per
-   node at 1.8 ms, so the loop waits ~40% of the time. Next: pipeline the
-   sync with the next round (replies/commit wait for the sync covering
-   them), then the global LOCK. Earlier list, for reference: thread
+   node at 1.8 ms, so the loop waits ~40% of the time.
+   20 Dec, sync pipelined (`bench/results/2026-12-20-stream-sync-pipeline-linux-x64.md`):
+   service.dovy runs one sync at a time in a task (`SyncRun`,
+   `startSync`/`endSync`, `ServiceCommand.Synced`); each round's replies,
+   committed entries and reads wait in `SyncRun.held` for a sync started
+   after its appends; leaders count their own log only up to
+   `Raft.markDurable` (`durableLimit`, set by `RaftHost.durableLimit` when
+   logs are files and `syncEntries`); replaced files are closed at the
+   next `dataSync` (SharedLog swap, FileLog snapshot). Stop waits for the
+   running sync and syncs inline once more. Broker suite 39/39 plus seeds
+   20-39 keep every acknowledged record. 1 node 100 B +16%; 3 nodes flat
+   (this 4-core machine is CPU-bound with Kafka's Java tools beside the
+   brokers). Next: the global LOCK. Earlier list, for reference: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
