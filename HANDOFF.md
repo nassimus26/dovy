@@ -2011,6 +2011,38 @@ that compares their dumps.
    PHP sessions during a migration, a MySQL database on the OVH demo
    (the free plan has none; the owner must create one).
 
+17. **Database schema versioning, spec 24.6** (cloud thread, 20 Dec;
+   `db-drivers/migrate`, `crates/dovy_cli/src/db.rs`,
+   `compiler/src/dbcmd.dovy`, `crates/dovy_hir/src/schema.rs`,
+   `compiler/src/hir/schema.dovy`). Owner's decision (spec/decisions.md,
+   2026-12-20): Flyway as the base, Hibernate-style generation only into
+   reviewed files, Liquibase's rollback/preconditions/contexts without
+   XML; the engine is the `migrate` package in `db-drivers`, not std;
+   `dovy db` and `dovyc db` call it. Roadmap: Phase 7 row "Database schema
+   versioning (24.6)", 7%. The full list (keep it marked as items land, in
+   the roadmap row and spec 24.6's checklist too):
+   1. history table with checksums (version, description, checksum,
+      installed_on, execution_time, success; edits refused; gaps refused
+      unless `outOfOrder`);
+   2. lock against concurrent startup (PostgreSQL advisory lock, MySQL
+      `GET_LOCK`, lock row for SQLite, Dovy-DB and others);
+   3. CLI on real databases: migrate, status, validate, baseline, repair,
+      undo with `--url` or the `config/` datasource; ledger by default;
+   4. startup modes Validate, Migrate, Create, CreateDrop, None, with
+      defaults per profile (dev Migrate, test CreateDrop, prod Validate);
+   5. baseline and repair;
+   6. rollback with `-- down` sections (`dovy db undo [n]`, written by diff);
+   7. repeatable migrations `R_name.sql`;
+   8. code migrations in Dovy (`fun up(db: Database): Result<Unit>`);
+   9. dialect overrides and relation-key indexes;
+   10. the `migrate` package with locks and dialects per driver, and
+       `std/sql` forwarders (`db.apply`, `db.migrate`) for one release;
+   11. every data model: SQL row and column tables, documents, key-value,
+       vectors, geo, graphs, time series; each with diff from its annotated
+       types, migration steps and startup validation.
+   Order: SQL first (1 to 10), then the models in the order of 11.
+   State: scope recorded; code starting.
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
