@@ -111,7 +111,18 @@ let host = ScriptHost(api = crmScriptApi(CrmForScripts()))
 
 An `Err` of a method reaches the script as an `Err` holding its text. Enums whose cases carry fields cross too (`enumType("Shape", ["Dot", "Circle(r: f64)"])` when written by hand); a method with type parameters or a receiver is not offered to scripts.
 
-The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (`// script: crm 1`). Arguments and results are checked against the declared types when they cross. `api.declarations()` gives the API as Dovy declarations, to publish for script writers.
+The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (`// script: crm 1`). Arguments and results are checked against the declared types when they cross. `api.declarations()` gives the API as Dovy declarations, to publish for script writers, and `api.writeDovyi("rules", Allow(packages = ["text"]))` writes them to `rules/crm-v2.dovyi` with a `script.toml` that names the file and the allowed packages. Script writers then check their folder without the application: `dovy check rules` checks every script in it against the API, with the compiler's own messages.
+
+### Typed calls and scripts as plugins
+
+`script.function<F>(name)` takes a function with the signature the host expects, checked when it is taken, and calls it with the host's own values: `call1(deal)` gives the type the call is expected to give, so no `ScriptValue` is built by hand.
+
+```kotlin dovy
+let big = rules.function<(Deal) -> Bool>("isBig")?     // Err(ScriptError) if the script declares otherwise
+let answer: Result<Bool, ScriptFailure> = big.call1(deal)
+```
+
+A trait marked `@PluginInterface` can be implemented by a script: `host.loadAs<any Exporter>("exporters/markdown.dovy")` gives an `Exporter` whose methods call the script's functions of the same names, after checking that the script has each with the right signature. A method with a body in the trait is a default the script need not write. A failure of the script inside a method fails that method.
 
 ### The sandbox and the limits
 
@@ -192,7 +203,9 @@ Full: Ok(15)
 typo.dovy:1: error: expected `Int`, found `String`
 ```
 
-The full interpreter's sandbox refuses `import os`, `fs`, `net`, `http` and other packages that reach the machine, code of other languages and `unsafe`, whatever `Allow` lists; the other packages of the standard library are refused unless `Allow(packages = [...])` names them. It has the `time`, `depth` and `output` limits; the memory and task limits are the compact interpreter's only, for now. Values cross as JSON: numbers, strings, `Bool`, lists, maps with `String` keys, `T?`, records, enum cases without fields and `Result` (a script's `Err` as its text). A function whose parameters or result cannot cross is not callable by the host (`script.has(name)` is false). Loading takes about 140 ms (the compiler checks the prelude with the script), a call about 1 ms, and a script runs 4 to 25 times slower than CPython 3.13 on loops and calls (the compact interpreter: 2 to 12 times); a faster interpreter of the same MIR comes next (31.10).
+The full interpreter's sandbox refuses `import os`, `fs`, `net`, `http` and other packages that reach the machine, code of other languages and `unsafe`, whatever `Allow` lists; the other packages of the standard library are refused unless `Allow(packages = [...])` names them. It has every limit of the compact interpreter: `time`, `memory`, `tasks`, `depth` and `output`. Values cross as JSON: numbers, strings, `Bool`, lists, maps with `String` keys, `T?`, records, enum cases with or without fields, tuples and `Result` (a script's `Err` as its text). A function whose parameters or result cannot cross is not callable by the host (`script.has(name)` is false). The worker also confines itself through the operating system once it starts: on Linux a seccomp filter and a Landlock ruleset stop it starting programs, opening sockets and writing outside its own folder, and on macOS a sandbox profile does the same.
+
+Loading takes about 140 ms (the compiler checks the prelude with the script), a call about 1 ms, and a script runs 4 to 25 times slower than CPython 3.13 on loops and calls (the compact interpreter: 2 to 12 times); the worker alone. Functions whose code is `Int` and `Bool` arithmetic, comparisons, branches and calls of such functions run faster: the worker hands their code to the host, which runs them in its own process, as fast as CPython 3.13 on loops and 1.5 times slower on recursive calls; the other functions, and the ones that use strings, lists or the host's API, still run in the worker. `script.runsInProcess("fib")` tells which way a call goes, and `ScriptHost(inProcess = false)` sends every call to the worker. `ScriptHost(diskCache = dir)` keeps each checked program in `dir`, keyed by the script, the host's API, its grants and the build of `dovy`, so a later run loads the same script in about 5 ms, worker start included; a script with errors is never kept, and a changed script or API is a new entry. The worker may write in that folder and its own, nowhere else.
 
 ## Websites: `dovy serve`
 

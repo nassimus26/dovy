@@ -110,7 +110,6 @@ internal fun addNew(list: List<String>, words: List<String>): List<String> {
 internal fun scriptApiFunctions(tree: Tree): String {
     let decls = tree.nodes(0)
     var out = StringBuilder()
-    var any = false
     for decl in decls {
         if tree.kinds[decl] != Kind.TRAIT_DECL {
             continue
@@ -119,7 +118,6 @@ internal fun scriptApiFunctions(tree: Tree): String {
         if ann < 0 {
             continue
         }
-        any = true
         let traitName = apiNameOf(tree, decl)
         let lower = if traitName.byteCount > 0 then traitName.__slice(0, 1).lower() + traitName.__slice(1, traitName.byteCount) else ""
         let api = trimQuotes(annotationArg(tree, ann, "name") ?? "")
@@ -276,12 +274,87 @@ internal fun scriptApiFunctions(tree: Tree): String {
         lines.add("    return api")
         out.append("\n// Generated from `@ScriptApi` on `$traitName` (chapter 31.3).\n${vis}fun ${apiName}ScriptApi<T: $traitName>(impl: T): script.ScriptApi {\n${lines.join("\n")}\n}\n")
     }
+    return out.build()
+}
+
+// The class that lets a script implement each `@PluginInterface` trait of
+// a file (31.4), as text: `<Trait>FromScript(source)`, marked
+// `@ScriptAdapter` (`script_adapters`).
+internal fun scriptAdapters(tree: Tree): String {
+    var out = StringBuilder()
+    for decl in tree.nodes(0) {
+        if tree.kinds[decl] != Kind.TRAIT_DECL or annotationNamed(tree, decl, "PluginInterface") < 0 {
+            continue
+        }
+        let traitName = apiNameOf(tree, decl)
+        let visAt = tree.child(decl, Kind.VISIBILITY)
+        let vis = if visAt >= 0 then "${tree.textOf(visAt).trim()} " else ""
+        var sigs: List<String> = []
+        var methods: List<String> = []
+        let body = tree.child(decl, Kind.BODY)
+        let members = if body >= 0 then tree.nodes(body) else []
+        for member in members {
+            if tree.kinds[member] != Kind.FUN_DECL {
+                continue
+            }
+            let mods = tree.child(member, Kind.MODIFIERS)
+            if (mods >= 0 and tree.textOf(mods).contains("static")) or tree.child(member, Kind.RECEIVER) >= 0 or tree.child(member, Kind.TYPE_PARAMS) >= 0 or tree.child(member, Kind.FUN_BODY) >= 0 {
+                continue
+            }
+            let name = apiNameOf(tree, member)
+            var names: List<String> = []
+            var types: List<String> = []
+            let list = tree.child(member, Kind.PARAM_LIST)
+            if list >= 0 {
+                for p in tree.nodes(list) {
+                    if tree.kinds[p] == Kind.PARAM {
+                        names.add(apiNameOf(tree, p))
+                        types.add(apiTypeOf(tree, p))
+                    }
+                }
+            }
+            let retAt = tree.child(member, Kind.RET_TYPE)
+            let retText = if retAt >= 0 then apiTypeOf(tree, retAt) else ""
+            let ret = if retText == "" then "Unit" else retText
+            sigs.add("\"$name\", \"(${types.join(", ")}) -> $ret\"")
+            var params: List<String> = []
+            var args: List<String> = []
+            var i = 0
+            while i < names.count {
+                params.add("${names[i]}: ${types[i]}")
+                args.add("script.adapterArgument(source, ${names[i]}, \"${types[i]}\")")
+                i += 1
+            }
+            var lines: List<String> = []
+            lines.add(if ret == "Unit" then "    fun $name(${params.join(", ")}) {" else "    fun $name(${params.join(", ")}): $ret {")
+            lines.add("        let r: Result<$ret, script.ScriptFailure> = script.adapterResult(source.call(\"$name\", [${args.join(", ")}]), \"$name\")")
+            if ret == "Unit" {
+                lines.add("        match r {")
+                lines.add("            Ok(_) -> {}")
+            } else {
+                lines.add("        return match r {")
+                lines.add("            Ok(v) -> v")
+            }
+            lines.add("            Err(e) -> fail(\"the script `\${source.name}` failed in `$name`: \${e.text}\")")
+            lines.add("        }")
+            lines.add("    }")
+            methods.add(lines.join("\n"))
+        }
+        out.append("\n// Generated from `@PluginInterface` on `$traitName` (chapter 31.4): a script that implements it.\n@ScriptAdapter\n${vis}class ${traitName}FromScript(pub source: script.Script) : $traitName {\n    pub get problems: List<String> = script.adapterProblems(source, [${sigs.join(", ")}])\n${methods.join("\n")}\n}\n")
+    }
+    return out.build()
+}
+
+// What `@ScriptApi` and `@PluginInterface` add to a file, with
+// `import script` when the file does not import it (`script_generated`).
+internal fun scriptGenerated(tree: Tree): String {
+    var out = scriptApiFunctions(tree) + scriptAdapters(tree)
     var imported = false
     for line in tree.text.split("\n") {
         imported = imported or line.trim() == "import script"
     }
-    if any and not imported {
-        out.append("import script\n")
+    if out != "" and not imported {
+        out = out + "import script\n"
     }
-    return out.build()
+    return out
 }

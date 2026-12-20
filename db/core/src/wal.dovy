@@ -26,7 +26,22 @@ pub value Change(pub key: Bytes, pub value: Bytes?)
 internal value Commit(internal ts: Int, internal changes: List<Change>, internal wall: Int = 0)
 
 internal fun encodeCommit(c: Commit): Bytes {
-    let out = ByteBuffer()
+    let out = ByteBuffer(capacity = commitSize(c))
+    putCommit(out, c)
+    return out.toBytes()
+}
+
+// About the bytes `putCommit` adds for `c` (varints counted at their
+// longest).
+internal fun commitSize(c: Commit): Int {
+    var n = 26
+    for ch in c.changes {
+        n += 21 + ch.key.count + (ch.value?.count ?? 0)
+    }
+    return n
+}
+
+internal fun putCommit(out: ByteBuffer, c: Commit) {
     putFixed(out, c.ts, 8)
     putFixed(out, c.wall, 8)
     putVarint(out, c.changes.count)
@@ -40,7 +55,6 @@ internal fun encodeCommit(c: Commit): Bytes {
             out.addBytes(v)
         }
     }
-    return out.toBytes()
 }
 
 internal fun decodeCommit(data: Bytes): Commit? {
@@ -147,6 +161,32 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
         return Ok(Wal(opened, number, ring))
     }
 
+    // Write commit `c` as a record, and unless `sync` is false wait until
+    // it is on stable storage. Without a keyring the record is built in
+    // place behind its header: eight zero bytes where the header goes,
+    // the commit after them, then the header written over them. The
+    // checksum is taken over the whole buffer from `FRAME_SEED`, the
+    // CRC-32C seed under which eight zero bytes leave the register as it
+    // starts, so it is the checksum of the commit alone.
+    internal fun appendCommit(c: Commit, sync: Bool = true): Result<Unit, IoError> {
+        if ring != null or file.direct {
+            return append(encodeCommit(c), sync)
+        }
+        let out = ByteBuffer(capacity = 8 + commitSize(c))
+        putFixed(out, 0, 8)
+        putCommit(out, c)
+        let sum = frameSum(out)
+        out.writeU32(0, out.count - 8, bigEndian = true)
+        out.writeU32(4, sum, bigEndian = true)
+        let bytes = out.toBytes()
+        file.writeBytesAt(size, bytes)?
+        if sync {
+            file.syncData()?
+        }
+        size += bytes.count
+        return Ok(Unit)
+    }
+
     // Write a record, and unless `sync` is false wait until it is on
     // stable storage.
     internal fun append(plain: Bytes, sync: Bool = true): Result<Unit, IoError> {
@@ -201,6 +241,13 @@ internal class Wal(internal file: File, internal number: Int, internal ring: Key
         file.close()
     }
 }
+
+internal const FRAME_SEED = 3753373677
+
+// Apart from `appendCommit`, so that the bytes shared to read them are let
+// go before the header is written over: writing them while shared would
+// copy the buffer.
+internal fun frameSum(out: ByteBuffer): Int = crc32c(out.toBytes(), FRAME_SEED)
 
 internal fun recordAad(segment: Int, offset: Int): Bytes = "wal $segment $offset".bytes()
 

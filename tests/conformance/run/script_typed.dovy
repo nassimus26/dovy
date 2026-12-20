@@ -1,0 +1,57 @@
+// Typed script functions (31.4): `script.function<F>(name)` checks the
+// signature against the host's function type when it is taken, and its
+// calls take and give the host's own values, in both engines.
+import script.{ScriptHost, ScriptApi, ScriptFailure, Engine}
+
+pub value Deal(pub id: String, pub amount: Int)
+
+fun main() {
+    let api = ScriptApi("crm", version = 1).record("Deal", ["id: String", "amount: Int"])
+    let src = """
+        fun big(deal: Deal): Bool = deal.amount > 1000
+        fun total(deals: List<Deal>, bonus: Int): Int {
+            var t = bonus
+            for d in deals {
+                t += d.amount
+            }
+            return t
+        }
+        fun label(n: Int): String {
+            return "n=\${n}"
+        }
+        fun note(text: String) {
+            print(text)
+        }
+        """
+    for engine in [Engine.Compact, Engine.Full] {
+        let host = ScriptHost(api = api, engine = engine)
+        let s = match host.compile("rules.dovy", src) {
+            Ok(s)  -> s
+            Err(e) -> fail(e.message)
+        }
+        let big = s.function<(Deal) -> Bool>("big").ok() ?? fail("big")
+        let isBig: Result<Bool, ScriptFailure> = big.call1(Deal("d1", 5000))
+        print(isBig)
+        let total = s.function<(List<Deal>, Int) -> Int>("total").ok() ?? fail("total")
+        let sum: Result<Int, ScriptFailure> = total.call2([Deal("a", 1), Deal("b", 2)], 10)
+        print(sum)
+        let note = s.function<(String) -> Unit>("note").ok() ?? fail("note")
+        let done: Result<Unit, ScriptFailure> = note.call1("noted")
+        print(done)
+        // A result read as another type than the script gives.
+        let label = s.function<(Int) -> String>("label").ok() ?? fail("label")
+        let wrong: Result<Int, ScriptFailure> = label.call1(3)
+        print(wrong.ok() == null)
+        for (name, problem) in [
+            ("missing", s.function<() -> Unit>("missing")),
+            ("arity", s.function<(Deal, Int) -> Bool>("big")),
+            ("parameter", s.function<(Int) -> Bool>("big")),
+            ("result", s.function<(Int) -> Int>("label")),
+        ] {
+            match problem {
+                Ok(_)  -> print("$name: accepted?!")
+                Err(e) -> print("$name: ${e.problems[0].message}")
+            }
+        }
+    }
+}
