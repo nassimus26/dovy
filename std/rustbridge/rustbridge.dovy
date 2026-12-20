@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Rust (chapter 15.4): what the bindings `import rust` generates have in
+// common. A crate is called through one static library that Cargo builds
+// for the whole program (the bridge crate), each bound function an
+// `extern "C"` function of it that passes its results in 8-byte slots and
+// gives a status: 0 done, 1 an `Err` (its text and its Rust type in the
+// slots), 2 a panic, caught at the bridge, which fails the calling fiber
+// with the panic's message and where it happened.
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+/// An error a Rust function returned (`Err(e)`): the text of its
+/// `Display` (or `Debug`), and its Rust type (`core::num::error::ParseIntError`).
+pub value RustError(pub text: String, pub type: String) : Error {
+    pub get message: String = text
+    pub fun show(): String = text
+}
+
+// `count` zeroed slots for a call's results.
+pub unsafe fun slots(count: Int): Ptr<i64> {
+    unsafe {
+        let n = if count < 1 { 1 } else { count }
+        let p = malloc(u64(n * 8)) ?? fail("out of memory for a call to Rust")
+        let s = p.cast<i64>()
+        for i in 0..<n {
+            s.offset(i).write(0)
+        }
+        return s
+    }
+}
+
+pub unsafe fun freeSlots(s: Ptr<i64>?) {
+    unsafe {
+        if s != null {
+            free(s.cast<u8>())
+        }
+    }
+}
+
+// After a call: a Rust panic (status 2) fails the calling fiber with the
+// panic's message and where it happened.
+pub unsafe fun check(status: i32, s: Ptr<i64>) {
+    unsafe {
+        if status == 2 {
+            let text = takeString(s, 0)
+            let at = takeString(s, 2)
+            freeSlots(s)
+            if at.isEmpty {
+                fail("Rust panic: $text")
+            }
+            fail("Rust panic: $text\n  at $at")
+        }
+    }
+}
+
+// The error of a call that returned status 1.
+pub unsafe fun takeError(s: Ptr<i64>): RustError {
+    unsafe {
+        let text = takeString(s, 0)
+        let type = takeString(s, 2)
+        freeSlots(s)
+        return RustError(text, type)
+    }
+}
+
+// The string the bridge wrote at slots `i` and `i + 1` (its bytes and
+// their count), freed once copied.
+pub unsafe fun takeString(s: Ptr<i64>, i: Int): String {
+    unsafe {
+        let p = s.offset(i).cast<Ptr<u8>?>().read()
+        if p == null {
+            return ""
+        }
+        let n = s.offset(i + 1).read()
+        var out = String.fromC(p)
+        if out.byteCount != n {
+            // The text holds a zero byte: copy all of it.
+            out = copyBytes(p, n).decodeUtf8() ?? out
+        }
+        free(p)
+        return out
+    }
+}
+
+unsafe fun copyBytes(p: Ptr<u8>, n: Int): Bytes {
+    unsafe {
+        var bytes: List<u8> = []
+        for j in 0..<n {
+            bytes.add(p.offset(j).read())
+        }
+        return Bytes.of(bytes)
+    }
+}

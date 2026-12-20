@@ -39,6 +39,7 @@ mod proto;
 mod publish;
 mod pystubs;
 mod python;
+mod rustbridge;
 mod sbom;
 mod script_fast;
 mod script_worker;
@@ -177,11 +178,14 @@ enum Command {
     /// Write the registry entry of the version in dovy.toml, from its
     /// pushed tag, and give the link that proposes it to the registry.
     Publish(publish::PublishArgs),
-    /// Remove a dependency; with `--go`, a Go module of `[go-dependencies]`.
+    /// Remove a dependency; with `--go`, a Go module of `[go-dependencies]`;
+    /// with `--rust`, a crate of `[rust-dependencies]`.
     Remove {
         name: String,
         #[arg(long)]
         go: bool,
+        #[arg(long, conflicts_with = "go")]
+        rust: bool,
     },
     /// Move dependencies to the newest versions their requirements allow,
     /// and follow branches; only the named ones when given.
@@ -556,9 +560,13 @@ fn command(cli: Cli) -> ExitCode {
         Command::Search { words, registry } => done(publish::search(&words, registry.as_deref(), cli.offline)),
         Command::Release(args) => done(publish::release(&args)),
         Command::Publish(args) => done(publish::publish(&args, cli.offline)),
-        Command::Remove { name, go } => {
-            done(if go { deps::remove_go(&name) } else { deps::remove(&name, cli.offline) })
-        }
+        Command::Remove { name, go, rust } => done(if go {
+            deps::remove_go(&name)
+        } else if rust {
+            deps::remove_rust(&name)
+        } else {
+            deps::remove(&name, cli.offline)
+        }),
         Command::Update { names } => done(deps::update(&names, cli.offline)),
         Command::Outdated => done(deps::outdated()),
         Command::Tree { json } => done(deps::tree(json, cli.offline)),

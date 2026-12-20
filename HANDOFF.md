@@ -2087,6 +2087,45 @@ that compares their dumps.
    Order: SQL first (1 to 10), then the models in the order of 11.
    State: scope recorded; code starting.
 
+18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
+   `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
+   the generator `compiler/src/driver/rustbridge_gen.rs` both compilers
+   embed and build with `rustc` into `target/<profile>/rust/gen`,
+   `std/rustbridge/rustbridge.dovy`, test `crates/dovy_cli/tests/selfhost_rust.rs`).
+   Roadmap: Phase 7 row 15.4 at 10% (its weight 13% also covers JavaScript
+   interop for `wasm32-web`). Done, the same in both compilers:
+   `[rust-dependencies]` (Cargo's keys, copied into the bridge crate's
+   `Cargo.toml` with paths made absolute) and `[rust] version` (`system`,
+   the installed release, or rustup's for now: see the decision of
+   2026-12-20); `dovy add --rust` / `rust:<crate>` (`cargo add` in a
+   scratch crate finds the version, the entry is written in a fixed key
+   order, the toolchain pinned, the graph resolved) and `dovy remove
+   --rust`; `Cargo.lock` kept as `rust` entries of `dovy.lock`; the
+   bridge crate in `target/<profile>/rust/bridge`, documented by rustdoc's
+   JSON (`RUSTC_BOOTSTRAP=1 cargo rustdoc -- -Z unstable-options
+   --output-format json`, format 57 with Rust 1.97), built with `cargo
+   rustc --release --locked -- --print native-static-libs`, then prelinked
+   to `rust/dovyrs.o` with only `dovyrs_*` global (`ld -r`, `objcopy`:
+   the bridge's std would clash with the runtime's `rust_eh_personality`);
+   plain functions over numbers to 64 bits, `isize`/`usize`, `bool`,
+   `char`, `&str`, `&String`, `String`, `()`, `Option`, `Result` (as
+   `Result<T, RustError>` with `Display` text and type); panics caught and
+   failing the fiber with message and place; a stamp so nothing reruns.
+   ABI: `dovyrs_<package>_<n>(params, ret: *mut i64) -> i32`, results in
+   8-byte slots, status 0/1 (Err: text at slots 0-1, type at 2-3)/2
+   (panic: message 0-1, place 2-3). Next, in order: structs and enums as
+   handles (a `RustValue`-like class with drop on release, `Copy` structs
+   as values) and methods; slices and `Vec`; maps; generic `RustError<E>`;
+   128-bit numbers; generics instantiated at their uses (needs the
+   checker's uses, 21.3); traits; closures; iterators as `Seq`; `async fn`;
+   bridging only the items used; the toolchain downloaded into `dovy`'s
+   cache (static.rust-lang.org components: rustc, cargo, rust-std per
+   target); build scripts in the 12.11 sandbox; macOS (`ld -r` with
+   `-exported_symbols_list`), Windows, WebAssembly and cross targets
+   (`clang -r` + `llvm-objcopy` is written but untested); LTO; `dovy bind
+   rust`. The older `import rust "serde"` line of the errors test
+   `c_import` became an `import java` line, as Rust is now imported.
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,

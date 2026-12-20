@@ -144,6 +144,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("learn", "learn/cluster.dovy"),
     StdFile("learn", "learn/select.dovy"),
     StdFile("golang", "golang/golang.dovy"),
+    StdFile("rustbridge", "rustbridge/rustbridge.dovy"),
     StdFile("python", "python/python.dovy"),
     StdFile("python.numpy", "python/numpy.dovy"),
     StdFile("python.pandas", "python/pandas.dovy"),
