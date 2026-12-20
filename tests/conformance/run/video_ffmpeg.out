@@ -1,0 +1,8 @@
+dovy-test-no-ffmpeg dovy-test-no-ffprobe
+true
+true
+true
+Err(VideoError(detail=no frame to write))
+Err(VideoError(detail=frames of 2 × 2 and 4 × 2 in one video))
+VideoInfo(width=64, height=48, fps=10, frames=20, seconds=2, codec=h264, hasAudio=true)
+video: x

@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `audio` package: one stereo signal stored as 16-bit, 24-bit, 8-bit
+// and float WAV files and as FLAC files written by ffmpeg (16-bit at its
+// highest level, 24-bit), each read back to the same samples; WAV and FLAC
+// written and read back exactly; the short-time Fourier transform and its
+// inverse, mel filters, and sinc resampling.
+
+import audio.{Audio, decode, encodeWav, encodeFlac, stft, istft, melFilters, melSpectrogram, resampled, resample}
+
+const S16_WAV: String = "UklGRtQEAABXQVZFZm10IBAAAAABAAIAgD4AAAD6AAAEABAAZGF0YbAEAAAAAGYmpyJ6I8gnJxvpFbIOMg8AAN4mTvEwSdnkhFOG3N0+mtlXKIbcHC3Z5FhGTvGuUQAAvjuyDjkYJxvKCXojjxdmJqEkeiMdFCcbMO2yDqDSAABC2E7x4OrZ5FHohtz3yZrZOa2G3HGv2eTfyU7xG9oAAKHMsg7gtCcbLLV6IzHUZiaE9Hojr/gnG0Pnsg5i4gAAOv1O8fUj2eTOM4bcniWa2U8WhtzVItnkIERO8ZZXAACZSbIOnS0nGxQmeiPoOWYmA0x6I1s/JxsBG7IOpgEAABcHTvEgGNnkoRKG3BbwmtkDzobc7cnZ5ELdTvHT5QAAU9CyDnGwJxu9qHojIcBmJmzZeiNe1ycbt8CyDsC3AADHz07xDPXZ5NUEhtz795rZXeuG3Nz72eRKIk7x5DsAAN40sg54ICcb6SB6I948ZiYDV3ojEVInG980sg7oIQAAxSxO8RtC2eSqP4bc1R6a2RT9htzp99nkywhO8ZsNAAAt87IOUs0nG8m+eiOwzmYmD+B6I+PVJxspt7IOZ6YAACm3TvHj1dnkD+CG3LDOmtnJvobcUs3Z5C3zTvGbDQAAywiyDun3JxsU/Xoj1R5mJqo/eiMbQicbxSyyDughAADfNE7xEVLZ5ANXhtzePJrZ6SCG3Hgg2eTeNE7x5DsAAEoisg7c+ycbXet6I/v3ZibVBHojDPUnG8fPsg7AtwAAt8BO8V7X2eRs2YbcIcCa2b2ohtxxsNnkU9BO8dPlAABC3bIO7cknGwPOeiMW8GYmoRJ6IyAYJxsXB7IOpgEAAAEbTvFbP9nkA0yG3Og5mtkUJobcnS3Z5JlJTvGWVwAAIESyDtUiJxtPFnojniVmJs4zeiP1IycbOv2yDmLiAABD507xr/jZ5IT0htwx1JrZLLWG3OC02eShzE7xG9oAAN/Jsg5xrycbOa16I/fJZiZR6Hoj4OonG0LYsg6g0gAAMO1O8R0U2eShJIbcjxea2coJhtw5GNnkvjtO8a5RAABYRrIOHC0nG1coeiPdPmYmhFN6IzBJJxveJrIOMg8AAOkVTvHIJ9nkpyKG3AAAmtlZ3YbcONjZ5BfqTvHO8AAAItmyDtC2Jxt8rHojI8FmJqnXeiPk0icbqLmyDlKuAABCxE7xx+fZ5Db2htxx6JrZX9uG3OPr2eTQEk7xYC0AAL4nsg4gFScbrxd6Iwk2ZibHUnojj1AnGyE2sg7lJQAAXzNO8SBL2eTUSobczyua2XwLhtxRB9nkvRhO8Z4dAADGArIOC9wnGzLMeiNi2mYmsel6IyvdJxvgu7IOaqgAAGe2TvFj0tnk7NmG3BjGmtn9s4bcpcDZ5P/kTvFa/gAA6fiyDuDnJxtf7Xoj6g9mJv0xeiMTNicbviKyDi0aAACtL07xj0/Z5ENXhtzfP5rZlCaG3KIo2eRJP07xQEgAADkwsg70CicbK/t6IwUIZiajFHojJAQnG7bdsg4cxAAAIstO8Yjf2eQX34bcIsOa2f2ohtzvrdnkIctO8RjeAAA707IO5b0nG1bAeiMr4WYm7AJ6IxcIJxs197IOZfIAANMMTvGuMtnkN0GG3FAxmtnxH4bcHSrZ5NdITvE="
+
+const S24_WAV: String = "UklGRmYHAABXQVZFZm10ICgAAAD+/wIAgD4AAAB3AQAGABgAFgAYAAMAAAABAAAAAAAQAIAAAKoAOJtxTElTVBoAAABJTkZPSVNGVA4AAABMYXZmNjAuMTYuMTAwAGRhdGEIBwAAAAAAAGYmAKciAHojAMgnACcbAOkVALIOADIPAAAAAN4mAE7xADBJANnkAIRTAIbcAN0+AJrZAFcoAIbcABwtANnkAFhGAE7xAK5RAAAAAL47ALIOADkYACcbAMoJAHojAI8XAGYmAKEkAHojAB0UACcbADDtALIOAKDSAAAAAELYAE7xAODqANnkAFHoAIbcAPfJAJrZADmtAIbcAHGvANnkAN/JAE7xABvaAAAAAKHMALIOAOC0ACcbACy1AHojADHUAGYmAIT0AHojAK/4ACcbAEPnALIOAGLiAAAAADr9AE7xAPUjANnkAM4zAIbcAJ4lAJrZAE8WAIbcANUiANnkACBEAE7xAJZXAAAAAJlJALIOAJ0tACcbABQmAHojAOg5AGYmAANMAHojAFs/ACcbAAEbALIOAKYBAAAAABcHAE7xACAYANnkAKESAIbcABbwAJrZAAPOAIbcAO3JANnkAELdAE7xANPlAAAAAFPQALIOAHGwACcbAL2oAHojACHAAGYmAGzZAHojAF7XACcbALfAALIOAMC3AAAAAMfPAE7xAAz1ANnkANUEAIbcAPv3AJrZAF3rAIbcANz7ANnkAEoiAE7xAOQ7AAAAAN40ALIOAHggACcbAOkgAHojAN48AGYmAANXAHojABFSACcbAN80ALIOAOghAAAAAMUsAE7xABtCANnkAKo/AIbcANUeAJrZABT9AIbcAOn3ANnkAMsIAE7xAJsNAAAAAC3zALIOAFLNACcbAMm+AHojALDOAGYmAA/gAHojAOPVACcbACm3ALIOAGemAAAAACm3AE7xAOPVANnkAA/gAIbcALDOAJrZAMm+AIbcAFLNANnkAC3zAE7xAJsNAAAAAMsIALIOAOn3ACcbABT9AHojANUeAGYmAKo/AHojABtCACcbAMUsALIOAOghAAAAAN80AE7xABFSANnkAANXAIbcAN48AJrZAOkgAIbcAHggANnkAN40AE7xAOQ7AAAAAEoiALIOANz7ACcbAF3rAHojAPv3AGYmANUEAHojAAz1ACcbAMfPALIOAMC3AAAAALfAAE7xAF7XANnkAGzZAIbcACHAAJrZAL2oAIbcAHGwANnkAFPQAE7xANPlAAAAAELdALIOAO3JACcbAAPOAHojABbwAGYmAKESAHojACAYACcbABcHALIOAKYBAAAAAAEbAE7xAFs/ANnkAANMAIbcAOg5AJrZABQmAIbcAJ0tANnkAJlJAE7xAJZXAAAAACBEALIOANUiACcbAE8WAHojAJ4lAGYmAM4zAHojAPUjACcbADr9ALIOAGLiAAAAAEPnAE7xAK/4ANnkAIT0AIbcADHUAJrZACy1AIbcAOC0ANnkAKHMAE7xABvaAAAAAN/JALIOAHGvACcbADmtAHojAPfJAGYmAFHoAHojAODqACcbAELYALIOAKDSAAAAADDtAE7xAB0UANnkAKEkAIbcAI8XAJrZAMoJAIbcADkYANnkAL47AE7xAK5RAAAAAFhGALIOABwtACcbAFcoAHojAN0+AGYmAIRTAHojADBJACcbAN4mALIOADIPAAAAAOkVAE7xAMgnANnkAKciAIbcAAAAAJrZAFndAIbcADjYANnkABfqAE7xAM7wAAAAACLZALIOANC2ACcbAHysAHojACPBAGYmAKnXAHojAOTSACcbAKi5ALIOAFKuAAAAAELEAE7xAMfnANnkADb2AIbcAHHoAJrZAF/bAIbcAOPrANnkANASAE7xAGAtAAAAAL4nALIOACAVACcbAK8XAHojAAk2AGYmAMdSAHojAI9QACcbACE2ALIOAOUlAAAAAF8zAE7xACBLANnkANRKAIbcAM8rAJrZAHwLAIbcAFEHANnkAL0YAE7xAJ4dAAAAAMYCALIOAAvcACcbADLMAHojAGLaAGYmALHpAHojACvdACcbAOC7ALIOAGqoAAAAAGe2AE7xAGPSANnkAOzZAIbcABjGAJrZAP2zAIbcAKXAANnkAP/kAE7xAFr+AAAAAOn4ALIOAODnACcbAF/tAHojAOoPAGYmAP0xAHojABM2ACcbAL4iALIOAC0aAAAAAK0vAE7xAI9PANnkAENXAIbcAN8/AJrZAJQmAIbcAKIoANnkAEk/AE7xAEBIAAAAADkwALIOAPQKACcbACv7AHojAAUIAGYmAKMUAHojACQEACcbALbdALIOABzEAAAAACLLAE7xAIjfANnkABffAIbcACLDAJrZAP2oAIbcAO+tANnkACHLAE7xABjeAAAAADvTALIOAOW9ACcbAFbAAHojACvhAGYmAOwCAHojABcIACcbADX3ALIOAGXyAAAAANMMAE7xAK4yANnkADdBAIbcAFAxAJrZAPEfAIbcAB0qANnkANdIAE7x"
+
+const U8_WAV: String = "UklGRp4CAABXQVZFZm10IBAAAAABAAIAgD4AAAB9AAACAAgATElTVBoAAABJTkZPSVNGVA4AAABMYXZmNjAuMTYuMTAwAGRhdGFYAgAAgKaio6eblY6PgKZxyWTTXL5ZqFytZMZx0YC7jpibiaOXpqSjlJttjlKAWHFqZGhcSVktXC9kSXFagEyONJs1o1SmdKN4m2eOYoB9caNks1ylWZZcomTEcdeAyY6tm6ajuabMo7+bm46BgIdxmGSSXHBZTlxJZF1xZYBQjjCbKKNAplmjV5tAjjeAT3F1ZIRcd1lrXHtkonG7gLSOoJugo7ym16PSm7SOoYCsccJkv1yeWX1cd2SIcY2Ac45Nmz6jTqZgo1WbN44mgDdxVWRgXE5ZPlxNZHNxjYCIjnebfaOepr+jwpusjqGAtHHSZNdcvFmgXKBktHG7gKKOe5tro3emhKN1m0+ON4BAcVdkWVxAWShcMGRQcWWAXY5Jm06jcKaSo5ibh46BgJtxv2TMXLlZplytZMlx14DEjqKblqOlprOjo5t9jmKAZ3F4ZHRcVFk1XDRkTHFagEmOL5sto0mmaKNqm1iOUoBtcZRkpFyXWYlcmGS7cdGAxo6tm6ijvqbTo8mbpo6PgJVxp2SiXIBZXVxYZGpxcIBZjjabLKNBplejUps5ji6ARHFnZHZcaFlbXGtkknGtgKeOlZuXo7am0qPQm7aOpYCzcctkylyrWYtch2SYcZ2Ago5cm0yjWqZpo12bO44ogDZxUmRZXEZZM1xAZGRxfoB4jmebbaOPprGjtpuijpqAr3HPZNdcv1mmXKhkv3HIgLCOipt7o4imlKOEm12ORIBLcV9kX1xDWShcLWRLcV6AU449m0CjYaaCo4ibd45ygIxxsmTBXLFZn1yqZMhx"
+
+const F32_WAV: String = "UklGRsoJAABXQVZFZm10ICgAAAD+/wIAgD4AAAD0AQAIACAAFgAgAAMAAAADAAAAAAAQAIAAAKoAOJtxZmFjdAQAAAAsAQAATElTVBoAAABJTkZPSVNGVA4AAABMYXZmNjAuMTYuMTAwAGRhdGFgCQAAAAAAAACYmT4AnIo+AOiNPgAgnz4AOFk+AEgvPgAg6z0AIPM9AAAAAAB4mz4AIOu9AGASPwA4Wb4ACCc/AOiNvgB0+z4AmJm+AFyhPgDojb4AcLQ+ADhZvgCwDD8AIOu9AFwjPwAAAAAA+O4+ACDrPQDIQT4AOFk+AKCcPQDojT4AeDw+AJiZPgCEkj4A6I0+AOggPgA4WT4AgBa+ACDrPQCAtb4AAAAAAPievgAg670AACm+ADhZvgB4Pb4A6I2+ACTYvgCYmb4AjiW/AOiNvgAeIb8AOFm+AITYvgAg670AlJe+AAAAAAB8zb4AIOs9AEAWvwA4WT4AqBW/AOiNPgA8r74AmJk+AMC3vQDojT4AIGq9ADhZPgDoRb4AIOs9APBsvgAAAAAAgLG8ACDrvQDUjz4AOFm+ADjPPgDojb4AeJY+AJiZvgB4Mj4A6I2+AFSLPgA4Wb4AQAg/ACDrvQAsLz8AAAAAADITPwAg6z0AdLY+ADhZPgBQmD4A6I0+AKDnPgCYmT4ABhg/AOiNPgBs/T4AOFk+AAhYPgAg6z0AAFM8AAAAAADgYj0AIOu9AABBPgA4Wb4ACBU+AOiNvgCg/r0AmJm+APTHvgDojb4ATNi+ADhZvgD4ir4AIOu9AGhRvgAAAAAAtL6+ACDrPQAeH78AOFk+AIYuvwDojT4AfP++AJiZPgBQmr4A6I0+AIiivgA4WT4AJP2+ACDrPQCAEL8AAAAAAOTAvgAg670AQK+9ADhZvgCgGj0A6I2+AFCAvQCYmb4AGCW+AOiNvgCABL0AOFm+ACiJPgAg670AkO8+AAAAAAB40z4AIOs9AOCBPgA4WT4ApIM+AOiNPgB48z4AmJk+AAYuPwDojT4AIiQ/ADhZPgB80z4AIOs9AKCHPgAAAAAAFLM+ACDrvQA2BD8AOFm+AKj+PgDojb4AqHY+AJiZvgAAu7wA6I2+AHCBvQA4Wb4AsIw9ACDrvQCw2T0AAAAAADDNvQAg6z0AuMq+ADhZPgBuAr8A6I0+AEDFvgCYmT4AiH++AOiNPgB0qL4AOFk+AK4RvwAg6z0AMjO/AAAAAACuEb8AIOu9AHSovgA4Wb4AiH++AOiNvgBAxb4AmJm+AG4CvwDojb4AuMq+ADhZvgAwzb0AIOu9ALDZPQAAAAAAsIw9ACDrPQBwgb0AOFk+AAC7vADojT4AqHY+AJiZPgCo/j4A6I0+ADYEPwA4WT4AFLM+ACDrPQCghz4AAAAAAHzTPgAg670AIiQ/ADhZvgAGLj8A6I2+AHjzPgCYmb4ApIM+AOiNvgDggT4AOFm+AHjTPgAg670AkO8+AAAAAAAoiT4AIOs9AIAEvQA4WT4AGCW+AOiNPgBQgL0AmJk+AKAaPQDojT4AQK+9ADhZPgDkwL4AIOs9AIAQvwAAAAAAJP2+ACDrvQCIor4AOFm+AFCavgDojb4AfP++AJiZvgCGLr8A6I2+AB4fvwA4Wb4AtL6+ACDrvQBoUb4AAAAAAPiKvgAg6z0ATNi+ADhZPgD0x74A6I0+AKD+vQCYmT4ACBU+AOiNPgAAQT4AOFk+AOBiPQAg6z0AAFM8AAAAAAAIWD4AIOu9AGz9PgA4Wb4ABhg/AOiNvgCg5z4AmJm+AFCYPgDojb4AdLY+ADhZvgAyEz8AIOu9ACwvPwAAAAAAQAg/ACDrPQBUiz4AOFk+AHgyPgDojT4AeJY+AJiZPgA4zz4A6I0+ANSPPgA4WT4AgLG8ACDrPQDwbL4AAAAAAOhFvgAg670AIGq9ADhZvgDAt70A6I2+ADyvvgCYmb4AqBW/AOiNvgBAFr8AOFm+AHzNvgAg670AlJe+AAAAAACE2L4AIOs9AB4hvwA4WT4AjiW/AOiNPgAk2L4AmJk+AHg9vgDojT4AACm+ADhZPgD4nr4AIOs9AIC1vgAAAAAAgBa+ACDrvQDoID4AOFm+AISSPgDojb4AeDw+AJiZvgCgnD0A6I2+AMhBPgA4Wb4A+O4+ACDrvQBcIz8AAAAAALAMPwAg6z0AcLQ+ADhZPgBcoT4A6I0+AHT7PgCYmT4ACCc/AOiNPgBgEj8AOFk+AHibPgAg6z0AIPM9AAAAAABILz4AIOu9ACCfPgA4Wb4AnIo+AOiNvgAAAAAAmJm+AJyKvgDojb4AIJ++ADhZvgBIL74AIOu9ACDzvQAAAAAAeJu+ACDrPQBgEr8AOFk+AAgnvwDojT4AdPu+AJiZPgBcob4A6I0+AHC0vgA4WT4AsAy/ACDrPQBcI78AAAAAAPjuvgAg670AyEG+ADhZvgCgnL0A6I2+AHg8vgCYmb4AhJK+AOiNvgDoIL4AOFm+AIAWPgAg670AgLU+AAAAAAD4nj4AIOs9AAApPgA4WT4AeD0+AOiNPgAk2D4AmJk+AI4lPwDojT4AHiE/ADhZPgCE2D4AIOs9AJSXPgAAAAAAfM0+ACDrvQBAFj8AOFm+AKgVPwDojb4APK8+AJiZvgDAtz0A6I2+ACBqPQA4Wb4A6EU+ACDrvQDwbD4AAAAAAICxPAAg6z0A1I++ADhZPgA4z74A6I0+AHiWvgCYmT4AeDK+AOiNPgBUi74AOFk+AEAIvwAg6z0ALC+/AAAAAAAyE78AIOu9AHS2vgA4Wb4AUJi+AOiNvgCg574AmJm+AAYYvwDojb4AbP2+ADhZvgAIWL4AIOu9AABTvAAAAAAA4GK9ACDrPQAAQb4AOFk+AAgVvgDojT4AoP49AJiZPgD0xz4A6I0+AEzYPgA4WT4A+Io+ACDrPQBoUT4AAAAAALS+PgAg670AHh8/ADhZvgCGLj8A6I2+AHz/PgCYmb4AUJo+AOiNvgCIoj4AOFm+ACT9PgAg670AgBA/AAAAAADkwD4AIOs9AECvPQA4WT4AoBq9AOiNPgBQgD0AmJk+ABglPgDojT4AgAQ9ADhZPgAoib4AIOs9AJDvvgAAAAAAeNO+ACDrvQDggb4AOFm+AKSDvgDojb4AePO+AJiZvgAGLr8A6I2+ACIkvwA4Wb4AfNO+ACDrvQCgh74AAAAAABSzvgAg6z0ANgS/ADhZPgCo/r4A6I0+AKh2vgCYmT4AALs8AOiNPgBwgT0AOFk+ALCMvQAg6z0AsNm9AAAAAAAwzT0AIOu9ALjKPgA4Wb4AbgI/AOiNvgBAxT4AmJm+AIh/PgDojb4AdKg+ADhZvgCuET8AIOu9"
+
+const C8_FLAC: String = "ZkxhQ4AAACIEgASAAAF/AAF/A+gC8AAAASxjm1vokadiGuoiFuh6wGRR//h1GAABK1RMAAAipyfIFekPMibeSTDlm6qcauxai0GI7wJgLwAzUICiLTRxVmpQzSx/ZwkksVNC5YIY+EBjsWgYIpsqGW9/il+GzSmi14VRuwGdScHDK/CBjC7oVCyyxW6NJohqxfEKbqw5nbowQY2yDitLgpSSRLqgabCuJNlQpskhBTrWIEHSnBBmteUjBpco4W80RMibwdP+wYZPoGCMXZziB8NEYNSLEbo9vMgt/CGalBwVc2MMOPyB2JNSVWhK5dok2CM8TxRSj3KBGR5A50vgQigm4ZIsTCpaJSd0H04449CAgxGJmYjehsnDrLlm4q0VmFPzfACb9QRBCIpHm/UEQQiKR5v1BEEIikeb9QRBCIpHm/UEQQiKR5v1BEEIikeb9QRBCIpHm/UEQQiKR5v1BEEIikeb9QRBCIpHm/UEQQiKR5v1BEEIikeb9QRBCIpHm/UEQQiKR5v1BEEIikeb9QRBCIpHm/UEQQiKR5v1BEEIikeb9QRAMa4="
+
+const C24_FLAC: String = "ZkxhQ4AAACIEgASAAAG0AAG0A+gDcAAAASwmeGZsrYt6pQbkoZEGFdGe//h1HAABKwxPAQAAIqcnyBXpDzIm3kkwU4Tlm2GihsaDGtgcsWhdhQGKgJxgklvdFMJkUZQVIlZQu+rtykf4eIJX80eUpFAopdGOEESKv0F2zN6RTfr5aiNlDyFLJGiUK8Was7mXtuttofbJq04qin5zmaYFGrYwaIJbi0pj7c/VbdftVEq3TEFU+LPXpI4S9aBQklHOGuJrp6j8y7ONS6v1pZTooWtPDxpqUFizEOxYtAzveKiKbfMqv/96KNViikJMFDEJaJMeZjRKrbv9bXNoxp0ijpSleqFGEutPHNRosSxtOKk0TfYz+XfljKa8yHIb8Qee6k8WYTwEmZiN6GycOsgAA8U7k2dyG5ZmBvExkv4f4nt8dgSU/HoBMwhBESflUtuZhCCIk/KpbczCEERJ+VS25mEIIiT8qltzMIQREn5VLbmYQgiJPyqW3MwhBESflUtuZhCCIk/KpbczCEERJ+VS25mEIIiT8qltzMIQREn5VLbmYQgiJPyqW3MwhBESflUtuZhCCIk/KpbczCEERJ+VS25mEIIiT8qltzMIQREn5VLbmYQgiJPyqW3MwhCqKw=="
+
+fun bytesOf(text: String): Bytes = Bytes.fromBase64(text) ?? fail("bad base64")
+
+fun r(x: f64, k: f64): f64 = (x * k).round() / k
+
+fun worst(a: List<f32>, b: List<f32>): f64 {
+    var w = 0.0
+    for i in 0..<a.count {
+        w = max(w, (f64(a[i]) - f64(b[i])).abs())
+    }
+    return w
+}
+
+fun total(a: Audio): f64 {
+    var t = 0.0
+    for s in a.samples {
+        t += f64(s)
+    }
+    return r(t * 32768.0, 1.0)
+}
+
+fun main() {
+    let reference = decode(bytesOf(S16_WAV)).ok() ?? fail("s16")
+    print("${reference.rate} Hz, ${reference.channels} channels, ${reference.frames} frames, ${r(reference.seconds, 10000.0)} s")
+    print("sum ${total(reference)}")
+    for (name, text) in [("s24", S24_WAV), ("u8", U8_WAV), ("f32", F32_WAV), ("flac 16", C8_FLAC), ("flac 24", C24_FLAC)] {
+        match decode(bytesOf(text)) {
+            Ok(a) -> print("$name: ${a.rate} ${a.channels} ${a.frames} worst ${r(worst(a.samples, reference.samples) * 32768.0, 1000.0)}")
+            Err(e) -> print("$name: ${e.message}")
+        }
+    }
+    // Written and read back.
+    for (bits, float) in [(16, false), (24, false), (32, true)] {
+        let back = decode(encodeWav(reference, bits = bits, float = float)).ok() ?? fail("wav")
+        print("wav $bits float=$float: ${back.frames} worst ${worst(back.samples, reference.samples)}")
+    }
+    for bits in [16, 24] {
+        let bytes = encodeFlac(reference, bits = bits)
+        let back = decode(bytes).ok() ?? fail("flac")
+        print("flac $bits: ${back.frames} worst ${worst(back.samples, reference.samples)} smaller ${bytes.count < 1244}")
+    }
+    // Channels and tensors.
+    let left = reference.channel(0)
+    let mono = reference.mono()
+    print("left ${left.count} mono ${mono.channels} ${mono.frames} ${r(f64(mono.samples[10]), 100000.0)} = ${r((f64(left[10]) + f64(reference.channel(1)[10])) / 2.0, 100000.0)}")
+    let t = reference.toTensor()
+    print("tensor ${t.shape} ${Audio.fromTensor(t, 16000) == reference}")
+    print(decode(bytesOf("AAAAAAAA")))
+    // The short-time Fourier transform.
+    let s = stft(left, 64, 16)
+    print("stft [${s.bins}, ${s.frames}] ${r(f64(s.magnitude().sum().item()), 100.0)}")
+    let back = istft(s, length = left.count)
+    print("istft within 1e-5: ${worst(back, left) < 0.00001}")
+    let fb = melFilters(33, 16000, mels = 10)
+    print("mel filters ${fb.shape} ${r(f64(fb.sum().item()), 10000.0)}")
+    let mel = melSpectrogram(left, 16000, nFft = 64, hop = 32, mels = 10)
+    print("mel ${mel.shape}")
+    // A 440 Hz tone from 16 kHz to 44.1 kHz and to 8 kHz.
+    var tone: List<f32> = []
+    for i in 0..<1600 {
+        tone.add(f32(0.5 * (2.0 * 3.141592653589793 * 440.0 * f64(i) / 16000.0).sin()))
+    }
+    for to in [44100, 8000] {
+        let y = resampled(tone, 16000, to)
+        var err = 0.0
+        for i in 100..<y.count - 100 {
+            err = max(err, (f64(y[i]) - 0.5 * (2.0 * 3.141592653589793 * 440.0 * f64(i) / f64(to)).sin()).abs())
+        }
+        print("$to: ${y.count} samples, within 1e-3: ${err < 0.001}")
+    }
+    let down = resample(reference, 8000)
+    print("resampled ${down.rate} ${down.channels} ${down.frames}")
+}
