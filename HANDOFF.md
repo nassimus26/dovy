@@ -1444,8 +1444,19 @@ that compares their dumps.
    the damaged rows/box (`Image.bgraRows`); its tests need Xvfb plus
    libdbus-1-dev, libwayland-dev, libxkbcommon-dev and libxtst-dev
    (apt), run as `DISPLAY=:97 dovy test --jobs 1` after `Xvfb :97 &`.
-   Next in the peer's order: rest of the renderer (glyph atlas, shaping;
-   GPU needs hardware), shells, row 6, then the web row.
+   libxi-dev too since the shells report device facts.
+   Responsive 94%: the shells set `Device` at open (`facts`,
+   `pointersOf` over XInput 2 `XIQueryDevice` on X11, the seat's
+   capability bits on Wayland, `GetSystemMetrics(SM_DIGITIZER /
+   SM_MOUSEPRESENT)` and HKCU Accessibility `TextScaleFactor` on
+   Windows). Windows: `dovy test --target windows-x64-gnu --no-run`
+   builds (dovy with `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu` in its
+   own `CARGO_TARGET_DIR`, apt gcc-mingw-w64-x86-64), but Wine 9 from apt
+   aborts in this container on any exe, a C hello included ("free():
+   invalid pointer"), so its new test is unrun. A device plugged in while
+   the window is open is not seen yet (XI hierarchy events, WM_POINTER).
+   Next in the peer's order: rest of the renderer (shaping; GPU needs
+   hardware), shells, row 6, then the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
