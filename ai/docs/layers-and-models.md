@@ -8,18 +8,39 @@ The `ml` package gives the building blocks of a model, on the CPU today: layers 
 |---|---|---|
 | `Linear(inputs, outputs, seed)` | `[..., inputs]` | Weight `[outputs, inputs]` as in PyTorch, He initialisation |
 | `Conv2d(channels, filters, kernel, stride, padding, seed)` | `[batch, channels, height, width]` | im2col onto the matrix product |
-| `BatchNorm2d(channels)` | `[batch, channels, h, w]` | Running statistics kept as buffers |
+| `Conv1d(channels, filters, kernel, stride, padding, seed)` | `[batch, channels, length]` | |
+| `ConvTranspose2d(channels, filters, kernel, stride, padding, seed)` | `[batch, channels, height, width]` | Upsampling convolution |
+| `BatchNorm2d(channels)` | `[batch, channels, h, w]` | Running statistics kept as buffers; `SyncBatchNorm2d` shares them across data-parallel replicas |
+| `GroupNorm(groups, channels)` | `[batch, channels, ...]` | |
+| `PixelShuffle(factor)` | `[batch, channels, h, w]` | |
 | `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool`, `Flatten` | `[batch, channels, h, w]` | |
 | `LayerNorm(size)` | `[..., size]` | |
 | `Embedding(count, size, seed)` | indices | |
 | `PositionalEmbedding(positions, size, seed)` | `[batch, positions, size]` | |
 | `MultiHeadAttention(size, heads, causal, seed)` | `[batch, positions, size]` | Batch first, separate query, key and value projections; causal by default |
 | `Dropout(rate, seed)` | any | Off after `train(false)` |
-| `ReLU`, `Tanh`, `GELU`, `Sigmoid` | any | |
+| `ReLU`, `Tanh`, `GELU`, `SiLU`, `Sigmoid` | any | |
 | `Residual(layer)` | any | Adds its input to the layer's output |
 | `Sequential([...])` | | Chains layers |
+| `GRU(inputs, hidden, layers, seed)`, `LSTM(...)` | `[batch, positions, inputs]` | Batch first, PyTorch's gate order; `GRUCell` and `LSTMCell` for one step |
+| `TransformerEncoderLayer`, `TransformerDecoderLayer` | `[batch, positions, size]` | As in PyTorch |
+| `ColumnLinear`, `RowLinear`, `ShardedAttention` | | Tensor and sequence parallel versions, for training across GPUs and machines |
 
 Every layer implements the `Layer` trait: `forward`, `backward`, `named` (its parameters under PyTorch's names), `buffers`, `parameters` and `train(on)`; layers with matrix products also take `autocast(precision)`.
+
+### Coming next: the rest of PyTorch's layers
+
+The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: `Conv3d`, dilated, grouped and depthwise convolutions, `Upsample` and `interpolate`, adaptive pooling, `BatchNorm1d`, `InstanceNorm`, `RMSNorm`, the remaining activations (`LeakyReLU`, `ELU`, `Mish`, `Softplus`, `Softmax`, `SwiGLU` and others), a fused `scaledDotProductAttention` with grouped-query attention, rotary positions and a key-value cache, mixture of experts, `RNN` and packed sequences, `EmbeddingBag`, the remaining losses (`l1`, `smoothL1`, `nll`, `kl`, `ctc`, the margin losses, focal and dice), `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
+
+## Running on every device, and using what one device does best
+
+Every layer runs on the CPU, CUDA, ROCm, Metal, Vulkan and WebGPU from the same code. Where a platform has a faster implementation (cuDNN and FlashAttention-style kernels on NVIDIA, MPSGraph on Apple, MIOpen on AMD) the layer uses it automatically. Your own code can also use one platform's features directly (planned, spec 27.7, *Backend-specific operations*):
+
+- `gpu.cuda`, `gpu.rocm`, `gpu.metal`, `gpu.vulkan` expose what only that backend has: tensor-core instructions, TMA, cuBLASLt epilogues, NCCL; `simdgroup_matrix`, MPSGraph and the Neural Engine; cooperative matrices.
+- `dev.has(Feature.Fp8)`, `dev.cuda?.computeCapability` tell what the device supports.
+- `@Kernel(variantOf = matmul, on = Cuda, minCapability = sm_90)` gives a kernel a faster version for one platform; the portable one runs everywhere else, and tests compare them.
+- `@Op` declares your own tensor operation with its derivative and one implementation per backend, as `torch.library` and CUDA extensions do, with no C++.
+- Existing `.cubin`, `.ptx` and `.metallib` files, and CUDA C++ or Metal sources, load and build from `dovy.toml`.
 
 ## Losses
 
