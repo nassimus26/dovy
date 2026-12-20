@@ -43,9 +43,13 @@ pub enum Stat {
     HeldLong,
     /// A carrier that went to sleep without spinning: enough others spun.
     SpinSkipped,
+    /// A spin that found nothing to run in its whole budget, and its time.
+    SpinMissed,
+    /// A look at the sockets by a spinning carrier (a system call).
+    SpinPoll,
 }
 
-const NAMES: [&str; 13] = [
+const NAMES: [&str; 15] = [
     "lock waits",
     "idle",
     "spins",
@@ -59,10 +63,12 @@ const NAMES: [&str; 13] = [
     "lock holds",
     "lock holds over 100 us",
     "spins skipped",
+    "spins that found nothing",
+    "socket polls while spinning",
 ];
 
-static COUNTS: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
-static NANOS: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
+static COUNTS: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
+static NANOS: [AtomicU64; 15] = [const { AtomicU64::new(0) }; 15];
 
 pub fn init() {
     ON.store(crate::sys::env_set(b"DOVY_RUNTIME_STATS\0"), Ordering::Relaxed);

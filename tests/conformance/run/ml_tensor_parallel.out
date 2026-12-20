@@ -1,0 +1,6 @@
+same as the twin with Linear layers: true
+learns: true
+the step with the lost node was taken again: true
+shards moved to their copies after the loss: 1
+shards on distinct nodes now: true
+joined shards equal the twin's parameters: true

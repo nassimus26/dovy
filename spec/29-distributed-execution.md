@@ -391,6 +391,9 @@ Training across machines:
 - `ml.cluster.SyncBatchNorm2d` normalizes by the statistics of the whole batch: the workers of a step exchange their partial sums node to node in the forward and the backward pass, so a step matches one model with `BatchNorm2d` on the whole batch, running statistics included. Outside such a step it is `BatchNorm2d`. Because the shares meet, a node lost in any phase makes the whole step run again on the nodes left.
 - `trainer.stepLoaded(batch, rows)` has the workers load their own rows: each job names its rows (`job.rows`), and the block passes a named loading function to `runJob(model, job, loss, data = load)`, so no row crosses machines from the caller.
 - `trainer.onPhase` is called between the phases of a step (`"reduce"`, `"apply"`), where tests of a simulated cluster lose nodes.
+- `ml.cluster.TensorParallel` splits a model between shards, Megatron-style: `ColumnLinear` gives each shard some of a layer's outputs, `RowLinear` some of its inputs, and the shards sum the partial outputs forward and the partial input gradients backward, node to node. Both start from the weights `Linear` with the same seed has, so the model trains step by step as its twin with `Linear` layers; `trainer.state()` joins the shards.
+- `ml.cluster.PipelineParallel` keeps one stage of a model on each node and sends each batch through in micro-batches, GPipe-style: activations go to the next stage's node, gradients back, and each stage steps with its gradients summed over the micro-batches, as the whole model would.
+- Both keep each part's parameters and optimizer state on its node, step it there with an optimizer built from a recipe (`ml.cluster.sgd`, `adam`), and copy the new state to a backup node. A node lost during a step marks the attempt failed on every node, which wakes the parts waiting on it; the step runs again with the lost node's parts on their copies' nodes.
 
 Sharded tensors (`on.mesh(nodes, perNode)`):
 

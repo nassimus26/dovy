@@ -31,8 +31,18 @@ internal shared class SyncPoint(
     internal let share: Int,
     internal let nodes: List<Node>,
     internal let weight: f32,
+    internal let tensorParallel: Bool = false,
 ) {
     var calls = 0
+    var axes: List<(List<Int>, Int)> = []
+
+    // A tensor-parallel layer's parameter of shape `shape`, split along
+    // `axis` (-1: whole on every shard), in the order they are made.
+    internal fun register(shape: List<Int>, axis: Int) {
+        axes.add((shape, axis))
+    }
+
+    internal fun registered(): List<(List<Int>, Int)> = axes
 
     // The number of the next exchange: every worker makes them in the
     // same order, so the numbers match.
@@ -40,6 +50,20 @@ internal shared class SyncPoint(
         calls += 1
         return calls
     }
+}
+
+// The mark that attempt `attempt` at step `version` of `run` failed on
+// some node, which wakes every wait of the attempt on this node.
+internal fun failKey(me: Cluster, run: String, version: Int, attempt: Int): String = "${me.node.id}|${run}|${version}|failed|${attempt}"
+
+// The attempt of an exchange tag `syncA.N`.
+fun attemptOf(tag: String): Int = tag.drop(4).split(".")[0].toInt() ?? 0
+
+// On a node: marks attempt `attempt` at step `version` of `run` failed.
+internal fun markFailed(run: String, version: Int, attempt: Int): Int {
+    let me = cluster.here() ?? fail("a mark is kept on a node")
+    runs.mark(failKey(me, run, version, attempt))
+    return 0
 }
 
 internal lazy let syncKey: ContextKey<SyncPoint> = ContextKey<SyncPoint>()
@@ -89,7 +113,9 @@ fun syncFrom(me: Cluster, node: Node, run: String, version: Int, tag: String, sh
 fun syncHere(run: String, version: Int, tag: String, share: Int): List<f32> {
     let me = cluster.here() ?? fail("a share is kept on a node")
     let key = slotOf(me, run, version, tag, share)
-    return timeout(Duration(60000000000)) { runs.whenPut(key) } ?? []
+    let failed = failKey(me, run, version, attemptOf(tag))
+    let got = timeout(Duration(60000000000)) { runs.whenPutOr(key, failed) ?? [] }
+    return got ?? []
 }
 
 // Batch normalization over `[batch, channels, height, width]` with the
