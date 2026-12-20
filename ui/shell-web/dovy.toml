@@ -1,0 +1,15 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI on the web (roadmap 5.5, chapter 30.7): the page's host script
+# (one canvas and the semantic DOM layer over it), the messages between
+# the page and the program, prerendering, and a server that runs one
+# window per tab over a WebSocket until the program runs in the page as
+# WebAssembly.
+[package]
+name = "uiweb"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }

@@ -7,7 +7,7 @@
 // is drawn by the reference rasterizer and put on the screen. The GPU
 // renderer comes next (design 11).
 
-import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, FrameWork}
+import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer}
 import os
 import time.{Instant}
 
@@ -60,6 +60,8 @@ pub class AppWindow(internal var ui: Window) {
     pub var open: Bool = true
     /// How many frames were put on the screen.
     pub var presented: Int = 0
+    /// When frames run: on the display's grid, none while nothing changes.
+    pub let pacer: FramePacer = FramePacer()
 
     /// The window's content, for queries and handles (30.10).
     pub get window: Window = ui
@@ -74,9 +76,11 @@ pub class AppWindow(internal var ui: Window) {
         let way = wl
         if way != null {
             way.pump()
-            if open {
+            let now = Instant.now()
+            if open and pacer.due(now) {
                 self.tick()
                 way.present(false)
+                pacer.ranAt(now)
             }
             return open
         }
@@ -90,9 +94,11 @@ pub class AppWindow(internal var ui: Window) {
                 self.handle(event ?? fail("no event buffer"))
             }
         }
-        if open {
+        let now = Instant.now()
+        if open and pacer.due(now) {
             self.tick()
             self.present(false)
+            pacer.ranAt(now)
         }
         return open
     }
@@ -114,12 +120,26 @@ pub class AppWindow(internal var ui: Window) {
         }
     }
 
-    /// Runs until the window is closed, a frame at most every 8 ms.
+    /// Runs until the window is closed: input looked at every few
+    /// milliseconds, frames on the display's grid (`pacer`).
     pub fun run() {
         while self.pump() {
-            sleep(8ms)
+            sleep(pacer.wait(ui, Instant.now()))
         }
         self.close()
+    }
+
+    /// Runs as `run` does for `d`, then returns whether the window is
+    /// still open; for tests and programs with their own loop.
+    pub fun runFor(d: Duration): Bool {
+        let end = Instant.now() + d
+        while Instant.now() < end {
+            if not self.pump() {
+                return false
+            }
+            sleep(pacer.wait(ui, Instant.now()))
+        }
+        return open
     }
 
     /// Closes the window and its connection.
@@ -372,6 +392,71 @@ internal fun waylandScale(): f32 {
     return 1
 }
 
+// The size text is drawn at against the dp grid (30.4): `DOVY_UI_TEXT_SCALE`,
+// then `GDK_DPI_SCALE` (the text size GTK desktops set), else 1.
+internal fun textScaleOf(): f32 {
+    for name in ["DOVY_UI_TEXT_SCALE", "GDK_DPI_SCALE"] {
+        let v = os.env(name)?.toFloat()
+        if v != null and v >= 0.5 and v <= 3 {
+            return f32(v)
+        }
+    }
+    return 1
+}
+
+// The pointers a display has: a touch screen, and a mouse or touchpad.
+internal value Pointers(touch: Bool, mouse: Bool)
+
+// The device facts the shell reports (30.4) from the pointers it found:
+// touch when there is a touch screen and no mouse, hover with a mouse.
+internal fun facts(ui: Window, p: Pointers): Device = Device(
+    width = ui.width,
+    height = ui.height,
+    pointer = if p.touch and not p.mouse then PointerKind.Touch else PointerKind.Mouse,
+    hover = p.mouse or not p.touch,
+    textScale = textScaleOf(),
+)
+
+// The pointers of X display `d`, from XInput 2: a slave pointer with a
+// direct-touch class is a touch screen, any other but XTest's is a mouse.
+// Without XInput 2 the display has a mouse.
+internal fun pointersOf(d: Ptr<Unit>?): Pointers {
+    var touch = false
+    var mouse = false
+    unsafe {
+        let count = calloc(1, 8)
+        let info = XIQueryDevice(d, 0, count)
+        let n = Int((count ?? fail("out of memory")).cast<c.Int>().read())
+        free(count)
+        if info == null {
+            return Pointers(false, true)
+        }
+        let base = info
+        for i in 0..<n {
+            let dev = base.offset(i * 40)
+            if Int(dev.offset(16).cast<c.Int>().read()) != XI_SLAVE_POINTER {
+                continue
+            }
+            let name = String.fromC(dev.offset(8).cast<Ptr<u8>>().read())
+            var direct = false
+            let classes = dev.offset(32).cast<Ptr<u8>>().read()
+            for k in 0..<Int(dev.offset(28).cast<c.Int>().read()) {
+                let cls = classes.offset(k * 8).cast<Ptr<u8>>().read()
+                if Int(cls.cast<c.Int>().read()) == XI_TOUCH_CLASS and Int(cls.offset(8).cast<c.Int>().read()) == XI_DIRECT_TOUCH {
+                    direct = true
+                }
+            }
+            if direct {
+                touch = true
+            } else if not name.contains("XTEST") {
+                mouse = true
+            }
+        }
+        XIFreeDeviceInfo(info)
+    }
+    return Pointers(touch, mouse or not touch)
+}
+
 // Pixels per dp on display `d`: `DOVY_UI_SCALE`, then `GDK_SCALE`, then
 // the `Xft.dpi` resource desktops set (96 dpi is 1), else 1.
 internal fun scaleOf(d: Ptr<Unit>?): f32 {
@@ -493,6 +578,7 @@ pub fun openWindow(
         XMapWindow(d, app.xid)
         XSync(d, 0)
     }
+    ui.setDevice(facts(ui, pointersOf(app.display)))
     let cb = XClipboard(app)
     app.clip = cb
     ui.clipboard = cb

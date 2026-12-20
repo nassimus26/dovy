@@ -7,7 +7,7 @@
 // --socket=wayland-dovy`, then `WAYLAND_DISPLAY=wayland-dovy`). Without a
 // display they say so and pass.
 
-import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View}
+import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text}
 import os
 import fs
 
@@ -102,7 +102,8 @@ test "after a change only the damaged box is sent, and the screen still matches"
     d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
     assert(until(app) { shown.n == 1 })
     d.close()
-    assert(app.window.partialFrames > before)
+    // The change is put on the screen at the next frame's slot.
+    assert(until(app) { app.window.partialFrames > before })
     let seen = app.screenshot()
     // The frame kept, which ui/core checks against whole frames.
     let whole = app.window.drawn().rgba()
@@ -354,4 +355,82 @@ test "a screen reader finds the window's elements through AT-SPI and presses the
     app.close()
     _ = reg.kill()
     os.run("kill", [pid]).ok()
+}
+
+test "a touch screen without a mouse makes the device facts touch, with larger targets" {
+    let w = Window("facts", { Counter(Clicks()) })
+    w.width = 360
+    w.height = 640
+    let touch = facts(w, Pointers(true, false))
+    assert(touch.touch)
+    assert(not touch.hover)
+    assert(touch.minTarget == 48)
+    assert(touch.width == 360 and touch.height == 640)
+    // A laptop with a touch screen and a touchpad keeps the mouse's facts.
+    let both = facts(w, Pointers(true, true))
+    assert(not both.touch)
+    assert(both.hover)
+    assert(facts(w, Pointers(false, true)).minTarget == 24)
+    assert(both.textScale == textScaleOf())
+}
+
+@Serial
+test "the X window reports its pointers and text size as device facts" {
+    let app = openWindow("device", 400, 300, backend = Backend.X11) { Counter(Clicks()) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let d = app.window.deviceFacts
+    // Xvfb has a mouse and no touch screen.
+    assert(d.pointer == PointerKind.Mouse)
+    assert(d.hover)
+    assert(d.width == 400 and d.height == 300)
+    assert(d.textScale == textScaleOf())
+    assert(pointersOf(app.display).mouse)
+    app.close()
+}
+
+@View
+fun Sliding(open: State<Bool>) {
+    let w = animate(if open.value then f32(280) else f32(0), Motion.Tween(3s, Easing.Linear))
+    Box(modifier = Modifier.width(Dp(w)) + Modifier.height(Dp(40)) + Modifier.background(Color(30, 90, 200, 255))) {}
+}
+
+@Serial
+test "while an animation runs, frames come on the display's grid, not as fast as the loop spins" {
+    var cell: State<Bool>? = null
+    let app = openWindow("pacing", 300, 100, backend = Backend.X11) {
+        let open = state(false)
+        cell = open
+        Sliding(open)
+    }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    (cell ?? fail("no state")).value = true
+    let before = app.presented
+    assert(app.runFor(1s))
+    let frames = app.presented - before
+    print("frames in a second: $frames at ${app.pacer.interval}")
+    // 60 a second, give or take the machine's load.
+    assert(frames >= 40 and frames <= 64)
+    assert(app.window.moving)
+    app.close()
+}
+
+@Serial
+test "a still window puts no frame on the screen" {
+    let app = openWindow("still", 300, 100, backend = Backend.X11) { Text("still") }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    assert(app.runFor(200ms))
+    let before = app.presented
+    assert(app.runFor(1s))
+    assert(app.presented == before)
+    assert(not app.window.moving)
+    app.close()
 }

@@ -263,9 +263,12 @@ ada is 36
 dovy test --coverage        # also writes lcov.info
 dovy fmt                    # formats every file in the one style</code></pre></div>
 <h2 id="8-dependencies">8. Dependencies</h2>
-<p>Dependencies come from Git repositories with semver tags, or from a local path, and are pinned in <code>dovy.lock</code>:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add github.com/acme/orm@0.9
+<p>Dependencies come from the package registry, from Git repositories with semver tags, or from a local path, and are pinned in <code>dovy.lock</code>:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy search driver          # finds packages in the registry
+dovy add postgres           # writes postgres = "0.1" into dovy.toml
+dovy add github.com/acme/orm@0.9
 dovy tree</code></pre></div>
+<p>The registry's packages are listed on <a href="https://nassimus26.github.io/dovy-index/">its search page</a>. The standard library (<code>json</code>, <code>http</code>, <code>metrics</code>, <code>image</code> and the rest) comes with Dovy and needs no dependency.</p>
 <p>See the <a href="../tutorials/10-dependencies.html">dependencies tutorial</a> and the <a href="06-the-dovy-command.html">dovy command reference</a>.</p>
 <h2 id="next">Next</h2>
 <ul>

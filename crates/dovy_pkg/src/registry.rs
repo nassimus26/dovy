@@ -24,7 +24,7 @@ pub const DEFAULT_NAME: &str = "dovy";
 
 /// The repository of the default registry's index. `DOVY_REGISTRY`
 /// replaces it.
-pub const DEFAULT_INDEX: &str = "https://github.com/dovy-lang/index";
+pub const DEFAULT_INDEX: &str = "https://github.com/nassimus26/dovy-index";
 
 /// The branch of an index that is read.
 pub const BRANCH: &str = "main";

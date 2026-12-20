@@ -391,3 +391,48 @@ internal const MOUSEEVENTF_LEFTUP: u32 = 0x0004
 internal const KEYEVENTF_KEYUP: u32 = 0x0002
 @When(os = "windows")
 internal const KEYEVENTF_UNICODE: u32 = 0x0004
+
+// The system's facts: the mouse, touch screens (30.4).
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetSystemMetrics(index: c.Int): c.Int
+
+// A registry value; `key` is a predefined key's number, as `HKEY` is a
+// pointer-sized handle.
+@When(os = "windows")
+@Foreign
+internal unsafe fun RegGetValueW(
+    key: u64,
+    subkey: Ptr<u16>?,
+    value: Ptr<u16>?,
+    flags: u32,
+    kind: Ptr<u8>?,
+    data: Ptr<u8>?,
+    size: Ptr<u8>?,
+): c.Int
+
+internal const SM_MOUSEPRESENT: c.Int = 19
+internal const SM_DIGITIZER: c.Int = 94
+internal const NID_INTEGRATED_TOUCH: Int = 0x01
+internal const NID_EXTERNAL_TOUCH: Int = 0x02
+internal const NID_READY: Int = 0x80
+internal const HKEY_CURRENT_USER: u64 = 0x80000001
+internal const RRF_RT_REG_DWORD: u32 = 0x10
+
+// Writing and removing a registry value, for the shell's tests.
+@When(os = "windows")
+@Foreign
+internal unsafe fun RegSetKeyValueW(key: u64, subkey: Ptr<u16>?, value: Ptr<u16>?, kind: u32, data: Ptr<u8>?, size: u32): c.Int
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun RegDeleteKeyValueW(key: u64, subkey: Ptr<u16>?, value: Ptr<u16>?): c.Int
+
+internal const REG_DWORD: u32 = 4
+
+// The display's current mode, for its refresh rate.
+@When(os = "windows")
+@Foreign
+internal unsafe fun EnumDisplaySettingsW(device: Ptr<u16>?, mode: u32, out: Ptr<u8>?): c.Int
+
+internal const ENUM_CURRENT_SETTINGS: u32 = 0xFFFFFFFF

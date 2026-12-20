@@ -1444,8 +1444,66 @@ that compares their dumps.
    the damaged rows/box (`Image.bgraRows`); its tests need Xvfb plus
    libdbus-1-dev, libwayland-dev, libxkbcommon-dev and libxtst-dev
    (apt), run as `DISPLAY=:97 dovy test --jobs 1` after `Xvfb :97 &`.
-   Next in the peer's order: rest of the renderer (glyph atlas, shaping;
-   GPU needs hardware), shells, row 6, then the web row.
+   libxi-dev too since the shells report device facts.
+   Responsive 94%: the shells set `Device` at open (`facts`,
+   `pointersOf` over XInput 2 `XIQueryDevice` on X11, the seat's
+   capability bits on Wayland, `GetSystemMetrics(SM_DIGITIZER /
+   SM_MOUSEPRESENT)` and HKCU Accessibility `TextScaleFactor` on
+   Windows). Windows: `dovy test --target windows-x64-gnu --no-run`
+   builds (dovy with `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu` in its
+   own `CARGO_TARGET_DIR`, apt gcc-mingw-w64-x86-64), but Wine 9 from apt
+   aborts in this container on any exe, a C hello included ("free():
+   invalid pointer"), so its new test is unrun. A device plugged in while
+   the window is open is not seen yet (XI hierarchy events, WM_POINTER).
+   Renderer 48%: shaping (ui/core/src/shape.dovy): `shape(text, weight)`
+   gives `Shaped(face, glyph, kern, advance, blank)` left to right and is
+   the one path of `textWidth`, `Image.glyphs` and `glyphQuadsOf`; text
+   with no RTL/Arabic character takes the old per-character loop, so
+   Latin pixels and goldens are unchanged. RTL lines: `bidiLevels`
+   (UAX #9 subset) + `visualOrder` (L2) + `mirrored`; Arabic:
+   `joiningOf` forms through `Font.substitute(g, "init"|"medi"|"fina"|
+   "isol")` and `Font.ligature(glyphs, at, "rlig"|"liga")` (ttf.dovy,
+   GSUB types 1, 4 and 7). Tests use fonts/test/DejaVuSans-ArabicHebrew.ttf
+   (pyftsubset of DejaVu Sans, licence beside it). Left: GPOS mark
+   positioning, carets/selection/hit-testing in RTL text (editing.dovy
+   still measures logical prefixes), the paragraph direction from
+   `Window.rtl` rather than the first strong letter, other complex
+   scripts (Indic needs reordering GSUB).
+   Row 6 72%: the inspector (ui/core/src/inspector.dovy; `Window.inspect`,
+   `inspectAt`, `highlight`, `inspectJson`, `inspecting`, `onInspect`,
+   `inspectedNode` on the class; pick mode runs first in
+   `dispatchInside`). Left: the IDE side (plugins showing previews and
+   the tree; a `dovy preview`/`dovy inspect` command would be the bridge),
+   live reload, the performance targets.
+   Web row 35% (ui/shell-web, package `uiweb`): `host.js` (embedded,
+   served at /dovy-ui/host.js) draws frames (32-byte LE header + RGBA of
+   the box) and keeps the semantic DOM layer from JSON `dom` messages
+   (`DomDiff`: put/del ops, `order`, `focus`, `title`); page -> program
+   JSON: down/move/up/wheel/key/text/compose/resize(w,h,dpr,touch,hover)/
+   activate/focus. `domNodes(window)` maps `Window.inspect()` by role.
+   `startWeb(title, port = 0, hashFrames)` returns `WebHost` (a plain
+   class: a shared class method may not call `Listening.close`, which can
+   park); the server runs on the host's own `TaskScope`, and `stop()`
+   closes the listener, waits for `serve` to return (channel `done`),
+   then closes the scope: closing the scope while `serve` still runs
+   deadlocks (runtime cancel of nested tasks), and `_ = async {...}` is
+   awaited at the end of its block, so it cannot detach a server. In
+   tests, run a child process in `async` and keep the test fiber turning
+   (as the AT-SPI test does). web_test's browser test needs node with
+   playwright (present in the cloud image), else it skips. Left: the
+   program as WebAssembly in the page (Phase 7 targets; no wasm32
+   codegen exists yet, only target names in targets.rs), WebGPU, the
+   1.5 MB budget; the DOM layer's scroll containers as one element moved
+   by a transform (spec 30.7) are not done (every node is placed flat).
+   Renderer 52%: frame pacing (ui/core/src/pacing.dovy `FramePacer`,
+   `Window.moving`); the shells' `pump()` now runs tick + present only
+   when the pacer's slot is due, so a test must wait for the frame
+   (`until(app) { ... }`) rather than assume the pump that took the input
+   drew it; `AppWindow.runFor(d)` runs the paced loop for a while. The
+   runtime has no wait on a file descriptor, so input is still polled
+   (4 ms steps).
+   Next in the peer's order: rest of the renderer (GPU needs hardware),
+   shells, then the WebAssembly side of the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -2452,6 +2510,25 @@ that compares their dumps.
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
 
 ## Releases and packages
+
+State on 2026-12-20 19:30 UTC: **the package registry is live.** Index
+`github.com/nassimus26/dovy-index` (public, from `registry/index-template`;
+its `check` and `pages` workflows pass; search page
+https://nassimus26.github.io/dovy-index/). It is the compiled-in default from
+main 56dd6c51 on (`DEFAULT_INDEX` in crates/dovy_pkg/src/registry.rs and
+compiler/src/driver/registry.dovy); a `dovy-lang` organization can take it
+over later by transfer (GitHub redirects). First entries, all 0.1.0, tagged
+`<dir>/v0.1.0` on 56dd6c51 of this repo: ui, postgres, mysql, sqlite, mongo,
+migrate, kafka, xgboost, lightgbm, onnxruntime, keystore_java (`dovycache`
+waits: path dependency on dovylua). To publish a new version of one: bump its
+`dovy.toml`, merge, tag `<dir>/vX.Y.Z`, push the tag, then from its folder
+`dovy publish --index <clone of dovy-index>`, `python3 tools/index.py check`,
+commit and push the index. Checked from an empty project: `dovy search`,
+`dovy add migrate` and `dovy add postgres` resolve and lock; building needs a
+toolchain from main (std/sql members added after 0.3.0). **Version 0.4.0 is
+bumped on main (96c700ac); `gh release create v0.4.0` was refused by the
+Mac's auto mode and is left to the owner**; notes as in the release flow
+below. After it: dispatch bump.yml and publish.yml as for 0.3.0.
 
 State on 2026-12-18 15:00 UTC: **v0.3.0** created (target 16dd099a, from the
 Mac). Its first release.yml run failed in both `musl` jobs: the smoke test ran

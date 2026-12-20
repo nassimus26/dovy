@@ -37,6 +37,7 @@ One tool for everything is **Locked**. The details are **Locked** as well.
 | `dovy sbom` / `sign` / `verify` | Print the bill of materials of a binary; sign an output with its bill of materials and provenance, and check them (18.12) |
 | `dovy blame` | Show the original source line of a migrated declaration; [16.8](16-migration.md#168-source-maps) |
 | `dovy profile` | Run under the CPU, memory, lock or task profiler, or attach to a running program; [20.9](20-debugging.md#209-profiling) |
+| `dovy monitor` | Watch a running program live: memory, CPU, fibers, scheduler, heap snapshots and the profilers, in the terminal or a web page; [20.10](20-debugging.md#2010-runtime-metrics-and-monitoring) |
 | `dovy debug core <file>` | Open a core file with fibers and readable values; [20.7](20-debugging.md#207-post-mortem) |
 | `dovy cluster check` / `status` | Prove two builds can run side by side in a rolling upgrade; inspect a running cluster ([23.10](23-targets-and-execution.md#2310-clusters)) |
 | `dovy lsp` / `dovy dap` | Language server and debug adapter, started by editors |

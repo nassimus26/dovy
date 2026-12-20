@@ -7,7 +7,7 @@
 // `SetDIBitsToDevice`. Direct3D comes with the GPU renderer (design 11).
 
 @When(os = "windows")
-import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot}
+import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, FramePacer, refreshInterval, refreshRate}
 @When(os = "windows")
 import os
 @When(os = "windows")
@@ -134,6 +134,9 @@ pub class AppWindow(internal var ui: Window) {
     pub var open: Bool = true
     /// How many frames were put on the screen.
     pub var presented: Int = 0
+    /// When frames run: on the display's grid (its refresh rate), none
+    /// while nothing changes.
+    pub let pacer: FramePacer = FramePacer(refreshInterval(refreshRate(displayHz())))
 
     /// The window's content, for queries and handles (30.10).
     pub get window: Window = ui
@@ -158,8 +161,9 @@ pub class AppWindow(internal var ui: Window) {
                 self.handle(m)
             }
         }
-        if open {
-            let now = Instant.now()
+        let now = Instant.now()
+        if open and pacer.due(now) {
+            pacer.ranAt(now)
             let step = now - lastTick
             lastTick = now
             ui.tick(if step > 100ms then 100ms else step)
@@ -177,7 +181,7 @@ pub class AppWindow(internal var ui: Window) {
     /// Runs until the window is closed, a frame at most every 8 ms.
     pub fun run() {
         while self.pump() {
-            sleep(8ms)
+            sleep(pacer.wait(ui, Instant.now()))
         }
         self.close()
     }
@@ -423,6 +427,17 @@ internal fun keyOf(vk: Int): Key? = match vk {
     else -> null
 }
 
+// The display's refresh rate, from its current mode (`DEVMODEW`'s
+// `dmDisplayFrequency`), or 0.
+@When(os = "windows")
+internal fun displayHz(): f64 = unsafe {
+    let mode = calloc(1, 220) ?? fail("out of memory")
+    putI32(mode, 68, 220)
+    let hz = if Int(EnumDisplaySettingsW(null, ENUM_CURRENT_SETTINGS, mode)) != 0 then Int(i32At(mode, 184)) else 0
+    free(mode)
+    f64(if hz > 1 then hz else 0)
+}
+
 // Quarter steps of 96 dpi, as Windows offers them (100%, 125%, 150%...).
 @When(os = "windows")
 internal fun quarter(dpi: f64): f32 {
@@ -445,6 +460,51 @@ internal fun scaleOfScreen(): f32 {
         ReleaseDC(null, dc)
         quarter(f64(dpi))
     }
+}
+
+// The size text is drawn at against the dp grid (30.4): `DOVY_UI_TEXT_SCALE`,
+// else Windows' "Make text bigger" (Accessibility, `TextScaleFactor`, in
+// percent), else 1.
+@When(os = "windows")
+internal fun textScaleOf(): f32 {
+    let v = os.env("DOVY_UI_TEXT_SCALE")?.toFloat()
+    if v != null and v >= 0.5 and v <= 3 {
+        return f32(v)
+    }
+    let percent = unsafe {
+        let data = calloc(1, 4) ?? fail("out of memory")
+        let size = calloc(1, 4) ?? fail("out of memory")
+        putI32(size, 0, 4)
+        let key = wide("Software\\Microsoft\\Accessibility")
+        let name = wide("TextScaleFactor")
+        let status = Int(RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, null, data, size))
+        let got = if status == 0 then Int(i32At(data, 0)) else 100
+        free(key.cast<u8>())
+        free(name.cast<u8>())
+        free(data)
+        free(size)
+        got
+    }
+    return if percent >= 100 and percent <= 225 then f32(percent) / 100 else 1
+}
+
+// The device facts the shell reports (30.4): touch when a touch screen is
+// ready and no mouse is present, hover with a mouse.
+@When(os = "windows")
+internal fun facts(ui: Window, touch: Bool, mouse: Bool): Device = Device(
+    width = ui.width,
+    height = ui.height,
+    pointer = if touch and not mouse then PointerKind.Touch else PointerKind.Mouse,
+    hover = mouse or not touch,
+    textScale = textScaleOf(),
+)
+
+// Whether the system has a touch screen ready, and a mouse.
+@When(os = "windows")
+internal fun systemPointers(): (Bool, Bool) = unsafe {
+    let digitizer = Int(GetSystemMetrics(SM_DIGITIZER))
+    let touch = (digitizer & NID_READY) != 0 and (digitizer & (NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH)) != 0
+    (touch, Int(GetSystemMetrics(SM_MOUSEPRESENT)) != 0)
 }
 
 /// Opens a window titled `title` showing `content`, `width` by `height`
@@ -497,6 +557,8 @@ pub fun openWindow(
         ShowWindow(app.hwnd, SW_SHOW)
         UpdateWindow(app.hwnd)
     }
+    let (touch, mouse) = systemPointers()
+    ui.setDevice(facts(ui, touch, mouse))
     let cb = WinClipboard(app)
     ui.clipboard = cb
     ui.settle()
