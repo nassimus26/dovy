@@ -1670,9 +1670,13 @@ pub const PRELUDE: &str =
 
 /// The statements that bring the schema of `migrations` to the `@Table`
 /// types of `files` (`dovy db diff`).
-pub fn schema_diff(files: &[Parse], migrations: &[(String, String)]) -> Result<Vec<String>, String> {
+pub fn schema_diff(
+    files: &[Parse],
+    migrations: &[(String, String)],
+    dialect: &str,
+) -> Result<(Vec<String>, Vec<String>), String> {
     let schema = schema::build(migrations)?;
-    Ok(repo::diff(files, &schema))
+    Ok(repo::diff(files, &schema, dialect))
 }
 
 /// Every `@Repository` of `files`, with each method and the SQL it runs.
