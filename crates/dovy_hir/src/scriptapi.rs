@@ -103,9 +103,15 @@ pub(crate) fn script_api_functions(parse: &dovy_syntax::Parse) -> String {
         loop {
             let before = needed.len();
             let mut more = Vec::new();
-            for d in decls.iter().filter(|d| d.kind() == VALUE_DECL && needed.contains(&name_of(d))) {
-                for f in child(d, HEADER).iter().flat_map(|h| h.children()).filter(|n| n.kind() == FIELD) {
-                    more.extend(type_words(&type_of(&f).unwrap_or_default()));
+            for d in decls.iter().filter(|d| needed.contains(&name_of(d))) {
+                if d.kind() == VALUE_DECL {
+                    for f in child(d, HEADER).iter().flat_map(|h| h.children()).filter(|n| n.kind() == FIELD) {
+                        more.extend(type_words(&type_of(&f).unwrap_or_default()));
+                    }
+                } else if d.kind() == ENUM_DECL {
+                    for f in d.descendants().filter(|n| n.kind() == VARIANT_FIELD) {
+                        more.extend(type_words(&type_of(&f).unwrap_or_default()));
+                    }
                 }
             }
             for w in more {
@@ -133,10 +139,21 @@ pub(crate) fn script_api_functions(parse: &dovy_syntax::Parse) -> String {
                 lines.push(format!("    api = api.record(\"{n}\", [{}])", fields.join(", ")));
             } else if d.kind() == ENUM_DECL {
                 let variants: Vec<SyntaxNode> = d.descendants().filter(|v| v.kind() == VARIANT).collect();
-                if variants.iter().any(|v| child(v, VARIANT_FIELD).is_some()) {
-                    continue;
-                }
-                let cases: Vec<String> = variants.iter().map(|v| format!("\"{}\"", name_of(v))).collect();
+                let cases: Vec<String> = variants
+                    .iter()
+                    .map(|v| {
+                        let fields: Vec<String> = v
+                            .children()
+                            .filter(|f| f.kind() == VARIANT_FIELD)
+                            .map(|f| format!("{}: {}", name_of(&f), type_of(&f).unwrap_or_default()))
+                            .collect();
+                        if fields.is_empty() {
+                            format!("\"{}\"", name_of(v))
+                        } else {
+                            format!("\"{}({})\"", name_of(v), fields.join(", "))
+                        }
+                    })
+                    .collect();
                 lines.push(format!("    api = api.enumType(\"{n}\", [{}])", cases.join(", ")));
             }
         }

@@ -59,10 +59,11 @@ pub value ScriptApi(
         return self.copy(types = ts)
     }
 
-    // Declares an enum whose cases have no values: `Stage.Won`.
+    // Declares an enum: cases without values (`"Won"`, used as `Stage.Won`)
+    // or with them (`"Circle(r: f64)"`, used as `Shape.Circle(2.0)`).
     pub fun enumType(name: String, cases: List<String>): ScriptApi {
         var ts = types
-        ts[name] = TypeDecl(name, true, [], cases.map { CaseDecl(it, []) })
+        ts[name] = TypeDecl(name, true, [], cases.map { caseDeclOf(it) })
         return self.copy(types = ts)
     }
 
@@ -79,7 +80,7 @@ pub value ScriptApi(
         sb.append("// script: $name $version\n\n")
         for (_, t) in types {
             if t.isEnum {
-                sb.append("pub enum ${t.name} { ${t.cases.map { it.name }.join(", ")} }\n")
+                sb.append("pub enum ${t.name} { ${t.cases.map { it.show() }.join(", ")} }\n")
             } else {
                 sb.append("pub value ${t.name}(${t.fields.join(", ")})\n")
             }
@@ -628,6 +629,35 @@ fun dovyFiles(dir: String): List<String> {
 }
 
 // A type written in a host function's parameter (`"List<Deal>?"`).
+// A case as `enumType` takes it: `Won` or `Circle(r: f64, label: String)`.
+internal fun caseDeclOf(text: String): CaseDecl {
+    let open = text.indexOf("(") ?? return CaseDecl(text.trim(), [])
+    var inner = text.__slice(open.byte + 1, text.byteCount).trim()
+    if inner.endsWith(")") {
+        inner = inner.__slice(0, inner.byteCount - 1)
+    }
+    var fields: List<String> = []
+    var types: List<String> = []
+    var depth = 0
+    var start = 0
+    for i in 0..inner.byteCount {
+        let b = if i < inner.byteCount { inner.__byte(i) } else { 0x2C }
+        if b == 0x3C or b == 0x28 {
+            depth += 1
+        } else if b == 0x3E or b == 0x29 {
+            depth -= 1
+        } else if b == 0x2C and depth == 0 {
+            let part = inner.__slice(start, i).trim()
+            if part != "" {
+                fields.add(nameOf(part))
+                types.add(typeOf(part))
+            }
+            start = i + 1
+        }
+    }
+    return CaseDecl(text.__slice(0, open.byte).trim(), fields, types)
+}
+
 internal fun parseTypeText(text: String): TypeRef {
     let lx = Lexer(text, "<type>", 1)
     let toks = lx.run()

@@ -1,9 +1,15 @@
 // `@ScriptApi` (31.3): the compiler writes `crmScriptApi(impl)`, the API
 // scripts see, from the trait's methods and the types they name. Both
 // engines call the same implementation.
-import script.{ScriptHost, Engine}
+import script.{ScriptHost, Engine, ScriptValue}
 
 pub enum Stage { Lead, Won }
+
+pub enum Shape {
+    Dot
+    Circle(r: f64)
+    Rect(w: Int, h: Int)
+}
 
 pub value Owner(pub name: String, pub email: String?)
 
@@ -17,6 +23,9 @@ pub trait Crm {
     fun reopen(id: String): Result<Unit, String>
     fun stages(): List<Stage>
     fun tags(): Int
+    fun shapes(): List<Shape>
+    fun area(s: Shape): f64
+    fun split(id: String): (String, Int)
 }
 
 shared class Memory() : Crm {
@@ -29,6 +38,13 @@ shared class Memory() : Crm {
     fun reopen(id: String): Result<Unit, String> = if id == "d1" then Ok(()) else Err("no deal $id")
     fun stages(): List<Stage> = [Stage.Lead, Stage.Won]
     fun tags(): Int = count
+    fun shapes(): List<Shape> = [Shape.Dot, Shape.Circle(1.5), Shape.Rect(2, 3)]
+    fun area(s: Shape): f64 = match s {
+        Dot -> 0.0
+        Circle(r) -> 3.0 * r * r
+        Rect(w, h) -> f64(w * h)
+    }
+    fun split(id: String): (String, Int) = (id, id.byteCount)
 }
 
 fun main() {
@@ -49,6 +65,11 @@ fun main() {
             Err(e) -> e
         }
         fun count(): Int = crm.stages().count + crm.tags()
+        fun areas(): List<f64> = crm.shapes().map { crm.area(it) }
+        fun bigger(s: Shape): Shape = match s {
+            Circle(r) -> Shape.Circle(r * 2.0)
+            else -> s
+        }
         """
     for engine in [Engine.Compact, Engine.Full] {
         let host = ScriptHost(api = api, engine = engine)
@@ -57,11 +78,22 @@ fun main() {
                 print(s.call("go", []))
                 print(s.call("results", []))
                 print(s.call("count", []))
+                print(s.call("areas", []))
+                print(s.call("bigger", [ScriptValue.variant("Shape", "Circle", [ScriptValue.float(1.0)], ["r"])]))
             }
             Err(e) -> print(e)
         }
     }
     print(memory.tags())
+    // Tuples need the whole language: they cross to the host as lists.
+    let full = ScriptHost(api = api, engine = Engine.Full)
+    match full.compile("pairs.dovy", "import crm\nfun pair(): (String, Int) = crm.split(\"deal\")\nfun swap(p: (Int, String)): (String, Int) = (p.1, p.0)") {
+        Ok(s) -> {
+            print(s.call("pair", []))
+            print(s.call("swap", [ScriptValue.list([ScriptValue.int(1), ScriptValue.text("one")])]))
+        }
+        Err(e) -> print(e.message)
+    }
     let wrong =
         ScriptHost(api = api).compile("wrong.dovy", "import crm\nfun go(): Int = crm.tags(1)")
     print(wrong.ok() == null)

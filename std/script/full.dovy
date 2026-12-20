@@ -167,7 +167,7 @@ internal fun apiSource(cfg: HostConfig): String {
         if t.isEnum {
             sb.append("pub enum ${t.name} {\n")
             for c in t.cases {
-                sb.append("    ${c.name}\n")
+                sb.append("    ${c.show()}\n")
             }
             sb.append("}\n")
         } else {
@@ -203,6 +203,16 @@ internal fun apiSource(cfg: HostConfig): String {
 
 internal fun quoted(s: String): String = json.encode(s)
 
+// A case with fields as `json` writes it: `{"Circle":{"r":2.0}}`.
+internal fun variantJson(name: String, fields: List<String>, values: List<ScriptValue>): String {
+    var parts: List<String> = []
+    for i in 0..<values.count {
+        let n = if i < fields.count { fields[i] } else { "$i" }
+        parts.add("${quoted(n)}:${toJsonText(values[i])}")
+    }
+    return "{${quoted(name)}:{${parts.join(",")}}}"
+}
+
 // A script value as JSON, as Dovy's `json` package reads it.
 internal fun toJsonText(v: ScriptValue): String = match v {
     Null -> "null"
@@ -225,7 +235,7 @@ internal fun toJsonText(v: ScriptValue): String = match v {
         }
         "{${parts.join(",")}}"
     }
-    Variant(type, name, _, values) -> if type == "Result" and values.count == 1 then "[${quoted(name)},${toJsonText(values[0])}]" else if values.isEmpty then quoted(name) else "{${quoted(name)}:[${values.map { toJsonText(it) }.join(",")}]}"
+    Variant(type, name, fields, values) -> if type == "Result" and values.count == 1 then "[${quoted(name)},${toJsonText(values[0])}]" else if values.isEmpty then quoted(name) else variantJson(name, fields, values)
     Span(a, b, s) -> "[$a,$b,$s]"
     Function(_) -> "null"
 }
@@ -274,15 +284,33 @@ internal fun valueOfJsonRef(v: JsonValue, t: TypeRef, cfg: HostConfig): ScriptVa
     let decl = cfg.types[t.name]
     if decl != null {
         if decl.isEnum {
-            return match v {
-                Str(s) -> ScriptValue.variant(decl.name, s)
-                else -> generic(v)
+            match v {
+                Str(s) -> return ScriptValue.variant(decl.name, s)
+                Object(ms) -> {
+                    if ms.count == 1 {
+                        for c in decl.cases {
+                            if c.name == ms[0].key {
+                                var values: List<ScriptValue> = []
+                                for i in 0..<c.fields.count {
+                                    let type = if i < c.types.count { parseTypeText(c.types[i]) } else { TypeRef("Any") }
+                                    values.add(valueOfJsonRef(memberOf(ms[0].value, c.fields[i]) ?? JsonValue.Null, type, cfg))
+                                }
+                                return ScriptValue.variant(decl.name, c.name, values, c.fields)
+                            }
+                        }
+                    }
+                }
+                else -> {}
             }
+            return generic(v)
         }
         var fields: Map<String, ScriptValue> = [:]
+        // `json` writes a value of one field as that field.
+        let alone = decl.fields.count == 1 and memberOf(v, nameOf(decl.fields[0])) == null
         for f in decl.fields {
             let n = nameOf(f)
-            fields[n] = valueOfJsonRef(memberOf(v, n) ?? JsonValue.Null, parseTypeText(typeOf(f)), cfg)
+            let part = if alone { v } else { memberOf(v, n) ?? JsonValue.Null }
+            fields[n] = valueOfJsonRef(part, parseTypeText(typeOf(f)), cfg)
         }
         return ScriptValue.record(decl.name, fields)
     }
@@ -293,6 +321,14 @@ internal fun valueOfJsonRef(v: JsonValue, t: TypeRef, cfg: HostConfig): ScriptVa
             return ScriptValue.ok(valueOfJsonRef(items[1], t.args[0], cfg))
         }
         return ScriptValue.err(generic(items[1]))
+    }
+    // A tuple reaches the host as a list of its items.
+    if t.name == "tuple" and items != null and items.count == t.args.count {
+        var out: List<ScriptValue> = []
+        for i in 0..<items.count {
+            out.add(valueOfJsonRef(items[i], t.args[i], cfg))
+        }
+        return ScriptValue.list(out)
     }
     if (t.name == "List" or t.name == "Set") and t.args.count == 1 and items != null {
         return ScriptValue.list(items.map { valueOfJsonRef(it, t.args[0], cfg) })

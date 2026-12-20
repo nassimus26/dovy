@@ -166,16 +166,25 @@ internal fun scriptApiFunctions(tree: Tree): String {
             let before = needed.count
             var more: List<String> = []
             for d in decls {
-                if tree.kinds[d] != Kind.VALUE_DECL or not needed.contains(apiNameOf(tree, d)) {
+                if not needed.contains(apiNameOf(tree, d)) {
                     continue
                 }
-                let header = tree.child(d, Kind.HEADER)
-                if header < 0 {
-                    continue
-                }
-                for f in tree.nodes(header) {
-                    if tree.kinds[f] == Kind.FIELD {
-                        more = addNew(more, typeWords(apiTypeOf(tree, f)))
+                if tree.kinds[d] == Kind.VALUE_DECL {
+                    let header = tree.child(d, Kind.HEADER)
+                    if header >= 0 {
+                        for f in tree.nodes(header) {
+                            if tree.kinds[f] == Kind.FIELD {
+                                more = addNew(more, typeWords(apiTypeOf(tree, f)))
+                            }
+                        }
+                    }
+                } else if tree.kinds[d] == Kind.ENUM_DECL {
+                    var at = d + 1
+                    while at < tree.afters[d] {
+                        if not tree.isToken(at) and tree.kinds[at] == Kind.VARIANT_FIELD {
+                            more = addNew(more, typeWords(apiTypeOf(tree, at)))
+                        }
+                        at += 1
                     }
                 }
             }
@@ -204,18 +213,24 @@ internal fun scriptApiFunctions(tree: Tree): String {
                 lines.add("    api = api.record(\"$n\", [${fields.join(", ")}])")
             } else if tree.kinds[d] == Kind.ENUM_DECL {
                 var cases: List<String> = []
-                var withFields = false
                 var at = d + 1
                 while at < tree.afters[d] {
                     if not tree.isToken(at) and tree.kinds[at] == Kind.VARIANT {
-                        cases.add("\"${apiNameOf(tree, at)}\"")
-                        withFields = withFields or tree.child(at, Kind.VARIANT_FIELD) >= 0
+                        var fields: List<String> = []
+                        for f in tree.nodes(at) {
+                            if tree.kinds[f] == Kind.VARIANT_FIELD {
+                                fields.add("${apiNameOf(tree, f)}: ${apiTypeOf(tree, f)}")
+                            }
+                        }
+                        if fields.isEmpty {
+                            cases.add("\"${apiNameOf(tree, at)}\"")
+                        } else {
+                            cases.add("\"${apiNameOf(tree, at)}(${fields.join(", ")})\"")
+                        }
                     }
                     at += 1
                 }
-                if not withFields {
-                    lines.add("    api = api.enumType(\"$n\", [${cases.join(", ")}])")
-                }
+                lines.add("    api = api.enumType(\"$n\", [${cases.join(", ")}])")
             }
         }
         var anyResult = false
