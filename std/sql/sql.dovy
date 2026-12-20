@@ -115,6 +115,11 @@ pub trait Driver {
     // `@History` then uses them, and writes no `<table>_history`.
     fun keepsVersions(): Bool = false
 
+    // The database's kind, for code that writes SQL for it or takes its
+    // locks (the `migrate` package of `db-drivers`): "postgres", "mysql",
+    // "sqlite", "dovydb", "memory", or "sql" for any other.
+    fun dialect(): String = "sql"
+
     // Run `statements` in order and give what each did. A driver whose
     // protocol allows it sends them together and reads the answers after
     // (PostgreSQL's pipelining); this one runs them one by one, stopping
@@ -299,6 +304,13 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
             }
         }
     }
+
+    // The driver writes go to, outside the routing to replicas: for tools
+    // such as the `migrate` package, which run their own transactions.
+    pub fun primary(): any Driver = driver
+
+    // The kind of database this is (`Driver.dialect`).
+    pub fun dialect(): String = driver.dialect()
 
     // The driver statements of the open transaction run on.
     fun current(): any Driver {
@@ -827,6 +839,12 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     // Apply the migrations not applied yet, in the order of their names,
     // each in a transaction, and record them in `dovy_migrations`. The
     // names applied are returned.
+    //
+    // Deprecated: kept for one release. The `migrate` package of
+    // `db-drivers` replaces it (`migrate.Migrator(db).migrate()`), with
+    // checksums, a lock against concurrent startup, rollback, repeatable
+    // and code migrations, and validation at startup. The two share the
+    // `dovy_migrations` table.
     pub fun apply(migrations: List<Migration>): Result<List<String>, DbError> {
         driver.execute("create table if not exists dovy_migrations (name text primary key)", [])?
         let done = driver.query("select name from dovy_migrations", [])?
@@ -858,7 +876,8 @@ pub class Database(driver: any Driver, replicas: List<any Driver> = [], stickine
     }
 
     // Apply the `.sql` files of a directory, `0001_create_todos.sql` and
-    // so on, as `apply` does.
+    // so on, as `apply` does. Deprecated as `apply` is: use the `migrate`
+    // package.
     pub fun migrate(dir: String = "migrations"): Result<List<String>, DbError> {
         let names = match fs.list(dir) {
             Ok(n) -> n

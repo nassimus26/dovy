@@ -1,0 +1,159 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// WAV files: PCM of 8 (unsigned), 16, 24 or 32 bits, and 32- or 64-bit
+// floating point, in the plain and the extensible format. Integer
+// samples are divided by 2^(bits - 1), as torchaudio does.
+
+// The sound of a WAV file's bytes.
+pub fun decodeWav(bytes: Bytes): Result<Audio, AudioError> {
+    let b = bytes.toList()
+    if b.count < 12 or b[0] != 0x52 or b[1] != 0x49 or b[2] != 0x46 or b[3] != 0x46 or b[8] != 0x57 or b[9] != 0x41 or b[10] != 0x56 or b[11] != 0x45 {
+        return Err(AudioError("not a WAV file"))
+    }
+    var format = -1
+    var channels = 0
+    var rate = 0
+    var bits = 0
+    var data: (Int, Int)? = null
+    var at = 12
+    while at + 8 <= b.count {
+        let id = "${Char(Int(b[at]))}${Char(Int(b[at + 1]))}${Char(Int(b[at + 2]))}${Char(Int(b[at + 3]))}"
+        var size = bytes.readU32(at + 4)
+        let start = at + 8
+        if id == "data" and start + size > b.count {
+            // A stream written before its length was known.
+            size = b.count - start
+        }
+        if start + size > b.count {
+            return Err(AudioError("the chunk `$id` is cut short"))
+        }
+        if id == "fmt " {
+            if size < 16 {
+                return Err(AudioError("a format chunk of $size bytes"))
+            }
+            format = bytes.readU16(start)
+            channels = bytes.readU16(start + 2)
+            rate = bytes.readU32(start + 4)
+            bits = bytes.readU16(start + 14)
+            if format == 0xFFFE and size >= 26 {
+                format = bytes.readU16(start + 24)
+            }
+        } else if id == "data" {
+            data = (start, size)
+        }
+        at = start + size + size % 2
+    }
+    let (start, size) = data ?? return Err(AudioError("no data chunk"))
+    if format < 0 {
+        return Err(AudioError("no format chunk"))
+    }
+    if channels <= 0 {
+        return Err(AudioError("$channels channels"))
+    }
+    let floats = format == 3
+    if format != 1 and not floats {
+        return Err(AudioError("format $format: only PCM and floating-point WAV files are read"))
+    }
+    if (floats and bits != 32 and bits != 64) or (not floats and bits != 8 and bits != 16 and bits != 24 and bits != 32) {
+        return Err(AudioError("${bits}-bit ${if floats then "floating-point" else "integer"} samples are not read"))
+    }
+    let width = bits / 8
+    let count = size / width / channels * channels
+    var samples: List<f32> = []
+    samples.reserve(count)
+    for i in 0..<count {
+        let p = start + i * width
+        let v: f32 = match {
+            floats and bits == 32 -> f32(float32(bytes.readU32(p)))
+            floats -> f32(float64(bytes.readI64(p)))
+            bits == 8 -> f32(Int(b[p]) - 128) / f32(128)
+            bits == 16 -> f32(bytes.readI16(p)) / f32(32768)
+            bits == 24 -> {
+                let u = Int(b[p]) | (Int(b[p + 1]) << 8) | (Int(b[p + 2]) << 16)
+                f32(if u >= 0x800000 then u - 0x1000000 else u) / f32(8388608)
+            }
+            else -> f32(f64(bytes.readI32(p)) / 2147483648.0)
+        }
+        samples.add(v)
+    }
+    return Ok(Audio(rate, channels, samples))
+}
+
+// The value of IEEE 754 single-precision bits.
+fun float32(u: Int): f64 {
+    let sign = if (u >> 31) & 1 == 1 then -1.0 else 1.0
+    let e = (u >> 23) & 0xFF
+    let m = u & 0x7FFFFF
+    if e == 0 {
+        return sign * f64(m) * 2.0 ** -149.0
+    }
+    if e == 255 {
+        return if m == 0 then sign * 1e300 * 1e300 else 0.0
+    }
+    return sign * (1.0 + f64(m) / 8388608.0) * 2.0 ** f64(e - 127)
+}
+
+// The value of IEEE 754 double-precision bits.
+fun float64(u: Int): f64 {
+    let sign = if (u >> 63) & 1 == 1 then -1.0 else 1.0
+    let e = (u >> 52) & 0x7FF
+    let m = u & 0xFFFFFFFFFFFFF
+    if e == 0 {
+        return sign * f64(m) * 2.0 ** -1074.0
+    }
+    if e == 2047 {
+        return if m == 0 then sign * 1e300 * 1e300 else 0.0
+    }
+    return sign * (1.0 + f64(m) / 4503599627370496.0) * 2.0 ** f64(e - 1023)
+}
+
+// The bytes of `audio` as a WAV file of `bits`-bit samples: 8 (unsigned),
+// 16, 24 or 32-bit integers, or 32-bit floating point with `float`.
+pub fun encodeWav(audio: Audio, bits: Int = 16, float: Bool = false): Bytes {
+    require((float and bits == 32) or (not float and (bits == 8 or bits == 16 or bits == 24 or bits == 32)), "WAV files are written with 8, 16, 24 or 32-bit integers or 32-bit floats, not $bits bits")
+    let width = bits / 8
+    let size = audio.samples.count * width
+    var out = ByteBuffer(44 + size)
+    out.addText("RIFF")
+    out.addU32(36 + size + size % 2)
+    out.addText("WAVEfmt ")
+    out.addU32(16)
+    out.addU16(if float then 3 else 1)
+    out.addU16(audio.channels)
+    out.addU32(audio.rate)
+    out.addU32(audio.rate * audio.channels * width)
+    out.addU16(audio.channels * width)
+    out.addU16(bits)
+    out.addText("data")
+    out.addU32(size)
+    for s in audio.samples {
+        if float {
+            let at = out.count
+            out.addU32(0)
+            out.write<f32>(at, s)
+            continue
+        }
+        let v = quantized(s, bits)
+        match bits {
+            8 -> {
+                out.add(u8(v + 128))
+            }
+            16 -> {
+                out.addU16(v & 0xFFFF)
+            }
+            24 -> {
+                out.add(u8(v & 0xFF))
+                out.add(u8((v >> 8) & 0xFF))
+                out.add(u8((v >> 16) & 0xFF))
+            }
+            else -> {
+                out.addU32(v & 0xFFFFFFFF)
+            }
+        }
+    }
+    if size % 2 == 1 {
+        out.add(0)
+    }
+    return out.toBytes()
+}

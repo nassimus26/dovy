@@ -22,7 +22,7 @@ internal value DTy(elem: String, tensor: Bool, mesh: String = "")
 const SHARDED: String = "ShardedTensor"
 const PER_DEVICE: String = "PerDevice"
 
-fun dtyParse(text: String): DTy? {
+internal fun dtyParse(text: String): DTy? {
     var t = StringBuilder()
     for c in text.chars() {
         if not c.isWhitespace {
@@ -43,11 +43,15 @@ fun dtyParse(text: String): DTy? {
     return if inner == "f64" or inner == "f32" then DTy(inner, true) else null
 }
 
-fun dtyText(t: DTy): String = if t.mesh != "" then t.mesh else if t.tensor then "Tensor<${t.elem}>" else t.elem
+internal fun dtyText(t: DTy): String = if t.mesh != "" then t.mesh else if t.tensor then "Tensor<${t.elem}>" else t.elem
 
 // An `Int` parameter: a constant of the computation, with no gradient;
 // and a `Mesh`, which only names the devices.
-fun dtyConstant(t: DTy): Bool = t.elem == "Int" or t.elem == "Mesh"
+internal fun dtyConstant(t: DTy): Bool = t.elem == "Int" or t.elem == "Mesh"
+
+// A value type, standing for a function's value parameter where
+// `grad(f)` is called (see diffvalues.dovy).
+fun dtyIsValue(t: DTy): Bool = not t.tensor and t.elem != "f64" and t.elem != "f32" and t.elem != "Int" and t.elem != "Mesh"
 
 // The type of the gradients of `params`.
 fun gradsType(params: List<DTy>): String {
@@ -309,7 +313,7 @@ pub fun isDifferentiable(tree: Tree, f: Int): Bool {
     return false
 }
 
-fun isPublicFun(tree: Tree, f: Int): Bool {
+internal fun isPublicFun(tree: Tree, f: Int): Bool {
     for c in tree.nodes(f) {
         if tree.kinds[c] == Kind.VISIBILITY and tree.textOf(c).trim() == "pub" {
             return true
@@ -318,7 +322,7 @@ fun isPublicFun(tree: Tree, f: Int): Bool {
     return false
 }
 
-fun retOf(tree: Tree, f: Int): String {
+internal fun retOf(tree: Tree, f: Int): String {
     let r = tree.child(f, Kind.RET_TYPE)
     return if r >= 0 then tree.textOf(r) else ""
 }
@@ -326,7 +330,7 @@ fun retOf(tree: Tree, f: Int): String {
 // The parameters of a function: names and the text of their path types.
 internal value DParam(name: String, ty: String)
 
-fun dparamsOf(tree: Tree, f: Int): List<DParam> {
+internal fun dparamsOf(tree: Tree, f: Int): List<DParam> {
     var out: List<DParam> = []
     let list = tree.child(f, Kind.PARAM_LIST)
     if list < 0 {
@@ -343,7 +347,7 @@ fun dparamsOf(tree: Tree, f: Int): List<DParam> {
     return out
 }
 
-fun funsOf(tree: Tree): List<Int> {
+internal fun funsOf(tree: Tree): List<Int> {
     var out: List<Int> = []
     for d in tree.nodes(0) {
         if tree.kinds[d] == Kind.FUN_DECL {
@@ -3130,7 +3134,7 @@ fun pullbackParts(w: DiffWriter, pnames: List<String>, ptys: List<DTy>, result: 
 
 // The name suffix of the derivatives taken with respect to the
 // parameters at `wrt`: `_0_2`.
-fun wrtSuffix(wrt: List<Int>): String {
+internal fun wrtSuffix(wrt: List<Int>): String {
     var out = ""
     for k in wrt {
         out = out + "_$k"
@@ -3575,6 +3579,16 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
             sink.add(file, tree.starts[call], tree.ends[call], "`jvp($name)`: $why")
             continue
         }
+        if which == "jacobian" or which == "valueAndStep" {
+            var valued = false
+            for t in sig.params {
+                valued = valued or dtyIsValue(t)
+            }
+            if valued {
+                sink.add(file, tree.starts[call], tree.ends[call], "`$which` of a function of a value type is not compiled yet; `$name` takes one")
+                continue
+            }
+        }
         if which == "jacobian" {
             var n = 0
             for t in sig.params {
@@ -3657,14 +3671,18 @@ internal class DiffErrors {
     }
 }
 
-internal fun withDerivatives(files: List<Tree>, sink: DiffErrors): List<Tree> {
+internal fun withDerivatives(files0: List<Tree>, sink: DiffErrors): List<Tree> {
     var any = false
-    for tree in files {
+    for tree in files0 {
         any = any or tree.text.contains("@Differentiable") or tree.text.contains("@Derivative")
     }
     if not any {
-        return files
+        return files0
     }
+    // Value parameters first: their functions are differentiated through
+    // a flattened twin.
+    let flat = dFlatten(files0, sink)
+    let files = flat.files
     // The `@Differentiable` functions of all files, and those a
     // `@Derivative(of = f)` gives the derivative of, by name.
     var supplied0: List<String> = []
@@ -3699,7 +3717,7 @@ internal fun withDerivatives(files: List<Tree>, sink: DiffErrors): List<Tree> {
         }
     }
     if sigs.count == 0 {
-        return files
+        return files0
     }
     // Forward mode, `f__jvp`, for every `@Differentiable` function it can
     // differentiate.
@@ -3733,12 +3751,41 @@ internal fun withDerivatives(files: List<Tree>, sink: DiffErrors): List<Tree> {
     }
     // Every call site first: the `wrt`s asked for decide which variants
     // of each function's derivatives are written.
+    // A function of value types is called by its own name, and has no
+    // forward mode yet.
+    var siteSigs = sigs
+    var callable = forwardable
+    for name in flat.order {
+        let w = flat.wrapped[name] ?? continue
+        siteSigs[name] = DSig(dWrappedTys(w), w.ret, false)
+        noJvp[name] = "forward mode through value types is not compiled yet"
+        if not callable.contains(name) {
+            callable.add(name)
+        }
+    }
     let wrts = Wrts()
     var allSites: List<List<Site>> = []
     fi = 0
     for tree in files {
-        allSites.add(callSites(tree, sigs, noJvp, forwardable, wrts, sink, fi))
+        allSites.add(callSites(tree, siteSigs, noJvp, callable, wrts, sink, fi))
         fi += 1
+    }
+    // The `wrt`s of a function of value types are those of its twin's
+    // leaves.
+    for name in flat.order {
+        let w = flat.wrapped[name] ?? continue
+        for picked in wrts.lists[name] ?? [] {
+            var known = wrts.lists["${name}__flat"] ?? []
+            let leaves = dFlatWrt(w, picked)
+            var seen = false
+            for k in known {
+                seen = seen or k == leaves
+            }
+            if not seen {
+                known.add(leaves)
+                wrts.lists["${name}__flat"] = known
+            }
+        }
     }
     // The functions whose pullbacks a budget measures: those a function
     // under `@MemoryBudget` calls, and those they call, of this package.
@@ -3796,6 +3843,16 @@ internal fun withDerivatives(files: List<Tree>, sink: DiffErrors): List<Tree> {
         if t != null {
             extra.append(t)
         }
+        for name in flat.order {
+            let w = flat.wrapped[name] ?? continue
+            if w.file != fi {
+                continue
+            }
+            extra.append(dWrappers(name, w, null, flat.values))
+            for picked in wrts.lists[name] ?? [] {
+                extra.append(dWrappers(name, w, picked, flat.values))
+            }
+        }
         fi += 1
         let more = extra.build()
         if sites.count == 0 and more == "" {
@@ -3815,6 +3872,7 @@ internal fun withDerivatives(files: List<Tree>, sink: DiffErrors): List<Tree> {
         let full = parse(whole)
         out.add(if full.errors.count == 0 then full else parseSnippet(whole))
     }
+    flat.place(sink)
     return out
 }
 

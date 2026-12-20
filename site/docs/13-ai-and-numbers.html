@@ -389,6 +389,31 @@ first loss above 1: true
 after 300 steps below 0.001: true
 [2, 3] [3, 3]
 [3] [3] [3]</div></div>
+<p>A model's parameters can be grouped in a <code>value</code> whose fields are scalars, tensors or other such values. The gradient of a value parameter is then a value of the same type, field for field, and a value (or one of its value fields, or a constructor call) passes whole to another <code>@Differentiable</code> function:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{grad}
+import tensor.{Tensor, tensor, vector}
+
+value Dense(weight: Tensor&lt;f64&gt;, bias: Tensor&lt;f64&gt;)
+
+value Net(hidden: Dense, out: Dense)
+
+@Differentiable
+fun dense(d: Dense, x: Tensor&lt;f64&gt;): Tensor&lt;f64&gt; = x @ d.weight + d.bias
+
+@Differentiable
+fun netLoss(n: Net, x: Tensor&lt;f64&gt;): f64 = dense(n.out, dense(n.hidden, x).tanh()).sum().item()
+
+fun main() {
+    let net = Net(
+        Dense(tensor([0.5, -0.25, 0.75, 0.1], [2, 2]), vector([0.0, 0.1])),
+        Dense(tensor([0.3, -0.6], [2, 1]), vector([0.05])),
+    )
+    let g = grad(netLoss, wrt = (0))(net, tensor([1.0, -2.0], [1, 2]))
+    print(g.hidden.weight.shape)
+    print(g.out.bias.toList())
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[2, 2]
+[1]</div></div>
 <p><code>ml</code>'s own layers are <code>@Differentiable</code> functions too, so a model can be written with them alone. The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with <code>linear</code>, <code>gelu</code> and <code>crossEntropyLoss</code>, and a small convolutional one whose <code>conv2d</code> and <code>maxPool2d</code> get their derivatives from <code>@Derivative</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
 import ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}

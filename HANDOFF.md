@@ -1148,7 +1148,15 @@ that compares their dumps.
    333k; 1 node unchanged. Broker suite 38/39: the failing one, sim replay
    (`simChaos(7)` twice in one process ends 11955 vs 11935 ms), fails the
    same with the old sharedlog and the old runtime, so it predates both;
-   CI does not run the broker suite. Not fixed yet.
+   CI does not run the broker suite. Fixed 20 Dec: `clockWatch` kept one
+   watch per node id in a process-wide `lazy let` and returned it for a
+   later cluster with the same id, whose handler and sampling loop were
+   never started (also a real bug for a node restarted in-process); a
+   watch is now reused only while its cluster is open. Broker suite 39/39.
+   Before each merge of this lane, also run the broker suite:
+   `cd stream/broker && ../../target/release/dovy test` (needs
+   `apt-get install -y librdkafka-dev`; ~1 min), with the raft and cluster
+   conformance (`DOVY_CONFORMANCE_ONLY=raft,cluster`).
    20 Dec, copies (`bench/results/2026-12-20-stream-copies-linux-x64.md`):
    Raft log and WAL records framed in place (`frameBuffer`/`sealFrame` in
    filelog.dovy, `Wal.appendCommit`: 8 zero bytes, CRC-32C from seed
@@ -1169,9 +1177,29 @@ that compares their dumps.
    via LOCK on every queue fill (`TICKER_LINGER`): ticker futex 27k ->
    21k, rates unchanged within noise. Syncs are already batched: one
    fdatasync of raft/shared.log per Raft round for all groups, ~245/s per
-   node at 1.8 ms, so the loop waits ~40% of the time. Next: pipeline the
-   sync with the next round (replies/commit wait for the sync covering
-   them), then the global LOCK. Earlier list, for reference: thread
+   node at 1.8 ms, so the loop waits ~40% of the time.
+   20 Dec, sync pipelined (`bench/results/2026-12-20-stream-sync-pipeline-linux-x64.md`):
+   service.dovy runs one sync at a time in a task (`SyncRun`,
+   `startSync`/`endSync`, `ServiceCommand.Synced`); each round's replies,
+   committed entries and reads wait in `SyncRun.held` for a sync started
+   after its appends; leaders count their own log only up to
+   `Raft.markDurable` (`durableLimit`, set by `RaftHost.durableLimit` when
+   logs are files and `syncEntries`); replaced files are closed at the
+   next `dataSync` (SharedLog swap, FileLog snapshot). Stop waits for the
+   running sync and syncs inline once more. Broker suite 39/39 plus seeds
+   20-39 keep every acknowledged record. 1 node 100 B +16%; 3 nodes flat
+   (this 4-core machine is CPU-bound with Kafka's Java tools beside the
+   brokers).
+   20 Dec, global LOCK (`bench/results/2026-12-20-runtime-lock-sites-linux-x64.md`,
+   DOVY_RUNTIME_STATS=1 on a 3-node run): 604k takes per node, 362 slow
+   waits (130 ms), held 215 ms in all: not contended. Busiest sites
+   shield 147k, catch_leave 96k, task_end_wait 67k (fast paths would save
+   ~0.2% of a core; catch_leave could skip LOCK when the fiber has no live
+   tasks and no failure, as the function above it does). The 40k
+   lll_lock_wake in the futex trace are condvar waiters (park_locked,
+   io_main) re-taking LOCK inside pthread_cond_wait: removing them needs
+   per-carrier wait locks and a new lost-wakeup protocol; ~3-5% of a core
+   per node, not measurable here, left for a quiet machine with bench/ai. Earlier list, for reference: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
@@ -2085,7 +2113,58 @@ that compares their dumps.
        vectors, geo, graphs, time series; each with diff from its annotated
        types, migration steps and startup validation.
    Order: SQL first (1 to 10), then the models in the order of 11.
-   State: scope recorded; code starting.
+   State (20 Dec): items 1 to 10 done (7.2 at 82%), item 11 not started.
+   What is where: `db-drivers/migrate/src/` (files.dovy: step files,
+   sections, checksum, dialect overrides; dialect.dovy: the `Dialect`
+   trait, `Postgres`, `MySql`, `LockRow`; lib.dovy: `Migrator`;
+   schema.dovy: `db.schema(mode)`, `Tables`, `SchemaConfig`;
+   command.dovy: what `dovy db --url` runs). `dovy db ... --url` writes
+   and builds `target/db/runner` (crates/dovy_cli/src/dbrunner.rs; the
+   same text in compiler/src/dbcmd.dovy, `runnerFiles`). Drivers report
+   `Driver.dialect()`. Tests: `DOVY_DRIVERS=migrate cargo test -p dovy_cli
+   --test db_drivers` (checks/migrate_memory, migrate_sqlite; the
+   `// with: sqlite` line adds a driver), `cargo test -p dovy_cli --test
+   db_url` (SQLite always; `DOVY_POSTGRES_URL` and `DOVY_MYSQL_URL` for
+   servers), `--test db`, and selfhost_unit
+   `dovyc_manages_migrations_as_dovy_does`. PostgreSQL in a container:
+   `apt` has postgresql-16; MariaDB: `apt-get update && apt-get install
+   mariadb-server`, `mariadb-install-db --user=root --datadir=/tmp/mdb/data`,
+   then `mariadbd --user=root --datadir=/tmp/mdb/data
+   --socket=/tmp/mdb/sock --pid-file=/tmp/mdb/pid --port=3306`. Not run
+   yet: a `dovydb://` URL against a Dovy-DB server. `db.apply` and
+   `db.migrate` in std are deprecated but not forwarders (std cannot
+   depend on a package); remove them after one release. Next: item 11,
+   documents first.
+18. **Language and library gaps for ML ports** (cloud thread, 19-20 Dec;
+   branch `claude/beautiful-brown-g7kurz`). Gaps found while porting a
+   Python ML code base, each landed on its own in both compilers with
+   conformance programs in run, run --release, interpret and dovyc.
+   Done: `erf` and exact GELU; differentiable `abs`, `select`, `min`/`max`/
+   `clamp` and Huber loss; three `@Differentiable` frictions; Unicode `Char`
+   properties and `\p{L}` classes; regex look-around and a `Regex` shared
+   between fibers (decision: a shared regex is a `lazy let`, not a `const`,
+   since compiling it is not a compile-time evaluation); collection
+   conveniences; recursive enums; `ml` pullbacks (`layer.apply`) and `Tape`;
+   `ml` layers (GRU, LSTM, masked/cross attention, Transformer encoder and
+   decoder layers, Conv1d, ConvTranspose2d, PixelShuffle, GroupNorm, SiLU,
+   initializers; `run/ml_layers_more`); `@Differentiable` functions of value
+   types (flattened into leaf parameters before differentiation by
+   `crates/dovy_hir/src/diff/values.rs` and `compiler/src/hir/diffvalues.dovy`,
+   gradients packed back into the value; `run/autodiff_values`,
+   `errors/autodiff_values`); the `image`, `audio` and `video` packages
+   (spec 17.14; `run/image_codecs`, `run/audio_codecs`, `run/video_ffmpeg`;
+   checked by hand against PIL, NumPy and ffmpeg 6, including real videos,
+   which the suite cannot assume).
+   Left (recommended order): `List<Tensor>` parameters of `@Differentiable`
+   functions (deferred: it needs list pullbacks in both transforms);
+   forward mode, `jacobian` and `valueAndStep` of functions of value types,
+   and value types as results; progressive JPEG (refused with a message
+   today) and JPEG writing. Decision: no `@Register("name")` annotation, since
+   injection already gives a registry by name (`@Component @Named("relu")`
+   classes, received as `Map<String, any Activation>` from `wire`; checked
+   in both compilers); essentials points ports to it. Noted, not
+   from this lane: `selfhost_lower` reports a location difference for
+   `view_handle_type` that was there before this work.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,

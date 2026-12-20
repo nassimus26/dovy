@@ -1,0 +1,146 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Sound in memory: samples from -1 to 1, interleaved by channel. WAV and
+// FLAC files are read and written (wav.dovy, flac.dovy), sound resampled
+// (resample.dovy), and short-time Fourier transforms and mel
+// spectrograms computed (stft.dovy) as `torch.stft` and torchaudio do.
+
+import fs
+import tensor.{Tensor, tensor}
+
+// Why sound could not be read or written.
+pub value AudioError(pub detail: String) : Error {
+    get message = "audio: $detail"
+}
+
+// `channels` channels of sound at `rate` frames a second: frame `i` is
+// `samples[i * channels ..< (i + 1) * channels]`, each from -1 to 1.
+pub value Audio(pub rate: Int, pub channels: Int, pub samples: List<f32>) {
+    // How many frames: samples per channel.
+    pub get frames: Int = if channels == 0 then 0 else samples.count / channels
+
+    // How long it lasts, in seconds.
+    pub get seconds: f64 = if rate == 0 then 0.0 else f64(frames) / f64(rate)
+
+    // The samples of channel `c`.
+    pub fun channel(c: Int): List<f32> {
+        require(c >= 0 and c < channels, "channel $c of $channels")
+        var out: List<f32> = []
+        out.reserve(frames)
+        for i in 0..<frames {
+            out.add(samples[i * channels + c])
+        }
+        return out
+    }
+
+    // One channel, the mean of all.
+    pub fun mono(): Audio {
+        if channels == 1 {
+            return self
+        }
+        var out: List<f32> = []
+        out.reserve(frames)
+        for i in 0..<frames {
+            var sum = f32(0)
+            for c in 0..<channels {
+                sum += samples[i * channels + c]
+            }
+            out.add(sum / f32(channels))
+        }
+        return Audio(rate, 1, out)
+    }
+
+    // The samples as a `[channels, frames]` tensor, as torchaudio loads
+    // them.
+    pub fun toTensor(): Tensor<f32> {
+        var values: List<f32> = []
+        values.reserve(samples.count)
+        for c in 0..<channels {
+            for i in 0..<frames {
+                values.add(samples[i * channels + c])
+            }
+        }
+        return tensor(values, [channels, frames])
+    }
+
+    // Sound from a `[channels, frames]` tensor (or `[frames]` for one
+    // channel).
+    pub static fun fromTensor(t: Tensor<f32>, rate: Int): Audio {
+        require(t.rank == 1 or t.rank == 2, "Audio.fromTensor takes [channels, frames] or [frames], not ${t.shape}")
+        let values = t.contiguous().toList()
+        if t.rank == 1 {
+            return Audio(rate, 1, values)
+        }
+        let channels = t.shape[0]
+        let frames = t.shape[1]
+        var out: List<f32> = []
+        out.reserve(values.count)
+        for i in 0..<frames {
+            for c in 0..<channels {
+                out.add(values[c * frames + i])
+            }
+        }
+        return Audio(rate, channels, out)
+    }
+
+    // One channel per list, all of the same length.
+    pub static fun ofChannels(rate: Int, channels: List<List<f32>>): Audio {
+        require(channels.count > 0, "sound has at least one channel")
+        let frames = channels[0].count
+        var out: List<f32> = []
+        out.reserve(frames * channels.count)
+        for i in 0..<frames {
+            for c in channels {
+                require(c.count == frames, "every channel has $frames samples")
+                out.add(c[i])
+            }
+        }
+        return Audio(rate, channels.count, out)
+    }
+}
+
+// Sound from the bytes of a WAV or FLAC file, told apart by their first
+// bytes.
+pub fun decode(bytes: Bytes): Result<Audio, AudioError> {
+    if bytes.count >= 4 and bytes.get(0) == 0x66 and bytes.get(1) == 0x4C and bytes.get(2) == 0x61 and bytes.get(3) == 0x43 {
+        return decodeFlac(bytes)
+    }
+    if bytes.count >= 12 and bytes.get(0) == 0x52 and bytes.get(1) == 0x49 and bytes.get(2) == 0x46 and bytes.get(3) == 0x46 {
+        return decodeWav(bytes)
+    }
+    return Err(AudioError("not a WAV or FLAC file"))
+}
+
+// The sound of the WAV or FLAC file at `path`.
+pub fun read(path: String): Result<Audio, any Error> {
+    let bytes = fs.readBytes(path)?
+    return Ok(decode(bytes)?)
+}
+
+// Writes `audio` to `path` as a WAV file of `bits`-bit samples (8, 16,
+// 24 or 32; `float` for 32-bit floating point).
+pub fun writeWav(path: String, audio: Audio, bits: Int = 16, float: Bool = false): Result<Unit, any Error> {
+    fs.writeBytes(path, encodeWav(audio, bits, float))?
+    return Ok(())
+}
+
+// Writes `audio` to `path` as a FLAC file of `bits`-bit samples.
+pub fun writeFlac(path: String, audio: Audio, bits: Int = 16): Result<Unit, any Error> {
+    fs.writeBytes(path, encodeFlac(audio, bits))?
+    return Ok(())
+}
+
+// A sample from -1 to 1 as a signed integer of `bits` bits, rounded and
+// clamped.
+internal fun quantized(v: f32, bits: Int): Int {
+    let top = (1 << (bits - 1))
+    let x = (f64(v) * f64(top)).round()
+    if x >= f64(top - 1) {
+        return top - 1
+    }
+    if x <= f64(-top) {
+        return -top
+    }
+    return Int(x)
+}

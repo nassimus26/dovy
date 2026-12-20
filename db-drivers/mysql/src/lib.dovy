@@ -726,6 +726,8 @@ pub class MySqlDriver(pub connection: Connection) : Driver {
     }
 
     pub fun returnsKeys(): Bool = false
+
+    override fun dialect(): String = "mysql"
 }
 
 // A database over one connection, which belongs to the fiber that opens it.
@@ -887,4 +889,6 @@ class PooledDriver(pool: Pool) : Driver {
     }
 
     pub fun returnsKeys(): Bool = false
+
+    override fun dialect(): String = "mysql"
 }
