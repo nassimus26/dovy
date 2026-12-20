@@ -85,6 +85,64 @@ A failing `==` between two large values also prints a diff: line by line for str
 
 One keyword covers what other frameworks need dozens of matcher functions for.
 
+### Fluent assertions: `assertThat`
+
+`assert` covers a single condition. For the checks AssertJ makes readable in Java (what a collection contains and in which order, every element satisfying a rule, two objects compared field by field except some, several failures reported at once), test code also has `assertThat`, Dovy's AssertJ. It is in the prelude of test code, so it needs no import and no dependency, and a normal build never compiles it (19.1).
+
+```kotlin dovy
+assertThat(order.lines)
+    .hasSize(3)
+    .extracting { it.sku }
+    .containsExactly("A-1", "B-2", "C-3")
+
+assertThat(users)
+    .filteredOn { it.active }
+    .allSatisfy { assertThat(it.email).endsWith("@example.com") }
+
+assertThat(saved).isEqualTo(expected, ignoring = ["id", "createdAt"])
+
+assertThat { repo.find(UserId(9)) }
+    .fails<NotFound>()
+    .hasMessageContaining("9")
+
+softly {
+    assertThat(invoice.total).isEqualTo(Money(150))
+    assertThat(invoice.currency).isEqualTo("EUR")
+    assertThat(invoice.lines).isNotEmpty()
+}   // reports every failed check, not only the first
+```
+
+- **One subject per kind of value**, chosen by the compiler from the value's type, so only the checks that make sense for it complete in the editor: numbers (`isBetween`, `isCloseTo(x, within = 0.01)`, `isPositive`), strings (`startsWith`, `contains`, `matches(regex)`, `isEqualToIgnoringCase`, `isBlank`), collections and streams (`hasSize`, `contains`, `containsExactly`, `containsExactlyInAnyOrder`, `containsOnly`, `doesNotContain`, `isSorted`, `hasNoDuplicates`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `extracting`, `filteredOn`, `first`, `element(i)`), maps (`containsKey`, `containsEntry`, `extractingValue`), nullable values (`isNull`, `isNotNull` narrowing to the value), `Result` (`isOk`, `isErr<E>()` narrowing to the value or the error), blocks (`fails<E>()`, `failsWith(pattern)`, `completesWithin(d)`), time (`isBefore`, `isAfter`, `isCloseTo(t, within = 1.s)`), files and paths (`exists`, `hasContent`), tensors (`hasShape`, `isCloseTo`), and JSON (`isEqualToJson`, ignoring order or fields).
+- **Recursive comparison:** `usingRecursiveComparison()` compares two objects field by field, walking into every nested object, value, list, set, map and optional field, as AssertJ's does:
+
+  ```kotlin dovy
+  assertThat(actual)
+      .usingRecursiveComparison()
+      .ignoringFields("id", "customer.createdAt")
+      .ignoringFieldsOfTypes<Instant>()
+      .ignoringFieldsMatching(Regex(".*Cache"))
+      .ignoringCollectionOrder()
+      .withTolerance<f64>(0.001)
+      .withTolerance<Instant>(1.s)
+      .withComparatorForFields(caseInsensitive, "email")
+      .comparingOnlyFields("customer", "lines")
+      .isEqualTo(expected)
+  ```
+
+  - The two sides may be different types (a DTO against an entity): fields are matched by name, and `strictTypeChecking()` requires the same types.
+  - Cycles are followed once.
+  - `@Hidden` fields are compared but never printed.
+  - A failure lists every differing field by its path (`customer.address.city`, `lines[2].price`) with both values, and the fields present on one side only.
+  - `isNotEqualTo` and `allSatisfy` accept the same configuration. A project sets a default once, in a `@BeforeAll` or in `dovy.toml` (`[test.recursive-comparison] ignore-types = ["Instant"]`).
+- **Other comparisons:** `isEqualTo(x, ignoring = [...])` as a short form, `usingComparator` for a whole value, and `assert`'s `==`, which prints the same field-by-field diff without the options.
+- **Messages:** every failure shows the subject's expression, its value, what was expected and a diff; `.describedAs("the invoice of $id")` adds context.
+- **Soft assertions:** `softly { }` collects every failed check of its block and fails once with all of them; `@Softly` on a test does the same for the whole test.
+- **Custom assertions:** an extension function on `Subject<Invoice>` adds `assertThat(invoice).isPaid()` with the same messages and chaining, so a project grows its own vocabulary as AssertJ's custom assertions do.
+- **Performance:** `assertThat { block }` also offers the checks of [19.14](#1914-performance-and-profiling-tests): `allocatesAtMost(16.kib)`, `allocatesNothing()`, `completesWithin(200.us)` (release builds).
+- **Migration:** tests migrated from Java ([19.13](#1913-migrated-tests)) keep their AssertJ, Hamcrest and Truth checks, translated call for call into `assertThat`.
+
+**Status:** planned, roadmap Phase 7 (fluent assertions). `assert` with the values of its parts, the diffs, `assertNear`, `assertFails` and `assertSnapshot` are done.
+
 ## 19.4 Fallible tests
 
 A test body may use `?`. An `Err` that reaches the end fails the test and prints the error with its cause chain.
