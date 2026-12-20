@@ -11,7 +11,7 @@
 // tab, over a WebSocket; `prerender` writes a page that shows the first
 // frame and its DOM before any script runs.
 
-import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect}
+import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer}
 import http.{Server, Router, WebSocket, WsMessage, HttpError, Response, Listening, base64Encode}
 import json
 import json.{JsonValue}
@@ -437,6 +437,7 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
     internal var lastTick: Instant = Instant.now()
     internal var lastBlink: Instant = Instant.now()
     internal var caretShown: Bool = true
+    internal let pacer: FramePacer = FramePacer()
 
     // Handles one message from the page.
     internal fun handle(text: String) {
@@ -526,7 +527,7 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
     // Runs the tab until the page goes away or the host stops.
     internal fun run() {
         while not host.stopped {
-            match ws.waitFor(8ms) {
+            match ws.waitFor(pacer.wait(ui, Instant.now())) {
                 Ok(true)  -> {
                     match ws.receive() {
                         Ok(WsMessage.Text(t)) -> self.handle(t)
@@ -538,9 +539,14 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
                 Ok(false) -> {}
                 Err(_)    -> break
             }
-            self.tick()
-            if self.present().ok() == null {
-                break
+            // Frames on the page's grid, none while nothing changes.
+            let now = Instant.now()
+            if pacer.due(now) {
+                pacer.ranAt(now)
+                self.tick()
+                if self.present().ok() == null {
+                    break
+                }
             }
         }
         ws.close()

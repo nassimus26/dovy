@@ -1495,6 +1495,13 @@ that compares their dumps.
    codegen exists yet, only target names in targets.rs), WebGPU, the
    1.5 MB budget; the DOM layer's scroll containers as one element moved
    by a transform (spec 30.7) are not done (every node is placed flat).
+   Renderer 52%: frame pacing (ui/core/src/pacing.dovy `FramePacer`,
+   `Window.moving`); the shells' `pump()` now runs tick + present only
+   when the pacer's slot is due, so a test must wait for the frame
+   (`until(app) { ... }`) rather than assume the pump that took the input
+   drew it; `AppWindow.runFor(d)` runs the paced loop for a while. The
+   runtime has no wait on a file descriptor, so input is still polled
+   (4 ms steps).
    Next in the peer's order: rest of the renderer (GPU needs hardware),
    shells, then the WebAssembly side of the web row.
 

@@ -7,7 +7,7 @@
 // is drawn by the reference rasterizer and put on the screen. The GPU
 // renderer comes next (design 11).
 
-import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind}
+import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer}
 import os
 import time.{Instant}
 
@@ -60,6 +60,8 @@ pub class AppWindow(internal var ui: Window) {
     pub var open: Bool = true
     /// How many frames were put on the screen.
     pub var presented: Int = 0
+    /// When frames run: on the display's grid, none while nothing changes.
+    pub let pacer: FramePacer = FramePacer()
 
     /// The window's content, for queries and handles (30.10).
     pub get window: Window = ui
@@ -74,9 +76,11 @@ pub class AppWindow(internal var ui: Window) {
         let way = wl
         if way != null {
             way.pump()
-            if open {
+            let now = Instant.now()
+            if open and pacer.due(now) {
                 self.tick()
                 way.present(false)
+                pacer.ranAt(now)
             }
             return open
         }
@@ -90,9 +94,11 @@ pub class AppWindow(internal var ui: Window) {
                 self.handle(event ?? fail("no event buffer"))
             }
         }
-        if open {
+        let now = Instant.now()
+        if open and pacer.due(now) {
             self.tick()
             self.present(false)
+            pacer.ranAt(now)
         }
         return open
     }
@@ -114,12 +120,26 @@ pub class AppWindow(internal var ui: Window) {
         }
     }
 
-    /// Runs until the window is closed, a frame at most every 8 ms.
+    /// Runs until the window is closed: input looked at every few
+    /// milliseconds, frames on the display's grid (`pacer`).
     pub fun run() {
         while self.pump() {
-            sleep(8ms)
+            sleep(pacer.wait(ui, Instant.now()))
         }
         self.close()
+    }
+
+    /// Runs as `run` does for `d`, then returns whether the window is
+    /// still open; for tests and programs with their own loop.
+    pub fun runFor(d: Duration): Bool {
+        let end = Instant.now() + d
+        while Instant.now() < end {
+            if not self.pump() {
+                return false
+            }
+            sleep(pacer.wait(ui, Instant.now()))
+        }
+        return open
     }
 
     /// Closes the window and its connection.

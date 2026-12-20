@@ -52,6 +52,11 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var framesWhole: Int = 0
     // The element the inspector highlights, if any.
     internal var inspected: Handle? = null
+    /// Whether the window has something that moves with time: an
+    /// animation, a spinner, a toast waiting to leave, or work queued; a
+    /// shell runs frames on the display's grid while this holds.
+    pub get moving: Bool = not animating.isEmpty or spinning or not toastList.isEmpty or busy
+
     /// Whether the inspector is picking (Ctrl+Shift+I turns it on and off):
     /// the pointer highlights elements and a click picks one, and none of
     /// it reaches the program.
