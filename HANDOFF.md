@@ -1727,13 +1727,36 @@ that compares their dumps.
    (it runs on its thread's own stack), so while `main` is inside a Go
    call that waits on a Dovy channel, a producer fiber that `main` made
    ready on the same carrier waits; spec 15.11 says to feed the channel
-   from an `async` and call Go from `main`. Left: generic functions and
-   types; bidirectional channels and channels of handles (handle classes
-   are not shareable), Go funcs returned to Dovy, nil func arguments,
-   func types with lists or maps; `dovy vendor` for Go (`go mod vendor
-   -o vendor/go` from the bridge's go.mod, then `-mod=vendor` with the
-   vendor directory copied into the bridge); `[[foreign]]` entries in
-   `dovy.lock` instead of `dovy-go.sum`; cross builds are
+   from an `async` and call Go from `main`. Checksums are `[[foreign]]`
+   kind `go` entries in `dovy.lock` (`sha256` = module h1, `gomod` = go.mod
+   h1; a legacy `dovy-go.sum` is read once and removed), and `dovy vendor`
+   runs `go mod vendor -o vendor/go` in the bridge; a build with
+   `vendor/go/modules.txt` copies it into the bridge and uses
+   `-mod=vendor` (test `both_compilers_vendor_go_modules`, skipped when
+   proxy.golang.org is unreachable). 20 Dec (generator `dovy-gobridge 3`):
+   func parameters are nullable (`null` is `nil`); Go funcs returned are
+   `shared` Dovy closures over a `GoValue` calling a generated
+   `goInvokeN(handle, args)` (one per func type, `fn.field == "invoke"`);
+   `GoValue` and the binding classes are `shared class`es without `var`
+   (no lock; `dovygo_release` ignores a second release), so handles cross
+   fibers and channels; channels of handles are `Channel<Cls>` (elements
+   never null); a source analysis (section "uses" of gobridge.go: parses
+   the Go files of the package and of every package it calls, chaotic
+   iteration to a least fixpoint, names matched as written, unknown uses
+   count as all) decides whether a `[]byte` parameter may be written
+   (else plain `Bytes`: `bytes.NewReader(data)`, `bytes.Equal`) and
+   whether a bidirectional `chan T` parameter or returned local is only
+   sent on or only received from (else it stays a handle); `[go]
+   instantiate = ["slices.Max[[]int]", "path.F[T] as Name"]` in the root
+   manifest binds instances of generic functions and types (`-inst` args
+   to the generator; type arguments resolved by `typeOf`, missing ones
+   inferred by `infer` from constraint core types; instance classes
+   registered in `instClass` so other signatures use them). Tests:
+   `selfhost_go` 9 tests (`both_compilers_bind_go_generics` new; the
+   callbacks test covers nil funcs, returned funcs, handle channels,
+   bidirectional channels, read-only bytes). Left: func types with
+   variadic parameters, lists or maps (and func parameters of func types);
+   generics without `[go] instantiate`; cross builds are
    wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
    (link.exe cannot link Go's c-archive); dependency projects' Go modules
    are found by walking up to the nearest `dovy.toml`.

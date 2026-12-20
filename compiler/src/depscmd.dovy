@@ -4,7 +4,7 @@
 // `dovyc add`, `remove`, `outdated`, `vendor` and `cache clean`, as the
 // commands of `dovy` (chapter 12.4): the work is in driver/deps.dovy.
 
-import driver.{addDependency, cacheClean, outdatedReport, removeDependency, removeGoDependency, searchRegistry, vendorProject, AddRequest, publishProject, releaseProject}
+import driver.{addDependency, cacheClean, findRoot, goHasModules, loadUnit, removeTree, vendorGo, outdatedReport, removeDependency, removeGoDependency, searchRegistry, vendorProject, AddRequest, publishProject, releaseProject}
 import fs
 
 const ADD_USAGE = "usage: dovyc add [NAME[@REQ] | REPOSITORY[@REQ] | --path DIR] [--name KEY] [--branch B | --rev R | --tag T] [--dir D] [--registry R] [--dev] [--features A,B] [--optional] [--go] [--offline]"
@@ -145,7 +145,22 @@ internal fun dependencyCommand(args: List<String>): Int {
         return misused("`dovyc $what` takes no path; run it in the project", "usage: dovyc $what")
     }
     if what == "vendor" {
-        return said(vendorProject(".", offline))
+        let code = said(vendorProject(".", offline))
+        if code != 0 {
+            return code
+        }
+        match vendorGoModules(offline) {
+            Ok(text) -> {
+                if text != "" {
+                    printError(text)
+                }
+                return 0
+            }
+            Err(e) -> {
+                printError("error: $e")
+                return 1
+            }
+        }
     }
     match outdatedReport(".") {
         Ok(text) -> {
@@ -266,4 +281,22 @@ internal fun publishCommand(args: List<String>): Int {
             return 1
         }
     }
+}
+
+// Go modules of `dovyc vendor` (15.11): the build writes the bridge,
+// whose modules `go mod vendor` copies into `vendor/go`, without the old
+// copy; what to say.
+fun vendorGoModules(offline: Bool): Result<String, String> {
+    let root = findRoot(".")?
+    if not goHasModules(root)? {
+        return Ok("")
+    }
+    removeTree(fs.join(fs.join(root, "vendor"), "go"))
+    var args = ["build", "."]
+    if offline {
+        args.add("--offline")
+    }
+    let request = buildRequest(args)?
+    let unit = loadUnit(root, request.std, false, fetching(offline))?
+    return Ok(vendorGo(unit)? ?? "")
 }

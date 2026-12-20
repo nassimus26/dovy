@@ -562,6 +562,17 @@ pub fn vendor(offline: bool) -> Result<(), String> {
     let g = project::graph(&root, &DepOptions { offline, dev: true, ..Default::default() })?;
     let dirs = dovy_pkg::resolve::vendor(&g, &root)?;
     eprintln!("Vendored {} package{} into vendor/", dirs.len(), if dirs.len() == 1 { "" } else { "s" });
+    // Go modules (chapter 15.11): the build writes the bridge, whose
+    // modules `go mod vendor` copies, without the old copy.
+    if crate::gobridge::has_go_modules(&root)? {
+        let _ = std::fs::remove_dir_all(root.join("vendor").join("go"));
+        let triple = crate::targets::host_triple();
+        let unit =
+            project::load(Some(&root), triple, Path::new(""), &DepOptions { offline, dev: false, ..Default::default() })?;
+        if let Some(said) = crate::gobridge::vendor(&unit)? {
+            eprintln!("{said}");
+        }
+    }
     Ok(())
 }
 

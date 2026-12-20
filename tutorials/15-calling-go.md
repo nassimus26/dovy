@@ -247,8 +247,8 @@ fun main() {
     }
     print("$total sides")
 
-    var data = "hello, go".bytes()
-    let reader = bytes.NewReader(&data) ?? fail("no reader")
+    let data = "hello, go".bytes()
+    let reader = bytes.NewReader(data) ?? fail("no reader")
     var buf = Bytes.zeros(5)
     print(reader.Read(&buf))
     print(buf.decodeUtf8() ?? "")
@@ -266,9 +266,9 @@ hello
 
 What happened:
 
-- `Scale` takes a `shared (String, f64) -> f64`: Go calls the lambda for each shape. It is `shared` because Go may call it from any goroutine, so it may capture `factor`, a `let`, but not a `var`. A lambda for a Go func whose last result is an `error` returns a `Result`, and `Err(golang.error("why"))` is the error Go gets.
+- `Scale` takes a `(shared (String, f64) -> f64)?`: Go calls the lambda for each shape, and `null` would be Go's `nil`. It is `shared` because Go may call it from any goroutine, so it may capture `factor`, a `let`, but not a `var`. A lambda for a Go func whose last result is an `error` returns a `Result`, and `Err(golang.error("why"))` is the error Go gets. A Go func that Go returns is a Dovy function too, which calls Go.
 - `Sides` returns a `Channel<Int>`: a goroutine moves what Go sends into it, and closes it when Go closes its channel, which ends the `for`. A `Channel` passed where Go takes a `<-chan T` goes the other way.
-- `Read` takes `buf` as `inout Bytes`: Go writes into it, and the bytes come back to `buf`. Every `[]byte` parameter is written this way, `&data` too, since Go might change it.
+- `Read` takes `buf` as `inout Bytes`: Go writes into it, and the bytes come back to `buf`. `NewReader` takes a plain `Bytes`: the bridge reads Go's source, and a `[]byte` that Go never writes, through every function it is passed to, is not `inout`.
 
 ## Modules from the internet
 
@@ -279,7 +279,9 @@ dovy add --go github.com/google/uuid
 dovy add --go golang.org/x/text/language@v0.21.0
 ```
 
-`dovy add --go` asks Go which module holds the package and writes its version into `[go-dependencies]`; Go downloads it from its module proxy at the first build, and the checksums of every module go into `dovy-go.sum`, which you commit with `dovy.lock`. `dovy remove --go github.com/google/uuid` takes it out. `[go] version = "1.23.4"` in `dovy.toml` pins the Go release, which Go fetches by itself.
+`dovy add --go` asks Go which module holds the package and writes its version into `[go-dependencies]`; Go downloads it from its module proxy at the first build, and the checksums of every module go into `dovy.lock`, which you commit. `dovy vendor` copies the Go modules into `vendor/go`, which later builds use without Go's module cache or the network. `dovy remove --go github.com/google/uuid` takes it out. `[go] version = "1.23.4"` in `dovy.toml` pins the Go release, which Go fetches by itself.
+
+Generic Go functions and types are bound for the instances you name in `[go] instantiate`: `instantiate = ["slices.Max[[]int]", "slices.Index[[]string] as IndexOf"]` gives `slices.Max_ints([3, 9, 2])` and `slices.IndexOf(names, "y")`. A type argument Go would infer, such as the `E` of `S ~[]E`, may be left out.
 
 ## Dovy from Go
 
@@ -297,7 +299,8 @@ go = "example.com/mathlib"
 
 - `import go "path"` binds a Go package; Go's standard library needs nothing more, other modules go in `[go-dependencies]` with `dovy add --go`.
 - Scalars, strings, byte slices, slices and maps are copied into Dovy types; every other Go value is a handle class, nullable where Go allows `nil`.
-- A Go `func` parameter takes a `shared` Dovy lambda, a directional Go channel is a `Channel<T>`, and a `[]byte` parameter is `inout Bytes` (`&buf`), which gets what Go wrote.
+- A Go `func` parameter takes a `shared` Dovy lambda or `null`, a Go func result is a Dovy function, a Go channel whose direction is known is a `Channel<T>`, and a `[]byte` parameter Go writes into is `inout Bytes` (`&buf`), which gets what Go wrote.
+- Generic Go functions and types are bound for the instances `[go] instantiate` names.
 - An `error` result is a `Result<T, golang.GoError>`; a panic fails the fiber.
 - Every Go package of a program shares one Go runtime, built into the executable.
 
