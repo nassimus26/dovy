@@ -461,25 +461,16 @@ pub class Image(pub width: Int, pub height: Int) {
         let base = (f64(y) + (lineH - extentOf(size, weight)) / 2 + ascentOf(size, weight)) * scale
         let baseY = Int((base + 0.5).floor())
         var pen = f64(x) * scale
-        var prevFace = -1
-        var prev = 0
-        for ch in text.chars() {
-            let fi = fontSet.faceFor(ch, weight)
-            let f = fontSet.face(fi)
-            let g = f.glyphOf(ch)
-            let em = px / f64(f.unitsPerEm)
-            if fi == prevFace {
-                pen += f64(f.kerning(prev, g)) * em
-            }
+        for s in shape(text, weight) {
+            let em = px / f64(fontSet.face(s.face).unitsPerEm)
+            pen += f64(s.kern) * em
             let whole = pen.floor()
             let sub = Int(((pen - whole) * 4).floor())
-            if ch != ' ' {
-                let m = fontSet.mask(fi, g, px, sub)
+            if not s.blank {
+                let m = fontSet.mask(s.face, s.glyph, px, sub)
                 paintMask(m, Int(whole), baseY, c)
             }
-            pen += f64(f.advance(g)) * em
-            prevFace = fi
-            prev = g
+            pen += f64(s.advance) * em
         }
     }
 

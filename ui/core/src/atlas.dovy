@@ -126,19 +126,14 @@ extend Window {
         let base = (f64(y) + (lineH - extentOf(size, weight)) / 2 + ascentOf(size, weight)) * s
         let baseY = Int((base + 0.5).floor())
         var pen = f64(x) * s
-        var prevFace = -1
-        var prev = 0
-        for ch in text.chars() {
-            let fi = fontSet.faceFor(ch, weight)
-            let f = fontSet.face(fi)
-            let g = f.glyphOf(ch)
-            let em = px / f64(f.unitsPerEm)
-            if fi == prevFace {
-                pen += f64(f.kerning(prev, g)) * em
-            }
+        for sh in shape(text, weight) {
+            let fi = sh.face
+            let g = sh.glyph
+            let em = px / f64(fontSet.face(fi).unitsPerEm)
+            pen += f64(sh.kern) * em
             let whole = pen.floor()
             let sub = Int(((pen - whole) * 4).floor())
-            if ch != ' ' {
+            if not sh.blank {
                 let m = fontSet.mask(fi, g, px, sub)
                 if m.w > 0 {
                     let size64 = Int((px * 64).floor())
@@ -152,9 +147,7 @@ extend Window {
                     out.add(GlyphQuad(at, Int(whole) + at.left, baseY + at.top))
                 }
             }
-            pen += f64(f.advance(g)) * em
-            prevFace = fi
-            prev = g
+            pen += f64(sh.advance) * em
         }
         return out
     }
