@@ -22,6 +22,8 @@ pub fun logOf(x: f64): f64 = x.log()
 pub fun tanhOf(x: f64): f64 = x.tanh()
 pub fun cosOf(x: f64): f64 = x.cos()
 pub fun sinOf(x: f64): f64 = x.sin()
+pub fun asinhOf(x: f64): f64 = x.asinh()
+pub fun log1pOf(x: f64): f64 = x.log1p()
 
 // The lanes of the vector loops: `Simd<T, 8>`.
 const LANES = 8
@@ -793,6 +795,54 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     pub fun log(): Tensor<T> {
         let k = kind
         return map({ x -> k.fromFloat(logOf(k.toFloat(x))) })
+    }
+
+    // `log(1 + x)` of every element, exact for small `x`.
+    pub fun log1p(): Tensor<T> {
+        let k = kind
+        return map({ x -> k.fromFloat(log1pOf(k.toFloat(x))) })
+    }
+
+    // The sine of every element.
+    pub fun sin(): Tensor<T> {
+        let k = kind
+        return map({ x -> k.fromFloat(sinOf(k.toFloat(x))) })
+    }
+
+    // The cosine of every element.
+    pub fun cos(): Tensor<T> {
+        let k = kind
+        return map({ x -> k.fromFloat(cosOf(k.toFloat(x))) })
+    }
+
+    // The inverse hyperbolic sine of every element.
+    pub fun asinh(): Tensor<T> {
+        let k = kind
+        return map({ x -> k.fromFloat(asinhOf(k.toFloat(x))) })
+    }
+
+    // `self * cos(input)`: the adjoint of `sin`.
+    pub fun sinBackward(input: Tensor<T>): Tensor<T> {
+        let k = kind
+        return zip(input, { g, x -> g * k.fromFloat(cosOf(k.toFloat(x))) })
+    }
+
+    // `-self * sin(input)`: the adjoint of `cos`.
+    pub fun cosBackward(input: Tensor<T>): Tensor<T> {
+        let k = kind
+        return zip(input, { g, x -> g * k.fromFloat(0.0 - sinOf(k.toFloat(x))) })
+    }
+
+    // `self / sqrt(1 + input^2)`: the adjoint of `asinh`.
+    pub fun asinhBackward(input: Tensor<T>): Tensor<T> {
+        let k = kind
+        return zip(input, { g, x -> g * k.fromFloat(1.0 / (1.0 + k.toFloat(x) * k.toFloat(x)).sqrt()) })
+    }
+
+    // `self / (1 + input)`: the adjoint of `log1p`.
+    pub fun log1pBackward(input: Tensor<T>): Tensor<T> {
+        let k = kind
+        return zip(input, { g, x -> g * k.fromFloat(1.0 / (1.0 + k.toFloat(x))) })
     }
 
     // The hyperbolic tangent of every element.

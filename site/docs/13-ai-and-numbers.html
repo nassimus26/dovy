@@ -295,7 +295,7 @@ true
 <tr><td><code>jacobian(f)</code></td><td>Every partial derivative of a function of one parameter</td></tr>
 <tr><td><code>valueAndStep(loss, optimizer)</code></td><td>A whole training step: each gradient goes to the optimizer as soon as it is ready, so they are never all held at once</td></tr>
 </table></div>
-<p><strong>What it differentiates.</strong> Branches, <code>var</code>s, <code>for</code> and <code>while</code> loops with <code>break</code> and <code>continue</code>, and tensor operations: broadcasting, matrix products, reductions, <code>softmax</code>, activations (<code>relu</code>, <code>tanh</code>, <code>gelu</code>, and <code>geluExact</code> through <code>erf</code>), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through <code>abs</code>, <code>clamp(low, high)</code>, <code>atLeast(k)</code>, <code>atMost(k)</code>, <code>maximum(other)</code>, <code>minimum(other)</code> and <code>select(mask, a, b)</code> (<code>torch.where</code>; <code>where</code> is a keyword), with the subgradients PyTorch uses; a mask such as <code>x.above(0.0)</code> is a constant. On scalars, <code>x.erf()</code>, <code>x.abs()</code>, <code>x.exp()</code> and the other elementary functions work as methods, and <code>min</code>, <code>max</code> and <code>clamp</code> as functions. A scalar may stand on either side of a tensor operator (<code>f32(1) - x</code>), and a tensor made from constants (<code>zeros&lt;f32&gt;([b, n])</code>) may be built inside the function. <code>ml.huber</code> and <code>ml.huberLoss</code> give the Huber loss, and <code>ml.GELU(exact = true)</code> the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package <code>ml</code>'s layers and losses (<code>linear</code>, <code>gelu</code>, <code>layerNorm</code>, <code>attention</code>, <code>crossEntropyLoss</code>...) are <code>@Differentiable</code> too, so a model built from them needs no backward pass of its own.</p>
+<p><strong>What it differentiates.</strong> Branches, <code>var</code>s, <code>for</code> and <code>while</code> loops with <code>break</code> and <code>continue</code> (a branch may hold a loop, declare <code>var</code>s and <code>break</code> from inside further <code>if</code>s), and tensor operations: broadcasting, matrix products, reductions, <code>softmax</code>, activations (<code>relu</code>, <code>tanh</code>, <code>gelu</code>, and <code>geluExact</code> through <code>erf</code>), the elementary functions of each element (<code>exp</code>, <code>log</code>, <code>log1p</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>asinh</code>, <code>abs</code>), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through <code>abs</code>, <code>clamp(low, high)</code>, <code>atLeast(k)</code>, <code>atMost(k)</code>, <code>maximum(other)</code>, <code>minimum(other)</code> and <code>select(mask, a, b)</code> (<code>torch.where</code>; <code>where</code> is a keyword), with the subgradients PyTorch uses; a mask such as <code>x.above(0.0)</code> is a constant. On scalars, <code>x.erf()</code>, <code>x.abs()</code>, <code>x.exp()</code>, <code>x.asinh()</code>, <code>x.log1p()</code> and the other elementary functions work as methods, and <code>min</code>, <code>max</code> and <code>clamp</code> as functions. A scalar may stand on either side of a tensor operator (<code>f32(1) - x</code>), and a tensor made from constants (<code>zeros&lt;f32&gt;([b, n])</code>) may be built inside the function. <code>ml.huber</code> and <code>ml.huberLoss</code> give the Huber loss, and <code>ml.GELU(exact = true)</code> the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package <code>ml</code>'s layers and losses (<code>linear</code>, <code>gelu</code>, <code>layerNorm</code>, <code>attention</code>, <code>crossEntropyLoss</code>...) are <code>@Differentiable</code> too, so a model built from them needs no backward pass of its own.</p>
 <p><strong>Writing a derivative by hand.</strong> <code>@Derivative(of = f)</code> on a function that returns <code>f</code>'s value and its pullback supplies the derivative, as <code>ml.conv2d</code> does.</p>
 <p><strong>Memory.</strong></p>
 <ul>
@@ -414,6 +414,26 @@ fun main() {
 }</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
 [2, 2]
 [1]</div></div>
+<p>The other transforms take values too: <code>jvp(netLoss)(net, x, dnet, dx)</code> takes a tangent of type <code>Net</code>, <code>jacobian</code> of a function of one value gives a value whose fields are the jacobians by each field, and <code>valueAndStep(netLoss, opt, wrt = (0))</code> hands the optimizer the value's tensors in the order of its fields.</p>
+<p>A network of any depth takes its layers' weights as a <code>List&lt;Tensor&gt;</code>. Its gradient is a list of the same length. In the body, such a list is looped over (<code>for w in ws</code>), read by index (<code>ws[i]</code>) or passed whole to another <code>@Differentiable</code> function:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{grad}
+import tensor.{Tensor, tensor}
+
+@Differentiable
+fun deep(ws: List&lt;Tensor&lt;f64&gt;&gt;, x: Tensor&lt;f64&gt;): f64 {
+    var h = x
+    for w in ws {
+        h = (h @ w).tanh()
+    }
+    return h.sum().item()
+}
+
+fun main() {
+    let ws = [tensor([0.5, -0.25, 0.75, 0.1], [2, 2]), tensor([0.3, -0.6, 0.2, 0.4], [2, 2]), tensor([0.1, 0.2], [2, 1])]
+    let g = grad(deep, wrt = 0)(ws, tensor([1.0, -2.0], [1, 2]))
+    print("${g.count} ${g[2].shape}")
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+3 [2, 1]</div></div>
 <p><code>ml</code>'s own layers are <code>@Differentiable</code> functions too, so a model can be written with them alone. The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with <code>linear</code>, <code>gelu</code> and <code>crossEntropyLoss</code>, and a small convolutional one whose <code>conv2d</code> and <code>maxPool2d</code> get their derivatives from <code>@Derivative</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{linear, gelu, sigmoid, layerNorm, attention, mseLoss, crossEntropyLoss}
 import ml.{Linear, LayerNorm, GELU, Sigmoid, Tanh, Sequential, mse, crossEntropy}

@@ -1444,8 +1444,39 @@ that compares their dumps.
    the damaged rows/box (`Image.bgraRows`); its tests need Xvfb plus
    libdbus-1-dev, libwayland-dev, libxkbcommon-dev and libxtst-dev
    (apt), run as `DISPLAY=:97 dovy test --jobs 1` after `Xvfb :97 &`.
-   Next in the peer's order: rest of the renderer (glyph atlas, shaping;
-   GPU needs hardware), shells, row 6, then the web row.
+   libxi-dev too since the shells report device facts.
+   Responsive 94%: the shells set `Device` at open (`facts`,
+   `pointersOf` over XInput 2 `XIQueryDevice` on X11, the seat's
+   capability bits on Wayland, `GetSystemMetrics(SM_DIGITIZER /
+   SM_MOUSEPRESENT)` and HKCU Accessibility `TextScaleFactor` on
+   Windows). Windows: `dovy test --target windows-x64-gnu --no-run`
+   builds (dovy with `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu` in its
+   own `CARGO_TARGET_DIR`, apt gcc-mingw-w64-x86-64), but Wine 9 from apt
+   aborts in this container on any exe, a C hello included ("free():
+   invalid pointer"), so its new test is unrun. A device plugged in while
+   the window is open is not seen yet (XI hierarchy events, WM_POINTER).
+   Renderer 48%: shaping (ui/core/src/shape.dovy): `shape(text, weight)`
+   gives `Shaped(face, glyph, kern, advance, blank)` left to right and is
+   the one path of `textWidth`, `Image.glyphs` and `glyphQuadsOf`; text
+   with no RTL/Arabic character takes the old per-character loop, so
+   Latin pixels and goldens are unchanged. RTL lines: `bidiLevels`
+   (UAX #9 subset) + `visualOrder` (L2) + `mirrored`; Arabic:
+   `joiningOf` forms through `Font.substitute(g, "init"|"medi"|"fina"|
+   "isol")` and `Font.ligature(glyphs, at, "rlig"|"liga")` (ttf.dovy,
+   GSUB types 1, 4 and 7). Tests use fonts/test/DejaVuSans-ArabicHebrew.ttf
+   (pyftsubset of DejaVu Sans, licence beside it). Left: GPOS mark
+   positioning, carets/selection/hit-testing in RTL text (editing.dovy
+   still measures logical prefixes), the paragraph direction from
+   `Window.rtl` rather than the first strong letter, other complex
+   scripts (Indic needs reordering GSUB).
+   Row 6 72%: the inspector (ui/core/src/inspector.dovy; `Window.inspect`,
+   `inspectAt`, `highlight`, `inspectJson`, `inspecting`, `onInspect`,
+   `inspectedNode` on the class; pick mode runs first in
+   `dispatchInside`). Left: the IDE side (plugins showing previews and
+   the tree; a `dovy preview`/`dovy inspect` command would be the bridge),
+   live reload, the performance targets.
+   Next in the peer's order: rest of the renderer (GPU needs hardware),
+   shells, then the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -2253,6 +2284,20 @@ that compares their dumps.
    min(cores, 8), and O3 time grows faster than part size. Noted, not
    from this lane: `selfhost_lower` reports a location difference for
    `view_handle_type` that was there before this work.
+   20 Dec, Dovy-AI roadmap (5.4) only, at the peer's request: the
+   automatic-differentiation row is at 100%: `List<Tensor>` parameters
+   (`run/autodiff_lists`); forward mode, `jacobian` and `valueAndStep`
+   over value types (`run/autodiff_values_forward`); loops, `var`s, jumps
+   (`break`/`continue` in nested `if`s) and mesh operations inside
+   branches (a branch holding a loop or making held values runs as a loop
+   of one turn or none; mesh temporaries start as a seed of their kind
+   named in the `if`; `run/autodiff_branch_loops`,
+   `run/autodiff_mesh_branches`, `errors/autodiff_statements`).
+   `DOVY_DUMP_DIFF=1` makes the Rust compiler print the transformed text.
+   Next: tensor `sin`/`cos`/`asinh`/`log1p` (G28), then the MLIR backend
+   row in parts (mlir-18-tools from apt matches clang 18), then the
+   PyTorch benchmark row. Release object cache and progressive JPEG are
+   dropped for now.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,

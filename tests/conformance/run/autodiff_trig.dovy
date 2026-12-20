@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `sin`, `cos`, `asinh` and `log1p` of a tensor, element by element, and
+// their derivatives in reverse and forward mode (27.8), for `f64` and
+// `f32` tensors and for scalars.
+
+import math.diff.{grad, valueAndGrad, jvp}
+import tensor.{Tensor, vector}
+
+@Differentiable
+fun waves(x: Tensor<f64>, w: Tensor<f64>): f64 = (x.sin() * w + x.cos() + x.asinh() + x.log1p()).sum().item()
+
+@Differentiable
+fun waves32(x: Tensor<f32>): f32 = (x.sin() * x.cos() + x.asinh() * x.log1p()).sum().item()
+
+@Differentiable
+fun bend(a: f64): f64 = a.asinh() * a.log1p()
+
+fun round(x: f64): f64 = (x * 1000000.0).round() / 1000000.0
+
+fun rounded(t: Tensor<f64>): List<f64> = t.toList().map(round)
+
+fun dot(a: Tensor<f64>, b: Tensor<f64>): f64 = (a * b).sum().item()
+
+fun main() {
+    let x = vector([0.5, -0.25, 1.5, 3.0])
+    let w = vector([2.0, -1.0, 0.5, 1.0])
+    print(rounded(x.sin()))
+    print(rounded(x.cos()))
+    print(rounded(x.asinh()))
+    print(rounded(x.log1p()))
+
+    // The gradients equal the derivatives written by hand.
+    let (gx, gw) = grad(waves)(x, w)
+    let one = x.zerosLike() + 1.0
+    let byHand = w * x.cos() - x.sin() + one / (one + x * x).sqrt() + one / (one + x)
+    print("${rounded(gx) == rounded(byHand)} ${rounded(gw) == rounded(x.sin())}")
+    print(rounded(gx))
+
+    // The tangent equals the gradient read along the direction.
+    let dx = vector([1.0, 0.5, -1.0, 0.25])
+    let dw = vector([0.0, 1.0, 0.0, -2.0])
+    let (v, t) = jvp(waves)(x, w, dx, dw)
+    print("${round(v) == round(waves(x, w))} ${round(t) == round(dot(gx, dx) + dot(gw, dw))}")
+
+    // In f32.
+    let y = vector([f32(0.5), f32(-0.25), f32(2)])
+    let gy = grad(waves32)(y)
+    let yd = y.toF64()
+    let oneY = yd.zerosLike() + 1.0
+    let want = (yd.cos() * yd.cos() - yd.sin() * yd.sin()) + yd.log1p() / (oneY + yd * yd).sqrt()
+        + yd.asinh() / (oneY + yd)
+    let close = gy.toF64().toList().zip(want.toList()).all { p -> (p.0 - p.1).abs() < 0.0001 }
+    print("f32 $close")
+
+    // Scalars.
+    let (b, db) = valueAndGrad(bend)(0.75)
+    let want2 = 0.75.log1p() / (1.0 + 0.75 * 0.75).sqrt() + 0.75.asinh() / 1.75
+    print("${round(b)} ${round(db) == round(want2)}")
+    let (_, tb) = jvp(bend)(0.75, 2.0)
+    print("${round(tb) == round(2.0 * want2)}")
+}

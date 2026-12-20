@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The inspector: the tree with types, components and boxes, picking at a
+// point, the highlight drawn over the frame, and the JSON the IDE reads.
+
+import json
+
+@View
+fun InspectBar() {
+    Row(modifier = Modifier.padding(8.dp)) {
+        Button("Save") {}
+        Button("Close", enabled = false) {}
+    }
+}
+
+@View
+fun Inspected() {
+    let name = state("")
+    Column {
+        InspectBar()
+        TextField(name, label = "Name")
+        Text("ready")
+    }
+}
+
+fun nodeOf(screen: Screen, type: String, words: String): InspectNode =
+    screen.window.inspect().find { it.type == type and (it.label == words or it.text == words) } ?? fail("no $type \"$words\"")
+
+test "the inspector lists every element with its type, component, box and state" {
+    let screen = render { Inspected() }
+    let tree = screen.window.inspect()
+    assert(tree.count >= 6)
+    assert(tree[0].depth == 0)
+    let save = nodeOf(screen, "Button", "Save")
+    assert(save.enabled)
+    assert(save.bounds == (screen.get("Save").first() ?? fail("no button")).bounds)
+    assert(not nodeOf(screen, "Button", "Close").enabled)
+    // The row is the root of `InspectBar`, its padding read from the modifier.
+    let row = tree.find { it.component == "InspectBar" } ?? fail("no InspectBar root")
+    assert(row.type == "Row")
+    assert(row.padding == Insets(8, 8, 8, 8))
+    assert(save.depth == row.depth + 1)
+    assert(nodeOf(screen, "TextField", "Name").role == Role.Input)
+    assert(nodeOf(screen, "Text", "ready").component == "")
+    // One readable line each.
+    assert(row.line().contains("Row <InspectBar> "))
+    assert(nodeOf(screen, "Button", "Close").line().endsWith(" disabled"))
+}
+
+test "the inspector picks the deepest element under a point" {
+    let screen = render { Inspected() }
+    let b = (screen.get("Save").first() ?? fail("no button")).bounds
+    let picked = screen.window.inspectAt(b.x + b.w / 2, b.y + b.h / 2) ?? fail("nothing picked")
+    assert(picked.type == "Button")
+    assert(picked.label == "Save")
+    let f = (screen.find(byLabel("Name")).first() ?? fail("no field")).bounds
+    assert(screen.window.inspectAt(f.x + 4, f.y + 4)?.type == "TextField")
+    // Outside the window, nothing.
+    assert(screen.window.inspectAt(-5, -5) == null)
+}
+
+test "the highlight tints the element's box over the frame, and goes away whole" {
+    let screen = render { Inspected() }
+    let w = screen.window
+    let before = w.drawn(1).rgba()
+    let save = screen.get("Save").first() ?? fail("no button")
+    w.highlight(save)
+    let lit = w.drawn(1)
+    assert(w.lastFrameWork != FrameWork.Kept)
+    assert(lit.rgba() != before)
+    // The tag above the button names it, and is in the display list.
+    var tagged = false
+    for op in w.displayList() {
+        match op {
+            Op.Glyphs(_, _, text, _, _) -> {
+                if text.startsWith("Button ") {
+                    tagged = true
+                }
+            }
+            else -> {}
+        }
+    }
+    assert(tagged)
+    w.highlight(null)
+    assert(w.drawn(1).rgba() == before)
+}
+
+test "the tree reaches the IDE as JSON" {
+    let screen = render { Inspected() }
+    let text = screen.window.inspectJson()
+    let v = json.parse(text).ok() ?? fail("not JSON: $text")
+    let items = match v {
+        json.JsonValue.Array(xs) -> xs
+        else -> fail("not an array")
+    }
+    assert(items.count == screen.window.inspect().count)
+    assert(text.contains("\"type\":\"Button\",\"component\":\"\",\"role\":\"Button\",\"label\":\"Save\""))
+    assert(jsonText("a\"b\\c\n") == "\"a\\\"b\\\\c\\n\"")
+}
+
+class Picked(pub var type: String = "", pub var clicks: Int = 0) {}
+
+test "Ctrl+Shift+I picks on the screen: hover highlights, a click picks and does not reach the program" {
+    let picked = Picked()
+    let screen = render {
+        Button("Count") {
+            picked.clicks += 1
+        }
+    }
+    let w = screen.window
+    w.onInspect = { n -> picked.type = n.type }
+    w.send(InputEvent.KeyDown(Key.I, KeyMods(primary = true, shift = true)))
+    assert(w.inspecting)
+    let b = (screen.get("Count").first() ?? fail("no button")).bounds
+    w.send(InputEvent.PointerMove(b.x + 4, b.y + 4))
+    assert(w.inspectedNode?.type == "Button")
+    w.send(InputEvent.PointerDown(b.x + 4, b.y + 4))
+    w.send(InputEvent.PointerUp(b.x + 4, b.y + 4))
+    assert(picked.type == "Button")
+    assert(picked.clicks == 0)
+    // Escape ends picking; clicks reach the program again.
+    w.send(InputEvent.KeyDown(Key.Escape, KeyMods()))
+    assert(not w.inspecting)
+    assert(w.inspectedNode == null)
+    w.send(InputEvent.PointerDown(b.x + 4, b.y + 4))
+    w.send(InputEvent.PointerUp(b.x + 4, b.y + 4))
+    assert(picked.clicks == 1)
+}
