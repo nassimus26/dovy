@@ -8,5 +8,7 @@
 [package]
 name = "mongo"
 version = "0.1.0"
+description = "MongoDB driver: documents, queries and transactions"
+keywords = ["database", "mongodb", "documents", "driver"]
 license = "MIT OR Apache-2.0"
 

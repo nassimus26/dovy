@@ -7,6 +7,8 @@
 [package]
 name = "onnxruntime"
 version = "0.1.0"
+description = "ONNX Runtime sessions for any model, with Dovy tensors in and out"
+keywords = ["ml", "onnx", "inference"]
 license = "MIT OR Apache-2.0"
 
 [c-dependencies]
