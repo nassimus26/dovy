@@ -39,7 +39,7 @@ import collections.{Deque, SortedMap}
 | Package | What it gives |
 |---|---|
 | `net` | TCP, UDP, DNS (with DNSSEC), TLS 1.2 and 1.3, QUIC |
-| `http` | Client and server for HTTP/1.1, HTTP/2 and HTTP/3, WebSockets, server-sent events |
+| `http` | Client and server for HTTP/1.1, HTTP/2 and HTTP/3, WebSockets, server-sent events; the client follows `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` |
 | `web` | Controllers (`@Controller`, `@Get`, `@Post`), routing, request decoding |
 | `grpc`, `graphql` | gRPC services from `.proto` files, GraphQL schemas and resolvers |
 | `sql`, `data` | Checked SQL, and `@Repository` traits with derived queries |

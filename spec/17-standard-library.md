@@ -205,6 +205,7 @@ Client:
 - `http.send`, `get`, `post` and `postText`, with `https` URLs and `timeout`.
 - `http.Client` keeps a connection per origin, HTTP/1.1 or HTTP/2. `sendAll` sends requests together on one HTTP/2 connection.
 - `WebSocket.connect`, `EventSource.open` and `Client.stream`.
+- Proxies, read from the environment as curl and Go read them: `HTTPS_PROXY` for `https` URLs, `HTTP_PROXY` for `http` ones (ignored in a CGI program, where a request's `Proxy:` header lands), `ALL_PROXY` for both, each also in lower case, and `NO_PROXY` (host names covering their subdomains, `.domain`, `host:port`, addresses, IPv4 ranges such as `10.0.0.0/8`, `*`). `localhost` and loopback addresses always go direct. A plain `http` request goes to the proxy with its whole URL; `https`, WebSockets and HTTP/2 with prior knowledge go through a `CONNECT` tunnel, so TLS runs end to end. `user:password@` in the proxy's URL sends basic credentials. `Client(proxy = Proxy(https = "http://proxy:3128"))`, `Proxy.none()`, and the `proxy` parameter of `WebSocket.connect` and `EventSource.open` choose otherwise; `proxy.forUrl(url)` tells which proxy a URL would use. Tested by `run/http_proxy.dovy` against a proxy written in the test. Not yet: `https://` and SOCKS proxies.
 
 `Request` has `header`, `param`, `queryParam`, `bodyText` and `json<T>()`. `Response` has `text`, `html`, `json(value)`, `bytes`, `empty`, `notFound`, `badRequest` and `redirect`.
 
@@ -799,7 +800,6 @@ The whole archive is in memory, twice with its unpacked files while they are wri
 *Status (17.13): implemented in Dovy (`std/archive/tar.dovy`) over `fs`. Tested by `run/archive_tar.dovy` in every build and the interpreter (round trip with long names, unpacking with `strip`, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*
 
 
-## 17.14 Images, sound and video
 ### Zip archives
 
 `compress.zip` reads zip archives from memory or from a file and writes them in memory. A reader over a file reads the central directory when it opens and each entry when it is asked for, so an archive larger than memory is read one entry at a time.
@@ -837,6 +837,7 @@ A `ZipEntry` has its `name`, `size`, `compressedSize`, `method`, `crc32`, `modif
 
 *Status: implemented in Dovy (`std/compress/zip/zip.dovy`). Tested by `run/zip_archives.dovy` (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter. Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*
 
+## 17.14 Images, sound and video
 
 Three packages read what models are trained on, written in Dovy with no system library: `image` and `audio` decode and encode the files themselves, and `video` drives the `ffmpeg` and `ffprobe` programs.
 
