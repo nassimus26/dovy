@@ -99,7 +99,7 @@ extend Window {
         if k == K_TEXT {
             let p = texts.get(arena.props[Int(e)])
             let ink = if m != null and m.role == Role.Alert then pal.error else if m != null and m.ink != null then m.ink ?? pal.ink else pal.ink
-            self.paintText(p.text, p.size, b, ink, if p.heading then Weight.SemiBold else Weight.Regular, &ops)
+            self.paintText(p.text, p.size * textScale(), b, ink, if p.heading then Weight.SemiBold else Weight.Regular, &ops)
         } else if k == K_BUTTON {
             let p = buttons.get(arena.props[Int(e)])
             let primary = p.role == ButtonRole.Default

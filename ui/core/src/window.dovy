@@ -157,6 +157,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // The smallest tap target under the current pointer (30.4).
     internal fun minTarget(): f32 = deviceState.peek().minTarget
 
+    // The user's text size, as a factor of the theme's (30.2): text in sp.
+    internal fun textScale(): f32 = deviceState.peek().textScale
+
     // ---- scopes ----
 
     internal fun scopeAt(id: u32): Scope = scopes[Int(id)] ?? fail("a scope that was freed is used")

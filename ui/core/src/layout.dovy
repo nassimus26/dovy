@@ -296,7 +296,7 @@ extend Window {
     internal fun measureText(e: u32, c: Constraints): Size {
         let p = texts.get(arena.props[Int(e)])
         let s =
-            textSize(p.text, p.size, c.maxW, if p.heading then Weight.SemiBold else Weight.Regular)
+            textSize(p.text, p.size * textScale(), c.maxW, if p.heading then Weight.SemiBold else Weight.Regular)
         return Size(c.clampW(s.w), c.clampH(s.h))
     }
 

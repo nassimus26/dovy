@@ -154,3 +154,11 @@ test "with a mouse a menu stays under its button" {
     let file = boxOf(screen.find(byLabel("File")))
     assert(menu.y >= file.y + file.h and menu.w < 360)
 }
+
+test "the user's text size scales text (sp)" {
+    let screen = render(width = 400, height = 300) { Text("Hello") }
+    let plain = boxOf(screen.find(byText("Hello")))
+    screen.setDevice(Device(width = 400, height = 300, textScale = 1.5))
+    let big = boxOf(screen.find(byText("Hello")))
+    assert(big.h >= plain.h * 1.4 and big.w > plain.w * 1.3)
+}
