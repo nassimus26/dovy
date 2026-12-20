@@ -261,7 +261,7 @@ annotation Timed on Function {
 }
 ```
 
-An annotation cannot rewrite the body of a function that has one, add fields to a type, or change code it is not attached to. What a declaration does can always be found by reading it and its annotations.
+An annotation cannot rewrite the body of a function that has one, add fields to a type, or change code it is not attached to. It may add new members and declarations beside its target (13.9). What a declaration does can always be found by reading it and its annotations, and `dovy expand` shows what they generated.
 
 - Status: `apply` is compiled in two forms.
   - `target.wrap { call -> ... }` wraps a free function or a method. The block is checked again for each function it wraps, with `target.argsType` and `target.returnType` bound to its types.
@@ -357,6 +357,136 @@ class OrderService(...) { ... }
 | Python metaclasses, `__getattr__` | `dyn` for migrated code; compile-time reflection for new code |
 | C preprocessor, Rust `cfg` | `@When` |
 | Rust `macro_rules!` and procedural macros | Not provided. Annotations and compile-time functions cover code generation without new syntax |
+
+## 13.9 Writing your own annotations
+
+Every annotation that acts in the standard library (`@Timed`, `@Transactional`, `@Repository`, `@Controller`, `@Derive(Json)`, `@Builder`) is written with the API of this section, and nothing in it is reserved: a package can define annotations of the same power, and its users import them like any other declaration. There is no processor to register and no build plugin. The annotation's `apply` is ordinary Dovy run by the compiler, so the same code serves `dovy build`, both compilers, the language server and the debugger.
+
+### The declarations an annotation sees
+
+`apply` receives the declaration it is written on, as a compile-time object. Every kind has the same core: `name`, `qualifiedName`, `visibility`, `annotations` (and `annotation<A>()`), `docs`, `location`, and `error`, `warning` and `note` for diagnostics at that declaration.
+
+| Object | What it adds |
+|---|---|
+| `TypeDecl` (class, value, object, enum, trait) | `kind`, `typeParams`, `fields`, `constructor`, `methods`, `staticMethods`, `nestedTypes`, `variants`, `traits`, `supertype`, `implementations` (for a trait), `isGeneric`, `asType` (the type itself, for compile-time reflection, 13.5) |
+| `FieldDecl` | `type`, `isVar`, `default`, `hasDefault`, `guards`, `declaringType` |
+| `FunctionDecl` | `params`, `returnType`, `typeParams`, `isMut`, `isStatic`, `isAsync`, `isComptime`, `declaringType`, `body` (read only, below), `reference` |
+| `ParamDecl` | `type`, `default`, `hasDefault`, `isInout`, `isLazy`, `isVariadic` |
+| `VariantDecl` | `fields`, `value`, `enumType` |
+| `PackageDecl` | `path`, `types`, `functions`, `constants`, the package's manifest entries; reached from any declaration as `target.package` |
+
+Types in these objects are compile-time types with the operations of 13.5 (`implements`, `inner`, `typeArgs`, `isResult`, `isNullable`, `fields`), so an annotation checks and generates code from real types, not from names.
+
+### Visiting
+
+A declaration can be walked with a visitor, for annotations that need more than one level:
+
+```kotlin dovy
+annotation Entity(table: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        target.visit(object : DeclVisitor {
+            override fun field(f: FieldDecl) {
+                if f.type.isNullable && f.annotation<Id>() != null {
+                    f.error("an @Id field cannot be nullable")
+                }
+            }
+            override fun method(m: FunctionDecl) {
+                if m.name.startsWith("set") { m.warning("an entity is changed through copy, not setters") }
+            }
+        })
+    }
+}
+```
+
+- `DeclVisitor` has a method with a default empty body for each kind (`type`, `field`, `method`, `constructor`, `variant`, `nestedType`), so a visitor overrides only what it needs. `comptime for f in target.fields` works too, for the common case.
+- **Function bodies are readable, not writable.** `m.body.visit(SyntaxVisitor)` walks a function's statements and expressions with their resolved types and the declarations they call: enough for checks such as "no blocking call inside a `@NonBlocking` function" or "every query in a `@ReadOnly` method is a select". An annotation can report what it finds but cannot change the body; to change behaviour it wraps the function (13.6).
+- **Whole-package checks.** `target.package.visit(...)` walks every declaration of the package, for an annotation such as `@Layered` on a package's main type that checks which packages its code may call.
+
+### What an annotation may produce
+
+Besides the six actions of 13.6, `apply` may generate code beside its target, without ever changing the target itself:
+
+| Action | Example |
+|---|---|
+| Add methods, static functions and nested types to the annotated type, as a generated `extend` block | `@Builder` adding `builder()` and the nested `Builder`; `@Entity` adding `findById` |
+| Add top-level declarations to the target's package | A mapper class generated from a `@Mapper` trait; a typed client for an `@Api` |
+| Write a resource file into the build's output | An OpenAPI document from `@Controller`s, a SQL schema from `@Entity` types, a JSON schema |
+
+```kotlin dovy
+annotation Builder on Type {
+    comptime fun apply(target: TypeDecl) {
+        let fields = target.constructor.params
+        target.addNestedType(quote {
+            pub class Builder {
+                $(fields.map { p -> quote { var ${p.name}: ${p.type}? = null } })
+                pub fun build(): ${target.asType} =
+                    ${target.asType}($(fields.map { p -> quote { ${p.name} ?: fail("${p.name} is required") } }))
+            }
+        })
+        target.addStaticMethod(quote { pub fun builder(): Builder = Builder() })
+    }
+}
+```
+
+- **Generated code follows the rules of 13.6:** it is checked as written and where inserted, names are hygienic, and errors point at the quote with a note naming the annotation and its target.
+- **Never a hidden change:** an annotation cannot add fields, change a constructor or rewrite a body, so a type's layout and its constructor always read from its declaration. A hand-written member with the generated member's name replaces it ([4.8](04-type-members.md#48-generated-members)).
+- **Resources:** `emitResource(path, text)` writes into the build's output folder under the package's name; it is the one effect compile-time code has, it cannot read what it wrote, and the files are listed with the build's outputs.
+
+### Seeing every use: `finish`
+
+Some annotations need all their uses at once: a router checking that no two routes clash, an injector checking that every dependency has one provider, a generator writing one index file. An annotation may define `finish`, which the compiler runs once per program after every `apply` of that annotation, with every use:
+
+```kotlin dovy
+annotation Route(method: String, path: String) on Function {
+    comptime fun apply(target: FunctionDecl) { routes.add(RouteEntry(method, path, target.reference)) }
+    comptime fun finish(uses: List<Use<Route, FunctionDecl>>) {
+        for (a, b) in uses.pairs() where a.args.path == b.args.path && a.args.method == b.args.method {
+            b.target.error("this route clashes with ${a.target.qualifiedName}")
+        }
+    }
+}
+```
+
+- Order: an annotation runs after the annotations it names in `after = [Other]`, then in source order; `finish` runs after every `apply` of the program. A cycle in `after` is a compile error.
+- In a project built by modules (chapter 3), `finish` runs where the program is linked, and its result is cached by the uses it saw.
+
+### Testing an annotation
+
+Annotations are tested like any code, in test blocks:
+
+```kotlin dovy
+test "a nullable @Id is refused" {
+    assertCompileError("""
+        @Entity("users") class User(@Id id: Int?, name: String)
+    """, contains = "an @Id field cannot be nullable", at = "id")
+}
+
+test "Builder generates build()" {
+    assertExpands("@Builder value Point(x: Int, y: Int)", snapshot = "point_builder")
+    let p = Point.builder().also { it.x = 1; it.y = 2 }.build()
+    assert(p == Point(1, 2))
+}
+```
+
+- `assertCompiles(source)`, `assertCompileError(source, contains, at)` and `assertCompileWarning` compile a snippet with the package's annotations in scope.
+- `assertExpands(source, snapshot)` compares the generated code with a stored snapshot (19.10).
+
+### Seeing generated code
+
+- `dovy expand <file>` prints a file as the compiler sees it after every annotation ran: generated members, `extend` blocks, wrappers and implemented methods, each marked with the annotation that produced it.
+- In the editor, generated members complete and can be navigated to, the generated code opens read only, and hovering an annotation shows what it produced on that declaration. The debugger steps into generated code (20.2).
+
+### Migration
+
+| Java or Kotlin | In Dovy |
+|---|---|
+| Annotation processors (`javax.annotation.processing`, `AbstractProcessor`, rounds, `Filer`) | `apply` and `finish` of the annotation itself, `addNestedType`, `addStaticMethod` and package declarations, `emitResource` |
+| Kotlin KSP and compiler plugins | The same API, with no plugin to register |
+| Lombok (`@Builder`, `@With`, `@Getter`) | Annotations written with this API; most need nothing (13.8) |
+| Element visitors (`ElementVisitor`), the Tree API for method bodies | `DeclVisitor`, and `SyntaxVisitor` over a body, read only |
+| Compile-testing (google/compile-testing) | `assertCompiles`, `assertCompileError`, `assertExpands` |
+
+**Status:** declaring annotations, `apply` with checks, registries, `wrap`, `@Derive` and the reflection of 13.5 are done for free functions. The declaration objects in full, `DeclVisitor` and `SyntaxVisitor`, generated members, nested types and package declarations, `emitResource`, `finish` and `after`, the test assertions and `dovy expand` are planned: roadmap Phase 7, *Your own annotations*.
 
 ---
 
