@@ -98,10 +98,22 @@
       </ul>
       <h3 class="sub">The architecture</h3>
       <img src="img/genta-architecture.jpg" alt="GENTA architecture: perception, memory, prediction, reasoning and generation" width="1600" height="760" loading="lazy" style="display:block;width:100%;height:auto;border-radius:12px;margin:12px 0 8px">
-      <style>.gl-map{width:100%;height:680px;border:1px solid var(--line);border-radius:12px;margin:14px 0 6px;background:#080e1c}</style>
-      <h3 class="sub" id="layers">Interactive layer map</h3>
-      <p class="pitch">All 74 layers of the current model with their connections. Drag to move, scroll to zoom, click a layer for its inputs and outputs, or highlight the path of one task type.</p>
-      <iframe class="gl-map" src="https://www.pairhint.com/genta_layers_map.html?embed=1" title="GENTA interactive layer map" loading="lazy"></iframe>
+      <div class="gl-card" id="layers">
+        <style>
+          .gl-card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:1.2rem;margin:1.6rem 0 .6rem}
+          .gl-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:1rem}
+          .gl-head h3{margin:0;font-size:1.15rem;font-weight:800;display:flex;align-items:center;gap:8px}
+          .gl-head a{color:#5eead4;font-weight:700;font-size:.9rem;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+          .gl-head a:hover{text-decoration:underline}
+          .gl-frame{width:100%;height:600px;border-radius:12px;overflow:hidden;border:1px solid rgba(255,255,255,.12);background:#080e1c}
+          .gl-frame iframe{width:100%;height:100%;border:0;display:block}
+        </style>
+        <div class="gl-head">
+          <h3><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#5eead4" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 8l10 5 10-5-10-5Z"/><path d="m2 12 10 5 10-5"/><path d="m2 16 10 5 10-5"/></svg>Interactive GENTA Layer Map &amp; Deep Architecture</h3>
+          <a href="https://www.pairhint.com/genta_layers.html" target="_blank" rel="noopener">Open Fullscreen Layer Map <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg></a>
+        </div>
+        <div class="gl-frame"><iframe src="https://www.pairhint.com/genta_layers_map.html" title="GENTA Interactive Layer Map" loading="lazy"></iframe></div>
+      </div>
       <h3 class="sub">Why rewrite it in Dovy</h3>
       <div class="bench-callout">
         <div class="big">Faster</div>
@@ -123,7 +135,7 @@
       <p class="pitch">PairHint, a real-time interview assistant, is GENTA's first application: today several models listen, see the screen, remember context and answer. GENTA's goal is to do all of it in one compact model, for faster answers, lower running costs and deployment on local devices.</p>
       <div class="product-links">
         <a class="btn" href="https://www.pairhint.com/investors.html#GENTA" target="_blank" rel="noopener">GENTA on PairHint</a>
-        <a class="btn" href="#layers">Layer map</a>
+        <a class="btn" href="https://www.pairhint.com/genta_layers.html" target="_blank" rel="noopener">Fullscreen layer map</a>
         <a class="btn" href="dovy-ai.html">Dovy-AI</a>
         <a class="btn" href="https://github.com/nassimus26/dovy/blob/main/docs/first-projects/02-genta-rewrite.md">The rewrite plan</a>
       </div>
