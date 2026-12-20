@@ -9,7 +9,7 @@
 
 import tensor.{Tensor, tensor, loadNpy}
 import ml.{Layer, Sequential, Linear, GELU, Residual, LayerNorm, Embedding, PositionalEmbedding, MultiHeadAttention}
-import ml.{Adam, crossEntropy, clipGradients}
+import ml.{Adam, crossEntropy, clipGradients, uniformInit}
 import os
 import time.{Instant}
 
@@ -17,9 +17,33 @@ const VOCAB = 32
 const SIZE = 64
 const LENGTH = 64
 
+// PyTorch's default initialization, so both programs start alike: a
+// linear layer's weight and bias uniform in +-1/sqrt(fan in).
+fun torchLinear(inputs: Int, outputs: Int, seed: Int): Linear {
+    let layer = Linear(inputs, outputs, seed = seed)
+    let bound = 1.0 / f64(inputs).sqrt()
+    uniformInit(layer.weight, -bound, bound, seed = seed)
+    uniformInit(layer.bias, -bound, bound, seed = seed + 1000)
+    return layer
+}
+
+// Attention as PyTorch's `MultiheadAttention` starts: the query, key and
+// value projections Glorot-uniform over their packed `[3 * SIZE, SIZE]`
+// weight, the output projection a default weight, every bias zero.
+fun attention(seed: Int): MultiHeadAttention {
+    let layer = MultiHeadAttention(SIZE, 4, seed = seed)
+    let packed = (6.0 / f64(4 * SIZE)).sqrt()
+    uniformInit(layer.query.weight, -packed, packed, seed = seed + 1)
+    uniformInit(layer.key.weight, -packed, packed, seed = seed + 2)
+    uniformInit(layer.value.weight, -packed, packed, seed = seed + 3)
+    let out = 1.0 / f64(SIZE).sqrt()
+    uniformInit(layer.output.weight, -out, out, seed = seed + 4)
+    return layer
+}
+
 fun block(seed: Int): List<any Layer> = [
-    Residual(Sequential([LayerNorm(SIZE), MultiHeadAttention(SIZE, 4, seed = seed)])),
-    Residual(Sequential([LayerNorm(SIZE), Linear(SIZE, 4 * SIZE, seed = seed + 1), GELU(), Linear(4 * SIZE, SIZE, seed = seed + 2)])),
+    Residual(Sequential([LayerNorm(SIZE), attention(seed)])),
+    Residual(Sequential([LayerNorm(SIZE), torchLinear(SIZE, 4 * SIZE, seed + 5), GELU(exact = true), torchLinear(4 * SIZE, SIZE, seed + 6)])),
 ]
 
 // `count` windows of LENGTH tokens starting at `starts`, and the token
@@ -71,7 +95,7 @@ fun main(): Result<Unit> {
     layers.addAll(block(10))
     layers.addAll(block(20))
     layers.add(LayerNorm(SIZE))
-    layers.add(Linear(SIZE, VOCAB, seed = 30))
+    layers.add(torchLinear(SIZE, VOCAB, 30))
     let model = Sequential(layers)
     let parameters = model.parameters()
     let optimizer = Adam(parameters, rate = f32(0.003), weightDecay = f32(0.01))

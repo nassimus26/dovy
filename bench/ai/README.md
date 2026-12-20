@@ -15,7 +15,12 @@ and on the whole held-out batch (median of 20).
 | `lm` | decoder-only transformer on characters: embeddings of 64, 2 pre-norm blocks with 4 causal heads and a GELU feed-forward of 256; AdamW 3e-3, clipping at 1 | 32,000 characters of text from a small grammar | 200 batches of 16 windows of 64 tokens |
 
 `data.py` writes the data as `.npy` files from a fixed seed, so both sides
-read the same bytes. Each program prints the time of its first step, the
+read the same bytes. The Dovy programs start from PyTorch's default
+initialization (weights and biases uniform in ±1/sqrt(fan in), attention's
+input projections Glorot-uniform, embeddings normal), drawn from Dovy's
+own generator. Loaded with PyTorch's own initial weights, the transformer
+gives PyTorch's losses to six digits; the accuracies left differ by the
+draw, and both sides vary by a few points across seeds. Each program prints the time of its first step, the
 median step after it, its last loss and its accuracy on held-out data;
 `run.py` runs each program several times, takes the medians, records the
 peak memory of each process, and writes the JSON and Markdown in

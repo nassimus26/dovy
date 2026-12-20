@@ -2267,6 +2267,31 @@ that compares their dumps.
    row in parts (mlir-18-tools from apt matches clang 18), then the
    PyTorch benchmark row. Release object cache and progressive JPEG are
    dropped for now.
+   G28 done (`run/autodiff_trig`). MLIR row, part 1 (30%): `@Fused`
+   functions (tensors of one shape and scalars, element by element) are
+   read as a graph by `crates/dovy_hir/src/fused.rs` =
+   `compiler/src/hir/fused.dovy`, which writes the `dovy.tensor` text and
+   one `linalg.generic` per function and rewrites the body to call
+   `@Foreign("dovy_fused_<name>_<fnv32>_kernel")` when `..._ready()` is 1,
+   else a loop in Dovy (same bytes; the interpreter answers 0 to
+   `_ready`). Bodies are replaced by `= __fK(...)` padded to their length
+   so diagnostics keep their offsets. `crates/dovy_cli/src/fused.rs` =
+   `compiler/src/driver/fused.dovy` runs mlir-opt, mlir-translate and
+   clang (found through `DOVY_MLIR`, the toolchain or beside clang; a C
+   stub answering 0 otherwise, when cross-compiling or with
+   `DOVY_NO_MLIR`). LLVM 18's math-to-libm refuses the whole math
+   dialect, so kernels call libm by `func.call` and use `llvm.intr.fabs`
+   and `sqrt`. Measured: axpy-like bodies 4.4x faster than plain tensor
+   ops, but `tanh` 6x slower (libm per element against Dovy's vector
+   polynomials). Next parts: vector math in kernels, fusion without the
+   annotation, the `dovy.kernel` dialect, linear algebra through MLIR.
+   PyTorch benchmark: torch installs from PyPI into a venv
+   (download.pytorch.org is refused by the proxy). With PyTorch's default
+   initialization in the Dovy programs, the MLP and CNN reach PyTorch's
+   accuracy; the transformer loaded with PyTorch's own initial weights
+   gives PyTorch's losses to 6 digits for 20 steps and its final 0.873,
+   and over seeds both span about 0.80 to 0.87 (PyTorch's seed 1 is a
+   lucky draw).
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
