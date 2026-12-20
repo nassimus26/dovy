@@ -136,7 +136,20 @@ internal value TypeDecl(
     internal cases: List<CaseDecl>,
 )
 
-internal value CaseDecl(internal name: String, internal fields: List<String>)
+// A case of an enum: its fields' names and, for the host's, their types.
+internal value CaseDecl(internal name: String, internal fields: List<String>, internal types: List<String> = []) {
+    // As declared: `Circle(r: f64)`.
+    internal fun show(): String {
+        if fields.isEmpty {
+            return name
+        }
+        var parts: List<String> = []
+        for i in 0..<fields.count {
+            parts.add(if i < types.count { "${fields[i]}: ${types[i]}" } else { fields[i] })
+        }
+        return "$name(${parts.join(", ")})"
+    }
+}
 
 internal value ImportDecl(internal name: String, internal line: Int)
 

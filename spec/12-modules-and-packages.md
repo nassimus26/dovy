@@ -7,7 +7,7 @@ Everything in this chapter is **Locked**.
 ## 12.1 Files and packages
 
 - A **package** is a directory. All `.dovy` files in it form one unit: they see each other's `internal` and `pub` declarations without imports, in any order. A declaration with no modifier stays private to its file ([chapter 6](06-visibility.md)).
-- A **sub-package** is a sub-directory. It is a separate package.
+- A **sub-package** is a sub-directory. It is a separate package. Its name is the directory's, which is a lowercase identifier not starting with `__` (`orders`, `order_items`), so that `orders.Order` never reads as a type's member. A directory under `src/` that holds no `.dovy` file at any depth is data, not a package, and may be named anything (`src/EN/strings.txt`); one named otherwise that holds Dovy source is a build error.
 - A **project** is a tree of packages under `src/`, described by `dovy.toml`.
 
 ```

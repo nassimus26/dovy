@@ -194,7 +194,12 @@ fun walkSources(dir: String, package: String, tests: Bool, out: inout List<Found
                 continue
             }
             if not isPackageName(name) {
-                return Err("$path cannot be a package: a package's directory is named like an identifier, in lowercase and not starting with `__` (`orders`, `order_items`)")
+                // A directory with no Dovy source below it holds data
+                // (`src/EN/strings.txt`), not a package.
+                if not hasSources(path) {
+                    continue
+                }
+                return Err("$path cannot be a package: a package's directory is named like an identifier, in lowercase and not starting with `__` (`orders`, `order_items`); only a directory holding no `.dovy` file may be named otherwise")
             }
             let sub = if package == "" then name else "$package.$name"
             walkSources(path, sub, tests, &out)?

@@ -66,7 +66,7 @@ impl<'a> Lower<'a> {
         let mut out = Vec::new();
         for (vi, n) in shape.into_iter().enumerate() {
             for i in 0..n {
-                out.push(self.variant_field_ty(ty, vi, i));
+                out.push(self.variant_value_ty(ty, vi, i));
             }
         }
         out
@@ -364,8 +364,8 @@ impl FnLower<'_, '_> {
         self.guard_or(same, fail);
         self.each_variant(ty, pa, |f, vi, fields| {
             for (i, fty) in fields.into_iter().enumerate() {
-                if let Some((off, fm)) = f.l.variant_field(ty, vi, i) {
-                    f.eq_into(at(pa.field(off, fm)), at(pb.field(off, fm)), fty, fail);
+                if let (Some(fa), Some(fb)) = (f.variant_place(pa, ty, vi, i), f.variant_place(pb, ty, vi, i)) {
+                    f.eq_into(at(fa), at(fb), fty, fail);
                 }
             }
         });
@@ -391,8 +391,8 @@ impl FnLower<'_, '_> {
         self.mix(acc, wide);
         self.each_variant(ty, p, |f, vi, fields| {
             for (i, fty) in fields.into_iter().enumerate() {
-                if let Some((off, fm)) = f.l.variant_field(ty, vi, i) {
-                    f.hash_into(acc, at(p.field(off, fm)), fty);
+                if let Some(fp) = f.variant_place(p, ty, vi, i) {
+                    f.hash_into(acc, at(fp), fty);
                 }
             }
         });
@@ -729,7 +729,7 @@ impl FnLower<'_, '_> {
             if n == 0 {
                 continue;
             }
-            let fields: Vec<Ty> = (0..n).map(|i| self.l.variant_field_ty(ty, vi, i)).collect();
+            let fields: Vec<Ty> = (0..n).map(|i| self.l.variant_value_ty(ty, vi, i)).collect();
             let k = self.int(vi as i64, tag);
             let is = self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(p.field(0, tag)), k, site));
             let (yes, next) = (self.new_block(), self.new_block());

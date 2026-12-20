@@ -1100,12 +1100,33 @@ impl<'a> Lower<'a> {
         self.tys.subst(raw, &subst)
     }
 
-    /// The type of a field of a variant of the enum type `ty`.
-    fn variant_field_ty(&mut self, ty: Ty, variant: usize, index: usize) -> Ty {
+    /// The declared type of a field of a variant of the enum type `ty`.
+    fn variant_value_ty(&mut self, ty: Ty, variant: usize, index: usize) -> Ty {
         let (id, _) = self.tys.adt_of(ty).unwrap();
         let raw = self.hir.adt(id).variants[variant].fields[index].ty;
         let subst = self.adt_subst(ty);
         self.tys.subst(raw, &subst)
+    }
+
+    /// The type a field of a variant of the enum type `ty` is stored as:
+    /// its declared type, or `__Indirect<T>` for a field whose type holds
+    /// the enum again (chapter 2.6).
+    fn variant_field_ty(&mut self, ty: Ty, variant: usize, index: usize) -> Ty {
+        let t = self.variant_value_ty(ty, variant, index);
+        match self.boxed_ty(ty, variant, index, t) {
+            Some(b) => b,
+            None => t,
+        }
+    }
+
+    /// The box type of a boxed field, whose declared type is `t`.
+    fn boxed_ty(&mut self, ty: Ty, variant: usize, index: usize, t: Ty) -> Option<Ty> {
+        let (id, _) = self.tys.adt_of(ty)?;
+        if !self.hir.boxed_fields.contains(&(id, variant, index)) {
+            return None;
+        }
+        let indirect = self.hir.indirect.expect("the prelude declares `__Indirect`");
+        Some(self.tys.app(indirect, vec![t]))
     }
 
     /// An enum: a tag, then the fields of the variant it holds, each
@@ -3361,6 +3382,21 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.push(Stmt::Call { dest: None, callee: Callee::Runtime(rt), args: vec![site] });
     }
 
+    /// The place of field `index` of variant `variant` of the enum at `p`,
+    /// holding a value of the field's declared type: inside its box for a
+    /// boxed field (chapter 2.6).
+    pub(super) fn variant_place(&mut self, p: Place, ty: Ty, variant: usize, index: usize) -> Option<Place> {
+        let (off, mty) = self.l.variant_field(ty, variant, index)?;
+        let fp = p.field(off, mty);
+        let vty = self.l.variant_value_ty(ty, variant, index);
+        let Some(bty) = self.l.boxed_ty(ty, variant, index, vty) else { return Some(fp) };
+        let (voff, vm) = self.l.field(bty, 0)?;
+        let t = self.temp(MTy::Ptr);
+        self.assign(t, Rvalue::Use(Operand::Copy(fp)));
+        let Base::Local(tl) = t.base else { unreachable!() };
+        Some(Place { base: Base::Deref(tl), offset: OBJECT_HEADER + voff, ty: vm })
+    }
+
     fn make_variant(&mut self, adt: hir::AdtId, ty: Ty, variant: usize, fields: Vec<(usize, Val)>) -> Val {
         let mty = MTy::Agg(self.l.layout(ty));
         let t = self.temp(mty);
@@ -3369,8 +3405,15 @@ impl<'l, 'a> FnLower<'l, 'a> {
         self.assign(t.field(0, tag), Rvalue::Use(k));
         for (i, v) in fields {
             if let Some((off, fty)) = self.l.variant_field(ty, variant, i) {
-                let vty = self.l.variant_field_ty(ty, variant, i);
-                let v = self.take(v, vty);
+                let vty = self.l.variant_value_ty(ty, variant, i);
+                let v = match self.l.boxed_ty(ty, variant, i, vty) {
+                    Some(bty) => {
+                        let indirect = self.l.hir.indirect.unwrap();
+                        let b = self.new_object(indirect, bty, vec![v]);
+                        self.take(b, bty)
+                    }
+                    None => self.take(v, vty),
+                };
                 self.store(t.field(off, fty), v);
             }
         }
@@ -3486,8 +3529,8 @@ impl<'l, 'a> FnLower<'l, 'a> {
                     self.compute(MTy::I8, Rvalue::Bin(BinOp::Eq, num, Operand::Copy(place.field(0, tag)), k, site));
                 self.guard_or(eq, fail);
                 for (i, sub) in fields {
-                    let fty = self.l.variant_field_ty(ty, variant, *i);
-                    let fp = self.l.variant_field(ty, variant, *i).map(|(off, mty)| place.field(off, mty));
+                    let fty = self.l.variant_value_ty(ty, variant, *i);
+                    let fp = self.variant_place(place, ty, variant, *i);
                     self.match_pat(*sub, fp, fty, fail);
                 }
             }

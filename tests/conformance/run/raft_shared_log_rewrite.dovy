@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// cluster.consensus (29.9): `SharedLog` rewrites its file beside the Raft
+// loop. A one-node group appends and compacts behind snapshots with a
+// small `rewriteBytes`: rewrites run in a task while appends go on, and
+// once one is put in place the file holds about what the group keeps, not
+// everything ever written. Reopened, the group has kept its term, commit
+// and entries. A rewrite stopped between its two renames is finished by
+// the next `open`, and one stopped earlier is dropped.
+
+import cluster.consensus.*
+import fs
+
+fun settle(raft: Raft, log: SharedLog) {
+    while true {
+        let r = raft.ready()
+        if r.mustSync { log.sync() }
+        if r.messages.count == 0 and not raft.hasReady() {
+            return
+        }
+    }
+}
+
+fun main() {
+    let dir = "/tmp/dovy-shared-rewrite-${__wallNanos()}"
+    var log = SharedLog.open(dir, rewriteBytes = 16384).ok() ?? fail("open")
+    var raft = Raft.open(1, 1, log.group(1, [1]).ok() ?? fail("group"))
+    var t = 0
+    while not raft.isLeader and t < 100 {
+        raft.tick()
+        settle(raft, log)
+        t += 1
+    }
+    print("leader: ${raft.isLeader}")
+    let payload = "x".repeat(200).bytes()
+    var written = 0
+    for i in 0..<3000 {
+        _ = raft.propose(payload)
+        settle(raft, log)
+        written += payload.count
+        if i % 50 == 49 {
+            let s = raft.status()
+            _ = raft.compact(s.applied - 10, "snap $i".bytes())
+            // The rewrite task runs while this fiber waits.
+            sleep(1ms)
+        }
+    }
+    let size = fs.size("$dir/shared.log").ok() ?? fail("size")
+    print("the file holds what the group keeps: ${size < written / 4}")
+    let before = raft.status()
+    log.close()
+
+    log = SharedLog.open(dir).ok() ?? fail("reopen")
+    raft = Raft.open(1, 1, log.group(1).ok() ?? fail("regroup"))
+    let after = raft.status()
+    print("term kept ${before.term == after.term}, commit kept ${before.commit == after.commit}, last kept ${before.lastIndex == after.lastIndex}")
+    log.close()
+
+    // Stopped between the renames: the old file is aside, the new one whole.
+    let path = "$dir/shared.log"
+    _ = fs.rename(path, "$path.rewrite")
+    _ = fs.writeText("$path.old", "an old file")
+    log = SharedLog.open(dir).ok() ?? fail("after the first rename")
+    raft = Raft.open(1, 1, log.group(1).ok() ?? fail("group after the first rename"))
+    print("finished after the first rename: ${raft.status().lastIndex == before.lastIndex}")
+    print("leftovers removed: ${not fs.exists("$path.rewrite") and not fs.exists("$path.old")}")
+    log.close()
+
+    // Stopped while the new file was written: it is dropped.
+    _ = fs.writeText("$path.rewrite", "a partial file")
+    log = SharedLog.open(dir).ok() ?? fail("with a partial rewrite")
+    raft = Raft.open(1, 1, log.group(1).ok() ?? fail("group with a partial rewrite"))
+    print("a partial rewrite is dropped: ${raft.status().lastIndex == before.lastIndex and not fs.exists("$path.rewrite")}")
+    log.close()
+    _ = fs.removeAll(dir)
+}

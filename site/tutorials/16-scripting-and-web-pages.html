@@ -183,6 +183,18 @@ stopped: the script ran past its time limit (100ms)</div></div>
 <li><strong>Bounded.</strong> Each call has a time, memory, call depth and output limit. Reaching one returns <code>Err(ScriptFailure)</code> with its kind (<code>Limit(Time)</code> here) and the script's stack trace; the program is never stopped by a script.</li>
 <li><strong>Values cross the boundary.</strong> Arguments and results are <code>ScriptValue</code>s: numbers, strings, lists, maps, records and enum cases. Their types are checked against the API's and the script's declarations at each crossing.</li>
 </ul>
+<p>When the API grows, write it as a trait instead and mark it <code>@ScriptApi</code>: the compiler writes the <code>ScriptApi</code> for you, with the records and enums the methods name, and every call goes to the implementation you hand it.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">@ScriptApi(name = "shop", version = 1)
+pub trait Shop {
+    fun ordersOf(customer: String): Int
+}
+
+shared class ShopForScripts(db: Orders) : Shop {
+    fun ordersOf(customer: String): Int = db.count(customer)
+}
+
+let host = ScriptHost(api = shopScriptApi(ShopForScripts(db)))</code></pre></div>
+<p>A rule that needs the network gets it from the host, never directly: list the hosts in <code>Allow(connect = ["rates.example.com"])</code> and give <code>ScriptHost(fetcher = ...)</code> the function that makes the requests, and the rule may <code>import http</code> and call <code>http.get(url)</code>. A URL on any other host stops the rule.</p>
 <h2 id="rules-that-change-while-the-program-runs">Rules that change while the program runs</h2>
 <p><code>host.watch(dir)</code> loads every <code>.dovy</code> file of a folder. <code>refresh()</code> loads the files that changed since, and keeps the previous version of a file whose new version does not check, so a typo saved by mistake never takes a rule away:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">let rules = host.watch("rules").ok() ?? fail("no rules")
