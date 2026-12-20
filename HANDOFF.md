@@ -2204,6 +2204,11 @@ that compares their dumps.
    (`clang -r` + `llvm-objcopy` is written but untested); LTO; `dovy bind
    rust`. The older `import rust "serde"` line of the errors test
    `c_import` became an `import java` line, as Rust is now imported.
+   State: paused on 20 Dec at this first slice, which is complete and
+   tested (selfhost_rust, the errors suite, the conformance programs that
+   use foreign imports). The lane moved to Dovy-AI (5.4) at the
+   coordinator's request; whoever takes 15.4 up again starts from "Next"
+   above.
 
 ## Deploying dovy.cc
 
