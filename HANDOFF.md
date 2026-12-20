@@ -1611,11 +1611,26 @@ that compares their dumps.
    reruns with lost parts on their backups. Tests run/ml_tensor_parallel,
    run/ml_pipeline_parallel (match a single model per step and in
    parameters; a node crash before a step makes the first attempt fail
-   and the part move). Left: checkpoint/resume for TensorParallel and
-   PipelineParallel (state() gives the parameters, not the optimizer
-   state), 1F1B scheduling, ColumnLinear/RowLinear for attention heads,
-   combining data with tensor/pipeline parallelism, a data-parallel
-   timing on a real multi-machine cluster, GPU collectives. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   and the part move). Fourth part (20 Dec): `save`/`resume` on both
+   (every part's values, optimizer state, split axes, step count;
+   `Parts.seeds` give the state to the first step after resume, on any
+   node count or replicas; test run/ml_model_parallel_checkpoint).
+   `ShardedAttention` (heads split; Q/K/V rows, output columns; test
+   run/ml_tensor_parallel_attention with SGD: the key bias has zero
+   gradient and Adam amplifies its noise). `Schedule.OneFOneB` (default)
+   and `GPipe`: stage i keeps min(n - i, micro) copies, micro-batch m on
+   copy m % copies (`StageRun`). 2D/3D: `replicas` on both trainers
+   (slot = group * parts + part; each part all-reduces its weighted
+   gradients with the same part of the other groups through `exchange`
+   with space "d{part}."; TP spaces "g{group}." / "g{group}s{stage}."),
+   `PipelineParallel(shards =)` for tensor-parallel stages (part = stage
+   * shards + shard; parcels keyed by receiving part). Tests
+   run/ml_model_parallel_2d (2x2 TP and PP with lost nodes; 1F1B copies
+   [3, 2, 1] vs GPipe [4, 4, 4]), run/ml_model_parallel_3d (2 pipelines x
+   2 stages x 2 shards, a lost node). Left: a data-parallel timing on a
+   real multi-machine cluster and GPU collectives (hardware), interleaved
+   (virtual-stage) 1F1B, sequence parallelism, ZeRO-style optimizer state
+   sharding across the replicas. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,

@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Data, pipeline and tensor parallelism at once (29.10): two pipelines
+// (each on half of the batch) of two stages, each stage split between two
+// shards with `ColumnLinear` and `RowLinear`: eight parts on eight nodes
+// of a simulated cluster. The run takes the steps of the whole model with
+// `Linear` layers of the same seeds on the whole batch, a node lost along
+// the way included, and its joined parameters are that model's.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml.{Layer, Loss, Sequential, Linear, Tanh, SGD, mse}
+import ml.cluster.{PipelineParallel, PartJob, PartResult, ColumnLinear, RowLinear, runStage, sgd}
+
+fun makeStage(i: Int): any Layer = match i {
+    0 -> Sequential([ColumnLinear(3, 8, seed = 1), Tanh(), RowLinear(8, 8, seed = 2), Tanh()])
+    else -> Sequential([ColumnLinear(8, 8, seed = 3), Tanh(), RowLinear(8, 1, seed = 4)])
+}
+
+fun wholeNet(): any Layer = Sequential([Linear(3, 8, seed = 1), Tanh(), Linear(8, 8, seed = 2), Tanh(), Linear(8, 8, seed = 3), Tanh(), Linear(8, 1, seed = 4)])
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun close(a: f32, b: f32): Bool = a - b < f32(0.0001) and b - a < f32(0.0001)
+
+fun gap(a: Tensor<f32>, b: Tensor<f32>): f32 {
+    let xs = a.toList()
+    let ys = b.toList()
+    var most = f32(0)
+    for i in 0..<xs.count {
+        let d = if xs[i] > ys[i] { xs[i] - ys[i] } else { ys[i] - xs[i] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 9).ok() ?? fail("start")
+    waitFor(sim, 9)
+    let main = sim.at(0) ?? fail("main")
+    let x = randn<f32>([10, 3], seed = 5)
+    let y = x.sum(1, keep = true).map({ v -> v * f32(0.4) })
+    let trainer = PipelineParallel(main, 2, sgd(rate = f32(0.1), momentum = f32(0.9)), micro = 2, replicas = 2, shards = 2)
+    let whole = wholeNet()
+    let single = SGD(whole.parameters(), rate = f32(0.1), momentum = f32(0.9))
+    var same = true
+    var moved = 0
+    var retried = 0
+    for step in 0..<6 {
+        if step == 3 {
+            sim.crash(5)
+        }
+        let loss = trainer.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("step ${step}")
+        moved += trainer.lastMoved
+        retried += trainer.lastRetried
+        let l = mse(whole.forward(x), y)
+        whole.backward(l.grad)
+        single.step()
+        same = same and close(loss, l.value)
+    }
+    print("2 pipelines x 2 stages x 2 shards, same as the whole model: ${same}")
+    print("parts: ${trainer.placement.count}, moved after the loss: ${moved}, step taken again: ${retried > 0}")
+    let ours = trainer.state().ok() ?? fail("state")
+    let theirs = whole.parameters()
+    var agree = ours.count == theirs.count
+    for i in 0..<ours.count {
+        agree = agree and ours[i].shape == theirs[i].value.shape and gap(ours[i], theirs[i].value) < f32(0.001)
+    }
+    print("joined parameters equal the whole model's: ${agree}")
+    sim.close()
+}
