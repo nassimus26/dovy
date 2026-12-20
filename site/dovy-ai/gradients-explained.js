@@ -98,7 +98,20 @@
   fan(document.getElementById('rev'), 5, 'one loss', 'many parameters', false);
   fan(document.getElementById('fwd'), 5, 'one input', 'many outputs', true);
 
-  // 4. Gradient memory.
+  // 4. The XOR network: 2 inputs, 8 hidden, 1 output.
+  var net = document.getElementById('xornet');
+  if (net) {
+    var ins = [95, 165], hid = [], out = [130];
+    for (var h = 0; h < 8; h++) hid.push(25 + h * 28);
+    ins.forEach(function (y) { hid.forEach(function (z) { el('line', { x1: 90, y1: y, x2: 260, y2: z, class: 'ge-edge' }, net); }); });
+    hid.forEach(function (z) { el('line', { x1: 260, y1: z, x2: 430, y2: out[0], class: 'ge-edge' }, net); });
+    ins.forEach(function (y, k) { el('circle', { cx: 90, cy: y, r: 17, class: 'ge-node big' }, net); el('text', { x: 90, y: y + 5, 'text-anchor': 'middle', class: 'ge-tick' }, net).textContent = k ? 'B' : 'A'; });
+    hid.forEach(function (z) { el('circle', { cx: 260, cy: z, r: 10, class: 'ge-node' }, net); });
+    el('circle', { cx: 430, cy: out[0], r: 17, class: 'ge-node big' }, net);
+    [['input: 2', 90], ['hidden, tanh: 8', 260], ['output: 1', 430]].forEach(function (t) { el('text', { x: t[1], y: 252, 'text-anchor': 'middle', class: 'ge-tick' }, net).textContent = t[0]; });
+  }
+
+  // 5. Gradient memory.
   var mp = document.getElementById('mp');
   if (mp) {
     var bytes = 4;

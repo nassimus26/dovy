@@ -1245,11 +1245,16 @@ fn sidebar(groups: &[(String, Vec<&Page>)], current: Option<&str>) -> String {
     let mut out = String::new();
     let overview = if current.is_none() { " aria-current=\"page\"" } else { "" };
     out.push_str(&format!("<a class=\"side-home\" href=\"index.html\"{overview}>Overview</a>\n"));
+    let ai = groups.iter().any(|(_, list)| list.iter().any(|p| p.file == "automatic-differentiation"));
     for (name, list) in groups {
         out.push_str(&format!("<p class=\"side-group\">{}</p>\n<ul>\n", esc(name)));
         for p in list {
             let here = if current == Some(p.file.as_str()) { " aria-current=\"page\"" } else { "" };
             out.push_str(&format!("<li><a href=\"{}.html\"{here}>{}</a></li>\n", p.file, esc(&p.title)));
+            // Dovy-AI's hand-written explainer (site/dovy-ai/gradients-explained.html, not generated).
+            if p.file == "getting-started" && ai {
+                out.push_str("<li><a href=\"gradients-explained.html\">Derivatives explained</a></li>\n");
+            }
         }
         out.push_str("</ul>\n");
     }
