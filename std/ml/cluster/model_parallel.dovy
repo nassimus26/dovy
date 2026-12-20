@@ -107,7 +107,12 @@ fun summed(t: Tensor<f32>): Tensor<f32> {
 // `TensorParallel`: each shard keeps their rows of the weight and the
 // bias, and gives its outputs from the whole input. Its input's gradient
 // is summed between the shards.
-pub class ColumnLinear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
+//
+// With `sequence`, its input is this shard's rows (sequence
+// parallelism, after a `SequenceSplit`): they are gathered from every
+// shard first, and the input's gradient is summed and scattered back,
+// each shard keeping its rows.
+pub class ColumnLinear(inputs: Int, outputs: Int, seed: Int = 0, sequence: Bool = false) : Layer {
     pub let weight: Parameter = Parameter(columnWeight(inputs, outputs, seed))
     pub let bias: Parameter = Parameter(columnBias(outputs))
     var input: Tensor<f32> = zeros([0])
@@ -116,13 +121,14 @@ pub class ColumnLinear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
         if x.rank != 2 or x.shape[1] != inputs {
             fail("ColumnLinear takes [batch, ${inputs}], not ${x.shape}")
         }
-        input = x
-        return x.matmulAdd(weight.value.t, bias.value)
+        input = if sequence { gatherRows(x) } else { x }
+        return input.matmulAdd(weight.value.t, bias.value)
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
         backwardParameters(grad)
-        return summed(grad.matmul(weight.value))
+        let dx = grad.matmul(weight.value)
+        return if sequence { scatterRows(dx) } else { summed(dx) }
     }
 
     pub override fun backwardParameters(grad: Tensor<f32>) {
@@ -137,7 +143,11 @@ pub class ColumnLinear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 // `TensorParallel`, after a `ColumnLinear`: each shard keeps the columns
 // of the weight for its inputs, and the partial outputs are summed
 // between the shards before the bias, which every shard keeps whole.
-pub class RowLinear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
+//
+// With `sequence` (sequence parallelism, before a `SequenceGather`), the
+// partial outputs are summed and scattered, each shard keeping its rows,
+// and the gradient of those rows is gathered from every shard backward.
+pub class RowLinear(inputs: Int, outputs: Int, seed: Int = 0, sequence: Bool = false) : Layer {
     pub let weight: Parameter = Parameter(rowWeight(inputs, outputs, seed))
     pub let bias: Parameter = Parameter(wholeBias(outputs))
     var input: Tensor<f32> = zeros([0])
@@ -147,15 +157,21 @@ pub class RowLinear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
             fail("RowLinear takes this shard's ${weight.value.shape[1]} of ${inputs} inputs, not ${x.shape}")
         }
         input = x
-        return summed(x.matmul(weight.value.t)) + bias.value
+        let partial = x.matmul(weight.value.t)
+        return if sequence { scatterRows(partial) + bias.value } else { summed(partial) + bias.value }
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        backwardParameters(grad)
-        return grad.matmul(weight.value)
+        let g = if sequence { gatherRows(grad) } else { grad }
+        accumulateFrom(g)
+        return g.matmul(weight.value)
     }
 
     pub override fun backwardParameters(grad: Tensor<f32>) {
+        accumulateFrom(if sequence { gatherRows(grad) } else { grad })
+    }
+
+    fun accumulateFrom(grad: Tensor<f32>) {
         weight.accumulate(grad.t.matmul(input))
         bias.accumulate(grad.sum(0))
     }
@@ -198,7 +214,12 @@ fun headColumns(size: Int, heads: Int, seed: Int): Tensor<f32> {
 // the output bias. Its input's gradient is summed too. It starts from the
 // weights `MultiHeadAttention` with the same seed has, under the same
 // names.
-pub class ShardedAttention(size: Int, heads: Int, causal: Bool = true, seed: Int = 0) : Layer {
+//
+// With `sequence` (sequence parallelism, after a `SequenceSplit` of a
+// `[batch, positions, size]` input), it takes and gives this shard's rows
+// of positions: they are gathered from every shard first, and the partial
+// outputs and the input's gradient are summed and scattered back.
+pub class ShardedAttention(size: Int, heads: Int, causal: Bool = true, seed: Int = 0, sequence: Bool = false) : Layer {
     pub let queryWeight: Parameter = Parameter(headRows(size, heads, seed * 4 + 1))
     pub let queryBias: Parameter = Parameter(headBias(size, heads))
     pub let keyWeight: Parameter = Parameter(headRows(size, heads, seed * 4 + 2))
@@ -216,11 +237,27 @@ pub class ShardedAttention(size: Int, heads: Int, causal: Bool = true, seed: Int
     var shape: List<Int> = []
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
-        if x.rank != 3 or x.shape[2] != size {
-            fail("ShardedAttention takes [batch, positions, ${size}], not ${x.shape}")
-        }
         if size % heads != 0 {
             fail("ShardedAttention: ${size} features do not split into ${heads} heads")
+        }
+        if sequence {
+            if x.rank != 2 or x.shape[1] != size {
+                fail("ShardedAttention with `sequence` takes this shard's rows, [rows, ${size}], not ${x.shape}")
+            }
+            input = gatherRows(x)
+            shape = sequenceShape()
+            if shape.count != 3 or shape[0] * shape[1] != input.shape[0] or shape[2] != size {
+                fail("ShardedAttention with `sequence` follows a `SequenceSplit` of [batch, positions, ${size}], not ${shape}")
+            }
+            q = split(input.matmulAdd(queryWeight.value.t, queryBias.value))
+            k = split(input.matmulAdd(keyWeight.value.t, keyBias.value))
+            v = split(input.matmulAdd(valueWeight.value.t, valueBias.value))
+            weights = q.matmul(k.transposed(-2, -1)).scaledSoftmax(scale(), causal = causal)
+            context = merge(weights.matmul(v))
+            return scatterRows(context.matmul(outputWeight.value.t)) + outputBias.value
+        }
+        if x.rank != 3 or x.shape[2] != size {
+            fail("ShardedAttention takes [batch, positions, ${size}], not ${x.shape}")
         }
         shape = x.shape
         input = x.reshaped([-1, size])
@@ -234,12 +271,15 @@ pub class ShardedAttention(size: Int, heads: Int, causal: Bool = true, seed: Int
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        if sequence {
+            return scatterRows(gradients(gatherRows(grad)))
+        }
         let dx = gradients(grad)
         return summed(dx).reshaped(shape)
     }
 
     pub override fun backwardParameters(grad: Tensor<f32>) {
-        _ = gradients(grad)
+        _ = gradients(if sequence { gatherRows(grad) } else { grad })
     }
 
     // Adds the parameters' gradients and gives this shard's part of the
@@ -285,6 +325,186 @@ pub class ShardedAttention(size: Int, heads: Int, causal: Bool = true, seed: Int
 
     // [b, local, t, width] to [b * t, local * width].
     fun merge(x: Tensor<f32>): Tensor<f32> = x.transposed(1, 2).reshaped([shape[0] * shape[1], local() * (size / heads)])
+}
+
+// --- Sequence parallelism ---
+//
+// Between a `RowLinear` and the next `ColumnLinear`, every shard of a
+// tensor-parallel step would compute the same thing on the whole batch:
+// the normalizations, activations and dropout. With sequence parallelism
+// (Korthikanti et al.), each shard computes them on its rows only (the
+// rows of the batch, or of its positions), so their activations are split
+// between the shards too: a `SequenceSplit` cuts the input into rows, the
+// tensor-parallel layers made with `sequence = true` gather the rows
+// before their product and scatter their sums after it (an all-gather and
+// a reduce-scatter where an all-reduce was), and a `SequenceGather` joins
+// the rows for the layers that need the whole batch. A layer with
+// parameters between them is wrapped in `SequenceShared`, which adds up
+// their gradients, each shard's of its rows. Outside a step of
+// `TensorParallel` they change nothing.
+
+// The input's shape a `SequenceSplit` recorded in this step, if any.
+fun sequenceShape(): List<Int> {
+    let p = syncKey.get()
+    if p == null or not p.tensorParallel {
+        return []
+    }
+    return p.sequenceShape()
+}
+
+// This shard's rows of `x`, `[rows, features]`.
+fun ownRows(x: Tensor<f32>): Tensor<f32> {
+    let (k, n) = shardOf()
+    if n == 1 {
+        return x
+    }
+    let (a, b) = spanFor(x.shape[0])
+    return x.slice(0, a, b).contiguous()
+}
+
+// Every shard's rows of `[rows, features]`, joined in shard order.
+fun gatherRows(x: Tensor<f32>): Tensor<f32> {
+    let (_, n) = shardOf()
+    if n == 1 {
+        return x
+    }
+    let all = gatherAll(x.toList())
+    return tensor(all, [all.count / x.shape[1], x.shape[1]])
+}
+
+// This shard's rows of the sum of every shard's `[rows, features]`.
+fun scatterRows(x: Tensor<f32>): Tensor<f32> {
+    let (_, n) = shardOf()
+    if n == 1 {
+        return x
+    }
+    let (a, b) = spanFor(x.shape[0])
+    let f = x.shape[1]
+    return tensor(scatterSum(x.toList(), a * f, b * f), [b - a, f])
+}
+
+// Cuts its input into rows (all but its last axis), keeping this shard's
+// in a step of `TensorParallel`: `[rows, features]` for the layers after
+// it. The input's gradient is gathered from every shard.
+pub class SequenceSplit() : Layer {
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (_, n) = shardOf()
+        if n == 1 {
+            return x
+        }
+        shape = x.shape
+        let p = syncKey.get() ?? fail("a SequenceSplit runs in a step")
+        p.setSequence(x.shape)
+        return ownRows(x.reshaped([-1, x.shape[x.rank - 1]]))
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let (_, n) = shardOf()
+        if n == 1 {
+            return grad
+        }
+        return gatherRows(grad).reshaped(shape)
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// Joins every shard's rows, in the shape the `SequenceSplit` before it
+// cut; the gradient of this shard's rows goes back.
+pub class SequenceGather() : Layer {
+    var features: Int = 0
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let (_, n) = shardOf()
+        if n == 1 {
+            return x
+        }
+        features = x.shape[1]
+        let all = gatherRows(x)
+        let shape = sequenceShape()
+        var count = 1
+        for d in shape {
+            count *= d
+        }
+        if shape.count > 0 and shape[shape.count - 1] == features and count == all.count {
+            return all.reshaped(shape)
+        }
+        return all
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let (_, n) = shardOf()
+        if n == 1 {
+            return grad
+        }
+        return ownRows(grad.reshaped([-1, features]))
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `inner`, a layer every shard keeps whole (`LayerNorm`), between a
+// `SequenceSplit` and a `SequenceGather`: each shard computes the
+// gradients of its parameters from its rows, and they are added up
+// between the shards.
+pub class SequenceShared(inner: any Layer) : Layer {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = inner.forward(x)
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let before = grads()
+        let dx = inner.backward(grad)
+        share(before)
+        return dx
+    }
+
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        let before = grads()
+        inner.backwardParameters(grad)
+        share(before)
+    }
+
+    fun grads(): List<List<f32>> = inner.parameters().map { it.grad.toList() }
+
+    // Adds up what this backward pass added to the gradients, between
+    // the shards.
+    fun share(before: List<List<f32>>) {
+        let (_, n) = shardOf()
+        if n == 1 {
+            return
+        }
+        let parameters = inner.parameters()
+        var flat: List<f32> = []
+        for (i, p) in parameters.indexed() {
+            let now = p.grad.toList()
+            for k in 0..<now.count {
+                flat.add(now[k] - before[i][k])
+            }
+        }
+        if flat.isEmpty {
+            return
+        }
+        let total = summed(tensor(flat, [flat.count])).toList()
+        var at = 0
+        for (i, p) in parameters.indexed() {
+            let size = p.value.count
+            var g: List<f32> = []
+            for k in 0..<size {
+                g.add(before[i][k] + total[at + k])
+            }
+            p.grad = tensor(g, p.value.shape)
+            at += size
+        }
+    }
+
+    pub fun named(): List<(String, Parameter)> = inner.named()
+
+    pub override fun buffers(): List<(String, Parameter)> = inner.buffers()
+
+    pub override fun train(on: Bool) {
+        inner.train(on)
+    }
 }
 
 // --- Parts of a model on the nodes ---
