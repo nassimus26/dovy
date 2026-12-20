@@ -1991,7 +1991,10 @@ that compares their dumps.
    functions (deferred: it needs list pullbacks in both transforms);
    forward mode, `jacobian` and `valueAndStep` of functions of value types,
    and value types as results; progressive JPEG (refused with a message
-   today) and JPEG writing; `@Register("name")` (not started). Noted, not
+   today) and JPEG writing. Decision: no `@Register("name")` annotation, since
+   injection already gives a registry by name (`@Component @Named("relu")`
+   classes, received as `Map<String, any Activation>` from `wire`; checked
+   in both compilers); essentials points ports to it. Noted, not
    from this lane: `selfhost_lower` reports a location difference for
    `view_handle_type` that was there before this work.
 
