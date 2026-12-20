@@ -336,7 +336,7 @@ fn path_of(n: &SyntaxNode) -> Option<Vec<String>> {
 
 /// The derivatives of `f`, through those of its twin, for `picked`
 /// parameters (None: all that have one).
-pub(super) fn wrappers(name: &str, w: &Wrapped, picked: Option<&[usize]>, values_text: &ValuesText) -> String {
+pub(super) fn wrappers(name: &str, w: &Wrapped, picked: Option<&[usize]>, values_text: &ValuesText, jvp: bool) -> String {
     let all: Vec<usize> = (0..w.params.len()).filter(|&i| !w.params[i].leaves.iter().all(|l| l.1.constant())).collect();
     let chosen: Vec<usize> = picked.map_or(all, <[usize]>::to_vec);
     let flat = w.flat_wrt(&chosen);
@@ -394,13 +394,107 @@ pub(super) fn wrappers(name: &str, w: &Wrapped, picked: Option<&[usize]>, values
             "\n{vis} fun {name}__valueAndGrad{so}({sig}): ({ret}, {grads_ty}) {{\n    let (__y, __d) = {name}__flat__valueAndGrad{sf}({args})\n    return (__y, {grads})\n}}\n"
         ));
     }
+    if picked.is_some() {
+        return out;
+    }
+    // Forward mode: the tangent of a value is a value of its type.
+    if jvp {
+        let mut sig_t = vec![sig.clone()];
+        let mut args_t = vec![args.clone()];
+        for p in w.params.iter().filter(|p| !p.leaves.iter().all(|l| l.1.constant())) {
+            let d = format!("__d{}", p.name.trim_start_matches("__"));
+            sig_t.push(format!("{d}: {}", p.ty));
+            match &p.value {
+                Some(_) => args_t.extend(p.leaves.iter().map(|(l, _)| format!("{d}{}", l[p.name.len()..].replace("__", ".")))),
+                None => args_t.push(d),
+            }
+        }
+        out.push_str(&format!(
+            "\n{vis} fun {name}__jvp({}): ({ret}, {ret}) {{\n    return {name}__flat__jvp({})\n}}\n",
+            sig_t.join(", "),
+            args_t.join(", ")
+        ));
+    }
+    // `jacobian` of a function of one value: a value of its type, each
+    // field the jacobian of the result by that field.
+    if let [i] = chosen[..]
+        && let Some(v) = &w.params[i].value
+        && (!w.ret.tensor || values_text.all_tensors().contains(v))
+    {
+        let leaves = w.params[i].leaves.len();
+        let jac: Vec<String> = if w.ret.tensor {
+            (0..leaves).map(|k| format!("__y.stacked(__r{k})")).collect()
+        } else {
+            (0..leaves).map(element).collect()
+        };
+        let jac = pack(v, &values_text.0, &mut jac.iter());
+        out.push_str(&format!("\n{vis} fun {name}__jacobian({sig}): {v} {{\n    let (__y, __pb) = {name}__flat__vjp({args})\n"));
+        if w.ret.tensor {
+            for (k, (_, t)) in w.params[i].leaves.iter().enumerate() {
+                out.push_str(&format!("    var __r{k}: List<{}> = []\n", t.text()));
+            }
+            out.push_str("    for __i in 0..<__y.count {\n        let __d = __pb(__y.basis(__i))\n");
+            for k in 0..leaves {
+                out.push_str(&format!("        __r{k}.add({})\n", element(k)));
+            }
+            out.push_str("    }\n");
+        } else {
+            out.push_str("    let __d = __pb(1.0)\n");
+        }
+        out.push_str(&format!("    return {jac}\n}}\n"));
+    }
     out
+}
+
+/// `valueAndStep(f, opt)` of a function of value types: through the
+/// twin's, the optimizer given the leaves in order.
+pub(super) fn stepper(name: &str, w: &Wrapped, suffix: &str, wanted: &[usize]) -> String {
+    let flat = w.flat_wanted(wanted);
+    let sf = if suffix.is_empty() { String::new() } else { wrt_suffix(&flat) };
+    let sig: Vec<String> = w.params.iter().map(|p| format!("{}: {}", p.name, p.ty)).collect();
+    let types: Vec<String> = w.params.iter().map(|p| p.ty.clone()).collect();
+    let mut args = Vec::new();
+    for p in &w.params {
+        match &p.value {
+            Some(_) => args.extend(p.leaves.iter().map(|(l, _)| format!("{}{}", p.name, l[p.name.len()..].replace("__", ".")))),
+            None => args.push(p.name.clone()),
+        }
+    }
+    let (vis, ret) = (w.vis, w.ret.text());
+    format!(
+        "\n{vis} fun {name}__valueAndStep{suffix}(__opt: any ParameterUpdater<Tensor<{}>>): ({}) -> {ret} {{\n    let __step = {name}__flat__valueAndStep{sf}(__opt)\n    return {{ {} -> __step({}) }}\n}}\n",
+        w.ret.elem,
+        types.join(", "),
+        sig.join(", "),
+        args.join(", ")
+    )
+}
+
+impl ValuesText {
+    /// The value types whose leaves are all tensors.
+    pub(super) fn all_tensors(&self) -> std::collections::HashSet<String> {
+        self.0
+            .keys()
+            .filter(|v| {
+                let mut ls = Vec::new();
+                leaves("x", v, &self.0, &mut ls);
+                ls.iter().all(|(_, t)| t.tensor && t.mesh.is_none())
+            })
+            .cloned()
+            .collect()
+    }
 }
 
 /// The value types, kept for the wrappers.
 pub(super) struct ValuesText(HashMap<String, Vec<(String, String)>>);
 
 impl Wrapped {
+    /// The twin's parameter positions for `wanted`, its own differentiable
+    /// leaves only.
+    pub(super) fn flat_wanted(&self, wanted: &[usize]) -> Vec<usize> {
+        self.flat_wrt(wanted).into_iter().filter(|&i| !self.flat_ty(i).constant()).collect()
+    }
+
     fn flat_ty(&self, i: usize) -> Ty {
         self.params.iter().flat_map(|p| p.leaves.iter()).nth(i).map(|l| l.1.clone()).unwrap()
     }

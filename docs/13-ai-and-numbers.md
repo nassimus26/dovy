@@ -345,6 +345,8 @@ fun main() {
 [1]
 ```
 
+The other transforms take values too: `jvp(netLoss)(net, x, dnet, dx)` takes a tangent of type `Net`, `jacobian` of a function of one value gives a value whose fields are the jacobians by each field, and `valueAndStep(netLoss, opt, wrt = (0))` hands the optimizer the value's tensors in the order of its fields.
+
 A network of any depth takes its layers' weights as a `List<Tensor>`. Its gradient is a list of the same length. In the body, such a list is looped over (`for w in ws`), read by index (`ws[i]`) or passed whole to another `@Differentiable` function:
 
 ```kotlin dovy

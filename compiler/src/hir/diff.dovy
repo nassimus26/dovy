@@ -3512,7 +3512,7 @@ internal class Wrts(internal var lists: Map<String, List<List<Int>>> = [:], inte
 
 // `grad(f)`, `valueAndGrad(f)`, `vjp(f)`, `jacobian(f)` and `jvp(f)`
 // where `f` names a differentiable function.
-fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, local: List<String>, wrts: Wrts, sink: DiffErrors, file: Int): List<Site> {
+fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, local: List<String>, allTensors: Set<String>, wrts: Wrts, sink: DiffErrors, file: Int): List<Site> {
     var out: List<Site> = []
     for call in selfAndBelow(tree, 0, Kind.CALL_EXPR) {
         let callee = firstKid(tree, call)
@@ -3665,12 +3665,14 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
                 sink.add(file, tree.starts[call], tree.ends[call], "`$which` of a function of a `List<Tensor>` is not compiled yet; `$name` takes one")
                 continue
             }
-            var valued = false
+        }
+        if which == "jacobian" and sig.ret.tensor {
+            var mixed = false
             for t in sig.params {
-                valued = valued or dtyIsValue(t)
+                mixed = mixed or (dtyIsValue(t) and not allTensors.contains(t.elem))
             }
-            if valued {
-                sink.add(file, tree.starts[call], tree.ends[call], "`$which` of a function of a value type is not compiled yet; `$name` takes one")
+            if mixed {
+                sink.add(file, tree.starts[call], tree.ends[call], "`jacobian` of a tensor by a value needs every field of the value to be a tensor; `$name`'s has another")
                 continue
             }
         }
@@ -3715,7 +3717,9 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
             }
             var bad = -1
             for q in wanted {
-                if bad < 0 and (not sig.params[q].tensor or sig.params[q].mesh != "") {
+                let t = sig.params[q]
+                let steppable = (t.tensor and t.mesh == "") or (dtyIsValue(t) and allTensors.contains(t.elem))
+                if bad < 0 and not steppable {
                     bad = q
                 }
             }
@@ -3836,23 +3840,27 @@ internal fun withDerivatives(files0: List<Tree>, sink: DiffErrors): List<Tree> {
     }
     // Every call site first: the `wrt`s asked for decide which variants
     // of each function's derivatives are written.
-    // A function of value types is called by its own name, and has no
-    // forward mode yet.
+    // A function of value types is called by its own name, and has forward
+    // mode when its twin has.
     var siteSigs = sigs
     var callable = forwardable
     for name in flat.order {
         let w = flat.wrapped[name] ?? continue
         siteSigs[name] = DSig(dWrappedTys(w), w.ret, false)
-        noJvp[name] = "forward mode through value types is not compiled yet"
+        let why = noJvp["${name}__flat"]
+        if why != null {
+            noJvp[name] = why
+        }
         if not callable.contains(name) {
             callable.add(name)
         }
     }
+    let allTensors = dAllTensors(flat.values)
     let wrts = Wrts()
     var allSites: List<List<Site>> = []
     fi = 0
     for tree in files {
-        allSites.add(callSites(tree, siteSigs, noJvp, callable, wrts, sink, fi))
+        allSites.add(callSites(tree, siteSigs, noJvp, callable, allTensors, wrts, sink, fi))
         fi += 1
     }
     // The `wrt`s of a function of value types are those of its twin's
@@ -3869,6 +3877,20 @@ internal fun withDerivatives(files0: List<Tree>, sink: DiffErrors): List<Tree> {
             if not seen {
                 known.add(leaves)
                 wrts.lists["${name}__flat"] = known
+            }
+        }
+        // And so are its steps.
+        for st in wrts.steps[name] ?? [] {
+            let leaves = dFlatWanted(w, st.wanted)
+            let sf = if st.suffix == "" then "" else wrtSuffix(leaves)
+            var known = wrts.steps["${name}__flat"] ?? []
+            var seen = false
+            for k in known {
+                seen = seen or (k.suffix == sf and k.wanted == leaves)
+            }
+            if not seen {
+                known.add(Stepped(sf, leaves))
+                wrts.steps["${name}__flat"] = known
             }
         }
     }
@@ -3933,9 +3955,12 @@ internal fun withDerivatives(files0: List<Tree>, sink: DiffErrors): List<Tree> {
             if w.file != fi {
                 continue
             }
-            extra.append(dWrappers(name, w, null, flat.values))
+            extra.append(dWrappers(name, w, null, flat.values, not noJvp.containsKey(name)))
             for picked in wrts.lists[name] ?? [] {
-                extra.append(dWrappers(name, w, picked, flat.values))
+                extra.append(dWrappers(name, w, picked, flat.values, false))
+            }
+            for st in wrts.steps[name] ?? [] {
+                extra.append(dStepper(name, w, st.suffix, st.wanted))
             }
         }
         fi += 1

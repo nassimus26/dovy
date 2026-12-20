@@ -2769,6 +2769,7 @@ fn call_sites(
     sigs: &HashMap<String, Signature>,
     no_jvp: &HashMap<String, String>,
     local: &std::collections::HashSet<String>,
+    all_tensors: &std::collections::HashSet<String>,
     wrts: &mut HashMap<String, Vec<Vec<usize>>>,
     stepped: &mut HashMap<String, Vec<(String, Vec<usize>)>>,
     errors: &mut Vec<Fail>,
@@ -2868,10 +2869,15 @@ fn call_sites(
             ));
             continue;
         }
-        if matches!(which, "jacobian" | "valueAndStep") && sig.params.iter().any(Ty::is_value) {
+        if which == "jacobian"
+            && sig.ret.tensor
+            && sig.params.iter().any(|t| t.is_value() && !all_tensors.contains(&t.elem))
+        {
             errors.push((
                 call.text_range(),
-                format!("`{which}` of a function of a value type is not compiled yet; `{name}` takes one"),
+                format!(
+                    "`jacobian` of a tensor by a value needs every field of the value to be a tensor; `{name}`'s has another"
+                ),
             ));
             continue;
         }
@@ -2907,7 +2913,9 @@ fn call_sites(
                 ));
                 continue;
             }
-            if let Some(&i) = wanted.iter().find(|&&i| !sig.params[i].tensor || sig.params[i].mesh.is_some()) {
+            let steppable =
+                |t: &Ty| (t.tensor && t.mesh.is_none()) || (t.is_value() && all_tensors.contains(&t.elem));
+            if let Some(&i) = wanted.iter().find(|&&i| !steppable(&sig.params[i])) {
                 errors.push((
                     call.text_range(),
                     format!("`valueAndStep` updates `Tensor` parameters; parameter {i} of `{name}` is not one: leave it out with `wrt`"),
@@ -2982,8 +2990,11 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
     let mut site_sigs: HashMap<String, Signature> = HashMap::new();
     for (name, w) in &flat.wrapped {
         site_sigs.insert(name.clone(), Signature { params: w.tys(), ret: w.ret(), checkpoint: false });
-        no_jvp.insert(name.clone(), "forward mode through value types is not compiled yet".to_string());
+        if let Some(why) = no_jvp.get(&format!("{name}__flat")).cloned() {
+            no_jvp.insert(name.clone(), why);
+        }
     }
+    let all_tensors = values_text.all_tensors();
     let callable: std::collections::HashSet<String> =
         forwardable.iter().cloned().chain(flat.wrapped.keys().cloned()).collect();
     let mut wrts: HashMap<String, Vec<Vec<usize>>> = HashMap::new();
@@ -2994,13 +3005,13 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
         .map(|(i, p)| {
             let mut wrong = Vec::new();
             let sites = if site_sigs.is_empty() {
-                call_sites(p, &sigs, &no_jvp, &forwardable, &mut wrts, &mut stepped, &mut wrong)
+                call_sites(p, &sigs, &no_jvp, &forwardable, &all_tensors, &mut wrts, &mut stepped, &mut wrong)
             } else {
                 let mut all = HashMap::new();
                 for (k, v) in sigs.iter().chain(site_sigs.iter()) {
                     all.insert(k.clone(), Signature { params: v.params.clone(), ret: v.ret.clone(), checkpoint: v.checkpoint });
                 }
-                call_sites(p, &all, &no_jvp, &callable, &mut wrts, &mut stepped, &mut wrong)
+                call_sites(p, &all, &no_jvp, &callable, &all_tensors, &mut wrts, &mut stepped, &mut wrong)
             };
             errors.extend(wrong.into_iter().map(|e| (i, e)));
             sites
@@ -3015,6 +3026,15 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             let leaves = w.flat_wrt(&picked);
             if !known.contains(&leaves) {
                 known.push(leaves);
+            }
+        }
+        // And so are its steps.
+        for (suffix, wanted) in stepped.get(name).cloned().unwrap_or_default() {
+            let leaves = w.flat_wanted(&wanted);
+            let sf = if suffix.is_empty() { String::new() } else { wrt_suffix(&leaves) };
+            let known = stepped.entry(format!("{name}__flat")).or_default();
+            if !known.iter().any(|(k, l)| *k == sf && *l == leaves) {
+                known.push((sf, leaves));
             }
         }
     }
@@ -3070,9 +3090,13 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             }
             for name in flat.order.iter().filter(|n| flat.wrapped[*n].file() == i) {
                 let w = &flat.wrapped[name];
-                extra.push_str(&values::wrappers(name, w, None, &values_text));
+                let jvp = !no_jvp.contains_key(name);
+                extra.push_str(&values::wrappers(name, w, None, &values_text, jvp));
                 for picked in wrts.get(name).map_or(&[][..], Vec::as_slice) {
-                    extra.push_str(&values::wrappers(name, w, Some(picked), &values_text));
+                    extra.push_str(&values::wrappers(name, w, Some(picked), &values_text, false));
+                }
+                for (suffix, wanted) in stepped.get(name).map_or(&[][..], Vec::as_slice) {
+                    extra.push_str(&values::stepper(name, w, suffix, wanted));
                 }
             }
             if sites.is_empty() && extra.is_empty() {
