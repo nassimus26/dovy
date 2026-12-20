@@ -1,10 +1,11 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// `Conv2d` keeps its input, not the input unfolded, and unfolds at most
-// `unfoldLimit` values at a time in both passes (14.9): a few images at a
-// time, one when the limit is below one image. The outputs and every
-// gradient are those of the whole batch unfolded at once.
+// `Conv2d` keeps its input, not the input unfolded, and holds at most
+// `unfoldLimit` unfolded values at a time in both passes (14.9): a few
+// images at a time, one when the limit is below one image, and a large
+// batch in parts on several cores at once. The outputs and every gradient
+// are those of the whole batch unfolded at once.
 
 import tensor.{Tensor, randn}
 import ml.{Conv2d}
@@ -47,4 +48,18 @@ fun main() {
             parts.bias.zeroGrad()
         }
     }
+
+    // 6 images of 8 channels: 6 * 72 * 400 unfolded values, enough to be
+    // shared out over the cores (when there are several), against one
+    // image at a time.
+    let big: Tensor<f32> = randn([6, 8, 20, 20], seed = 5)
+    let shared = Conv2d(8, 6, 3, padding = 1, seed = 9)
+    let single = Conv2d(8, 6, 3, padding = 1, seed = 9)
+    single.unfoldLimit = 1
+    let y = shared.forward(big)
+    let z = single.forward(big)
+    let g: Tensor<f32> = randn(y.shape, seed = 13)
+    let dx = shared.backward(g)
+    let dz = single.backward(g)
+    print("shared ${y.shape}: ${close(y, z)} ${close(dx, dz)} ${close(shared.weight.grad, single.weight.grad)} ${close(shared.bias.grad, single.bias.grad)}")
 }

@@ -21,8 +21,9 @@ pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int =
     var input: Tensor<f32> = zeros([0])
     var shape: List<Int> = []
     var precision: Precision = Precision.F32
-    // The most values of the unfolded input made at once: the forward and
-    // backward passes unfold that many images at a time (at least one).
+    // The most values of unfolded input held at once: the forward and
+    // backward passes unfold parts of the batch, several at a time on
+    // several cores, within this (one image at a time at least).
     pub var unfoldLimit: Int = UNFOLDED_VALUES
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
@@ -32,29 +33,35 @@ pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int =
         shape = x.shape
         input = x
         let n = shape[0]
-        let rows = outputSize(shape[2])
-        let cols = outputSize(shape[3])
-        let size = rows * cols
-        let per = imagesPer(size)
+        let geometry = ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
+        let size = geometry.rows * geometry.cols
         let w = weight.value.reshaped([filters, -1])
         let b = bias.value.toList()
-        if per >= n {
-            // [filters, n * rows * cols]: each filter's outputs in one row.
-            let y = product(w, unfoldRows(x, kernel, stride, padding, rows, cols), precision)
-            return toImages(y, b, n, size, [n, filters, rows, cols])
+        let parts = convParts(n, channels * kernel * kernel * size, unfoldLimit)
+        if parts.count == 1 {
+            return convForwardPart(x, w, b, geometry, precision)
         }
-        // A few images at a time, so the unfolded input stays small.
+        // A wave of parts at once, one per worker, each unfolding and
+        // multiplying its images.
+        let p = precision
+        let wave = convWave(parts[0].1 * channels * kernel * kernel * size, unfoldLimit)
         var out: List<f32> = []
         out.__addCopies(f32(0), n * filters * size)
-        var i0 = 0
-        while i0 < n {
-            let m = if n - i0 < per { n - i0 } else { per }
-            let y = product(w, unfoldRows(x.slice(0, i0, i0 + m), kernel, stride, padding, rows, cols), precision)
-            let part = toImages(y, b, m, size, [m, filters, rows, cols]).toList()
-            copyLanes(&out, i0 * filters * size, part, 0, part.count)
-            i0 += m
+        var k0 = 0
+        while k0 < parts.count {
+            let k1 = if k0 + wave < parts.count { k0 + wave } else { parts.count }
+            var tasks = List<Task<Tensor<f32>>>()
+            for k in k0..<k1 {
+                let images = x.slice(0, parts[k].0, parts[k].0 + parts[k].1)
+                tasks.add(async { convForwardPart(images, w, b, geometry, p) })
+            }
+            for k in k0..<k1 {
+                let part = (await tasks[k - k0]).toList()
+                copyLanes(&out, parts[k].0 * filters * size, part, 0, part.count)
+            }
+            k0 = k1
         }
-        return tensor(out, [n, filters, rows, cols])
+        return tensor(out, [n, filters, geometry.rows, geometry.cols])
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, input, shape, true)
@@ -67,57 +74,52 @@ pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int =
 
     // The parameters' gradients added to theirs, and the input's gradient
     // when `withInput` (an empty tensor otherwise), the input unfolded
-    // again a few images at a time.
+    // again part by part. The parts' gradients are added in order, so
+    // they do not depend on how many run at once.
     fun backThrough(grad: Tensor<f32>, x: Tensor<f32>, shape: List<Int>, withInput: Bool): Tensor<f32> {
         let n = shape[0]
-        let rows = outputSize(shape[2])
-        let cols = outputSize(shape[3])
-        let per = imagesPer(rows * cols)
-        if per >= n {
-            return backPart(grad, x, shape, withInput)
+        let geometry = ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
+        let w = weight.value.reshaped([filters, -1])
+        let parts = convParts(n, channels * kernel * kernel * geometry.rows * geometry.cols, unfoldLimit)
+        if parts.count == 1 {
+            let (dw, db, dx) = convBackPart(grad, x, w, geometry, precision, withInput)
+            weight.accumulate(dw.reshaped(weight.value.shape))
+            bias.accumulate(db)
+            return dx
         }
+        let p = precision
+        let wave = convWave(parts[0].1 * channels * kernel * kernel * geometry.rows * geometry.cols, unfoldLimit)
         let each = shape[1] * shape[2] * shape[3]
         var out: List<f32> = []
         if withInput {
             out.__addCopies(f32(0), n * each)
         }
-        var i0 = 0
-        while i0 < n {
-            let m = if n - i0 < per { n - i0 } else { per }
-            let part = backPart(grad.slice(0, i0, i0 + m), x.slice(0, i0, i0 + m), [m, shape[1], shape[2], shape[3]], withInput)
-            if withInput {
-                let values = part.toList()
-                copyLanes(&out, i0 * each, values, 0, values.count)
+        var k0 = 0
+        while k0 < parts.count {
+            let k1 = if k0 + wave < parts.count { k0 + wave } else { parts.count }
+            var tasks = List<Task<(Tensor<f32>, Tensor<f32>, Tensor<f32>)>>()
+            for k in k0..<k1 {
+                let (i0, m) = parts[k]
+                let g = grad.slice(0, i0, i0 + m)
+                let images = x.slice(0, i0, i0 + m)
+                tasks.add(async { convBackPart(g, images, w, geometry, p, withInput) })
             }
-            i0 += m
+            for k in k0..<k1 {
+                let (dw, db, dx) = await tasks[k - k0]
+                weight.accumulate(dw.reshaped(weight.value.shape))
+                bias.accumulate(db)
+                if withInput {
+                    let values = dx.toList()
+                    copyLanes(&out, parts[k].0 * each, values, 0, values.count)
+                }
+            }
+            k0 = k1
         }
         return if withInput { tensor(out, shape) } else { zeros([0]) }
     }
 
-    fun backPart(grad: Tensor<f32>, x: Tensor<f32>, shape: List<Int>, withInput: Bool): Tensor<f32> {
-        let rows = outputSize(shape[2])
-        let cols = outputSize(shape[3])
-        let columns = unfoldRows(x, kernel, stride, padding, rows, cols)
-        let g = fromImages(grad)
-        weight.accumulate(product(g, columns.t, precision).reshaped(weight.value.shape))
-        bias.accumulate(g.sum(1))
-        if not withInput {
-            return zeros([0])
-        }
-        let dcolumns = product(weight.value.reshaped([filters, -1]).t, g, precision)
-        return foldRows(dcolumns, shape, kernel, stride, padding, rows, cols)
-    }
-
     pub override fun backwardParameters(grad: Tensor<f32>) {
         _ = backThrough(grad, input, shape, false)
-    }
-
-    // How many images are unfolded at once: as many as fit `unfoldLimit`
-    // values, at least one.
-    fun imagesPer(size: Int): Int {
-        let each = channels * kernel * kernel * size
-        let most = unfoldLimit / each
-        return if most < 1 { 1 } else { most }
     }
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
@@ -135,8 +137,82 @@ pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int =
     }
 }
 
-// The most values of an unfolded input `Conv2d` makes at once (32 MB).
-const UNFOLDED_VALUES = 8388608
+// The most values of unfolded input `Conv2d` holds at once (256 MB).
+const UNFOLDED_VALUES = 67108864
+// The fewest unfolded values worth splitting a batch over the cores.
+const UNFOLDED_SHARED = 262144
+
+// A convolution's kernel, stride and padding, and the rows and columns of
+// its output.
+value ConvGeometry(kernel: Int, stride: Int, padding: Int, rows: Int, cols: Int)
+
+// The parts of a batch of `n` images, `each` unfolded values an image,
+// as (first image, images): a large batch split over the runtime's
+// workers, each part within its worker's share of `limit` values (one
+// image at least).
+fun convParts(n: Int, each: Int, limit: Int): List<(Int, Int)> {
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let shared = n * each >= UNFOLDED_SHARED and workers > 1
+    // Shared out, the parts run one per worker: each takes a worker's
+    // share of `limit`.
+    let most = if shared { limit / workers / each } else { limit / each }
+    var per = if most < 1 { 1 } else { most }
+    if shared {
+        let even = (n + workers - 1) / workers
+        if even < per {
+            per = even
+        }
+    }
+    var parts: List<(Int, Int)> = []
+    var i0 = 0
+    while i0 < n {
+        let m = if n - i0 < per { n - i0 } else { per }
+        parts.add((i0, m))
+        i0 += m
+    }
+    return parts
+}
+
+// How many parts of `values` unfolded values each run at once: one per
+// worker, as long as they stay within `limit` together (one at least).
+fun convWave(values: Int, limit: Int): Int {
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let fit = limit / values
+    let wave = if fit < workers { fit } else { workers }
+    return if wave < 1 { 1 } else { wave }
+}
+
+// `Conv2d`'s output for some images: the images unfolded, multiplied by
+// the filters `w` (`[filters, channels * kernel * kernel]`), plus `b`.
+fun convForwardPart(x: Tensor<f32>, w: Tensor<f32>, b: List<f32>, g: ConvGeometry, precision: Precision): Tensor<f32> {
+    let n = x.shape[0]
+    // `columnsᵀ @ wᵀ`, `[n * rows * cols, filters]`: packing reads the
+    // unfolded input where it is and copies only the filters; seen as
+    // `[filters, n * rows * cols]`, each filter's outputs in one row.
+    let y = product(unfoldRows(x, g.kernel, g.stride, g.padding, g.rows, g.cols).t, w.t, precision)
+    return toImages(y.t, b, n, g.rows * g.cols, [n, b.count, g.rows, g.cols])
+}
+
+// The gradients of `Conv2d`'s filters (as `w`), bias and, when
+// `withInput`, input (an empty tensor otherwise) for some images.
+fun convBackPart(
+    grad: Tensor<f32>,
+    x: Tensor<f32>,
+    w: Tensor<f32>,
+    g: ConvGeometry,
+    precision: Precision,
+    withInput: Bool,
+): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    let columns = unfoldRows(x, g.kernel, g.stride, g.padding, g.rows, g.cols)
+    let d = fromImages(grad)
+    let dw = product(d, columns.t, precision)
+    let db = d.sum(1)
+    if not withInput {
+        return (dw, db, zeros([0]))
+    }
+    let dcolumns = product(w.t, d, precision)
+    return (dw, db, foldRows(dcolumns, x.shape, g.kernel, g.stride, g.padding, g.rows, g.cols))
+}
 
 // A convolution over sequences: `[batch, channels, length]` in,
 // `[batch, filters, length out]` out, with `filters` kernels of

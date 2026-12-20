@@ -56,14 +56,18 @@ On 20 December, on the 4-core cloud machine:
 
 | Model | Runtime | Step (ms) | Peak memory (MB) |
 |---|---|---|---|
-| Five convolutions, batch 8 of 3x128x128 | Dovy | 2414 | 475 |
-| Five convolutions, batch 8 of 3x128x128 | PyTorch | 390 | 927 (582 for `import torch`) |
-| Two transformer blocks, batch 8 of 256 tokens | Dovy | 904 | 393 |
-| Two transformer blocks, batch 8 of 256 tokens | PyTorch | 331 | 1056 (582 for `import torch`) |
+| Five convolutions, batch 8 of 3x128x128 | Dovy | 1402 | 889 |
+| Five convolutions, batch 8 of 3x128x128 | PyTorch | 440 | 935 (624 for `import torch`) |
+| Two transformer blocks, batch 8 of 256 tokens | Dovy | 749 | 392 |
+| Two transformer blocks, batch 8 of 256 tokens | PyTorch | 225 | 1058 (624 for `import torch`) |
 
-Before `Conv2d` stopped keeping its unfolded input, the convolutions
-peaked at 1774 MB. Dovy loses on time: 6 times PyTorch's step on the
-convolutions and 2.7 times on the transformer blocks.
+When `Conv2d` kept its unfolded input, the convolutions took 2414 ms a
+step and peaked at 1774 MB. Without it and one image at a time they
+peaked at 475 MB but took 2414 ms; with parts of the batch on every core
+(within `unfoldLimit`, 256 MB of unfolded input by default) they take
+1402 ms at 889 MB. A smaller `unfoldLimit` gives the 475 MB back at the
+first figure's speed. Dovy loses on time: 3.2 times PyTorch's step on the
+convolutions and 3.3 times on the transformer blocks.
 
 ## `learn` against scikit-learn
 
