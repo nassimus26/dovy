@@ -1435,6 +1435,15 @@ that compares their dumps.
    use `Window.setTheme`, since `provide` does not restyle the paper.
    Left there: previews shown by the IDE plugins (a `dovy` command that
    runs `writePreviews` is the likely path), live reload, the inspector.
+   Renderer 40%: the glyph atlas (atlas.dovy: `GlyphAtlas` shelves,
+   `Window.glyphQuads`, `Image.drawQuads` checks it pixel for pixel).
+   Public members a shell or another package needs must be on the
+   `Window` class itself (`drawn`, `lastFrameWork`, `partialFrames`,
+   `glyphQuads` delegate to internal extension functions): `extend
+   Window` members are invisible outside `ui`. The X11 shell sends only
+   the damaged rows/box (`Image.bgraRows`); its tests need Xvfb plus
+   libdbus-1-dev, libwayland-dev, libxkbcommon-dev and libxtst-dev
+   (apt), run as `DISPLAY=:97 dovy test --jobs 1` after `Xvfb :97 &`.
    Next in the peer's order: rest of the renderer (glyph atlas, shaping;
    GPU needs hardware), shells, row 6, then the web row.
 
