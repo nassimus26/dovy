@@ -69,7 +69,7 @@ annotation Route(method: String, path: String) on Function
 ```
 
 - An annotation is declared like a value type, with the `annotation` keyword. Its parameters are its data.
-- `on` lists where it may be used: `Type`, `Function`, `Field`, `Parameter`, `Variant`, `Property`, `Constant`, `Import`. Several targets are separated by commas. Without `on`, it may be used anywhere.
+- `on` lists where it may be used: `Type`, `Function`, `Field`, `Parameter`, `Variant`, `Property`, `Constant`, `Import`, and `TypeArgument` for validation constraints written on a type argument or a result type (`List<@Email String>`, 24.1). Several targets are separated by commas. Without `on`, it may be used anywhere.
 - An annotation with nothing else is **metadata**: it does nothing by itself and can be read by compile-time code.
 - Annotations have visibility and are imported like any other declaration. Their names are their own, read only after `@`, so an annotation may share a name with a type, a function or a constant: the prelude has both `@Range` (24.2) and `Range<T>` (7.8). `import pkg.{Name}` imports both when the package has both.
 - Arguments are matched to parameters as in a call: positional first, then named. Each argument, and each default a use relies on, is computed by the compiler like a `const` ([13.4](#134-compile-time-evaluation)); one that cannot be computed is an error at the argument.
