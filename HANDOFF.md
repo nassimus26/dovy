@@ -1160,7 +1160,18 @@ that compares their dumps.
    writes (needs a List<u8> runtime entry in both compilers),
    `Bytes.slice` copying, dovydb TableWriter, broker `placed`. Under load
    (3 nodes, 1.7 CPUs): 13k context switches/s, 18k futex/s, 700
-   fdatasync/s. Left for Phase 7's row: thread
+   fdatasync/s.
+   20 Dec, wake-ups and syncs
+   (`bench/results/2026-12-20-stream-wakeups-linux-x64.md`): futex trace
+   by caller: carrier park 71k, wake after unlock 49k, LOCK contention
+   40k, ticker 27k, io_main 13k (of 241k per 8 s, 3 nodes). The ticker now
+   lingers 100 ms (2 ms ticks) after busy queues instead of being woken
+   via LOCK on every queue fill (`TICKER_LINGER`): ticker futex 27k ->
+   21k, rates unchanged within noise. Syncs are already batched: one
+   fdatasync of raft/shared.log per Raft round for all groups, ~245/s per
+   node at 1.8 ms, so the loop waits ~40% of the time. Next: pipeline the
+   sync with the next round (replies/commit wait for the sync covering
+   them), then the global LOCK. Earlier list, for reference: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
@@ -1655,10 +1666,43 @@ that compares their dumps.
    * shards + shard; parcels keyed by receiving part). Tests
    run/ml_model_parallel_2d (2x2 TP and PP with lost nodes; 1F1B copies
    [3, 2, 1] vs GPipe [4, 4, 4]), run/ml_model_parallel_3d (2 pipelines x
-   2 stages x 2 shards, a lost node). Left: a data-parallel timing on a
-   real multi-machine cluster and GPU collectives (hardware), interleaved
-   (virtual-stage) 1F1B, sequence parallelism, ZeRO-style optimizer state
-   sharding across the replicas. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   2 stages x 2 shards, a lost node). Fifth part (20 Dec): ZeRO in
+   std/ml/cluster/zero.dovy (in both stdlib lists): `DataParallel(zero =
+   1..3)`, pieces = reduce-scatter spans (`PieceAt(from, to, owner,
+   backup)`, `trainer.layout`), owner steps its piece as one flat
+   Parameter (elementwise SGD/Adam, so bitwise equal to stage 0; state
+   names `K.0` per kind, globals `rate`/`steps`), copies it to the next
+   reducer; phases shares -> reduce -> apply -> settle (settle drops old
+   steps, below stage 3 joins the full vector as `full` for the next
+   share; stage >= 2 drops shares/sums in apply). A lost node before
+   every piece stepped reruns the step; after, the copy serves.
+   `trainer.kept()` = elements per node (stage 0 now drops its old
+   replica after stepping). Test run/ml_data_parallel_zero (4 nodes,
+   Adam, SyncBatchNorm2d so a rerun on fewer nodes matches; kept per node
+   1037/917/613/370; crash in apply and in settle; checkpoint of stage 3
+   resumed at stage 2 bitwise). Sequence parallelism: `SequenceSplit`,
+   `SequenceGather`, `SequenceShared(layer)`, `sequence = true` on
+   ColumnLinear/RowLinear/ShardedAttention; `exchange` refactored into
+   `collect` + `gatherAll` (all-gather) + `scatterSum` (reduce-scatter,
+   only the slice crosses: `syncSlice`); the split shape is kept in
+   `SyncPoint.sequence`. Test run/ml_sequence_parallel (MLP with LayerNorm
+   Adam on 2/3 shards, attention block SGD on 3 and on 2 with a lost
+   node). Interleaved 1F1B: `PipelineParallel(chunks = v)` (devices =
+   stages / v, node d holds stages d, d + devices, ...), `chunkWork` runs
+   `pipelineOrder` (Megatron order; needs micro % devices == 0), copies
+   per chunk = most in flight, parcels kinds `act.c{chunk}` /
+   `grad.c{chunk}`, `Replica.chunks` gives each parameter's chunk (saved
+   as `part.k.chunks`); `pipelineTicks`/`timeline()` simulate the
+   schedule (2 nodes, 4 micro: 1F1B idle 2 stages, interleaved idle 2
+   half-stages). Test run/ml_pipeline_interleaved (vs whole model, lost
+   node, checkpoint, 2 pipelines). Interleaving with `shards` is refused.
+   Roadmap percentages unchanged: the Dovy-AI `ml` row's 2% left is
+   autodiff (27.8, the ml-gaps lane), and the 29.10 row lists nothing
+   left for training. Left: data-parallel timing on a real multi-machine
+   cluster and GPU collectives (hardware); ZeRO pieces gathered layer by
+   layer rather than whole (stage 3 fetches the whole model per share);
+   ring/context parallelism for attention over very long sequences;
+   interleaving combined with tensor-parallel stages. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,

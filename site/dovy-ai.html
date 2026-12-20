@@ -83,7 +83,7 @@
           <p class="pitch">Tensors, kernels and automatic differentiation written in Dovy and compiled ahead of time, so a model trains and ships as one native binary with no Python behind it. Typed bindings bring the Python data-science ecosystem along for everything else.</p>
         </div>
         <dl class="facts">
-          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:49%"></i></span>About 49%</div></dd></div>
+          <div><dt>Status</dt><dd><div class="poc-meter"><span class="track"><i style="width:51%"></i></span>About 51%</div></dd></div>
           <div><dt>Competes with</dt><dd>PyTorch, JAX, scikit-learn</dd></div>
           <div><dt>Runs on</dt><dd>CPU today; CUDA and Metal next</dd></div>
         </dl>
@@ -92,13 +92,14 @@
         <li class="wip"><strong>Native tensors</strong><span>Views, broadcasting, reductions; packed matrix products on every core with AVX-512 or AVX2 chosen at build time, vector <code>exp</code>, <code>tanh</code> and GELU. MLIR fusion next.</span></li>
         <li class="done"><strong>Layers, losses, optimizers</strong><span>Linear, Conv2d, attention, normalization, GELU, Adam and AdamW, schedules and clipping, checkpoints in safetensors under PyTorch's names.</span></li>
         <li class="wip"><strong>Compiled autodiff</strong><span>Pullbacks keep only what the backward pass reads, <code>@Checkpoint</code> recomputation and the optimizer applied inside the backward pass.</span></li>
+        <li class="done"><strong>Training across machines</strong><span>Data, tensor and pipeline parallelism over a cluster: ZeRO stages 1 to 3, sequence parallelism, interleaved 1F1B pipelines, and runs that survive a lost node, each matching the single-machine result.</span></li>
         <li class="plan"><strong>GPU kernels</strong><span><code>@Kernel</code> for CUDA and Metal through MLIR, with fused matrix-product, attention and normalization kernels.</span></li>
         <li class="done"><strong>Migration from Python</strong><span>A PyTorch-to-Dovy mapping, <code>compat.py</code> checked against CPython, and type profiling of running Python code.</span></li>
         <li class="done"><strong>Classical ML</strong><span>The native <code>learn</code> package for scikit-learn users: linear models, trees, forests, k-means, pipelines and metrics, each checked against scikit-learn's results; scikit-learn itself typed as <code>python.sklearn</code>.</span></li>
       </ul>
       <div class="bench-callout">
         <div class="big">vs PyTorch</div>
-        <p><strong>A perceptron, an image classifier and a small transformer</strong>, migrated from their PyTorch originals and trained to the same accuracy, measured for step time, memory and largest batch on CPU, CUDA and Metal. Then genta, a real multi-task model, rewritten on it.</p>
+        <p><strong>A perceptron, an image classifier and a small transformer</strong>, migrated from their PyTorch originals and trained to the same accuracy, measured for step time, memory and largest batch on CPU, CUDA and Metal. Then <a href="dovy-genta.html">GENTA</a>, a real multi-task model, rewritten on it.</p>
       </div>
       <h3 class="sub">The data science ecosystem, typed</h3>
       <ul class="libs">
@@ -151,7 +152,7 @@
       <h3>Reference</h3>
       <div class="cards three">
         <a class="card" href="dovy-ai/api-reference.html"><strong>API reference</strong><span>The packages of Dovy-AI that work today, with their main declarations.</span></a>
-        <a class="card" href="dovy-ai/status.html"><strong>Status</strong><span>Dovy-AI, step 5.4 of the roadmap, is about 49% done (checked on 2026-12-17).</span></a>
+        <a class="card" href="dovy-ai/status.html"><strong>Status</strong><span>Dovy-AI, step 5.4 of the roadmap, is about 51% done (checked on 2026-12-20).</span></a>
       </div>
     </div>
   </section>
