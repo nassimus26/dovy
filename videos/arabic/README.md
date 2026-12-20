@@ -4,8 +4,8 @@ Not published on dovy.cc for now.
 
 | File | Length |
 |---|---|
-| `presentation-ar.mp4` | 8 min 49 s (desktop) |
-| `presentation-mobile-ar.mp4` | 3 min 47 s (mobile) |
+| `presentation-ar.mp4` | 9 min 17 s (desktop) |
+| `presentation-mobile-ar.mp4` | 4 min 1 s (mobile) |
 
 The narration is in Arabic and keeps the technical terms in English. On-screen text stays in English.
 `*-ar.srt` are the Arabic subtitles.
@@ -21,3 +21,8 @@ The narration is in Arabic and keeps the technical terms in English. On-screen t
   - Where a line needs more room, the frame is held.
   - The music is the video's own, separated from the English voice with Demucs (`htdemucs --two-stems vocals`)
     and lengthened during the holds.
+
+Monitoring scene (20 Dec 2026): cut in by hand rather than rebuilt, after "No VM. Instant start." (desktop
+6:52.267, 27.6 s; mobile 3:03.133, 13.1 s). The frames are the English scene's (`../narration/scenes/monitor.swift`,
+with its last argument stretching the moments inside the first line: 1.12 desktop, 1.35 mobile), voiced by Hamed.
+The line files are renumbered to the English cues: desktop 51–54, mobile 32–33.

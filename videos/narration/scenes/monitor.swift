@@ -1,6 +1,6 @@
 // Renders the "Monitoring" scene of the presentation (desktop "a", mobile "ma"), frame by frame,
 // over a clean background plate, in the look of the other scenes.
-// Args: scene(a or ma) plate.png outDir frames fps voiceStart1 voiceStart2
+// Args: scene(a or ma) plate.png outDir frames fps voiceStart1 voiceStart2 [stretch]
 import AppKit
 import CoreText
 
@@ -8,6 +8,8 @@ let args = CommandLine.arguments
 let scene = args[1], platePath = args[2], outDir = args[3]
 let frames = Int(args[4])!, fps = Double(args[5])!
 let v1 = Double(args[6])!, v2 = Double(args[7])!
+// Optional: stretches the moments inside the first line (for a longer narration, such as the Arabic one).
+let k1 = args.count > 8 ? Double(args[8])! : 1.0
 let mobile = scene.hasPrefix("m")
 
 for f in ["RedHatDisplay.ttf", "RedHatMono.ttf"] {
@@ -253,7 +255,7 @@ let tiles: [(String, String, Int, Double)] = [
 func scene(_ ctx: CGContext, _ t: Double) {
     title(ctx, t)
     if mobile {
-        monitorCard(ctx, t, 50, 680, 980, 540, flameAt: v1 + 3.2, webAt: 999)
+        monitorCard(ctx, t, 50, 680, 980, 540, flameAt: v1 + 3.2 * k1, webAt: 999)
         let (a, r) = appear(t, v2 - 0.1, 0.35)
         if a > 0 {
             ctx.setAlpha(a)
@@ -267,7 +269,7 @@ func scene(_ ctx: CGContext, _ t: Double) {
     } else {
         let x0: CGFloat = 860, y0: CGFloat = 229, cw: CGFloat = 960
         let shrink = CGFloat(ease((t - v2 + 0.3) / 0.45))
-        monitorCard(ctx, t, x0, y0, cw, 590 - shrink * 132, flameAt: v1 + 7.3, webAt: v1 + 10.4)
+        monitorCard(ctx, t, x0, y0, cw, 590 - shrink * 132, flameAt: v1 + 7.3 * k1, webAt: v1 + 10.4 * k1)
         let tw: CGFloat = 306, th: CGFloat = 112, gap: CGFloat = 21
         for (i, (tt, sub, c, at)) in tiles.enumerated() {
             let (a, r) = appear(t, v2 + at - 0.1, 0.35)
@@ -280,7 +282,7 @@ func scene(_ ctx: CGContext, _ t: Double) {
             text(ctx, sub, font(mono, sub.count > 22 ? 16.5 : 19), c, x + 18, y + 86)
             ctx.setAlpha(1)
         }
-        let c: [String] = t < v1 + 10.2 ? ["dovy monitor attaches to any running program:", "memory, fibers and the slowest code, live."]
+        let c: [String] = t < v1 + 10.2 * k1 ? ["dovy monitor attaches to any running program:", "memory, fibers and the slowest code, live."]
             : t < v2 - 0.2 ? ["No restart, no agent:", "in the terminal or in the browser."]
             : t < v2 + 4.0 ? ["Every program publishes its metrics", "in the Prometheus format."]
             : ["Tests check time, allocations and memory:", "a slowdown fails the build."]
