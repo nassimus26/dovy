@@ -617,7 +617,7 @@ Code written against the Python API keeps its names and runs natively; a name th
 - **Versions.** Pin the Python version and the packages in `dovy.toml`; error messages and behaviour change between versions (`math.sqrt(-1.0)` says "math domain error" before 3.14 and "expected a nonnegative input" since).
 - **Rust types that are not `Send`** stay on the fiber that made them: the compiler refuses to store one in a `shared` object or pass it to another fiber.
 - **Go values are handles.** A Go struct you get is a handle to Go's copy: setting a field changes Go's value, and two handles to one pointer see the same struct. Strings, slices and maps are copies, and a Go function that fills a `[]byte` you pass fills a copy, which comes back only through an `inout Bytes`. Handle classes cross fibers like Go values cross goroutines: a Go type that is not safe for concurrent use stays so.
-- **Go needs a C toolchain.** cgo compiles with the C compiler `dovy` links with; Windows with the MSVC tools cannot link Go's archives, so use a `windows-gnu` target there.
+- **Go needs a C toolchain.** cgo compiles with the C compiler `dovy` links with, and for another target with `clang --target`: `linux-arm64` and `windows-x64-gnu` build from Linux. Windows with the MSVC tools cannot link Go's archives, so use a `windows-gnu` target there; musl targets refuse `import go`, since musl does not pass `argc` and `argv` to the initializer that starts Go.
 - **Shipping.** A release build ships the pinned interpreter and packages next to the executable; test the release build on a machine without Python before you ship.
 
 ---
