@@ -43,6 +43,66 @@ pub fun NavigationRail(
     })
 }
 
+/// The places of an app along the bottom, bound two ways to the index in
+/// `selected`: each icon over its name, the places sharing the width. It
+/// is one Tab stop: Left and Right (or Up and Down) move the choice.
+@Component
+pub fun NavigationBar(
+    selected: State<Int>,
+    items: List<NavItem>,
+    label: String = "Navigation",
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+) {
+    let pal = theme().palette
+    let m = Modifier.role(Role.Tabs) + Modifier.label(label) + Modifier.component("NavigationBar")
+        + Modifier.background(pal.surface) + Modifier.fillWidth() + Modifier.paddingEdges(top = 6.dp, bottom = 6.dp) + modifier
+    line(K_ROW, 0.dp, Align.Center, m, site, {
+        for (i, item) in items.indexed() {
+            key(i) {
+                let p = control(C_NAV_ITEM, item.label, true, Modifier.weight(1), site)
+                p.choice = selected
+                p.index = i
+                p.icon = item.icon
+                p.hint = item.badge
+                p.fixed = 1
+            }
+        }
+    })
+}
+
+/// The places of an app arranged for the room it has (30.2): a
+/// `NavigationBar` along the bottom on a compact width, a `NavigationRail`
+/// on a medium one, the rail `expanded` into a sidebar on an expanded one.
+/// `content`, the chosen place, fills the rest and keeps its state when
+/// the arrangement changes. The width is the device's (`device()`), so a
+/// resize or a rotation rearranges it.
+@Component
+pub fun NavigationSuite(
+    selected: State<Int>,
+    items: List<NavItem>,
+    label: String = "Navigation",
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let m = Modifier.fill() + Modifier.component("NavigationSuite") + modifier
+    match sizeClassOf(device().width) {
+        SizeClass.Compact -> Column(modifier = m) {
+            Box(modifier = Modifier.weight(1) + Modifier.fillWidth()) { content() }
+            NavigationBar(selected, items, label)
+        }
+        SizeClass.Medium -> Row(modifier = m) {
+            NavigationRail(selected, items, label, modifier = Modifier.fillHeight())
+            Box(modifier = Modifier.weight(1) + Modifier.fillHeight()) { content() }
+        }
+        SizeClass.Expanded -> Row(modifier = m) {
+            NavigationRail(selected, items, label, expanded = true, modifier = Modifier.fillHeight())
+            Box(modifier = Modifier.weight(1) + Modifier.fillHeight()) { content() }
+        }
+    }
+}
+
 /// A chip that filters: on or off, bound two ways to `selected`, with a
 /// check while on (or `icon` while off, when given).
 @Component
@@ -106,7 +166,11 @@ extend Window {
     internal fun navKey(e: u32, p: ControlProps, k: Key): Bool {
         if p.style == C_NAV_ITEM {
             let n = siblingCount(e)
-            let to = match k {
+            // Along a bar, Left and Right too, in the reading direction.
+            let bar = p.fixed == 1
+            let forward = if rtl then Key.Left else Key.Right
+            let back = if rtl then Key.Right else Key.Left
+            let to = if bar and k == forward then (p.index + 1) % n else if bar and k == back then (p.index + n - 1) % n else match k {
                 Key.Down -> (p.index + 1) % n
                 Key.Up   -> (p.index + n - 1) % n
                 Key.Home -> 0

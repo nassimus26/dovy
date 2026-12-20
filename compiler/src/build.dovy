@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
+import driver.{BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked}
@@ -923,6 +923,15 @@ fun finishRecorded(finish: (List<String>, Program) -> Result<Unit, String>, obje
 fun linkOrExtension(request: BuildRequest, unit: BuildUnit, program: Program, objects: List<String>, runtime: String, extension: String, library: String, triple: String, libs: List<String>): Result<Unit, String> {
     if library != "" {
         var written = buildCLibrary(unit, program, objects, runtime, library, libs)?
+        if unit.javaRelease > 0 {
+            // The jar holds the shared library, the second file written.
+            if written.count < 2 {
+                return Err("the C library of the Java library was not written")
+            }
+            written.addAll(buildJavaJar(unit, written[1], library)?)
+            request.outputs = written
+            return Ok(Unit)
+        }
         for g in goPackageOfLibrary(unit.root, unit.name, written, library, libs)? {
             written.add(g)
         }

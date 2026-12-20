@@ -89,6 +89,10 @@ pub class Checker(pub cx: Collected) {
     internal var checked: List<Int> = []
     internal var retState: List<Int> = []
     pub var bodies: Map<Int, Body> = [:]
+    // The ambient types each function requires of its callers, as the
+    // checks of Dovy-UI infer them (30.11): the type's name and the
+    // smallest name of a function that reads it, for editors to show.
+    pub var ambientRequires: Map<Int, List<(String, String)>> = [:]
     // What `dovy check --effects NAME` asked for, once the lock proofs ran.
     pub var effectsReport: String? = null
     // Why a body could not be checked by this compiler yet.

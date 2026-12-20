@@ -139,6 +139,7 @@
 <tr><td><code>hosting</code></td><td><code>hosting/</code></td><td>Shared hosting (<a href="../spec/31-scripting.html">chapter 31.11</a>): <code>hosting/serve</code>, the <code>dovy-serve</code> program behind <code>dovy serve</code>, which serves a folder of <code>.dovy</code> pages over HTTP, FastCGI or CGI</td><td><code>dovy</code></td></tr>
 <tr><td><code>kafka</code></td><td><code>packages/kafka*</code></td><td>The Kafka client</td><td><code>dovy</code></td></tr>
 <tr><td><code>keystores</code></td><td><code>packages/keystore-*</code></td><td>Key stores (Java key stores)</td><td><code>dovy</code></td></tr>
+<tr><td><code>ml-native</code></td><td><code>packages/xgboost</code>, <code>packages/lightgbm</code>, <code>packages/onnxruntime</code></td><td>XGBoost, LightGBM and ONNX Runtime through their C APIs, and <code>ml</code> layers exported to ONNX: models run with no Python</td><td><code>dovy</code></td></tr>
 </table></div>
 <p><code>core</code> is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's <a href="https://github.com/nassimus26/dovy/blob/main/dovy.toml"><code>dovy.toml</code></a> as a <a href="../spec/12-modules-and-packages.html">workspace</a> with one group per module. The <code>dovy</code> tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as <code>ui/</code> before Phase 5, is a module with no packages, and building it does nothing.</p>
 <p><strong>The rule between modules.</strong> <code>core</code> depends on no other module. Every other module depends on <code>core</code> and on the modules it declares, through <code>path</code> dependencies in its packages' <code>dovy.toml</code>, never by reaching into another module's files. A test fails when a package depends on a module it has not declared, so no module grows a hidden dependency that would make you build more than you asked for.</p>
@@ -148,7 +149,7 @@
 <tr><td><code>db</code></td><td><code>db-drivers</code>, and the Kafka client of <code>packages</code> (only <code>db/replicate-stream</code>, so only programs that use it link librdkafka); its tests also use <code>stream</code></td></tr>
 <tr><td><code>ai</code></td><td><code>db</code></td></tr>
 </table></div>
-<p>Building or testing the <code>db</code> group needs librdkafka (<code>sudo apt install librdkafka-dev</code>, <code>brew install librdkafka</code>).</p>
+<p>Building or testing the <code>db</code> group needs librdkafka (<code>sudo apt install librdkafka-dev</code>, <code>brew install librdkafka</code>). The <code>ml-native</code> group needs the three libraries it binds (<code>brew install xgboost lightgbm onnxruntime</code>; on Linux, the distribution's packages or the shared libraries of the official releases in <code>/usr/local/lib</code>).</p>
 <h2 id="2-building">2. Building</h2>
 <p><code>build.sh</code> builds <code>core</code> with Cargo, then the modules named, with the <code>dovy</code> it just built:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">./build.sh                  # core only: the dovy tool, at target/release/dovy

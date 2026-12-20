@@ -10,17 +10,17 @@ Dovy binds the libraries data work is done with, typed, so a notebook cell or a 
 | pandas | `python.pandas` | `DataFrame`, `Series` and `GroupBy`: typed columns, filters with `&` `\|` `~`, group-by, joins, queries, CSV, Parquet and JSON | ✅ Bound and tested |
 | Polars | `python.polars` | `DataFrame`, `LazyFrame`, `Series` and expressions (`col`, `lit`, `ifElse`) with Dovy's operators; lazy queries over CSV and Parquet scans | ✅ Bound and tested |
 | matplotlib | `python.matplotlib` | `Figure` and `Axes`: lines, scatter, bars, histograms, box plots, images; saved as PNG, SVG or PDF, shown in notebooks | ✅ Bound and tested |
-| Jupyter | `dovy jupyter`, `jupyter` | A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell | ✅ Working, tested with a Jupyter client |
+| Jupyter | `dovy jupyter`, `jupyter` | A Dovy kernel: cells compiled with Cranelift, declarations and values kept between cells, figures and tables shown under the cell, completion and inspection from `dovy lsp` | ✅ Working, tested with a Jupyter client; 🔄 one running process between cells planned |
 | SciPy | `python.scipy` | `optimize` (with Dovy closures as objectives, models and integrands), `stats`, `sparse`, `signal`, `integrate` | ✅ Bound and tested |
-| XGBoost | `python.xgboost` | `Matrix`, typed `Params`, training with early stopping, `Booster` predictions, importances, saving and loading | ✅ Bound and tested |
-| LightGBM | `python.lightgbm` | `Dataset`, typed `Params`, training with early stopping, `Booster` predictions, importances, saving and loading | ✅ Bound and tested |
-| ONNX and ONNX Runtime | `python.onnx` | Inference sessions on any `.onnx` model; Dovy's `ml` layers exported to ONNX and imported back | ✅ Bound and tested |
+| XGBoost | `python.xgboost`, and `xgboost` over its C API | `Matrix`, typed `Params`, training with early stopping, `Booster` predictions, importances, saving and loading; the `xgboost` package does the same with no Python | ✅ Bound and tested |
+| LightGBM | `python.lightgbm`, and `lightgbm` over its C API | `Dataset`, typed `Params`, training with early stopping, `Booster` predictions, importances, saving and loading; the `lightgbm` package does the same with no Python | ✅ Bound and tested |
+| ONNX and ONNX Runtime | `python.onnx`, and `onnxruntime` over its C API | Inference sessions on any `.onnx` model; Dovy's `ml` layers exported to ONNX and imported back; the `onnxruntime` package runs models and exports convolutions, normalization and attention with no Python | ✅ Bound and tested |
 | Hugging Face | `python.huggingface` | `tokenizers` (typed encodings, training, files), Hub downloads, `transformers` pipelines with typed results | ✅ Tokenizers and Hub tested; 🔄 pipelines written, not yet tested (they need PyTorch) |
 | OpenCV | `python.opencv` | `Image` (files, colour, resizing, filters, edges, thresholds, contours, drawing, face cascades), `VideoReader`, `VideoWriter` | ✅ Bound and tested |
 | scikit-learn | `learn` | A native port in Dovy of scikit-learn's estimators: linear, ridge and logistic regression, decision trees, random forests, k-means, scalers and encoders, metrics, splits, cross-validation and `Pipeline` ([Classical machine learning](../ai/docs/classical-machine-learning.md)) | ✅ Native, checked against scikit-learn 1.10; 🔄 sparse inputs planned |
 | scikit-learn itself | `python.sklearn` | Estimators made by typed functions with scikit-learn's defaults (`logisticRegression(alpha, maxIter)`, `randomForestClassifier(trees, maxDepth, seed)`, ...): `Regressor`, `Classifier`, `Clusterer` and `Transformer`, pipelines, `trainTestSplit`, `crossValScore`, metrics | ✅ Bound and tested |
 
-Next: XGBoost, LightGBM and ONNX Runtime through their C APIs, so a trained model runs from a Dovy binary with no Python; and a Jupyter kernel that keeps one running process instead of running earlier cells again (see [Notebooks](#notebooks)).
+XGBoost, LightGBM and ONNX Runtime are also bound through their C APIs, as the Kafka client binds librdkafka: the `xgboost`, `lightgbm` and `onnxruntime` packages of this repository (`packages/`), so a model trained in a notebook runs in a Dovy binary with no Python ([Serving models with no Python](#serving-models-with-no-python)). Next: a Jupyter kernel that keeps one running process instead of running earlier cells again (see [Notebooks](#notebooks)), and Hugging Face pipelines tested against a model with PyTorch.
 
 ## Installing the libraries
 
@@ -108,6 +108,8 @@ Each cell is compiled with Cranelift together with the cells before it, so funct
 - A cell may bind a name that an earlier cell bound: its statements run inside the earlier cells' scope.
 - The value of a cell's last expression is shown under it: a figure as SVG, a pandas or Polars frame as a table, an OpenCV image as a PNG, anything else as text. A type of your own gets a look of its own by implementing `jupyter.Rich`, with `jupyter.html`, `markdown`, `svg` or `png`.
 - A cell that does not compile, or fails while it runs, shows the error and is not kept.
+
+While a cell is written, the kernel answers Jupyter's completion and inspection requests (Tab and Shift-Tab) from `dovy lsp`, run for as long as the kernel lives, over the kept cells and the cell as typed (`dovy jupyter compose` places it after them): members after `.`, names in scope, signatures and the types of values.
 
 The cells before the new one run again with their output hidden, so a cell that writes a file or draws random numbers does so again at each later cell. A kernel that keeps one running process between cells, so each cell runs once, is the next step; it needs the JIT that `dovy repl` will use (18.7).
 
@@ -210,6 +212,39 @@ fun main() {
 ```
 
 `trainBpe` trains a tokenizer on your own texts. Pipelines (`classify`, `generate`, `embed`, `answer`) need PyTorch as well as `transformers`; to run a model without PyTorch, download its ONNX export with `download` and run it with `python.onnx`.
+
+## Serving models with no Python
+
+The `xgboost`, `lightgbm` and `onnxruntime` packages bind the libraries' C APIs directly, as the `kafka` package binds librdkafka, so the program is a Dovy binary linked to the library and nothing else. They read the files the Python packages write: a model trained in a notebook with `python.xgboost`, `python.lightgbm` or PyTorch is served this way. Add the package with a `path` dependency on this repository's `packages/` (or from its registry once published) and install the library: `brew install xgboost lightgbm onnxruntime`, the distribution's packages, or the shared library of the official release in `/usr/local/lib`.
+
+```kotlin dovy preview
+import xgboost
+import lightgbm
+import onnxruntime
+import onnxruntime.{Feed}
+import ml.{Layer, Conv2d, BatchNorm2d, ReLU, MaxPool2d, Flatten, Linear}
+import tensor.{tensor}
+
+fun main() {
+    let x = tensor([f32(0.1), f32(0.7), f32(0.4), f32(0.2)], [2, 2])
+    let booster = xgboost.load("model.json").orFail("load")         // saved by Python's XGBoost
+    print(booster.predict(xgboost.Matrix.of(x).orFail("matrix")))
+    let trees = lightgbm.load("model.txt").orFail("load")             // LightGBM's text format
+    print(trees.predict(x))
+
+    // Any ONNX model, through ONNX Runtime's C API.
+    let s = onnxruntime.Session.open("model.onnx").orFail("open")
+    print(s.inputs)                                                   // names, element types, shapes
+    let outs = s.run([("input_ids", Feed.Int64([101, 2023, 102], [1, 3]))])
+
+    // Dovy's own layers written as ONNX, with no Python and no protobuf library.
+    let layers: List<any Layer> = [Conv2d(1, 4, 3, padding = 1), BatchNorm2d(4), ReLU(), MaxPool2d(2), Flatten(), Linear(4 * 14 * 14, 10)]
+    let model = onnxruntime.export(layers, [-1, 1, 28, 28]).orFail("export")
+    _ = model.save("net.onnx")
+}
+```
+
+`xgboost.train` and `lightgbm.train` train too, with the same typed `Params` as the Python bindings and early stopping on a validation set (the model keeps its trees up to the best round). `onnxruntime.export` writes `Linear`, `ReLU`, `Tanh`, `Sigmoid`, `GELU`, `SiLU`, `Conv2d`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool`, `Flatten`, `BatchNorm2d` and `LayerNorm` (as in evaluation), self-attention (`MultiHeadAttention`, causal for a fixed number of positions) and `Dropout` (as nothing); its tests run each through ONNX Runtime and compare with Dovy's own outputs.
 
 ## Images and video
 

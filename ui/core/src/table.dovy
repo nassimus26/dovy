@@ -20,7 +20,9 @@ pub class TableColumn<T>(
 ) {}
 
 /// Rows of `rows` under `columns`. `selected` holds the key of the chosen
-/// row, if any; `onOpen` runs on Enter or a click on the chosen row.
+/// row, if any; `onOpen` runs on Enter or a click on the chosen row. On a
+/// compact width (30.2) each row shows as a card, its first column on top
+/// and each other column under it beside its title, with no header.
 @Component
 pub fun DataTable<T, K: Hash>(
     rows: List<T>,
@@ -47,24 +49,27 @@ pub fun DataTable<T, K: Hash>(
         }
     }
     let first = if columns.isEmpty then null else columns[0].text
+    let cards = sizeClassOf(device().width) == SizeClass.Compact
     line(K_COLUMN, 0.dp, Align.Stretch, Modifier.role(Role.Table) + Modifier.label(label) + Modifier.component("DataTable") + modifier, site, {
-        // The header.
-        Grid(columns = tracks, gap = 16.dp, modifier = Modifier.role(Role.Row) + Modifier.paddingXY(12.dp, 0.dp)) {
-            for (i, c) in columns.indexed() {
-                keyed(i) {
-                    let p = control(C_TABLE_HEAD, c.title, c.order != null, Modifier.NONE, site)
-                    p.index = i
-                    p.choice = sort
-                    p.flagged = c.align == Align.End
-                    w.arena.set(w.lastEmitted, F_FOCUSABLE, c.order != null)
+        // The header, but over cards.
+        if not cards {
+            Grid(columns = tracks, gap = 16.dp, modifier = Modifier.role(Role.Row) + Modifier.paddingXY(12.dp, 0.dp)) {
+                for (i, c) in columns.indexed() {
+                    keyed(i) {
+                        let p = control(C_TABLE_HEAD, c.title, c.order != null, Modifier.NONE, site)
+                        p.index = i
+                        p.choice = sort
+                        p.flagged = c.align == Align.End
+                        w.arena.set(w.lastEmitted, F_FOCUSABLE, c.order != null)
+                    }
                 }
             }
+            Divider()
         }
-        Divider()
         let pick = selected
         let opens = onOpen != null
         let opener: (T) -> Unit = onOpen ?? { _ -> }
-        LazyColumn(shown, key = key, label = first, estimate = 40, modifier = Modifier.weight(1)) { r ->
+        LazyColumn(shown, key = key, label = first, estimate = if cards then f32(24 + 22 * columns.count) else 40, modifier = Modifier.weight(1)) { r ->
             let k = key(r)
             let chosen = pick != null and pick.value == k
             tableRow(chosen, site, {
@@ -79,16 +84,33 @@ pub fun DataTable<T, K: Hash>(
                     opener(r)
                 }
             }) {
-                Grid(columns = tracks, gap = 16.dp, modifier = Modifier.paddingXY(12.dp, 0.dp)) {
-                    for (i, c) in columns.indexed() {
-                        keyed(i) {
-                            if c.align == Align.End {
-                                Row(modifier = Modifier.fillWidth() + Modifier.paddingEdges(end = 18.dp)) {
-                                    Spacer(modifier = Modifier.weight(1))
+                if cards {
+                    Column(gap = 4.dp, modifier = Modifier.fillWidth() + Modifier.paddingXY(16.dp, 12.dp)) {
+                        for (i, c) in columns.indexed() {
+                            keyed(i) {
+                                if i == 0 {
+                                    Text(c.text(r), Type.Title, modifier = Modifier.role(Role.Cell))
+                                } else {
+                                    Row(gap = 8.dp, align = Align.Center) {
+                                        Text(c.title, Type.Caption)
+                                        Text(c.text(r), modifier = Modifier.role(Role.Cell))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Grid(columns = tracks, gap = 16.dp, modifier = Modifier.paddingXY(12.dp, 0.dp)) {
+                        for (i, c) in columns.indexed() {
+                            keyed(i) {
+                                if c.align == Align.End {
+                                    Row(modifier = Modifier.fillWidth() + Modifier.paddingEdges(end = 18.dp)) {
+                                        Spacer(modifier = Modifier.weight(1))
+                                        Text(c.text(r), modifier = Modifier.role(Role.Cell))
+                                    }
+                                } else {
                                     Text(c.text(r), modifier = Modifier.role(Role.Cell))
                                 }
-                            } else {
-                                Text(c.text(r), modifier = Modifier.role(Role.Cell))
                             }
                         }
                     }

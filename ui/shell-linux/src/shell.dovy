@@ -7,7 +7,7 @@
 // is drawn by the reference rasterizer and put on the screen. The GPU
 // renderer comes next (design 11).
 
-import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot}
+import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, FrameWork}
 import os
 import time.{Instant}
 
@@ -242,6 +242,27 @@ pub class AppWindow(internal var ui: Window) {
         }
         drawnFrame = ui.paintCount
         let img = ui.drawn(scale)
+        // Only what changed goes to the X server again (30.3).
+        if image != null and imageW == img.width and imageH == img.height and not always {
+            match ui.lastFrameWork {
+                FrameWork.Kept -> return
+                FrameWork.Partial(d) -> {
+                    let y0 = Int(d.y)
+                    let y1 = Int(d.y + d.h)
+                    let rows = img.bgraRows(y0, y1)
+                    unsafe {
+                        let held = __bufferHold(rows)
+                        memcpy(pixels?.offset(y0 * img.width * 4), held, u64(rows.count))
+                        __bufferRelease(held)
+                        XPutImage(display, xid, gc, image, i32(d.x), i32(y0), i32(d.x), i32(y0), u32(d.w), u32(y1 - y0))
+                        XFlush(display)
+                    }
+                    presented += 1
+                    return
+                }
+                else -> {}
+            }
+        }
         let bytes = img.bgra()
         unsafe {
             if image == null or imageW != img.width or imageH != img.height {

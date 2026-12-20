@@ -44,6 +44,12 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var hovered: u32 = 0
     // Changes to what is shown that are not frames.
     internal var repaints: Int = 0
+    // The last frame `drawn` gave, and what it did (damage.dovy).
+    internal var lastFrame: LastFrame? = null
+    internal var lastWork: FrameWork = FrameWork.Whole
+    internal var framesKept: Int = 0
+    internal var framesPartial: Int = 0
+    internal var framesWhole: Int = 0
     // Whether a focused text field shows its caret (it blinks in a shell).
     internal var caretOn: Bool = true
     pub var density: f32 = 1
@@ -101,6 +107,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var ambients: Map<String, any Slot> = [:]
     // The theme, an ambient every component can read (30.5).
     internal let themeState: State<Theme> = State<Theme>(Theme.light, tracker, { a, b -> a == b })
+    // The device facts (30.4, device.dovy), an ambient too; its size
+    // follows `width` and `height` at the start of each frame.
+    internal let deviceState: State<Device> = State<Device>(Device(), tracker, { a, b -> a == b })
     internal var retainable: Set<u64> = []
     // Sparse side tables, present only for the elements that need them.
     internal var mods: Map<u32, Mods> = [:]
@@ -130,6 +139,32 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // each opened; and where focus goes back to when one closes.
     internal var trapOpeners: Map<u32, u64> = [:]
     internal var restoreTo: u64 = 0
+
+    /// The device facts the window was last given (30.4).
+    pub get deviceFacts: Device = deviceState.peek().sized(width, height)
+
+    /// Gives the window the platform's device facts, its size included: the
+    /// components that read them run again.
+    pub fun setDevice(d: Device) {
+        width = d.width
+        height = d.height
+        deviceState.value = d
+        needsLayout = true
+    }
+
+    // The size set on `width` and `height` into the device facts.
+    internal fun syncDevice() {
+        let d = deviceState.peek()
+        if d.width != width or d.height != height {
+            deviceState.value = d.sized(width, height)
+        }
+    }
+
+    // The smallest tap target under the current pointer (30.4).
+    internal fun minTarget(): f32 = deviceState.peek().minTarget
+
+    // The user's text size, as a factor of the theme's (30.2): text in sp.
+    internal fun textScale(): f32 = deviceState.peek().textScale
 
     // ---- scopes ----
 
@@ -794,6 +829,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         sc.body = content
         sc.parentEl = root
         sc.ambients[ambientName<Theme>()] = themeState
+        sc.ambients[ambientName<Device>()] = deviceState
         markDirty(rootScope)
     }
 
@@ -811,6 +847,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal fun frameInside() {
         start()
         frames += 1
+        syncDevice()
         // Events.
         let q = queue
         queue = []
@@ -936,9 +973,30 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         self.dispatch(event)
     }
 
-    /// The frame as the reference rasterizer draws it, for a shell, at
-    /// `scale` pixels per dp.
-    pub fun drawn(scale: f32 = 1): Image = self.rasterize(scale)
+    /// The frame for a shell to show, `scale` pixels per dp, drawn again
+    /// only where it changed since the last call (30.3; `lastFrameWork`
+    /// says what was drawn).
+    pub fun drawn(scale: f32 = 1): Image = self.drawnFrame(scale)
+
+    /// What the last call of `drawn` did.
+    pub get lastFrameWork: FrameWork = lastWork
+
+    /// How many calls of `drawn` drew only part of the frame.
+    pub get partialFrames: Int = framesPartial
+
+    /// The quads that draw `text` at (`x`, `y`) dp from the glyphs of
+    /// `atlas`, `scale` pixels per dp, placing those it lacks: what a GPU
+    /// or a web canvas draws text with, at the reference rasterizer's
+    /// pixels (atlas.dovy).
+    pub fun glyphQuads(
+        atlas: GlyphAtlas,
+        x: f32,
+        y: f32,
+        text: String,
+        size: f32,
+        weight: Weight = Weight.Regular,
+        scale: f32 = 1,
+    ): List<GlyphQuad> = self.glyphQuadsOf(atlas, x, y, text, size, weight, scale)
 
     /// How many frames the window has run.
     pub get frameCount: Int = frames
