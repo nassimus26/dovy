@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `migrate` package on SQLite (24.6): a database file opened by two
+// connections, the lock row (held, taken over when stale), a dialect
+// override in `migrations/sqlite/`, a repeatable view, validation through
+// SQLite's catalog, and undo.
+
+// with: sqlite
+
+import fs
+import sql
+import sql.{Database, DbError}
+import sqlite
+import migrate
+import migrate.{Migrator, LockRow, State}
+
+fun write(dir: String, name: String, text: String) {
+    _ = fs.writeText(fs.join(dir, name), text)
+}
+
+fun failed<T>(r: Result<T, DbError>): Bool = match r {
+    Ok(_) -> false
+    Err(_) -> true
+}
+
+fun main(): Result<Unit> {
+    let root = fs.join("/tmp", "dovy-migrate-sqlite-${__wallNanos()}")
+    let dir = fs.join(root, "migrations")
+    _ = fs.createDir(fs.join(dir, "sqlite"), parents = true)
+    _ = fs.createDir(fs.join(dir, "postgres"), parents = true)
+    write(dir, "0001_accounts.sql", "create table accounts (id integer primary key, email text not null);\n-- down\ndrop table accounts;\n")
+    write(dir, "0002_balance.sql", "alter table accounts add column balance numeric;\n-- down\nalter table accounts drop column balance;\n")
+    write(fs.join(dir, "sqlite"), "0002_balance.sql", "alter table accounts add column balance real default 0;\n-- down\nalter table accounts drop column balance;\n")
+    write(fs.join(dir, "postgres"), "0003_pg_only.sql", "create extension if not exists pgcrypto;")
+    write(dir, "R_views.sql", "drop view if exists rich;\ncreate view rich as select id, email from accounts where balance > 100;\n-- down\ndrop view if exists rich;\n")
+    let file = fs.join(root, "app.db")
+    let a = sqlite.open(file)?
+    let b = sqlite.open(file)?
+    let ma = Migrator(a, dir = dir)
+    print("dialect: ${ma.dialect().name()}")
+    print("steps: ${(ma.load()?).map { it.name }}")
+    print("first: ${(ma.migrate()?).applied}")
+    let mb = Migrator(b, dir = dir)
+    print("second connection: ${(mb.migrate()?).applied}")
+    a.execute("insert into accounts (id, email, balance) values (1, 'ada@example.com', 250)")?
+    print("view: ${(a.query("select email from rich")?).rows}")
+    print("validate: ${mb.validate()}")
+
+    // The lock row: held by another instance, then left by one that died.
+    b.execute("insert into dovy_migrations_lock (id, owner, since) values (1, 'other', ${__wallNanos()})")?
+    write(dir, "0004_notes.sql", "create table notes (id integer primary key, body text);\n-- down\ndrop table notes;\n")
+    let impatient = Migrator(a, dir = dir, dialectOf = LockRow("sqlite", timeout = 300ms))
+    match impatient.migrate() {
+        Ok(_) -> print("held: applied anyway")
+        Err(e) -> print("held: ${e.detail.contains("was held for longer than")}")
+    }
+    b.execute("update dovy_migrations_lock set since = 0")?
+    print("stale: ${(impatient.migrate()?).applied}")
+    print("lock rows left: ${(b.query("select count(*) from dovy_migrations_lock")?).rows}")
+
+    // The live schema lacks a column the migrations build.
+    a.execute("alter table notes drop column body")?
+    match mb.validate() {
+        Err(e) -> print(e.detail)
+        Ok(_) -> print("validated")
+    }
+    a.execute("alter table notes add column body text")?
+    print("undo: ${mb.undo(2)?}")
+    print("pending: ${(mb.status()?).filter { it.state == State.Pending }.map { it.name }}")
+    print("again: ${(mb.migrate()?).applied}")
+    print("history: ${(mb.history()?).map { "${it.version}:${it.kind}:${it.success}" }}")
+    _ = fs.removeAll(root)
+    return Ok(())
+}

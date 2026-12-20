@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `dovy db migrate|status|validate|baseline|repair|undo --url ...` (24.6):
+// the command line's side of the package. `dovy db` (and `dovyc db`)
+// write a small program that opens the database the URL names, hands it
+// the project's code migrations, and calls `command` with what was typed,
+// so the command line and a program at startup run the same code.
+
+import sql.{Database, DbError, DbErrorKind}
+
+// Run one command: `args` is the action, then its options (`--dir D`,
+// `--out-of-order`, `--context a,b`), then its argument (the version of
+// `baseline`, the count of `undo`).
+pub fun command(db: Database, args: List<String>, code: Map<String, Code> = Map(), undoCode: Map<String, Code> = Map()): Result<Unit, DbError> {
+    if args.count == 0 {
+        return Err(DbError(DbErrorKind.Driver, "expected an action: migrate, status, validate, baseline, repair or undo"))
+    }
+    let action = args[0]
+    var dir = "migrations"
+    var outOfOrder = false
+    var contexts: List<String> = []
+    var rest: List<String> = []
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        if a == "--dir" and i + 1 < args.count {
+            dir = args[i + 1]
+            i += 2
+            continue
+        }
+        if a == "--context" and i + 1 < args.count {
+            contexts = args[i + 1].split(",").map { it.trim().lower() }.filter { it != "" }
+            i += 2
+            continue
+        }
+        if a == "--out-of-order" {
+            outOfOrder = true
+        } else {
+            rest.add(a)
+        }
+        i += 1
+    }
+    let m = Migrator(db, dir = dir, code = code, undoCode = undoCode, outOfOrder = outOfOrder, contexts = contexts, log = { line -> print(line) })
+    match action {
+        "migrate" -> {
+            let r = m.migrate()?
+            for s in r.skipped {
+                print("skipped ${s} (applied meanwhile, or its precondition is false)")
+            }
+            if r.applied.count == 0 and r.skipped.count == 0 {
+                print("nothing to apply: the database is up to date (${m.dialect().name()})")
+            }
+        }
+        "status" -> {
+            let lines = m.status()?
+            if lines.count == 0 {
+                print("no migrations: create one with `dovy db new <name>`")
+            }
+            for l in lines {
+                print("${stateLabel(l.state).padStart(14)}  ${l.name}")
+            }
+        }
+        "validate" -> {
+            m.validate()?
+            print("the database matches the migrations")
+        }
+        "baseline" -> {
+            let version = rest.first ?? return Err(DbError(DbErrorKind.Driver, "`baseline` takes the version the database is at: `dovy db baseline 0004`"))
+            m.baseline(version)?
+            print("baselined at $version: the migrations up to it are taken as applied")
+        }
+        "repair" -> {
+            let changed = m.repair()?
+            if changed.count == 0 {
+                print("nothing to repair")
+            }
+            for c in changed {
+                print(c)
+            }
+        }
+        "undo" -> {
+            let n = (rest.first ?? "1").toInt() ?? return Err(DbError(DbErrorKind.Driver, "`undo` takes a count: `dovy db undo 2`"))
+            let undone = m.undo(n)?
+            if undone.count == 0 {
+                print("nothing to undo")
+            }
+        }
+        else -> return Err(DbError(DbErrorKind.Driver, "unknown action `$action`: migrate, status, validate, baseline, repair or undo"))
+    }
+    return Ok(())
+}
+
+// How `status` names a state.
+pub fun stateLabel(s: State): String = match s {
+    State.Applied -> "applied"
+    State.Pending -> "pending"
+    State.Changed -> "changed"
+    State.Failed -> "failed"
+    State.Missing -> "missing"
+    State.OutOfOrder -> "out of order"
+    State.BelowBaseline -> "below baseline"
+    State.Ignored -> "other context"
+    State.Baseline -> "baseline"
+}
