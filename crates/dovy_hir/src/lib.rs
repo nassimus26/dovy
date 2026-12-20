@@ -36,6 +36,7 @@ pub mod incremental;
 mod inherit;
 mod init_cycles;
 pub mod inject;
+pub mod kernel;
 pub mod libm;
 pub mod manifest;
 mod mapper;
@@ -265,6 +266,10 @@ pub struct Hir {
     pub eq_trait: Option<TraitId>,
     pub hash_trait: Option<TraitId>,
     pub show_trait: Option<TraitId>,
+    /// The prelude's `CLayout`, which the types that cross to C have.
+    pub c_layout_trait: Option<TraitId>,
+    /// The functions marked `@Kernel` (chapter 27.7), in declaration order.
+    pub kernels: Vec<FuncId>,
     pub ord_trait: Option<TraitId>,
     /// The prelude's `TypeKind`, what `T.kind` gives (chapter 13.5).
     pub type_kind: Option<AdtId>,

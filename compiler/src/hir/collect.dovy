@@ -440,7 +440,7 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
 
     // Whether `name` can be declared in the package of `file`. A
     // package's own declaration hides the prelude's name inside it.
-    fun declare(file: Int, tree: Tree, name: String, at: Int): Bool {
+    internal fun declare(file: Int, tree: Tree, name: String, at: Int): Bool {
         if namesOf(file).items.containsKey(name) {
             problem(file, tree, at, "`$name` is declared twice in this package")
             return false
@@ -1360,6 +1360,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         }
         self.note(file, tree, decl, ON_FUNC, id, 0, "Function")
         namesOf(file).items[name] = Item(FUNC, id)
+        if isKernelDecl(tree, decl) {
+            self.expandKernel(file, tree, decl, id)
+        }
         if view != null {
             funcViews[id] = view
         }

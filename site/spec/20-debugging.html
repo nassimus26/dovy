@@ -290,7 +290,7 @@
 <ul>
 <li>The shipped Grafana dashboard and alert rules import with one click; metric exemplars carry the trace id, so a slow point on a Grafana chart opens its trace in Tempo, and its logs in Loki.</li>
 <li><code>[observability] otlp = "http://collector:4318"</code> in configuration sends metrics, logs, traces and profiles to one OpenTelemetry collector or straight to Grafana Cloud; each signal can also be turned on alone.</li>
-<li><code>dovy monitor</code> is for one program, now, on a developer&#39;s screen; Grafana is for the fleet, over time. They read the same numbers.</li>
+<li><code>dovy monitor</code> is for one program, now, on a developer's screen; Grafana is for the fleet, over time. They read the same numbers.</li>
 </ul>
 <h3 id="in-tests">In tests</h3>
 <p>The same counters and profilers are available to tests: benchmarks with JMH's features, assertions on time, allocations, live memory and lock waits, and tests that record a profile and assert on it (<a href="19-testing.html#1914-performance-and-profiling-tests">19.14</a>).</p>
