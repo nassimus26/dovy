@@ -126,6 +126,8 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("ml", "ml/ml.dovy"),
     StdFile("ml", "ml/conv.dovy"),
     StdFile("ml", "ml/attention.dovy"),
+    StdFile("ml", "ml/recurrent.dovy"),
+    StdFile("ml", "ml/layers.dovy"),
     StdFile("ml", "ml/parallel.dovy"),
     StdFile("ml", "ml/distributed.dovy"),
     StdFile("ml.cluster", "ml/cluster/trainer.dovy"),

@@ -5,7 +5,9 @@
 // and optimizers over `Tensor<f32>` on the CPU. Each layer class writes
 // its own backward pass: `forward` keeps what `backward` reads, and
 // `backward` adds the gradients of its parameters and returns the
-// gradient of its input. No tape is recorded. `functional.dovy` gives the
+// gradient of its input. `apply` gives a call's output with its own
+// pullback, so a layer can be applied several times before any call is
+// run back, and `Tape` chains them (27.8). `functional.dovy` gives the
 // same layers and losses as `@Differentiable` functions, whose backward
 // passes the compiler writes (27.8); the tests check both agree.
 
@@ -47,6 +49,23 @@ pub trait Layer {
     // skips the gradient of a tensor that does not require one.
     fun backwardParameters(grad: Tensor<f32>) {
         _ = backward(grad)
+    }
+    // The output for `x` and this call's pullback: from the output's
+    // gradient, the input's, adding the parameters' gradients as
+    // `backward` does. `forward` and `backward` keep only the last call;
+    // each pullback keeps what its call needs, so a layer can be applied
+    // several times (a step of a recurrence, an encoder shared by two
+    // inputs) before any call is run back, in any order. A layer without
+    // its own `apply` runs `forward` on the call's input again before
+    // `backward`, which is exact when `forward` gives the same result for
+    // the same input; the layers of this package that draw at random or
+    // update statistics have their own.
+    fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        return (y, { g ->
+            _ = forward(x)
+            backward(g)
+        })
     }
     // The parameters with their names, as checkpoints store them:
     // `weight`, `bias`, and `0.weight` for the first layer of a
@@ -107,7 +126,15 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
         return y.reshaped(out)
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, input, shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (seen, was) = (input, shape)
+        return (y, { g -> backThrough(g, seen, was) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, input: Tensor<f32>, shape: List<Int>): Tensor<f32> {
         let g = if grad.rank == 2 { grad } else { grad.reshaped([-1, outputs]) }
         weight.accumulate(product(g.t, input, precision))
         bias.accumulate(g.sum(0))
@@ -137,10 +164,9 @@ pub class ReLU() : Layer {
         return x.relu()
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let zero = f32(0)
-        return grad.zip(input, { g, x -> if x > zero { g } else { zero } })
-    }
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = reluBack(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (x.relu(), { g -> reluBack(g, x) })
 
     pub fun named(): List<(String, Parameter)> = []
 }
@@ -154,9 +180,11 @@ pub class Tanh() : Layer {
         return output
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let one = f32(1)
-        return grad.zip(output, { g, y -> g * (one - y * y) })
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = tanhBack(grad, output)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = x.tanh()
+        return (y, { g -> tanhBack(g, y) })
     }
 
     pub fun named(): List<(String, Parameter)> = []
@@ -174,6 +202,11 @@ pub class GELU(exact: Bool = false) : Layer {
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> = if exact { grad.geluExactBackward(input) } else { grad.geluBackward(input) }
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = if exact { x.geluExact() } else { x.gelu() }
+        return (y, { g -> if exact { g.geluExactBackward(x) } else { g.geluBackward(x) } })
+    }
 
     pub fun named(): List<(String, Parameter)> = []
 }
@@ -196,6 +229,18 @@ pub class Sequential(layers: List<any Layer>) : Layer {
             i -= 1
         }
         return g
+    }
+
+    // Each layer's `apply` in turn; the pullback runs theirs back.
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        var y = x
+        var backs: List<(Tensor<f32>) -> Tensor<f32>> = []
+        for layer in layers {
+            let (out, back) = layer.apply(y)
+            y = out
+            backs.add(back)
+        }
+        return (y, { g -> chainBack(backs, g) })
     }
 
     // The layers' gradients, back to the first one, whose input gradient
@@ -245,6 +290,17 @@ pub class Sequential(layers: List<any Layer>) : Layer {
     }
 }
 
+// The pullbacks of calls made one after the other, run back newest first.
+internal fun chainBack(backs: List<(Tensor<f32>) -> Tensor<f32>>, grad: Tensor<f32>): Tensor<f32> {
+    var g = grad
+    var i = backs.count - 1
+    while i >= 0 {
+        g = backs[i](g)
+        i -= 1
+    }
+    return g
+}
+
 // `x + inner(x)`: a residual connection around `inner`, whose output has
 // the shape of its input. Its parameters keep `inner`'s names.
 pub class Residual(inner: any Layer) : Layer {
@@ -260,6 +316,17 @@ pub class Residual(inner: any Layer) : Layer {
         var d = inner.backward(grad)
         d.accumulate(grad)
         return d
+    }
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let (inside, back) = inner.apply(x)
+        var y = inside
+        y.accumulate(x)
+        return (y, { g ->
+            var d = back(g)
+            d.accumulate(g)
+            d
+        })
     }
 
     pub fun named(): List<(String, Parameter)> = inner.named()
@@ -289,7 +356,15 @@ pub class PositionalEmbedding(positions: Int, size: Int, seed: Int = 0) : Layer 
         return x + weight.value.slice(0, 0, used)
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, used)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let n = used
+        return (y, { g -> backThrough(g, n) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, used: Int): Tensor<f32> {
         var rows = grad.sum(0).toList()
         for i in 0..<((positions - used) * size) {
             rows.add(f32(0))
@@ -303,9 +378,11 @@ pub class PositionalEmbedding(positions: Int, size: Int, seed: Int = 0) : Layer 
 
 // A table of `count` vectors of `size`: ids in, their rows out. The input
 // holds ids as numbers, of any shape `[...]`; the output is `[..., size]`.
-// Initialized normal with variance 1, as in PyTorch.
-pub class Embedding(count: Int, size: Int, seed: Int = 0) : Layer {
-    pub let weight: Parameter = Parameter(scaledNormal([count, size], 1.0, seed))
+// Initialized normal with variance 1, as in PyTorch. With `padding`, that
+// id's row starts at zero and gets no gradient, as PyTorch's
+// `padding_idx`: the vector of a padded position stays zero.
+pub class Embedding(count: Int, size: Int, seed: Int = 0, padding: Int? = null) : Layer {
+    pub let weight: Parameter = Parameter(embeddingTable(count, size, seed, padding))
     var ids: List<Int> = []
     var shape: List<Int> = []
 
@@ -319,7 +396,15 @@ pub class Embedding(count: Int, size: Int, seed: Int = 0) : Layer {
 
     // Each row's gradient goes to the vector it was read from; ids get no
     // gradient, so the input's is zero.
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, ids, shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (read, was) = (ids, shape)
+        return (y, { g -> backThrough(g, read, was) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, ids: List<Int>, shape: List<Int>): Tensor<f32> {
         let g = grad.reshaped([ids.count, size]).toList()
         var sums: List<f32> = []
         sums.reserve(count * size)
@@ -327,6 +412,9 @@ pub class Embedding(count: Int, size: Int, seed: Int = 0) : Layer {
             sums.add(f32(0))
         }
         for (r, id) in ids.indexed() {
+            if id == padding {
+                continue
+            }
             for k in 0..<size {
                 sums[id * size + k] = sums[id * size + k] + g[r * size + k]
             }
@@ -358,7 +446,15 @@ pub class LayerNorm(size: Int, epsilon: f32 = f32(1e-5)) : Layer {
 
     // With `n` = `size`, `d` the gradient of the normalized value:
     // `(n * d - sum(d) - xhat * sum(d * xhat)) * inverse / n`.
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, normal, inverse)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (n, inv) = (normal, inverse)
+        return (y, { g -> backThrough(g, n, inv) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, normal: Tensor<f32>, inverse: Tensor<f32>): Tensor<f32> {
         let flat = grad.reshaped([-1, size])
         weight.accumulate((flat * normal.reshaped([-1, size])).sum(0))
         bias.accumulate(flat.sum(0))
@@ -396,10 +492,72 @@ pub class Dropout(rate: f32 = f32(0.5), seed: Int = 0) : Layer {
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> = if mask.count == 0 { grad } else { grad * mask }
 
+    // The pullback keeps this call's mask; running `forward` again would
+    // draw another.
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let m = mask
+        return (y, { g -> if m.count == 0 { g } else { g * m } })
+    }
+
     pub fun named(): List<(String, Parameter)> = []
 
     pub override fun train(on: Bool) {
         training = on
+    }
+}
+
+// Calls recorded in order and run back newest first (27.8): a chain in
+// which each call's input is the previous call's output, such as a layer
+// applied at every step of a sequence. `apply` records a layer's call,
+// `record` any other pullback (`conv2dVjp`, a function of yours).
+pub class Tape() {
+    var backs: List<(Tensor<f32>) -> Tensor<f32>> = []
+    var added: Map<Int, Tensor<f32>> = [:]
+
+    // `layer` on `x`, recorded: the output.
+    pub fun apply(layer: any Layer, x: Tensor<f32>): Tensor<f32> {
+        let (y, back) = layer.apply(x)
+        backs.add(back)
+        return y
+    }
+
+    // A step computed some other way, by its pullback.
+    pub fun record(pullback: (Tensor<f32>) -> Tensor<f32>) {
+        backs.add(pullback)
+    }
+
+    // The number of calls recorded.
+    pub get count: Int = backs.count
+
+    // Adds `grad` to the gradient of the output of call `step` (0 is the
+    // first): a loss read from an output inside the chain.
+    pub fun addGrad(step: Int, grad: Tensor<f32>) {
+        if step < 0 or step >= backs.count {
+            fail("Tape.addGrad: no call ${step} among ${backs.count}")
+        }
+        let before = added[step]
+        added[step] = if before != null { before + grad } else { grad }
+    }
+
+    // From the gradient of the last call's output, each call run back,
+    // newest first, each passing its input's gradient to the call before
+    // with what `addGrad` added there: the gradient of the first call's
+    // input. The tape is empty afterwards.
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        var g = grad
+        var i = backs.count - 1
+        while i >= 0 {
+            let extra = added[i]
+            if extra != null {
+                g = g + extra
+            }
+            g = backs[i](g)
+            i -= 1
+        }
+        backs = []
+        added = [:]
+        return g
     }
 }
 
@@ -485,12 +643,29 @@ pub class Sigmoid() : Layer {
         return output
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let one = f32(1)
-        return grad.zip(output, { g, y -> g * y * (one - y) })
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = sigmoidBack(grad, output)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = x.map { sigmoidOf(it) }
+        return (y, { g -> sigmoidBack(g, y) })
     }
 
     pub fun named(): List<(String, Parameter)> = []
+}
+
+internal fun reluBack(grad: Tensor<f32>, input: Tensor<f32>): Tensor<f32> {
+    let zero = f32(0)
+    return grad.zip(input, { g, x -> if x > zero { g } else { zero } })
+}
+
+internal fun tanhBack(grad: Tensor<f32>, output: Tensor<f32>): Tensor<f32> {
+    let one = f32(1)
+    return grad.zip(output, { g, y -> g * (one - y * y) })
+}
+
+internal fun sigmoidBack(grad: Tensor<f32>, output: Tensor<f32>): Tensor<f32> {
+    let one = f32(1)
+    return grad.zip(output, { g, y -> g * y * (one - y) })
 }
 
 internal fun sigmoidOf(x: f32): f32 {
@@ -1192,6 +1367,20 @@ fun identity(n: Int): List<Int> {
 // --- Helpers ---
 
 internal fun zerosLike(t: Tensor<f32>): Tensor<f32> = zeros(t.shape)
+
+// An embedding's table: normal, with the row `padding` zero.
+internal fun embeddingTable(count: Int, size: Int, seed: Int, padding: Int?): Tensor<f32> {
+    let table = scaledNormal([count, size], 1.0, seed)
+    let row = padding ?? return table
+    if row < 0 or row >= count {
+        fail("Embedding: padding ${row} is not an id below ${count}")
+    }
+    var values = table.toList()
+    for k in 0..<size {
+        values[row * size + k] = f32(0)
+    }
+    return tensor(values, [count, size])
+}
 
 internal fun scaledNormal(shape: List<Int>, scale: f64, seed: Int): Tensor<f32> {
     let n: Tensor<f32> = randn(shape, seed = seed)

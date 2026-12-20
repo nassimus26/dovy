@@ -1148,7 +1148,19 @@ that compares their dumps.
    333k; 1 node unchanged. Broker suite 38/39: the failing one, sim replay
    (`simChaos(7)` twice in one process ends 11955 vs 11935 ms), fails the
    same with the old sharedlog and the old runtime, so it predates both;
-   CI does not run the broker suite. Not fixed yet. Left for Phase 7's row: thread
+   CI does not run the broker suite. Not fixed yet.
+   20 Dec, copies (`bench/results/2026-12-20-stream-copies-linux-x64.md`):
+   Raft log and WAL records framed in place (`frameBuffer`/`sealFrame` in
+   filelog.dovy, `Wal.appendCommit`: 8 zero bytes, CRC-32C from seed
+   0xDFB7EFED which makes them neutral, header written over; same file
+   format), `FrameReader` and broker `Conn` read one ByteBuffer from an
+   offset (they copied all that waited per frame/read). Profile: CPU per
+   record -25%, memmove per record -31%; bench rates within this
+   machine's spread. Copies left: `__string(bytes.toList())` in fs/net
+   writes (needs a List<u8> runtime entry in both compilers),
+   `Bytes.slice` copying, dovydb TableWriter, broker `placed`. Under load
+   (3 nodes, 1.7 CPUs): 13k context switches/s, 18k futex/s, 700
+   fdatasync/s. Left for Phase 7's row: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
@@ -1802,7 +1814,15 @@ that compares their dumps.
    because nothing here can build or test it. Left: MSVC, musl, func
    types taking or returning funcs, generics without `[go] instantiate`,
    macOS targets (need Apple's SDK, untested); dependency projects' Go
-   modules are found by walking up to the nearest `dovy.toml`.
+   modules are found by walking up to the nearest `dovy.toml`. Full
+   conformance on main 28c4f81 (20 Dec, cloud container, 4 cores): dev
+   (`programs_run_as_specified`, 493 programs, each also on one carrier)
+   passed in 4 shards of ~32 min each (`DOVY_CONFORMANCE_SHARD=i/4`, in a
+   `git worktree` with its own `CARGO_TARGET_DIR` so rebuilding `dovy`
+   elsewhere does not swap the binary under it); errors and sections
+   passed. Release and mixed were stopped: a release build takes 2-16 min
+   per program here, so each mode would need 10+ hours even sharded; they
+   are left to main's CI.
 14. **Dovy-DB: who may copy a table** (cloud thread, 17 Dec; owner's ask:
    the owner of a table decides who gets a copy, each consumer where it
    goes). Done, in both compilers: `@Published(..., to = ["billing"])`,
