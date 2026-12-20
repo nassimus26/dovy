@@ -17,7 +17,9 @@ import syntax.{Tree, Kind, parse, parseSnippet}
 // `Tensor` of `f64` or `f32`.
 // `mesh` names the type of a tensor on a mesh of devices,
 // `ShardedTensor` or `PerDevice`, of `f32`; "" for any other.
-internal value DTy(elem: String, tensor: Bool, mesh: String = "")
+// `list`: a `List<Tensor<f64>>` or `List<Tensor<f32>>`, whose gradient is
+// a list of tensors of the same length (`tensor` is false).
+internal value DTy(elem: String, tensor: Bool, mesh: String = "", list: Bool = false)
 
 const SHARDED: String = "ShardedTensor"
 const PER_DEVICE: String = "PerDevice"
@@ -39,11 +41,16 @@ internal fun dtyParse(text: String): DTy? {
     if s == SHARDED or s == PER_DEVICE {
         return DTy("f32", true, s)
     }
+    let items = stripEnds(s, "List<", ">")
+    if items != null {
+        let of = stripEnds(items, "Tensor<", ">") ?? return null
+        return if of == "f64" or of == "f32" then DTy(of, false, "", true) else null
+    }
     let inner = stripEnds(s, "Tensor<", ">") ?? return null
     return if inner == "f64" or inner == "f32" then DTy(inner, true) else null
 }
 
-internal fun dtyText(t: DTy): String = if t.mesh != "" then t.mesh else if t.tensor then "Tensor<${t.elem}>" else t.elem
+internal fun dtyText(t: DTy): String = if t.mesh != "" then t.mesh else if t.list then "List<Tensor<${t.elem}>>" else if t.tensor then "Tensor<${t.elem}>" else t.elem
 
 // An `Int` parameter: a constant of the computation, with no gradient;
 // and a `Mesh`, which only names the devices.
@@ -51,7 +58,7 @@ internal fun dtyConstant(t: DTy): Bool = t.elem == "Int" or t.elem == "Mesh"
 
 // A value type, standing for a function's value parameter where
 // `grad(f)` is called (see diffvalues.dovy).
-fun dtyIsValue(t: DTy): Bool = not t.tensor and t.elem != "f64" and t.elem != "f32" and t.elem != "Int" and t.elem != "Mesh"
+fun dtyIsValue(t: DTy): Bool = not t.tensor and not t.list and t.elem != "f64" and t.elem != "f32" and t.elem != "Int" and t.elem != "Mesh"
 
 // The type of the gradients of `params`.
 fun gradsType(params: List<DTy>): String {
@@ -71,7 +78,9 @@ internal value DSig(params: List<DTy>, ret: DTy, checkpoint: Bool = false)
 
 // A value in the forward pass: a variable with an adjoint, or a constant
 // without one; a scalar or a tensor.
-internal value DOp(text: String, isVar: Bool, tensor: Bool, mesh: String = "")
+// `list`: a `List<Tensor>` parameter, read by index, looped over, or
+// passed whole to another @Differentiable function.
+internal value DOp(text: String, isVar: Bool, tensor: Bool, mesh: String = "", list: Bool = false)
 
 fun dvar(text: String, tensor: Bool): DOp = DOp(text, true, tensor)
 
@@ -110,6 +119,8 @@ fun scalarSlope(name: String, x: String, r: String, dr: String): String {
     }
     return "(0.0 - $dr) * $x.sin()"
 }
+
+const LIST_USE: String = "a `List<Tensor>` in a @Differentiable function is read by index (`xs[i]`), looped over (`for x in xs`), or passed whole to another @Differentiable function"
 
 const SCALAR_BRANCHES: String = "a tensor in an `if` of a @Differentiable function needs a tensor parameter, and no mesh operation, yet"
 
@@ -421,6 +432,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     internal var meshes: List<String> = []
     // The `Mesh` parameters.
     internal var meshParams: List<String> = []
+    // The `List<Tensor>` parameters, whose adjoints are lists too.
+    internal var lists: List<String> = []
 
     // The node being written, where a failure is reported, and the
     // place of the first failure.
@@ -522,7 +535,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     }
 
     internal fun zero(v: String, tensor: Bool): String =
-        if meshes.contains(v) then "var ${adj(v)} = $v.zerosLike().must()" else if tensor then "var ${adj(v)} = $v.zerosLike()" else "var ${adj(v)}: $elem = 0.0"
+        if lists.contains(v) then "var ${adj(v)} = $v.map { it.zerosLike() }" else if meshes.contains(v) then "var ${adj(v)} = $v.zerosLike().must()" else if tensor then "var ${adj(v)} = $v.zerosLike()" else "var ${adj(v)}: $elem = 0.0"
 
     // `let name = value`, or, inside a branch, an assignment to a variable
     // declared before the forward pass.
@@ -536,7 +549,14 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     }
 
     fun add(of: DOp, amount: String) {
-        if of.isVar and of.mesh != "" {
+        if of.isVar and of.list {
+            // A list's adjoint, element by element.
+            let d = adj(of.text)
+            next += 1
+            let g = "__lg$next"
+            let k = "__lk$next"
+            backward.add("let $g = $amount\nfor $k in 0..<$g.count {\n$d[$k] = $d[$k] + $g[$k]\n}")
+        } else if of.isVar and of.mesh != "" {
             let d = adj(of.text)
             backward.add("$d = $d.add($amount).must()")
         } else if of.isVar {
@@ -995,6 +1015,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         let body = kids[kids.count - 1]
         var index: String? = null
         var iter = ""
+        var elementName = ""
+        var elementOf = NO_OP
         if whiles {
             if kids.count != 2 {
                 fail("a `while` without a condition")
@@ -1012,7 +1034,17 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 failOn(tree, pat, "a loop of a @Differentiable function goes over numbers")
                 return
             }
-            iter = condition(tree, kids[1])
+            // `for x in xs` over a `List<Tensor>` parameter: over its
+            // indices, `x` read from it at each.
+            let over = if tree.kinds[kids[1]] == Kind.PATH_EXPR then locals[tree.textOf(kids[1]).trim()] else null
+            if over != null and over.list {
+                elementName = index ?? "_"
+                elementOf = over
+                index = "__ix${next + 1}"
+                iter = "0..<${over.text}.count"
+            } else {
+                iter = condition(tree, kids[1])
+            }
             if failed != "" {
                 return
             }
@@ -1068,6 +1100,12 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             mine.lists.add("__li$k")
             mine.types.add("Int")
             locals[i] = DOp(i, false, false)
+            if elementName != "" {
+                let x = element(elementOf, i)
+                if elementName != "_" {
+                    locals[elementName] = x
+                }
+            }
         }
         if whiles {
             // Counts the iterations, for the pullback.
@@ -1454,13 +1492,46 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         if k == Kind.CALL_EXPR {
             return call(tree, e)
         }
+        if k == Kind.INDEX_EXPR {
+            let kids = tree.nodes(e)
+            if kids.count < 2 {
+                return fail("a @Differentiable function cannot use this expression yet")
+            }
+            let a = expr(tree, kids[0])
+            if failed != "" {
+                return NO_OP
+            }
+            if not a.list {
+                return fail("a @Differentiable function cannot index anything but a `List<Tensor>` parameter yet")
+            }
+            let i = condition(tree, kids[1])
+            if failed != "" {
+                return NO_OP
+            }
+            return element(a, i)
+        }
         if k == Kind.IF_EXPR {
             return branch(tree, e)
         }
         return fail("a @Differentiable function cannot use this kind of expression yet")
     }
 
+    // `list[i]` of a `List<Tensor>` parameter: its adjoint goes to the
+    // list's adjoint at `i`.
+    fun element(list: DOp, i: String): DOp {
+        let r = temp("${list.text}[$i]", true)
+        if failed != "" {
+            return NO_OP
+        }
+        let d = adj(list.text)
+        backward.add("$d[$i] = $d[$i] + ${adj(r.text)}")
+        return r
+    }
+
     internal fun binary(a: DOp, b: DOp, sym: String): DOp {
+        if a.list or b.list {
+            return fail(LIST_USE)
+        }
         if sym == "@" {
             return matmul(a, b)
         }
@@ -1607,6 +1678,9 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         let a = expr(tree, recv)
         if failed != "" {
             return NO_OP
+        }
+        if a.list {
+            return fail(LIST_USE)
         }
         if a.mesh != "" {
             return fail("`.$name()` on a mesh is written `.$name(...).must()` in a @Differentiable function")
@@ -2527,7 +2601,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             }
             i = 0
             while i < ops.count {
-                if ops[i].tensor != s.params[i].tensor or ops[i].mesh != s.params[i].mesh {
+                if ops[i].tensor != s.params[i].tensor or ops[i].mesh != s.params[i].mesh or ops[i].list != s.params[i].list {
                     return fail("`$path` takes a `${dtyText(s.params[i])}` here")
                 }
                 i += 1
@@ -2788,9 +2862,12 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
     w.name = name
     var i = 0
     while i < pnames.count {
-        w.locals[pnames[i]] = if dtyConstant(ptys[i]) then DOp(pnames[i], false, false) else DOp(pnames[i], true, ptys[i].tensor, ptys[i].mesh)
+        w.locals[pnames[i]] = if dtyConstant(ptys[i]) then DOp(pnames[i], false, false) else DOp(pnames[i], true, ptys[i].tensor, ptys[i].mesh, ptys[i].list)
         if ptys[i].mesh != "" {
             w.meshes.add(pnames[i])
+        }
+        if ptys[i].list {
+            w.lists.add(pnames[i])
         }
         if ptys[i].elem == "Mesh" {
             w.meshParams.add(pnames[i])
@@ -3360,7 +3437,7 @@ fun gradients(vis: String, name: String, sig: String, args: String, ret: DTy, ty
             diff.add(t)
         }
     }
-    if diff.count == 1 and diff[0].mesh == "" {
+    if diff.count == 1 and diff[0].mesh == "" and not diff[0].list {
         let x = diff[0]
         let elem = ret.elem
         let jac = if ret.tensor or x.tensor then "Tensor<$elem>" else elem
@@ -3580,6 +3657,14 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
             continue
         }
         if which == "jacobian" or which == "valueAndStep" {
+            var listed = false
+            for t in sig.params {
+                listed = listed or t.list
+            }
+            if listed {
+                sink.add(file, tree.starts[call], tree.ends[call], "`$which` of a function of a `List<Tensor>` is not compiled yet; `$name` takes one")
+                continue
+            }
             var valued = false
             for t in sig.params {
                 valued = valued or dtyIsValue(t)
@@ -4923,6 +5008,11 @@ fun jvp(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>,
         let t = dtyParse(p.ty) ?? return DText("", "`$name`: a parameter of another type")
         pnames.add(p.name)
         ptys.add(t)
+    }
+    for t in ptys {
+        if t.list {
+            return DText("", "forward mode through a `List<Tensor>` parameter is not compiled yet")
+        }
     }
     let ret = dtyParse(retOf(tree, f)) ?? return DText("", "`$name`: a result of another type")
     if ret.mesh != "" {

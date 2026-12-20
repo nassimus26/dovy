@@ -38,6 +38,9 @@ struct Ty {
     /// A tensor on a mesh of devices (29.10): `ShardedTensor` or
     /// `PerDevice`, of `f32`.
     mesh: Option<&'static str>,
+    /// A `List<Tensor<f64>>` or `List<Tensor<f32>>`: its gradient is a
+    /// list of tensors of the same length (`tensor` is false).
+    list: bool,
 }
 
 impl Ty {
@@ -45,20 +48,30 @@ impl Ty {
         let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
         let t = t.trim_start_matches(':');
         if matches!(t, "f64" | "f32" | "Int" | "Mesh") {
-            return Some(Ty { elem: t.to_string(), tensor: false, mesh: None });
+            return Some(Ty { elem: t.to_string(), tensor: false, mesh: None, list: false });
         }
         for kind in MESH_TYPES {
             if t == kind {
-                return Some(Ty { elem: "f32".into(), tensor: true, mesh: Some(kind) });
+                return Some(Ty { elem: "f32".into(), tensor: true, mesh: Some(kind), list: false });
             }
         }
+        if let Some(items) = t.strip_prefix("List<").and_then(|r| r.strip_suffix('>')) {
+            let inner = items.strip_prefix("Tensor<")?.strip_suffix('>')?;
+            return matches!(inner, "f64" | "f32").then(|| Ty {
+                elem: inner.to_string(),
+                tensor: false,
+                mesh: None,
+                list: true,
+            });
+        }
         let inner = t.strip_prefix("Tensor<")?.strip_suffix('>')?;
-        matches!(inner, "f64" | "f32").then(|| Ty { elem: inner.to_string(), tensor: true, mesh: None })
+        matches!(inner, "f64" | "f32").then(|| Ty { elem: inner.to_string(), tensor: true, mesh: None, list: false })
     }
 
     fn text(&self) -> String {
         match self.mesh {
             Some(kind) => kind.to_string(),
+            None if self.list => format!("List<Tensor<{}>>", self.elem),
             None if self.tensor => format!("Tensor<{}>", self.elem),
             None => self.elem.clone(),
         }
@@ -74,7 +87,7 @@ impl Ty {
     /// A value type, standing for a function's value parameter where
     /// `grad(f)` is called (see `values`).
     fn is_value(&self) -> bool {
-        !self.tensor && !matches!(self.elem.as_str(), "f64" | "f32" | "Int" | "Mesh")
+        !self.tensor && !self.list && !matches!(self.elem.as_str(), "f64" | "f32" | "Int" | "Mesh")
     }
 }
 
@@ -191,15 +204,18 @@ struct Operand {
     tensor: bool,
     /// A tensor on a mesh: `ShardedTensor` or `PerDevice`.
     mesh: Option<&'static str>,
+    /// A `List<Tensor>` parameter: read by index, looped over, or passed
+    /// whole to another @Differentiable function.
+    list: bool,
 }
 
 impl Operand {
     fn var(text: String, tensor: bool) -> Operand {
-        Operand { text, var: true, tensor, mesh: None }
+        Operand { text, var: true, tensor, mesh: None, list: false }
     }
 
     fn constant(text: String, tensor: bool) -> Operand {
-        Operand { text, var: false, tensor, mesh: None }
+        Operand { text, var: false, tensor, mesh: None, list: false }
     }
 
     fn text(&self) -> &str {
@@ -236,6 +252,8 @@ struct Writer<'a> {
     meshes: std::collections::HashSet<String>,
     /// The `Mesh` parameters.
     mesh_params: std::collections::HashSet<String>,
+    /// The `List<Tensor>` parameters, whose adjoints are lists too.
+    lists: std::collections::HashSet<String>,
     /// `@MemoryBudget(bytes)`: the bytes the forward pass may keep for
     /// the backward pass in the pullbacks of the calls it makes.
     budget: Option<String>,
@@ -292,6 +310,9 @@ fn scalar_slope(name: &str, x: &str, r: &str, dr: &str) -> String {
         _ => format!("(0.0 - {dr}) * {x}.sin()"),
     }
 }
+
+const LIST_USE: &str = "a `List<Tensor>` in a @Differentiable function is read by index (`xs[i]`), looped over \
+     (`for x in xs`), or passed whole to another @Differentiable function";
 
 const SCALAR_BRANCHES: &str =
     "a tensor in an `if` of a @Differentiable function needs a tensor parameter, and no mesh operation, yet";
@@ -368,7 +389,9 @@ impl Writer<'_> {
     }
 
     fn zero(&self, v: &str, tensor: bool) -> String {
-        if self.meshes.contains(v) {
+        if self.lists.contains(v) {
+            format!("var {} = {v}.map {{ it.zerosLike() }}", Self::adj(v))
+        } else if self.meshes.contains(v) {
             format!("var {} = {v}.zerosLike().must()", Self::adj(v))
         } else if tensor {
             format!("var {} = {v}.zerosLike()", Self::adj(v))
@@ -687,6 +710,7 @@ impl Writer<'_> {
         };
         // `for`: the pattern and the sequence. `while`: the condition,
         // worked out once the `var`s it reads are known.
+        let mut element_of: Option<(String, Operand)> = None;
         let (index, iter) = if whiles {
             if kids.len() != 2 {
                 return Err((at, "a `while` without a condition".into()));
@@ -701,7 +725,19 @@ impl Writer<'_> {
                 WILDCARD_PAT => None,
                 _ => return Err((pat.text_range(), "a loop of a @Differentiable function goes over numbers".into())),
             };
-            (index, self.condition(iter)?)
+            // `for x in xs` over a `List<Tensor>` parameter: over its
+            // indices, `x` read from it at each.
+            let over = (iter.kind() == PATH_EXPR)
+                .then(|| self.locals.get(iter.text().to_string().trim()).cloned())
+                .flatten()
+                .filter(|o| o.list);
+            if let Some(list) = over {
+                let element = index.clone().unwrap_or_else(|| "_".into());
+                element_of = Some((element, list.clone()));
+                (Some(format!("__ix{}", self.next + 1)), format!("0..<{}.count", list.text()))
+            } else {
+                (index, self.condition(iter)?)
+            }
         };
         // The `var`s the body changes, in order.
         let mut carried: Vec<String> = Vec::new();
@@ -739,6 +775,12 @@ impl Writer<'_> {
                 f.lists.push((format!("__li{k}"), "Int".into()));
             }
             self.locals.insert(i.clone(), Operand::constant(i.clone(), false));
+            if let Some((x, list)) = &element_of {
+                let r = self.element(list, i, at)?;
+                if x != "_" {
+                    self.locals.insert(x.clone(), r);
+                }
+            }
         }
         if whiles {
             // Counts the iterations, for the pullback.
@@ -999,7 +1041,15 @@ impl Writer<'_> {
 
     /// `adjoint(of) += amount` when `of` is a variable.
     fn add(&mut self, of: &Operand, amount: String) {
-        if of.var && of.mesh.is_some() {
+        if of.var && of.list {
+            // A list's adjoint, element by element.
+            let d = Self::adj(&of.text);
+            self.next += 1;
+            let (g, k) = (format!("__lg{}", self.next), format!("__lk{}", self.next));
+            self.backward.push(format!(
+                "let {g} = {amount}\nfor {k} in 0..<{g}.count {{\n{d}[{k}] = {d}[{k}] + {g}[{k}]\n}}"
+            ));
+        } else if of.var && of.mesh.is_some() {
             let d = Self::adj(&of.text);
             self.backward.push(format!("{d} = {d}.add({amount}).must()"));
         } else if of.var {
@@ -1096,12 +1146,34 @@ impl Writer<'_> {
                 Ok(r)
             }
             CALL_EXPR => self.call(e),
+            INDEX_EXPR => {
+                let kids: Vec<SyntaxNode> = e.children().collect();
+                let (Some(recv), Some(index)) = (kids.first(), kids.get(1)) else { return fail("use this expression") };
+                let a = self.expr(recv)?;
+                if !a.list {
+                    return fail("index anything but a `List<Tensor>` parameter");
+                }
+                let i = self.condition(index)?;
+                Ok(self.element(&a, &i, at)?)
+            }
             IF_EXPR => self.branch(e),
             _ => fail("use this kind of expression"),
         }
     }
 
+    /// `list[i]` of a `List<Tensor>` parameter: its adjoint goes to the
+    /// list's adjoint at `i`.
+    fn element(&mut self, list: &Operand, i: &str, at: TextRange) -> Result<Operand, Fail> {
+        let r = self.temp(format!("{}[{i}]", list.text()), true, at)?;
+        let (d, dr) = (Self::adj(list.text()), Self::adj(r.text()));
+        self.backward.push(format!("{d}[{i}] = {d}[{i}] + {dr}"));
+        Ok(r)
+    }
+
     fn binary(&mut self, a: &Operand, b: &Operand, sym: &str, at: TextRange) -> Result<Operand, Fail> {
+        if a.list || b.list {
+            return Err((at, LIST_USE.into()));
+        }
         match (a.tensor, b.tensor) {
             (_, _) if sym == "@" => self.matmul(a, b, at),
             (false, false) => self.scalar_op(a, b, sym, at),
@@ -1243,6 +1315,9 @@ impl Writer<'_> {
         let mesh_param =
             recv.kind() == SyntaxKind::PATH_EXPR && self.mesh_params.contains(recv.text().to_string().trim());
         let a = if mesh_param { None } else { Some(self.expr(recv)?) };
+        if a.as_ref().is_some_and(|a| a.list) {
+            return Err((at, LIST_USE.into()));
+        }
         if a.as_ref().is_none_or(|a| a.mesh.is_some()) {
             return Err((
                 at,
@@ -1947,7 +2022,7 @@ impl Writer<'_> {
                 return Err((e.text_range(), format!("`{path}` takes {} arguments", sig.params.len())));
             }
             for (o, ty) in ops.iter().zip(&sig.params) {
-                if o.tensor != ty.tensor || o.mesh != ty.mesh {
+                if o.tensor != ty.tensor || o.mesh != ty.mesh || o.list != ty.list {
                     return Err((e.text_range(), format!("`{path}` takes a `{}` here", ty.text())));
                 }
             }
@@ -2176,7 +2251,7 @@ fn derivatives(
                 let op = if t.constant() {
                     Operand::constant(p.clone(), false)
                 } else {
-                    Operand { mesh: t.mesh, ..Operand::var(p.clone(), t.tensor) }
+                    Operand { mesh: t.mesh, list: t.list, ..Operand::var(p.clone(), t.tensor) }
                 };
                 (p.clone(), op)
             })
@@ -2188,6 +2263,7 @@ fn derivatives(
         frame: None,
         meshes: params.iter().filter(|(_, t)| t.mesh.is_some()).map(|(p, _)| p.clone()).collect(),
         mesh_params: params.iter().filter(|(_, t)| t.elem == "Mesh").map(|(p, _)| p.clone()).collect(),
+        lists: params.iter().filter(|(_, t)| t.list).map(|(p, _)| p.clone()).collect(),
         budget: memory_budget(f),
         sizable,
         name: name.clone(),
@@ -2622,6 +2698,7 @@ fn gradients(out: &mut String, vis: &str, name: &str, sig: &str, args: &str, ret
     let diff: Vec<&Ty> = tys.iter().filter(|t| !t.constant()).collect();
     if let [x] = diff.as_slice()
         && x.mesh.is_none()
+        && !x.list
     {
         // One pullback per element of the result, seeded by the basis.
         let elem = &ret.elem;
@@ -2782,6 +2859,13 @@ fn call_sites(
         }
         if let Some(why) = no_jvp.get(last).filter(|_| which == "jvp") {
             errors.push((call.text_range(), format!("`jvp({name})`: {why}")));
+            continue;
+        }
+        if matches!(which, "jacobian" | "valueAndStep") && sig.params.iter().any(|t| t.list) {
+            errors.push((
+                call.text_range(),
+                format!("`{which}` of a function of a `List<Tensor>` is not compiled yet; `{name}` takes one"),
+            ));
             continue;
         }
         if matches!(which, "jacobian" | "valueAndStep") && sig.params.iter().any(Ty::is_value) {

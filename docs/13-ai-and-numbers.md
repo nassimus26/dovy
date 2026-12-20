@@ -345,6 +345,32 @@ fun main() {
 [1]
 ```
 
+A network of any depth takes its layers' weights as a `List<Tensor>`. Its gradient is a list of the same length. In the body, such a list is looped over (`for w in ws`), read by index (`ws[i]`) or passed whole to another `@Differentiable` function:
+
+```kotlin dovy
+import math.diff.{grad}
+import tensor.{Tensor, tensor}
+
+@Differentiable
+fun deep(ws: List<Tensor<f64>>, x: Tensor<f64>): f64 {
+    var h = x
+    for w in ws {
+        h = (h @ w).tanh()
+    }
+    return h.sum().item()
+}
+
+fun main() {
+    let ws = [tensor([0.5, -0.25, 0.75, 0.1], [2, 2]), tensor([0.3, -0.6, 0.2, 0.4], [2, 2]), tensor([0.1, 0.2], [2, 1])]
+    let g = grad(deep, wrt = 0)(ws, tensor([1.0, -2.0], [1, 2]))
+    print("${g.count} ${g[2].shape}")
+}
+```
+
+```text
+3 [2, 1]
+```
+
 `ml`'s own layers are `@Differentiable` functions too, so a model can be written with them alone. The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with `linear`, `gelu` and `crossEntropyLoss`, and a small convolutional one whose `conv2d` and `maxPool2d` get their derivatives from `@Derivative`:
 
 ```kotlin dovy

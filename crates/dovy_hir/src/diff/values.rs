@@ -50,7 +50,7 @@ impl Wrapped {
         self.params
             .iter()
             .map(|p| match &p.value {
-                Some(v) => Ty { elem: v.clone(), tensor: false, mesh: None },
+                Some(v) => Ty { elem: v.clone(), tensor: false, mesh: None, list: false },
                 None => p.leaves[0].1.clone(),
             })
             .collect()
@@ -435,7 +435,7 @@ pub(super) fn flatten(files: &[dovy_syntax::Parse]) -> (Flattened, ValuesText) {
                         params.push(Param { name: pn.clone(), ty: t.clone(), value: Some(t), leaves: ls });
                     } else {
                         // Not differentiable: the twin's own check tells it.
-                        let leaf = Ty::parse(&t).unwrap_or(Ty { elem: t.clone(), tensor: false, mesh: None });
+                        let leaf = Ty::parse(&t).unwrap_or(Ty { elem: t.clone(), tensor: false, mesh: None, list: false });
                         params.push(Param { name: pn.clone(), ty: t, value: None, leaves: vec![(pn.clone(), leaf)] });
                     }
                 }

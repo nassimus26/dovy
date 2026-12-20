@@ -908,6 +908,9 @@ pub(super) fn jvp(
     for (p, ty) in params_of(f) {
         params.push((p, Ty::parse(&ty).ok_or((range, format!("`{name}`: a parameter of another type")))?));
     }
+    if params.iter().any(|(_, t)| t.list) {
+        return Err((range, "forward mode through a `List<Tensor>` parameter is not compiled yet".into()));
+    }
     let ret = Ty::parse(&ret_of(f)).ok_or((range, format!("`{name}`: a result of another type")))?;
     if ret.mesh.is_some() {
         return Err((range, format!("`{name}` returns a tensor on a mesh")));
