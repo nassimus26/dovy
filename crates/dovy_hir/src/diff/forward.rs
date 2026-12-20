@@ -19,7 +19,7 @@ use std::fmt::Write as _;
 
 use dovy_syntax::{SyntaxKind, SyntaxNode, TextRange};
 
-use super::{Fail, Signature, Ty, name_of, params_of, public, ret_of};
+use super::{Fail, MASKS, SCALAR_FUNCTIONS, Signature, TENSOR_MAKERS, Ty, name_of, params_of, public, ret_of};
 
 /// A value and its tangent: None when the tangent is zero.
 #[derive(Clone)]
@@ -276,6 +276,10 @@ impl Fwd<'_> {
                     return fail("use this prefix operator");
                 }
                 let a = self.expr(&inner)?;
+                if a.d.is_none() {
+                    // `-1`, `f32(-1)`: a constant stays one.
+                    return Ok(Dual::constant(format!("(-{})", a.v), a.tensor));
+                }
                 let d = a.d.as_ref().map(|d| if a.tensor { format!("{d}.neg()") } else { format!("-{d}") });
                 Ok(self.bind(format!("-{}", a.v), d, a.tensor))
             }
@@ -324,9 +328,6 @@ impl Fwd<'_> {
     }
 
     fn binary(&mut self, a: &Dual, b: &Dual, sym: &str, at: TextRange) -> Result<Dual, Fail> {
-        if b.tensor && !a.tensor && sym != "@" {
-            return Err((at, "write the tensor on the left of a scalar".into()));
-        }
         let tensor = a.tensor || b.tensor;
         let value = format!("{} {sym} {}", a.v, b.v);
         let r = self.fresh();
@@ -425,7 +426,33 @@ impl Fwd<'_> {
             return Err((at, format!("`.{name}()` on a mesh is written `.{name}(...).must()` here")));
         }
         if !a.tensor {
-            return Err((at, format!("`.{name}()` of a scalar is not differentiated")));
+            if !args.is_empty() || !SCALAR_FUNCTIONS.contains(&name) {
+                return Err((at, format!("`.{name}()` of a scalar is not differentiated")));
+            }
+            let r = self.fresh();
+            self.out.push(format!("let {r} = {}.{name}()", a.v));
+            let Some(da) = a.d.clone() else { return Ok(Dual::constant(r, false)) };
+            let d = scalar_tangent(name, &a.v, &r, &da);
+            let dr = tangent_name(&r);
+            self.out.push(format!("let {dr} = {d}"));
+            return Ok(Dual { v: r, d: Some(dr), tensor: false, mesh: false });
+        }
+        if matches!(name, "maximum" | "minimum") {
+            let [arg] = args else { return Err((at, format!("`.{name}()` takes one argument"))) };
+            let Some(other) = arg.children().last() else { return Err((at, "an empty argument".into())) };
+            let b = self.expr(&other)?;
+            if !b.tensor {
+                return Err((at, format!("`.{name}()` takes a tensor")));
+            }
+            let lose = if name == "maximum" { "less" } else { "greater" };
+            let value = format!("{}.{name}({})", a.v, b.v);
+            if a.d.is_none() && b.d.is_none() {
+                return Ok(self.bind(value, None, true));
+            }
+            let m = self.fresh();
+            self.out.push(format!("let {m} = {}.{lose}({})", a.v, b.v));
+            let d = format!("{}.unmasked({m}) + {}.masked({m})", a.tangent(), b.tangent());
+            return Ok(self.bind(value, Some(d), true));
         }
         if name == "matmul" && args.len() == 1 {
             let Some(arg) = args[0].children().last() else { return Err((at, "an empty argument".into())) };
@@ -462,6 +489,9 @@ impl Fwd<'_> {
         self.out.push(format!("let {r} = {value}"));
         let tensor = !matches!(name, "item" | "at");
         let Some(da) = a.d.clone() else { return Ok(Dual::constant(r, tensor)) };
+        if MASKS.contains(&name) {
+            return Ok(Dual::constant(r, true));
+        }
         let d = match name {
             "sum" | "mean" | "item" | "reshaped" | "transposed" | "slice" | "contiguous" | "neg" | "row" | "rows"
             | "at" | "picked" | "addedRows" | "placedPicks" => {
@@ -472,6 +502,14 @@ impl Fwd<'_> {
             "sqrt" => format!("{da} / {r} * 0.5"),
             "tanh" => format!("{da} - {da} * {r} * {r}"),
             "relu" => format!("{da} * {}.step()", a.v),
+            "erf" => format!("{da}.erfBackward({})", a.v),
+            "abs" => format!("{da} * {}.sign()", a.v),
+            "gelu" => format!("{da}.geluBackward({})", a.v),
+            "geluExact" => format!("{da}.geluExactBackward({})", a.v),
+            "clamp" => format!("{da} * {}.inside({list})", a.v),
+            "atLeast" => format!("{da}.unmasked({}.below({list}))", a.v),
+            "atMost" => format!("{da}.unmasked({}.above({list}))", a.v),
+            "masked" | "unmasked" => format!("{da}.{name}({list})"),
             "softmax" => {
                 let along = if list.is_empty() { "-1".to_string() } else { list.clone() };
                 format!("{r} * ({da} - ({r} * {da}).sum({along}, true))")
@@ -481,7 +519,8 @@ impl Fwd<'_> {
                     at,
                     format!(
                         "`.{name}()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, \
-                         tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, \
+                         tanh, sqrt, neg, erf, abs, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, \
+                         unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, \
                          rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)"
                     ),
                 ));
@@ -633,6 +672,9 @@ impl Fwd<'_> {
         let path = callee.text().to_string().trim().to_string();
         let last = path.rsplit('.').next().unwrap_or(&path).to_string();
         let prefix = path[..path.len() - last.len()].to_string();
+        if let Some(r) = self.selected_call(e, &last, &args)? {
+            return Ok(r);
+        }
         let sig = self.sigs.get(&path).or_else(|| (!prefix.is_empty()).then(|| self.sigs.get(&last)).flatten());
         if let Some(sig) = sig {
             if sig.params.len() != args.len() {
@@ -697,6 +739,7 @@ impl Fwd<'_> {
             "log" => format!("{da} / {}", a.v),
             "sqrt" => format!("{da} * 0.5 / {r}"),
             "tanh" => format!("{da} * (1.0 - {r} * {r})"),
+            "erf" | "abs" => scalar_tangent(&last, &a.v, &r, &da),
             "sin" if !prefix.is_empty() => format!("{da} * {prefix}cos({})", a.v),
             "cos" if !prefix.is_empty() => format!("-{da} * {prefix}sin({})", a.v),
             _ => return Err((at, format!("`{path}` is not @Differentiable"))),
@@ -704,6 +747,83 @@ impl Fwd<'_> {
         let dr = tangent_name(&r);
         self.out.push(format!("let {dr} = {d}"));
         Ok(Dual { v: r, d: Some(dr), tensor: false, mesh: false })
+    }
+
+    /// `select(mask, a, b)` of tensors, `min`, `max` and `clamp` of
+    /// scalars, and tensor constructors of constant arguments, as in
+    /// reverse mode.
+    fn selected_call(&mut self, e: &SyntaxNode, last: &str, args: &[SyntaxNode]) -> Result<Option<Dual>, Fail> {
+        let at = e.text_range();
+        let bare = last.split('<').next().unwrap_or(last).trim();
+        if TENSOR_MAKERS.contains(&bare) && !self.sigs.contains_key(bare) && !args.iter().any(|a| self.varies(a)) {
+            let whole = e.text().to_string();
+            let open = e
+                .children()
+                .find(|c| c.kind() == SyntaxKind::ARG_LIST)
+                .map_or(whole.len(), |l| usize::from(l.text_range().start()) - usize::from(e.text_range().start()));
+            let mut list = Vec::new();
+            for arg in e.children().filter(|c| c.kind() == SyntaxKind::ARG_LIST).flat_map(|l| l.children()) {
+                let Some(v) = arg.children().last() else { continue };
+                let text = arg.text().to_string();
+                let skip = usize::from(v.text_range().start()) - usize::from(arg.text_range().start());
+                list.push(format!("{}{}", &text[..skip], self.constant(&v)?));
+            }
+            let value = format!("{}({})", whole[..open].trim(), list.join(", "));
+            return Ok(Some(self.bind(value, None, true)));
+        }
+        match (last, args.len()) {
+            ("select", 3) if !self.sigs.contains_key("select") => {
+                let mask = self.constant(&args[0])?;
+                let (a, b) = (self.expr(&args[1])?, self.expr(&args[2])?);
+                if !a.tensor || !b.tensor {
+                    return Err((at, "`select(mask, a, b)` selects between two tensors".into()));
+                }
+                let d = (a.d.is_some() || b.d.is_some())
+                    .then(|| format!("select({mask}, {}, {})", a.tangent(), b.tangent()));
+                Ok(Some(self.bind(format!("select({mask}, {}, {})", a.v, b.v), d, true)))
+            }
+            ("min" | "max", 2) | ("clamp", 3) if !self.sigs.contains_key(last) => {
+                let mut ops = Vec::new();
+                for a in args {
+                    ops.push(self.expr(a)?);
+                }
+                if ops.iter().any(|o| o.tensor) {
+                    return Err((at, format!("`{last}` of tensors is a method here")));
+                }
+                let texts: Vec<String> = ops.iter().map(|o| o.v.clone()).collect();
+                let value = format!("{last}({})", texts.join(", "));
+                if ops.iter().all(|o| o.d.is_none()) {
+                    return Ok(Some(self.bind(value, None, false)));
+                }
+                let (x, y) = (&texts[0], &texts[1]);
+                // Which operand the result is, for each one.
+                let picks = match last {
+                    "max" => vec![
+                        format!("{x} < {y} {{ 0.0 }} else {{ 1.0 }}"),
+                        format!("{x} < {y} {{ 1.0 }} else {{ 0.0 }}"),
+                    ],
+                    "min" => vec![
+                        format!("{x} > {y} {{ 0.0 }} else {{ 1.0 }}"),
+                        format!("{x} > {y} {{ 1.0 }} else {{ 0.0 }}"),
+                    ],
+                    _ => {
+                        let z = &texts[2];
+                        vec![
+                            format!("{x} < {y} or {x} > {z} {{ 0.0 }} else {{ 1.0 }}"),
+                            format!("{x} < {y} {{ 1.0 }} else {{ 0.0 }}"),
+                            format!("{x} > {z} {{ 1.0 }} else {{ 0.0 }}"),
+                        ]
+                    }
+                };
+                let terms: Vec<String> = ops
+                    .iter()
+                    .zip(&picks)
+                    .filter_map(|(o, p)| o.d.as_ref().map(|d| format!("{d} * (if {p})")))
+                    .collect();
+                Ok(Some(self.bind(value, Some(terms.join(" + ")), false)))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Whether `e` reads a value that has a tangent.
@@ -837,4 +957,19 @@ pub(super) fn jvp(
     }
     writeln!(out, "    return ({}, {})\n}}", result.v, result.tangent()).unwrap();
     Ok(out)
+}
+
+/// The tangent of a scalar function `name` of `x`, from its result `r`
+/// and the tangent `dx` of `x`.
+fn scalar_tangent(name: &str, x: &str, r: &str, dx: &str) -> String {
+    match name {
+        "exp" => format!("{dx} * {r}"),
+        "log" => format!("{dx} / {x}"),
+        "sqrt" => format!("{dx} * 0.5 / {r}"),
+        "tanh" => format!("{dx} * (1.0 - {r} * {r})"),
+        "erf" => format!("{dx} * 1.1283791670955126 * (0.0 - {x} * {x}).exp()"),
+        "abs" => format!("{dx} * (if {x} > 0.0 {{ 1.0 }} else if {x} < 0.0 {{ -1.0 }} else {{ 0.0 }})"),
+        "sin" => format!("{dx} * {x}.cos()"),
+        _ => format!("(0.0 - {dx}) * {x}.sin()"),
+    }
 }

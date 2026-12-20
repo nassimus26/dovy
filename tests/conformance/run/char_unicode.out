@@ -1,0 +1,25 @@
+U+0061 Ll letter true numeric false alnum true upper false lower true ccc 0
+U+00C9 Lu letter true numeric false alnum true upper true lower false ccc 0
+U+0033 Nd letter false numeric true alnum true upper false lower false ccc 0
+U+0663 Nd letter false numeric true alnum true upper false lower false ccc 0
+U+00BD No letter false numeric true alnum true upper false lower false ccc 0
+U+0020 Zs letter false numeric false alnum false upper false lower false ccc 0
+U+005F Pc letter false numeric false alnum false upper false lower false ccc 0
+U+002D Pd letter false numeric false alnum false upper false lower false ccc 0
+U+00E9 Ll letter true numeric false alnum true upper false lower true ccc 0
+U+0301 Mn letter false numeric false alnum false upper false lower false ccc 230
+U+4E2D Lo letter true numeric false alnum true upper false lower false ccc 0
+U+0021 Po letter false numeric false alnum false upper false lower false ccc 0
+U+01C5 Lt letter true numeric false alnum true upper false lower false ccc 0
+U+0378 Cn letter false numeric false alnum false upper false lower false ccc 0
+[héllo, wörld, 中文]
+[1٣½]
+[ÉCOLE, 42]
+[<, >, <!>]
+[a1, b2]
+[,, 2026!]
+ea
+[abc, DEF]
+ǅx
+an unknown Unicode class `Foo` at byte 6
+a Unicode class without `}` at byte 2

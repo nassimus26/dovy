@@ -28,6 +28,8 @@ fun main() {
 | `float` | `f64` (`f32`, `f16`, `bf16` for tensors) |
 | `bool`, `True`, `False` | `Bool`, `true`, `false` |
 | `str` | `String` (UTF-8; `byteCount`, `charCount()`) |
+| `c.isalpha()`, `c.isnumeric()`, `c.isalnum()`, `unicodedata.category(c)`, `unicodedata.combining(c)` | `c.isLetter`, `c.isNumeric`, `c.isAlphanumeric`, `c.generalCategory`, `c.combiningClass` (properties of a `Char`) |
+| `regex`'s `\p{L}`, `\p{N}` | the same in `Regex` (`re` has no `\p`) |
 | `None`, `Optional[T]` | `null`, `T?` |
 | `list[T]`, `dict[K, V]`, `set[T]` | `List<T>`, `Map<K, V>`, `Set<T>` |
 | `tuple[A, B]` | `(A, B)`, fields `.0` and `.1` |
