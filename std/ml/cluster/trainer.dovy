@@ -63,6 +63,8 @@ pub value Job(
     pub nodes: List<Node> = [],
     pub rows: Rows? = null,
     pub attempt: Int = 0,
+    pub zero: Int = 0,
+    pub layout: List<PieceAt> = [],
 )
 
 // Rows `from..<to` of batch `batch`, which a worker loads itself when
@@ -109,18 +111,38 @@ pub fun runJob(
         return workerStep(model, job.values, x, y, loss, buffers = job.buffers)
     }
     let me = cluster.here() ?? fail("a data-parallel job runs on a node")
-    let replica = replicaFor(me, job)
     let parameters = model.parameters()
     let buffers = model.buffers()
-    if parameters.count != replica.values.count or buffers.count != replica.buffers.count {
-        fail("the worker's model has ${parameters.count} parameters and ${buffers.count} buffers, and the run ${replica.values.count} and ${replica.buffers.count}")
-    }
-    for (i, p) in parameters.indexed() {
-        p.value = replica.values[i].unpacked()
-        p.zeroGrad()
-    }
-    for (i, (_, b)) in buffers.indexed() {
-        b.value = replica.buffers[i].unpacked()
+    if job.zero > 0 {
+        // A sharded run: the whole vector, from this node or the pieces.
+        let all = zeroValues(me, job)
+        if all.count != vectorSize(model) {
+            fail("the worker's model has ${vectorSize(model)} elements of parameters and buffers, and the run ${all.count}")
+        }
+        var at = 0
+        for p in parameters {
+            let n = p.value.count
+            p.value = tensor(all.slice(at, at + n), p.value.shape)
+            p.zeroGrad()
+            at += n
+        }
+        for (_, b) in buffers {
+            let n = b.value.count
+            b.value = tensor(all.slice(at, at + n), b.value.shape)
+            at += n
+        }
+    } else {
+        let replica = replicaFor(me, job)
+        if parameters.count != replica.values.count or buffers.count != replica.buffers.count {
+            fail("the worker's model has ${parameters.count} parameters and ${buffers.count} buffers, and the run ${replica.values.count} and ${replica.buffers.count}")
+        }
+        for (i, p) in parameters.indexed() {
+            p.value = replica.values[i].unpacked()
+            p.zeroGrad()
+        }
+        for (i, (_, b)) in buffers.indexed() {
+            b.value = replica.buffers[i].unpacked()
+        }
     }
     let input = x.unpacked()
     let target = y.unpacked()
@@ -273,6 +295,7 @@ fun applyStep(run: String, version: Int, reducers: List<Node>, recipe: Optimizer
     let next = Replica(parameters.map { ship(it.value) }, buffers, after.map { it.0 }, after.map { ship(it.1) })
     runs.drop("${me.node.id}|${run}|", version)
     runs.putReplica(replicaKey(me, run, version + 1), next)
+    runs.dropKind("${me.node.id}|${run}|", version, "replica")
     return version + 1
 }
 
@@ -373,6 +396,70 @@ shared class RunStore() {
         }
     }
 
+    // Drops what `prefix` keeps of kind `kind` for step `version`.
+    internal fun dropKind(prefix: String, version: Int, kind: String) {
+        let start = "${prefix}${version}|${kind}|"
+        let whole = "${prefix}${version}|${kind}"
+        var old: List<String> = []
+        for k in replicas.keys {
+            if k.startsWith(start) or k == whole {
+                old.add(k)
+            }
+        }
+        for k in old {
+            replicas.remove(k)
+        }
+        var oldVectors: List<String> = []
+        for k in vectors.keys {
+            if k.startsWith(start) {
+                oldVectors.add(k)
+            }
+        }
+        for k in oldVectors {
+            vectors.remove(k)
+        }
+    }
+
+    // Drops the pieces `prefix` keeps for step `version` but those of
+    // `keep`.
+    internal fun keepPieces(prefix: String, version: Int, keep: List<Int>) {
+        let start = "${prefix}${version}|piece|"
+        var old: List<String> = []
+        for k in replicas.keys {
+            if k.startsWith(start) and not keep.contains(k.drop(start.byteCount).toInt() ?? -1) {
+                old.add(k)
+            }
+        }
+        for k in old {
+            replicas.remove(k)
+        }
+    }
+
+    // The elements `prefix` keeps: values, buffers, optimizer state and
+    // vectors.
+    internal fun keptUnder(prefix: String): Int {
+        var n = 0
+        for (k, r) in replicas {
+            if k.startsWith(prefix) {
+                for v in r.values {
+                    n += v.values.count
+                }
+                for b in r.buffers {
+                    n += b.values.count
+                }
+                for t in r.state {
+                    n += t.values.count
+                }
+            }
+        }
+        for (k, v) in vectors {
+            if k.startsWith(prefix) {
+                n += v.count
+            }
+        }
+        return n
+    }
+
     // Drops all that `prefix` keeps.
     internal fun forget(prefix: String) {
         var old: List<String> = []
@@ -453,6 +540,7 @@ pub class DataParallel(
     pub label: String? = null,
     pub attempts: Int = 3,
     pub allReduce: Bool = true,
+    pub zero: Int = 0,
 ) {
     // Steps taken, counted across `resume`.
     pub var steps: Int = 0
@@ -473,6 +561,9 @@ pub class DataParallel(
     // Called with "reduce" or "apply" and the step's number between the
     // phases of a step with all-reduce: tests lose nodes there.
     pub var onPhase: (String, Int) -> Unit = { _, _ -> }
+    // With `zero` above 0, the pieces of the run at `steps` and the nodes
+    // that keep them; empty when no node keeps it.
+    pub var layout: List<PieceAt> = []
 
     // The live nodes that take shares, ordered by id.
     pub fun workers(): List<Node> = on.nodes(label)
@@ -506,6 +597,9 @@ pub class DataParallel(
 
     fun stepOn(src: Source, run: shared (Node, Job) -> Result<WorkerResult, RemoteError>): Result<f32, TrainError> {
         if reducing {
+            if zero > 0 {
+                return zeroStep(src, run)
+            }
             return reducedStep(src, run)
         }
         let values = shipParameters(model)
@@ -582,33 +676,13 @@ pub class DataParallel(
                 }
             }
             phase("reduce", version)
-            let size = vectorSize(model)
-            let spans = splitRows(size, reducers.count)
-            var scatter = List<Task<Result<Int, RemoteError>>>()
-            for (i, node) in reducers.indexed() {
-                let (from, to) = spans[i]
-                let ws = holdersOfShares
-                let ix = indices
-                let c = on
-                scatter.add(async { c.run(node) { reduceSpan(name, version, ws, ix, i, from, to) } })
-            }
-            var lost = false
-            for t in scatter {
-                match await t {
-                    Ok(_) -> {}
-                    Err(e) -> {
-                        if not lostNode(e) {
-                            return Err(TrainError("a worker failed", e))
-                        }
-                        let down = downNode(e)
-                        if down != null and not gone.contains(down) {
-                            gone.add(down)
-                        }
-                        lost = true
-                    }
+            let lostIn = scatter(name, version, holdersOfShares, indices, reducers)?
+            for id in lostIn {
+                if not gone.contains(id) {
+                    gone.add(id)
                 }
             }
-            if lost {
+            if lostIn.count > 0 {
                 holders = peers
                 retried += 1
                 continue
@@ -657,6 +731,194 @@ pub class DataParallel(
             lastGathered = 0
             return Ok(loss)
         }
+    }
+
+    // The reduce-scatter of a step: each of `reducers` sums its span of
+    // every share. Gives the ids of the nodes lost meanwhile (an empty
+    // id when the node is not known).
+    fun scatter(name: String, version: Int, holdersOfShares: List<Node>, indices: List<Int>, reducers: List<Node>): Result<List<String>, TrainError> {
+        let size = vectorSize(model)
+        let spans = splitRows(size, reducers.count)
+        var tasks = List<Task<Result<Int, RemoteError>>>()
+        for (i, node) in reducers.indexed() {
+            let (from, to) = spans[i]
+            let ws = holdersOfShares
+            let ix = indices
+            let c = on
+            tasks.add(async { c.run(node) { reduceSpan(name, version, ws, ix, i, from, to) } })
+        }
+        var lost: List<String> = []
+        for t in tasks {
+            match await t {
+                Ok(_) -> {}
+                Err(e) -> {
+                    if not lostNode(e) {
+                        return Err(TrainError("a worker failed", e))
+                    }
+                    lost.add(downNode(e) ?? "")
+                }
+            }
+        }
+        return Ok(lost)
+    }
+
+    // A step of a sharded run (ZeRO, see zero.dovy): the shares, from
+    // the whole vector each worker keeps (fetched from the pieces at
+    // stage 3), the reduce-scatter, then each worker steps its piece
+    // and copies it to the next; below stage 3 every worker then joins
+    // the new pieces. A node lost before every piece has stepped has
+    // the step taken again from its start without it.
+    fun zeroStep(src: Source, run: shared (Node, Job) -> Result<WorkerResult, RemoteError>): Result<f32, TrainError> {
+        if zero > 3 {
+            return Err(TrainError("ZeRO has stages 1 to 3, not ${zero}"))
+        }
+        if self.run == "" {
+            self.run = "dp-${on.node.id}-${runIds.take()}"
+        }
+        let rows = src.rows
+        let name = self.run
+        let version = steps
+        let stage = zero
+        let recipe = optimizer.recipe() ?? return Err(TrainError("the optimizer has no recipe"))
+        let old = layout
+        let size = vectorSize(model)
+        var paramCount = 0
+        for p in model.parameters() {
+            paramCount += p.value.count
+        }
+        var retried = 0
+        var round = 0
+        var gone: List<String> = []
+        while true {
+            if round == attempts {
+                return Err(TrainError("step ${version} failed on ${attempts} rounds of nodes"))
+            }
+            round += 1
+            if old.isEmpty and not current {
+                return Err(TrainError("every node that kept the run was lost: resume it from a checkpoint"))
+            }
+            let live = workers()
+            for (i, at) in old.indexed() {
+                if not keeps(at.owner, live, gone) and not keeps(at.backup, live, gone) {
+                    return Err(TrainError("every node that kept piece ${i} of the run was lost: resume it from a checkpoint"))
+                }
+            }
+            let seed: Replica? = if old.isEmpty { replicaOf(model, optimizer) } else { null }
+            let (done, again, lostIds) = computeIndexed(rows, run, gone, true) { s, nodes ->
+                let (x, y, loaded) = src.of(s)
+                Job([], x, y, run = name, version = version, share = s.index, weight = f32(s.to - s.from) / f32(rows), seed = seed, nodes = nodes, rows = loaded, attempt = round, zero = stage, layout = old)
+            }?
+            retried += again
+            if again > 0 {
+                for id in lostIds {
+                    if not gone.contains(id) {
+                        gone.add(id)
+                    }
+                }
+                continue
+            }
+            let ordered = done.sortedBy { it.0.from }
+            let holdersOfShares = ordered.map { it.0.node }
+            let indices = ordered.map { it.0.index }
+            var reducers: List<Node> = []
+            for n in holdersOfShares {
+                if not reducers.any({ it.id == n.id }) {
+                    reducers.add(n)
+                }
+            }
+            phase("reduce", version)
+            let lostIn = scatter(name, version, holdersOfShares, indices, reducers)?
+            if lostIn.count > 0 {
+                for id in lostIn {
+                    if not gone.contains(id) {
+                        gone.add(id)
+                    }
+                }
+                retried += 1
+                continue
+            }
+            phase("apply", version)
+            let spans = splitRows(size, reducers.count)
+            var next: List<PieceAt> = []
+            for (i, node) in reducers.indexed() {
+                next.add(PieceAt(spans[i].0, spans[i].1, node, reducers[(i + 1) % reducers.count]))
+            }
+            var tasks = List<Task<Result<Int, RemoteError>>>()
+            for (i, at) in next.indexed() {
+                let c = on
+                let o = old
+                let sd = seed
+                let rc = recipe
+                let pc = paramCount
+                tasks.add(async { c.run(at.owner) { zeroApply(name, version, i, at.from, at.to, pc, o, sd, rc, stage, at.backup) } })
+            }
+            var lost = false
+            var failure: RemoteError? = null
+            for (i, t) in tasks.indexed() {
+                match await t {
+                    Ok(n) -> {
+                        if n < 0 {
+                            lost = true
+                            if not gone.contains(next[i].backup.id) {
+                                gone.add(next[i].backup.id)
+                            }
+                        }
+                    }
+                    Err(e) -> {
+                        if not lostNode(e) {
+                            failure = failure ?? e
+                        } else {
+                            lost = true
+                            let down = downNode(e)
+                            if down != null and not gone.contains(down) {
+                                gone.add(down)
+                            }
+                        }
+                    }
+                }
+            }
+            if failure != null {
+                return Err(TrainError("a worker failed", failure))
+            }
+            if lost {
+                retried += 1
+                continue
+            }
+            // Every piece has stepped and has its copy: the step is done.
+            phase("settle", version)
+            var settle = List<Task<Result<Int, RemoteError>>>()
+            for node in reducers {
+                let c = on
+                let nx = next
+                settle.add(async { c.run(node) { zeroSettle(name, version + 1, stage, nx) } })
+            }
+            for t in settle {
+                _ = await t
+            }
+            var loss = f32(0)
+            for (s, r) in ordered {
+                loss += r.loss * (f32(r.rows) / f32(rows))
+            }
+            layout = next
+            holders = reducers
+            current = false
+            steps += 1
+            lastWorkers = holdersOfShares
+            lastRetried = retried
+            lastGathered = 0
+            return Ok(loss)
+        }
+    }
+
+    // The elements of the run each node of `holders` keeps, in order:
+    // parameters, buffers, optimizer state and gradients, of every step.
+    pub fun kept(): List<Int> {
+        let name = run
+        var out: List<Int> = []
+        for h in holders {
+            out.add(on.run(h) { keptHere(name) }.ok() ?? 0)
+        }
+        return out
     }
 
     fun phase(name: String, version: Int) {
@@ -750,6 +1012,9 @@ pub class DataParallel(
         }
         let name = run
         let version = steps
+        if not layout.isEmpty {
+            return pullPieces()
+        }
         for h in holders {
             let fetched = on.run(h) { replicaHere(name, version) }
             let got = fetched.ok() ?? continue
@@ -773,6 +1038,38 @@ pub class DataParallel(
         return Err(TrainError("every node that kept the run was lost: resume it from a checkpoint"))
     }
 
+    // `pull` for a sharded run: every piece, from its owner or its copy.
+    fun pullPieces(): Result<Unit, TrainError> {
+        let name = run
+        let version = steps
+        var pieces: List<Replica> = []
+        for (i, at) in layout.indexed() {
+            let got = pieceFrom(on, name, version, i, at) ?? return Err(TrainError("every node that kept piece ${i} of the run was lost: resume it from a checkpoint"))
+            pieces.add(got)
+        }
+        let parameters = model.parameters()
+        let (values, state) = joinPieces(pieces, parameters.map { it.value.count }, optimizer.stateTensors())
+        var tensors: List<Tensor<f32>> = []
+        var at = 0
+        for p in parameters {
+            let n = p.value.count
+            tensors.add(tensor(values.slice(at, at + n), p.value.shape))
+            at += n
+        }
+        for (_, b) in model.buffers() {
+            let n = b.value.count
+            tensors.add(tensor(values.slice(at, at + n), b.value.shape))
+            at += n
+        }
+        match optimizer.restoreState(state) {
+            Ok(_) -> {}
+            Err(e) -> return Err(TrainError("the run's optimizer state: ${e.message}"))
+        }
+        ml.applyState(model, tensors)
+        current = true
+        return Ok(())
+    }
+
     // Drops the run's state from the nodes that keep it; the next step
     // starts again from `model` and `optimizer` (call `pull` first).
     pub fun release() {
@@ -781,6 +1078,7 @@ pub class DataParallel(
             _ = on.run(h) { forgetRun(name) }
         }
         holders = []
+        layout = []
         run = ""
     }
 
@@ -836,12 +1134,26 @@ pub class DataParallel(
 // Whether a remote failure is a node lost or out of reach, whose work may
 // run again elsewhere.
 internal fun lostNode(e: RemoteError): Bool =
-    e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut or e.message.contains("lost replica") or e.message.contains("lost share") or e.message.contains("lost sum")
+    e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut or e.message.contains("lost replica") or e.message.contains("lost share") or e.message.contains("lost sum") or e.message.contains("lost piece")
 
 // The id of the node `e` says is down (not only something it kept).
 internal fun downNode(e: RemoteError): String? {
     if e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut {
         return e.node?.id
+    }
+    return null
+}
+
+// Whether `node` is live and not lost in this step.
+fun keeps(node: Node, live: List<Node>, gone: List<String>): Bool = live.any({ it.id == node.id }) and not gone.contains(node.id)
+
+// Piece `index` of `run` at `version`, from its owner or its copy.
+fun pieceFrom(c: Cluster, run: String, version: Int, index: Int, at: PieceAt): Replica? {
+    for node in [at.owner, at.backup] {
+        let got = c.run(node) { pieceHere(run, version, index) }.ok()
+        if got != null and not got.isEmpty {
+            return got
+        }
     }
     return null
 }
