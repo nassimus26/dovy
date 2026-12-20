@@ -1130,9 +1130,25 @@ that compares their dumps.
    archive.apache.org. Conformance: dev suite all passed; release subset
    (task, sync, channel, par, async, memory, lazy, raft, select, time).
    One 3-node "after" run.sh set stopped after a p1k-all with a 21 s stall
-   (run.sh is set -e; logs lost); the rerun passed all 15 cases, and the
-   baseline shows the same 21 s p1k-all stalls, so look for the stall
-   (Raft leader change? merges?) next. Left for Phase 7's row: thread
+   (run.sh is set -e; logs lost); the rerun passed all 15 cases.
+   20 Dec, the stalls found and fixed: `SharedLog` (one file per node for
+   all its groups' Raft logs) rewrote itself synchronously in the Raft loop
+   every ~3 s at load (150-800 ms, growing with the file, plus 46-255 ms
+   freeing the old file's blocks on close); loop gaps up to 2.6 s gave
+   elections, a node counted lost (topic create refused "replication
+   factor 3 larger than available brokers: 2") and producer tails of
+   6-21 s. Found with scratchpad stall.sh: 3 nodes with `--metrics`,
+   a 1 s sampler of CPU and metrics, node logs kept. Now
+   `sharedlog.dovy` rewrites in a task (`startRewrite`/`pollRewrite`/
+   `swapRewrite`, `writeTaken`, `copyRange`): catch-up in 4 MiB parts,
+   swap by rename-aside plus background remove (<= 9 ms), open recovers a
+   half-done swap (test `run/raft_shared_log_rewrite`).
+   `bench/results/2026-12-20-stream-raft-rewrite-linux-x64.md`: 3 nodes
+   p1k-all 27.9k -> 40.6k, worst latency 20.7 s -> 2.6 s, acks=1 267k ->
+   333k; 1 node unchanged. Broker suite 38/39: the failing one, sim replay
+   (`simChaos(7)` twice in one process ends 11955 vs 11935 ms), fails the
+   same with the old sharedlog and the old runtime, so it predates both;
+   CI does not run the broker suite. Not fixed yet. Left for Phase 7's row: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
