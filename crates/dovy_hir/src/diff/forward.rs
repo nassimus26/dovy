@@ -63,6 +63,8 @@ struct Fwd<'a> {
     loops: usize,
     /// The `Mesh` parameters.
     mesh_params: HashSet<String>,
+    /// The element type of the result: `f64` or `f32`.
+    elem: String,
 }
 
 fn tangent_name(name: &str) -> String {
@@ -101,7 +103,12 @@ impl Fwd<'_> {
                 let dn = tangent_name(&name);
                 if st.text().to_string().trim_start().starts_with("var") {
                     self.out.push(format!("var {name} = {}", x.v));
-                    self.out.push(format!("var {dn} = {}", x.tangent()));
+                    if x.d.is_none() && !x.tensor {
+                        // A constant first value: a zero of the function's type.
+                        self.out.push(format!("var {dn}: {} = 0.0", self.elem));
+                    } else {
+                        self.out.push(format!("var {dn} = {}", x.tangent()));
+                    }
                     self.mutable.insert(name.clone());
                     self.locals.insert(name.clone(), Dual { v: name, d: Some(dn), tensor: x.tensor, mesh: x.mesh });
                 } else {
@@ -933,6 +940,7 @@ pub(super) fn jvp(
         next: 0,
         loops: 0,
         mesh_params,
+        elem: ret.elem.clone(),
     };
     let body = f.children().find(|c| c.kind() == SyntaxKind::FUN_BODY).ok_or((range, "no body".to_string()))?;
     let result = match body.children().next() {

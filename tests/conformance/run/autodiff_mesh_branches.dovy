@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Operations on a mesh inside the branches of a @Differentiable function
+// (chapters 27.8 and 29.10), alone and in a loop: a temporary on the mesh
+// a branch computes starts as a value of its kind named in the `if`, and
+// a branch that makes shards from the mesh runs as a loop of one turn or
+// none. The gradients equal those of the same computation on plain
+// tensors.
+import cluster.{Mesh, ShardedTensor, Simulation, must}
+import cluster
+import math.diff.{grad}
+import tensor.{Tensor, randn}
+
+@Differentiable
+fun gated(mesh: Mesh, x: Tensor<f32>, w: Tensor<f32>, deep: Int): f32 {
+    var h = mesh.shard(x).must()
+    if deep > 0 {
+        h = h.matmul(w).must().tanh().must()
+    } else {
+        h = h.relu().must()
+    }
+    for i in 0..<3 {
+        if i == deep {
+            h = h.matmul(w).must().tanh().must()
+        }
+    }
+    return h.sum().must()
+}
+
+@Differentiable
+fun plainGated(x: Tensor<f32>, w: Tensor<f32>, deep: Int): f32 {
+    var h = x
+    if deep > 0 {
+        h = (h @ w).tanh()
+    } else {
+        h = h.relu()
+    }
+    for i in 0..<3 {
+        if i == deep {
+            h = (h @ w).tanh()
+        }
+    }
+    return h.sum().item()
+}
+
+// A branch that makes its own shards from the mesh.
+@Differentiable
+fun sharded(mesh: Mesh, x: Tensor<f32>, w: Tensor<f32>, deep: Int): f32 {
+    var s = f32(0)
+    if deep > 0 {
+        s = mesh.shard(x).must().matmul(w).must().tanh().must().sum().must()
+    } else {
+        s = (x @ w).sum().item()
+    }
+    return s
+}
+
+@Differentiable
+fun plainSharded(x: Tensor<f32>, w: Tensor<f32>, deep: Int): f32 {
+    var s = f32(0)
+    if deep > 0 {
+        s = (x @ w).tanh().sum().item()
+    } else {
+        s = (x @ w).sum().item()
+    }
+    return s
+}
+
+fun close(a: Tensor<f32>, b: Tensor<f32>): Bool {
+    let (l, r) = (a.toList(), b.toList())
+    for i in 0..<l.count {
+        let d = l[i] - r[i]
+        let size = if r[i] < f32(0) { f32(1) - r[i] } else { f32(1) + r[i] }
+        if d > f32(0.0001) * size or d < f32(-0.0001) * size {
+            return false
+        }
+    }
+    return a.shape == b.shape
+}
+
+fun converged(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun main() {
+    let sim = cluster.simulate(nodes = 2).ok() ?? fail("start")
+    var tries = 0
+    while not converged(sim, 2) and tries < 400 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+    let a = sim.at(0) ?? fail("a")
+    let b = sim.at(1) ?? fail("b")
+    let mesh = a.mesh([a.node, b.node], perNode = 2)
+    let x: Tensor<f32> = randn([6, 3], seed = 1)
+    let w: Tensor<f32> = randn([3, 3], seed = 2)
+    for deep in [0, 2] {
+        let (gx, gw) = grad(gated)(mesh, x, w, deep)
+        let (px, pw) = grad(plainGated)(x, w, deep)
+        print("deep $deep: ${close(gx, px)} ${close(gw, pw)}")
+        let (sx, sw) = grad(sharded)(mesh, x, w, deep)
+        let (qx, qw) = grad(plainSharded)(x, w, deep)
+        print("sharded $deep: ${close(sx, qx)} ${close(sw, qw)}")
+    }
+    mesh.close()
+    sim.close()
+}
