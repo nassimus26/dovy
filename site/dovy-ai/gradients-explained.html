@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Derivatives and gradients, explained from zero · Dovy-AI documentation</title>
+<meta name="description" content="Derivatives, gradients, gradient descent, the chain rule and automatic differentiation explained with no prior mathematics, with live charts, and what Dovy does differently from PyTorch.">
+<link rel="canonical" href="https://dovy.cc/dovy-ai/gradients-explained.html">
+<link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
+<meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, derivative explained, gradient descent, chain rule, backpropagation, automatic differentiation">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="Dovy">
+<meta property="og:title" content="Derivatives and gradients, explained from zero · Dovy-AI documentation">
+<meta property="og:description" content="Derivatives, gradients, gradient descent, the chain rule and automatic differentiation explained with no prior mathematics, with live charts, and what Dovy does differently from PyTorch.">
+<meta property="og:url" content="https://dovy.cc/dovy-ai/gradients-explained.html">
+<meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:image:alt" content="Dovy logo">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [{
+  "@type": "TechArticle",
+  "headline": "Derivatives and gradients, explained from zero",
+  "description": "@Differentiable asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program. There is no tape recorded at run time and no graph built by tracing.",
+  "url": "https://dovy.cc/dovy-ai/gradients-explained.html",
+  "inLanguage": "en",
+  "author": {"@type": "Person", "name": "Nassim MOUALEK"},
+  "license": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+  "about": {"@type": "SoftwareApplication", "name": "Dovy-AI", "url": "https://dovy.cc/dovy-ai/index.html"}
+  }, {
+  "@type": "BreadcrumbList",
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-AI documentation", "item": "https://dovy.cc/dovy-ai/index.html"}, {"@type": "ListItem", "position": 3, "name": "Derivatives explained", "item": "https://dovy.cc/dovy-ai/gradients-explained.html"}]
+  }]
+}
+</script>
+<link rel="icon" href="../img/dovy-favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../img/dovy-favicon-32.png" sizes="32x32">
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
+</script>
+<link rel="stylesheet" href="../style.css">
+<link rel="stylesheet" href="gradients-explained.css?v=1">
+</head>
+<body>
+<!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
+<header class="top">
+  <nav class="wrap nav">
+    <a class="brand" href="../index.html" aria-label="Dovy home">
+      <img class="logo logo-light" src="../img/dovy-logo-light.svg" alt="Dovy">
+      <img class="logo logo-dark" src="../img/dovy-logo-dark.svg" alt="Dovy">
+    </a>
+    <div class="links">
+      <a href="../docs/index.html">Documentation</a>
+      <a href="../tutorials/index.html">Tutorials</a>
+      <a href="../ecosystem.html" aria-current="page">Ecosystem</a>
+      <a href="../interop.html">Interop</a>
+      <a href="../faq.html">FAQ</a>
+      <a href="../benchmarks.html">Benchmarks</a>
+      <a href="../docs/24-tools-and-plugins.html">Download</a>
+      <a class="gh" href="https://github.com/nassimus26/dovy">GitHub</a>
+      <button type="button" class="theme" id="theme" aria-label="Switch between dark and light theme">☀ Light</button>
+    </div>
+  </nav>
+</header>
+<div class="docs-shell">
+<aside class="side" aria-label="Dovy-AI documentation">
+<nav class="side-tabs" aria-label="Sections"><a href="../docs/index.html">Docs</a><a href="../tutorials/index.html">Tutorials</a><a href="../ecosystem.html" aria-current="page">Products</a></nav>
+<details class="side-menu" open>
+<summary>Dovy-AI</summary>
+<a class="side-home" href="index.html">Overview</a>
+<p class="side-group">Start here</p>
+<ul>
+<li><a href="overview.html">Overview</a></li>
+<li><a href="getting-started.html">Getting started</a></li>
+<li><a href="gradients-explained.html" aria-current="page">Derivatives explained</a></li>
+</ul>
+<p class="side-group">Concepts</p>
+<ul>
+<li><a href="tensors.html">Tensors</a></li>
+<li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
+<li><a href="layers-and-models.html">Layers and models</a></li>
+</ul>
+<p class="side-group">Guides</p>
+<ul>
+<li><a href="training.html">Training</a></li>
+<li><a href="memory.html">Memory</a></li>
+<li><a href="parallel-and-distributed.html">Parallel and distributed</a></li>
+<li><a href="classical-machine-learning.html">Classical machine learning</a></li>
+<li><a href="from-pytorch-and-python.html">From PyTorch and Python</a></li>
+<li><a href="gpu.html">GPU</a></li>
+</ul>
+<p class="side-group">Reference</p>
+<ul>
+<li><a href="api-reference.html">API reference</a></li>
+<li><a href="status.html">Status</a></li>
+</ul>
+<p class="side-group">Ecosystem products</p>
+<ul>
+<li><a href="../dovy-db/index.html">Dovy-DB documentation</a></li>
+<li><a href="../dovy-cache/index.html">Dovy-Cache documentation</a></li>
+<li><a href="../dovy-stream/index.html">Dovy-Stream documentation</a></li>
+<li><a href="../dovy-ui/index.html">Dovy-UI documentation</a></li>
+</ul>
+</details>
+</aside>
+<main class="doc ge">
+<header class="hero-card">
+<p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
+<h1>Derivatives and gradients, explained from zero</h1>
+<p class="hero-lead">Training an AI model comes down to one question, asked billions of times: <em>if I nudge this number, does the error go up or down, and by how much?</em> The answer is called a derivative. This page explains it with no prior mathematics, then shows how a computer finds derivatives and what Dovy does differently. Move the sliders: every chart is live.</p>
+</header>
+
+<h2 id="a-derivative-is-a-rate-of-change">1. A derivative is a rate of change</h2>
+<p>A function takes a number and gives a number. Take <span class="m">f(x) = x²</span>: give it 3, it gives 9.</p>
+<div class="table"><table><thead><tr><th>x</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody><tr><td>f(x) = x²</td><td>1</td><td>4</td><td>9</td><td>16</td><td>25</td></tr><tr><td>how much it grew</td><td></td><td>+3</td><td>+5</td><td>+7</td><td>+9</td></tr></tbody></table></div>
+<p>The output grows faster and faster. The <strong>derivative</strong> measures exactly how fast, at one precise point: if x moves by a tiny amount, the output moves by <em>derivative × that amount</em>. For x², the derivative is <span class="m">2x</span>: at x = 3 the output changes 6 times as fast as the input.</p>
+<p>On a chart, the derivative is the <strong>slope</strong> of the curve at that point: the steepness of the straight line that just touches it (the orange line below).</p>
+<figure class="ge-card">
+  <svg id="tangent" viewBox="0 0 520 300" role="img" aria-label="The curve x squared with its tangent line at the chosen point"></svg>
+  <label class="ge-row"><span>x</span><input id="tx" type="range" min="-3.5" max="3.5" step="0.1" value="2"><b id="txv">2.0</b></label>
+  <div class="ge-stats"><div><small>value, x²</small><b id="tval">4.00</b></div><div><small>derivative, 2x (the slope)</small><b id="tder" class="or">4.00</b></div><div><small>meaning</small><b id="tmean">rising</b></div></div>
+</figure>
+<ul>
+<li><strong>Positive</strong> derivative: the function goes up when x goes up.</li>
+<li><strong>Negative</strong>: it goes down.</li>
+<li><strong>Zero</strong>: the curve is flat there. A minimum (the bottom of a valley) is always at such a point, which is why derivatives find the best settings of a model.</li>
+</ul>
+<p>An everyday example: a car's <em>position</em> over time is a function. Its derivative is the <em>speed</em> (how fast the position changes), and the derivative of the speed is the <em>acceleration</em>. If the position is <span class="m">5t²</span> metres after t seconds, the speed is <span class="m">10t</span> m/s and the acceleration is 10 m/s²: after 3 seconds the car has gone 45 m and is doing 30 m/s.</p>
+
+<h2 id="the-words">2. The words: differentiation, derivative, gradient</h2>
+<div class="table"><table><thead><tr><th>Word</th><th>What it is</th><th>Example</th></tr></thead><tbody>
+<tr><td><strong>Differentiation</strong> (French: <em>dérivation</em>)</td><td>The operation: working out a derivative</td><td>differentiating x²</td></tr>
+<tr><td><strong>Derivative</strong> (French: <em>dérivée</em>)</td><td>The result of that operation</td><td>2x</td></tr>
+<tr><td><strong>Partial derivative</strong></td><td>The derivative with respect to one input of a function that has several</td><td>for x² + 3y²: 2x for x, 6y for y</td></tr>
+<tr><td><strong>Gradient</strong></td><td>All the partial derivatives together, one per input</td><td>(2x, 6y)</td></tr>
+<tr><td><strong>Automatic differentiation</strong></td><td>A program that computes derivatives of another program, exactly, with no human writing them</td><td>Dovy's <code>@Differentiable</code></td></tr>
+</tbody></table></div>
+<p>Differentiation is <em>not</em> integration. They are opposites: differentiation gives a slope (x³ → 3x² → 6x), integration gives an accumulated area and goes back up (6x → 3x² → x³, up to a constant). Training uses differentiation, because the question is “which way should this weight move?”, which is a slope question.</p>
+
+<h2 id="how-a-derivative-is-computed">3. How a derivative is worked out</h2>
+<p>The definition: move x by a tiny step <em>h</em>, see how much the output moved, divide by h, and let h shrink towards zero. For x²: ((x + h)² − x²) / h = (2xh + h²) / h = 2x + h, which becomes <strong>2x</strong> as h vanishes.</p>
+<p>Nobody redoes that every time. A few rules cover almost everything, and a computer applies them mechanically:</p>
+<div class="table"><table><thead><tr><th>Function</th><th>Derivative</th><th>Function</th><th>Derivative</th></tr></thead><tbody>
+<tr><td>a constant, 5</td><td>0</td><td>sin x</td><td>cos x</td></tr>
+<tr><td>x</td><td>1</td><td>cos x</td><td>−sin x</td></tr>
+<tr><td>3x</td><td>3</td><td>eˣ</td><td>eˣ</td></tr>
+<tr><td>x²</td><td>2x</td><td>ln x</td><td>1/x</td></tr>
+<tr><td>xⁿ</td><td>n·xⁿ⁻¹</td><td>a + b</td><td>a′ + b′ (each part separately)</td></tr>
+</tbody></table></div>
+
+<h2 id="several-inputs">4. Several inputs: the gradient</h2>
+<p>A model has many adjustable numbers (its <strong>parameters</strong>, or weights). For <span class="m">f(x, y) = x² + 3y²</span>, you can ask how f changes when only x moves (y held still): that is <span class="m">2x</span>. When only y moves: <span class="m">6y</span>. The pair <span class="m">(2x, 6y)</span> is the <strong>gradient</strong>. It is an arrow pointing in the direction where f grows fastest; walking the opposite way makes f smaller fastest.</p>
+<p>A large language model has billions of parameters, so its gradient has billions of entries, one per parameter, recomputed at every training step.</p>
+
+<h2 id="why-ai-needs-derivatives">5. Why AI needs derivatives: gradient descent</h2>
+<p>Training means making the model's <strong>loss</strong> (a number measuring how wrong it is on the examples) as small as possible. Imagine a model with a single weight <em>w</em> whose loss is <span class="m">(w − 3)²</span>: the best weight is 3, but the model doesn't know that. It only knows the derivative, <span class="m">2(w − 3)</span>, at the weight it has now. So it repeats one step:</p>
+<p class="ge-formula">new w = w − learning rate × derivative</p>
+<p>If the derivative is positive, increasing w would increase the loss, so w goes down; if negative, w goes up. The <strong>learning rate</strong> sets the size of the step. Press the buttons:</p>
+<figure class="ge-card">
+  <svg id="descent" viewBox="0 0 520 300" role="img" aria-label="Gradient descent on the loss (w minus 3) squared"></svg>
+  <div class="ge-stats"><div><small>weight w</small><b id="dw">8.000</b></div><div><small>loss (w − 3)²</small><b id="dl">25.000</b></div><div><small>derivative 2(w − 3)</small><b id="dd" class="or">10.000</b></div><div><small>steps</small><b id="ds">0</b></div></div>
+  <label class="ge-row"><span>learning rate</span><input id="lr" type="range" min="0.02" max="1.05" step="0.01" value="0.1"><b id="lrv">0.10</b></label>
+  <div class="ge-buttons"><button type="button" id="step1">Train one step</button><button type="button" id="step10">10 steps</button><button type="button" id="reset">Start again</button></div>
+  <p class="ge-hint" id="dhint">Each step moves w against the slope, towards 3. Try a learning rate above 1: the steps overshoot and the weight runs away. Choosing it well is part of training.</p>
+</figure>
+<p>A real network does exactly this, with every one of its billions of weights moved by its own partial derivative at every step.</p>
+
+<h2 id="the-chain-rule">6. The chain rule and backpropagation</h2>
+<p>A network is many simple functions applied one after the other: multiply by weights, add, squash with an activation, multiply again, measure the error. The <strong>chain rule</strong> says how to differentiate such a chain: multiply the derivatives of the links. For <span class="m">y = (3x + 2)²</span>, the outer link (something squared) has derivative 2·(3x + 2), the inner link (3x + 2) has derivative 3, so <span class="m">y′ = 2(3x + 2) × 3 = 18x + 12</span>.</p>
+<figure class="ge-card ge-chain">
+  <div class="ge-flow"><span>x</span><i>→ ×3 +2 →</i><span>u = 3x + 2</span><i>→ square →</i><span>y = u²</span></div>
+  <div class="ge-flow back"><span>dy/dx = 6u</span><i>← ×3 ←</i><span>dy/du = 2u</span><i>← start: 1 ←</i><span>y</span></div>
+  <p class="ge-hint">Forward: compute the value. Backward: start from the result and multiply each link's derivative on the way back.</p>
+</figure>
+<p><strong>Backpropagation</strong> is the chain rule applied backwards through the whole network: start from the loss, walk back layer by layer, and each layer hands the layer before it “how much the loss depends on you”. One backward walk gives the derivative for every weight at once.</p>
+
+<h2 id="how-computers-find-derivatives">7. How a computer finds derivatives</h2>
+<div class="table"><table><thead><tr><th>Method</th><th>How</th><th>Problem</th></tr></thead><tbody>
+<tr><td>By hand</td><td>A person writes the derivative code</td><td>Slow, error-prone, impossible for large models</td></tr>
+<tr><td>Numerically</td><td>Run the function twice with a tiny difference, as in the definition</td><td>Approximate, and one extra run per parameter: billions of runs</td></tr>
+<tr><td>Symbolically</td><td>Manipulate the formula, as in a maths class</td><td>Formulas explode in size; loops and <code>if</code>s don't fit</td></tr>
+<tr><td><strong>Automatically</strong></td><td>Apply the chain rule to each operation the program actually performs</td><td>None of the above: exact, and costs about as much as running the function a few times</td></tr>
+</tbody></table></div>
+<p>Automatic differentiation has two directions:</p>
+<div class="ge-two">
+  <figure class="ge-card"><svg viewBox="0 0 240 170" class="ge-mode" aria-label="Reverse mode: many parameters, one loss"><g id="rev"></g></svg><p><strong>Reverse mode.</strong> Many inputs, one output: one backward walk from the loss gives the derivative of every parameter. This is what training uses.</p></figure>
+  <figure class="ge-card"><svg viewBox="0 0 240 170" class="ge-mode" aria-label="Forward mode: one input, many outputs"><g id="fwd"></g></svg><p><strong>Forward mode.</strong> One input, many outputs: derivatives travel forward with the values. Suited to simulations and science with few inputs.</p></figure>
+</div>
+<p>A model with a billion parameters and one loss needs one reverse walk; forward mode would need a billion runs. In Dovy, reverse mode is <code>grad</code>, <code>valueAndGrad</code> and <code>vjp</code>; forward mode is <code>jvp</code>.</p>
+
+<h2 id="what-dovy-does-differently">8. What Dovy does differently</h2>
+<p>Both PyTorch and Dovy differentiate automatically. The difference is <strong>when</strong> the backward computation is built.</p>
+<div class="ge-two">
+  <figure class="ge-card"><p class="ge-title">PyTorch (default, “eager” mode)</p><ol class="ge-steps"><li>Python runs the model</li><li>Every operation is <strong>recorded</strong> in a graph in memory while it runs (the “tape”)</li><li>The autograd engine walks that graph backwards</li><li>Gradients go to the optimizer</li></ol><p class="ge-hint">Rebuilt at every step, at run time.</p></figure>
+  <figure class="ge-card"><p class="ge-title">Dovy</p><ol class="ge-steps"><li>You mark a function <code>@Differentiable</code></li><li>The <strong>compiler</strong> writes its backward function as ordinary code, before the program ever runs</li><li>Both are optimized together and compiled to machine code</li><li>Gradients go to the optimizer</li></ol><p class="ge-hint">No recording, no graph in memory at run time.</p></figure>
+</div>
+<p>What that gives: no time spent recording each operation, no memory for the graph, and the optimizer of the compiler working on the backward code like any other code (removing work whose result is never used, fusing loops). PyTorch can also compile (<code>torch.compile</code>), and JAX transforms functions before compiling them, so Dovy's approach is closest to those and to compiler tools such as Enzyme. What is different is that in Dovy differentiation is part of the language itself, with no tracing and no separate framework.</p>
+<p>A function and its gradient, in Dovy:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy</em></div><pre><code>import math.diff.{grad}
+
+@Differentiable
+fun f(x: f64, y: f64): f64 = x * x + 3.0 * y     // f = x² + 3y
+
+fun main() {
+    let (dx, dy) = grad(f)(4.0, 2.0)            // 2x = 8 and 3
+    print("$dx $dy")                            // 8 3
+}</code></pre></div>
+<p>You wrote only <code>f</code>. The compiler wrote the code that computes 2x and 3.</p>
+
+<h3 id="only-what-you-ask-for">Only what you ask for: <code>wrt</code></h3>
+<p><code>grad(loss, wrt = (0, 1))</code> asks for the gradients of the first two parameters only. When you fine-tune a model and keep most of its layers frozen, or pass input data that needs no gradient, the compiler leaves out the code for those gradients altogether. (It still passes derivatives <em>through</em> frozen layers when a trainable one sits before them.)</p>
+
+<h3 id="update-while-going-back">Updating while going back: <code>valueAndStep</code></h3>
+<p>Usually, every gradient is kept in memory until the backward walk is finished, then the optimizer updates all the weights. Dovy's <code>valueAndStep(f, optimizer)</code> hands each gradient to the optimizer as soon as it is complete, updates that weight, and frees the gradient. The gradients then never all exist at once.</p>
+<figure class="ge-card">
+  <label class="ge-row"><span>parameters</span><input id="mp" type="range" min="1" max="70" step="1" value="7"><b id="mpv">7 billion</b></label>
+  <div class="ge-buttons" role="group" aria-label="Precision"><button type="button" class="seg on" data-b="4">32-bit (FP32)</button><button type="button" class="seg" data-b="2">16-bit (BF16)</button></div>
+  <div class="ge-stats"><div><small>all gradients kept at once</small><b id="mall">28.0 GB</b></div><div><small>with valueAndStep, about one layer at a time</small><b id="mone" class="gr">a few hundred MB</b></div></div>
+  <p class="ge-hint">Gradient memory only. The weights, the optimizer's own state and the activations kept for the backward walk come on top (see <a href="memory.html">Memory</a>).</p>
+</figure>
+<p>Some features need all gradients before any update: clipping by the total size of the gradient, summing gradients over several batches, or averaging them across machines. Dovy handles these cases (see <a href="training.html">Training</a> and <a href="parallel-and-distributed.html">Parallel and distributed</a>); for them the update waits as it must.</p>
+
+<h2 id="is-it-faster">9. Does this make Dovy faster than PyTorch?</h2>
+<p>It removes costs PyTorch's default mode pays, but speed also depends on other things: how good the GPU kernels are, how operations are fused, how activations are kept or recomputed, memory layout, mixed precision and communication between machines. Dovy's measured comparison with PyTorch is on the <a href="../benchmarks.html">benchmarks page</a>, and the <a href="status.html">status page</a> says what works today: compiled differentiation and training run on the CPU now; GPU kernels are being built.</p>
+
+<h2 id="in-one-paragraph">In one paragraph</h2>
+<p>A <strong>function</strong> gives a result. Its <strong>derivative</strong> says how sensitive that result is to a change of the input, and the <strong>gradient</strong> says it for every input at once. <strong>Gradient descent</strong> uses the gradient to move each weight of a model a little in the direction that lowers its error, millions of times, and that is training. <strong>Automatic differentiation</strong> computes those gradients exactly from the program itself, by the chain rule. Dovy does it in the compiler, so the backward pass is ordinary compiled code, written for you.</p>
+<p>Next: <a href="automatic-differentiation.html">Automatic differentiation</a>, the reference for <code>@Differentiable</code>, <code>grad</code>, <code>vjp</code>, <code>jvp</code> and <code>jacobian</code>, then <a href="getting-started.html">Getting started</a> to train a first network.</p>
+<aside class="licence" aria-label="Licence">
+  <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a>, like the rest of Dovy-AI's documentation.</p>
+</aside>
+<nav class="pager"><a class="prev" href="getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="tensors.html"><small>Next</small>Tensors</a></nav>
+</main>
+<nav class="onpage" aria-label="On this page">
+<p>On this page</p>
+<ul>
+<li><a href="#a-derivative-is-a-rate-of-change">A rate of change</a></li>
+<li><a href="#the-words">The words</a></li>
+<li><a href="#how-a-derivative-is-computed">How it is worked out</a></li>
+<li><a href="#several-inputs">The gradient</a></li>
+<li><a href="#why-ai-needs-derivatives">Gradient descent</a></li>
+<li><a href="#the-chain-rule">Chain rule</a></li>
+<li><a href="#how-computers-find-derivatives">How computers do it</a></li>
+<li><a href="#what-dovy-does-differently">What Dovy does</a></li>
+<li><a href="#is-it-faster">Is it faster?</a></li>
+<li><a href="#in-one-paragraph">In one paragraph</a></li>
+</ul>
+<a class="top-link" href="#">↑ Back to the top</a>
+</nav>
+
+</div>
+<footer class="foot">
+  <div class="wrap foot-grid">
+    <div>
+      <p>Copyright © 2026 Nassim MOUALEK.</p>
+      <p>This page is licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a>, like the <a href="https://dovy.cc/spec/index.html">specification</a>. The compiler is MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
+    </div>
+    <div class="foot-links">
+      <a href="../newsletter.html">Newsletter</a>
+      <a href="https://youtube.com/playlist?list=PLTyw69B0UlOQ&amp;si=RRpnyJmNOKU2Gjan" target="_blank" rel="noopener noreferrer">YouTube</a>
+      <a href="https://dovy.cc/spec/index.html">Specification</a>
+      <a href="https://github.com/nassimus26/dovy">GitHub</a>
+      <a href="../llms.txt">llms.txt</a>
+      <a href="mailto:nmoualek@dovy.cc">Contact: nmoualek@dovy.cc</a>
+    </div>
+  </div>
+</footer>
+<script src="../common.js" defer></script>
+<script src="gradients-explained.js?v=1" defer></script>
+</body>
+</html>

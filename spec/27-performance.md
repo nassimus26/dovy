@@ -178,6 +178,48 @@ fun main(): Result<Unit> {
 | WebGPU | `wasm32-web` | Tier 1 |
 | ROCm | Linux x64 | Tier 2 |
 
+### Backend-specific operations
+
+Portable code is the default: a tensor operation or a `@Kernel` runs on every backend. When one platform has something faster or something no other has, code can use it directly, and the rest of the program stays portable.
+
+- **Per-backend packages.** `gpu.cuda`, `gpu.rocm`, `gpu.metal`, `gpu.vulkan` and `gpu.webgpu` each expose what only that backend has. CUDA: cuBLASLt with epilogues (bias, GELU, FP8 scaling), cuDNN's fused graphs, CUTLASS-style tensor-core operations (`mma`, `wgmma`), the tensor memory accelerator (`tma.load`), thread-block clusters and distributed shared memory, NCCL, NVSHMEM, CUDA graphs, streams with priorities, unified and pinned memory, MIG and MPS queries. ROCm: rocBLAS, hipBLASLt, MIOpen, rocWMMA matrix cores, RCCL. Metal: Metal Performance Shaders and MPSGraph, `simdgroup_matrix` operations, unified memory without copies, and the Neural Engine through Core ML for inference. Vulkan: cooperative matrices, subgroup operations, push constants. WebGPU: subgroups and `f16` where the browser has them.
+- **Asking what a device has.** `dev.backend` (`Cuda`, `Rocm`, `Metal`, `Vulkan`, `WebGpu`, `Cpu`), `dev.cuda?.computeCapability` (`sm_90`), `dev.has(Feature.TensorCores)`, `Feature.Fp8`, `Feature.Bf16`, `Feature.Tma`, `Feature.UnifiedMemory`, `Feature.SubgroupMatrix`. `dev.cuda` is null on any other device, so the compiler makes code check before it uses CUDA-only calls.
+- **Variants of one kernel.** A `@Kernel` may have variants for a backend or a capability; the launch picks the most specific one the device supports, and the portable one otherwise:
+
+```kotlin
+@Kernel
+fun matmul(a: GpuSlice<bf16>, b: GpuSlice<bf16>, c: inout GpuSlice<f32>, n: Int) { /* portable tiles */ }
+
+@Kernel(variantOf = matmul, on = Cuda, minCapability = sm_90)
+fun matmulHopper(a: GpuSlice<bf16>, b: GpuSlice<bf16>, c: inout GpuSlice<f32>, n: Int) {
+    let tile = cuda.tma.load(a, ...)            // CUDA-only calls are allowed here
+    cuda.wgmma(tile, ...)
+}
+
+@Kernel(variantOf = matmul, on = Metal)
+fun matmulApple(a: GpuSlice<bf16>, b: GpuSlice<bf16>, c: inout GpuSlice<f32>, n: Int) {
+    metal.simdgroupMatrixMultiply(...)
+}
+```
+
+  Inside a variant, that backend's intrinsics are in scope; outside one, using them is a compile error, so portable code can never call a CUDA instruction by accident. Every variant is tested against the portable kernel's results.
+- **Custom tensor operations with dispatch.** `@Op` declares a tensor operation once, with its shape rule and its derivative, and registers implementations per backend (a `@Kernel`, a vendor library call, or plain tensor code as the fallback). Layers call the operation; the dispatcher picks the implementation for the tensors' device. This is how `ml` reaches FlashAttention-style fused attention on CUDA, MPSGraph on Apple and the portable kernel elsewhere, and how a user adds their own fused operation, as `torch.library` and custom CUDA extensions do in PyTorch, with no C++ and no separate build:
+
+```kotlin
+@Op
+fun fusedRmsNorm(x: Tensor<bf16>, weight: Tensor<bf16>, eps: f32): Tensor<bf16>
+    = rmsNormReference(x, weight, eps)          // fallback, and the reference in tests
+
+@Op.impl(fusedRmsNorm, on = Cuda) fun rmsNormCuda(...) = rmsNormKernel.launch(...)
+@Op.impl(fusedRmsNorm, on = Metal) fun rmsNormMetal(...) = metal.mpsGraph { ... }
+@Op.grad(fusedRmsNorm) fun rmsNormBack(...) = ...
+```
+
+- **Existing vendor code.** A `.cubin`, `.ptx`, `.hsaco` or `.metallib` loads with `gpu.cuda.Module.load(path)` (and its ROCm and Metal counterparts) and its kernels launch like Dovy ones; CUDA C++ or Metal Shading Language sources compile at build time with the vendor compiler through `[gpu] sources` in `dovy.toml`. Libraries such as FlashAttention, xFormers or Triton-generated kernels are usable this way until Dovy kernels match them.
+- **Builds and tests.** A program built for a target without a backend leaves that backend's variants out. `dovy test --device cuda,metal,cpu` runs the same tests on each device present and compares every variant with the portable result; CI marks the tests of a missing device as skipped, never passed.
+
+**Status.** Planned, roadmap step 5.4, *Backend-specific operations*.
+
 ## 27.8 Automatic differentiation
 
 `@Differentiable` is part of 1.0. The compiler differentiates functions as a source transformation on its intermediate representation, before optimization, so the derivative is optimized together with the original code and runs as compiled code, with no tape interpreter.

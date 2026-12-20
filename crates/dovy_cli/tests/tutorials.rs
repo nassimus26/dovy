@@ -248,6 +248,9 @@ fn href(target: &str, dir: &str) -> String {
             if let Some(stem) = rest.strip_suffix(".md") {
                 return format!("../{}/{stem}.html{anchor}", product.slug);
             }
+            if HAND_WRITTEN.iter().any(|(s, _, href, _)| *s == product.slug && *href == rest) {
+                return format!("../{}/{rest}{anchor}", product.slug);
+            }
         }
     }
     if joined == "SPEC.md" {
@@ -1241,7 +1244,12 @@ fn grouped<'a>(section: &str, pages: &'a [Page]) -> Vec<(String, Vec<&'a Page>)>
     out
 }
 
-fn sidebar(groups: &[(String, Vec<&Page>)], current: Option<&str>) -> String {
+/// Hand-written pages of a section, not generated from Markdown, linked
+/// in its sidebar: (section, the generated page they follow, href, title).
+const HAND_WRITTEN: &[(&str, &str, &str, &str)] =
+    &[("dovy-ai", "getting-started", "gradients-explained.html", "Derivatives explained")];
+
+fn sidebar(section: &str, groups: &[(String, Vec<&Page>)], current: Option<&str>) -> String {
     let mut out = String::new();
     let overview = if current.is_none() { " aria-current=\"page\"" } else { "" };
     out.push_str(&format!("<a class=\"side-home\" href=\"index.html\"{overview}>Overview</a>\n"));
@@ -1250,6 +1258,11 @@ fn sidebar(groups: &[(String, Vec<&Page>)], current: Option<&str>) -> String {
         for p in list {
             let here = if current == Some(p.file.as_str()) { " aria-current=\"page\"" } else { "" };
             out.push_str(&format!("<li><a href=\"{}.html\"{here}>{}</a></li>\n", p.file, esc(&p.title)));
+            for (s, after, href, title) in HAND_WRITTEN {
+                if *s == section && *after == p.file {
+                    out.push_str(&format!("<li><a href=\"{href}\">{}</a></li>\n", esc(title)));
+                }
+            }
         }
         out.push_str("</ul>\n");
     }
@@ -1297,7 +1310,7 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
         let level = level_of(&p.lead);
         let seo = Seo { path: &path, description: &description, kind: "TechArticle", level };
         let lead = format!("<p class=\"hero-lead\">{}</p>\n", inline(&p.lead, dir));
-        let side = format!("{}{more}", sidebar(&groups, Some(&p.file)));
+        let side = format!("{}{more}", sidebar(section, &groups, Some(&p.file)));
         let toc = on_this_page(&p.body);
         let frame = Frame { lead: &lead, side: &side, toc: &toc };
         out.push((format!("{}.html", p.file), page(section, &p.title, &p.body, &pager, &seo, &frame)));
@@ -1346,7 +1359,7 @@ fn site(section: &str, dir: &str, heading: &str, intro: &str) -> Vec<(String, St
     }
     let seo = Seo { path: &path, description: &description, kind: "CollectionPage", level: None };
     let lead = format!("<p class=\"hero-lead\">{intro}</p>\n");
-    let side = format!("{}{more}", sidebar(&groups, None));
+    let side = format!("{}{more}", sidebar(section, &groups, None));
     let toc = on_this_page(&cards);
     let frame = Frame { lead: &lead, side: &side, toc: &toc };
     out.push(("index.html".to_string(), page(section, heading, &cards, "", &seo, &frame)));

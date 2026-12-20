@@ -2,6 +2,14 @@
 
 `@Differentiable` asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program. There is no tape recorded at run time and no graph built by tracing.
 
+> New to derivatives, gradients or backpropagation? [Derivatives and gradients, explained from zero](gradients-explained.html) explains them with no prior mathematics and live charts, then what Dovy does differently from PyTorch.
+
+## In plain words
+
+Training a model means nudging each of its weights in the direction that lowers its error, and the derivative of the error with respect to a weight says which direction that is. Automatic differentiation computes those derivatives exactly from the program itself, by applying the chain rule to each operation.
+
+PyTorch, by default, records every operation in a graph while the model runs and walks that graph backwards afterwards. Dovy's compiler writes the backward function as ordinary code at compile time, before the program runs, and optimizes it with the rest: nothing is recorded at run time and no graph is kept in memory. Reverse mode (`grad`, `valueAndGrad`, `vjp`) gives the derivatives of many parameters from one walk back from a single loss, which is what training needs; forward mode (`jvp`) suits functions with few inputs and many outputs. `wrt` leaves out the gradients you don't need, such as those of frozen layers, and `valueAndStep` updates each weight as soon as its gradient is ready, so the gradients of a large model never all sit in memory at once.
+
 ## The calls
 
 | Call (`math.diff`) | Gives |
