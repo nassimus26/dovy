@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The kernels of `@Fused` functions (chapters 27.6 and 21.8): each
+// function's `linalg` lowering, from `hir.fusedKernels`, compiled by
+// `mlir-opt`, `mlir-translate` and clang into an object the build links.
+// Without MLIR's tools, or when building for another machine, a stub
+// object says the kernel is missing and the function runs its loop
+// written in Dovy, which gives the same results. It follows
+// crates/dovy_cli/src/fused.rs.
+
+import fs
+import os
+import hir.{fusedKernels}
+import syntax.{parse, parseSnippet, Tree}
+
+// MLIR's lowering, from `linalg` on buffers to the LLVM dialect. The
+// kernels call the C library's math functions, as the prelude does.
+const FUSED_PASSES: List<String> = [
+    "--convert-linalg-to-loops",
+    "--lower-affine",
+    "--convert-scf-to-cf",
+    "--arith-expand",
+    "--convert-arith-to-llvm",
+    "--finalize-memref-to-llvm",
+    "--convert-func-to-llvm",
+    "--convert-cf-to-llvm",
+    "--reconcile-unrealized-casts",
+]
+
+// `mlir-opt` and `mlir-translate` in `dir`, when both are there.
+fun fusedPair(dir: String): (String, String)? {
+    let (o, t) = (joinPath(dir, "mlir-opt"), joinPath(dir, "mlir-translate"))
+    return if isFile(o) and isFile(t) then (o, t) else null
+}
+
+// A path with its symbolic links followed.
+fun fusedFollowed(path: String): String {
+    var p = path
+    for _ in 0..<16 {
+        let to = fs.readLink(p).ok() ?? return p
+        p = if to.startsWith("/") then to else joinPath(fusedParent(p), to)
+    }
+    return p
+}
+
+fun fusedParent(path: String): String {
+    var cut = -1
+    for i in 0..<path.byteCount {
+        if path.byteAt(i) == 0x2F {
+            cut = i
+        }
+    }
+    return if cut > 0 then path.__slice(0, cut) else "/"
+}
+
+// `mlir-opt` and `mlir-translate`: from `DOVY_MLIR` (their directory),
+// the toolchain component or `PATH`, or beside clang.
+fun fusedTools(): (String, String)? {
+    let named = os.env("DOVY_MLIR")
+    if named != null {
+        return fusedPair(named)
+    }
+    let o = llvmTool("mlir-opt")
+    let t = llvmTool("mlir-translate")
+    if o != null and t != null {
+        return (o, t)
+    }
+    let c = llvmTool("clang") ?? return null
+    return fusedPair(fusedParent(fusedFollowed(c)))
+}
+
+fun fusedRun(program: String, args: List<String>, what: String): Result<Unit, String> {
+    let done = match os.run(program, args) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run $what: ${e.message}")
+    }
+    if not done.success {
+        return Err("$what failed:\n${done.stderr.trimEnd()}")
+    }
+    return Ok(Unit)
+}
+
+fun fusedWrite(path: String, text: String): Result<Unit, String> = match fs.writeText(path, text) {
+    Ok(_) -> Ok(Unit)
+    Err(e) -> Err("cannot write $path: ${e.message}")
+}
+
+// Compiles the kernels of the unit's `@Fused` functions: the objects to
+// link.
+pub fun fusedObjects(unit: BuildUnit): Result<List<String>, String> {
+    var trees: List<Tree> = []
+    for i in 0..<unit.files.count {
+        let f = unit.files[i]
+        if f.generated or not f.text.contains("@Fused") {
+            continue
+        }
+        let text = scanText(unit, i)
+        trees.add(if f.script then parseSnippet(text) else parse(text))
+    }
+    let kernels = fusedKernels(trees)
+    var objects: List<String> = []
+    if kernels.isEmpty {
+        return Ok(objects)
+    }
+    let dir = joinPath(unit.outDir, "mlir")
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else -> {}
+    }
+    let tc = toolchainFor(unit.target)?
+    let cc = llvmTool("clang") ?? "clang"
+    // Windows code is position-independent without it, and clang refuses
+    // it for MSVC targets.
+    let pic: List<String> = if unit.target.contains("windows") then [] else ["-fPIC"]
+    let tools = if not tc.cross and os.env("DOVY_NO_MLIR") == null then fusedTools() else null
+    for k in kernels {
+        let base = joinPath(dir, k.symbol)
+        fusedWrite("$base.tensor.mlir", k.tensor)?
+        let object = "$base.o"
+        if tools != null {
+            let (opt, translate) = tools
+            fusedWrite("$base.mlir", k.linalg)?
+            var args = ["$base.mlir"]
+            args.addAll(FUSED_PASSES)
+            args.addAll(["-o", "$base.llvm.mlir"])
+            fusedRun(opt, args, "mlir-opt")?
+            fusedRun(translate, ["--mlir-to-llvmir", "$base.llvm.mlir", "-o", "$base.ll"], "mlir-translate")?
+            // Contraction to fused multiply-adds is off, as in Dovy's own
+            // code (25), so the kernel rounds as the loop does.
+            var ccArgs = ["-O3", "-ffp-contract=off", "-Wno-override-module", "-c", "$base.ll", "-o", object]
+            ccArgs.addAll(pic)
+            fusedRun(cc, ccArgs, "clang")?
+        } else {
+            let s = k.symbol
+            fusedWrite("$base.c", "/* No MLIR tools: the @Fused function runs its loop. */\nlong ${s}_ready(void) { return 0; }\nvoid ${s}_kernel(void) {}\n")?
+            var args = tc.targetFlags()
+            args.addAll(["-O2", "-c", "$base.c", "-o", object])
+            args.addAll(pic)
+            fusedRun(cc, args, "clang")?
+        }
+        objects.add(object)
+    }
+    return Ok(objects)
+}
