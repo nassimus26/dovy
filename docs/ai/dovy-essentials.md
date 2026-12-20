@@ -166,7 +166,7 @@ Err(BadPort(text=http))
 
 - `"$name"` and `"${expr}"` interpolate; `"""..."""` is multi-line with its indentation removed; `r"..."` is raw.
 - Strings are UTF-8 and have no integer index. Use `byteCount`, `charCount()`, `chars()`, `split`, `trim`, `upper`, `lower`, `contains`, `startsWith`, `replace`, `toInt()` (which gives `Int?`).
-- A `Char`'s Unicode properties are properties, not methods: `c.isLetter`, `c.isNumeric`, `c.isAlphanumeric`, `c.isUpperCase`, `c.generalCategory` (`"Lu"`), `c.combiningClass`; `c.isDigit` is ASCII only. `Regex` takes `\p{L}`, `\p{N}`, `\p{Lu}` and `\P{L}`.
+- A `Char`'s Unicode properties are properties, not methods: `c.isLetter`, `c.isNumeric`, `c.isAlphanumeric`, `c.isUpperCase`, `c.generalCategory` (`"Lu"`), `c.combiningClass`; `c.isDigit` is ASCII only. `Regex` takes `\p{L}`, `\p{N}`, `\p{Lu}` and `\P{L}`, look-ahead `(?=...)`/`(?!...)` and fixed-width look-behind `(?<=...)`/`(?<!...)`; share a pattern as `lazy let WORD = Regex(r"\w+")` (one `Regex` serves every fiber), not as a `const`.
 - `s.byteAt(i)` reads one UTF-8 byte as a `u8` without copying (`s.bytes()` copies the whole string). `s.indexOfAny(",;")` finds the first of several characters, `Bytes.indexOf(byte)` and `indexOfAny(set)` search bytes, all sixteen bytes at a time. `a.editDistance(b)` is the Levenshtein distance, bit-parallel on short ASCII strings. A hand-written two-row Wagner-Fischer function over bytes is recognised and run bit-parallel; `@AsWritten` keeps it as written.
 
 ## Control flow and lambdas
@@ -177,6 +177,7 @@ Err(BadPort(text=http))
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
 - A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`, and so are `print` and the conversions where the parameter type is known: `xs.forEach(print)`, `xs.map(f64)`.
+- A type has one constructor, so other ways to build one are named: `List.generate(n) { i -> ... }`, `Set.of(xs)` or `xs.toSet()`, `set.toList()`; `s.chars().indexed()` and `s.chars().take(n)` read characters with positions. An `assert` message follows a comma: `assert n > 0, "n is $n"`.
 - `1..5`, `0..<n`, `2..` are `Range<Int>` values too: `for i in r`, `x in r`, `(0..<100).step(10)`, `r.toList()`; `'a'..'z'` iterates characters.
 - `type Headers = Map<String, List<String>>` (and `type Pair<T> = (T, T)`) names a type; `Headers()` makes one. For a distinct type use a one-field `value`.
 - `x ??= v` sets `x` only when it is null; `cache[key] ??= compute(key)` adds an absent map key.

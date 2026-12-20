@@ -164,6 +164,30 @@ fn packages_are_directories_and_imports_name_their_declarations() {
     assert!(!stderr(&run).contains("warning"), "{}", stderr(&run));
 }
 
+/// A directory under `src/` named unlike a package is data when it holds
+/// no Dovy source (chapter 12.1), and an error when it does.
+#[test]
+fn data_directories_need_no_package_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write_tree(
+        root,
+        &[
+            ("dovy.toml", "[package]\nname = \"words\"\n"),
+            ("src/main.dovy", "fun main() {\n    print(\"ok\")\n}\n"),
+            ("src/EN/strings.txt", "hello\n"),
+            ("src/Data Files/deep/more.txt", "x\n"),
+        ],
+    );
+    let run = dovy(root, &["run"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(stdout(&run), "ok\n");
+    write_tree(root, &[("src/EN/greet.dovy", "pub fun hi(): String = \"hi\"\n")]);
+    let run = dovy(root, &["run"]);
+    assert!(!run.status.success());
+    assert!(stderr(&run).contains("cannot be a package"), "{}", stderr(&run));
+}
+
 #[test]
 fn packages_see_only_what_others_export() {
     let tmp = tempfile::tempdir().unwrap();
