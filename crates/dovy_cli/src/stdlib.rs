@@ -81,6 +81,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("compress.brotli", "compress/brotli/brotli.dovy", include_str!("../../../std/compress/brotli/brotli.dovy")),
     ("compress.brotli", "compress/brotli/encode.dovy", include_str!("../../../std/compress/brotli/encode.dovy")),
     ("compress.brotli", "compress/brotli/tables.dovy", include_str!("../../../std/compress/brotli/tables.dovy")),
+    ("compress.zip", "compress/zip/zip.dovy", include_str!("../../../std/compress/zip/zip.dovy")),
     ("image", "image/image.dovy", include_str!("../../../std/image/image.dovy")),
     ("image", "image/png.dovy", include_str!("../../../std/image/png.dovy")),
     ("image", "image/jpeg.dovy", include_str!("../../../std/image/jpeg.dovy")),

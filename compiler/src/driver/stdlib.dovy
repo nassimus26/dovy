@@ -67,6 +67,7 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("compress.brotli", "compress/brotli/brotli.dovy"),
     StdFile("compress.brotli", "compress/brotli/encode.dovy"),
     StdFile("compress.brotli", "compress/brotli/tables.dovy"),
+    StdFile("compress.zip", "compress/zip/zip.dovy"),
     StdFile("image", "image/image.dovy"),
     StdFile("image", "image/png.dovy"),
     StdFile("image", "image/jpeg.dovy"),

@@ -30,7 +30,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `cluster` | Nodes, membership, `Remote<T>`, remote tasks and channels, placement, sharded objects, `Replicated`, leases and leaders (`cluster.consensus`), distributed datasets, the simulated cluster for tests; [chapter 29](29-distributed-execution.md) |
 | `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11) |
 | `encoding` | Base64, hex, URL, Dovy's binary format (`encoding.binary`, 29.3), ASN.1 DER (`encoding.der`) |
-| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
+| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`), zip archives read and written (`compress.zip`, [17.13](#1713-archives)) |
 | `archive` | tar archives read, written and unpacked in memory and onto disk, with no external program ([17.13](#1713-archives)) |
 | `image`, `audio`, `video` | PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg ([17.14](#1714-images-sound-and-video)) |
 | `log` | Structured logging with levels and context |
@@ -800,6 +800,43 @@ The whole archive is in memory, twice with its unpacked files while they are wri
 
 
 ## 17.14 Images, sound and video
+### Zip archives
+
+`compress.zip` reads zip archives from memory or from a file and writes them in memory. A reader over a file reads the central directory when it opens and each entry when it is asked for, so an archive larger than memory is read one entry at a time.
+
+```kotlin dovy preview
+import compress.zip.{ZipReader, unzip, unpackZip, writeZip}
+import fs
+
+fun load(): Result<Unit> {
+    let zip = ZipReader.open("dataset.zip")?
+    for e in zip.entries {
+        if e.name.endsWith(".csv") {
+            let rows = zip.read(e)?          // decompressed, size and CRC-32 checked
+            print("${e.name}: ${rows.count} bytes")
+        }
+    }
+    let small = unzip(fs.readBytes("labels.zip")?)?  // Map<String, Bytes>
+    unpackZip(fs.readBytes("model.zip")?, "model")?
+    fs.writeBytes("out.zip", writeZip([("notes/", Bytes.empty()), ("notes/a.txt", "hello".bytes())]))?
+    return Ok(())
+}
+```
+
+| Function | What it does |
+|---|---|
+| `ZipReader.of(bytes)`, `ZipReader.open(path)` | The archive's `entries`, read from its central directory |
+| `reader.read(entry)`, `reader.readFile(name)`, `reader.find(name)` | An entry's contents, decompressed and checked against its size and CRC-32 |
+| `unzip(bytes)` | Every file of a small archive, by name |
+| `unpackZip(bytes, dest, strip = 0)` | The entries written under `dest` with the rules of `archive.unpack`: nothing outside `dest`, no link leading out, permission bits kept |
+| `writeZip(files, modified)` | An archive of names and contents; each file deflated, or stored when that is not smaller |
+
+A `ZipEntry` has its `name`, `size`, `compressedSize`, `method`, `crc32`, `modified` (seconds since 1970), Unix `mode`, and `isDirectory`, `isLink` and `encrypted`.
+
+**What is read.** Stored, DEFLATE and Zstandard (method 93) entries; Zip64 archives (sizes and offsets past 4 GiB, more than 65,535 entries); data descriptors; UTF-8 names, and CP437 names read as Latin-1; Unix permission bits and symbolic links. Encrypted entries and other methods (bzip2, LZMA, XZ) are refused with a `CompressError` naming them.
+
+*Status: implemented in Dovy (`std/compress/zip/zip.dovy`). Tested by `run/zip_archives.dovy` (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter. Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*
+
 
 Three packages read what models are trained on, written in Dovy with no system library: `image` and `audio` decode and encode the files themselves, and `video` drives the `ffmpeg` and `ffprobe` programs.
 
