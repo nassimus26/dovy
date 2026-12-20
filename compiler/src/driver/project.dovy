@@ -94,6 +94,8 @@ pub class BuildUnit(pub name: String) {
     pub var embedSbom: Bool = false
     // `[profile.release] size-budget`, in bytes (chapter 23.7).
     pub var sizeBudget: Int? = null
+    // `--offline`: Go modules come from Go's module cache only (15.11).
+    pub var offline: Bool = false
 
     // Whether the unit is built into a program, not a C library or a
     // Python module.
@@ -326,6 +328,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
             unit.outDir = joinPath(unit.outDir, targetNameOf(how.triple))
         }
         unit.target = how.triple
+        unit.offline = how.offline
         // A single file has exactly the features the command line names.
         unit.features = askedFeatures().names
         let file = SourceFile(absolute(path), text, "")
@@ -421,6 +424,7 @@ pub fun loadUnit(path: String, std: String, dev: Bool, how: Fetching = Fetching(
     let host = targetNameOf(how.triple)
     let python = pyEnvironment(root, graph, how.offline, how.update, host)?
     unit.pythonHome = pinnedPython(root, graph, how.offline, null, host)?
+    unit.offline = how.offline
     if unit.pythonModule {
         addPythonExtension(unit)?
     }

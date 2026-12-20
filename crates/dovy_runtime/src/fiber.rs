@@ -829,6 +829,10 @@ pub struct Worker {
     /// nanoseconds: doubled when a spin found work, halved when it did
     /// not ([`spin`]).
     spin_nanos: u64,
+    /// The time of this carrier's spins to a burst's end that ended with a
+    /// new task, and of the others, in nanoseconds, decaying ([`spin`]).
+    burst_found: u64,
+    burst_missed: u64,
 }
 
 /// A deterministic simulation (chapter 19.9): a carrier of its own whose
@@ -939,6 +943,10 @@ static mut NEXT_TIMER: u64 = 1;
 static mut IO_PENDING: usize = 0;
 /// Fibers waiting for a descriptor (see [`wait_fd`]).
 static mut FD_WAITING: usize = 0;
+/// Sources outside Dovy that may still make a fiber ready: the goroutines
+/// that move values between Go channels and Dovy channels (chapter
+/// 15.11). While there are any, an idle pool is no deadlock.
+static mut EXTERNAL: usize = 0;
 /// The queue of blocking calls, oldest first.
 static mut IO_HEAD: *mut Job = null_mut();
 static mut IO_TAIL: *mut Job = null_mut();
@@ -971,6 +979,19 @@ const TICK: u64 = 2_000_000;
 /// program's output or a wait for it holds its thread for as long as the
 /// program takes, and each of those needs one.
 const IO_MAX: usize = 1024;
+
+/// One more (`delta` 1) or one less (-1) source outside Dovy that may make
+/// a fiber ready, such as a goroutine that calls into Dovy to send on a
+/// channel (`std/golang`, chapter 15.11).
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_external(delta: i64) {
+    lock();
+    // SAFETY: `EXTERNAL` changes only with `LOCK` held.
+    unsafe {
+        EXTERNAL = (EXTERNAL as i64 + delta).max(0) as usize;
+    }
+    unlock();
+}
 
 /// Set up the main thread as the first worker. Called before `main`.
 pub fn init() {
@@ -1149,6 +1170,8 @@ unsafe fn new_worker(w: *mut Worker) {
             sim: null_mut(),
             next_pinned: null_mut(),
             spin_nanos: SPIN_NANOS,
+            burst_found: BURST_CREDIT,
+            burst_missed: 0,
         });
         (*w).base.worker = w;
         (*w).current = &raw mut (*w).base;
@@ -2332,7 +2355,7 @@ fn park_locked() {
             (*w).idle = true;
             qunlock(w);
             RUNNING -= 1;
-            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 && FD_WAITING == 0 && !LIBRARY {
+            if RUNNING == 0 && SLEEPING == 0 && TIMERS == 0 && IO_PENDING == 0 && FD_WAITING == 0 && EXTERNAL == 0 && !LIBRARY {
                 unlock();
                 crate::fail_plain(b"deadlock: every fiber is waiting, and nothing can wake one");
             }
@@ -2457,8 +2480,31 @@ static BURST_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// How long carriers stay awake after a task was started, in nanoseconds.
 const BURST_NANOS: u64 = 1_000_000;
 
+/// How fast the times of burst spins that ended with a new task and of
+/// the others decay ([`spin`]): by 1/`BURST_DECAY` at each burst spin.
+const BURST_DECAY: u64 = 64;
+
+/// The time of burst spins ending with a new task that a carrier starts
+/// with, in nanoseconds: a few misses at first do not stop it spinning in
+/// bursts.
+const BURST_CREDIT: u64 = 4 * BURST_NANOS;
+
+/// While a carrier's burst spins do not pay, each of its spins in a burst
+/// takes 1/`BURST_RETRY` off the time they missed: it tries again after
+/// some hundreds of spins.
+const BURST_RETRY: u64 = 256;
+
 /// Carriers looking for work without `LOCK` right now ([`spin`]).
 static SPINNING: AtomicUsize = AtomicUsize::new(0);
+
+/// How often a spinning carrier looks at the sockets, in nanoseconds:
+/// each look is a system call, and spinning carriers that made one every
+/// few hundred nanoseconds spent most of their spin in the kernel (a
+/// 3-node Dovy-Stream cluster made 780,000 a second).
+const SPIN_POLL_NANOS: u64 = 5_000;
+
+/// A spinning carrier is looking at the sockets: the others need not.
+static SPIN_POLLING: AtomicBool = AtomicBool::new(false);
 
 /// Look for work without `LOCK` for a short while before sleeping: a fiber
 /// woken on another carrier (a channel hand-off) usually is, within
@@ -2472,6 +2518,24 @@ static SPINNING: AtomicUsize = AtomicUsize::new(0);
 /// after a spin that found work and halving (down to `SPIN_MIN_NANOS`)
 /// after one that found none. A carrier that may not spin goes straight
 /// to sleep; whoever makes a fiber ready wakes it as before.
+///
+/// In a burst of tasks ([`BURST_UNTIL`]) any idle carrier may spin, to
+/// the burst's end, while such spins pay: while they end with a new task
+/// to run, which is what they are for. Numeric code that starts tasks
+/// round after round finds the next round's tasks in most of them, and
+/// keeps every carrier looking through the gaps between rounds (in the
+/// language model of `bench/ai`, two thirds of the time of burst spins
+/// ended with a new task). A server that starts a task for each request, all
+/// the time, is in a burst all the time, and its carriers spun to the
+/// burst's end to find nothing, or a fiber woken by another (which a
+/// short spin finds as well): 90% of that time, half of a Dovy-Stream
+/// node's processor time. So each carrier keeps the time of its burst
+/// spins that ended with a new task and of the others, both decaying
+/// ([`Worker::burst_found`], [`Worker::burst_missed`]), and spins to a
+/// burst's end only while the second is no more than the first; otherwise
+/// it spins in a burst as it does outside one, and each such spin makes
+/// the time missed decay a little, so that the carrier tries again now
+/// and then.
 fn spin(w: *mut Worker) {
     // SAFETY: `LOCK` is held, which guards `RUNNING`; only this thread
     // touches its worker's `spin_nanos`.
@@ -2479,47 +2543,77 @@ fn spin(w: *mut Worker) {
         let running = RUNNING;
         let spinning = SPINNING.load(Ordering::Relaxed);
         let burst = BURST_UNTIL.load(Ordering::Relaxed);
-        let in_burst = (*w).sim.is_null() && !(*w).pinned && sys::now() < burst;
-        if spinning * 2 >= running.max(1) && !in_burst {
+        let start = sys::now();
+        let in_burst = (*w).sim.is_null() && !(*w).pinned && start < burst;
+        let bursting = in_burst && (*w).burst_missed <= (*w).burst_found;
+        if spinning * 2 >= running.max(1) && !bursting {
             stats::count(Stat::SpinSkipped);
             return;
         }
         SPINNING.fetch_add(1, Ordering::Relaxed);
         stats::count(Stat::Spin);
-        let budget = (*w).spin_nanos;
+        let own = (*w).spin_nanos;
+        let budget = if bursting { own.max(burst - start) } else { own };
         unlock();
-        let burst_left = if in_burst { burst.saturating_sub(sys::now()) } else { 0 };
-        let start = sys::now();
         let mut found = false;
+        let mut found_task = false;
+        let mut polled = start;
         'spin: loop {
             for _ in 0..64 {
                 // Racy reads of the queues, only as a hint: what is found
                 // is taken under `LOCK`.
-                if !core::ptr::read_volatile(&raw const (*w).ready_head).is_null()
-                    || (in_burst && NEW_TASKS.load(Ordering::Relaxed) > 0)
-                {
+                if !core::ptr::read_volatile(&raw const (*w).ready_head).is_null() {
                     found = true;
+                    break 'spin;
+                }
+                if in_burst && NEW_TASKS.load(Ordering::Relaxed) > 0 {
+                    found = true;
+                    found_task = true;
                     break 'spin;
                 }
                 core::hint::spin_loop();
             }
+            let now = sys::now();
             // Sockets that became ready: their fibers run here, with no
             // hand-off through the poller thread and no wake-up of a
             // sleeping carrier.
             #[cfg(any(target_os = "linux", target_os = "android"))]
-            if POLLER >= 0 && (*w).sim.is_null() && !(*w).pinned {
+            if POLLER >= 0
+                && (*w).sim.is_null()
+                && !(*w).pinned
+                && now.saturating_sub(polled) >= SPIN_POLL_NANOS
+                && !SPIN_POLLING.swap(true, Ordering::Acquire)
+            {
+                polled = now;
+                stats::count(Stat::SpinPoll);
                 let mut events = [(0usize, false, false); 64];
                 let n = crate::net::poll::wait_now(POLLER, &mut events);
+                SPIN_POLLING.store(false, Ordering::Release);
                 if n > 0 {
                     deliver_to(&events[..n], w);
                 }
             }
-            if sys::now().saturating_sub(start) > budget.max(burst_left) {
+            if now.saturating_sub(start) > budget {
                 break;
             }
         }
         SPINNING.fetch_sub(1, Ordering::Relaxed);
-        (*w).spin_nanos = if found { (budget * 2).min(SPIN_NANOS) } else { (budget / 2).max(SPIN_MIN_NANOS) };
+        if !found {
+            stats::waited(Stat::SpinMissed, start);
+        }
+        (*w).spin_nanos = if found { (own * 2).min(SPIN_NANOS) } else { (own / 2).max(SPIN_MIN_NANOS) };
+        if bursting {
+            let spent = sys::now().saturating_sub(start);
+            if found_task {
+                (*w).burst_found += spent;
+            } else {
+                (*w).burst_missed += spent;
+            }
+            (*w).burst_found -= (*w).burst_found / BURST_DECAY;
+            (*w).burst_missed -= (*w).burst_missed / BURST_DECAY;
+        } else if in_burst {
+            (*w).burst_missed -= (*w).burst_missed / BURST_RETRY;
+        }
         lock();
     }
 }

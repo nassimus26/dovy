@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ml.cluster.DataParallel` (29.10) with `SyncBatchNorm2d` and rows the
+// workers load themselves. The batch normalization's statistics are the
+// whole batch's, so every step, and the running statistics, match one
+// model with `BatchNorm2d` trained on the whole batch. A node is lost
+// between the shares and the reduce-scatter, another between the
+// reduce-scatter and the all-gather: each step is taken again on the
+// nodes left and still matches.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml
+import ml.{Layer, Loss, Sequential, Linear, ReLU, Conv2d, BatchNorm2d, Flatten, SGD, mse, WorkerResult}
+import ml.cluster.{DataParallel, Job, Rows, SyncBatchNorm2d, runJob}
+
+fun makeNet(): any Layer = Sequential([Conv2d(1, 2, 3, seed = 1), SyncBatchNorm2d(2), ReLU(), Flatten(), Linear(32, 1, seed = 2)])
+
+fun plainNet(): any Layer = Sequential([Conv2d(1, 2, 3, seed = 1), BatchNorm2d(2), ReLU(), Flatten(), Linear(32, 1, seed = 2)])
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+// Batch `batch` of the data set, the same on every node.
+fun inputs(batch: Int): Tensor<f32> = randn<f32>([12, 1, 6, 6], seed = 10 + batch)
+
+fun targets(x: Tensor<f32>): Tensor<f32> = x.sum(3).sum(2).map({ v -> v * f32(0.1) })
+
+// On a worker: its rows of a batch.
+fun load(r: Rows): (Tensor<f32>, Tensor<f32>) {
+    let x = inputs(r.batch)
+    let y = targets(x)
+    return (x.slice(0, r.from, r.to).contiguous(), y.slice(0, r.from, r.to).contiguous())
+}
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun close(a: f32, b: f32): Bool = a - b < f32(0.0001) and b - a < f32(0.0001)
+
+fun gap(a: Tensor<f32>, b: Tensor<f32>): f32 {
+    let xs = a.toList()
+    let ys = b.toList()
+    var most = f32(0)
+    for i in 0..<xs.count {
+        let d = if xs[i] > ys[i] { xs[i] - ys[i] } else { ys[i] - xs[i] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 4).ok() ?? fail("start")
+    waitFor(sim, 4)
+    let main = sim.at(0) ?? fail("main")
+
+    let net = makeNet()
+    let trainer = DataParallel(main, net, SGD(net.parameters(), rate = f32(0.05), momentum = f32(0.9)))
+    let sent = makeNet()
+    let sender = DataParallel(main, sent, SGD(sent.parameters(), rate = f32(0.05), momentum = f32(0.9)))
+    let alone = plainNet()
+    let single = SGD(alone.parameters(), rate = f32(0.05), momentum = f32(0.9))
+    trainer.onPhase = { phase, step ->
+        if phase == "reduce" and step == 2 {
+            sim.crash(3)
+        }
+        if phase == "apply" and step == 4 {
+            sim.crash(2)
+        }
+    }
+    var same = true
+    var sentSame = true
+    var counts: List<Int> = []
+    var retried: List<Int> = []
+    var first = f32(0)
+    var last = f32(0)
+    for step in 0..<7 {
+        let loss = trainer.stepLoaded(step, 12) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf, data = load) } }.ok() ?? fail("step ${step}")
+        counts.add(trainer.lastWorkers.count)
+        retried.add(trainer.lastRetried)
+        let x = inputs(step)
+        let y = targets(x)
+        let l = mse(alone.forward(x), y)
+        alone.backward(l.grad)
+        single.step()
+        same = same and close(loss, l.value)
+        if step < 2 {
+            let other = sender.step(x, y) { node, job -> main.run(node) { runJob(makeNet(), job, lossOf) } }.ok() ?? fail("sent ${step}")
+            sentSame = sentSame and other == loss
+        }
+        if step == 0 {
+            first = loss
+        }
+        last = loss
+    }
+    print("same as one model with BatchNorm2d on the whole batch: ${same}")
+    print("rows loaded by the workers, same as rows sent: ${sentSame}")
+    print("learns: ${last < first}")
+    print("workers by step: ${counts}")
+    print("steps taken again: ${retried.map { if it > 0 { 1 } else { 0 } }}")
+    print("nodes keeping the run: ${trainer.holders.count}")
+    trainer.pull().ok() ?? fail("pull")
+    var stats = true
+    let ours = ml.stateTensorsOf(net)
+    let theirs = ml.stateTensorsOf(alone)
+    for i in 0..<ours.count {
+        stats = stats and ours[i].0 == theirs[i].0 and gap(ours[i].1, theirs[i].1) < f32(0.001)
+    }
+    print("same parameters and running statistics: ${stats}")
+    sim.close()
+}

@@ -52,7 +52,7 @@ import (
 )
 
 // Changing what is generated changes this, which makes every bridge stale.
-const generatorVersion = "dovy-gobridge 1"
+const generatorVersion = "dovy-gobridge 2"
 
 type listed struct {
 	ImportPath string
@@ -125,7 +125,7 @@ func main() {
 		g.targets = append(g.targets, &target{path: t[0], dovy: t[1], pkg: tp, docs: docsOf(p)})
 		g.bound[t[0]] = t[1]
 	}
-	files := map[string]string{"dovyrt.go": runtimeGo}
+	files := map[string]string{"dovyrt.go": runtimeGo, "dovycb.go": callbackGo}
 	for i, t := range g.targets {
 		goText, dovyText := g.generate(i, t)
 		files[fmt.Sprintf("bind_%d.go", i)] = goText
@@ -278,6 +278,9 @@ const (
 	kHandles             // []T of handles
 	kHandle              // a Go value Dovy holds by a handle
 	kMap                 // map[K]V of scalars or strings
+	kFunc                // a Go func parameter: a Dovy function Go calls
+	kChan                // a directional Go channel: a Dovy `Channel<T>`
+	kUnit                // struct{}, as the element of a channel
 )
 
 type conv struct {
@@ -301,6 +304,16 @@ type conv struct {
 	// Lists and maps: their elements.
 	elem *conv
 	key  *conv
+	// A []byte parameter: `inout Bytes`, so that what Go writes into the
+	// slice reaches the caller's bytes.
+	inout bool
+	// Funcs: the parameters and results of the Go function type, and
+	// whether its last result is an error.
+	fparams  []*conv
+	fresults []*conv
+	ferr     bool
+	// Channels: whether Go sends on it (Dovy receives), else Go receives.
+	goSends bool
 }
 
 func (g *gen) qual(p *types.Package) string {
@@ -459,6 +472,116 @@ func optional(t string, nullable bool) string {
 		return t + "?"
 	}
 	return t
+}
+
+// How a parameter of type `t` crosses: as `conv` does, except that a
+// []byte is `inout Bytes`, a func is a Dovy function and a directional
+// channel a Dovy channel.
+func (g *gen) paramConv(t types.Type, variadic bool) (*conv, string) {
+	if !variadic {
+		if c := g.funcConv(t); c != nil {
+			return c, ""
+		}
+		if ch, ok := t.Underlying().(*types.Chan); ok && ch.Dir() != types.SendRecv {
+			if c := g.chanConv(t, ch, ch.Dir() == types.SendOnly); c != nil {
+				return c, ""
+			}
+		}
+	}
+	c, why := g.conv(t)
+	if why == "" && c.k == kBytes && !variadic {
+		cp := *c
+		cp.inout = true
+		return &cp, ""
+	}
+	return c, why
+}
+
+// How a result of type `t` crosses: as `conv` does, except that a
+// directional channel is a Dovy channel.
+func (g *gen) resultConv(t types.Type) (*conv, string) {
+	if ch, ok := t.Underlying().(*types.Chan); ok && ch.Dir() != types.SendRecv {
+		if c := g.chanConv(t, ch, ch.Dir() == types.RecvOnly); c != nil {
+			return c, ""
+		}
+	}
+	return g.conv(t)
+}
+
+// What may cross into and out of a Dovy function Go calls, or move on a
+// channel: numbers, Bool, Char, String, Bytes and handles.
+func simple(c *conv) bool {
+	return c != nil && (c.k == kScalar || c.k == kString || c.k == kBytes || c.k == kHandle)
+}
+
+// A Go func type as a Dovy function type, or nil when it does not cross:
+// a generic or variadic one, or one whose parameters or results are not
+// simple. The Dovy function is `shared`: Go may call it from any goroutine.
+func (g *gen) funcConv(t types.Type) *conv {
+	sig, ok := t.Underlying().(*types.Signature)
+	if !ok || sig.TypeParams().Len() > 0 || sig.Variadic() {
+		return nil
+	}
+	c := &conv{k: kFunc, gotype: g.goType(t)}
+	var ps []string
+	for i := 0; i < sig.Params().Len(); i++ {
+		pc, why := g.conv(sig.Params().At(i).Type())
+		if why != "" || !simple(pc) {
+			return nil
+		}
+		c.fparams = append(c.fparams, pc)
+		ps = append(ps, pc.dovy)
+	}
+	rs := sig.Results()
+	for i := 0; i < rs.Len(); i++ {
+		rt := rs.At(i).Type()
+		if i == rs.Len()-1 && isError(rt) {
+			c.ferr = true
+			continue
+		}
+		rc, why := g.conv(rt)
+		if why != "" || !simple(rc) {
+			return nil
+		}
+		c.fresults = append(c.fresults, rc)
+	}
+	if len(c.fresults) > 4 {
+		return nil
+	}
+	ret := "Unit"
+	switch len(c.fresults) {
+	case 0:
+	case 1:
+		ret = c.fresults[0].dovy
+	default:
+		var ts []string
+		for _, r := range c.fresults {
+			ts = append(ts, r.dovy)
+		}
+		ret = "(" + strings.Join(ts, ", ") + ")"
+	}
+	if c.ferr {
+		ret = "Result<" + ret + ", golang.GoError>"
+	}
+	c.dovy = "shared (" + strings.Join(ps, ", ") + ") -> " + ret
+	return c
+}
+
+// A directional channel as a Dovy `Channel<T>`, or nil when its elements
+// cannot be shared between fibers: numbers, Bool, Char, String, Bytes and
+// struct{} (Unit) can.
+func (g *gen) chanConv(t types.Type, ch *types.Chan, goSends bool) *conv {
+	var e *conv
+	if st, ok := ch.Elem().Underlying().(*types.Struct); ok && st.NumFields() == 0 {
+		e = &conv{k: kUnit, gotype: g.goType(ch.Elem()), dovy: "Unit"}
+	} else {
+		ec, why := g.conv(ch.Elem())
+		if why != "" || !(ec.k == kScalar || ec.k == kString || ec.k == kBytes) {
+			return nil
+		}
+		e = ec
+	}
+	return &conv{k: kChan, gotype: g.goType(t), dovy: "Channel<" + e.dovy + ">", elem: e, goSends: goSends}
 }
 
 // ------------------------------------------------------------ generation
@@ -774,7 +897,7 @@ func (g *gen) function(o *types.Func, recv *conv, dovyName string) (*fn, string)
 			f.params = append(f.params, param{ctx: true})
 			continue
 		}
-		c, why := g.conv(pt)
+		c, why := g.paramConv(pt, variadic)
 		if why != "" {
 			return nil, "parameter `" + v.Name() + "`: " + why
 		}
@@ -798,7 +921,7 @@ func (g *gen) function(o *types.Func, recv *conv, dovyName string) (*fn, string)
 			f.err = true
 			continue
 		}
-		c, why := g.conv(rt)
+		c, why := g.resultConv(rt)
 		if why != "" {
 			return nil, "result: " + why
 		}
@@ -836,8 +959,117 @@ func cParams(p param) []string {
 		return []string{n + "_p *C.int64_t", n + "_n C.int64_t"}
 	case kMap:
 		return []string{n + "_k *C.int64_t", n + "_v *C.int64_t", n + "_n C.int64_t"}
+	case kChan:
+		return []string{n + " C.int64_t", n + "_cap C.int64_t"}
 	}
 	return []string{n + " C.int64_t"}
+}
+
+// Go statements before the call for parameter `p`, the argument, and Go
+// statements after it.
+func (g *gen) goParam(p param) (string, string, string) {
+	n := p.name
+	switch {
+	case p.c.k == kBytes && p.c.inout:
+		// Go gets a copy it may keep; what it wrote by the end of the
+		// call is copied back into the caller's bytes.
+		return fmt.Sprintf("\tb_%s := %s(dovyBytes(%s_p, %s_n))\n", n, p.c.gotype, n, n), "b_" + n,
+			fmt.Sprintf("\tdovyBytesBack(%s_p, %s_n, b_%s)\n", n, n, n)
+	case p.c.k == kFunc:
+		return fmt.Sprintf("\tf_%s := %s\n", n, goFunc(p.c, "int64("+n+")")), "f_" + n, ""
+	case p.c.k == kChan && p.c.goSends:
+		return fmt.Sprintf("\tc_%s := make(%s, int(%s_cap))\n\tdovyPumpIn(c_%s, int64(%s), %d, %s)\n", n, chanOf(p.c), n, n, n, max(1, slots(p.c.elem)), chanPut(p.c.elem)),
+			"c_" + n, ""
+	case p.c.k == kChan:
+		return fmt.Sprintf("\tc_%s := dovyPumpOut(int64(%s), int(%s_cap), %s)\n", n, n, n, chanGet(p.c.elem)), "c_" + n, ""
+	}
+	e := goIn(p.c, n)
+	if p.slice {
+		e += "..."
+	}
+	return "", e, ""
+}
+
+// The bidirectional Go channel type of a channel's elements.
+func chanOf(c *conv) string {
+	return "chan " + c.elem.gotype
+}
+
+// A Go function writing a channel's element `v` into slots `s` for Dovy.
+func chanPut(e *conv) string {
+	return "func(s []int64, v " + e.gotype + ") { " + goOut(e, "v", 0) + " }"
+}
+
+// A Go function reading a channel's element Dovy wrote into slots `r`.
+func chanGet(e *conv) string {
+	return "func(r []int64) " + e.gotype + " { return " + goTake(e, "r", 0) + " }"
+}
+
+// A Go func value calling the Dovy function registered as `id`.
+func goFunc(c *conv, id string) string {
+	var b strings.Builder
+	var ps, rs []string
+	for i, p := range c.fparams {
+		ps = append(ps, fmt.Sprintf("x%d %s", i, p.gotype))
+	}
+	for i, r := range c.fresults {
+		rs = append(rs, fmt.Sprintf("o%d %s", i, r.gotype))
+	}
+	if c.ferr {
+		rs = append(rs, "oerr error")
+	}
+	argSlots := 0
+	for _, p := range c.fparams {
+		argSlots += slots(p)
+	}
+	resSlots := 0
+	for _, r := range c.fresults {
+		resSlots += slots(r)
+	}
+	fmt.Fprintf(&b, "func() %s {\n\t\tf := dovyFuncOf(%s)\n\t\treturn func(%s) (%s) {\n", c.gotype, id, strings.Join(ps, ", "), strings.Join(rs, ", "))
+	fmt.Fprintf(&b, "\t\t\ts := make([]int64, %d)\n\t\t\tr := make([]int64, %d)\n", max(1, argSlots), max(5, resSlots))
+	slot := 0
+	for i, p := range c.fparams {
+		fmt.Fprintf(&b, "\t\t\t%s\n", goOut(p, fmt.Sprintf("x%d", i), slot))
+		slot += slots(p)
+	}
+	if c.ferr {
+		b.WriteString("\t\t\tif f.call(0, s, r) == 1 {\n\t\t\t\toerr = dovyTakeError(r)\n\t\t\t\treturn\n\t\t\t}\n")
+	} else {
+		b.WriteString("\t\t\tf.call(0, s, r)\n")
+	}
+	slot = 0
+	for i, r := range c.fresults {
+		fmt.Fprintf(&b, "\t\t\to%d = %s\n", i, goTake(r, "r", slot))
+		slot += slots(r)
+	}
+	b.WriteString("\t\t\treturn\n\t\t}\n\t}()")
+	return b.String()
+}
+
+// A Go expression reading a value of `c` that Dovy wrote at slot `i` of
+// `sv`, taking what Dovy allocated for it.
+func goTake(c *conv, sv string, i int) string {
+	switch c.k {
+	case kScalar:
+		if c.isBool {
+			return fmt.Sprintf("%s(%s[%d] != 0)", c.gotype, sv, i)
+		}
+		if c.isRune {
+			return fmt.Sprintf("%s(*(*int32)(unsafe.Pointer(&%s[%d])))", c.gotype, sv, i)
+		}
+		return fmt.Sprintf("*(*%s)(unsafe.Pointer(&%s[%d]))", c.gotype, sv, i)
+	case kString:
+		return fmt.Sprintf("%s(dovyTakeString(%s, %d))", c.gotype, sv, i)
+	case kBytes:
+		return fmt.Sprintf("%s(dovyTakeBytes(%s, %d))", c.gotype, sv, i)
+	case kUnit:
+		return c.gotype + "{}"
+	}
+	if c.deref {
+		return fmt.Sprintf("*dovyTake[%s](%s[%d], false)", c.held, sv, i)
+	}
+	return fmt.Sprintf("dovyTake[%s](%s[%d], true)", c.held, sv, i)
 }
 
 // A Go expression for the value of `c` read from C parameters named `n`.
@@ -893,6 +1125,9 @@ func slots(c *conv) int {
 		return 2
 	case kMap:
 		return 3
+	case kChan, kUnit:
+		// A channel result is made by Dovy before the call.
+		return 0
 	}
 	return 1
 }
@@ -924,6 +1159,8 @@ func goOut(c *conv, v string, i int) string {
 		return fmt.Sprintf("dovyPutHandles(s, %d, %s, func(x %s) int64 { return %s })", i, v, c.elem.gotype, goHandleOut(c.elem, "x"))
 	case kMap:
 		return fmt.Sprintf("dovyPutMap(s, %d, %s, %s, %s)", i, v, slotWriter(c.key), slotWriter(c.elem))
+	case kUnit:
+		return "_ = " + v
 	}
 	return fmt.Sprintf("s[%d] = %s", i, goHandleOut(c, v))
 }
@@ -972,20 +1209,26 @@ func (g *gen) emitGo(b *strings.Builder, sym string, f *fn) {
 			ps = append(ps, cParams(p)...)
 		}
 	}
+	// A channel result: the Dovy channel's number, registered before the call.
+	for i, r := range f.results {
+		if r.k == kChan {
+			ps = append(ps, fmt.Sprintf("rch%d C.int64_t", i))
+		}
+	}
 	ps = append(ps, "ret *C.int64_t")
 	fmt.Fprintf(b, "\n//export %s\nfunc %s(%s) (st C.int32_t) {\n", sym, sym, strings.Join(ps, ", "))
 	fmt.Fprintf(b, "\ts := dovySlots(ret, %d)\n\tdefer dovyRecover(&st, s)\n", resultSlots(f))
 	var args []string
+	var post strings.Builder
 	for _, p := range params {
 		if p.ctx {
 			args = append(args, "context.Background()")
 			continue
 		}
-		e := goIn(p.c, p.name)
-		if p.slice {
-			e += "..."
-		}
-		args = append(args, e)
+		pre, a, after := g.goParam(p)
+		b.WriteString(pre)
+		args = append(args, a)
+		post.WriteString(after)
 	}
 	call := ""
 	switch {
@@ -1027,12 +1270,20 @@ func (g *gen) emitGo(b *strings.Builder, sym string, f *fn) {
 	} else {
 		fmt.Fprintf(b, "\t%s := %s\n", strings.Join(outs, ", "), call)
 	}
+	b.WriteString(post.String())
 	if f.err {
 		b.WriteString("\tif err != nil {\n\t\tdovyPutError(s, err)\n\t\treturn 1\n\t}\n")
 	}
 	slot := 0
 	for i, r := range f.results {
-		fmt.Fprintf(b, "\t%s\n", goOut(r, fmt.Sprintf("r%d", i), slot))
+		switch {
+		case r.k == kChan && r.goSends:
+			fmt.Fprintf(b, "\tdovyPumpIn(r%d, int64(rch%d), %d, %s)\n", i, i, max(1, slots(r.elem)), chanPut(r.elem))
+		case r.k == kChan:
+			fmt.Fprintf(b, "\tdovyPumpOutTo(r%d, int64(rch%d), %s)\n", i, i, chanGet(r.elem))
+		default:
+			fmt.Fprintf(b, "\t%s\n", goOut(r, fmt.Sprintf("r%d", i), slot))
+		}
 		slot += slots(r)
 	}
 	b.WriteString("\treturn 0\n}\n")
@@ -1070,6 +1321,8 @@ func foreignParams(p param) []string {
 		return []string{n + "P: Ptr<i64>", n + "N: Int"}
 	case kMap:
 		return []string{n + "K: Ptr<i64>", n + "V: Ptr<i64>", n + "N: Int"}
+	case kChan:
+		return []string{n + ": Int", n + "Cap: Int"}
 	}
 	return []string{n + ": Int"}
 }
@@ -1082,6 +1335,11 @@ func (g *gen) emitDovy(foreign, body *strings.Builder, sym string, f *fn, owner 
 	for _, p := range f.params {
 		if !p.ctx {
 			ps = append(ps, foreignParams(p)...)
+		}
+	}
+	for i, r := range f.results {
+		if r.k == kChan {
+			ps = append(ps, fmt.Sprintf("v%dId: Int", i))
 		}
 	}
 	ps = append(ps, "ret: Ptr<i64>")
@@ -1117,7 +1375,19 @@ func returnType(f *fn) string {
 
 // Dovy statements reading a result of `c` at slot `i` into `v`.
 func dovyOut(c *conv, v string, i int, ind string) string {
+	return dovyOutOf(c, v, i, ind, "goSlots")
+}
+
+// Dovy statements reading a value of `c` that Go wrote at slot `i` of the
+// slots `sv` into `v`, taking what Go allocated for it.
+func dovyOutOf(c *conv, v string, i int, ind, sv string) string {
+	return strings.ReplaceAll(dovyOutSlots(c, v, i, ind), "goSlots", sv)
+}
+
+func dovyOutSlots(c *conv, v string, i int, ind string) string {
 	switch c.k {
+	case kUnit:
+		return fmt.Sprintf("%slet %s = ()\n", ind, v)
 	case kScalar:
 		if c.isBool {
 			return fmt.Sprintf("%slet %s = goSlots.offset(%d).read() != 0\n", ind, v, i)
@@ -1205,7 +1475,15 @@ func dovyIn(p param, ind string) (string, []string, string) {
 	case kString:
 		return "", []string{n + ".toC()", n + ".byteCount"}, ""
 	case kBytes:
+		if p.c.inout {
+			// What Go wrote into the copy comes back into the caller's bytes.
+			return fmt.Sprintf("%slet %sB = golang.bytesIn(%s)\n", ind, n, n), []string{n + "B", n + ".count"}, fmt.Sprintf("%s%s = golang.bytesBack(%sB, %s.count)\n", ind, n, n, n)
+		}
 		return fmt.Sprintf("%slet %sB = golang.bytesIn(%s)\n", ind, n, n), []string{n + "B", n + ".count"}, fmt.Sprintf("%sgolang.freeBytes(%sB)\n", ind, n)
+	case kFunc:
+		return dovyFuncAdapter(p.c, n, n+"Id", ind), []string{n + "Id"}, ""
+	case kChan:
+		return dovyChanAdapter(p.c, n, n+"Id", ind), []string{n + "Id", n + ".capacity"}, ""
 	case kList, kHandles:
 		per := 1
 		if p.c.elem.k == kString {
@@ -1240,6 +1518,103 @@ func dovyIn(p param, ind string) (string, []string, string) {
 		return "", []string{"(" + n + "?.handle ?? 0)"}, ""
 	}
 	return "", []string{n + ".handle"}, ""
+}
+
+// Dovy statements writing `v`, a value of `c`, at slot `i` of the slots
+// `sv`, for Go to take.
+func dovyPut(c *conv, sv string, i int, v, ind string) string {
+	switch c.k {
+	case kScalar:
+		if c.isBool {
+			return fmt.Sprintf("%s%s.offset(%d).write(if %s { 1 } else { 0 })\n", ind, sv, i, v)
+		}
+		if c.isRune {
+			return fmt.Sprintf("%s%s.offset(%d).cast<i32>().write(i32(%s))\n", ind, sv, i, v)
+		}
+		return fmt.Sprintf("%s%s.offset(%d).cast<%s>().write(%s)\n", ind, sv, i, c.slotTy, v)
+	case kString:
+		return fmt.Sprintf("%sgolang.putString(%s, %d, %s)\n", ind, sv, i, v)
+	case kBytes:
+		return fmt.Sprintf("%sgolang.putBytes(%s, %d, %s)\n", ind, sv, i, v)
+	case kUnit:
+		return fmt.Sprintf("%s_ = %s\n", ind, v)
+	}
+	return fmt.Sprintf("%s%s.offset(%d).write(golang.handleFor(%s))\n", ind, sv, i, v)
+}
+
+// Dovy statements registering, as `id`, the function Go calls for the
+// Dovy function `f`: it reads the arguments Go wrote, calls `f`, and
+// writes its results, or its `Err`, for Go.
+func dovyFuncAdapter(c *conv, f, id, ind string) string {
+	var b strings.Builder
+	in := ind + "    "
+	fmt.Fprintf(&b, "%slet %s = golang.register({ goOp, goArgs, goRet -> unsafe {\n", ind, id)
+	var args []string
+	slot := 0
+	for i, p := range c.fparams {
+		a := fmt.Sprintf("goA%d", i)
+		b.WriteString(dovyOutOf(p, a, slot, in, "goArgs"))
+		args = append(args, a)
+		slot += slots(p)
+	}
+	call := f + "(" + strings.Join(args, ", ") + ")"
+	writes := func(ind2 string) string {
+		var w strings.Builder
+		slot := 0
+		switch len(c.fresults) {
+		case 0:
+		case 1:
+			w.WriteString(dovyPut(c.fresults[0], "goRet", 0, "goR", ind2))
+		default:
+			var vs []string
+			for i := range c.fresults {
+				vs = append(vs, fmt.Sprintf("goR%d", i))
+			}
+			fmt.Fprintf(&w, "%slet (%s) = goR\n", ind2, strings.Join(vs, ", "))
+			for i, r := range c.fresults {
+				w.WriteString(dovyPut(r, "goRet", slot, vs[i], ind2))
+				slot += slots(r)
+			}
+		}
+		return w.String()
+	}
+	switch {
+	case c.ferr:
+		pat := "Ok(goR)"
+		if len(c.fresults) == 0 {
+			pat = "Ok(_)"
+		}
+		fmt.Fprintf(&b, "%smatch %s {\n", in, call)
+		fmt.Fprintf(&b, "%s    %s -> {\n%s%s        0\n%s    }\n", in, pat, writes(in+"        "), in, in)
+		fmt.Fprintf(&b, "%s    Err(goE) -> {\n%s        golang.putError(goRet, goE)\n%s        1\n%s    }\n%s}\n", in, in, in, in, in)
+	case len(c.fresults) == 0:
+		fmt.Fprintf(&b, "%s%s\n%s0\n", in, call, in)
+	default:
+		fmt.Fprintf(&b, "%slet goR = %s\n%s%s0\n", in, call, writes(in), in)
+	}
+	fmt.Fprintf(&b, "%s} })\n", ind)
+	return b.String()
+}
+
+// Dovy statements registering, as `id`, the end of the Dovy channel `ch`
+// that a goroutine calls: to send what Go sent on its channel (and to
+// close `ch` when Go closes it), or to receive what Go's channel gets.
+func dovyChanAdapter(c *conv, ch, id, ind string) string {
+	var b strings.Builder
+	in := ind + "    "
+	fmt.Fprintf(&b, "%slet %s = golang.register(channel = true, f = { goOp, goArgs, goRet -> unsafe {\n", ind, id)
+	if c.goSends {
+		fmt.Fprintf(&b, "%sif goOp == 2 {\n%s    %s.close()\n%s    return 0\n%s}\n", in, in, ch, in, in)
+		b.WriteString(dovyOutOf(c.elem, "goV", 0, in, "goArgs"))
+		fmt.Fprintf(&b, "%smatch catchFailure({ %s.send(goV) }) {\n%s    Ok(_) -> 0\n%s    Err(_) -> 1\n%s}\n", in, ch, in, in, in)
+	} else {
+		fmt.Fprintf(&b, "%sif goOp == 2 {\n%s    return 0\n%s}\n", in, in, in)
+		fmt.Fprintf(&b, "%slet goV = %s.receive() ?? return 1\n", in, ch)
+		b.WriteString(dovyPut(c.elem, "goRet", 0, "goV", in))
+		fmt.Fprintf(&b, "%s0\n", in)
+	}
+	fmt.Fprintf(&b, "%s} })\n", ind)
+	return b.String()
 }
 
 func elemWrite(c *conv, p, v, ind string) string {
@@ -1281,7 +1656,11 @@ func (g *gen) emitDovyBody(b *strings.Builder, f *fn, sym, owner string) {
 		if p.ctx {
 			continue
 		}
-		ps = append(ps, p.name+": "+p.c.dovy)
+		if p.c.inout {
+			ps = append(ps, p.name+": inout "+p.c.dovy)
+		} else {
+			ps = append(ps, p.name+": "+p.c.dovy)
+		}
 	}
 	ret := returnType(f)
 	if f.field == "zero" {
@@ -1308,9 +1687,28 @@ func (g *gen) emitDovyBody(b *strings.Builder, f *fn, sym, owner string) {
 		args = append(args, a...)
 		after.WriteString(post)
 	}
+	// A channel result is a Dovy channel made before the call, whose end
+	// the goroutine that moves its values calls.
+	var chanIDs []string
+	for i, r := range f.results {
+		if r.k == kChan {
+			v := fmt.Sprintf("v%d", i)
+			fmt.Fprintf(b, "%slet %s = Channel<%s>()\n", in, v, r.elem.dovy)
+			b.WriteString(dovyChanAdapter(r, v, v+"Id", in))
+			args = append(args, v+"Id")
+			chanIDs = append(chanIDs, v+"Id")
+		}
+	}
 	args = append(args, "goSlots")
 	fmt.Fprintf(b, "%slet goStatus = %s(%s)\n", in, sym, strings.Join(args, ", "))
 	b.WriteString(after.String())
+	if len(chanIDs) > 0 {
+		fmt.Fprintf(b, "%sif goStatus != 0 {\n", in)
+		for _, id := range chanIDs {
+			fmt.Fprintf(b, "%s    golang.release(%s)\n", in, id)
+		}
+		fmt.Fprintf(b, "%s}\n", in)
+	}
 	fmt.Fprintf(b, "%sgolang.check(goStatus, goSlots)\n", in)
 	if f.err {
 		fmt.Fprintf(b, "%sif goStatus == 1 {\n%s    return Err(golang.takeError(goSlots))\n%s}\n", in, in, in)
@@ -1320,7 +1718,9 @@ func (g *gen) emitDovyBody(b *strings.Builder, f *fn, sym, owner string) {
 	} else {
 		slot := 0
 		for i, r := range f.results {
-			b.WriteString(dovyOut(r, fmt.Sprintf("v%d", i), slot, in))
+			if r.k != kChan {
+				b.WriteString(dovyOut(r, fmt.Sprintf("v%d", i), slot, in))
+			}
 			slot += slots(r)
 		}
 	}
@@ -1486,17 +1886,186 @@ package main
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"runtime/cgo"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"unicode/utf8"
 	"unsafe"
 )
 
 // The archive is a library: Go needs a main package, which does nothing.
 func main() {}
+
+// ---- Dovy functions Go calls (a Go func parameter, the end of a channel)
+
+// A Dovy function, by the number Dovy registered it under. When Go's
+// collector frees it, the number is listed as dead, and Dovy forgets the
+// function at its next registration.
+type dovyFunc struct{ id int64 }
+
+var (
+	dovyDeadMu sync.Mutex
+	dovyDeadIDs []int64
+)
+
+func dovyFuncOf(id int64) *dovyFunc {
+	f := &dovyFunc{id}
+	runtime.SetFinalizer(f, func(f *dovyFunc) { dovyDead(f.id) })
+	return f
+}
+
+func dovyDead(id int64) {
+	dovyDeadMu.Lock()
+	dovyDeadIDs = append(dovyDeadIDs, id)
+	dovyDeadMu.Unlock()
+}
+
+// Up to n dead numbers into ret; how many.
+//
+//export dovygo_dead
+func dovygo_dead(ret *C.int64_t, n C.int64_t) C.int64_t {
+	dovyDeadMu.Lock()
+	defer dovyDeadMu.Unlock()
+	k := min(int(n), len(dovyDeadIDs))
+	copy(unsafe.Slice((*int64)(unsafe.Pointer(ret)), k), dovyDeadIDs[:k])
+	dovyDeadIDs = dovyDeadIDs[k:]
+	return C.int64_t(k)
+}
+
+//export dovygo_set_dispatch
+func dovygo_set_dispatch(f unsafe.Pointer) { dovySetDispatch(f) }
+
+// A second handle to the value behind h, which Go takes back.
+//
+//export dovygo_dup
+func dovygo_dup(h C.int64_t) C.int64_t {
+	if h == 0 {
+		return 0
+	}
+	return C.int64_t(cgo.NewHandle(cgo.Handle(uintptr(h)).Value()))
+}
+
+// Call the function with the operation, its arguments in s and its results
+// in r: 0 done, 1 an error (or a closed channel). A Dovy failure becomes
+// a Go panic, which unwinds to the Go code that called Go, and so to the
+// Dovy fiber that called it, if it was on this goroutine.
+func (f *dovyFunc) call(op int64, s, r []int64) int32 {
+	st := dovyInvoke(f.id, op, s, r)
+	runtime.KeepAlive(f)
+	switch st {
+	case 2:
+		panic("Dovy failure: " + dovyTakeString(r, 0))
+	case 3:
+		panic("a Dovy function called after it was released")
+	}
+	return st
+}
+
+// The error a Dovy function returned: the Go error it came from, or a
+// new one with its text.
+func dovyTakeError(r []int64) error {
+	h := r[0]
+	text := dovyTakeString(r, 1)
+	if h != 0 {
+		if e := dovyTake[error](h, true); e != nil {
+			return e
+		}
+	}
+	return errors.New(text)
+}
+
+// The string Dovy allocated at slot i, freed.
+func dovyTakeString(s []int64, i int) string {
+	v := dovyStringAt(s, i)
+	C.free(unsafe.Pointer(uintptr(s[i])))
+	s[i] = 0
+	return v
+}
+
+func dovyTakeBytes(s []int64, i int) []byte {
+	v := dovyBytes((*C.uint8_t)(unsafe.Pointer(uintptr(s[i]))), C.int64_t(s[i+1]))
+	C.free(unsafe.Pointer(uintptr(s[i])))
+	s[i] = 0
+	if v == nil {
+		v = []byte{}
+	}
+	return v
+}
+
+// The value behind a handle Dovy made for Go, which Go deletes.
+func dovyTake[T any](h int64, nilOK bool) T {
+	v := dovyGet[T](h, nilOK)
+	if h != 0 {
+		cgo.Handle(uintptr(h)).Delete()
+	}
+	return v
+}
+
+// What Go wrote into its copy of an ` + "`inout Bytes`" + `, back into Dovy's copy.
+func dovyBytesBack(p *C.uint8_t, n C.int64_t, b []byte) {
+	if p != nil && n > 0 {
+		copy(unsafe.Slice((*byte)(unsafe.Pointer(p)), int(n)), b)
+	}
+}
+
+// Values Go sends on ch go to the Dovy channel behind id, which is closed
+// when ch is. Once Dovy closes its channel, what Go still sends is
+// dropped, so Go's senders never block for good.
+func dovyPumpIn[T any](ch <-chan T, id int64, n int, put func(s []int64, v T)) {
+	f := dovyFuncOf(id)
+	if ch == nil {
+		// Nothing will ever come: the goroutine ends before it starts.
+		f.call(2, make([]int64, 1), make([]int64, 5))
+		return
+	}
+	go func() {
+		open := true
+		for v := range ch {
+			if !open {
+				continue
+			}
+			s := make([]int64, n)
+			put(s, v)
+			if f.call(0, s, make([]int64, 5)) != 0 {
+				open = false
+			}
+		}
+		f.call(2, make([]int64, 1), make([]int64, 5))
+	}()
+}
+
+// A Go channel receiving what the Dovy channel behind id receives, closed
+// when the Dovy channel is closed and drained.
+func dovyPumpOut[T any](id int64, capacity int, get func(r []int64) T) chan T {
+	ch := make(chan T, capacity)
+	dovyPumpOutTo(ch, id, get)
+	return ch
+}
+
+func dovyPumpOutTo[T any](ch chan<- T, id int64, get func(r []int64) T) {
+	f := dovyFuncOf(id)
+	if ch == nil {
+		f.call(2, make([]int64, 1), make([]int64, 5))
+		return
+	}
+	go func() {
+		defer close(ch)
+		for {
+			r := make([]int64, 5)
+			if f.call(0, make([]int64, 1), r) != 0 {
+				// The Dovy channel is closed: the goroutine ends.
+				f.call(2, make([]int64, 1), make([]int64, 5))
+				return
+			}
+			ch <- get(r)
+		}
+	}()
+}
 
 func dovySlots(ret *C.int64_t, n int) []int64 {
 	return unsafe.Slice((*int64)(unsafe.Pointer(ret)), n)
@@ -1857,6 +2426,34 @@ func dovygo_unbox(h C.int64_t, want C.int32_t, ret *C.int64_t) (st C.int32_t) {
 		}
 	}
 	return 0
+}
+`
+
+// The C side of calling Dovy: the address of Dovy's dispatch function,
+// set once by the Dovy program, and the call through it. A file of its
+// own, since cgo allows C definitions only in files without //export.
+const callbackGo = `// Generated by ` + generatorVersion + `: the call from Go into Dovy. Do not edit.
+
+package main
+
+/*
+#include <stdint.h>
+typedef int32_t (*dovy_dispatch_t)(int64_t, int64_t, int64_t*, int64_t*);
+static dovy_dispatch_t dovy_dispatch_fn;
+static void dovy_set_dispatch_fn(void* f) { dovy_dispatch_fn = (dovy_dispatch_t)f; }
+static int32_t dovy_invoke(int64_t id, int64_t op, int64_t* a, int64_t* r) {
+	if (!dovy_dispatch_fn) return 3;
+	return dovy_dispatch_fn(id, op, a, r);
+}
+*/
+import "C"
+
+import "unsafe"
+
+func dovySetDispatch(f unsafe.Pointer) { C.dovy_set_dispatch_fn(f) }
+
+func dovyInvoke(id, op int64, s, r []int64) int32 {
+	return int32(C.dovy_invoke(C.int64_t(id), C.int64_t(op), (*C.int64_t)(unsafe.Pointer(&s[0])), (*C.int64_t)(unsafe.Pointer(&r[0]))))
 }
 `
 

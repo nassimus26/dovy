@@ -1006,10 +1006,10 @@ that compares their dumps.
    partition snapshot after each entry: third 3-node run 3x slower).
    Rerun: one node producers 44 to 81%, consumers 80%; three nodes
    producers 20 to 39%, consumers 97%; 3-node runs vary ~25% (merges share
-   the 4 cores and disk). Left (5.3 at 96%): fiber switch cost in the
-   runtime (park_locked + context switches ~25% of a leader's CPU), finish
-   the docs.
-   Findings of 16 Dec evening (not yet acted on): a 3-node leader uses only
+   the 4 cores and disk). Left then (5.3 at 96%; set to 100% on 18 Dec by
+   lane 15, the throughput work moved to Phase 7's performance row): fiber
+   switch cost in the runtime, the docs. Both done 19 Dec (entry below).
+   Findings of 16 Dec evening (acted on 17 and 19 Dec): a 3-node leader uses only
    ~0.6 core during a produce run, so the cluster waits, it is not CPU
    bound; park_locked's self time is idle spinning (`spin`, SPIN_NANOS 50
    us). DOVY_THREADS=2 per node gave ~+10%. Skipping the Raft log's fsync
@@ -1095,6 +1095,49 @@ that compares their dumps.
    bytes copied into the DB WAL and tables). Release/mixed conformance was
    not run in full on this last round (only dev raft_* and the broker,
    cache, db/cluster, db/replica suites): CI on main covers it.
+   **19 Dec (cloud thread "Finish 5.3: fiber switch cost").** perf on a
+   3-node p100-all run (perf from apt `linux-tools-generic`, binary
+   /usr/lib/linux-tools-6.8.0-*/perf; works as root in the container):
+   2.5 cores busy, 53% idle carriers spinning, 24% `idle_main` = the 18 Dec
+   `pool::spill` walking up to 256 KiB of free blocks per class every 2 ms
+   (a cold pointer chase; 40% of a node once the spin was gone), and
+   780k `epoll_wait`/s from spinners. The spin came from the 17 Dec night
+   burst rule (BURST_UNTIL, for bench/ai): a broker starts tasks all the
+   time, so every idle carrier spun to each burst's end. Fixed in
+   fiber.rs/pool.rs: a carrier spins to a burst's end only while its burst
+   spins' time mostly ends with a NEW TASK (`burst_found`/`burst_missed`,
+   decay 1/64, retry 1/256 per spin, 4 ms credit); others spin as outside
+   a burst (half-the-running cap, adaptive 2-50 us); socket polls while
+   spinning at most every 5 us and one spinner at a time (SPIN_POLLING);
+   `spill` backs off 2 ms -> 256 ms while it moves nothing. Things that
+   did NOT work, measured: halving/doubling a burst budget, or a hit/miss
+   count score, or "found within 100/200 us" (LM in bench/ai 15-40% slower
+   or Stream still 27-47% spinning; LM and Stream burst spins both take
+   100-400 us, what differs is what they find: LM new tasks 2/3 of the
+   time, Stream 9%). Stats: DOVY_RUNTIME_STATS=1 now prints "spins that
+   found nothing" (with time) and "socket polls while spinning". Results
+   (bench/results/2026-12-19-stream-scheduler-linux-x64.md, raw
+   bench/stream/raw/dovy-{1,3}-sched-*): 3 nodes p100-all 180k -> 300k,
+   p1k-all 14k -> 40k, acks=1 178k -> 330k, consume 0.98M -> 1.47M, lat
+   p50 54 -> 2 ms; 1 node within noise (medians -4 to -13%, ranges
+   overlap); 1.25 cores busy instead of 2.5. bench/ai LM/MLP/CNN within
+   noise (LM median 33.4 -> 34.8 ms, runs 31-39 both). Fast loop used:
+   keep stream/server/target/release/dovy_stream.o and relink with
+   `cc dovy_stream.o <target/release/build/dovy_cli-*/out/libdovy_runtime_crypto.a> -o X -Wl,--gc-sections -lm`
+   after `cargo build --release -p dovy_cli` (40 s instead of 6 min);
+   same for bench/ai (/tmp/.dovy-build/release/<name>.o with
+   out/runtime/.../libdovy_runtime.a). Kafka 4.4.0 tools from
+   archive.apache.org. Conformance: dev suite all passed; release subset
+   (task, sync, channel, par, async, memory, lazy, raft, select, time).
+   One 3-node "after" run.sh set stopped after a p1k-all with a 21 s stall
+   (run.sh is set -e; logs lost); the rerun passed all 15 cases, and the
+   baseline shows the same 21 s p1k-all stalls, so look for the stall
+   (Raft leader change? merges?) next. Left for Phase 7's row: thread
+   wake-ups (futex in cond signal from `unlock`, the I/O thread for each
+   fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
+   Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
+   🔄), stream/docs/status.md (Kafka percentages removed per the owner's
+   17 Dec rule). Site progress bars need no change (Phase 7 stays 20%).
 
 9. **5.5 Dovy-UI** (cloud thread, 15 Dec; `ui/`). Before any code, an
    independent review and implementation design were written (project files
@@ -1537,13 +1580,42 @@ that compares their dumps.
    (BatchNorm, SGD momentum, rate change, all-reduce = gather path, buffers
    = one model's after a step), same in run, run --release, interpret and
    dovyc. The interpreter now answers `dovy_rt_worker_count` (1), so the
-   ml/tensor programs no longer skip as "C functions". Left: SyncBatchNorm
-   (batch statistics across workers in the forward pass), a test that
-   loses a node between the reduce and apply phases (the code handles it,
-   the simulation cannot time it yet), the caller still ships the batch
-   rows (a data loader on the workers would not), a data-parallel timing
-   next to bench/results/2026-12-17-ai-cpu (on a real multi-machine
-   cluster; the simulation shares one process). AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   ml/tensor programs no longer skip as "C functions". 19 Dec, second
+   part: `ml.cluster.SyncBatchNorm2d` (std/ml/cluster/syncbn.dovy, listed
+   in stdlib.rs and driver/stdlib.dovy; same names as BatchNorm2d): the
+   shares of a step meet through a `SyncPoint` in the `syncKey` context
+   that `runJob` sets, exchanging partial sums (count+sum, centered
+   squares, then the backward sums scaled by the share's weight) node to
+   node, keyed by step, attempt and exchange number. Shares with
+   all-reduce now run in one round and any lost node reruns the whole
+   step (`computeIndexed(once = true)`, `Job.nodes`, `Job.attempt`).
+   `stepLoaded(batch, rows)` + `Rows` + `runJob(data = load)`: workers
+   load their own rows. `onPhase` hook ("reduce"/"apply") lets tests crash
+   nodes between phases. Test run/ml_data_parallel_sync (matches one
+   model with BatchNorm2d per step and in parameters/running stats with
+   SGD; with Adam a conv bias before BN drifts on float noise, its true
+   gradient being zero; crashes before reduce and before apply). Third
+   part (19 Dec): tensor and pipeline parallelism in
+   std/ml/cluster/model_parallel.dovy (listed in both stdlib lists).
+   `ColumnLinear`/`RowLinear` (Megatron; sliced from `Linear(seed)`'s
+   init; sums through the same `exchange` with
+   `SyncPoint(tensorParallel = true)`; each registers its parameters'
+   split axis so `TensorParallel.state()` joins them), `runShard`.
+   `PipelineParallel` + `runStage` (GPipe: one stage copy per
+   micro-batch, activations/gradients as parcels node to node, gradients
+   summed over micro-batches weighted by rows). Shared `Parts` runner:
+   parts placed on live nodes, each stepped where it is with
+   `OptimizerRecipe` (`ml.cluster.sgd`/`adam`), copied to the next node
+   (`keepPart`); a failed part marks the attempt failed on every node
+   (`markFailed`, `RunStore.whenParcel/whenPutOr` wake on it); the step
+   reruns with lost parts on their backups. Tests run/ml_tensor_parallel,
+   run/ml_pipeline_parallel (match a single model per step and in
+   parameters; a node crash before a step makes the first attempt fail
+   and the part move). Left: checkpoint/resume for TensorParallel and
+   PipelineParallel (state() gives the parameters, not the optimizer
+   state), 1F1B scheduling, ColumnLinear/RowLinear for attention heads,
+   combining data with tensor/pipeline parallelism, a data-parallel
+   timing on a real multi-machine cluster, GPU collectives. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
@@ -1632,11 +1704,36 @@ that compares their dumps.
    Go turns nil dereferences into panics. Tests: `selfhost_go` (skips
    without `go`; the cloud container has Go 1.24.7) and the tutorial
    `tutorials/15-calling-go.md` (skipped by `tutorials.rs` without Go or
-   on MSVC). Left: Dovy closures as Go func values; generic functions and
-   types; channels as Dovy channels; `[]byte` parameters Go writes into
-   (they are copies, so `Reader.Read` fills a copy); `--offline` and
-   `dovy vendor` (GOPROXY=off, GOFLAGS=-mod=vendor); `[[foreign]]`
-   entries in `dovy.lock` instead of `dovy-go.sum`; cross builds are
+   on MSVC). 19 Dec (generator `dovy-gobridge 2`): Dovy lambdas as Go
+   `func` parameters (`shared (A) -> R`, `Result<R, golang.GoError>` for a
+   trailing `error`): `std/golang` keeps them in a `Callbacks` registry
+   under a number; Go calls `dispatch` through a C function pointer set
+   by `dovygo_set_dispatch` (C side in the generated `dovycb.go`), a
+   Dovy failure comes back as a Go panic `Dovy failure: ...`, and a Go
+   finalizer lists the number as dead for the next `register` to forget.
+   Directional channels are `Channel<T>` (elements: scalars, String,
+   Bytes, `struct{}` as Unit): goroutines in `dovyrt.go` (`dovyPumpIn`,
+   `dovyPumpOut`) move values through registered channel ends (op 0
+   send/receive, op 2 the goroutine ended); the runtime counts them
+   (`dovy_rt_external`, fiber.rs `EXTERNAL`) so a fiber waiting on such
+   a channel is not reported as a deadlock. `Channel` got `pub let
+   capacity` (prelude) for the Go channel's buffer. `[]byte` parameters
+   are `inout Bytes` (Go works on a copy, copied back after the call,
+   also on error). `--offline` sets `GOPROXY=off` (both compilers;
+   `BuildUnit.offline` in dovyc). Tests: `selfhost_go`
+   `both_compilers_pass_closures_channels_and_buffers`,
+   `both_compilers_build_go_offline`; tutorial section "Functions,
+   channels and buffers". Caveat found: the main fiber cannot be stolen
+   (it runs on its thread's own stack), so while `main` is inside a Go
+   call that waits on a Dovy channel, a producer fiber that `main` made
+   ready on the same carrier waits; spec 15.11 says to feed the channel
+   from an `async` and call Go from `main`. Left: generic functions and
+   types; bidirectional channels and channels of handles (handle classes
+   are not shareable), Go funcs returned to Dovy, nil func arguments,
+   func types with lists or maps; `dovy vendor` for Go (`go mod vendor
+   -o vendor/go` from the bridge's go.mod, then `-mod=vendor` with the
+   vendor directory copied into the bridge); `[[foreign]]` entries in
+   `dovy.lock` instead of `dovy-go.sum`; cross builds are
    wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
    (link.exe cannot link Go's c-archive); dependency projects' Go modules
    are found by walking up to the nearest `dovy.toml`.
@@ -1673,7 +1770,9 @@ that compares their dumps.
    freed more than it allocated kept the blocks while other workers took
    new pages. `pool::spill` (crates/dovy_runtime/src/pool.rs) now keeps
    256 KiB per class and pushes the rest to the shared lists, when idle and
-   every 4,096 frees or switches, at most every 2 ms; spec 10.4 status,
+   every 4,096 frees or switches, at most every 2 ms (19 Dec: backing off
+   to 256 ms while it moves nothing; each look walks 256 KiB per class and
+   cost a Dovy-Stream node 40% of its CPU, see lane 8); spec 10.4 status,
    run/memory_freed_elsewhere; binary-trees +0.2% instructions. Soak:
    `chaos --rounds 1500 --seed 11` PASS in 74 min, 147,151 transactions,
    728 MB small-block pages at the end, levelling off after the first hour

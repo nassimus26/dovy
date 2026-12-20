@@ -1,0 +1,106 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ml.cluster.TensorParallel` (29.10): a model whose layers are split
+// between two shards on the nodes of a simulated cluster, Megatron-style
+// (`ColumnLinear`, an activation, `RowLinear`), trained step by step as
+// its twin with `Linear` layers of the same seeds is trained on one
+// machine. Each shard steps where it is and keeps a copy of its state on
+// another node; when a shard's node is lost, the shard moves to its
+// copy's node and training goes on with the same steps. The workers can
+// also load the batch themselves.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml.{Layer, Loss, Sequential, Linear, Tanh, Adam, mse}
+import ml.cluster.{TensorParallel, PartJob, PartResult, Rows, ColumnLinear, RowLinear, runShard, adam}
+
+fun makeNet(): any Layer = Sequential([ColumnLinear(3, 8, seed = 1), Tanh(), RowLinear(8, 1, seed = 2)])
+
+fun twinNet(): any Layer = Sequential([Linear(3, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun inputs(): Tensor<f32> = randn<f32>([12, 3], seed = 7)
+
+fun targets(x: Tensor<f32>): Tensor<f32> = x.sum(1, keep = true).map({ v -> v * f32(0.5) })
+
+// On a worker: the rows of the batch.
+fun load(r: Rows): (Tensor<f32>, Tensor<f32>) {
+    let x = inputs().slice(0, r.from, r.to).contiguous()
+    return (x, targets(x))
+}
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun close(a: f32, b: f32): Bool = a - b < f32(0.0001) and b - a < f32(0.0001)
+
+fun gap(a: Tensor<f32>, b: Tensor<f32>): f32 {
+    let xs = a.toList()
+    let ys = b.toList()
+    var most = f32(0)
+    for i in 0..<xs.count {
+        let d = if xs[i] > ys[i] { xs[i] - ys[i] } else { ys[i] - xs[i] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 3).ok() ?? fail("start")
+    waitFor(sim, 3)
+    let main = sim.at(0) ?? fail("main")
+    let x = inputs()
+    let y = targets(x)
+    let trainer = TensorParallel(main, 2, adam(rate = f32(0.05)))
+    let twin = twinNet()
+    let single = Adam(twin.parameters(), rate = f32(0.05))
+    var same = true
+    var moved = 0
+    var retried = 0
+    var first = f32(0)
+    var last = f32(0)
+    for step in 0..<10 {
+        if step == 5 {
+            sim.crash(1)
+        }
+        let loss = if step < 8 {
+            trainer.step(x, y) { node, job -> main.run(node) { runShard(job, makeNet, lossOf) } }.ok() ?? fail("step ${step}")
+        } else {
+            trainer.stepLoaded(0, 12) { node, job -> main.run(node) { runShard(job, makeNet, lossOf, data = load) } }.ok() ?? fail("step ${step}")
+        }
+        moved += trainer.lastMoved
+        retried += trainer.lastRetried
+        let l = mse(twin.forward(x), y)
+        twin.backward(l.grad)
+        single.step()
+        same = same and close(loss, l.value)
+        if step == 0 {
+            first = loss
+        }
+        last = loss
+    }
+    print("same as the twin with Linear layers: ${same}")
+    print("learns: ${last < first}")
+    print("the step with the lost node was taken again: ${retried > 0}")
+    print("shards moved to their copies after the loss: ${moved}")
+    print("shards on distinct nodes now: ${trainer.placement[0].id != trainer.placement[1].id}")
+    let whole = trainer.state().ok() ?? fail("state")
+    let theirs = twin.parameters()
+    var agree = whole.count == theirs.count
+    for i in 0..<whole.count {
+        agree = agree and whole[i].shape == theirs[i].value.shape and gap(whole[i], theirs[i].value) < f32(0.001)
+    }
+    print("joined shards equal the twin's parameters: ${agree}")
+    sim.close()
+}
