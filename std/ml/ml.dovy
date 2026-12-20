@@ -378,9 +378,11 @@ pub class PositionalEmbedding(positions: Int, size: Int, seed: Int = 0) : Layer 
 
 // A table of `count` vectors of `size`: ids in, their rows out. The input
 // holds ids as numbers, of any shape `[...]`; the output is `[..., size]`.
-// Initialized normal with variance 1, as in PyTorch.
-pub class Embedding(count: Int, size: Int, seed: Int = 0) : Layer {
-    pub let weight: Parameter = Parameter(scaledNormal([count, size], 1.0, seed))
+// Initialized normal with variance 1, as in PyTorch. With `padding`, that
+// id's row starts at zero and gets no gradient, as PyTorch's
+// `padding_idx`: the vector of a padded position stays zero.
+pub class Embedding(count: Int, size: Int, seed: Int = 0, padding: Int? = null) : Layer {
+    pub let weight: Parameter = Parameter(embeddingTable(count, size, seed, padding))
     var ids: List<Int> = []
     var shape: List<Int> = []
 
@@ -410,6 +412,9 @@ pub class Embedding(count: Int, size: Int, seed: Int = 0) : Layer {
             sums.add(f32(0))
         }
         for (r, id) in ids.indexed() {
+            if id == padding {
+                continue
+            }
             for k in 0..<size {
                 sums[id * size + k] = sums[id * size + k] + g[r * size + k]
             }
@@ -1362,6 +1367,20 @@ fun identity(n: Int): List<Int> {
 // --- Helpers ---
 
 internal fun zerosLike(t: Tensor<f32>): Tensor<f32> = zeros(t.shape)
+
+// An embedding's table: normal, with the row `padding` zero.
+internal fun embeddingTable(count: Int, size: Int, seed: Int, padding: Int?): Tensor<f32> {
+    let table = scaledNormal([count, size], 1.0, seed)
+    let row = padding ?? return table
+    if row < 0 or row >= count {
+        fail("Embedding: padding ${row} is not an id below ${count}")
+    }
+    var values = table.toList()
+    for k in 0..<size {
+        values[row * size + k] = f32(0)
+    }
+    return tensor(values, [count, size])
+}
 
 internal fun scaledNormal(shape: List<Int>, scale: f64, seed: Int): Tensor<f32> {
     let n: Tensor<f32> = randn(shape, seed = seed)

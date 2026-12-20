@@ -214,7 +214,10 @@ Both are part of 1.0.
 
 **Status (`ml`).** The `ml` package trains networks on the CPU over `Tensor<f32>`.
 
-- Layers: `Linear`, `ReLU`, `Tanh`, `GELU`, `Sequential`, `Embedding`, `PositionalEmbedding`, `Residual`, `LayerNorm`, `Dropout`, `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool`, `Flatten` and `MultiHeadAttention`. Shapes and weight layouts follow PyTorch.
+- Layers: `Linear`, `ReLU`, `Tanh`, `GELU`, `SiLU`, `Sequential`, `Embedding` (with `padding`, a row kept at zero), `PositionalEmbedding`, `Residual`, `LayerNorm`, `GroupNorm`, `Dropout`, `Conv1d`, `Conv2d`, `ConvTranspose2d`, `PixelShuffle`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool`, `Flatten` and `MultiHeadAttention`. Shapes, weight layouts and parameter names follow PyTorch.
+- Recurrent layers: `GRU` and `LSTM` (batch first, `layers` stacked, run back through time) and their steps `GRUCell` and `LSTMCell`, with PyTorch's gate order. `run(x)` gives the outputs and the last state; `runApply` its pullback.
+- Attention over separate queries, keys and values: `attention.attend(q, k, v, mask)` and `attendApply` (whose pullback gives the three gradients), the mask added to the scores; `causalMask(n)` and `paddingMask(lengths, steps)` make the usual ones. `TransformerEncoderLayer` and `TransformerDecoderLayer` follow PyTorch's blocks (post-norm, or `normFirst = true`); the decoder takes two inputs, so it runs with `decode(target, memory)` and `decodeApply` (`run/ml_layers_more.dovy`).
+- Initialization: `xavierUniform`, `xavierNormal`, `kaimingUniform`, `kaimingNormal`, `orthogonal`, `uniformInit`, `normalInit` and `constantInit` fill a `Parameter` in place, from a seed.
 - Losses: `mse`, `crossEntropy` and `binaryCrossEntropy`.
 - Optimizers: `SGD` (with momentum) and `Adam` (with weight decay), plus `clipGradients` and `cosineRate`.
 - Checkpoints are safetensors files, so PyTorch and Hugging Face can read them.

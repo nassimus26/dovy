@@ -70,7 +70,7 @@ Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])
 
 ## Neural networks: the ml package
 
-`ml` has layers (`Linear`, `Conv2d`, pooling, `BatchNorm2d`, `LayerNorm`, `Embedding`, `MultiHeadAttention`, positional embeddings, `Residual`, `Dropout`, activations), losses (`mse`, `crossEntropy`), optimizers (`SGD` with momentum, `Adam`), mixed precision with a loss scaler, and data loaders over files.
+`ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `ConvTranspose2d`, `PixelShuffle`, pooling, `BatchNorm2d`, `LayerNorm`, `GroupNorm`, `Embedding`, `MultiHeadAttention` with masks and cross-attention, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `GRU` and `LSTM` with their cells, positional embeddings, `Residual`, `Dropout`, activations), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy`), optimizers (`SGD` with momentum, `Adam`), mixed precision with a loss scaler, and data loaders over files.
 
 ```kotlin dovy
 import tensor.{Tensor, tensor}
