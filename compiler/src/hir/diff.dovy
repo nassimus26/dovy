@@ -1950,8 +1950,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             return NO_OP
         }
         let dr = adj(r.text)
-        add(a, "$dr @ ${b.text}.t")
-        add(b, "${a.text}.t @ $dr")
+        add(a, "${dr}.matmulAdjointLeft(${b.text}, ${a.text}.shape)")
+        add(b, "${dr}.matmulAdjointRight(${a.text}, ${b.text}.shape)")
         return r
     }
 
