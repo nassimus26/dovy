@@ -218,9 +218,10 @@ hello, Dana</code></pre></div>
 <tr><td><code>dovy doc</code></td><td>Writes the documentation of the project; <code>--openapi</code> writes its HTTP API</td></tr>
 </table></div>
 <h2 id="dependencies">Dependencies</h2>
-<p>Dependencies are Git repositories with semver tags, or local paths. <code>dovy.toml</code> says what you want and <code>dovy.lock</code> pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.</p>
+<p>Dependencies are packages of the registry, Git repositories with semver tags, or local paths. <code>dovy.toml</code> says what you want and <code>dovy.lock</code> pins the exact commit and checksum of every package, so every build of the same lock file uses the same code. Commit both.</p>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>
+<tr><td><code>dovy add postgres</code></td><td>Adds the newest version of a registry package (<code>dovy search &lt;words&gt;</code> finds them)</td></tr>
 <tr><td><code>dovy add github.com/acme/orm@0.9</code></td><td>Adds a dependency (<code>--path ../lib</code> for a local one, <code>--dev</code> for tests only, <code>--optional</code> for one a feature enables)</td></tr>
 <tr><td><code>dovy remove orm</code></td><td>Removes a dependency</td></tr>
 <tr><td><code>dovy update [names]</code></td><td>Moves to the newest versions the requirements allow</td></tr>
@@ -232,6 +233,9 @@ hello, Dana</code></pre></div>
 <tr><td><code>dovy cache</code></td><td>Manages the dependency cache</td></tr>
 </table></div>
 <p>The <a href="../tutorials/10-dependencies.html">dependencies tutorial</a> walks through them.</p>
+<h3 id="the-registry">The registry</h3>
+<p>The default registry's index is <a href="https://github.com/nassimus26/dovy-index">github.com/nassimus26/dovy-index</a>, with a <a href="https://nassimus26.github.io/dovy-index/">search page</a>. It holds no code: each entry points to a package's repository, tag, commit and checksum, so a registry package locks exactly as a Git one does. First published: <code>ui</code>, <code>postgres</code>, <code>mysql</code>, <code>sqlite</code>, <code>mongo</code>, <code>migrate</code>, <code>kafka</code>, <code>xgboost</code>, <code>lightgbm</code>, <code>onnxruntime</code>, <code>keystore_java</code>. Dovy 0.4.0 and later read it by default; with 0.3.0, set <code>DOVY_REGISTRY=https://github.com/nassimus26/dovy-index</code>.</p>
+<p>To publish a package: <code>dovy release 1.0.0 --push</code> tags and pushes the version, then <code>dovy publish</code> checks the tag and opens the pull request that adds its entry to the index (<a href="../spec/12-modules-and-packages.html#the-registry">spec 12.4</a>).</p>
 <h2 id="release-and-operations">Release and operations</h2>
 <div class="table"><table>
 <tr><th>Command</th><th>What it does</th></tr>

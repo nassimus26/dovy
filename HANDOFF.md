@@ -2479,6 +2479,25 @@ that compares their dumps.
 
 ## Releases and packages
 
+State on 2026-12-20 19:30 UTC: **the package registry is live.** Index
+`github.com/nassimus26/dovy-index` (public, from `registry/index-template`;
+its `check` and `pages` workflows pass; search page
+https://nassimus26.github.io/dovy-index/). It is the compiled-in default from
+main 56dd6c51 on (`DEFAULT_INDEX` in crates/dovy_pkg/src/registry.rs and
+compiler/src/driver/registry.dovy); a `dovy-lang` organization can take it
+over later by transfer (GitHub redirects). First entries, all 0.1.0, tagged
+`<dir>/v0.1.0` on 56dd6c51 of this repo: ui, postgres, mysql, sqlite, mongo,
+migrate, kafka, xgboost, lightgbm, onnxruntime, keystore_java (`dovycache`
+waits: path dependency on dovylua). To publish a new version of one: bump its
+`dovy.toml`, merge, tag `<dir>/vX.Y.Z`, push the tag, then from its folder
+`dovy publish --index <clone of dovy-index>`, `python3 tools/index.py check`,
+commit and push the index. Checked from an empty project: `dovy search`,
+`dovy add migrate` and `dovy add postgres` resolve and lock; building needs a
+toolchain from main (std/sql members added after 0.3.0). **Version 0.4.0 is
+bumped on main (96c700ac); `gh release create v0.4.0` was refused by the
+Mac's auto mode and is left to the owner**; notes as in the release flow
+below. After it: dispatch bump.yml and publish.yml as for 0.3.0.
+
 State on 2026-12-18 15:00 UTC: **v0.3.0** created (target 16dd099a, from the
 Mac). Its first release.yml run failed in both `musl` jobs: the smoke test ran
 `dovy-stream --help`, which v0.3.0's dovy-stream refuses ("unknown option").

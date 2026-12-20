@@ -85,6 +85,64 @@ A failing `==` between two large values also prints a diff: line by line for str
 
 One keyword covers what other frameworks need dozens of matcher functions for.
 
+### Fluent assertions: `assertThat`
+
+`assert` covers a single condition. For the checks AssertJ makes readable in Java (what a collection contains and in which order, every element satisfying a rule, two objects compared field by field except some, several failures reported at once), test code also has `assertThat`, Dovy's AssertJ. It is in the prelude of test code, so it needs no import and no dependency, and a normal build never compiles it (19.1).
+
+```kotlin dovy
+assertThat(order.lines)
+    .hasSize(3)
+    .extracting { it.sku }
+    .containsExactly("A-1", "B-2", "C-3")
+
+assertThat(users)
+    .filteredOn { it.active }
+    .allSatisfy { assertThat(it.email).endsWith("@example.com") }
+
+assertThat(saved).isEqualTo(expected, ignoring = ["id", "createdAt"])
+
+assertThat { repo.find(UserId(9)) }
+    .fails<NotFound>()
+    .hasMessageContaining("9")
+
+softly {
+    assertThat(invoice.total).isEqualTo(Money(150))
+    assertThat(invoice.currency).isEqualTo("EUR")
+    assertThat(invoice.lines).isNotEmpty()
+}   // reports every failed check, not only the first
+```
+
+- **One subject per kind of value**, chosen by the compiler from the value's type, so only the checks that make sense for it complete in the editor: numbers (`isBetween`, `isCloseTo(x, within = 0.01)`, `isPositive`), strings (`startsWith`, `contains`, `matches(regex)`, `isEqualToIgnoringCase`, `isBlank`), collections and streams (`hasSize`, `contains`, `containsExactly`, `containsExactlyInAnyOrder`, `containsOnly`, `doesNotContain`, `isSorted`, `hasNoDuplicates`, `allSatisfy`, `anySatisfy`, `noneSatisfy`, `extracting`, `filteredOn`, `first`, `element(i)`), maps (`containsKey`, `containsEntry`, `extractingValue`), nullable values (`isNull`, `isNotNull` narrowing to the value), `Result` (`isOk`, `isErr<E>()` narrowing to the value or the error), blocks (`fails<E>()`, `failsWith(pattern)`, `completesWithin(d)`), time (`isBefore`, `isAfter`, `isCloseTo(t, within = 1.s)`), files and paths (`exists`, `hasContent`), tensors (`hasShape`, `isCloseTo`), and JSON (`isEqualToJson`, ignoring order or fields).
+- **Recursive comparison:** `usingRecursiveComparison()` compares two objects field by field, walking into every nested object, value, list, set, map and optional field, as AssertJ's does:
+
+  ```kotlin dovy
+  assertThat(actual)
+      .usingRecursiveComparison()
+      .ignoringFields("id", "customer.createdAt")
+      .ignoringFieldsOfTypes<Instant>()
+      .ignoringFieldsMatching(Regex(".*Cache"))
+      .ignoringCollectionOrder()
+      .withTolerance<f64>(0.001)
+      .withTolerance<Instant>(1.s)
+      .withComparatorForFields(caseInsensitive, "email")
+      .comparingOnlyFields("customer", "lines")
+      .isEqualTo(expected)
+  ```
+
+  - The two sides may be different types (a DTO against an entity): fields are matched by name, and `strictTypeChecking()` requires the same types.
+  - Cycles are followed once.
+  - `@Hidden` fields are compared but never printed.
+  - A failure lists every differing field by its path (`customer.address.city`, `lines[2].price`) with both values, and the fields present on one side only.
+  - `isNotEqualTo` and `allSatisfy` accept the same configuration. A project sets a default once, in a `@BeforeAll` or in `dovy.toml` (`[test.recursive-comparison] ignore-types = ["Instant"]`).
+- **Other comparisons:** `isEqualTo(x, ignoring = [...])` as a short form, `usingComparator` for a whole value, and `assert`'s `==`, which prints the same field-by-field diff without the options.
+- **Messages:** every failure shows the subject's expression, its value, what was expected and a diff; `.describedAs("the invoice of $id")` adds context.
+- **Soft assertions:** `softly { }` collects every failed check of its block and fails once with all of them; `@Softly` on a test does the same for the whole test.
+- **Custom assertions:** an extension function on `Subject<Invoice>` adds `assertThat(invoice).isPaid()` with the same messages and chaining, so a project grows its own vocabulary as AssertJ's custom assertions do.
+- **Performance:** `assertThat { block }` also offers the checks of [19.14](#1914-performance-and-profiling-tests): `allocatesAtMost(16.kib)`, `allocatesNothing()`, `completesWithin(200.us)` (release builds).
+- **Migration:** tests migrated from Java ([19.13](#1913-migrated-tests)) keep their AssertJ, Hamcrest and Truth checks, translated call for call into `assertThat`.
+
+**Status:** planned, roadmap Phase 7 (fluent assertions). `assert` with the values of its parts, the diffs, `assertNear`, `assertFails` and `assertSnapshot` are done.
+
 ## 19.4 Fallible tests
 
 A test body may use `?`. An `Err` that reaches the end fails the test and prints the error with its cause chain.
@@ -250,7 +308,7 @@ bench "parsing a large document" {
 }
 ```
 
-`dovy bench` runs each benchmark until the timing is stable and reports the mean, the spread, allocations per run, and the change against a saved baseline. Benchmarks always run in release mode.
+`dovy bench` runs each benchmark until the timing is stable and reports the mean, the spread, allocations per run, and the change against a saved baseline. Benchmarks always run in release mode. Parameters, modes, comparisons and regression checks are in [19.14](#1914-performance-and-profiling-tests).
 
 ## 19.12 Running tests
 
@@ -315,6 +373,87 @@ bench "parsing a large document" {
 ## 19.13 Migrated tests
 
 `dovy migrate` translates JUnit, pytest and PHPUnit tests into `test` blocks: `@Test` methods become tests, `@BeforeEach` becomes a setup function, parameterized tests become table tests, and Mockito and `unittest.mock` usage becomes `mock<T>()`, `spy` and `stub`. Tests that reached private members through reflection become plain accesses, since test code sees every member. The original tests, run unchanged against the migrated program, decide whether a migration is accepted ([16.1](16-migration.md#161-the-promise)); the translated tests must agree with them, and are the project's tests from then on.
+
+## 19.14 Performance and profiling tests
+
+What JMH gives a Java project for benchmarks, and what a Java team builds by hand around it (allocation counters, heap checks, a profiler started from a test), is part of `dovy test` and `dovy bench`. The numbers come from the runtime's own counters ([20.10](20-debugging.md#2010-runtime-metrics-and-monitoring)), so a test needs no agent and no setup.
+
+### Benchmarks
+
+`bench` blocks ([19.11](#1911-benchmarks)) have what JMH has:
+
+```kotlin dovy
+@Param("size", [100, 10_000, 1_000_000])
+bench "sorting" { size: Int ->
+    let items = randomList(size, seed = 1)
+    measure(warmup = 1.s, time = 3.s) { consume(items.sorted()) }
+}
+
+bench "map lookups" {
+    let m = HashMap<String, Int>.of(...)
+    measure("HashMap") { consume(m["key-500"]) }
+    measure("TreeMap") { consume(tree["key-500"]) }   // compared in one table
+}
+```
+
+- Warm-up, measured time or iteration count, and forks (each benchmark in a fresh process) per benchmark or for the project in `dovy.toml`; `consume` keeps a result from being optimized away, as JMH's `Blackhole` does; `setup` and `cleanup` per trial or per iteration.
+- Modes: mean time per operation, throughput, single-shot time (cold start), and sampled latency with percentiles.
+- `@Param` runs a benchmark once per value; several `measure` blocks in one benchmark are compared in one table.
+- Each result reports time per operation with its spread, and per operation: bytes and objects allocated, cycle-collector time, peak live bytes, lock waits.
+- `dovy bench` saves a baseline per machine in `target/bench/`; `--compare <baseline or branch>` shows the change with its confidence interval, and `[bench] regress = "5%"` fails `dovy bench --check` in CI when a benchmark regresses by more than that, beyond noise.
+
+### Performance assertions in tests
+
+A test asserts on what a block of code costs. Counts (allocations, objects, live bytes, lock waits, fibers) are exact and the same in every build, so they are checked in every run. Times depend on the machine, so time limits are checked only in release builds (`dovy test --release`, or `@Release` on the test) and are reported as skipped in dev builds.
+
+```kotlin dovy
+test "parsing stays fast and lean" {
+    let text = embed("testdata/order.json")
+    let r = measure(runs = 200) { Json.parse(text) }
+    assert(r.median < 200.us)
+    assert(r.p99 < 1.ms)
+    assert(r.allocatedBytesPerRun <= 16.kib)
+}
+
+test "the hot path does not allocate" {
+    let buf = Buffer(4096)
+    assertNoAllocation { encoder.writeInto(buf, order) }
+}
+
+test "a thousand requests leak nothing" {
+    let d = memoryDelta { repeat(1000) { app.handle(request) } }
+    assert(d.liveBytes < 1.kib)            // after a cycle collection
+    assert(d.fibers == 0)                  // every task finished
+}
+
+test "no lock waits under load" {
+    let r = measure(fibers = 64, runs = 10_000) { cache.get(key) }
+    assert(r.lockWaitTime < 1.ms)
+}
+```
+
+- `measure` returns a value with the median, mean, percentiles and spread of the time, and per run the bytes and objects allocated, the peak live bytes, the cycle-collector time and the lock waits; `fibers = n` runs the block from that many fibers at once.
+- `assertNoAllocation`, `assertMaxAllocations(n)`, `memoryDelta` and `@NoAlloc` ([23.8](23-targets-and-execution.md)) check allocation; `assertFasterThan(baseline = "name", by = 10.pct)` checks a time against a saved baseline rather than a fixed figure, which holds across machines.
+- A failing performance assertion prints the measured figures and the allocation sites or the hottest functions of the block, from a profile recorded while it ran.
+
+### Profiling in tests
+
+```kotlin dovy
+@Profile(cpu = true, memory = true)
+test "checkout under load" { load(1000) { app.checkout(cart) } }
+
+test "parsing time goes to the lexer, not to allocation" {
+    let rec = profile(cpu = true) { repeat(500) { Json.parse(text) } }
+    assert(rec.share("json.Lexer") > 50.pct)
+    assert(rec.share("memory.alloc") < 10.pct)
+}
+```
+
+- `@Profile` records a test with the profilers of [20.9](20-debugging.md#209-profiling); the recording and its flame graph are written to `target/test/profiles/<test>.dovyrec` and `.html`, and the test report links them.
+- `profile { }` records a block and returns the recording, whose hot functions, allocation sites and lock waits a test can assert on.
+- `dovy test --profile` records every test, and a failing test's report always links the profile of the run that failed.
+
+**Status:** planned, roadmap step 7.3, item 11. The compiler's own benchmark gates (`dovy bench-gate`, [27.9](27-performance.md#279-benchmark-gates)) exist; `bench` blocks in a project, `measure` and the assertions above do not yet.
 
 ---
 

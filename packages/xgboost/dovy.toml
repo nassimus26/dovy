@@ -6,6 +6,8 @@
 [package]
 name = "xgboost"
 version = "0.1.0"
+description = "Typed XGBoost bindings: training, early stopping, predictions and importances"
+keywords = ["ml", "xgboost", "gradient-boosting"]
 license = "MIT OR Apache-2.0"
 
 [c-dependencies]

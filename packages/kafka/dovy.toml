@@ -6,6 +6,8 @@
 [package]
 name = "kafka"
 version = "0.1.0"
+description = "Kafka client over librdkafka: producers, consumers and admin"
+keywords = ["kafka", "streaming", "messaging"]
 license = "MIT OR Apache-2.0"
 
 [c-dependencies]
