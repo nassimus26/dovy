@@ -187,6 +187,22 @@ pub fun viewChecks(ck: Checker): List<BodyError> {
             f += 1
         }
     }
+    f = 0
+    while f < n {
+        if req[f].count > 0 {
+            var shown: List<(String, String)> = []
+            for (t, who) in req[f] {
+                let item = (program.adts[t].name, who)
+                var at = shown.count
+                while at > 0 and before(item, shown[at - 1]) {
+                    at -= 1
+                }
+                shown.insert(at, item)
+            }
+            ck.ambientRequires[f] = shown
+        }
+        f += 1
+    }
     for r in roots {
         // "" stands for a read written in the root's own lambda.
         var left: Map<Int, String> = [:]

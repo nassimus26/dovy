@@ -65,7 +65,7 @@ struct Marks {
     component: Vec<bool>,
 }
 
-pub(crate) fn check(cx: &crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
+pub(crate) fn check(cx: &mut crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
     let hir = &cx.hir;
     let n = hir.funcs.len();
     let mut m = Marks {
@@ -166,6 +166,16 @@ pub(crate) fn check(cx: &crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
             break;
         }
     }
+    let mut requires = std::collections::HashMap::new();
+    for (i, r) in req.iter().enumerate() {
+        if r.is_empty() {
+            continue;
+        }
+        let mut shown: Vec<(String, String)> =
+            r.iter().map(|(t, who)| (hir.adts[t.0 as usize].name.clone(), who.clone())).collect();
+        shown.sort();
+        requires.insert(FuncId(i as u32), shown);
+    }
     for (_, r) in &roots {
         let mut left: BTreeMap<AdtId, Option<String>> = BTreeMap::new();
         for &t in &r.needs.reads {
@@ -205,6 +215,7 @@ pub(crate) fn check(cx: &crate::collect::Cx, diags: &mut Vec<Diagnostic>) {
         }
     }
     diags.extend(out);
+    cx.hir.ambient_requires = requires;
 }
 
 /// Adds `t` read by `who` to `req`; whether it changed.

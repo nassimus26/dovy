@@ -1402,8 +1402,28 @@ that compares their dumps.
    header there, so no sorting on compact). Table tests now render at 640
    wide (table.png regenerated; table-cards.png new). Tests in
    device_test.dovy. Left in the row: the shells reporting pointer kind,
-   insets, keyboard and text size. Next in the peer's order: row 1's
-   compiler items, then renderer, shells, row 6, then the web row.
+   insets, keyboard and text size. Row 1 is done (100%): the scroll
+   check is part 3 of views.rs / check/views.dovy (`@Fills`, `@Bounds`,
+   `@Scrolls("vertical")` reads a literal `vertical` argument, a
+   non-literal axis is skipped), test errors/view_scroll; the solver's
+   per-function requirements are kept in `Hir.ambient_requires` /
+   `Checker.ambientRequires` and both LSPs give an inlay hint
+   " needs ambient<T>" after the header (PARAM_LIST or RET_TYPE end);
+   the add-type action only takes hints starting with ":". Tests:
+   lsp.rs and selfhost_lsp.rs `the_ambient_values_a_function_needs*`.
+   Renderer row 35%: ui/core/src/damage.dovy. `Window.drawn(scale)`
+   (moved there from window.dovy) keeps `LastFrame` (image, ops, op
+   keys); keys diffed as a multiset, damage = box of new and gone ops
+   (`opBounds`, margins generous), redrawn with `Image.redraw` clipped
+   to it; `lastFrameWork` says Kept / Partial / Whole. Exactness needed
+   `Path.mask(..., imageW, imageH)`: coverage always accumulated from the
+   image origin (a path's box always holds (0,0) because `close()` marks
+   it), the clip only picks kept pixels; and `addClipped` splits lines at
+   the box's edges. Goldens unchanged. Flake seen 1 in ~12 `dovy test`
+   runs of ui/core: the runner aborts with "corrupted double-linked list"
+   (a runtime heap bug, not reproducible on demand; a re-run passes).
+   Next in the peer's order: rest of the renderer (glyph atlas, shaping;
+   GPU needs hardware), shells, row 6, then the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

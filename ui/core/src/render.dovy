@@ -288,7 +288,58 @@ pub class Image(pub width: Int, pub height: Int) {
         return Color(px[i], px[i + 1], px[i + 2], px[i + 3])
     }
 
+    // A digest of the pixels, kept until they change: what a picture is
+    // compared by from one frame to the next.
+    internal var digest: Int? = null
+
+    internal fun fingerprint(): Int {
+        let known = digest
+        if known != null {
+            return known
+        }
+        var h = u64(1469598103934665603)
+        for b in px {
+            h = (h ^ u64(b)).wrappingMul(u64(1099511628211))
+        }
+        let d = Int(h >> u64(1)) ^ (width * 65537 + height)
+        digest = d
+        return d
+    }
+
+    // Draws `ops` again inside `box` only: the box is cleared first, and
+    // an operation whose `bounds` miss it is skipped.
+    internal fun redraw(ops: List<Op>, box: PixelBox, bounds: (Op) -> Rect?) {
+        digest = null
+        var y = box.y0
+        while y < box.y1 {
+            var i = (y * width + box.x0) * 4
+            let stop = (y * width + box.x1) * 4
+            while i < stop {
+                px[i] = u8(255)
+                i += 1
+            }
+            y += 1
+        }
+        let saved = clips
+        clips = [box]
+        let s = f32(scale)
+        let area = Rect(f32(box.x0) / s, f32(box.y0) / s, f32(box.x1 - box.x0) / s, f32(box.y1 - box.y0) / s)
+        for op in ops {
+            let b = bounds(op)
+            let skip = match op {
+                Clip(_) -> false
+                Unclip  -> false
+                else    -> b != null and not overlaps(b, area)
+            }
+            if not skip {
+                draw([op])
+            }
+        }
+        clips = saved
+    }
+
     internal fun draw(ops: List<Op>) {
+        digest = null
         for op in ops {
             match op {
                 Fill(r, c)                     -> fill(r, c)
@@ -442,7 +493,7 @@ pub class Image(pub width: Int, pub height: Int) {
 
     fun shapeMask(p: Path): Mask {
         let win = window()
-        return p.mask(win.x0, win.y0, win.x1, win.y1)
+        return p.mask(win.x0, win.y0, win.x1, win.y1, width, height)
     }
 
     internal fun round(r: Rect, radius: f32, c: Color) {

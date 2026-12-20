@@ -393,6 +393,10 @@ pub struct Hir {
     /// In a test view: each `test` block's function, with its name
     /// (chapter 19.1).
     pub tests: Vec<(FuncId, String)>,
+    /// The ambient types each function requires of its callers, as the
+    /// checks of Dovy-UI infer them (30.11): the type's name and the
+    /// smallest name of a function that reads it, for editors to show.
+    pub ambient_requires: std::collections::HashMap<FuncId, Vec<(String, String)>>,
 }
 
 impl Hir {

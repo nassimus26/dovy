@@ -954,6 +954,22 @@ impl Analysis {
                 }
             }
         }
+        // The ambient values a function needs from its callers, as the
+        // compiler infers them (30.11), after its header.
+        for (i, f) in self.hir.funcs.iter().enumerate() {
+            if f.span.file != file || !range.contains_range(f.span.range) {
+                continue;
+            }
+            let Some(needs) = self.hir.ambient_requires.get(&FuncId(i as u32)) else { continue };
+            let Some(decl) = node_at(f.span.range).and_then(|n| n.ancestors().find(|x| x.kind() == FUN_DECL)) else {
+                continue;
+            };
+            let Some(head) = decl.children().filter(|c| matches!(c.kind(), PARAM_LIST | RET_TYPE)).last() else {
+                continue;
+            };
+            let names: Vec<String> = needs.iter().map(|(t, _)| format!("ambient<{t}>")).collect();
+            out.push((head.text_range().end(), format!(" needs {}", names.join(", ")), true));
+        }
         out.sort_by_key(|h| h.0);
         out.dedup_by_key(|h| (h.0, h.1.clone()));
         out
