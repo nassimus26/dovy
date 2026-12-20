@@ -21,8 +21,7 @@ use crate::{
 
 /// Built-in annotations whose meaning arrives in a later step: reported
 /// as not compiled yet rather than as unknown.
-const LATER: &[&str] =
-    &["Experimental", "Convention", "PluginInterface", "Plugin", "FastMath", "MultiVersion", "Kernel"];
+const LATER: &[&str] = &["Experimental", "Convention", "Plugin", "FastMath", "MultiVersion", "Kernel"];
 
 /// A declaration with annotations, read once every name is known.
 pub(crate) struct Pending {

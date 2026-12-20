@@ -1160,7 +1160,18 @@ that compares their dumps.
    writes (needs a List<u8> runtime entry in both compilers),
    `Bytes.slice` copying, dovydb TableWriter, broker `placed`. Under load
    (3 nodes, 1.7 CPUs): 13k context switches/s, 18k futex/s, 700
-   fdatasync/s. Left for Phase 7's row: thread
+   fdatasync/s.
+   20 Dec, wake-ups and syncs
+   (`bench/results/2026-12-20-stream-wakeups-linux-x64.md`): futex trace
+   by caller: carrier park 71k, wake after unlock 49k, LOCK contention
+   40k, ticker 27k, io_main 13k (of 241k per 8 s, 3 nodes). The ticker now
+   lingers 100 ms (2 ms ticks) after busy queues instead of being woken
+   via LOCK on every queue fill (`TICKER_LINGER`): ticker futex 27k ->
+   21k, rates unchanged within noise. Syncs are already batched: one
+   fdatasync of raft/shared.log per Raft round for all groups, ~245/s per
+   node at 1.8 ms, so the loop waits ~40% of the time. Next: pipeline the
+   sync with the next round (replies/commit wait for the sync covering
+   them), then the global LOCK. Earlier list, for reference: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
@@ -1655,10 +1666,43 @@ that compares their dumps.
    * shards + shard; parcels keyed by receiving part). Tests
    run/ml_model_parallel_2d (2x2 TP and PP with lost nodes; 1F1B copies
    [3, 2, 1] vs GPipe [4, 4, 4]), run/ml_model_parallel_3d (2 pipelines x
-   2 stages x 2 shards, a lost node). Left: a data-parallel timing on a
-   real multi-machine cluster and GPU collectives (hardware), interleaved
-   (virtual-stage) 1F1B, sequence parallelism, ZeRO-style optimizer state
-   sharding across the replicas. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   2 stages x 2 shards, a lost node). Fifth part (20 Dec): ZeRO in
+   std/ml/cluster/zero.dovy (in both stdlib lists): `DataParallel(zero =
+   1..3)`, pieces = reduce-scatter spans (`PieceAt(from, to, owner,
+   backup)`, `trainer.layout`), owner steps its piece as one flat
+   Parameter (elementwise SGD/Adam, so bitwise equal to stage 0; state
+   names `K.0` per kind, globals `rate`/`steps`), copies it to the next
+   reducer; phases shares -> reduce -> apply -> settle (settle drops old
+   steps, below stage 3 joins the full vector as `full` for the next
+   share; stage >= 2 drops shares/sums in apply). A lost node before
+   every piece stepped reruns the step; after, the copy serves.
+   `trainer.kept()` = elements per node (stage 0 now drops its old
+   replica after stepping). Test run/ml_data_parallel_zero (4 nodes,
+   Adam, SyncBatchNorm2d so a rerun on fewer nodes matches; kept per node
+   1037/917/613/370; crash in apply and in settle; checkpoint of stage 3
+   resumed at stage 2 bitwise). Sequence parallelism: `SequenceSplit`,
+   `SequenceGather`, `SequenceShared(layer)`, `sequence = true` on
+   ColumnLinear/RowLinear/ShardedAttention; `exchange` refactored into
+   `collect` + `gatherAll` (all-gather) + `scatterSum` (reduce-scatter,
+   only the slice crosses: `syncSlice`); the split shape is kept in
+   `SyncPoint.sequence`. Test run/ml_sequence_parallel (MLP with LayerNorm
+   Adam on 2/3 shards, attention block SGD on 3 and on 2 with a lost
+   node). Interleaved 1F1B: `PipelineParallel(chunks = v)` (devices =
+   stages / v, node d holds stages d, d + devices, ...), `chunkWork` runs
+   `pipelineOrder` (Megatron order; needs micro % devices == 0), copies
+   per chunk = most in flight, parcels kinds `act.c{chunk}` /
+   `grad.c{chunk}`, `Replica.chunks` gives each parameter's chunk (saved
+   as `part.k.chunks`); `pipelineTicks`/`timeline()` simulate the
+   schedule (2 nodes, 4 micro: 1F1B idle 2 stages, interleaved idle 2
+   half-stages). Test run/ml_pipeline_interleaved (vs whole model, lost
+   node, checkpoint, 2 pipelines). Interleaving with `shards` is refused.
+   Roadmap percentages unchanged: the Dovy-AI `ml` row's 2% left is
+   autodiff (27.8, the ml-gaps lane), and the 29.10 row lists nothing
+   left for training. Left: data-parallel timing on a real multi-machine
+   cluster and GPU collectives (hardware); ZeRO pieces gathered layer by
+   layer rather than whole (stage 3 fetches the whole model per share);
+   ring/context parallelism for attention over very long sequences;
+   interleaving combined with tensor-parallel stages. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
@@ -1814,7 +1858,15 @@ that compares their dumps.
    because nothing here can build or test it. Left: MSVC, musl, func
    types taking or returning funcs, generics without `[go] instantiate`,
    macOS targets (need Apple's SDK, untested); dependency projects' Go
-   modules are found by walking up to the nearest `dovy.toml`.
+   modules are found by walking up to the nearest `dovy.toml`. Full
+   conformance on main 28c4f81 (20 Dec, cloud container, 4 cores): dev
+   (`programs_run_as_specified`, 493 programs, each also on one carrier)
+   passed in 4 shards of ~32 min each (`DOVY_CONFORMANCE_SHARD=i/4`, in a
+   `git worktree` with its own `CARGO_TARGET_DIR` so rebuilding `dovy`
+   elsewhere does not swap the binary under it); errors and sections
+   passed. Release and mixed were stopped: a release build takes 2-16 min
+   per program here, so each mode would need 10+ hours even sharded; they
+   are left to main's CI.
 14. **Dovy-DB: who may copy a table** (cloud thread, 17 Dec; owner's ask:
    the owner of a table decides who gets a copy, each consumer where it
    goes). Done, in both compilers: `@Published(..., to = ["billing"])`,
@@ -1921,10 +1973,46 @@ that compares their dumps.
    script_full (memory/tasks cases). Roadmap: Scripts 52% -> 60% (Phase 7
    stays 21%); site/index.html not touched: on the next deploy 7.1's
    scripting figure can move up and its `@ScriptApi` / network steps say done.
-   Left: `function<F>`, `load<I>`, traits as handles and `@Adapts`, `.dovyi`
-   files, seccomp/sandbox confinement of the worker, the Dovy-written front
-   end + fast MIR interpreter in-process (the real stage 2), disk cache,
-   editor support, `dovy build --script`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   Stage 2, third part (20 Dec, same branch): DONE and on main.
+   `Script.function<F>(name)` (std/script/typed.dovy: `TypedFunction` with
+   call0..call4, signature from `F.name`); `@PluginInterface` traits: both
+   compilers write `@ScriptAdapter class <Trait>FromScript(source)` (same
+   scriptapi files, `script_generated`/`scriptGenerated`, text checked
+   identical), `host.loadAs<I>`/`compileAs<I>` (`load<I>` can't be a
+   type-overload). `.dovyi`: `ScriptApi.declarations()` is valid Dovy,
+   `host.writeDovyi(dir, allow)` writes it plus script.toml; `dovy check
+   DIR` with a script.toml checks every script through a quiet worker child
+   (script_worker.rs `check_folder`; test crates/dovy_cli/tests/script_check.rs).
+   Confinement: crates/dovy_cli/src/confine.rs (seccomp + Landlock ABI 1
+   on Linux, `sandbox_init` profile on macOS, untested there; libc dep);
+   diagnostics read from a stderr file instead of spawning `dovy check`;
+   `DOVY_SCRIPT_UNCONFINED` for debugging; op `confinement` for the test.
+   Disk cache: dovy_mir types derive serde, `Program::to_bytes/from_bytes`
+   (postcard); `ScriptHost(diskCache = dir)` -> `dovy script-worker --cache
+   DIR` (Landlock write grant); key = FNV-1a of build identity (version +
+   exe size + mtime), name, source, api, apis, allow; 150 ms -> 5 ms.
+   In-process interpreter (first piece of the real stage 2):
+   crates/dovy_cli/src/script_fast.rs turns host-callable functions whose
+   MIR is only Int/Bool locals, Bin/Neg on 64-bit signed ints (And/Or/Xor/
+   comparisons on I8 too), Goto/Branch/Return/Trap and Func calls into a
+   register code sent as `"fast"` in the compile reply; std/script/fast.dovy
+   runs it in the host (flat code/meta lists, one `inout` register list for
+   all frames; a struct copy or a local `let code = p.code` per call cost
+   20-40% on calls, measured). `ScriptHost(inProcess = true)` default,
+   `script.runsInProcess(name)`. Bench (bench/script, `fast` column):
+   loop 1.0x, while 0.7x, calls 1.5x CPython 3.13. Tests run/script_typed,
+   script_plugin, script_cache, script_fast (each call both ways). Traits as
+   handles: blocked on the language (`any Trait` is not shareable; `shared
+   trait` is "not compiled yet"), noted in spec 31.3. Roadmap: Scripts 60%
+   -> 70% (Phase 7 figure not recomputed, stays 21%); site/index.html not
+   touched.
+   Left, in order: the in-process interpreter for the rest of the MIR
+   (f64 first, then strings/lists/maps/records as runtime values, then host
+   calls), so lists/maps stop going to the worker; then the Dovy-written
+   front end in the host (load under 20 ms with no worker; the compiler in
+   `compiler/` would have to be linkable as a package); traits as handles
+   once `shared trait` exists, `@Adapts`, editor support for script
+   folders, `dovy build --script`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
    and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
    `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython
@@ -1967,7 +2055,38 @@ that compares their dumps.
    PHP sessions during a migration, a MySQL database on the OVH demo
    (the free plan has none; the owner must create one).
 
-17. **Language and library gaps for ML ports** (cloud thread, 19-20 Dec;
+17. **Database schema versioning, spec 24.6** (cloud thread, 20 Dec;
+   `db-drivers/migrate`, `crates/dovy_cli/src/db.rs`,
+   `compiler/src/dbcmd.dovy`, `crates/dovy_hir/src/schema.rs`,
+   `compiler/src/hir/schema.dovy`). Owner's decision (spec/decisions.md,
+   2026-12-20): Flyway as the base, Hibernate-style generation only into
+   reviewed files, Liquibase's rollback/preconditions/contexts without
+   XML; the engine is the `migrate` package in `db-drivers`, not std;
+   `dovy db` and `dovyc db` call it. Roadmap: Phase 7 row "Database schema
+   versioning (24.6)", 7%. The full list (keep it marked as items land, in
+   the roadmap row and spec 24.6's checklist too):
+   1. history table with checksums (version, description, checksum,
+      installed_on, execution_time, success; edits refused; gaps refused
+      unless `outOfOrder`);
+   2. lock against concurrent startup (PostgreSQL advisory lock, MySQL
+      `GET_LOCK`, lock row for SQLite, Dovy-DB and others);
+   3. CLI on real databases: migrate, status, validate, baseline, repair,
+      undo with `--url` or the `config/` datasource; ledger by default;
+   4. startup modes Validate, Migrate, Create, CreateDrop, None, with
+      defaults per profile (dev Migrate, test CreateDrop, prod Validate);
+   5. baseline and repair;
+   6. rollback with `-- down` sections (`dovy db undo [n]`, written by diff);
+   7. repeatable migrations `R_name.sql`;
+   8. code migrations in Dovy (`fun up(db: Database): Result<Unit>`);
+   9. dialect overrides and relation-key indexes;
+   10. the `migrate` package with locks and dialects per driver, and
+       `std/sql` forwarders (`db.apply`, `db.migrate`) for one release;
+   11. every data model: SQL row and column tables, documents, key-value,
+       vectors, geo, graphs, time series; each with diff from its annotated
+       types, migration steps and startup validation.
+   Order: SQL first (1 to 10), then the models in the order of 11.
+   State: scope recorded; code starting.
+18. **Language and library gaps for ML ports** (cloud thread, 19-20 Dec;
    branch `claude/beautiful-brown-g7kurz`). Gaps found while porting a
    Python ML code base, each landed on its own in both compilers with
    conformance programs in run, run --release, interpret and dovyc.

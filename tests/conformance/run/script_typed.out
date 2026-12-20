@@ -1,0 +1,18 @@
+Ok(true)
+Ok(13)
+noted
+Ok(())
+true
+missing: the script has no function `missing`
+arity: `big` takes 1 parameter, and the host wants 2 parameters (`(Deal, Int) -> Bool`)
+parameter: parameter 1 of `big` is `Deal`, and the host gives `Int`
+result: `label` gives `String`, and the host wants `Int`
+Ok(true)
+Ok(13)
+noted
+Ok(())
+true
+missing: the script has no function `missing`
+arity: `big` takes 1 parameter, and the host wants 2 parameters (`(Deal, Int) -> Bool`)
+parameter: parameter 1 of `big` is `Deal`, and the host gives `Int`
+result: `label` gives `String`, and the host wants `Int`

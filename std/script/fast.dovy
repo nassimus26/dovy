@@ -1,0 +1,382 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The first piece of the in-process engine (31.10, stage 2): the worker
+// checks a script and lowers it to MIR as before, and turns each function
+// the host may call whose MIR holds only `Int` and `Bool` scalars
+// (arithmetic, comparisons, branches, calls of other such functions) into
+// a flat register code, which this file runs in the host's process: a call
+// then costs no round trip to the worker. The other functions, and the
+// ones that print or call the host, stay with the worker. The code's
+// format is `crates/dovy_cli/src/script_fast.rs`'s.
+
+import json.{JsonValue}
+
+internal const F_MOV: Int = 0
+internal const F_ADD: Int = 1
+internal const F_SUB: Int = 2
+internal const F_MUL: Int = 3
+internal const F_DIV: Int = 4
+internal const F_REM: Int = 5
+internal const F_AND: Int = 6
+internal const F_OR: Int = 7
+internal const F_XOR: Int = 8
+internal const F_EQ: Int = 11
+internal const F_NE: Int = 12
+internal const F_LT: Int = 13
+internal const F_LE: Int = 14
+internal const F_GT: Int = 15
+internal const F_GE: Int = 16
+internal const F_NEG: Int = 17
+internal const F_JMP: Int = 19
+internal const F_BR: Int = 20
+internal const F_RET: Int = 21
+internal const F_CALL: Int = 22
+internal const F_TRAP: Int = 23
+
+// The in-process code of a script, as flat lists of integers so that a
+// call copies nothing: every function's instructions one after another in
+// `code`, and per function `M_SIZE` integers of `meta` (where its code
+// starts, how many registers it has, where its constants start among
+// them, its result's register or -1, where its registers' first values
+// start in `init` and its parameters' registers in `params`, and how many
+// parameters it has). `entries` are the functions the host may call.
+internal value FastProgram(
+    internal code: List<Int>,
+    internal meta: List<Int>,
+    internal init: List<Int>,
+    internal params: List<Int>,
+    internal names: List<String>,
+    internal entries: Map<String, Int>,
+)
+
+internal const M_SIZE: Int = 7
+internal const M_START: Int = 0
+internal const M_REGS: Int = 1
+internal const M_LOCALS: Int = 2
+internal const M_RET: Int = 3
+internal const M_INIT: Int = 4
+internal const M_PARAMS: Int = 5
+internal const M_NPARAMS: Int = 6
+
+internal fun intsOf(v: JsonValue?): List<Int> {
+    var out: List<Int> = []
+    for x in arrayOf(v) ?? [] {
+        match x {
+            Integer(n) -> out.add(n)
+            else -> {}
+        }
+    }
+    return out
+}
+
+internal fun intOf(v: JsonValue?, otherwise: Int): Int = match v {
+    Integer(n) -> n
+    else -> otherwise
+}
+
+// The `fast` member of the worker's answer to a compile, or null.
+internal fun fastProgramOf(v: JsonValue?): FastProgram? {
+    let fv = v ?? return null
+    var code: List<Int> = []
+    var meta: List<Int> = []
+    var init: List<Int> = []
+    var params: List<Int> = []
+    var names: List<String> = []
+    for f in arrayOf(memberOf(fv, "functions")) ?? [] {
+        let start = code.count
+        // Jumps are made absolute in the shared list.
+        let own = intsOf(memberOf(f, "code"))
+        var pc = 0
+        while pc < own.count {
+            let op = own[pc]
+            let width = if op == F_MOV { 3 } else if op <= F_GE { 5 } else if op == F_NEG { 4 } else if op == F_JMP { 2 } else if op == F_BR { 4 } else if op == F_RET { 1 } else if op == F_CALL { 5 + own[pc + 3] } else { 3 }
+            var k = 0
+            while k < width {
+                var x = own[pc + k]
+                if (op == F_JMP and k == 1) or (op == F_BR and k >= 2) {
+                    x += start
+                }
+                code.add(x)
+                k += 1
+            }
+            pc += width
+        }
+        let first = intsOf(memberOf(f, "init"))
+        let ps = intsOf(memberOf(f, "params"))
+        meta.add(start)
+        meta.add(first.count)
+        meta.add(intOf(memberOf(f, "locals"), 0))
+        meta.add(intOf(memberOf(f, "ret"), -1))
+        meta.add(init.count)
+        meta.add(params.count)
+        meta.add(ps.count)
+        for x in first {
+            init.add(x)
+        }
+        for x in ps {
+            params.add(x)
+        }
+        names.add(textOf(memberOf(f, "name")) ?? "")
+    }
+    var entries: Map<String, Int> = [:]
+    match memberOf(fv, "entries") {
+        Object(ms) -> {
+            for m in ms {
+                match m.value {
+                    Integer(n) -> {
+                        entries[m.key] = n
+                    }
+                    else -> {}
+                }
+            }
+        }
+        else -> {}
+    }
+    if entries.isEmpty {
+        return null
+    }
+    return FastProgram(code, meta, init, params, names, entries)
+}
+
+// The state of one call from the host: its limits, and the frames a
+// failure names.
+internal class FastRun(
+    internal script: String,
+    internal deadline: Int,
+    internal depthLimit: Int,
+) {
+    internal var depth: Int = 0
+    internal var steps: Int = 0
+    internal var failure: ScriptFailure? = null
+    internal var trace: List<TraceLine> = []
+
+    internal fun fail(text: String, fname: String, line: Int): Int {
+        if failure == null {
+            failure = ScriptFailure(FailureKind.Failure, text, [])
+        }
+        if line > 0 {
+            trace.add(TraceLine(fname, script, line))
+        }
+        return 0
+    }
+
+    // Counts a jump back or a call; every 1,024, false past the deadline.
+    internal fun tick(): Bool {
+        steps += 1
+        if steps & 1023 == 0 and __monotonicNanos() > deadline {
+            if failure == null {
+                failure = ScriptFailure(FailureKind.Limit(LimitKind.Time), "", [])
+            }
+            return false
+        }
+        return true
+    }
+}
+
+// Runs function `fi` of `p` with `args`; on a failure sets `run.failure`
+// and gives 0.
+internal fun fastRun(p: FastProgram, run: FastRun, fi: Int, args: List<Int>): Int {
+    var r: List<Int> = []
+    fastFrame(p, fi, &r, 0)
+    let at = p.meta[fi * M_SIZE + M_PARAMS]
+    var i = 0
+    while i < args.count {
+        r[p.params[at + i]] = args[i]
+        i += 1
+    }
+    return fastExec(p, run, fi, &r, 0)
+}
+
+// Makes room for function `fi`'s registers at `base` and sets its
+// constants.
+internal fun fastFrame(p: FastProgram, fi: Int, r: inout List<Int>, base: Int) {
+    let m = fi * M_SIZE
+    let n = p.meta[m + M_REGS]
+    while r.count < base + n {
+        r.add(0)
+    }
+    let from = p.meta[m + M_INIT]
+    var k = p.meta[m + M_LOCALS]
+    while k < n {
+        r[base + k] = p.init[from + k]
+        k += 1
+    }
+}
+
+// Runs function `fi` on the registers from `base`, its parameters set.
+// Every frame's registers are a window of one list, so a call allocates
+// nothing once the list is long enough.
+internal fun fastExec(p: FastProgram, run: FastRun, fi: Int, r: inout List<Int>, base: Int): Int {
+    if run.depth >= run.depthLimit {
+        run.failure = ScriptFailure(FailureKind.Limit(LimitKind.Depth), "the script's calls nested deeper than its limit (${run.depthLimit})", [])
+        return 0
+    }
+    run.depth += 1
+    let m = fi * M_SIZE
+    let top = base + p.meta[m + M_REGS]
+    var pc = p.meta[m + M_START]
+    while true {
+        let op = p.code[pc]
+        if op == F_MOV {
+            r[base + p.code[pc + 1]] = r[base + p.code[pc + 2]]
+            pc += 3
+        } else if op <= F_GE {
+            let a = r[base + p.code[pc + 2]]
+            let b = r[base + p.code[pc + 3]]
+            var v = 0
+            if op == F_ADD {
+                v = a.checkedAdd(b) ?? return run.fail("integer overflow", p.names[fi], p.code[pc + 4])
+            } else if op == F_SUB {
+                v = a.checkedSub(b) ?? return run.fail("integer overflow", p.names[fi], p.code[pc + 4])
+            } else if op == F_MUL {
+                v = a.checkedMul(b) ?? return run.fail("integer overflow", p.names[fi], p.code[pc + 4])
+            } else if op == F_DIV or op == F_REM {
+                if b == 0 {
+                    return run.fail("division by zero", p.names[fi], p.code[pc + 4])
+                }
+                if b == -1 {
+                    if op == F_REM {
+                        v = 0
+                    } else {
+                        v = (0).checkedSub(a) ?? return run.fail("integer overflow", p.names[fi], p.code[pc + 4])
+                    }
+                } else {
+                    v = if op == F_DIV then a / b else a % b
+                }
+            } else if op == F_AND {
+                v = a & b
+            } else if op == F_OR {
+                v = a | b
+            } else if op == F_XOR {
+                v = a ^ b
+            } else if op == F_EQ {
+                v = if a == b then 1 else 0
+            } else if op == F_NE {
+                v = if a != b then 1 else 0
+            } else if op == F_LT {
+                v = if a < b then 1 else 0
+            } else if op == F_LE {
+                v = if a <= b then 1 else 0
+            } else if op == F_GT {
+                v = if a > b then 1 else 0
+            } else {
+                v = if a >= b then 1 else 0
+            }
+            r[base + p.code[pc + 1]] = v
+            pc += 5
+        } else if op == F_BR {
+            let to = if r[base + p.code[pc + 1]] != 0 then p.code[pc + 2] else p.code[pc + 3]
+            if to <= pc and not run.tick() {
+                return 0
+            }
+            pc = to
+        } else if op == F_JMP {
+            let to = p.code[pc + 1]
+            if to <= pc and not run.tick() {
+                return 0
+            }
+            pc = to
+        } else if op == F_CALL {
+            let callee = p.code[pc + 1]
+            let n = p.code[pc + 3]
+            fastFrame(p, callee, &r, top)
+            let at = p.meta[callee * M_SIZE + M_PARAMS]
+            var k = 0
+            while k < n {
+                r[top + p.params[at + k]] = r[base + p.code[pc + 4 + k]]
+                k += 1
+            }
+            if not run.tick() {
+                return 0
+            }
+            let v = fastExec(p, run, callee, &r, top)
+            if run.failure != null {
+                if run.failure?.kind == FailureKind.Failure {
+                    run.trace.add(TraceLine(p.names[fi], run.script, p.code[pc + 4 + n]))
+                }
+                return 0
+            }
+            if p.code[pc + 2] >= 0 {
+                r[base + p.code[pc + 2]] = v
+            }
+            pc += 5 + n
+        } else if op == F_RET {
+            run.depth -= 1
+            let ret = p.meta[m + M_RET]
+            return if ret >= 0 then r[base + ret] else 0
+        } else if op == F_NEG {
+            r[base + p.code[pc + 1]] = (0).checkedSub(r[base + p.code[pc + 2]]) ?? return run.fail("integer overflow", p.names[fi], p.code[pc + 3])
+            pc += 4
+        } else {
+            return run.fail(trapText(p.code[pc + 1]), p.names[fi], p.code[pc + 2])
+        }
+    }
+    return 0
+}
+
+// The message of a failed check, as the reference interpreter words it.
+internal fun trapText(kind: Int): String = match kind {
+    1 -> "integer overflow"
+    2 -> "division by zero"
+    3 -> "shift amount out of range"
+    4 -> "the number does not fit in the type it is converted to: it is outside its range or has a fraction"
+    5 -> "negative exponent in an integer power"
+    6 -> "requirement failed"
+    7 -> "assertion failed"
+    8 -> "index out of range"
+    else -> "the script reached code it should never reach"
+}
+
+// Calls `name` in the host's process when the in-process code has it and
+// the arguments are its `Int` and `Bool` values; null when it does not,
+// and the worker runs the call.
+internal fun fastCall(
+    script: Script,
+    fs: FullScript,
+    name: String,
+    args: List<ScriptValue>,
+): Result<ScriptValue, ScriptFailure>? {
+    let p = fs.fast ?? return null
+    let fi = p.entries[name] ?? return null
+    let ff = fs.functions[name] ?? return null
+    if ff.params.count != args.count {
+        return null
+    }
+    var ints: List<Int> = []
+    var i = 0
+    while i < args.count {
+        let t = ff.params[i].trim()
+        match args[i] {
+            Integer(n) -> {
+                if t != "Int" {
+                    return null
+                }
+                ints.add(n)
+            }
+            Bool(b) -> {
+                if t != "Bool" {
+                    return null
+                }
+                ints.add(if b then 1 else 0)
+            }
+            else -> return null
+        }
+        i += 1
+    }
+    let lim = script.config.limits
+    let run = FastRun(script.name, __monotonicNanos() + lim.time.nanos, lim.depth)
+    let v = fastRun(p, run, fi, ints)
+    let failed = run.failure
+    if failed != null {
+        let text = match failed.kind {
+            Limit(k) -> match k {
+                Time -> "the script ran past its time limit (${showDuration(lim.time)})"
+                else -> failed.text
+            }
+            else -> failed.text
+        }
+        return Err(ScriptFailure(failed.kind, text, run.trace))
+    }
+    return Ok(if ff.result == "Bool" then ScriptValue.bool(v != 0) else ScriptValue.int(v))
+}

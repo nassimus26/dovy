@@ -78,11 +78,23 @@ struct Compiled {
     lines: usize,
 }
 
-pub fn run() -> Result<(), String> {
+pub fn run(cache: Option<&Path>) -> Result<(), String> {
     // Every call changes fibers only at polls, as in `dovy interpret`.
     dovy_mir::opt::poll_every_turn();
     let dir = std::env::temp_dir().join(format!("dovy-script-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    capture_into(&dir);
+    let cache = cache.and_then(|c| std::fs::create_dir_all(c).ok().and_then(|()| c.canonicalize().ok()));
+    let build = build_identity();
+    // Nothing the worker does from here needs more than its folder and
+    // the cache's.
+    let mut writable = vec![dir.clone()];
+    writable.extend(cache.clone());
+    let confined = if std::env::var_os("DOVY_SCRIPT_UNCONFINED").is_some() {
+        crate::confine::Confined::default()
+    } else {
+        crate::confine::confine(&writable)
+    };
     let mut programs: HashMap<u64, Compiled> = HashMap::new();
     let mut next = 1u64;
     let stdin = std::io::stdin();
@@ -97,11 +109,12 @@ pub fn run() -> Result<(), String> {
         };
         let op = req["op"].as_str().unwrap_or("");
         let answer = match op {
-            "compile" => match compile(&req, &dir, next) {
+            "compile" => match cached_compile(&req, &dir, next, cache.as_deref(), &build) {
                 Ok((c, functions)) => {
+                    let fast = fast_entries(&c, &functions);
                     programs.insert(next, c);
                     next += 1;
-                    json!({"id": next - 1, "functions": functions})
+                    json!({"id": next - 1, "functions": functions, "fast": fast})
                 }
                 Err(text) => json!({"error": text}),
             },
@@ -113,12 +126,137 @@ pub fn run() -> Result<(), String> {
                 programs.remove(&req["id"].as_u64().unwrap_or(0));
                 json!({})
             }
+            // What the operating system confines, and whether a socket, a
+            // program or a file outside the folder is refused (for tests).
+            "confinement" => json!({
+                "seccomp": confined.seccomp,
+                "landlock": confined.landlock,
+                "sandbox": confined.sandbox,
+                "socket": std::net::TcpListener::bind("127.0.0.1:0").is_err(),
+                "exec": std::process::Command::new("/bin/sh").arg("-c").arg("true").output().is_err(),
+                "write": req["outside"].as_str().is_some_and(|p| std::fs::write(p, "x").is_err()),
+                "read": std::fs::read_to_string("/etc/hostname").is_ok() || !Path::new("/etc/hostname").exists(),
+            }),
             _ => json!({"error": format!("unknown request `{op}`")}),
         };
         reply(&answer);
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+
+/// The in-process code of the script's functions the host may call whose
+/// parameters and result are `Int` or `Bool` (31.10).
+fn fast_entries(c: &Compiled, functions: &Value) -> Value {
+    let file = safe_name(&c.name);
+    let scalar = |t: &str| t == "Int" || t == "Bool";
+    let mut entries: Vec<(String, u32)> = Vec::new();
+    for f in functions.as_array().into_iter().flatten() {
+        let name = f["name"].as_str().unwrap_or("");
+        let params = f["params"].as_array().cloned().unwrap_or_default();
+        if !scalar(f["result"].as_str().unwrap_or("")) || !params.iter().all(|p| scalar(p.as_str().unwrap_or(""))) {
+            continue;
+        }
+        let found = c.program.functions.iter().position(|m| {
+            m.name == name
+                && c.program
+                    .files
+                    .get(m.loc.file as usize)
+                    .is_some_and(|s| Path::new(&s.display).file_name().is_some_and(|n| n.to_string_lossy() == file))
+        });
+        if let Some(i) = found {
+            entries.push((name.to_string(), i as u32));
+        }
+    }
+    crate::script_fast::fast_code(&c.program, &entries)
+}
+
+/// What tells this build of `dovy` from another: a program kept on disk
+/// is read back only by the build that wrote it.
+fn build_identity() -> String {
+    let exe = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok());
+    let stamp = exe.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    format!("{} {} {}", env!("CARGO_PKG_VERSION"), exe.map_or(0, |m| m.len()), stamp.map_or(0, |d| d.as_nanos()))
+}
+
+/// FNV-1a, 64 bits, over every part, each ended by a zero byte.
+fn fnv(parts: &[&[u8]]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for p in parts {
+        for b in p.iter().chain(std::iter::once(&0u8)) {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+const CACHE_MAGIC: &[u8] = b"dovy-script-cache 1\n";
+
+/// `compile`, reading the checked program from the cache folder when the
+/// same script, API and grants were checked by this build before, and
+/// writing it there when not. A script with errors is never kept.
+fn cached_compile(
+    req: &Value,
+    dir: &Path,
+    id: u64,
+    cache: Option<&Path>,
+    build: &str,
+) -> Result<(Compiled, Value), String> {
+    let Some(cache) = cache else { return compile(req, dir, id) };
+    let text = |k: &str| req[k].to_string();
+    let key = fnv(&[
+        build.as_bytes(),
+        text("name").as_bytes(),
+        text("source").as_bytes(),
+        text("api").as_bytes(),
+        text("apis").as_bytes(),
+        text("allow").as_bytes(),
+    ]);
+    let file = cache.join(format!("{key:016x}.mir"));
+    if let Some(hit) = std::fs::read(&file).ok().and_then(|b| read_entry(&b)) {
+        return Ok(hit);
+    }
+    let (c, functions) = compile(req, dir, id)?;
+    let bytes = write_entry(&c, &functions);
+    let tmp = cache.join(format!("{key:016x}.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok((c, functions))
+}
+
+fn write_entry(c: &Compiled, functions: &Value) -> Vec<u8> {
+    let mut out = CACHE_MAGIC.to_vec();
+    let lines = c.lines.to_string();
+    let functions = functions.to_string();
+    let program = c.program.to_bytes();
+    for part in [&c.marker[..], c.path.as_bytes(), c.name.as_bytes(), lines.as_bytes(), functions.as_bytes(), &program]
+    {
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+fn read_entry(bytes: &[u8]) -> Option<(Compiled, Value)> {
+    let mut rest = bytes.strip_prefix(CACHE_MAGIC)?;
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for _ in 0..6 {
+        let n = u64::from_le_bytes(rest.get(..8)?.try_into().ok()?) as usize;
+        parts.push(rest.get(8..8 + n)?);
+        rest = &rest[8 + n..];
+    }
+    let s = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
+    let c = Compiled {
+        program: dovy_mir::Program::from_bytes(parts[5])?,
+        marker: parts[0].to_vec(),
+        path: s(parts[1])?,
+        name: s(parts[2])?,
+        lines: s(parts[3])?.parse().ok()?,
+    };
+    let functions = serde_json::from_slice(parts[4]).ok()?;
+    Some((c, functions))
 }
 
 fn reply(v: &Value) {
@@ -328,6 +466,7 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
 
         let path = dir.join(safe_name(&name));
         std::fs::write(&path, &full).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        capture_reset();
         match crate::frontend(Some(&path), dir) {
             Ok((_, program)) => {
                 let functions: Vec<Value> = callable
@@ -381,8 +520,51 @@ fn compile(req: &Value, dir: &Path, id: u64) -> Result<(Compiled, Value), String
     }
 }
 
+/// Where the front end's diagnostics go: the worker points its standard
+/// error at a file of its folder, so that it reads them back without
+/// starting `dovy check`, which the confinement would refuse.
+#[cfg(unix)]
+static CAPTURE: std::sync::OnceLock<(std::fs::File, PathBuf)> = std::sync::OnceLock::new();
+
+#[cfg(unix)]
+fn capture_into(dir: &Path) {
+    use std::os::fd::AsRawFd;
+    let path = dir.join("diagnostics.txt");
+    let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&path) else {
+        return;
+    };
+    // SAFETY: standard error becomes a copy of a descriptor that stays
+    // open as long as the worker.
+    if unsafe { libc::dup2(file.as_raw_fd(), 2) } < 0 {
+        return;
+    }
+    // SAFETY: set before any thread starts.
+    unsafe { std::env::set_var("NO_COLOR", "1") };
+    let _ = CAPTURE.set((file, path));
+}
+
+#[cfg(not(unix))]
+fn capture_into(_dir: &Path) {}
+
+#[cfg(unix)]
+fn capture_reset() {
+    use std::io::Seek;
+    if let Some((file, _)) = CAPTURE.get() {
+        let _ = file.set_len(0);
+        let _ = (&*file).seek(std::io::SeekFrom::Start(0));
+    }
+}
+
+#[cfg(not(unix))]
+fn capture_reset() {}
+
 /// The diagnostics of the file, as `dovy check` prints them.
 fn diagnostics(path: &Path, dir: &Path) -> String {
+    #[cfg(unix)]
+    if let Some((_, at)) = CAPTURE.get() {
+        let text = std::fs::read_to_string(at).unwrap_or_default();
+        return text.replace(&format!("{}/", dir.display()), "");
+    }
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("dovy"));
     let out = std::process::Command::new(exe)
         .arg("check")
@@ -527,4 +709,115 @@ fn call(c: &Compiled, req: &Value, top: bool) -> Value {
         }
         Err(e) => json!({"failure": e.to_string(), "kind": "unsupported", "out": ""}),
     }
+}
+
+/// `dovy check DIR` for a folder of scripts (31.7): its `script.toml`
+/// names the API file (`[script] api = "crm-v2.dovyi"`) and the packages
+/// it allows (`allow = [...]`); every `.dovy` file of the folder but
+/// `stubs.dovy` is checked against them as the full engine checks a
+/// script. Prints the problems; false when there are any.
+pub fn check_folder(dir: &Path) -> Result<bool, String> {
+    let manifest = dir.join("script.toml");
+    let text = std::fs::read_to_string(&manifest).map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
+    let table: toml::Table = text.parse().map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let script = table.get("script").and_then(|v| v.as_table()).cloned().unwrap_or_default();
+    let allow: Vec<String> = script
+        .get("allow")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let (api, apis) = match script.get("api").and_then(|v| v.as_str()) {
+        Some(file) => {
+            let path = dir.join(file);
+            let decls = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            api_from_declarations(&decls)
+        }
+        None => (String::new(), Vec::new()),
+    };
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "dovy") && p.file_name().is_some_and(|n| n != "stubs.dovy"))
+        .collect();
+    files.sort();
+    // The worker checks each one, so that only its answer is printed.
+    let exe = std::env::current_exe().map_err(|e| format!("the `dovy` command: {e}"))?;
+    let mut child = std::process::Command::new(exe)
+        .arg("script-worker")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start the script worker: {e}"))?;
+    let mut to = child.stdin.take().ok_or("the script worker's input")?;
+    let mut from = std::io::BufReader::new(child.stdout.take().ok_or("the script worker's output")?);
+    let mut clean = true;
+    for file in &files {
+        let source = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let req = json!({"op": "compile", "name": name, "source": source, "api": api, "apis": apis, "allow": allow});
+        writeln!(to, "{req}").map_err(|e| format!("the script worker: {e}"))?;
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut from, &mut line).map_err(|e| format!("the script worker: {e}"))?;
+        let answer: Value =
+            serde_json::from_str(line.trim()).map_err(|_| format!("the script worker answered `{line}`"))?;
+        if let Some(problems) = answer["error"].as_str() {
+            clean = false;
+            eprint!("{problems}");
+            if !problems.ends_with('\n') {
+                eprintln!();
+            }
+        } else if let Some(id) = answer["id"].as_u64() {
+            let _ = writeln!(to, "{}", json!({"op": "drop", "id": id}));
+            let mut ack = String::new();
+            let _ = std::io::BufRead::read_line(&mut from, &mut ack);
+        }
+    }
+    drop(to);
+    let _ = child.wait();
+    if clean {
+        println!("{} script{} checked against {}", files.len(), if files.len() == 1 { "" } else { "s" }, {
+            script.get("api").and_then(|v| v.as_str()).unwrap_or("no API")
+        });
+    }
+    Ok(clean)
+}
+
+/// The API of a `.dovyi` file as the host sends it to the worker: its
+/// values and enums as written, and each trait (an API, by the name scripts
+/// import) as a class of static functions that only check, since nothing
+/// answers them.
+fn api_from_declarations(decls: &str) -> (String, Vec<String>) {
+    let parse = dovy_syntax::parse(decls);
+    let mut out = String::new();
+    let mut apis = Vec::new();
+    for decl in parse.tree().decls() {
+        if decl.kind() != dovy_syntax::SyntaxKind::TRAIT_DECL {
+            out.push_str(&decl.text().to_string());
+            out.push('\n');
+            continue;
+        }
+        let Some(name) = decl.children().find(|n| n.kind() == dovy_syntax::SyntaxKind::NAME) else { continue };
+        let name = name.text().to_string().trim().to_string();
+        out.push_str(&format!("class {name} {{\n"));
+        let body = decl.children().find(|n| n.kind() == dovy_syntax::SyntaxKind::BODY);
+        for fun in body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == dovy_syntax::SyntaxKind::FUN_DECL) {
+            // The signature without its documentation.
+            let sig: String = fun
+                .children_with_tokens()
+                .filter(|e| {
+                    e.kind() != dovy_syntax::SyntaxKind::COMMENT && e.kind() != dovy_syntax::SyntaxKind::DOC_COMMENT
+                })
+                .map(|e| e.to_string())
+                .collect::<String>()
+                .trim()
+                .to_string();
+            out.push_str(&format!(
+                "    pub static {sig} {{\n        fail(\"`{name}` is answered by the host\")\n    }}\n"
+            ));
+        }
+        out.push_str("}\n");
+        apis.push(name);
+    }
+    (out, apis)
 }

@@ -6341,6 +6341,15 @@ pub annotation Mapper(strict: Bool = false) on Type
 /// scripts import, the trait's name with a lower first letter by default.
 pub annotation ScriptApi(name: String = "", version: Int = 1) on Type
 
+/// A trait plugins and scripts implement (23.9, 31.4). The compiler writes
+/// `<Trait>FromScript(source)`, which `ScriptHost.loadAs<any Trait>` uses
+/// to make a loaded script implement the trait. Native plugins are not
+/// built yet.
+pub annotation PluginInterface(version: Int = 1) on Type
+
+/// Marks the class the compiler writes for a `@PluginInterface` trait.
+pub annotation ScriptAdapter on Type
+
 /// Rules of a mapping method, each `"field = path"` (a path into the
 /// source, `customer.name`) or `"field = method()"` (a method of the
 /// mapper, called with the sources).

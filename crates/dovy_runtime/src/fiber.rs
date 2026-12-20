@@ -974,6 +974,9 @@ pub static dovy_rt_preempt: AtomicU8 = AtomicU8::new(0);
 /// how often the ticker looks.
 const SLICE: u64 = 10_000_000;
 const TICK: u64 = 2_000_000;
+/// How long the ticker keeps ticking after its queues were last busy,
+/// before it waits to be told of a ready fiber.
+const TICKER_LINGER: u64 = 100_000_000;
 /// The most I/O threads: past it, calls wait in the queue. Calls on files
 /// are short and seldom need more than a few; a read of a started
 /// program's output or a wait for it holds its thread for as long as the
@@ -2742,7 +2745,7 @@ fn ticker(_: *mut u8) {
     lock();
     // SAFETY: `LOCK` is held, except inside `cond_wait`.
     unsafe {
-        let (mut looked, mut unused) = (sys::now(), 0);
+        let (mut looked, mut unused, mut last_busy) = (sys::now(), 0, 0u64);
         loop {
             let now = sys::now();
             if CHECKED && now.saturating_sub(looked) >= TRIM_EVERY {
@@ -2789,6 +2792,14 @@ fn ticker(_: *mut u8) {
             }
             dovy_rt_preempt.store(any as u8, Ordering::Relaxed);
             if busy {
+                last_busy = now;
+            }
+            // For `TICKER_LINGER` after its queues were last busy it keeps
+            // ticking rather than wait to be told of a ready fiber: under
+            // load the queues empty and fill again all the time, and each
+            // fill would otherwise take `LOCK` and wake this thread.
+            let lingers = now.saturating_sub(last_busy) < TICKER_LINGER;
+            if busy || lingers {
                 TICKER_IDLE.store(false, Ordering::SeqCst);
             }
             signal_now();
@@ -2797,7 +2808,7 @@ fn ticker(_: *mut u8) {
             // are kept that may go back.
             // SAFETY: a racy read, as a hint.
             let kept = CHECKED && core::ptr::read_volatile(&raw const KEPT_COUNT) > KEPT_STACKS;
-            let wait = if busy || unused > 0 {
+            let wait = if busy || lingers || unused > 0 {
                 Some(TICK)
             } else if kept {
                 Some(TRIM_EVERY)

@@ -36,6 +36,15 @@ internal shared class SyncPoint(
 ) {
     var calls = 0
     var axes: List<(List<Int>, Int)> = []
+    var sequence: List<Int> = []
+
+    // The shape of the input a `SequenceSplit` cut into rows, which the
+    // layers after it give back.
+    internal fun setSequence(shape: List<Int>) {
+        sequence = shape
+    }
+
+    internal fun sequenceShape(): List<Int> = sequence
 
     // A tensor-parallel layer's parameter of shape `shape`, split along
     // `axis` (-1: whole on every shard), in the order they are made.
@@ -72,8 +81,48 @@ internal lazy let syncKey: ContextKey<SyncPoint> = ContextKey<SyncPoint>()
 // The sum over every share of the step of each share's `local`, added in
 // share order; `local` itself when this runs outside a step.
 internal fun exchange(local: List<f32>): List<f32> {
-    let point = syncKey.get() ?? return local
-    let me = cluster.here() ?? return local
+    let parts = collect(local, 0, -1) ?? return local
+    return added(parts)
+}
+
+// Every share's `local`, joined in share order (an all-gather); `local`
+// itself outside a step.
+internal fun gatherAll(local: List<f32>): List<f32> {
+    let parts = collect(local, 0, -1) ?? return local
+    var out: List<f32> = []
+    for part in parts {
+        out.addAll(part)
+    }
+    return out
+}
+
+// Elements `from..<to` of the sum of every share's `local` (a
+// reduce-scatter: only those elements cross machines); `local`'s own
+// outside a step.
+internal fun scatterSum(local: List<f32>, from: Int, to: Int): List<f32> {
+    let parts = collect(local, from, to) ?? return local.slice(from, to)
+    return added(parts)
+}
+
+fun added(parts: List<List<f32>>): List<f32> {
+    var sum: List<f32> = []
+    for (i, part) in parts.indexed() {
+        if i == 0 {
+            sum = part
+        } else {
+            for k in 0..<sum.count {
+                sum[k] = sum[k] + part[k]
+            }
+        }
+    }
+    return sum
+}
+
+// Every share's `local` of the next exchange, in share order (elements
+// `from..<to` of each when `to` is not negative); null outside a step.
+fun collect(local: List<f32>, from: Int, to: Int): List<List<f32>>? {
+    let point = syncKey.get() ?? return null
+    let me = cluster.here() ?? return null
     let n = point.next()
     let run = point.run
     let version = point.version
@@ -84,28 +133,37 @@ internal fun exchange(local: List<f32>): List<f32> {
         order.add(i)
     }
     let nodes = point.nodes
-    let parts = order.parMap { i -> syncFrom(me, nodes[i], run, version, tag, i) }
-    var sum: List<f32> = []
+    let parts = order.parMap { i -> syncFrom(me, nodes[i], run, version, tag, i, from, to) }
+    var out: List<List<f32>> = []
     for (i, part) in parts.indexed() {
-        let got = part ?? fail("lost share: share ${i} of step ${version} did not reach synchronized batch normalization ${n}")
-        if i == 0 {
-            sum = got
-        } else {
-            for k in 0..<sum.count {
-                sum[k] = sum[k] + got[k]
-            }
-        }
+        out.add(part ?? fail("lost share: share ${i} of step ${version} did not reach exchange ${n}"))
     }
-    return sum
+    return out
 }
 
-// Share `share`'s partial sums of exchange `tag`, from its node.
-fun syncFrom(me: Cluster, node: Node, run: String, version: Int, tag: String, share: Int): List<f32>? {
+// Share `share`'s partial sums of exchange `tag` (elements `from..<to`
+// when `to` is not negative), from its node.
+fun syncFrom(me: Cluster, node: Node, run: String, version: Int, tag: String, share: Int, from: Int, to: Int): List<f32>? {
     if node.id == me.node.id {
-        return syncHere(run, version, tag, share)
+        let got = syncHere(run, version, tag, share)
+        if got.isEmpty {
+            return null
+        }
+        return if to < 0 { got } else { got.slice(from, to) }
     }
-    let got = me.run(node) { syncHere(run, version, tag, share) }.ok() ?? return null
-    return if got.isEmpty { null } else { got }
+    if to < 0 {
+        let got = me.run(node) { syncHere(run, version, tag, share) }.ok() ?? return null
+        return if got.isEmpty { null } else { got }
+    }
+    let got = me.run(node) { syncSlice(run, version, tag, share, from, to) }.ok() ?? return null
+    return if got.count != to - from { null } else { got }
+}
+
+// On a node: elements `from..<to` of share `share`'s vector of exchange
+// `tag`, once it is kept here; nothing after a minute.
+fun syncSlice(run: String, version: Int, tag: String, share: Int, from: Int, to: Int): List<f32> {
+    let got = syncHere(run, version, tag, share)
+    return if got.isEmpty { [] } else { got.slice(from, to) }
 }
 
 // On a node: share `share`'s partial sums of exchange `tag` (the

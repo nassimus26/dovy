@@ -12,6 +12,7 @@ mod changed;
 mod cimport;
 mod clib;
 mod config;
+mod confine;
 mod coverage;
 mod dap;
 mod db;
@@ -39,6 +40,7 @@ mod publish;
 mod pystubs;
 mod python;
 mod sbom;
+mod script_fast;
 mod script_worker;
 mod scripts;
 mod serve;
@@ -392,7 +394,11 @@ enum Command {
     /// The full engine of the `script` package (chapter 31.10): checks
     /// and runs the scripts of the program that started it.
     #[command(hide = true)]
-    ScriptWorker,
+    ScriptWorker {
+        /// A folder checked scripts are kept in between runs.
+        #[arg(long)]
+        cache: Option<PathBuf>,
+    },
     #[command(hide = true)]
     Interpret {
         path: Option<PathBuf>,
@@ -665,7 +671,9 @@ fn command(cli: Cli) -> ExitCode {
             .map_err(Failure::from)
         }
         Command::Interpret { path, args } => interpret(path.as_deref(), &args),
-        Command::ScriptWorker => script_worker::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
+        Command::ScriptWorker { cache } => {
+            script_worker::run(cache.as_deref()).map(|()| ExitCode::SUCCESS).map_err(Failure::from)
+        }
         Command::BenchGate(args) => bench::run(&args).map_err(Failure::from),
         Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
             print!("{program}");
@@ -1439,6 +1447,14 @@ fn check(
         }
         if let Some(name) = effects {
             dovy_hir::effects::request_report(name);
+        }
+        // A folder of scripts (31.7).
+        if let Some(dir) = path.filter(|p| p.join("script.toml").is_file()) {
+            return match script_worker::check_folder(dir) {
+                Ok(true) => Ok(ExitCode::SUCCESS),
+                Ok(false) => Ok(ExitCode::from(1)),
+                Err(e) => Err(Failure::from(e)),
+            };
         }
         let checked = frontend(path, &std::env::temp_dir());
         if let Some(text) = dovy_hir::effects::take_report() {
