@@ -2253,6 +2253,20 @@ that compares their dumps.
    min(cores, 8), and O3 time grows faster than part size. Noted, not
    from this lane: `selfhost_lower` reports a location difference for
    `view_handle_type` that was there before this work.
+   20 Dec, Dovy-AI roadmap (5.4) only, at the peer's request: the
+   automatic-differentiation row is at 100%: `List<Tensor>` parameters
+   (`run/autodiff_lists`); forward mode, `jacobian` and `valueAndStep`
+   over value types (`run/autodiff_values_forward`); loops, `var`s, jumps
+   (`break`/`continue` in nested `if`s) and mesh operations inside
+   branches (a branch holding a loop or making held values runs as a loop
+   of one turn or none; mesh temporaries start as a seed of their kind
+   named in the `if`; `run/autodiff_branch_loops`,
+   `run/autodiff_mesh_branches`, `errors/autodiff_statements`).
+   `DOVY_DUMP_DIFF=1` makes the Rust compiler print the transformed text.
+   Next: tensor `sin`/`cos`/`asinh`/`log1p` (G28), then the MLIR backend
+   row in parts (mlir-18-tools from apt matches clang 18), then the
+   PyTorch benchmark row. Release object cache and progressive JPEG are
+   dropped for now.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,

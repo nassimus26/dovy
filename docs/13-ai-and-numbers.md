@@ -204,7 +204,7 @@ true
 | `jacobian(f)` | Every partial derivative of a function of one parameter |
 | `valueAndStep(loss, optimizer)` | A whole training step: each gradient goes to the optimizer as soon as it is ready, so they are never all held at once |
 
-**What it differentiates.** Branches, `var`s, `for` and `while` loops with `break` and `continue`, and tensor operations: broadcasting, matrix products, reductions, `softmax`, activations (`relu`, `tanh`, `gelu`, and `geluExact` through `erf`), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through `abs`, `clamp(low, high)`, `atLeast(k)`, `atMost(k)`, `maximum(other)`, `minimum(other)` and `select(mask, a, b)` (`torch.where`; `where` is a keyword), with the subgradients PyTorch uses; a mask such as `x.above(0.0)` is a constant. On scalars, `x.erf()`, `x.abs()`, `x.exp()` and the other elementary functions work as methods, and `min`, `max` and `clamp` as functions. A scalar may stand on either side of a tensor operator (`f32(1) - x`), and a tensor made from constants (`zeros<f32>([b, n])`) may be built inside the function. `ml.huber` and `ml.huberLoss` give the Huber loss, and `ml.GELU(exact = true)` the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package `ml`'s layers and losses (`linear`, `gelu`, `layerNorm`, `attention`, `crossEntropyLoss`...) are `@Differentiable` too, so a model built from them needs no backward pass of its own.
+**What it differentiates.** Branches, `var`s, `for` and `while` loops with `break` and `continue` (a branch may hold a loop, declare `var`s and `break` from inside further `if`s), and tensor operations: broadcasting, matrix products, reductions, `softmax`, activations (`relu`, `tanh`, `gelu`, and `geluExact` through `erf`), the elementary functions of each element (`exp`, `log`, `log1p`, `sqrt`, `sin`, `cos`, `asinh`, `abs`), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through `abs`, `clamp(low, high)`, `atLeast(k)`, `atMost(k)`, `maximum(other)`, `minimum(other)` and `select(mask, a, b)` (`torch.where`; `where` is a keyword), with the subgradients PyTorch uses; a mask such as `x.above(0.0)` is a constant. On scalars, `x.erf()`, `x.abs()`, `x.exp()`, `x.asinh()`, `x.log1p()` and the other elementary functions work as methods, and `min`, `max` and `clamp` as functions. A scalar may stand on either side of a tensor operator (`f32(1) - x`), and a tensor made from constants (`zeros<f32>([b, n])`) may be built inside the function. `ml.huber` and `ml.huberLoss` give the Huber loss, and `ml.GELU(exact = true)` the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package `ml`'s layers and losses (`linear`, `gelu`, `layerNorm`, `attention`, `crossEntropyLoss`...) are `@Differentiable` too, so a model built from them needs no backward pass of its own.
 
 **Writing a derivative by hand.** `@Derivative(of = f)` on a function that returns `f`'s value and its pullback supplies the derivative, as `ml.conv2d` does.
 
@@ -343,6 +343,34 @@ fun main() {
 ```text
 [2, 2]
 [1]
+```
+
+The other transforms take values too: `jvp(netLoss)(net, x, dnet, dx)` takes a tangent of type `Net`, `jacobian` of a function of one value gives a value whose fields are the jacobians by each field, and `valueAndStep(netLoss, opt, wrt = (0))` hands the optimizer the value's tensors in the order of its fields.
+
+A network of any depth takes its layers' weights as a `List<Tensor>`. Its gradient is a list of the same length. In the body, such a list is looped over (`for w in ws`), read by index (`ws[i]`) or passed whole to another `@Differentiable` function:
+
+```kotlin dovy
+import math.diff.{grad}
+import tensor.{Tensor, tensor}
+
+@Differentiable
+fun deep(ws: List<Tensor<f64>>, x: Tensor<f64>): f64 {
+    var h = x
+    for w in ws {
+        h = (h @ w).tanh()
+    }
+    return h.sum().item()
+}
+
+fun main() {
+    let ws = [tensor([0.5, -0.25, 0.75, 0.1], [2, 2]), tensor([0.3, -0.6, 0.2, 0.4], [2, 2]), tensor([0.1, 0.2], [2, 1])]
+    let g = grad(deep, wrt = 0)(ws, tensor([1.0, -2.0], [1, 2]))
+    print("${g.count} ${g[2].shape}")
+}
+```
+
+```text
+3 [2, 1]
 ```
 
 `ml`'s own layers are `@Differentiable` functions too, so a model can be written with them alone. The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with `linear`, `gelu` and `crossEntropyLoss`, and a small convolutional one whose `conv2d` and `maxPool2d` get their derivatives from `@Derivative`:

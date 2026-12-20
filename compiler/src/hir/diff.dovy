@@ -17,7 +17,9 @@ import syntax.{Tree, Kind, parse, parseSnippet}
 // `Tensor` of `f64` or `f32`.
 // `mesh` names the type of a tensor on a mesh of devices,
 // `ShardedTensor` or `PerDevice`, of `f32`; "" for any other.
-internal value DTy(elem: String, tensor: Bool, mesh: String = "")
+// `list`: a `List<Tensor<f64>>` or `List<Tensor<f32>>`, whose gradient is
+// a list of tensors of the same length (`tensor` is false).
+internal value DTy(elem: String, tensor: Bool, mesh: String = "", list: Bool = false)
 
 const SHARDED: String = "ShardedTensor"
 const PER_DEVICE: String = "PerDevice"
@@ -39,11 +41,16 @@ internal fun dtyParse(text: String): DTy? {
     if s == SHARDED or s == PER_DEVICE {
         return DTy("f32", true, s)
     }
+    let items = stripEnds(s, "List<", ">")
+    if items != null {
+        let of = stripEnds(items, "Tensor<", ">") ?? return null
+        return if of == "f64" or of == "f32" then DTy(of, false, "", true) else null
+    }
     let inner = stripEnds(s, "Tensor<", ">") ?? return null
     return if inner == "f64" or inner == "f32" then DTy(inner, true) else null
 }
 
-internal fun dtyText(t: DTy): String = if t.mesh != "" then t.mesh else if t.tensor then "Tensor<${t.elem}>" else t.elem
+internal fun dtyText(t: DTy): String = if t.mesh != "" then t.mesh else if t.list then "List<Tensor<${t.elem}>>" else if t.tensor then "Tensor<${t.elem}>" else t.elem
 
 // An `Int` parameter: a constant of the computation, with no gradient;
 // and a `Mesh`, which only names the devices.
@@ -51,7 +58,7 @@ internal fun dtyConstant(t: DTy): Bool = t.elem == "Int" or t.elem == "Mesh"
 
 // A value type, standing for a function's value parameter where
 // `grad(f)` is called (see diffvalues.dovy).
-fun dtyIsValue(t: DTy): Bool = not t.tensor and t.elem != "f64" and t.elem != "f32" and t.elem != "Int" and t.elem != "Mesh"
+fun dtyIsValue(t: DTy): Bool = not t.tensor and not t.list and t.elem != "f64" and t.elem != "f32" and t.elem != "Int" and t.elem != "Mesh"
 
 // The type of the gradients of `params`.
 fun gradsType(params: List<DTy>): String {
@@ -71,14 +78,16 @@ internal value DSig(params: List<DTy>, ret: DTy, checkpoint: Bool = false)
 
 // A value in the forward pass: a variable with an adjoint, or a constant
 // without one; a scalar or a tensor.
-internal value DOp(text: String, isVar: Bool, tensor: Bool, mesh: String = "")
+// `list`: a `List<Tensor>` parameter, read by index, looped over, or
+// passed whole to another @Differentiable function.
+internal value DOp(text: String, isVar: Bool, tensor: Bool, mesh: String = "", list: Bool = false)
 
 fun dvar(text: String, tensor: Bool): DOp = DOp(text, true, tensor)
 
 const NO_OP: DOp = DOp("", false, false)
 
 // The tensor methods that are differentiated, for the error that names them.
-const TENSOR_METHODS: String = "sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, neg, erf, abs, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks"
+const TENSOR_METHODS: String = "sum, mean, max, min, softmax, item, relu, exp, log, log1p, tanh, sqrt, neg, erf, abs, sin, cos, asinh, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks"
 
 // The functions of `tensor` that make a tensor from constants.
 const TENSOR_MAKERS: List<String> = ["zeros", "ones", "full", "eye", "tensor", "vector", "matrix", "scalar", "arange", "randn", "uniform"]
@@ -88,7 +97,7 @@ const MASKS: List<String> = ["greater", "less", "above", "below", "sign", "step"
 
 // The elementary functions of a scalar that are differentiated, as
 // methods (`x.erf()`) or through `math.diff` (`diff.erf(x)`).
-const SCALAR_FUNCTIONS: List<String> = ["exp", "log", "sqrt", "tanh", "erf", "abs", "sin", "cos"]
+const SCALAR_FUNCTIONS: List<String> = ["exp", "log", "sqrt", "tanh", "erf", "abs", "sin", "cos", "asinh", "log1p"]
 
 // The adjoint a scalar function `name` gives its operand `x`, from its
 // result `r` and the result's adjoint `dr`.
@@ -107,11 +116,17 @@ fun scalarSlope(name: String, x: String, r: String, dr: String): String {
         return "$dr * (if $x > 0.0 { 1.0 } else if $x < 0.0 { -1.0 } else { 0.0 })"
     } else if name == "sin" {
         return "$dr * $x.cos()"
+    } else if name == "asinh" {
+        return "$dr / (1.0 + $x * $x).sqrt()"
+    } else if name == "log1p" {
+        return "$dr / (1.0 + $x)"
     }
     return "(0.0 - $dr) * $x.sin()"
 }
 
-const SCALAR_BRANCHES: String = "a tensor in an `if` of a @Differentiable function needs a tensor parameter, and no mesh operation, yet"
+const LIST_USE: String = "a `List<Tensor>` in a @Differentiable function is read by index (`xs[i]`), looped over (`for x in xs`), or passed whole to another @Differentiable function"
+
+const SCALAR_BRANCHES: String = "a tensor in an `if` of a @Differentiable function needs a tensor parameter, and a tensor on a mesh a value of its kind named in the `if` and made before it, yet"
 
 // A branch of an `if` statement: a block, the `if` of an `else if`, the
 // rest of a loop's body after a `break` or `continue`, the `var` a
@@ -119,9 +134,53 @@ const SCALAR_BRANCHES: String = "a tensor in an `if` of a @Differentiable functi
 enum Part {
     Block(node: Int)
     Elif(node: Int)
+    // An `if` in a loop's body whose branches `break` or `continue`.
+    JumpIf(node: Int)
     Rest(stmts: List<Int>)
     Stop(name: String)
     Nothing
+}
+
+// The nodes a branch is made of.
+fun partNodes(p: Part): List<Int> = match p {
+    Part.Block(node) -> [node]
+    Part.Elif(node) -> [node]
+    Part.JumpIf(node) -> [node]
+    Part.Rest(stmts) -> stmts
+    Part.Stop(_) -> []
+    Part.Nothing -> []
+}
+
+// Whether a branch holds a loop.
+fun partLoops(tree: Tree, p: Part): Bool {
+    for n in partNodes(p) {
+        if not selfAndBelow(tree, n, Kind.FOR_STMT).isEmpty or not selfAndBelow(tree, n, Kind.WHILE_STMT).isEmpty {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether `n` holds a `break` or `continue` (`kind`) of the loop around
+// it, not of a loop of its own.
+fun ownJump(tree: Tree, n: Int, kind: Kind): Bool {
+    if tree.kinds[n] == Kind.FOR_STMT or tree.kinds[n] == Kind.WHILE_STMT {
+        return false
+    }
+    for d in selfAndBelow(tree, n, kind) {
+        var inner = false
+        var a = d
+        while a >= 0 and a != n {
+            if tree.kinds[a] == Kind.FOR_STMT or tree.kinds[a] == Kind.WHILE_STMT {
+                inner = true
+            }
+            a = tree.parents[a]
+        }
+        if not inner {
+            return true
+        }
+    }
+    return false
 }
 
 // The first node directly under `node`, or -1.
@@ -421,6 +480,18 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     internal var meshes: List<String> = []
     // The `Mesh` parameters.
     internal var meshParams: List<String> = []
+    // The `List<Tensor>` parameters, whose adjoints are lists too.
+    internal var lists: List<String> = []
+    // In a loop's body: its `var` that a `break` sets, and the one a
+    // `continue` inside a branch sets for the rest of the iteration ("":
+    // none).
+    internal var stopVar: String = ""
+    internal var skipVar: String = ""
+    // Inside an `if`: for each kind of tensor on a mesh, a value of it
+    // from before the `if`, which the temporaries of that kind its
+    // branches compute hold until they are assigned.
+    internal var seedKinds: List<String> = []
+    internal var seedValues: List<String> = []
 
     // The node being written, where a failure is reported, and the
     // place of the first failure.
@@ -471,7 +542,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
 
     // A temporary, on a mesh when `mesh` names its type.
     fun tempOn(value: String, tensor: Bool, mesh: String): DOp {
-        if tensor and depth > 0 and (mesh != "" or placeholder == "") {
+        if tensor and depth > 0 and not canHold(tensor, mesh) {
             return fail(SCALAR_BRANCHES)
         }
         next += 1
@@ -484,7 +555,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             record(t, if mesh != "" then mesh else ty(tensor), if tensor then 1 else 0)
             return DOp(t, true, tensor, mesh)
         }
-        bind(t, ty(tensor), initial(tensor), value)
+        bind(t, if mesh != "" then mesh else ty(tensor), initialOn(tensor, mesh), value)
         if frame == null {
             addVar(t, tensor)
         }
@@ -493,6 +564,91 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
 
     // What a temporary declared before the forward pass starts as.
     fun initial(tensor: Bool): String = if tensor and placeholder != "" then placeholder else "0.0"
+
+    // Whether a temporary of a branch can be declared before it: a
+    // tensor needs a tensor parameter, a tensor on a mesh a value of its
+    // kind from before the `if`.
+    fun canHold(tensor: Bool, mesh: String): Bool = if mesh != "" then seedKinds.contains(mesh) else not tensor or placeholder != ""
+
+    // What a temporary declared before the forward pass starts as, on a
+    // mesh when `mesh` names its kind.
+    fun initialOn(tensor: Bool, mesh: String): String {
+        if mesh == "" {
+            return initial(tensor)
+        }
+        for i in 0..<seedKinds.count {
+            if seedKinds[i] == mesh {
+                return seedValues[i]
+            }
+        }
+        return ""
+    }
+
+    // At the outermost `if`: the first value of each kind of tensor on a
+    // mesh that its branches name, as it is before it.
+    fun seed(tree: Tree, nodes: List<Int>) {
+        if depth > 0 {
+            return
+        }
+        seedKinds = []
+        seedValues = []
+        for n in nodes {
+            for p in selfAndBelow(tree, n, Kind.PATH_EXPR) {
+                let o = locals[tree.textOf(p).trim()] ?? continue
+                if o.mesh != "" and not seedKinds.contains(o.mesh) {
+                    seedKinds.add(o.mesh)
+                    seedValues.add(o.text)
+                }
+            }
+        }
+    }
+
+    // After the outermost `if`, outside a loop: the declarations of its
+    // temporaries on a mesh go right before it, after their seeds.
+    fun placeSeeded(markHoisted: Int, markForward: Int) {
+        if depth > 0 or seedKinds.isEmpty {
+            return
+        }
+        var moved: List<String> = []
+        var kept: List<String> = []
+        for h in 0..<hoisted.count {
+            let d = hoisted[h]
+            if h >= markHoisted and (d.contains(": $SHARDED = ") or d.contains(": $PER_DEVICE = ")) {
+                moved.add(d)
+            } else {
+                kept.add(d)
+            }
+        }
+        hoisted = kept
+        let at = if markForward < forward.count then markForward else forward.count
+        var spliced: List<String> = []
+        for f in 0..<at {
+            spliced.add(forward[f])
+        }
+        spliced.addAll(moved)
+        for f in at..<forward.count {
+            spliced.add(forward[f])
+        }
+        forward = spliced
+        seedKinds = []
+        seedValues = []
+    }
+
+    // Whether a branch makes values a temporary declared before the `if`
+    // could not start as: tensors on a mesh made from a `Mesh`
+    // parameter, or tensors read from a `List<Tensor>` with no tensor
+    // parameter. Such a branch is gated as a loop, which declares none.
+    fun makesHeld(tree: Tree, p: Part): Bool {
+        for n in partNodes(p) {
+            for d in selfAndBelow(tree, n, Kind.PATH_EXPR) {
+                let name = tree.textOf(d).trim()
+                if meshParams.contains(name) or (placeholder == "" and lists.contains(name)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 
     // A temporary that is a tensor on a mesh.
     fun meshTemp(value: String, kind: String): DOp = tempOn(value, true, kind)
@@ -522,7 +678,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     }
 
     internal fun zero(v: String, tensor: Bool): String =
-        if meshes.contains(v) then "var ${adj(v)} = $v.zerosLike().must()" else if tensor then "var ${adj(v)} = $v.zerosLike()" else "var ${adj(v)}: $elem = 0.0"
+        if lists.contains(v) then "var ${adj(v)} = $v.map { it.zerosLike() }" else if meshes.contains(v) then "var ${adj(v)} = $v.zerosLike().must()" else if tensor then "var ${adj(v)} = $v.zerosLike()" else "var ${adj(v)}: $elem = 0.0"
 
     // `let name = value`, or, inside a branch, an assignment to a variable
     // declared before the forward pass.
@@ -536,7 +692,14 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     }
 
     fun add(of: DOp, amount: String) {
-        if of.isVar and of.mesh != "" {
+        if of.isVar and of.list {
+            // A list's adjoint, element by element.
+            let d = adj(of.text)
+            next += 1
+            let g = "__lg$next"
+            let k = "__lk$next"
+            backward.add("let $g = $amount\nfor $k in 0..<$g.count {\n$d[$k] = $d[$k] + $g[$k]\n}")
+        } else if of.isVar and of.mesh != "" {
             let d = adj(of.text)
             backward.add("$d = $d.add($amount).must()")
         } else if of.isVar {
@@ -609,10 +772,6 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 return null
             }
             if tree.textOf(st).trimStart().startsWith("var") {
-                if frame != null {
-                    fail("a `var` inside a loop of a @Differentiable function")
-                    return null
-                }
                 if not mutable.contains(name) {
                     mutable.add(name)
                 }
@@ -714,7 +873,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             let word = guardWord(tree, st)
             if word != "" {
                 let ifAt = firstKid(tree, st)
-                let yes = if word == "break" then Part.Stop(stop) else Part.Nothing
+                let yes = if word == "break" then Part.Stop(stop) else if skipVar != "" then Part.Stop(skipVar) else Part.Nothing
                 var rest: List<Int> = []
                 var j = i + 1
                 while j < stmts.count {
@@ -724,15 +883,49 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 branches(tree, st, tree.nodes(ifAt)[0], yes, Part.Rest(rest), stop)
                 return
             }
-            if not selfAndBelow(tree, st, Kind.BREAK_EXPR).isEmpty or not selfAndBelow(tree, st, Kind.CONTINUE_EXPR).isEmpty {
-                failOn(tree, st, "`break` and `continue` in a @Differentiable loop go alone in an `if` at the top level of its body yet")
+            // A `break` or `continue` alone, in a branch: the loop's `var`
+            // is set, and the rest of the branch is never reached.
+            let jump = if tree.kinds[st] == Kind.EXPR_STMT then firstKid(tree, st) else -1
+            if jump >= 0 and (tree.kinds[jump] == Kind.BREAK_EXPR or tree.kinds[jump] == Kind.CONTINUE_EXPR) and depth > 0 {
+                let v = if tree.kinds[jump] == Kind.BREAK_EXPR then stop else skipVar
+                if v != "" {
+                    locals[v] = DOp("1.0", false, false)
+                }
                 return
             }
-            if depth > 0 {
-                branchCheck(tree, st)
+            if ownJump(tree, st, Kind.BREAK_EXPR) or ownJump(tree, st, Kind.CONTINUE_EXPR) {
+                // An `if` whose branches jump: its branches are the rest
+                // of the body, and what follows it runs unless one jumped.
+                let e = if tree.kinds[st] == Kind.EXPR_STMT then firstKid(tree, st) else -1
+                if e < 0 or tree.kinds[e] != Kind.IF_EXPR {
+                    failOn(tree, st, "`break` and `continue` in a @Differentiable loop go in `if` statements of its body yet")
+                    return
+                }
+                jumpIf(tree, e, stop)
                 if failed != "" {
                     return
                 }
+                var rest: List<Int> = []
+                var j = i + 1
+                while j < stmts.count {
+                    rest.add(stmts[j])
+                    j += 1
+                }
+                if rest.isEmpty {
+                    return
+                }
+                var going: List<String> = []
+                for v in [stopVar, skipVar] {
+                    if v != "" {
+                        going.add("(${(locals[v] ?? NO_OP).text}) < 0.5")
+                    }
+                }
+                if going.isEmpty {
+                    bodyRest(tree, rest, stop)
+                    return
+                }
+                branchesOn(tree, st, going.join(" and "), Part.Rest(rest), Part.Nothing, stop)
+                return
             }
             let r = statement(tree, st)
             if failed != "" {
@@ -750,6 +943,63 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     // assigned in a branch takes the value the branch taken gave it, and
     // the pullback goes back through that branch only.
     fun branches(tree: Tree, at: Int, condAt: Int, yes: Part, other: Part, stop: String) {
+        let cond = condition(tree, condAt)
+        if failed != "" {
+            return
+        }
+        branchesOn(tree, at, cond, yes, other, stop)
+    }
+
+    // An `if` of a loop's body whose branches `break` or `continue`: each
+    // branch is read as the rest of the body, so its own `if cond { break
+    // }` sets the loop's `var`s.
+    fun jumpIf(tree: Tree, e: Int, stop: String) {
+        let kids = tree.nodes(e)
+        if kids.count < 2 {
+            fail("an `if` without a condition and a block")
+            return
+        }
+        let elseAt = tree.child(e, Kind.ELSE_BRANCH)
+        let o = if elseAt >= 0 then firstKid(tree, elseAt) else -1
+        let other = if o < 0 then Part.Nothing else if tree.kinds[o] == Kind.IF_EXPR then Part.JumpIf(o) else Part.Rest(tree.nodes(o))
+        branches(tree, e, kids[0], Part.Rest(tree.nodes(kids[1])), other, stop)
+    }
+
+    // An `if` whose branches hold a loop: each branch that does is the
+    // body of a loop that runs once when it is taken and never when it
+    // is not, which the pullback walks back as any other loop; the
+    // others are `if`s of their own on the same condition, kept once.
+    fun gated(tree: Tree, at: Int, cond: String, yes: Part, other: Part, stop: String) {
+        if depth > 0 {
+            failOn(tree, at, "a loop inside a branch of a @Differentiable function is not differentiated yet")
+            return
+        }
+        next += 1
+        let c = "__c$next"
+        forward.add("let $c = $cond")
+        for taken in [true, false] {
+            let p = if taken then yes else other
+            if p is Part.Nothing {
+                continue
+            }
+            if partLoops(tree, p) or makesHeld(tree, p) {
+                let iter = if taken then "(if $c then 0..<1 else 0..<0)" else "(if $c then 0..<0 else 0..<1)"
+                looped(tree, at, -1, null, iter, "", NO_OP, -1, [], p, true, stop)
+            } else {
+                branchesOn(tree, at, if taken then c else "not $c", p, Part.Nothing, stop)
+            }
+            if failed != "" {
+                return
+            }
+        }
+    }
+
+    // `branches` with the condition's text worked out.
+    fun branchesOn(tree: Tree, at: Int, cond: String, yes: Part, other: Part, stop: String) {
+        if partLoops(tree, yes) or partLoops(tree, other) or makesHeld(tree, yes) or makesHeld(tree, other) {
+            gated(tree, at, cond, yes, other, stop)
+            return
+        }
         // The `var`s either branch assigns, in the order written.
         var assigned: List<String> = []
         for name in assignedIn(tree, yes) {
@@ -765,10 +1015,9 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         let inLoop = frame != null and depth == 0
         let markHoisted = hoisted.count
         let markForward0 = forward.count
-        let cond = condition(tree, condAt)
-        if failed != "" {
-            return
-        }
+        var seedNodes = partNodes(yes)
+        seedNodes.addAll(partNodes(other))
+        seed(tree, seedNodes)
         next += 1
         let c = "__c$next"
         bind(c, "Bool", "false", cond)
@@ -787,7 +1036,9 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         let before = locals
         depth += 1
         forward.add("if $c {")
+        let outerMutable = mutable
         part(tree, yes, stop)
+        mutable = outerMutable
         if failed != "" {
             return
         }
@@ -806,6 +1057,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         locals = before
         forward.add("} else {")
         part(tree, other, stop)
+        mutable = outerMutable
         if failed != "" {
             return
         }
@@ -829,7 +1081,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 failOn(tree, at, "`${assigned[n]}` is a tensor in one branch and a scalar in the other")
                 return
             }
-            if a[n].mesh != "" or b[n].mesh != "" or (a[n].tensor and placeholder == "") {
+            if a[n].mesh != b[n].mesh or not canHold(a[n].tensor, a[n].mesh) {
                 failOn(tree, at, SCALAR_BRANCHES)
                 return
             }
@@ -838,7 +1090,11 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         n = 0
         while n < results.count {
             let tensor = a[n].tensor
-            hoisted[decls[n]] = "var ${results[n]}: ${ty(tensor)} = ${initial(tensor)}"
+            let mesh = a[n].mesh
+            hoisted[decls[n]] = "var ${results[n]}: ${if mesh != "" then mesh else ty(tensor)} = ${initialOn(tensor, mesh)}"
+            if mesh != "" {
+                meshes.add(results[n])
+            }
             if frame == null {
                 addVar(results[n], tensor)
             }
@@ -851,8 +1107,11 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         }
         n = 0
         while n < assigned.count {
-            locals[assigned[n]] = dvar(results[n], a[n].tensor)
+            locals[assigned[n]] = DOp(results[n], true, a[n].tensor, a[n].mesh)
             n += 1
+        }
+        if not inLoop {
+            placeSeeded(markHoisted, markForward)
         }
     }
 
@@ -862,6 +1121,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         match p {
             Part.Block(node) -> nodes.add(node)
             Part.Elif(node) -> nodes.add(node)
+            Part.JumpIf(node) -> nodes.add(node)
             Part.Rest(stmts) -> nodes.addAll(stmts)
             Part.Stop(name) -> return [name]
             Part.Nothing -> return []
@@ -879,6 +1139,21 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 }
             }
         }
+        // A `break` or `continue` sets its loop's `var`.
+        for which in [0, 1] {
+            let v = if which == 0 then stopVar else skipVar
+            let kind = if which == 0 then Kind.BREAK_EXPR else Kind.CONTINUE_EXPR
+            if v == "" or out.contains(v) {
+                continue
+            }
+            var jumps = false
+            for node in nodes {
+                jumps = jumps or ownJump(tree, node, kind)
+            }
+            if jumps {
+                out.add(v)
+            }
+        }
         return out
     }
 
@@ -886,6 +1161,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         match p {
             Part.Block(node) -> branchBlock(tree, node)
             Part.Elif(node) -> branchStatement(tree, node)
+            Part.JumpIf(node) -> jumpIf(tree, node, stop)
             Part.Rest(stmts) -> bodyRest(tree, stmts, stop)
             Part.Stop(name) -> {
                 locals[name] = DOp("1.0", false, false)
@@ -894,26 +1170,12 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         }
     }
 
-    // What a branch cannot hold yet: a `var`, a loop.
-    fun branchCheck(tree: Tree, st: Int) {
-        let k = tree.kinds[st]
-        if k == Kind.LOCAL_DECL and tree.textOf(st).trimStart().startsWith("var") {
-            failOn(tree, st, "a `var` inside a branch of a @Differentiable function: declare it before the `if`")
-        } else if k == Kind.FOR_STMT or k == Kind.WHILE_STMT {
-            failOn(tree, st, "a loop inside a branch of a @Differentiable function is not differentiated yet")
-        }
-    }
-
     // The statements of a branch of an `if` statement: `let`s,
     // assignments to the function's `var`s and `if`s. What the branch
     // declares is gone after it.
     fun branchBlock(tree: Tree, block: Int) {
         for st in tree.nodes(block) {
-            branchCheck(tree, st)
-            if failed != "" {
-                return
-            }
-            if not selfAndBelow(tree, st, Kind.BREAK_EXPR).isEmpty or not selfAndBelow(tree, st, Kind.CONTINUE_EXPR).isEmpty {
+            if ownJump(tree, st, Kind.BREAK_EXPR) or ownJump(tree, st, Kind.CONTINUE_EXPR) {
                 failOn(tree, st, "`break` and `continue` in a @Differentiable loop go alone in an `if` at the top level of its body yet")
                 return
             }
@@ -995,6 +1257,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         let body = kids[kids.count - 1]
         var index: String? = null
         var iter = ""
+        var elementName = ""
+        var elementOf = NO_OP
         if whiles {
             if kids.count != 2 {
                 fail("a `while` without a condition")
@@ -1012,35 +1276,59 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 failOn(tree, pat, "a loop of a @Differentiable function goes over numbers")
                 return
             }
-            iter = condition(tree, kids[1])
+            // `for x in xs` over a `List<Tensor>` parameter: over its
+            // indices, `x` read from it at each.
+            let over = if tree.kinds[kids[1]] == Kind.PATH_EXPR then locals[tree.textOf(kids[1]).trim()] else null
+            if over != null and over.list {
+                elementName = index ?? "_"
+                elementOf = over
+                index = "__ix${next + 1}"
+                iter = "0..<${over.text}.count"
+            } else {
+                iter = condition(tree, kids[1])
+            }
             if failed != "" {
                 return
             }
         }
+        looped(tree, st, if whiles then kids[0] else -1, index, iter, elementName, elementOf, body, tree.nodes(body), Part.Nothing, false, "")
+    }
+
+    // A loop: a `while` over `condAt`, or a `for` of `index` over `iter`,
+    // or, with `gate`, the gate of a branch holding a loop, which runs
+    // `gatePart` once or not at all (see `gated`), `gateStop` the `var`
+    // that stops the loop around it.
+    fun looped(tree: Tree, at: Int, condAt: Int, index: String?, iter: String, elementName: String, elementOf: DOp, body: Int, stmts: List<Int>, gatePart: Part, gate: Bool, gateStop: String) {
+        let whiles = condAt >= 0
         // The `var`s the body changes, in order.
         var carried: List<String> = []
-        for a in selfAndBelow(tree, body, Kind.ASSIGN_STMT) {
-            let first = firstKid(tree, a)
-            let name = if first >= 0 then tree.textOf(first).trim() else ""
-            if mutable.contains(name) and not carried.contains(name) {
-                carried.add(name)
+        if gate {
+            carried = assignedIn(tree, gatePart)
+        } else {
+            for a in selfAndBelow(tree, body, Kind.ASSIGN_STMT) {
+                let first = firstKid(tree, a)
+                let name = if first >= 0 then tree.textOf(first).trim() else ""
+                if mutable.contains(name) and not carried.contains(name) {
+                    carried.add(name)
+                }
             }
         }
+        let savedMutable = mutable
         next += 1
         let k = next
         let savedLocals = locals
         // A `break` after the top of the body: the rest of the body is the
         // `else` of its `if`, which sets a `var` of the loop's own, and the
         // next iteration stops at the top, before it records anything.
-        let stmts = tree.nodes(body)
         var top = 0
         while top < stmts.count and guardWord(tree, stmts[top]) != "" {
             top += 1
         }
         var stop = ""
+        var skip = ""
         var t = top
         while t < stmts.count {
-            if guardWord(tree, stmts[t]) == "break" {
+            if ownJump(tree, stmts[t], Kind.BREAK_EXPR) {
                 stop = "__stop$k"
             }
             t += 1
@@ -1051,6 +1339,21 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 mutable.add(stop)
             }
             locals[stop] = DOp("0.0", false, false)
+        }
+        // A `continue` inside a branch: the rest of the iteration is
+        // skipped through a `var` of the iteration's own.
+        t = top
+        while t < stmts.count {
+            if guardWord(tree, stmts[t]) == "" and ownJump(tree, stmts[t], Kind.CONTINUE_EXPR) {
+                skip = "__skip$k"
+            }
+            t += 1
+        }
+        let outerStop = stopVar
+        let outerSkip = skipVar
+        if not gate {
+            stopVar = stop
+            skipVar = skip
         }
         let outerForward = forward
         forward = []
@@ -1068,6 +1371,12 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             mine.lists.add("__li$k")
             mine.types.add("Int")
             locals[i] = DOp(i, false, false)
+            if elementName != "" {
+                let x = element(elementOf, i)
+                if elementName != "_" {
+                    locals[elementName] = x
+                }
+            }
         }
         if whiles {
             // Counts the iterations, for the pullback.
@@ -1086,7 +1395,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 locals[carried[n]] = varLike("__v${k}_$n", o)
                 n += 1
             }
-            cond = condition(tree, kids[0])
+            cond = condition(tree, condAt)
             if failed != "" {
                 return
             }
@@ -1139,13 +1448,23 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         lines.addAll(guards)
         lines.addAll(forward)
         forward = lines
-        var rest: List<Int> = []
-        var s = first
-        while s < stmts.count {
-            rest.add(stmts[s])
-            s += 1
+        if skip != "" {
+            if not mutable.contains(skip) {
+                mutable.add(skip)
+            }
+            locals[skip] = DOp("0.0", false, false)
         }
-        bodyRest(tree, rest, stop)
+        if gate {
+            part(tree, gatePart, gateStop)
+        } else {
+            var rest: List<Int> = []
+            var s = first
+            while s < stmts.count {
+                rest.add(stmts[s])
+                s += 1
+            }
+            bodyRest(tree, rest, stop)
+        }
         if failed != "" {
             return
         }
@@ -1167,6 +1486,11 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         let bodyBackward = backward
         backward = outerBackward
         locals = savedLocals
+        mutable = savedMutable
+        if not gate {
+            stopVar = outerStop
+            skipVar = outerSkip
+        }
         // The forward loop.
         n = 0
         while n < slotVars.count {
@@ -1270,6 +1594,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         if failed != "" {
             return NO_OP
         }
+        seed(tree, [kids[1], other])
         next += 1
         let c = "__c$next"
         bind(c, "Bool", "false", cond)
@@ -1304,10 +1629,14 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             return fail("both branches of an `if` must give a tensor, or both a scalar")
         }
         let tensor = a.tensor
-        if a.mesh != "" or b.mesh != "" or (tensor and placeholder == "") {
+        let mesh = a.mesh
+        if a.mesh != b.mesh or not canHold(tensor, mesh) {
             return fail(SCALAR_BRANCHES)
         }
-        hoisted[decl] = "var $r: ${ty(tensor)} = ${initial(tensor)}"
+        hoisted[decl] = "var $r: ${if mesh != "" then mesh else ty(tensor)} = ${initialOn(tensor, mesh)}"
+        if mesh != "" {
+            meshes.add(r)
+        }
         if frame == null {
             addVar(r, tensor)
         }
@@ -1315,8 +1644,10 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         backward.add("if $c {\n${reversed(thenBack).join("\n")}\n} else {\n${reversed(elseBack).join("\n")}\n}")
         if inLoop {
             keepInLoop(c, markHoisted, markForward)
+        } else {
+            placeSeeded(markHoisted, markForward)
         }
-        return dvar(r, tensor)
+        return DOp(r, true, tensor, mesh)
     }
 
     // The value of a block: `let`s, then the expression it gives.
@@ -1454,13 +1785,46 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         if k == Kind.CALL_EXPR {
             return call(tree, e)
         }
+        if k == Kind.INDEX_EXPR {
+            let kids = tree.nodes(e)
+            if kids.count < 2 {
+                return fail("a @Differentiable function cannot use this expression yet")
+            }
+            let a = expr(tree, kids[0])
+            if failed != "" {
+                return NO_OP
+            }
+            if not a.list {
+                return fail("a @Differentiable function cannot index anything but a `List<Tensor>` parameter yet")
+            }
+            let i = condition(tree, kids[1])
+            if failed != "" {
+                return NO_OP
+            }
+            return element(a, i)
+        }
         if k == Kind.IF_EXPR {
             return branch(tree, e)
         }
         return fail("a @Differentiable function cannot use this kind of expression yet")
     }
 
+    // `list[i]` of a `List<Tensor>` parameter: its adjoint goes to the
+    // list's adjoint at `i`.
+    fun element(list: DOp, i: String): DOp {
+        let r = temp("${list.text}[$i]", true)
+        if failed != "" {
+            return NO_OP
+        }
+        let d = adj(list.text)
+        backward.add("$d[$i] = $d[$i] + ${adj(r.text)}")
+        return r
+    }
+
     internal fun binary(a: DOp, b: DOp, sym: String): DOp {
+        if a.list or b.list {
+            return fail(LIST_USE)
+        }
         if sym == "@" {
             return matmul(a, b)
         }
@@ -1608,6 +1972,9 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         if failed != "" {
             return NO_OP
         }
+        if a.list {
+            return fail(LIST_USE)
+        }
         if a.mesh != "" {
             return fail("`.$name()` on a mesh is written `.$name(...).must()` in a @Differentiable function")
         }
@@ -1668,7 +2035,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             return r
         }
         let scalar = name == "item"
-        if not ["sum", "mean", "item", "relu", "exp", "log", "tanh", "sqrt", "neg", "erf", "abs", "gelu", "geluExact"].contains(name) {
+        if not ["sum", "mean", "item", "relu", "exp", "log", "tanh", "sqrt", "neg", "erf", "abs", "gelu", "geluExact", "sin", "cos", "asinh", "log1p"].contains(name) {
             return fail("`.$name()` is not differentiated ($TENSOR_METHODS are)")
         }
         let r = temp("$ta.$name()", not scalar)
@@ -1702,6 +2069,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             add(a, "$dr.geluBackward($ta)")
         } else if name == "geluExact" {
             add(a, "$dr.geluExactBackward($ta)")
+        } else if ["sin", "cos", "asinh", "log1p"].contains(name) {
+            add(a, "$dr.${name}Backward($ta)")
         } else {
             sub(a, dr)
         }
@@ -1993,9 +2362,6 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             return fail(wrong)
         }
         let name = tree.textOf(nameAt).trim()
-        if depth > 0 {
-            return fail("an operation on a mesh is differentiated outside branches only yet")
-        }
         var args: List<Int> = []
         let list = tree.child(call, Kind.ARG_LIST)
         if list >= 0 {
@@ -2527,7 +2893,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             }
             i = 0
             while i < ops.count {
-                if ops[i].tensor != s.params[i].tensor or ops[i].mesh != s.params[i].mesh {
+                if ops[i].tensor != s.params[i].tensor or ops[i].mesh != s.params[i].mesh or ops[i].list != s.params[i].list {
                     return fail("`$path` takes a `${dtyText(s.params[i])}` here")
                 }
                 i += 1
@@ -2788,9 +3154,12 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
     w.name = name
     var i = 0
     while i < pnames.count {
-        w.locals[pnames[i]] = if dtyConstant(ptys[i]) then DOp(pnames[i], false, false) else DOp(pnames[i], true, ptys[i].tensor, ptys[i].mesh)
+        w.locals[pnames[i]] = if dtyConstant(ptys[i]) then DOp(pnames[i], false, false) else DOp(pnames[i], true, ptys[i].tensor, ptys[i].mesh, ptys[i].list)
         if ptys[i].mesh != "" {
             w.meshes.add(pnames[i])
+        }
+        if ptys[i].list {
+            w.lists.add(pnames[i])
         }
         if ptys[i].elem == "Mesh" {
             w.meshParams.add(pnames[i])
@@ -3360,7 +3729,7 @@ fun gradients(vis: String, name: String, sig: String, args: String, ret: DTy, ty
             diff.add(t)
         }
     }
-    if diff.count == 1 and diff[0].mesh == "" {
+    if diff.count == 1 and diff[0].mesh == "" and not diff[0].list {
         let x = diff[0]
         let elem = ret.elem
         let jac = if ret.tensor or x.tensor then "Tensor<$elem>" else elem
@@ -3435,7 +3804,7 @@ internal class Wrts(internal var lists: Map<String, List<List<Int>>> = [:], inte
 
 // `grad(f)`, `valueAndGrad(f)`, `vjp(f)`, `jacobian(f)` and `jvp(f)`
 // where `f` names a differentiable function.
-fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, local: List<String>, wrts: Wrts, sink: DiffErrors, file: Int): List<Site> {
+fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, local: List<String>, allTensors: Set<String>, wrts: Wrts, sink: DiffErrors, file: Int): List<Site> {
     var out: List<Site> = []
     for call in selfAndBelow(tree, 0, Kind.CALL_EXPR) {
         let callee = firstKid(tree, call)
@@ -3580,12 +3949,22 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
             continue
         }
         if which == "jacobian" or which == "valueAndStep" {
-            var valued = false
+            var listed = false
             for t in sig.params {
-                valued = valued or dtyIsValue(t)
+                listed = listed or t.list
             }
-            if valued {
-                sink.add(file, tree.starts[call], tree.ends[call], "`$which` of a function of a value type is not compiled yet; `$name` takes one")
+            if listed {
+                sink.add(file, tree.starts[call], tree.ends[call], "`$which` of a function of a `List<Tensor>` is not compiled yet; `$name` takes one")
+                continue
+            }
+        }
+        if which == "jacobian" and sig.ret.tensor {
+            var mixed = false
+            for t in sig.params {
+                mixed = mixed or (dtyIsValue(t) and not allTensors.contains(t.elem))
+            }
+            if mixed {
+                sink.add(file, tree.starts[call], tree.ends[call], "`jacobian` of a tensor by a value needs every field of the value to be a tensor; `$name`'s has another")
                 continue
             }
         }
@@ -3630,7 +4009,9 @@ fun callSites(tree: Tree, sigs: Map<String, DSig>, noJvp: Map<String, String>, l
             }
             var bad = -1
             for q in wanted {
-                if bad < 0 and (not sig.params[q].tensor or sig.params[q].mesh != "") {
+                let t = sig.params[q]
+                let steppable = (t.tensor and t.mesh == "") or (dtyIsValue(t) and allTensors.contains(t.elem))
+                if bad < 0 and not steppable {
                     bad = q
                 }
             }
@@ -3751,23 +4132,27 @@ internal fun withDerivatives(files0: List<Tree>, sink: DiffErrors): List<Tree> {
     }
     // Every call site first: the `wrt`s asked for decide which variants
     // of each function's derivatives are written.
-    // A function of value types is called by its own name, and has no
-    // forward mode yet.
+    // A function of value types is called by its own name, and has forward
+    // mode when its twin has.
     var siteSigs = sigs
     var callable = forwardable
     for name in flat.order {
         let w = flat.wrapped[name] ?? continue
         siteSigs[name] = DSig(dWrappedTys(w), w.ret, false)
-        noJvp[name] = "forward mode through value types is not compiled yet"
+        let why = noJvp["${name}__flat"]
+        if why != null {
+            noJvp[name] = why
+        }
         if not callable.contains(name) {
             callable.add(name)
         }
     }
+    let allTensors = dAllTensors(flat.values)
     let wrts = Wrts()
     var allSites: List<List<Site>> = []
     fi = 0
     for tree in files {
-        allSites.add(callSites(tree, siteSigs, noJvp, callable, wrts, sink, fi))
+        allSites.add(callSites(tree, siteSigs, noJvp, callable, allTensors, wrts, sink, fi))
         fi += 1
     }
     // The `wrt`s of a function of value types are those of its twin's
@@ -3784,6 +4169,20 @@ internal fun withDerivatives(files0: List<Tree>, sink: DiffErrors): List<Tree> {
             if not seen {
                 known.add(leaves)
                 wrts.lists["${name}__flat"] = known
+            }
+        }
+        // And so are its steps.
+        for st in wrts.steps[name] ?? [] {
+            let leaves = dFlatWanted(w, st.wanted)
+            let sf = if st.suffix == "" then "" else wrtSuffix(leaves)
+            var known = wrts.steps["${name}__flat"] ?? []
+            var seen = false
+            for k in known {
+                seen = seen or (k.suffix == sf and k.wanted == leaves)
+            }
+            if not seen {
+                known.add(Stepped(sf, leaves))
+                wrts.steps["${name}__flat"] = known
             }
         }
     }
@@ -3848,9 +4247,12 @@ internal fun withDerivatives(files0: List<Tree>, sink: DiffErrors): List<Tree> {
             if w.file != fi {
                 continue
             }
-            extra.append(dWrappers(name, w, null, flat.values))
+            extra.append(dWrappers(name, w, null, flat.values, not noJvp.containsKey(name)))
             for picked in wrts.lists[name] ?? [] {
-                extra.append(dWrappers(name, w, picked, flat.values))
+                extra.append(dWrappers(name, w, picked, flat.values, false))
+            }
+            for st in wrts.steps[name] ?? [] {
+                extra.append(dStepper(name, w, st.suffix, st.wanted))
             }
         }
         fi += 1
@@ -3907,6 +4309,8 @@ const NO_DUAL: Dual = Dual("", "", false)
 // The forward pass of one function.
 internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map<String, Bool>, internal forwardable: List<String>) {
     internal var out: List<String> = []
+    // The element type of the result: `f64` or `f32`.
+    internal var elem: String = "f64"
     internal var locals: Map<String, Dual> = [:]
     internal var mutable: List<String> = []
     internal var next: Int = 0
@@ -3963,7 +4367,12 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             let dn = adj(name)
             if tree.textOf(st).trimStart().startsWith("var") {
                 out.add("var $name = ${x.v}")
-                out.add("var $dn = ${dualTangent(x)}")
+                if x.d == "" and not x.tensor {
+                    // A constant first value: a zero of the function's type.
+                    out.add("var $dn: $elem = 0.0")
+                } else {
+                    out.add("var $dn = ${dualTangent(x)}")
+                }
                 if not mutable.contains(name) {
                     mutable.add(name)
                 }
@@ -4456,6 +4865,8 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             d = "$da.geluBackward(${a.v})"
         } else if name == "geluExact" {
             d = "$da.geluExactBackward(${a.v})"
+        } else if ["sin", "cos", "asinh", "log1p"].contains(name) {
+            d = "$da.${name}Backward(${a.v})"
         } else if name == "clamp" {
             d = "$da * ${a.v}.inside($list)"
         } else if name == "atLeast" {
@@ -4468,7 +4879,7 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             let alongText = if list == "" then "-1" else list
             d = "$r * ($da - ($r * $da).sum($alongText, true))"
         } else {
-            return fail("`.$name()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, tanh, sqrt, neg, erf, abs, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)")
+            return fail("`.$name()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, log1p, tanh, sqrt, neg, erf, abs, sin, cos, asinh, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)")
         }
         let dr = adj(r)
         out.add("let $dr = $d")
@@ -4924,11 +5335,17 @@ fun jvp(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>,
         pnames.add(p.name)
         ptys.add(t)
     }
+    for t in ptys {
+        if t.list {
+            return DText("", "forward mode through a `List<Tensor>` parameter is not compiled yet")
+        }
+    }
     let ret = dtyParse(retOf(tree, f)) ?? return DText("", "`$name`: a result of another type")
     if ret.mesh != "" {
         return DText("", "`$name` returns a tensor on a mesh")
     }
     let w = FwdWriter(sigs, returns, forwardable)
+    w.elem = ret.elem
     var i = 0
     while i < pnames.count {
         w.locals[pnames[i]] = Dual(pnames[i], if dtyConstant(ptys[i]) then "" else adj(pnames[i]), ptys[i].tensor, ptys[i].mesh != "")
@@ -5005,6 +5422,10 @@ fun scalarTangent(name: String, x: String, r: String, dx: String): String {
         return "$dx * (if $x > 0.0 { 1.0 } else if $x < 0.0 { -1.0 } else { 0.0 })"
     } else if name == "sin" {
         return "$dx * $x.cos()"
+    } else if name == "asinh" {
+        return "$dx / (1.0 + $x * $x).sqrt()"
+    } else if name == "log1p" {
+        return "$dx / (1.0 + $x)"
     }
     return "(0.0 - $dx) * $x.sin()"
 }
