@@ -573,6 +573,23 @@ fun main() {
     </div>
   </section>
 
+  <section id="latest" aria-labelledby="latest-title">
+    <div class="wrap">
+      <h2 id="latest-title">Latest progress</h2>
+      <p class="section-lead">What reached <code>main</code> with its tests passing, newest first. Updated every hour.</p>
+      <!-- LATEST: the hourly cycle adds new items at the top of this list. -->
+      <ul class="ph-steps latest-list">
+        <li class="done"><span class="lib"><b>20 Dec</b> · Scripts: host APIs from <code>@ScriptApi</code> traits, network access only to granted hosts, memory and task limits in the full engine, enums and tuples across the host boundary</span><span class="st">Scripting</span></li>
+        <li class="done"><span class="lib"><b>20 Dec</b> · Training across machines: tensor and pipeline parallelism (1F1B), attention heads split across nodes, data + tensor + pipeline together, checkpoint and resume, each matching a single model even when a node is lost</span><span class="st">Dovy-AI</span></li>
+        <li class="done"><span class="lib"><b>20 Dec</b> · Dovy-Stream: a fiber scheduler that no longer spins idle; three nodes produce 1.7 to 2.8 times faster, p50 latency from 54 ms to 2 ms</span><span class="st">Performance</span></li>
+        <li class="done"><span class="lib"><b>20 Dec</b> · Go interop: Dovy lambdas as Go funcs, Go channels as Dovy channels, generic Go functions, <code>dovy vendor</code> and offline builds, Go writes into <code>[]byte</code> seen by Dovy</span><span class="st">Interop</span></li>
+        <li class="done"><span class="lib"><b>19 Dec</b> · Training: workers add up gradients among themselves (all-reduce), SyncBatchNorm, workers load their own data</span><span class="st">Dovy-AI</span></li>
+        <li class="done"><span class="lib"><b>19 Dec</b> · Scripts use the whole language (classes, traits, generics, enums with fields) through the compiler's front end</span><span class="st">Scripting</span></li>
+        <li class="done"><span class="lib"><b>19 Dec</b> · Dovy-UI: missing <code>ambient</code> providers and misplaced layout modifiers are compile errors, the same in both compilers</span><span class="st">Dovy-UI</span></li>
+        <li class="done"><span class="lib"><b>19 Dec</b> · Presentation videos: services (Spring Boot, Hibernate, MapStruct equivalents), fibers without async/await, deploy on Alpine or an empty container</span><span class="st">Site</span></li>
+      </ul>
+    </div>
+  </section>
   <section id="start">
     <div class="wrap two">
       <div>
