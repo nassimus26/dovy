@@ -282,6 +282,23 @@ pub class Image(pub width: Int, pub height: Int) {
         return out
     }
 
+    /// Rows `y0` up to `y1` of the pixels as `bgra` gives them: what a
+    /// shell sends again when only those rows changed.
+    pub fun bgraRows(y0: Int, y1: Int): List<u8> {
+        var out: List<u8> = []
+        out.reserve((y1 - y0) * width * 4)
+        var i = y0 * width * 4
+        let stop = y1 * width * 4
+        while i < stop {
+            out.add(px[i + 2])
+            out.add(px[i + 1])
+            out.add(px[i])
+            out.add(px[i + 3])
+            i += 4
+        }
+        return out
+    }
+
     /// The colour of a pixel.
     pub fun at(x: Int, y: Int): Color {
         let i = (y * width + x) * 4

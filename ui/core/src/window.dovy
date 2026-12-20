@@ -973,6 +973,31 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         self.dispatch(event)
     }
 
+    /// The frame for a shell to show, `scale` pixels per dp, drawn again
+    /// only where it changed since the last call (30.3; `lastFrameWork`
+    /// says what was drawn).
+    pub fun drawn(scale: f32 = 1): Image = self.drawnFrame(scale)
+
+    /// What the last call of `drawn` did.
+    pub get lastFrameWork: FrameWork = lastWork
+
+    /// How many calls of `drawn` drew only part of the frame.
+    pub get partialFrames: Int = framesPartial
+
+    /// The quads that draw `text` at (`x`, `y`) dp from the glyphs of
+    /// `atlas`, `scale` pixels per dp, placing those it lacks: what a GPU
+    /// or a web canvas draws text with, at the reference rasterizer's
+    /// pixels (atlas.dovy).
+    pub fun glyphQuads(
+        atlas: GlyphAtlas,
+        x: f32,
+        y: f32,
+        text: String,
+        size: f32,
+        weight: Weight = Weight.Regular,
+        scale: f32 = 1,
+    ): List<GlyphQuad> = self.glyphQuadsOf(atlas, x, y, text, size, weight, scale)
+
     /// How many frames the window has run.
     pub get frameCount: Int = frames
 

@@ -96,7 +96,7 @@ extend Window {
     /// rasterizer draws. When the atlas had to start again during the
     /// run, the run is placed again, so every quad is in the atlas as it
     /// is now.
-    pub fun glyphQuads(
+    internal fun glyphQuadsOf(
         atlas: GlyphAtlas,
         x: f32,
         y: f32,
