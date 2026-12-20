@@ -179,7 +179,7 @@
 </ul>
 <p>To be fair to PyTorch: it can also compile a model (<code>torch.compile</code>), and JAX transforms functions before compiling them, so the contrast is mainly with PyTorch's default eager mode. Dovy's approach is closest to JAX and to compiler tools such as Enzyme. What is new is that in Dovy differentiation is part of the language itself, with no tracing and no separate framework.</p>
 <p>A function and its gradient, in Dovy:</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy</em></div><pre><code>import math.diff.{grad}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{grad}
 
 @Differentiable
 fun f(x: f64, y: f64): f64 = x * x + 3.0 * y     // f = x² + 3y
