@@ -34,3 +34,15 @@
 .ge-flow i { opacity: .7; font-size: 13px; font-style: normal; font-family: inherit; }
 .ge-flow.back { margin-top: 10px; } .ge-flow.back span { border-color: #f0963a; }
 .ge-chain .ge-hint { text-align: center; }
+.ge-pipe { display: flex; flex-direction: column; align-items: stretch; gap: 4px; text-align: center; font-size: 14px; }
+.ge-pipe > span { border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; }
+.ge-pipe > span.hl { border-color: #2fb6f0; background: rgba(47,182,240,.08); }
+.ge-pipe > span.end { background: rgba(62,194,122,.12); border-color: #3ec27a; }
+.ge-pipe > i { font-style: normal; opacity: .6; line-height: 1; }
+.ge-pipe small { display: block; opacity: .75; font-size: 12px; margin-top: 2px; } .ge-pipe small.c { margin: 2px 0; }
+.ge-pipe .split { display: flex; justify-content: space-around; font-style: normal; margin: 6px 0 2px; }
+.ge-pipe .split u { text-decoration: none; border: 1px dashed var(--line); border-radius: 6px; padding: 3px 8px; }
+.ge-pipe .gs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; border: 0 !important; padding: 0 !important; }
+.ge-pipe .gs b, .ge-pipe .gr2 b { background: #3b82f6; color: #fff; border-radius: 6px; padding: 5px 0; }
+.ge-pipe .gr2 { text-align: left; } .ge-pipe .gr2 b { display: inline-block; width: 40px; text-align: center; margin-right: 6px; padding: 2px 0; }
+.ge-pipe .gr2::after { content: ""; }

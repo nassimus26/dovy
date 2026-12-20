@@ -625,3 +625,6 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 .site-search-results .none { padding: 10px; color: var(--axis, #8b95ad); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 960px) { .site-search { top: -58px; left: 0; width: auto; } .site-search kbd { display: none; } }
+/* Home page: the product docs links on the same line as "Explore the ecosystem". */
+.poc-more-docs { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.poc-more-docs .poc-chips { margin: 0; }
