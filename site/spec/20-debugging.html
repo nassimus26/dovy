@@ -278,6 +278,20 @@
 <li><strong>Formats:</strong> the Prometheus text format, OpenMetrics with exemplars that carry the trace id of the request that produced a sample (<a href="24-conveniences.html#248-observability"><code>trace</code></a>), and the protobuf format; a scrape endpoint on the application's server or on its own port; the Pushgateway for batch jobs; OTLP metrics through the <code>otel</code> package.</li>
 <li><strong>Dashboards:</strong> the package ships a Grafana dashboard for the runtime metrics and alert rules for the usual cases (memory growth, run-queue saturation, long cycle-collector pauses, blocked carriers).</li>
 </ul>
+<h3 id="works-with-grafana-and-the-usual-monitoring-tools">Works with Grafana and the usual monitoring tools</h3>
+<p>Everything a Dovy program measures leaves it in an open, standard format, so Grafana and the tools around it read it with no Dovy-specific plugin:</p>
+<div class="table"><table>
+<tr><th>What</th><th>Format</th><th>Read by</th></tr>
+<tr><td>Metrics</td><td>Prometheus at <code>/metrics</code>, OpenMetrics, OTLP metrics</td><td>Prometheus, Grafana Mimir, Grafana Cloud, VictoriaMetrics, Datadog, New Relic</td></tr>
+<tr><td>Logs</td><td>JSON lines on standard output, OTLP logs</td><td>Grafana Loki (through Alloy or Promtail), Elasticsearch, any OpenTelemetry collector</td></tr>
+<tr><td>Traces</td><td>OTLP traces, <code>traceparent</code> propagation</td><td>Grafana Tempo, Jaeger, Zipkin, Honeycomb</td></tr>
+<tr><td>Profiles</td><td>OTLP profiles, pprof</td><td>Grafana Pyroscope, Parca, <code>go tool pprof</code></td></tr>
+</table></div>
+<ul>
+<li>The shipped Grafana dashboard and alert rules import with one click; metric exemplars carry the trace id, so a slow point on a Grafana chart opens its trace in Tempo, and its logs in Loki.</li>
+<li><code>[observability] otlp = "http://collector:4318"</code> in configuration sends metrics, logs, traces and profiles to one OpenTelemetry collector or straight to Grafana Cloud; each signal can also be turned on alone.</li>
+<li><code>dovy monitor</code> is for one program, now, on a developer&#39;s screen; Grafana is for the fleet, over time. They read the same numbers.</li>
+</ul>
 <h3 id="in-tests">In tests</h3>
 <p>The same counters and profilers are available to tests: benchmarks with JMH's features, assertions on time, allocations, live memory and lock waits, and tests that record a profile and assert on it (<a href="19-testing.html#1914-performance-and-profiling-tests">19.14</a>).</p>
 <h3 id="dovy-monitor-the-live-console"><code>dovy monitor</code>: the live console</h3>
