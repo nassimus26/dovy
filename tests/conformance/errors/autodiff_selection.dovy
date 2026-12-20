@@ -1,0 +1,19 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The selecting operations of @Differentiable functions (27.8): their
+// arguments go by position, and a scalar method outside the elementary
+// functions has no derivative.
+
+import tensor.{Tensor, vector}
+
+@Differentiable
+fun bounded(x: Tensor<f64>): Tensor<f64> = x.clamp(low = 0.0, high = 1.0)
+
+@Differentiable
+fun rounds(x: f64): f64 = x.floor() * 2.0
+
+fun main() {
+    print(bounded(vector([1.0])))
+    print(rounds(1.5))
+}
