@@ -1,0 +1,3 @@
+2 pipelines x 2 stages x 2 shards, same as the whole model: true
+parts: 8, moved after the loss: 1, step taken again: true
+joined parameters equal the whole model's: true

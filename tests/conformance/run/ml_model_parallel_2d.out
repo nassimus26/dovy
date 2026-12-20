@@ -1,0 +1,6 @@
+2 x 2 shards, same as one model on the whole batch: true
+2 x 2 shards, parts on nodes: 4, moved after the loss: 1
+2 x 2 stages, same as one model on the whole batch: true
+2 x 2 stages, moved after the loss: 1
+1F1B and GPipe take the same steps: true
+copies of each stage at once, 1F1B: [3, 2, 1], GPipe: [4, 4, 4]
