@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `video` package runs ffmpeg and ffprobe; without them every call
+// gives a `VideoError` naming the program, and frames are checked before
+// any program is started. (Reading and writing real videos is checked
+// where ffmpeg is installed; this suite does not assume it.)
+
+import video.{Ffmpeg, VideoInfo, VideoError}
+import image.{Image}
+
+fun main() {
+    let ff = Ffmpeg(program = "dovy-test-no-ffmpeg", probe = "dovy-test-no-ffprobe")
+    print("${ff.program} ${ff.probe}")
+    match ff.info("clip.mp4") {
+        Ok(_) -> print("?")
+        Err(e) -> print(e.message.startsWith("video: cannot run dovy-test-no-ffprobe"))
+    }
+    match ff.frames("clip.mp4", every = 2) {
+        Ok(_) -> print("?")
+        Err(e) -> print(e.message.startsWith("video: cannot run dovy-test-no-ff"))
+    }
+    match ff.audio("clip.mp4") {
+        Ok(_) -> print("?")
+        Err(e) -> print(e.message.startsWith("video: cannot run dovy-test-no-ff"))
+    }
+    print(ff.write("out.mp4", []))
+    print(ff.write("out.mp4", [Image.blank(4, 2, 3), Image.blank(2, 2, 3)]))
+    let info = VideoInfo(width = 64, height = 48, fps = 10.0, frames = 20, seconds = 2.0, codec = "h264", hasAudio = true)
+    print(info)
+    print(VideoError("x").message)
+}

@@ -62,6 +62,9 @@ import collections.{Deque, SortedMap}
 |---|---|
 | `tensor` | `Tensor<T>` on the CPU, f16 and bf16, NumPy `.npy` files |
 | `ml` | Layers, losses, optimizers, convolution and attention, data-parallel training (under development) |
+| `image` | PNG and baseline JPEG read, PNG written, crops, conversions and resizing, images to tensors and back |
+| `audio` | WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms |
+| `video` | Frames, sound and file facts read through ffmpeg, frames written to a video |
 | `python` | Calling Python libraries, with a pinned interpreter |
 | `compat.py` | Python's semantics where a migrated program needs them |
 

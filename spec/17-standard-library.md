@@ -32,6 +32,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `encoding` | Base64, hex, URL, Dovy's binary format (`encoding.binary`, 29.3), ASN.1 DER (`encoding.der`) |
 | `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
 | `archive` | tar archives read, written and unpacked in memory and onto disk, with no external program ([17.13](#1713-archives)) |
+| `image`, `audio`, `video` | PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg ([17.14](#1714-images-sound-and-video)) |
 | `log` | Structured logging with levels and context |
 | `metrics`, `trace`, `otel` | Counters, histograms, spans; `otel` sends them, with `log`'s records, to an OpenTelemetry collector |
 | `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
@@ -796,6 +797,59 @@ The entries before the refused one stay on disk: unpack into a directory of its 
 The whole archive is in memory, twice with its unpacked files while they are written: `archive` is for packages, toolchains and bundles, not for backups of many gigabytes.
 
 *Status (17.13): implemented in Dovy (`std/archive/tar.dovy`) over `fs`. Tested by `run/archive_tar.dovy` in every build and the interpreter (round trip with long names, unpacking with `strip`, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*
+
+
+## 17.14 Images, sound and video
+
+Three packages read what models are trained on, written in Dovy with no system library: `image` and `audio` decode and encode the files themselves, and `video` drives the `ffmpeg` and `ffprobe` programs.
+
+```kotlin dovy preview
+import image
+import image.{resize, Filter}
+import audio
+import audio.{resample, melSpectrogram}
+import video.{Ffmpeg}
+
+fun prepare(): Result<Unit> {
+    let photo = image.read("cat.jpg")?.converted(3)
+    let small = resize(photo, 224, 224, Filter.Area)
+    let pixels = small.toTensor(channelsFirst = true)   // [3, 224, 224], 0 to 1
+    image.writePng("small.png", small)?
+
+    let sound = resample(audio.read("speech.flac")?.mono(), 16000)
+    let mel = melSpectrogram(sound.samples, 16000)     // [128, frames]
+    audio.writeWav("speech.wav", sound, bits = 16)?
+
+    let ff = Ffmpeg()
+    print(ff.info("clip.mp4")?)                         // VideoInfo(width=..., fps=..., ...)
+    let frames = ff.frames("clip.mp4", every = 10, size = (224, 224))?
+    ff.write("small.mp4", frames, fps = 2.5)?
+    return Ok(())
+}
+```
+
+**`image`.** An `Image` is a value: `width`, `height`, `channels` (1 gray, 2 gray and alpha, 3 RGB, 4 RGBA) and its bytes row by row, channels interleaved. `image.decode(bytes)` and `image.read(path)` tell PNG from JPEG by their first bytes.
+
+- PNG: every color type and bit depth (1 to 16, palettes, `tRNS` transparency as an alpha channel, 16-bit samples kept as their high byte), interlaced (Adam7) or not, read; `encodePng` writes 8-bit gray, gray and alpha, RGB or RGBA, choosing each row's filter.
+- JPEG: baseline and extended Huffman files, gray, YCbCr at every sampling (4:4:4, 4:2:2, 4:2:0) and Adobe RGB, with restart markers; chroma is upsampled as libjpeg does, and pixels come within two steps of libjpeg's. Progressive, arithmetic-coded, lossless and CMYK files are refused with an `ImageError` naming what they are.
+- `at`, `put`, `converted(channels)` (gray by BT.601 weights), `cropped`, `flippedHorizontally`, `Image.blank`; `toTensor(channelsFirst)` gives `f32` from 0 to 1 and `Image.fromTensor` takes them back.
+- `resize(image, width, height, filter)`: `Nearest`, `Bilinear` (the default; centers aligned as OpenCV and PIL do) or `Area` (the mean of the pixels covered, for shrinking).
+
+**`audio`.** An `Audio` is a value: `rate`, `channels` and its `samples` as `f32` from -1 to 1, channels interleaved; `frames`, `seconds`, `channel(c)`, `mono()`, `toTensor()` (`[channels, frames]`), `Audio.fromTensor` and `Audio.ofChannels`.
+
+- WAV: 8, 16, 24 and 32-bit integers and 32 and 64-bit floats read (also in the extensible header); `writeWav(path, audio, bits, float)` writes 16, 24 or 32-bit integers or 32-bit floats.
+- FLAC: every stream read (constant, verbatim, fixed and LPC subframes, every stereo decorrelation, wasted bits, escaped partitions); `writeFlac(path, audio, bits)` writes 16 or 24-bit files with fixed predictors, which every decoder reads back exactly.
+- `resample(audio, rate)` and `resampled(signal, from, to)`: band-limited sinc interpolation with a Hann window (torchaudio's default kernel, `width` zero crossings, `rolloff`).
+- `stft(signal, nFft, hop, window)` gives a `Spectrum` (`real` and `imag` as `[bins, frames]` tensors, `magnitude(power)`), centered with reflected padding as torch and librosa do; `istft` inverts it. `hannWindow`, `melFilters(bins, rate, mels, low, high)` (HTK mel scale, `[bins, mels]`) and `melSpectrogram(signal, rate, nFft = 400, hop, mels = 128, power = 2)`.
+
+**`video`.** `Ffmpeg(program = "ffmpeg", probe = "ffprobe")` runs the programs it names, which the machine must have; each method gives a `VideoError` with the program's own message when one fails or is missing.
+
+- `info(path)`: a `VideoInfo` of the first video stream (`width`, `height`, `fps`, `frames` when known, `seconds`, `codec`, `hasAudio`).
+- `eachFrame(path, every, fps, start, limit, size, gray) { index, image -> more }` decodes frames one at a time as `Image`s through a pipe, without holding the video in memory; the lambda returns `false` to stop. `frames(...)` collects them, `frameAt(path, seconds)` gives one.
+- `audio(path, rate, channels)`: the sound track as an `Audio`.
+- `write(path, frames, fps)`: `Image`s of one size encoded in the format the extension names (H.264 in YUV 4:2:0 for `.mp4`).
+
+*Status (17.14): implemented in Dovy under `std/image/`, `std/audio/` and `std/video/`. Tested by `run/image_codecs.dovy` (PNG of every kind and baseline JPEG against PIL's pixels, round trips, resizing, tensors), `run/audio_codecs.dovy` (WAV of every sample format and FLAC written by ffmpeg, read to the same samples; WAV and FLAC round trips; STFT against NumPy, its inverse, mel filters, resampling) and `run/video_ffmpeg.dovy` (errors without ffmpeg) in every build and the interpreter. Reading and writing real videos was checked against ffmpeg 6 by hand, since the suite does not assume ffmpeg is installed. Not yet: progressive JPEG, JPEG and other formats written, `ffmpeg` as a library rather than a program.*
 
 ---
 

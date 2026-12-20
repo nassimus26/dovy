@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Resampling by band-limited interpolation: the kernel of
+// `torchaudio.functional.resample` with its defaults (a sinc windowed by
+// Hann, `lowpass_filter_width = 6`, `rolloff = 0.99`), so the result
+// agrees with torchaudio's to rounding.
+
+fun gcd(a: Int, b: Int): Int = if b == 0 then a else gcd(b, a % b)
+
+// `audio` at `rate` frames a second. `width` is the number of zero
+// crossings of the sinc on each side, `rolloff` the fraction of the lower
+// Nyquist frequency the low-pass filter keeps.
+pub fun resample(audio: Audio, rate: Int, width: Int = 6, rolloff: f64 = 0.99): Audio {
+    require(rate > 0, "a sample rate is positive, not $rate")
+    if rate == audio.rate {
+        return audio
+    }
+    var channels: List<List<f32>> = []
+    for c in 0..<audio.channels {
+        channels.add(resampled(audio.channel(c), audio.rate, rate, width, rolloff))
+    }
+    return Audio.ofChannels(rate, channels)
+}
+
+// One channel's samples from `from` to `to` frames a second.
+pub fun resampled(signal: List<f32>, from: Int, to: Int, width: Int = 6, rolloff: f64 = 0.99): List<f32> {
+    let g = gcd(from, to)
+    let orig = from / g
+    let new = to / g
+    let pi = 3.141592653589793
+    let base = f64(min(orig, new)) * rolloff
+    let span = Int((f64(width) * f64(orig) / base).ceil())
+    let taps = 2 * span + orig
+    // kernels[phase * taps + k]
+    var kernels: List<f64> = []
+    kernels.reserve(new * taps)
+    let lw = f64(width)
+    for phase in 0..<new {
+        for k in 0..<taps {
+            var t = (-f64(phase) / f64(new) + f64(k - span) / f64(orig)) * base
+            if t < -lw {
+                t = -lw
+            }
+            if t > lw {
+                t = lw
+            }
+            let window = (t * pi / lw / 2.0).cos()
+            let x = t * pi
+            let sinc = if x == 0.0 then 1.0 else x.sin() / x
+            kernels.add(sinc * window * window * base / f64(orig))
+        }
+    }
+    let n = signal.count
+    let target = Int((f64(new) * f64(n) / f64(orig)).ceil())
+    var out: List<f32> = []
+    out.reserve(target)
+    // The signal padded with `span` zeros before and `span + orig` after.
+    var frame = 0
+    while out.count < target {
+        for phase in 0..<new {
+            if out.count >= target {
+                break
+            }
+            var sum = 0.0
+            let start = frame * orig - span
+            for k in 0..<taps {
+                let i = start + k
+                if i >= 0 and i < n {
+                    sum += f64(signal[i]) * kernels[phase * taps + k]
+                }
+            }
+            out.add(f32(sum))
+        }
+        frame += 1
+    }
+    return out
+}

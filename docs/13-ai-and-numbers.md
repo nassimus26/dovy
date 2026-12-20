@@ -313,6 +313,38 @@ after 300 steps below 0.001: true
 [3] [3] [3]
 ```
 
+A model's parameters can be grouped in a `value` whose fields are scalars, tensors or other such values. The gradient of a value parameter is then a value of the same type, field for field, and a value (or one of its value fields, or a constructor call) passes whole to another `@Differentiable` function:
+
+```kotlin dovy
+import math.diff.{grad}
+import tensor.{Tensor, tensor, vector}
+
+value Dense(weight: Tensor<f64>, bias: Tensor<f64>)
+
+value Net(hidden: Dense, out: Dense)
+
+@Differentiable
+fun dense(d: Dense, x: Tensor<f64>): Tensor<f64> = x @ d.weight + d.bias
+
+@Differentiable
+fun netLoss(n: Net, x: Tensor<f64>): f64 = dense(n.out, dense(n.hidden, x).tanh()).sum().item()
+
+fun main() {
+    let net = Net(
+        Dense(tensor([0.5, -0.25, 0.75, 0.1], [2, 2]), vector([0.0, 0.1])),
+        Dense(tensor([0.3, -0.6], [2, 1]), vector([0.05])),
+    )
+    let g = grad(netLoss, wrt = (0))(net, tensor([1.0, -2.0], [1, 2]))
+    print(g.hidden.weight.shape)
+    print(g.out.bias.toList())
+}
+```
+
+```text
+[2, 2]
+[1]
+```
+
 `ml`'s own layers are `@Differentiable` functions too, so a model can be written with them alone. The program below checks the compiled gradients of each against the layer's hand-written backward pass, then trains a classifier written with `linear`, `gelu` and `crossEntropyLoss`, and a small convolutional one whose `conv2d` and `maxPool2d` get their derivatives from `@Derivative`:
 
 ```kotlin dovy
