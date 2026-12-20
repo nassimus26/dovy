@@ -117,8 +117,14 @@
 <div class="note"><p>New to derivatives, gradients or backpropagation? <a href="../dovy-ai/gradients-explained.html">Derivatives and gradients, explained from zero</a> explains them with no prior mathematics and live charts, then what Dovy does differently from PyTorch.</p>
 </div>
 <h2 id="in-plain-words">In plain words</h2>
-<p>Training a model means nudging each of its weights in the direction that lowers its error, and the derivative of the error with respect to a weight says which direction that is. Automatic differentiation computes those derivatives exactly from the program itself, by applying the chain rule to each operation.</p>
-<p>PyTorch, by default, records every operation in a graph while the model runs and walks that graph backwards afterwards. Dovy's compiler writes the backward function as ordinary code at compile time, before the program runs, and optimizes it with the rest: nothing is recorded at run time and no graph is kept in memory. Reverse mode (<code>grad</code>, <code>valueAndGrad</code>, <code>vjp</code>) gives the derivatives of many parameters from one walk back from a single loss, which is what training needs; forward mode (<code>jvp</code>) suits functions with few inputs and many outputs. <code>wrt</code> leaves out the gradients you don't need, such as those of frozen layers, and <code>valueAndStep</code> updates each weight as soon as its gradient is ready, so the gradients of a large model never all sit in memory at once.</p>
+<p>Training a model means nudging each of its weights so that its error goes down. The derivative of the error with respect to a weight says which way to nudge it, and how much.</p>
+<p>Automatic differentiation computes those derivatives exactly, from the program itself. It applies the chain rule to each operation the program performs.</p>
+<p>PyTorch, by default, records every operation in a graph while the model runs. Afterwards, it walks that graph backwards to get the derivatives.</p>
+<p>Dovy works differently: the compiler writes the backward function as ordinary code, before the program runs, and optimizes it with the rest. Nothing is recorded at run time, and no graph is kept in memory.</p>
+<p><strong>Reverse mode</strong> (<code>grad</code>, <code>valueAndGrad</code>, <code>vjp</code>) walks back once from a single loss and gives the derivatives of all the parameters. This is what training needs.</p>
+<p><strong>Forward mode</strong> (<code>jvp</code>) suits the opposite case: functions with few inputs and many outputs.</p>
+<p><code>wrt</code> leaves out the gradients you don't need, such as those of frozen layers.</p>
+<p><code>valueAndStep</code> updates each weight as soon as its gradient is ready, so the gradients of a large model never all sit in memory at once.</p>
 <h2 id="the-calls">The calls</h2>
 <div class="table"><table>
 <tr><th>Call (<code>math.diff</code>)</th><th>Gives</th></tr>

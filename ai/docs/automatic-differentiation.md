@@ -6,9 +6,21 @@
 
 ## In plain words
 
-Training a model means nudging each of its weights in the direction that lowers its error, and the derivative of the error with respect to a weight says which direction that is. Automatic differentiation computes those derivatives exactly from the program itself, by applying the chain rule to each operation.
+Training a model means nudging each of its weights so that its error goes down. The derivative of the error with respect to a weight says which way to nudge it, and how much.
 
-PyTorch, by default, records every operation in a graph while the model runs and walks that graph backwards afterwards. Dovy's compiler writes the backward function as ordinary code at compile time, before the program runs, and optimizes it with the rest: nothing is recorded at run time and no graph is kept in memory. Reverse mode (`grad`, `valueAndGrad`, `vjp`) gives the derivatives of many parameters from one walk back from a single loss, which is what training needs; forward mode (`jvp`) suits functions with few inputs and many outputs. `wrt` leaves out the gradients you don't need, such as those of frozen layers, and `valueAndStep` updates each weight as soon as its gradient is ready, so the gradients of a large model never all sit in memory at once.
+Automatic differentiation computes those derivatives exactly, from the program itself. It applies the chain rule to each operation the program performs.
+
+PyTorch, by default, records every operation in a graph while the model runs. Afterwards, it walks that graph backwards to get the derivatives.
+
+Dovy works differently: the compiler writes the backward function as ordinary code, before the program runs, and optimizes it with the rest. Nothing is recorded at run time, and no graph is kept in memory.
+
+**Reverse mode** (`grad`, `valueAndGrad`, `vjp`) walks back once from a single loss and gives the derivatives of all the parameters. This is what training needs.
+
+**Forward mode** (`jvp`) suits the opposite case: functions with few inputs and many outputs.
+
+`wrt` leaves out the gradients you don't need, such as those of frozen layers.
+
+`valueAndStep` updates each weight as soon as its gradient is ready, so the gradients of a large model never all sit in memory at once.
 
 ## The calls
 
