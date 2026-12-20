@@ -131,13 +131,15 @@ pub enum ScriptValue {
         return ScriptValue.Record(type, names, values)
     }
 
-    // A case without fields of an enum the host declared with `ScriptApi.enumType`.
+    // A case of an enum the host declared with `ScriptApi.enumType`, with
+    // its values and their fields' names (`ScriptApi.encode` fills both in).
     pub static fun variant(
         type: String,
         name: String,
         values: List<ScriptValue> = [],
+        fields: List<String> = [],
     ): ScriptValue =
-        ScriptValue.Variant(type, name, [], values)
+        ScriptValue.Variant(type, name, fields, values)
 
     pub static fun ok(v: ScriptValue): ScriptValue = ScriptValue.Variant("Result", "Ok", [], [v])
 

@@ -452,6 +452,12 @@ impl Machine<'_> {
                  build the program to run more"
             ))));
         }
+        if let Some(n) = self.script.as_ref().map(|s| s.tasks)
+            && n > 0
+            && self.sched.live >= n
+        {
+            return Err(Raise::Error(Error::Limit("tasks")));
+        }
         let id = self.sched.fibers.len();
         let me = self.sched.cur;
         let context = self.sched.fibers[me].context;

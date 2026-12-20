@@ -13,7 +13,10 @@
 //   `Map<String, V>` as an object.
 // - A value or a class as an object of its fields, in order; a value with
 //   one field as that field, so `OrderId(7)` is `7`.
-// - An enum without fields as its variant's name.
+// - An enum without fields as its variant's name; a variant with fields as
+//   an object of one member, its name, holding the object of its fields:
+//   `{"Circle":{"r":2.0}}`.
+// - A tuple as an array of its items.
 // - A `JsonValue` as itself.
 
 import validation
@@ -578,15 +581,51 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         }
         return Ok(out)
     } else if T.kind == Enum {
-        let name = readString(v, path)?
+        var inner = JsonValue.Null
+        let name = match v {
+            JsonValue.Object(members) -> {
+                if members.count != 1 {
+                    return Err(DecodeError(path, "expected a variant of `${T.name}`, found an object of ${members.count} members"))
+                }
+                inner = members[0].value
+                members[0].key
+            }
+            else -> readString(v, path)?
+        }
         comptime for variant in T.variants {
-            comptime if not variant.hasFields {
+            comptime if variant.hasFields {
+                if name == variant.name {
+                    let at = memberPath(path, name)
+                    let fields = membersOf(inner, at)?
+                    return Ok(variant.construct { f ->
+                        let m = lookup(fields, f.name)
+                        if m == null {
+                            return Err(DecodeError(memberPath(at, f.name), "missing"))
+                        }
+                        keyed(read<f.type>(m, ""), at, f.name)?
+                    })
+                }
+            } else {
                 if name == variant.name {
                     return Ok(variant.value)
                 }
             }
         }
         return Err(DecodeError(path, "`$name` is not a `${T.name}`"))
+    } else if T.kind == Tuple {
+        let items = itemsOf(v, path)?
+        var count = 0
+        comptime for f in T.fields {
+            count += 1
+        }
+        if items.count != count {
+            return Err(DecodeError(path, "expected ${count} items, found ${items.count}"))
+        }
+        var k = 0
+        return Ok(T.construct { f ->
+            k += 1
+            indexed(read<f.type>(items[k - 1], ""), path, k - 1)?
+        })
     } else if T.kind == Value or T.kind == Class {
         var count = 0
         comptime for f in T.fields {
@@ -880,7 +919,46 @@ fun write<T>(x: T, out: StringBuilder, pretty: Bool, depth: Int) {
         out.append("}")
         return
     } else if T.kind == Enum {
-        quote(x.name, out)
+        comptime for variant in T.variants {
+            comptime if variant.hasFields {
+                if x.isVariant(variant) {
+                    out.append("{")
+                    quote(variant.name, out)
+                    out.append(if pretty { ": {" } else { ":{" })
+                    var k = 0
+                    comptime for f in variant.fields {
+                        if k > 0 {
+                            out.append(",")
+                        }
+                        newline(out, pretty, depth + 1)
+                        quote(f.name, out)
+                        out.append(if pretty { ": " } else { ":" })
+                        write(x.get(f), out, pretty, depth + 1)
+                        k += 1
+                    }
+                    newline(out, pretty, depth)
+                    out.append("}}")
+                    return
+                }
+            } else {
+                if x.isVariant(variant) {
+                    quote(variant.name, out)
+                    return
+                }
+            }
+        }
+        return
+    } else if T.kind == Tuple {
+        out.append("[")
+        var k = 0
+        comptime for f in T.fields {
+            if k > 0 {
+                out.append(",")
+            }
+            write(x.get(f), out, pretty, depth + 1)
+            k += 1
+        }
+        out.append("]")
         return
     } else if T.kind == Value or T.kind == Class {
         comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {

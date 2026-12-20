@@ -31,8 +31,8 @@
 //!   `{"result":JSON?,"out":TEXT}` or `{"failure":TEXT,"kind":K,"out":TEXT}`,
 //!   with `{"host":[api,fn,args...]}` sent while the call runs, each
 //!   answered by `{"ok":JSON}` or `{"err":TEXT}`. `L` is
-//!   `{"timeMs","depth","output"}`; `K` is `failure`, `time`, `depth`,
-//!   `output` or `unsupported`.
+//!   `{"timeMs","depth","output","memory","tasks"}`; `K` is `failure`,
+//!   `time`, `depth`, `output`, `memory`, `tasks` or `unsupported`.
 //! - `{"op":"drop","id":I}` forgets a program.
 
 use std::collections::HashMap;
@@ -443,6 +443,8 @@ fn call(c: &Compiled, req: &Value, top: bool) -> Value {
     let time_ms = limits["timeMs"].as_u64().unwrap_or(1000);
     let depth = limits["depth"].as_u64().unwrap_or(200) as usize;
     let output = limits["output"].as_u64().unwrap_or(8 << 20) as usize;
+    let memory = limits["memory"].as_u64().unwrap_or(64 << 20) as usize;
+    let tasks = limits["tasks"].as_u64().unwrap_or(8) as usize;
     let result: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
     let keep = result.clone();
     let host = move |payload: &[u8]| -> Vec<u8> {
@@ -494,6 +496,9 @@ fn call(c: &Compiled, req: &Value, top: bool) -> Value {
             // The wrapper and the prelude's own calls are not the script's.
             depth: depth + 24,
             output,
+            // The arguments and the result, as JSON, are the wrapper's.
+            memory: memory + (4 << 20),
+            tasks,
             entry: if top { None } else { Some("__dovyCall".into()) },
         }),
     };
