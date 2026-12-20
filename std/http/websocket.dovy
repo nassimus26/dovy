@@ -7,8 +7,7 @@
 
 import crypto
 import crypto.legacy
-import net.tls.{TlsStream, TlsConfig}
-import net.{TcpStream}
+import net.tls.{TlsConfig}
 
 // A message: text or binary.
 pub enum WsMessage {
@@ -52,31 +51,14 @@ pub class WebSocket(internal conn: Connection, internal wire: Wire, internal cli
     // Open a WebSocket to a `ws://` or `wss://` URL.
     // `protocols` are the subprotocols offered, the one the server picks
     // first: the server must pick one of them when any are offered.
-    pub static fun connect(url: String, tls: TlsConfig = TlsConfig(), maxMessage: Int = 16777216, protocols: List<String> = []): Result<WebSocket, HttpError> {
+    pub static fun connect(url: String, tls: TlsConfig = TlsConfig(), maxMessage: Int = 16777216, protocols: List<String> = [], proxy: Proxy = Proxy.fromEnvironment()): Result<WebSocket, HttpError> {
         let secure = url.startsWith("wss://")
         if not secure and not url.startsWith("ws://") {
             return Err(HttpError(HttpErrorKind.Unsupported, "a WebSocket URL starts with ws:// or wss://"))
         }
         let u = Url.parse(if secure { "https://${url.__slice(6, url.byteCount)}" } else { "http://${url.__slice(5, url.byteCount)}" })?
-        let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
-        let tcp = match TcpStream.connect(host, u.port) {
-            Ok(c) -> c
-            Err(e) -> {
-                return Err(netFailure(e))
-            }
-        }
-        var stream: TlsStream? = null
-        if secure {
-            match TlsStream.over(tcp, host, TlsConfig(tls.roots, ["http/1.1"], tls.verify)) {
-                Ok(t) -> {
-                    stream = t
-                }
-                Err(e) -> {
-                    return Err(tlsFailure(e))
-                }
-            }
-        }
-        let conn = Connection(tcp, stream)
+        let d = dial(u, tls, ["http/1.1"], proxy, tunnel = true)?
+        let conn = Connection(d.tcp, d.secure)
         let key = base64Encode(crypto.random(16))
         let standard = (not secure and u.port == 80) or (secure and u.port == 443)
         let hostHeader = if standard { u.host } else { "${u.host}:${u.port}" }
