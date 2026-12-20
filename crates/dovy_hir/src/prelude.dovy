@@ -2754,6 +2754,11 @@ pub fun printError(text: String) {
     __printError(text)
 }
 
+/// The box a field of an enum variant is stored in when its type holds
+/// the enum again (`Add(left: Expr, right: Expr)`, chapter 2.6): the
+/// compiler makes and reads it; the field keeps its declared type.
+class __Indirect<T>(let value: T)
+
 /// The argument of a `lazy` parameter (chapter 3.4): the call passes the
 /// argument's code, and the first read of the parameter runs it, once.
 /// Dependency injection gives one for a `Lazy<T>` parameter (chapter 24.4).

@@ -70,7 +70,7 @@ Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])
 
 ## Neural networks: the ml package
 
-`ml` has layers (`Linear`, `Conv2d`, pooling, `BatchNorm2d`, `LayerNorm`, `Embedding`, `MultiHeadAttention`, positional embeddings, `Residual`, `Dropout`, activations), losses (`mse`, `crossEntropy`), optimizers (`SGD` with momentum, `Adam`), mixed precision with a loss scaler, and data loaders over files.
+`ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `ConvTranspose2d`, `PixelShuffle`, pooling, `BatchNorm2d`, `LayerNorm`, `GroupNorm`, `Embedding`, `MultiHeadAttention` with masks and cross-attention, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `GRU` and `LSTM` with their cells, positional embeddings, `Residual`, `Dropout`, activations), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy`), optimizers (`SGD` with momentum, `Adam`), mixed precision with a loss scaler, and data loaders over files.
 
 ```kotlin dovy
 import tensor.{Tensor, tensor}
@@ -120,6 +120,32 @@ true
 true
 [0, 1, 1, 0]
 4
+```
+
+`forward` and `backward` keep a layer's last call only. To apply one layer several times before running back, as a step of a recurrence does, `apply` returns each call's output with its own pullback, and a `Tape` runs a chain of them back:
+
+```kotlin dovy
+import ml.{Linear, Tanh, Sequential, Tape, mse}
+import tensor.{Tensor, tensor}
+
+fun main() {
+    let step = Sequential([Linear(2, 2, seed = 1), Tanh()])
+    let x: Tensor<f32> = tensor([0.5, -1.0], [1, 2])
+    let tape = Tape()
+    var h = x
+    for i in 0..<4 {
+        h = tape.apply(step, h)
+    }
+    let loss = mse(h, tensor([0.0, 1.0], [1, 2]))
+    let dx = tape.backward(loss.grad)
+    print(dx.shape)
+    print(step.parameters()[0].grad.shape)
+}
+```
+
+```text
+[1, 2]
+[2, 2]
 ```
 
 Weights saved by PyTorch load into a Dovy model with `ml.loadTorch(model, "model.safetensors")`, which maps PyTorch's parameter names to the layers'. Names that do not line up one to one are mapped too: `nn.MultiheadAttention` packs query, key and value into one `in_proj_weight`, which `loadTorch` splits:

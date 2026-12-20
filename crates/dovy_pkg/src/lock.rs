@@ -112,8 +112,13 @@ pub fn write_all(packages: &[Locked], foreign: &[Foreign]) -> String {
     }
     let mut sorted = foreign.to_vec();
     sorted.sort_by(|a, b| {
-        (&a.kind, &a.name, &a.source, &a.member, a.version.as_deref().unwrap_or(""))
-            .cmp(&(&b.kind, &b.name, &b.source, &b.member, b.version.as_deref().unwrap_or("")))
+        (&a.kind, &a.name, &a.source, &a.member, a.version.as_deref().unwrap_or("")).cmp(&(
+            &b.kind,
+            &b.name,
+            &b.source,
+            &b.member,
+            b.version.as_deref().unwrap_or(""),
+        ))
     });
     for f in &sorted {
         out.push_str("\n[[foreign]]\n");

@@ -322,6 +322,20 @@ extend FnLower {
         push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(f)), [Operand.Const(Const.Data(site))]))
     }
 
+    // The place of field `index` of variant `variant` of the enum at `p`,
+    // holding a value of the field's declared type: inside its box for a
+    // boxed field (chapter 2.6).
+    internal fun variantPlace(p: Place, t: Type, variant: Int, index: Int): Place? {
+        let f = l.variantField(t, variant, index) ?? return null
+        let fp = p.field(f.offset, f.ty)
+        let vty = l.variantValueTy(t, variant, index)
+        let bty = l.boxedTy(t, variant, index, vty) ?? return fp
+        let v = l.field(bty, 0) ?? return null
+        let ptr = temp(MTy.Ptr)
+        assign(ptr, Rvalue.Use(Operand.Copy(fp)))
+        return Place(true, ptr.local, OBJECT_HEADER + v.offset, v.ty)
+    }
+
     internal fun makeVariant(adt: Int, t: Type, variant: Int, fields: List<Int>, vals: List<Val>): Val {
         let m = MTy.Agg(l.layout(t))
         let out = temp(m)
@@ -331,8 +345,9 @@ extend FnLower {
         while i < fields.count {
             let f = l.variantField(t, variant, fields[i])
             if f != null {
-                let vty = l.variantFieldTy(t, variant, fields[i])
-                let v = take(vals[i], vty)
+                let vty = l.variantValueTy(t, variant, fields[i])
+                let bty = l.boxedTy(t, variant, fields[i], vty)
+                let v = if bty != null then take(newObject(bty, [vals[i]]), bty) else take(vals[i], vty)
                 store(out.field(f.offset, f.ty), v)
             }
             i += 1
@@ -474,9 +489,8 @@ extend FnLower {
             guardOr(eq, failB)
             var i = 0
             while i < pat.items.count {
-                let fty = l.variantFieldTy(t, pat.b, pat.places[i])
-                let f = l.variantField(t, pat.b, pat.places[i])
-                matchPat(pat.items[i], if f != null then at0.field(f.offset, f.ty) else null, fty, failB)
+                let fty = l.variantValueTy(t, pat.b, pat.places[i])
+                matchPat(pat.items[i], variantPlace(at0, t, pat.b, pat.places[i]), fty, failB)
                 i += 1
             }
             return
