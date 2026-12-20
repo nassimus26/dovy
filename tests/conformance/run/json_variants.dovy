@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// JSON (chapter 24.2): an enum variant with fields as an object of one
+// member holding its fields, and a tuple as an array.
+
+import json
+
+enum Shape {
+    Dot
+    Circle(r: f64)
+    Rect(w: Int, h: Int)
+}
+
+value Box(name: String, shape: Shape, pair: (Int, String))
+
+fun main() {
+    let shapes: List<Shape> = [Shape.Dot, Shape.Circle(2.5), Shape.Rect(3, 4)]
+    let text = json.encode(shapes)
+    print(text)
+    print(json.decode<List<Shape>>(text))
+    let b = Box("b", Shape.Rect(1, 2), (7, "seven"))
+    let bt = json.encode(b)
+    print(bt)
+    print(json.decode<Box>(bt))
+    print(json.encode(Shape.Circle(1.0), pretty = true))
+    print(json.decode<(Int, String)>("[1, \"a\"]"))
+    print(json.decode<(Int, String)>("[1]"))
+    print(json.decode<Shape>("{\"Rect\":{\"w\":1}}"))
+    print(json.decode<Shape>("{\"Hex\":{}}"))
+    print(json.decode<Shape>("{\"Dot\":1,\"Rect\":2}"))
+}

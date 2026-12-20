@@ -1,0 +1,5 @@
+two shards, same as MultiHeadAttention: true
+two shards, joined heads equal its parameters: true
+two shards, shards moved after the loss: 1
+three shards (heads 2, 1, 1), same as MultiHeadAttention: true
+three shards, joined heads equal its parameters: true

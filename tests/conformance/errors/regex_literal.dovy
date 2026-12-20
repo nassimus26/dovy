@@ -10,5 +10,7 @@ fun main() {
     let range = Regex(r"[z-a]")
     let escape = Regex(r"\q")
     let twice = Regex(r"a**")
-    print(date.matches("2026-12") and open.matches("x") and range.matches("y") and escape.matches("z") and twice.matches("a"))
+    let category = Regex(r"\p{Letter}")
+    let behind = Regex(r"(?<=a+)b")
+    print(date.matches("2026-12") and open.matches("x") and range.matches("y") and escape.matches("z") and twice.matches("a") and category.matches("b") and behind.matches("b"))
 }

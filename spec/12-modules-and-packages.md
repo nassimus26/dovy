@@ -7,7 +7,7 @@ Everything in this chapter is **Locked**.
 ## 12.1 Files and packages
 
 - A **package** is a directory. All `.dovy` files in it form one unit: they see each other's `internal` and `pub` declarations without imports, in any order. A declaration with no modifier stays private to its file ([chapter 6](06-visibility.md)).
-- A **sub-package** is a sub-directory. It is a separate package.
+- A **sub-package** is a sub-directory. It is a separate package. Its name is the directory's, which is a lowercase identifier not starting with `__` (`orders`, `order_items`), so that `orders.Order` never reads as a type's member. A directory under `src/` that holds no `.dovy` file at any depth is data, not a package, and may be named anything (`src/EN/strings.txt`); one named otherwise that holds Dovy source is a build error.
 - A **project** is a tree of packages under `src/`, described by `dovy.toml`.
 
 ```
@@ -454,6 +454,7 @@ geo-index  = { git = "github.com/acme/geo-index", tag = "v0.3.0" }
 
 [go]
 version = "1.23.4"                                  # optional: a Go release Go's toolchain management fetches; the installed go otherwise
+instantiate = ["slices.Max[[]int]"]                 # optional: instances of generic Go functions and types to bind (15.11)
 
 [go-dependencies]
 "github.com/google/uuid" = "v1.6.0"                 # a Go module, from the Go module proxy; bound by the bridge of 15.11
@@ -472,7 +473,7 @@ chart = "npm:chart.js@4.4"                          # for wasm32-web only
 | Python | PyPI or any compatible index, Git, or a path | Versions, extras and markers follow the Python packaging standards. Resolved and installed by uv, which `dovy` provides, into an environment of the project's own ([15.3](15-interop.md#153-python)). Each package resolves to one wheel per target platform, recorded with its hash. Source distributions are built only with `allow-source = true` |
 | Java | Maven Central or other Maven repositories | Coordinates resolve with their transitive dependencies using Maven's own mediation rules, so a library gets the versions it was tested with. Jars are verified against the repository's checksums, and against signatures where published |
 | Rust | crates.io, another Cargo registry, Git or a path | Resolved by Cargo's resolver and built by Cargo with the toolchain `[rust]` pins, all crates of the program into one static library with the bridge `dovy` generates for the items the program uses ([15.4](15-interop.md#154-rust)). An entry takes Cargo's own keys: `version`, `features`, `default-features`, `git` with `tag`, `branch` or `rev`, `path`, `registry`, `package` for a renamed crate |
-| Go | The Go module proxy (`GOPROXY`, proxy.golang.org by default), a version-control host, or a path | Resolved and built by the Go toolchain with minimal version selection, all Go packages of the program into one cgo archive with the bridge `dovy` generates ([15.11](15-interop.md#1511-go)). A value is a module version (`"v1.6.0"`) or `{ version = ... }`, `{ path = ... }` for a local module. `[go] version` pins the Go release. Checksums are kept in `dovy-go.sum` beside the manifest |
+| Go | The Go module proxy (`GOPROXY`, proxy.golang.org by default), a version-control host, or a path | Resolved and built by the Go toolchain with minimal version selection, all Go packages of the program into one cgo archive with the bridge `dovy` generates ([15.11](15-interop.md#1511-go)). A value is a module version (`"v1.6.0"`) or `{ version = ... }`, `{ path = ... }` for a local module. `[go] version` pins the Go release, `[go] instantiate` names the instances of generic functions and types to bind. Checksums are `[[foreign]]` entries of kind `go` in `dovy.lock`; `dovy vendor` copies the modules into `vendor/go` |
 | JavaScript | npm | For `wasm32-web`: modules are resolved and bundled with the generated loader |
 
 - **One step.** `dovy add --<kind> <name>` adds any of these: it writes the entry, pins the interpreter or toolchain the kind needs when the manifest has none, resolves, locks, builds or installs, and makes the typed bindings, and prints the `import` to write. Editing `dovy.toml` by hand and building does the same. The kinds are `--c` (vcpkg by default; `--conan`, `--git`, `--url` and `--system` choose another source), `--python`, `--rust`, `--java` and `--js`.
@@ -518,7 +519,17 @@ source   = "vcpkg"
 version  = "3.46.1"
 baseline = "c82f74667287d3dc386bce81e44964370c91a289"
 sha256   = "e2c7a..."                                # the port's source archive
+
+[[foreign]]
+kind     = "go"
+name     = "github.com/google/uuid"
+source   = "go"
+version  = "v1.6.0"
+sha256   = "h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0="    # Go's hash of the module's files
+gomod    = "h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo="    # and of its go.mod
 ```
+
+A Go module has one entry per version Go's `go.sum` names, the modules Go only read the `go.mod` of included, with Go's own `h1:` hashes ([15.11](15-interop.md#1511-go)).
 
 Every crate of the Cargo graph has its own entry, which `dovy` writes back into the bridge crate's `Cargo.lock` before each build, so Cargo builds exactly the locked graph. A checksum mismatch fails the build, as for Dovy packages. `dovy fetch`, `dovy vendor` and `--offline` cover foreign artifacts too: `vendor/` then holds wheels, jars, source archives and interpreters, everything except system libraries, which are checked but never copied.
 

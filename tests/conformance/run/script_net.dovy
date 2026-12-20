@@ -1,0 +1,71 @@
+// Network grants (31.5): scripts reach only the hosts `Allow(connect)`
+// names, through the fetcher the host supplies.
+import script.{ScriptHost, Allow, Engine, Fetcher, FetchRequest, FetchResponse, ScriptValue}
+
+fun answer(r: FetchRequest): Result<FetchResponse, String> {
+    if r.url.contains("down") {
+        return Err("connection refused")
+    }
+    return Ok(
+        FetchResponse(
+            200,
+            ["content-type": "text/plain"],
+            "${r.method} ${r.url} ${r.headers["content-type"] ?? "-"} ${r.body}",
+        ),
+    )
+}
+
+fun main() {
+    let fetcher = Fetcher { r -> answer(r) }
+    let src = """
+        import http
+        fun one(url: String): String = match http.get(url) {
+            Ok(r) -> "\${r.status} \${r.body}"
+            Err(e) -> "failed: \$e"
+        }
+        fun posted(): Result<String, String> {
+            let r = http.post("https://api.example.com/deals", "{}", "application/json")?
+            return Ok(r.body)
+        }
+        fun sent(): Result<String, String> {
+            let r = http.send("put", "http://data.example.com:8080/x", ["content-type": "text/csv"], "a,b")?
+            return Ok("\${r.body} \${r.headers["content-type"]}")
+        }
+        """
+    for engine in [Engine.Compact, Engine.Full] {
+        let host = ScriptHost(
+            allow = Allow(connect = ["api.example.com", "data.example.com:8080"]),
+            fetcher = fetcher,
+            engine = engine,
+        )
+        let s = match host.compile("net.dovy", src) {
+            Ok(s)  -> s
+            Err(e) -> fail(e.message)
+        }
+        print(s.call("one", [ScriptValue.text("https://api.example.com/deals?id=1")]))
+        print(s.call("one", [ScriptValue.text("http://api.example.com:80/down")]))
+        print(s.call("posted", []))
+        print(s.call("sent", []))
+        for url in [
+            "https://evil.example.com/",
+            "https://api.example.com:8443/",
+            "ftp://api.example.com/",
+            "https://x@api.example.com/",
+        ] {
+            match s.call("one", [ScriptValue.text(url)]) {
+                Ok(v)  -> print("not refused: $v")
+                Err(f) -> print(f.text)
+            }
+        }
+    }
+    // No grant, or no fetcher: `http` is not there.
+    for host in [
+        ScriptHost(fetcher = fetcher),
+        ScriptHost(allow = Allow(connect = ["api.example.com"])),
+    ] {
+        match host.compile("net.dovy", "import http\nfun f(): Int = 1") {
+            Ok(_)  -> print("loaded")
+            Err(e) -> print(e.problems[0].message)
+        }
+    }
+}

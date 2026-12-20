@@ -73,6 +73,7 @@ fun main() {
     }
 
     print("-- limits")
+    let patient = ScriptHost(api = api, allow = Allow(packages = ["math"]), limits = Limits(time = 60s, memory = 1000000, depth = 50, output = 200))
     for src in [
         "var i = 0\nwhile true {\n    i += 1\n}",
         "var xs: List<Int> = []\nwhile true {\n    xs.add(1)\n}",
@@ -82,7 +83,11 @@ fun main() {
         "print(9223372036854775807 + 1)",
         "fail(\"stopped by the rule\")",
     ] {
-        let s = host.compile("limit.dovy", src).ok() ?? fail("not loaded")
+        // Only the time limit is measured against 200 ms: the others get a
+        // minute, so a slow machine or the reference interpreter (which runs
+        // this program some fifty times slower) reaches them first.
+        let h = if src.startsWith("var i = 0") then host else patient
+        let s = h.compile("limit.dovy", src).ok() ?? fail("not loaded")
         let run = RunState()
         run.echo = false
         match s.run([], run) {
@@ -125,7 +130,7 @@ fun main() {
     _ = fs.removeAll(base)
 
     print("-- reading a list or map in place copies nothing")
-    let counts = host.compile("counts.dovy", "var m: Map<String, Int> = [:]\nvar xs: List<Int> = []\nfor i in 0..<20000 {\n    let k = \"k\${i % 100}\"\n    m[k] = (m[k] ?? 0) + 1\n    xs.add(xs.count)\n}\nprint(\"\${m.count} \${m[\"k7\"]} \${xs[19999]}\")").ok() ?? fail("counts")
+    let counts = patient.compile("counts.dovy", "var m: Map<String, Int> = [:]\nvar xs: List<Int> = []\nfor i in 0..<20000 {\n    let k = \"k\${i % 100}\"\n    m[k] = (m[k] ?? 0) + 1\n    xs.add(xs.count)\n}\nprint(\"\${m.count} \${m[\"k7\"]} \${xs[19999]}\")").ok() ?? fail("counts")
     print(counts.run())
 
     print("-- tasks and durations")

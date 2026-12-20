@@ -1,0 +1,18 @@
+Ok(200 GET https://api.example.com/deals?id=1 - )
+Ok(failed: connection refused)
+Ok(Ok(POST https://api.example.com/deals application/json {}))
+Ok(Ok(PUT http://data.example.com:8080/x text/csv a,b text/plain))
+`http.get` failed: the host does not let scripts connect to `evil.example.com:443`
+`http.get` failed: the host does not let scripts connect to `api.example.com:8443`
+`http.get` failed: a script may only fetch `http` and `https` URLs, not `ftp://api.example.com/`
+`http.get` failed: a script may not fetch `https://x@api.example.com/`
+Ok(200 GET https://api.example.com/deals?id=1 - )
+Ok(failed: connection refused)
+Ok(Ok(POST https://api.example.com/deals application/json {}))
+Ok(Ok(PUT http://data.example.com:8080/x text/csv a,b text/plain))
+`http.get` failed: the host does not let scripts connect to `evil.example.com:443`
+`http.get` failed: the host does not let scripts connect to `api.example.com:8443`
+`http.get` failed: a script may only fetch `http` and `https` URLs, not `ftp://api.example.com/`
+`http.get` failed: a script may not fetch `https://x@api.example.com/`
+the package `http` is not available to this script: the host grants no network (`Allow(connect = [...])` with a `fetcher`)
+the package `http` is not available to this script: the host grants no network (`Allow(connect = [...])` with a `fetcher`)

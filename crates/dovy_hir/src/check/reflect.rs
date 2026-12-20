@@ -680,7 +680,7 @@ impl BodyCk<'_> {
             return Some(self.error_expr(range));
         };
         let def = self.cx.hir.adts[adt.0 as usize].clone();
-        if def.kind == AdtKind::Enum || self.cx.hir.tuple_arity(t).is_some() {
+        if def.kind == AdtKind::Enum {
             let shown = self.show(t);
             self.error_help(
                 range,

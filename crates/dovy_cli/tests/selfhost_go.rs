@@ -249,8 +249,8 @@ fun main() {
     let wc = mathx.WordCount("a b a c b a")
     print("${wc["a"]} ${mathx.Keys(wc)}")
     print(mathx.Squares([1, 2, 3, 4]))
-    var raw = Bytes.of([u8(1), u8(2), u8(3)])
-    print(mathx.Reverse(&raw))
+    let raw = Bytes.of([u8(1), u8(2), u8(3)])
+    print(mathx.Reverse(raw))
     print(mathx.Center([p, mathx.NewPoint(5, 5)]))
     print(mathx.Weekday_String(mathx.Monday))
     print("${mathx.Pi} ${mathx.Greeting.trimEnd()}")
@@ -349,7 +349,7 @@ fn both_compilers_call_go() {
     for want in [
         "pub fun Sum(xs: List<f64>): Result<f64, golang.GoError> = unsafe {",
         "pub fun NewPoint(x: Int, y: Int): Point? = unsafe {",
-        "pub class Point(handle: Int) : GoValue(handle) {",
+        "pub shared class Point(handle: Int) : GoValue(handle) {",
         "    pub fun Dist2(q: Point): Int = unsafe {",
         "    pub fun setName(value: String): Unit = unsafe {",
         "    pub static fun zero(): Point = unsafe {",
@@ -369,8 +369,41 @@ package cb
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 )
+
+// Gather calls a variadic f.
+func Gather(f func(prefix string, nums ...int) string) string { return f("n", 1, 2, 3) }
+
+// Tally counts words through f, which returns a map.
+func Tally(words []string, f func(ws []string) map[string]int) int {
+	m := f(words)
+	return m["a"]*10 + len(m)
+}
+
+// Pick joins the list f returns.
+func Pick(f func(n int) []string) string { return strings.Join(f(3), "+") }
+
+// Adds returns a variadic func.
+func Adds() func(xs ...int) int {
+	return func(xs ...int) int {
+		t := 0
+		for _, x := range xs {
+			t += x
+		}
+		return t
+	}
+}
+
+// Corners adds the X of the points f returns.
+func Corners(f func() []*Point) int {
+	t := 0
+	for _, p := range f() {
+		t += p.X
+	}
+	return t
+}
 
 // Apply calls f on each number.
 func Apply(xs []int, f func(int) int) []int {
@@ -473,6 +506,77 @@ func Ticks(n int) <-chan struct{} {
 
 // Panicky calls f and passes its panic on.
 func Panicky(f func() int) int { return f() + 1 }
+
+// Optional calls f, or negates x when f is nil.
+func Optional(x int, f func(int) int) int {
+	if f == nil {
+		return -x
+	}
+	return f(x)
+}
+
+// Adder returns a func adding n.
+func Adder(n int) func(int) int {
+	return func(x int) int { return x + n }
+}
+
+// Checker returns a func that fails on negative numbers.
+func Checker() func(int) (string, error) {
+	return func(x int) (string, error) {
+		if x < 0 {
+			return "", errors.New("negative")
+		}
+		return fmt.Sprint(x), nil
+	}
+}
+
+// Nothing returns a nil func.
+func Nothing() func() int { return nil }
+
+// Point is a pair of numbers.
+type Point struct{ X, Y int }
+
+// Points sends n points on the channel it returns, then closes it.
+func Points(n int) chan *Point {
+	ch := make(chan *Point)
+	go func() {
+		for i := 1; i <= n; i++ {
+			ch <- &Point{i, i * i}
+		}
+		close(ch)
+	}()
+	return ch
+}
+
+// Total receives points until the channel is closed.
+func Total(in chan *Point) int {
+	t := 0
+	for p := range in {
+		t += p.X + p.Y
+	}
+	return t
+}
+
+// Squares sends the squares of 1..n on out.
+func Squares(n int, out chan int) {
+	for i := 1; i <= n; i++ {
+		out <- i * i
+	}
+	close(out)
+}
+
+// Checksum adds b's bytes: it never writes b.
+func Checksum(b []byte) int {
+	return sum(b[1:]) + int(b[0])
+}
+
+func sum(b []byte) int {
+	s := 0
+	for _, x := range b {
+		s += int(x)
+	}
+	return s
+}
 "#;
 
 const CB_MAIN: &str = r#"import go "example.com/cb"
@@ -519,7 +623,7 @@ fun main() {
     var buf = Bytes.zeros(4)
     print(cb.Fill(&buf))
     print(buf)
-    let r = bytes.NewReader(&buf)
+    let r = bytes.NewReader(buf)
     var dst = Bytes.zeros(3)
     print(r?.Read(&dst))
     print(dst)
@@ -534,6 +638,58 @@ fun main() {
         Err(e) -> print(e.message.lines()[0])
     }
     print(golang.liveCallbacks() > 0)
+    print(cb.Optional(4, null))
+    print(cb.Optional(4) { it * 3 })
+    let add5 = cb.Adder(5)
+    print(add5(1))
+    print(cb.Apply([1, 2], add5))
+    let later = async { add5(10) }
+    print(await later)
+    let check = cb.Checker()
+    print(check(3))
+    match check(-1) {
+        Ok(s) -> print(s)
+        Err(e) -> print(e.message)
+    }
+    let none = cb.Nothing()
+    print(catchFailure({ none() }).isErr())
+    var xs: List<Int> = []
+    for p in cb.Points(3) {
+        xs.add(p.X() * 10 + p.Y())
+    }
+    print(xs)
+    let pts = Channel<cb.Point>(capacity = 3)
+    let feeder = async {
+        for p in cb.Points(3) {
+            pts.send(p)
+        }
+        pts.close()
+    }
+    print(cb.Total(pts))
+    await feeder
+    let squares = Channel<Int>(capacity = 8)
+    cb.Squares(4, squares)
+    var sq: List<Int> = []
+    for v in squares {
+        sq.add(v)
+    }
+    print(sq)
+    let data = Bytes.zeros(3)
+    print(cb.Checksum(data) + bytes.Count(data, Bytes.zeros(1)))
+    print(cb.Gather { prefix, nums -> "$prefix${nums.count}$nums" })
+    print(cb.Tally(["a", "b", "a"]) { ws ->
+        var m: Map<String, Int> = [:]
+        for w in ws {
+            m[w] = (m[w] ?? 0) + 1
+        }
+        m
+    })
+    print(cb.Pick { n -> (0..<n).toList().map { "x$it" } })
+    let adds = cb.Adds()
+    print(adds([1, 2, 3]))
+    let corner = cb.Point.zero()
+    corner.setX(4)
+    print(cb.Corners { [corner, corner] })
 }
 
 fun e2(): golang.GoError = golang.GoError("stop", "", cb.ErrStop())
@@ -556,6 +712,23 @@ GO/7
 3
 Go panic: Dovy failure: from Dovy
 true
+-4
+12
+6
+[6, 7]
+15
+Ok(3)
+negative
+true
+[11, 24, 39]
+20
+[1, 4, 9, 16]
+3
+n3[1, 2, 3]
+22
+x0+x1+x2
+6
+8
 ";
 
 /// Dovy functions passed as Go funcs (called back on the same thread and
@@ -600,16 +773,128 @@ fn both_compilers_pass_closures_channels_and_buffers() {
     assert_eq!(bindings[0], bindings[1], "the bindings of dovy, then dovyc");
     let b = &bindings[0];
     for want in [
-        "pub fun Apply(xs: List<Int>, f: shared (Int) -> Int): List<Int> = unsafe {",
-        "pub fun Walk(names: List<String>, v: shared (String, Int) -> Result<Unit, golang.GoError>): Result<Int, golang.GoError> = unsafe {",
-        "pub fun Pair(f: shared (String) -> (String, Int)): String = unsafe {",
+        "pub fun Apply(xs: List<Int>, f: (shared (Int) -> Int)?): List<Int> = unsafe {",
+        "pub fun Adder(n: Int): shared (Int) -> Int = unsafe {",
+        "pub fun Checker(): shared (Int) -> Result<String, golang.GoError> = unsafe {",
+        "pub fun Walk(names: List<String>, v: (shared (String, Int) -> Result<Unit, golang.GoError>)?): Result<Int, golang.GoError> = unsafe {",
+        "pub fun Pair(f: (shared (String) -> (String, Int))?): String = unsafe {",
         "pub fun Count(n: Int): Channel<Int> = unsafe {",
         "pub fun Produce(words: List<String>, out: Channel<String>): Unit = unsafe {",
         "pub fun Sum(in_: Channel<Int>): Int = unsafe {",
         "pub fun Ticks(n: Int): Channel<Unit> = unsafe {",
         "pub fun Fill(b: inout Bytes): Int = unsafe {",
+        "pub fun Checksum(b: Bytes): Int = unsafe {",
+        "pub fun Gather(f: (shared (String, List<Int>) -> String)?): String = unsafe {",
+        "pub fun Tally(words: List<String>, f: (shared (List<String>) -> Map<String, Int>)?): Int = unsafe {",
+        "pub fun Adds(): shared (List<Int>) -> Int = unsafe {",
+        "pub fun Points(n: Int): Channel<Point> = unsafe {",
+        "pub fun Total(in_: Channel<Point>): Int = unsafe {",
+        "pub fun Squares(n: Int, out: Channel<Int>): Unit = unsafe {",
+        "pub shared class Point(handle: Int) : GoValue(handle) {",
     ] {
         assert!(b.contains(want), "the bindings lack `{want}`:\n{b}");
+    }
+}
+
+const GN_GO: &str = r#"// Package gn has generic functions and types.
+package gn
+
+// Pair holds a key and a value.
+type Pair[K comparable, V any] struct {
+	Key K
+	Val V
+}
+
+// NewPair makes a pair.
+func NewPair[K comparable, V any](k K, v V) *Pair[K, V] { return &Pair[K, V]{k, v} }
+
+// Describe names the pair.
+func (p *Pair[K, V]) Describe() string { return "pair" }
+
+// Set changes the value.
+func (p *Pair[K, V]) Set(v V) { p.Val = v }
+
+// Map applies f to each element.
+func Map[T, U any](xs []T, f func(T) U) []U {
+	out := make([]U, 0, len(xs))
+	for _, x := range xs {
+		out = append(out, f(x))
+	}
+	return out
+}
+
+// Sum adds numbers.
+func Sum[S ~[]E, E int | float64](xs S) E {
+	var t E
+	for _, x := range xs {
+		t += x
+	}
+	return t
+}
+"#;
+
+const GN_MAIN: &str = r#"import go "example.com/gn"
+import go "slices"
+
+fun main() {
+    let p = gn.NewPair_string_int("a", 1) ?? fail("nil")
+    p.Set(5)
+    print("${p.Key()} ${p.Val()} ${p.Describe()}")
+    print(gn.IntsToStrings([1, 2]) { "<$it>" })
+    print(gn.Sum_float64s([1.5, 2.5]))
+    print(slices.Max_ints([3, 9, 2]))
+    print(slices.IndexOf(["x", "y"], "y"))
+    print(gn.Pair_string_int.zero().Val())
+}
+"#;
+
+/// `[go] instantiate` binds instances of generic Go functions and types,
+/// with type arguments inferred through constraints (`S ~[]E`), default
+/// names (`Max_ints`) and chosen ones (`as IndexOf`).
+#[test]
+fn both_compilers_bind_go_generics() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut bindings = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go]\ninstantiate = [\n    \"example.com/gn.Pair[string, int]\",\n    \"example.com/gn.NewPair[string, int]\",\n    \"example.com/gn.Map[int, string] as IntsToStrings\",\n    \"example.com/gn.Sum[[]float64]\",\n    \"slices.Max[[]int]\",\n    \"slices.Index[[]string] as IndexOf\",\n]\n\n[go-dependencies]\n\"example.com/gn\" = { path = \"go/gn\" }\n",
+                ),
+                ("go/gn/go.mod", "module example.com/gn\n\ngo 1.22\n"),
+                ("go/gn/gn.go", GN_GO),
+                ("src/main.dovy", GN_MAIN),
+            ],
+        );
+        let exe = base.join(format!("app-{side}"));
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        let ran = Command::new(&exe).output().unwrap();
+        assert!(ran.status.success(), "{side}: {}", stderr(&ran));
+        assert_eq!(stdout(&ran), "a 5 pair\n[<1>, <2>]\n4\n9\n1\n0\n", "{side}");
+        let generated = app.join("target/dev/go/__go_example_com_gn.dovy");
+        bindings
+            .push(std::fs::read_to_string(&generated).unwrap_or_else(|_| panic!("{side}: no {}", generated.display())));
+    }
+    assert_eq!(bindings[0], bindings[1], "the bindings of dovy, then dovyc");
+    for want in [
+        "pub shared class Pair_string_int(handle: Int) : GoValue(handle) {",
+        "    pub fun Set(v: Int): Unit = unsafe {",
+        "pub fun NewPair_string_int(k: String, v: Int): Pair_string_int? = unsafe {",
+        "pub fun Sum_float64s(xs: List<f64>): f64 = unsafe {",
+        "/// `Map[int, string]`, from `[go] instantiate`.",
+    ] {
+        assert!(bindings[0].contains(want), "the bindings lack `{want}`:\n{}", bindings[0]);
     }
 }
 
@@ -640,6 +925,128 @@ fn both_compilers_build_go_offline() {
         let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "--offline"]);
         assert!(!o.status.success(), "{side}");
         assert!(stderr(&o).contains("GOPROXY=off"), "{side}: {}", stderr(&o));
+    }
+}
+
+/// The checksums of Go modules are `[[foreign]]` entries of kind `go` in
+/// `dovy.lock`; an older `dovy-go.sum` is moved there. Both compilers
+/// write the same lock file.
+#[test]
+fn both_compilers_lock_go_checksums() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut locks = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go-dependencies]\n\"example.com/cb\" = { path = \"go/cb\" }\n",
+                ),
+                ("go/cb/go.mod", "module example.com/cb\n\ngo 1.22\n"),
+                ("go/cb/cb.go", "package cb\n\n// Twice doubles.\nfunc Twice(n int) int { return 2 * n }\n"),
+                (
+                    "dovy-go.sum",
+                    "example.com/other v1.2.0 h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nexample.com/other v1.2.0/go.mod h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\nexample.com/other v1.1.0/go.mod h1:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=\n",
+                ),
+                ("src/main.dovy", "import go \"example.com/cb\"\n\nfun main() {\n    print(cb.Twice(21))\n}\n"),
+            ],
+        );
+        let exe = base.join(format!("app-{side}"));
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        assert_eq!(stdout(&Command::new(&exe).output().unwrap()), "42\n", "{side}");
+        assert!(!app.join("dovy-go.sum").exists(), "{side}: dovy-go.sum is still there");
+        locks.push(std::fs::read_to_string(app.join("dovy.lock")).unwrap());
+    }
+    assert_eq!(locks[0], locks[1], "the lock files of dovy, then dovyc");
+    assert!(
+        locks[0].contains(
+            "[[foreign]]\nkind     = \"go\"\nname     = \"example.com/other\"\nsource   = \"go\"\nversion  = \"v1.1.0\"\ngomod    = \"h1:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=\"\n\n[[foreign]]\nkind     = \"go\"\nname     = \"example.com/other\"\nsource   = \"go\"\nversion  = \"v1.2.0\"\nsha256   = \"h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"\ngomod    = \"h1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\"\n"
+        ),
+        "{}",
+        locks[0]
+    );
+}
+
+/// `vendor` copies the Go modules into `vendor/go`, and a later build
+/// uses them with no module cache and no network. Needs Go's module
+/// proxy for the first build; skipped without it.
+#[test]
+fn both_compilers_vendor_go_modules() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let probe = Command::new("go")
+        .args(["mod", "download", "-json", "github.com/google/uuid@v1.6.0"])
+        .env("GOFLAGS", "-mod=mod")
+        .output();
+    if !probe.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: Go's module proxy cannot be reached");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go-dependencies]\n\"github.com/google/uuid\" = \"v1.6.0\"\n",
+                ),
+                (
+                    "src/main.dovy",
+                    "import go \"github.com/google/uuid\"\n\nfun main() {\n    print(uuid.NewString().byteCount)\n}\n",
+                ),
+            ],
+        );
+        let mut vendor = if side == "rust" { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(&dovyc) };
+        let o = vendor
+            .arg("vendor")
+            .current_dir(&app)
+            .env("NO_COLOR", "1")
+            .env("DOVY_STD", root().join("std"))
+            .env("DOVY_PRELUDE", root().join("crates/dovy_hir/src"))
+            .env("DOVY_RUNTIME_DIR", &runtime)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        assert!(stderr(&o).contains("Vendored 1 Go module into vendor/go"), "{side}: {}", stderr(&o));
+        assert!(app.join("vendor/go/github.com/google/uuid/uuid.go").is_file(), "{side}");
+        let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+        assert!(lock.contains("name     = \"github.com/google/uuid\""), "{side}: {lock}");
+        let _ = std::fs::remove_dir_all(app.join("target"));
+        let exe = base.join(format!("app-{side}"));
+        let mut c = if side == "rust" { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(&dovyc) };
+        c.args(["build", ".", "--offline", "-o", exe.to_str().unwrap()])
+            .current_dir(&app)
+            .env("NO_COLOR", "1")
+            .env("GOMODCACHE", base.join(format!("empty-cache-{side}")));
+        if side == "dovy" {
+            c.arg("--std")
+                .arg(root().join("std"))
+                .arg("--prelude")
+                .arg(root().join("crates/dovy_hir/src"))
+                .arg("--runtime")
+                .arg(&runtime);
+        }
+        let o = c.output().unwrap();
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        assert_eq!(stdout(&Command::new(&exe).output().unwrap()), "36\n", "{side}");
+        assert!(!base.join(format!("empty-cache-{side}")).join("github.com").exists(), "{side}: Go fetched the module");
     }
 }
 

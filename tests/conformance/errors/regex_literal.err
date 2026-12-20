@@ -26,4 +26,18 @@ error: this is not a valid regular expression: a repetition of a repetition at b
    |                       ^^^^^^
    |
 help: patterns use the RE2 syntax (chapter 17.4); write `\` before a character to match it as itself
-error: could not compile `regex_literal`: 4 errors
+error: this is not a valid regular expression: an unknown Unicode class `Letter` at byte 9
+  --> regex_literal.dovy:13:26
+   |
+13 |     let category = Regex(r"\p{Letter}")
+   |                          ^^^^^^^^^^^^^
+   |
+help: patterns use the RE2 syntax (chapter 17.4); write `\` before a character to match it as itself
+error: this is not a valid regular expression: a look-behind whose width is not fixed at byte 0
+  --> regex_literal.dovy:14:24
+   |
+14 |     let behind = Regex(r"(?<=a+)b")
+   |                        ^^^^^^^^^^^
+   |
+help: patterns use the RE2 syntax (chapter 17.4); write `\` before a character to match it as itself
+error: could not compile `regex_literal`: 6 errors
