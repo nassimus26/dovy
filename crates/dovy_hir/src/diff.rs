@@ -255,6 +255,37 @@ struct Frame {
 
 type Fail = (TextRange, String);
 
+/// The tensor methods that are differentiated, for the error that names them.
+const TENSOR_METHODS: &str = "sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, neg, erf, abs, gelu, \
+     geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, \
+     concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks";
+
+/// The functions of `tensor` that make a tensor from constants.
+const TENSOR_MAKERS: [&str; 11] =
+    ["zeros", "ones", "full", "eye", "tensor", "vector", "matrix", "scalar", "arange", "randn", "uniform"];
+
+/// Tensor methods that give a mask, which has no gradient.
+const MASKS: [&str; 7] = ["greater", "less", "above", "below", "sign", "step", "inside"];
+
+/// The elementary functions of a scalar that are differentiated, as
+/// methods (`x.erf()`) or through `math.diff` (`diff.erf(x)`).
+const SCALAR_FUNCTIONS: [&str; 8] = ["exp", "log", "sqrt", "tanh", "erf", "abs", "sin", "cos"];
+
+/// The adjoint a scalar function `name` gives its operand `x`, from its
+/// result `r` and the result's adjoint `dr`.
+fn scalar_slope(name: &str, x: &str, r: &str, dr: &str) -> String {
+    match name {
+        "exp" => format!("{dr} * {r}"),
+        "log" => format!("{dr} / {x}"),
+        "sqrt" => format!("{dr} * 0.5 / {r}"),
+        "tanh" => format!("{dr} * (1.0 - {r} * {r})"),
+        "erf" => format!("{dr} * 1.1283791670955126 * (0.0 - {x} * {x}).exp()"),
+        "abs" => format!("{dr} * (if {x} > 0.0 {{ 1.0 }} else if {x} < 0.0 {{ -1.0 }} else {{ 0.0 }})"),
+        "sin" => format!("{dr} * {x}.cos()"),
+        _ => format!("(0.0 - {dr}) * {x}.sin()"),
+    }
+}
+
 const SCALAR_BRANCHES: &str =
     "a tensor in an `if` of a @Differentiable function needs a tensor parameter, and no mesh operation, yet";
 
@@ -1013,6 +1044,10 @@ impl Writer<'_> {
                 }
                 let Some(inner) = e.children().next() else { return fail("use an empty operand") };
                 let a = self.expr(&inner)?;
+                if !a.var {
+                    // `-1`, `f32(-1)`: a constant stays one.
+                    return Ok(Operand::constant(format!("(-{})", a.text()), a.tensor));
+                }
                 let r = self.temp(format!("-{}", a.text()), a.tensor, at)?;
                 self.sub(&a, Self::adj(&r.text));
                 Ok(r)
@@ -1065,8 +1100,40 @@ impl Writer<'_> {
             (false, false) => self.scalar_op(a, b, sym, at),
             (true, true) => self.tensor_op(a, b, sym, at),
             (true, false) => self.with_scalar(a, b, sym, at),
-            (false, true) => Err((at, "write the tensor on the left of a scalar".into())),
+            (false, true) => self.scalar_left(a, b, sym, at),
         }
+    }
+
+    /// A scalar on the left of a tensor (`f32(1) - x`): the scalar's
+    /// adjoint sums over every element.
+    fn scalar_left(&mut self, a: &Operand, b: &Operand, sym: &str, at: TextRange) -> Result<Operand, Fail> {
+        let (ta, tb) = (a.text().to_string(), b.text().to_string());
+        let value = match sym {
+            "+" | "*" => format!("{tb} {sym} {ta}"),
+            "-" => format!("{tb}.subtractedFrom({ta})"),
+            _ => format!("{tb}.dividing({ta})"),
+        };
+        let r = self.temp(value, true, at)?;
+        let dr = Self::adj(&r.text);
+        match sym {
+            "+" => {
+                self.add(a, format!("{dr}.sum().item()"));
+                self.add(b, dr);
+            }
+            "-" => {
+                self.add(a, format!("{dr}.sum().item()"));
+                self.sub(b, dr);
+            }
+            "*" => {
+                self.add(a, format!("({dr} * {tb}).sum().item()"));
+                self.add(b, format!("{dr} * {ta}"));
+            }
+            _ => {
+                self.add(a, format!("({dr} / {tb}).sum().item()"));
+                self.sub(b, format!("{dr} * {} / {tb}", r.text));
+            }
+        }
+        Ok(r)
     }
 
     fn scalar_op(&mut self, a: &Operand, b: &Operand, sym: &str, at: TextRange) -> Result<Operand, Fail> {
@@ -1177,12 +1244,24 @@ impl Writer<'_> {
         }
         let a = a.unwrap_or_else(|| unreachable!());
         if !a.tensor {
-            return Err((at, format!("`.{name}()` of a scalar is not differentiated")));
+            return self.scalar_method(&a, name, args, at);
         }
         if name == "matmul" && args.len() == 1 {
             let Some(arg) = args[0].children().last() else { return Err((at, "an empty argument".into())) };
             let b = self.expr(&arg)?;
             return self.matmul(&a, &b, at);
+        }
+        if matches!(name, "clamp" | "atLeast" | "atMost" | "maximum" | "minimum" | "masked" | "unmasked") {
+            return self.selecting(&a, name, args, at);
+        }
+        if MASKS.contains(&name) {
+            // A mask has no gradient: a constant of the forward pass.
+            let mut list = Vec::new();
+            for arg in args {
+                let Some(v) = arg.children().last() else { return Err((at, "an empty argument".into())) };
+                list.push(self.condition(&v)?);
+            }
+            return self.constant_temp(format!("{}.{name}({})", a.text(), list.join(", ")), true);
         }
         if matches!(name, "sum" | "mean") && !args.is_empty() || matches!(name, "softmax" | "max" | "min") {
             return self.along(&a, name, args, at);
@@ -1207,15 +1286,23 @@ impl Writer<'_> {
             return Ok(r);
         }
         let scalar = name == "item";
-        if !matches!(name, "sum" | "mean" | "item" | "relu" | "exp" | "log" | "tanh" | "sqrt" | "neg") {
-            return Err((
-                at,
-                format!(
-                    "`.{name}()` is not differentiated (sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, \
-                     neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, \
-                     rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)"
-                ),
-            ));
+        if !matches!(
+            name,
+            "sum"
+                | "mean"
+                | "item"
+                | "relu"
+                | "exp"
+                | "log"
+                | "tanh"
+                | "sqrt"
+                | "neg"
+                | "erf"
+                | "abs"
+                | "gelu"
+                | "geluExact"
+        ) {
+            return Err((at, format!("`.{name}()` is not differentiated ({TENSOR_METHODS} are)")));
         }
         let r = self.temp(format!("{ta}.{name}()"), !scalar, at)?;
         let (dr, tr) = (Self::adj(&r.text), r.text.clone());
@@ -1229,8 +1316,204 @@ impl Writer<'_> {
             "log" => self.add(&a, format!("{dr} / {ta}")),
             "tanh" => self.add(&a, format!("{dr}.tanhBackward({tr})")),
             "sqrt" => self.add(&a, format!("{dr}.sqrtBackward({tr})")),
+            "erf" => self.add(&a, format!("{dr}.erfBackward({ta})")),
+            "abs" => self.add(&a, format!("{dr} * {ta}.sign()")),
+            "gelu" => self.add(&a, format!("{dr}.geluBackward({ta})")),
+            "geluExact" => self.add(&a, format!("{dr}.geluExactBackward({ta})")),
             _ => self.sub(&a, dr),
         }
+        Ok(r)
+    }
+
+    /// A value of the forward pass with no gradient (a mask), kept for
+    /// the pullback.
+    fn constant_temp(&mut self, value: String, tensor: bool) -> Result<Operand, Fail> {
+        if self.depth > 0 {
+            return Ok(Operand::constant(value, tensor));
+        }
+        self.next += 1;
+        let k = format!("__k{}", self.next);
+        self.forward.push(format!("let {k} = {value}"));
+        if self.frame.is_some() {
+            let ty = self.ty(tensor);
+            self.record(&k, ty, None);
+        }
+        Ok(Operand::constant(k, tensor))
+    }
+
+    /// `x.clamp(low, high)`, `a.maximum(b)`, `a.minimum(b)` (`b` a tensor
+    /// or a scalar), `x.masked(mask)` and `x.unmasked(mask)`: the adjoint
+    /// goes to the elements selected, with the subgradients of PyTorch
+    /// (1 on a clamp's bounds; a tie of `maximum` or `minimum` to `a`).
+    fn selecting(&mut self, a: &Operand, name: &str, args: &[SyntaxNode], at: TextRange) -> Result<Operand, Fail> {
+        let mut values = Vec::new();
+        for arg in args {
+            if arg.children().any(|c| c.kind() == SyntaxKind::NAME) {
+                return Err((arg.text_range(), format!("`.{name}()` takes its arguments by position here")));
+            }
+            let Some(value) = arg.children().last() else { return Err((at, "an empty argument".into())) };
+            values.push(value);
+        }
+        let ta = a.text().to_string();
+        if name == "clamp" {
+            let [low, high] = values.as_slice() else {
+                return Err((at, "`.clamp(low, high)` takes two bounds".into()));
+            };
+            let (low, high) = (self.condition(low)?, self.condition(high)?);
+            let r = self.temp(format!("{ta}.clamp({low}, {high})"), true, at)?;
+            let dr = Self::adj(&r.text);
+            self.add(a, format!("{dr} * {ta}.inside({low}, {high})"));
+            return Ok(r);
+        }
+        let [other] = values.as_slice() else { return Err((at, format!("`.{name}()` takes one argument"))) };
+        if matches!(name, "atLeast" | "atMost") {
+            let k = self.condition(other)?;
+            let r = self.temp(format!("{ta}.{name}({k})"), true, at)?;
+            let dr = Self::adj(&r.text);
+            let cut = if name == "atLeast" { "below" } else { "above" };
+            self.add(a, format!("{dr}.unmasked({ta}.{cut}({k}))"));
+            return Ok(r);
+        }
+        if matches!(name, "masked" | "unmasked") {
+            let mask = self.condition(other)?;
+            let r = self.temp(format!("{ta}.{name}({mask})"), true, at)?;
+            let dr = Self::adj(&r.text);
+            self.add(a, format!("{dr}.{name}({mask}).sumTo({ta}.shape)"));
+            return Ok(r);
+        }
+        let b = self.expr(other)?;
+        if !b.tensor {
+            let with = if name == "maximum" { "atLeast" } else { "atMost" };
+            return Err((at, format!("`.{name}()` takes a tensor; with a scalar, write `.{with}(k)`")));
+        }
+        let tb = b.text().to_string();
+        let r = self.temp(format!("{ta}.{name}({tb})"), true, at)?;
+        let dr = Self::adj(&r.text);
+        // The elements `b` wins: a tie goes to `a`.
+        let lose = if name == "maximum" { "less" } else { "greater" };
+        self.next += 1;
+        let m = format!("__m{}", self.next);
+        if a.var || b.var {
+            // Written reversed: the mask, then the adjoints that read it.
+            self.add(&b, format!("{dr}.masked({m}).sumTo({tb}.shape)"));
+            self.add(a, format!("{dr}.unmasked({m}).sumTo({ta}.shape)"));
+            self.backward.push(format!("let {m} = {ta}.{lose}({tb})"));
+        }
+        Ok(r)
+    }
+
+    /// The calls that select between values or make a constant tensor:
+    /// `select(mask, a, b)` of tensors, `min`, `max` and `clamp` of
+    /// scalars, and the tensor constructors (`zeros<f32>([b, n])`) of
+    /// arguments the gradient does not go through.
+    fn selected_call(&mut self, e: &SyntaxNode, last: &str, args: &[SyntaxNode]) -> Result<Option<Operand>, Fail> {
+        let at = e.text_range();
+        let bare = last.split('<').next().unwrap_or(last).trim();
+        if TENSOR_MAKERS.contains(&bare) && !self.sigs.contains_key(bare) && !args.iter().any(|a| self.varies(a)) {
+            // The callee with its type arguments: the text before the arguments.
+            let whole = e.text().to_string();
+            let open = e
+                .children()
+                .find(|c| c.kind() == SyntaxKind::ARG_LIST)
+                .map_or(whole.len(), |l| usize::from(l.text_range().start()) - usize::from(e.text_range().start()));
+            let callee = whole[..open].to_string();
+            let mut list = Vec::new();
+            for arg in e.children().filter(|c| c.kind() == SyntaxKind::ARG_LIST).flat_map(|l| l.children()) {
+                let Some(v) = arg.children().last() else { continue };
+                let text = arg.text().to_string();
+                let skip = usize::from(v.text_range().start()) - usize::from(arg.text_range().start());
+                list.push(format!("{}{}", &text[..skip], self.condition(&v)?));
+            }
+            let value = format!("{}({})", callee.trim(), list.join(", "));
+            return self.constant_temp(value, true).map(Some);
+        }
+        match (last, args.len()) {
+            ("select", 3) if !self.sigs.contains_key("select") => {
+                let mask = self.condition(&args[0])?;
+                let (a, b) = (self.expr(&args[1])?, self.expr(&args[2])?);
+                if !a.tensor || !b.tensor {
+                    return Err((at, "`select(mask, a, b)` selects between two tensors".into()));
+                }
+                let (ta, tb) = (a.text().to_string(), b.text().to_string());
+                let r = self.temp(format!("select({mask}, {ta}, {tb})"), true, at)?;
+                let dr = Self::adj(&r.text);
+                self.add(&b, format!("{dr}.unmasked({mask}).sumTo({tb}.shape)"));
+                self.add(&a, format!("{dr}.masked({mask}).sumTo({ta}.shape)"));
+                Ok(Some(r))
+            }
+            ("min" | "max", 2) | ("clamp", 3) if !self.sigs.contains_key(last) => {
+                let mut ops = Vec::new();
+                for a in args {
+                    ops.push(self.expr(a)?);
+                }
+                if ops.iter().any(|o| o.tensor) {
+                    return Err((
+                        at,
+                        format!(
+                            "`{last}` of tensors: write `.{}()`",
+                            if last == "min" {
+                                "minimum"
+                            } else if last == "max" {
+                                "maximum"
+                            } else {
+                                "clamp"
+                            }
+                        ),
+                    ));
+                }
+                let texts: Vec<String> = ops.iter().map(|o| o.text().to_string()).collect();
+                let r = self.temp(format!("{last}({})", texts.join(", ")), false, at)?;
+                let dr = Self::adj(&r.text);
+                let (x, y) = (&texts[0], &texts[1]);
+                // Subgradients as PyTorch's: a tie goes to the first
+                // operand, and a clamp's bounds pass the adjoint through.
+                match last {
+                    "max" => {
+                        self.add(&ops[1], format!("{dr} * (if {x} < {y} {{ 1.0 }} else {{ 0.0 }})"));
+                        self.add(&ops[0], format!("{dr} * (if {x} < {y} {{ 0.0 }} else {{ 1.0 }})"));
+                    }
+                    "min" => {
+                        self.add(&ops[1], format!("{dr} * (if {x} > {y} {{ 1.0 }} else {{ 0.0 }})"));
+                        self.add(&ops[0], format!("{dr} * (if {x} > {y} {{ 0.0 }} else {{ 1.0 }})"));
+                    }
+                    _ => {
+                        let z = &texts[2];
+                        self.add(&ops[2], format!("{dr} * (if {x} > {z} {{ 1.0 }} else {{ 0.0 }})"));
+                        self.add(&ops[1], format!("{dr} * (if {x} < {y} {{ 1.0 }} else {{ 0.0 }})"));
+                        self.add(&ops[0], format!("{dr} * (if {x} < {y} or {x} > {z} {{ 0.0 }} else {{ 1.0 }})"));
+                    }
+                }
+                Ok(Some(r))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Whether `e` reads a value that has an adjoint.
+    fn varies(&self, e: &SyntaxNode) -> bool {
+        e.descendants().filter(|n| n.kind() == SyntaxKind::PATH_EXPR).any(|n| {
+            let name = n.text().to_string();
+            self.locals.get(name.trim()).is_some_and(|o| o.var)
+        })
+    }
+
+    /// `x.exp()` and the other elementary functions of a scalar, as
+    /// methods: `exp`, `log`, `sqrt`, `tanh`, `erf`, `abs`, `sin` and `cos`.
+    fn scalar_method(&mut self, a: &Operand, name: &str, args: &[SyntaxNode], at: TextRange) -> Result<Operand, Fail> {
+        if !args.is_empty() || !SCALAR_FUNCTIONS.contains(&name) {
+            return Err((
+                at,
+                format!("`.{name}()` of a scalar is not differentiated ({} are)", SCALAR_FUNCTIONS.join(", ")),
+            ));
+        }
+        let ta = a.text().to_string();
+        if !a.var {
+            return Ok(Operand::constant(format!("{ta}.{name}()"), false));
+        }
+        let r = self.temp(format!("{ta}.{name}()"), false, at)?;
+        let (dr, tr) = (Self::adj(&r.text), r.text.clone());
+        let amount = scalar_slope(name, &ta, &tr, &dr);
+        self.add(a, amount);
         Ok(r)
     }
 
@@ -1632,6 +1915,9 @@ impl Writer<'_> {
         let path = callee.text().to_string().trim().to_string();
         let last = path.rsplit('.').next().unwrap_or(&path).to_string();
         let prefix = &path[..path.len() - last.len()];
+        if let Some(r) = self.selected_call(e, &last, &args)? {
+            return Ok(r);
+        }
         // `ml.linear(...)`: a function of another package, by its name.
         let sig = self.sigs.get(&path).or_else(|| (!prefix.is_empty()).then(|| self.sigs.get(&last)).flatten());
         let sig = matches!(callee.kind(), PATH_EXPR | FIELD_EXPR).then_some(sig).flatten();
@@ -1810,6 +2096,7 @@ impl Writer<'_> {
             "log" => self.add(&a, format!("{dr} / {}", a.text())),
             "sqrt" => self.add(&a, format!("{dr} * 0.5 / {tr}")),
             "tanh" => self.add(&a, format!("{dr} * (1.0 - {tr} * {tr})")),
+            "erf" | "abs" => self.add(&a, scalar_slope(&last, a.text(), &tr, &dr)),
             "sin" if !prefix.is_empty() => {
                 let c = self.temp(format!("{prefix}cos({})", a.text()), false, e.text_range())?;
                 self.add(&a, format!("{dr} * {}", c.text));
@@ -1822,8 +2109,8 @@ impl Writer<'_> {
                 return Err((
                     e.text_range(),
                     format!(
-                        "`{path}` is not @Differentiable (exp, log, sqrt and tanh of `math.diff`, and sin and cos \
-                         called through the package, are)"
+                        "`{path}` is not @Differentiable (exp, log, sqrt, tanh, erf and abs of `math.diff`, and sin \
+                         and cos called through the package, are)"
                     ),
                 ));
             }
