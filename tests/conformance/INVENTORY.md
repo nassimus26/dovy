@@ -174,7 +174,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 17.1 Principles | run/wavefront.dovy |
 | 17.2 Modules | run/cli_args.dovy, run/compress_brotli.dovy, run/compress_gzip.dovy, run/compress_zstd.dovy, run/fs_files.dovy, run/fs_open_files.dovy, run/fs_rename_open.dovy, run/learn_models.dovy, run/mail_smtp.dovy, run/ml_layers.dovy, run/ml_xor.dovy, run/net_sockets.dovy, run/objectstore_sigv4.dovy, run/parquet_files.dovy, run/term_output.dovy, run/uuid_versions.dovy |
 | 17.3 Collections | run/list_helpers.dovy, run/min_max_edit_distance.dovy, run/priority_order.dovy, run/sort_radix.dovy |
-| 17.4 Strings | run/char_unicode.dovy, run/chars_cursor.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_lookaround.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/string_search.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
+| 17.4 Strings | run/char_unicode.dovy, run/chars_cursor.dovy, run/collection_conversions.dovy, run/edit_distance_blocks.dovy, run/format_integers.dovy, run/min_max_edit_distance.dovy, run/regex.dovy, run/regex_lookaround.dovy, run/regex_runtime_pattern.dovy, run/regex_search.dovy, run/split_pieces.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_case_ascii.dovy, run/string_parse.dovy, run/string_search.dovy, run/unicode_text.dovy, errors/regex_literal.dovy |
 | 17.5 A web service | run/http2.dovy, run/http3.dovy, run/http_client_pool.dovy, run/http_keep_alive.dovy, run/http_middleware.dovy, run/http_server.dovy, run/http_streams.dovy, run/http_timeout.dovy, run/https.dovy, run/server_events.dovy, run/websocket.dovy |
 | 17.6 Time | run/time_calendar.dovy, run/time_format.dovy, run/time_zones.dovy, errors/report_ranges.dovy, errors/time_literals.dovy |
 | 17.7 Logging and observability | run/observability.dovy |
@@ -198,7 +198,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 18.12 Bill of materials and provenance | none |
 | 19.1 Tests | none |
 | 19.2 Test access: every member, whatever its visibility | none |
-| 19.3 Assertions | none |
+| 19.3 Assertions | errors/assert_message.dovy |
 | 19.4 Fallible tests | none |
 | 19.5 Parameterized and table tests | none |
 | 19.6 Fixtures, setup and cleanup | none |
@@ -288,7 +288,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.11 What is written where | none |
 | 28.1 Principles | none |
 | 28.2 Traits | run/array_traits.dovy, run/collection_build.dovy, run/collection_traits.dovy, run/growable_insert.dovy, run/list_search.dovy, errors/collection_traits.dovy |
-| 28.3 The collections | run/bytes.dovy, run/collection_build.dovy, run/collection_literals.dovy, run/collections_cache_pressure.dovy, run/collections_keyed.dovy, run/collections_linked.dovy, run/collections_persistent.dovy, run/collections_persistent_split.dovy, run/collections_pool.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_trie_views.dovy, run/collections_weak_cache.dovy, run/lists.dovy, run/map_queue.dovy, run/map_slots.dovy, run/map_update.dovy, run/maps.dovy |
+| 28.3 The collections | run/bytes.dovy, run/collection_build.dovy, run/collection_conversions.dovy, run/collection_literals.dovy, run/collections_cache_pressure.dovy, run/collections_keyed.dovy, run/collections_linked.dovy, run/collections_persistent.dovy, run/collections_persistent_split.dovy, run/collections_pool.dovy, run/collections_queues.dovy, run/collections_sorted.dovy, run/collections_sorted_views.dovy, run/collections_special.dovy, run/collections_trie_views.dovy, run/collections_weak_cache.dovy, run/lists.dovy, run/map_queue.dovy, run/map_slots.dovy, run/map_update.dovy, run/maps.dovy |
 | 28.4 Thread-safe collections | run/sync_collections.dovy, run/sync_lockfree.dovy, run/sync_sorted_order.dovy |
 | 28.5 Pipelines on collections | run/collection_build.dovy, run/fuse.dovy, run/fuse_collect_strings.dovy, run/fuse_count_strings.dovy, run/fuse_failures.dovy, run/fuse_fold_strings.dovy, run/seq_fused.dovy |
 | 28.6 Sequences: lazy, pull-based streams | run/seq.dovy |
@@ -342,4 +342,4 @@ with no program is a gap of the suite (chapter 25.10).
 | 5.4 Deep learning: Dovy-AI: 49% | run/inheritance.dovy, errors/inheritance.dovy |
 | 5.5 User interfaces: Dovy-UI: 35% | run/delegation.dovy, errors/delegation.dovy |
 
-145 of 335 sections named; 98 programs name no section.
+146 of 335 sections named; 98 programs name no section.

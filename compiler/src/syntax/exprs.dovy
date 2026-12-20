@@ -75,6 +75,9 @@ internal fun stmt(p: Parser) {
         expr(p)
         if p.eat(Kind.COMMA) {
             expr(p)
+        } else if p.at(Kind.ELSE_KW) {
+            p.errorAndBump("an `assert` message follows a comma: `assert cond, \"message\"`")
+            expr(p)
         }
         p.complete(m, Kind.ASSERT_STMT)
     } else if k == Kind.IDENT and p.atWord(Kind.COMPTIME_KW) and p.nthAt(1, Kind.FOR_KW) {

@@ -188,6 +188,7 @@ Err(BadPort(text=http))
 - `return` inside a lambda returns from the lambda, not from the enclosing function.
 - A lambda shares a captured `var` with its scope, but an `async` block cannot capture a `var`: copy it into a `let`.
 - A `fun` inside a body is a local function: typed parameters (no defaults, `inout`, lazy or variadic), it captures like a lambda, and it cannot call itself (put a recursive helper at the top level). A top-level function's name alone is its function value: `xs.map(double)`, and so are `print` and the conversions where the parameter type is known: `xs.forEach(print)`, `xs.map(f64)`.
+- A type has one constructor, so other ways to build one are named: `List.generate(n) { i -> ... }`, `Set.of(xs)` or `xs.toSet()`, `set.toList()`; `s.chars().indexed()` and `s.chars().take(n)` read characters with positions. An `assert` message follows a comma: `assert n > 0, "n is $n"`.
 - `1..5`, `0..<n`, `2..` are `Range<Int>` values too: `for i in r`, `x in r`, `(0..<100).step(10)`, `r.toList()`; `'a'..'z'` iterates characters.
 - `type Headers = Map<String, List<String>>` (and `type Pair<T> = (T, T)`) names a type; `Headers()` makes one. For a distinct type use a one-field `value`.
 - `x ??= v` sets `x` only when it is null; `cache[key] ??= compute(key)` adds an absent map key.
@@ -4274,7 +4275,7 @@ Everything in this chapter is **Locked**.
 ## 12.1 Files and packages
 
 - A **package** is a directory. All `.dovy` files in it form one unit: they see each other's `internal` and `pub` declarations without imports, in any order. A declaration with no modifier stays private to its file ([chapter 6](https://dovy.cc/spec/06-visibility.md)).
-- A **sub-package** is a sub-directory. It is a separate package.
+- A **sub-package** is a sub-directory. It is a separate package. Its name is the directory's, which is a lowercase identifier not starting with `__` (`orders`, `order_items`), so that `orders.Order` never reads as a type's member. A directory under `src/` that holds no `.dovy` file at any depth is data, not a package, and may be named anything (`src/EN/strings.txt`); one named otherwise that holds Dovy source is a build error.
 - A **project** is a tree of packages under `src/`, described by `dovy.toml`.
 
 ```
@@ -5231,6 +5232,8 @@ In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, 
 `byteCount`, `charCount()`, `graphemeCount()`, `isEmpty`, `isBlank`, `upper`, `lower`, `trim`, `split`, `lines`, `chars`, `graphemes`, `bytes`, `contains`, `startsWith`, `endsWith`, `indexOf`, `indexOfAny`, `find`, `replace`, `take`, `drop`, `padStart`, `padEnd`, `repeat`, `reversed`, `normalized`, `equalsIgnoringCase`, `toInt`, `toFloat`, `toDecimal`, `matches(regex)`. Lengths always name their unit, and slicing takes the `StrIndex` positions that searching returns ([2.3](https://dovy.cc/spec/02-types.md#23-strings)).
 
 `s.byteAt(i)` reads one byte of the UTF-8 encoding without copying the string.
+
+`s.chars()` is a cursor over the characters: `toList()`, `indexed()` (each with its position counted in characters), `take(n)` (a list of the next `n`) and `drop(n)` (the cursor past them).
 
 A `Char` answers the Unicode properties of its code point from the tables of the Unicode version the toolchain carries (`unicodeVersion()`): `isLetter` (General_Category `L`), `isNumeric` (`N`, so `'٣'` and `'½'` too), `isAlphanumeric`, `isUpperCase` (`Lu`), `isLowerCase` (`Ll`), `isWhitespace`, `generalCategory` (the two-letter abbreviation, `"Lu"`, `"Nd"`, `"Cn"` for an unassigned code point) and `combiningClass` (the Canonical_Combining_Class). `isDigit` is ASCII `0` to `9` only (`run/char_unicode.dovy`).
 

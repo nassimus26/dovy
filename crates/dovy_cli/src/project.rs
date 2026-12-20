@@ -930,8 +930,13 @@ fn walk(dir: &Path, package: &str, tests: bool, out: &mut Vec<(String, PathBuf)>
                 continue;
             }
             if !is_package_name(&name) {
+                // A directory with no Dovy source below it holds data
+                // (`src/EN/strings.txt`), not a package.
+                if !has_sources(&path) {
+                    continue;
+                }
                 return Err(format!(
-                    "{} cannot be a package: a package's directory is named like an identifier, in lowercase and not starting with `__` (`orders`, `order_items`)",
+                    "{} cannot be a package: a package's directory is named like an identifier, in lowercase and not starting with `__` (`orders`, `order_items`); only a directory holding no `.dovy` file may be named otherwise",
                     path.display()
                 ));
             }

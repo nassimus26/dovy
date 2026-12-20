@@ -126,6 +126,8 @@ In-place operations on a `var` collection: `add`, `addAll`, `insert`, `remove`, 
 
 `s.byteAt(i)` reads one byte of the UTF-8 encoding without copying the string.
 
+`s.chars()` is a cursor over the characters: `toList()`, `indexed()` (each with its position counted in characters), `take(n)` (a list of the next `n`) and `drop(n)` (the cursor past them).
+
 A `Char` answers the Unicode properties of its code point from the tables of the Unicode version the toolchain carries (`unicodeVersion()`): `isLetter` (General_Category `L`), `isNumeric` (`N`, so `'٣'` and `'½'` too), `isAlphanumeric`, `isUpperCase` (`Lu`), `isLowerCase` (`Ll`), `isWhitespace`, `generalCategory` (the two-letter abbreviation, `"Lu"`, `"Nd"`, `"Cn"` for an unassigned code point) and `combiningClass` (the Canonical_Combining_Class). `isDigit` is ASCII `0` to `9` only (`run/char_unicode.dovy`).
 
 `a.editDistance(b)` is the Levenshtein distance in characters: the fewest insertions, deletions and substitutions that turn `a` into `b`. It is what "did you mean" suggestions and fuzzy search call. ASCII strings use the bit-parallel algorithm of Myers and Hyyrö, 64 cells of the table per word operation. Other strings use the two-row Wagner-Fischer algorithm.

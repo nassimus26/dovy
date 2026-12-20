@@ -115,6 +115,9 @@ pub(crate) fn stmt(p: &mut Parser<'_>) {
             expr(p);
             if p.eat(COMMA) {
                 expr(p);
+            } else if p.at(ELSE_KW) {
+                p.err_and_bump("an `assert` message follows a comma: `assert cond, \"message\"`");
+                expr(p);
             }
             m.complete(p, ASSERT_STMT);
         }

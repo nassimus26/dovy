@@ -103,6 +103,17 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// The number of elements, in O(1).
     pub get count: Int = intrinsic()
 
+    /// `count` elements, the one at `i` being `element(i)`, made in order:
+    /// `List.generate(4) { it * it }` is `[0, 1, 4, 9]`.
+    pub static fun generate(count: Int, element: (Int) -> T): List<T> {
+        var out = List<T>()
+        out.reserve(count)
+        for i in 0..<count {
+            out.add(element(i))
+        }
+        return out
+    }
+
     /// Appends `element`: the list's `Buildable` member, `add` by another
     /// name.
     pub mut fun include(element: T) {
@@ -1270,6 +1281,9 @@ pub fun Map<K, V>.collect<K: Hash, V, C: Buildable<(K, V)>>(into: C): C {
 }
 
 pub fun List<T>.sorted<T: Ord>(): List<T> = __mergeSortOrd(self)
+
+/// The distinct elements, in the order they first appear: `Set.of(xs)`.
+pub fun List<T>.toSet<T: Hash>(): Set<T> = Set.of(self)
 
 /// A copy sorted from the largest to the smallest.
 pub fun List<T>.sortedDescending<T: Ord>(): List<T> = __mergeSort(self) { a, b -> b.compare(a) }
@@ -2660,6 +2674,9 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T>, Buildabl
 
     /// The number of elements, in O(1).
     pub get count: Int = map.count
+
+    /// The elements in a list, in insertion order.
+    pub fun toList(): List<T> = map.keys
 
     /// Whether there are no elements.
     pub get isEmpty: Bool = map.isEmpty
@@ -7742,6 +7759,42 @@ pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
             out.add(c)
         }
         return out
+    }
+
+    /// The rest of them, each with its position counted in characters
+    /// from here: `for (i, c) in s.chars().indexed()`.
+    pub fun indexed(): List<(Int, Char)> {
+        var rest = self
+        var out = List<(Int, Char)>()
+        var i = 0
+        while true {
+            let c = rest.next() ?? break
+            out.add((i, c))
+            i += 1
+        }
+        return out
+    }
+
+    /// The next `n` of them, or all that are left when there are fewer.
+    pub fun take(n: Int): List<Char> {
+        var rest = self
+        var out = List<Char>()
+        while out.count < n {
+            let c = rest.next() ?? break
+            out.add(c)
+        }
+        return out
+    }
+
+    /// What is left after the next `n` of them.
+    pub fun drop(n: Int): Chars {
+        var rest = self
+        var i = 0
+        while i < n {
+            _ = rest.next() ?? break
+            i += 1
+        }
+        return rest
     }
 }
 

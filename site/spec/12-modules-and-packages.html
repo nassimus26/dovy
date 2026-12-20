@@ -136,7 +136,7 @@
 <h2 id="121-files-and-packages">12.1 Files and packages</h2>
 <ul>
 <li>A <strong>package</strong> is a directory. All <code>.dovy</code> files in it form one unit: they see each other's <code>internal</code> and <code>pub</code> declarations without imports, in any order. A declaration with no modifier stays private to its file (<a href="06-visibility.html">chapter 6</a>).</li>
-<li>A <strong>sub-package</strong> is a sub-directory. It is a separate package.</li>
+<li>A <strong>sub-package</strong> is a sub-directory. It is a separate package. Its name is the directory's, which is a lowercase identifier not starting with <code>__</code> (<code>orders</code>, <code>order_items</code>), so that <code>orders.Order</code> never reads as a type's member. A directory under <code>src/</code> that holds no <code>.dovy</code> file at any depth is data, not a package, and may be named anything (<code>src/EN/strings.txt</code>); one named otherwise that holds Dovy source is a build error.</li>
 <li>A <strong>project</strong> is a tree of packages under <code>src/</code>, described by <code>dovy.toml</code>.</li>
 </ul>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">shop/
