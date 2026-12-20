@@ -273,6 +273,58 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
   - Errors point into the block and say for which types it failed.
   - Not yet: static functions, methods of generic types, generic functions, `inout`, `lazy` and variadic parameters, `quote`, `implement` and facts.
 
+### Aspects: wrapping a whole type, and composed annotations
+
+Spring AOP applies advice to methods chosen by a pointcut expression. Dovy keeps its rule that what a function does is visible from its declaration and its annotations. So instead of pointcuts, the same reach comes from three things: wrapping annotations written on a type, composed annotations, and an editor that shows every wrapper applied.
+
+**On a type.** A wrapping annotation declared `on Function` may also be written on a class, a value, an object, an `extend` block or a trait implementation. It then wraps each method declared in that body:
+
+```kotlin dovy
+@Transactional
+@Timed(except = ["health"])
+class OrderService(repo: OrderRepository, payments: Payments) {
+    pub fun place(order: Order): Result<OrderId, OrderError> { ... }
+    pub fun cancel(id: OrderId): Result<Unit, OrderError> { ... }
+    @Unwrapped(Transactional) pub fun quote(cart: Cart): Money { ... }
+    pub fun health(): Bool = true
+}
+```
+
+- **Which methods:** the `pub` methods declared in the body; `members = Members.All` includes the others. Inherited methods, constructors and field guards are never wrapped from a type, since they are declared elsewhere.
+- **Choosing methods:** `only = ["find*", "save"]` and `except = [...]` take names or `*` patterns. `@Unwrapped(A, B)` on a method opts it out of those annotations.
+- **Precedence:** an annotation written on a method replaces the same annotation from its type, with the method's arguments. A type's annotations wrap outside the method's own, in the order written.
+- **What advice sees:** the `apply` block runs once per method, as for one written on the method. It can read `target.declaringType` (its name, annotations and fields through reflection, 13.5) and, inside the wrapper, `call.receiver`, the object the method was called on.
+
+**Composed annotations.** An annotation can stand for several others, the way Spring's `@Service` or `@RestController` carry other annotations:
+
+```kotlin dovy
+annotation Service = [Component, Transactional, Timed, Traced]
+
+@Service
+class OrderService(...) { ... }
+```
+
+- Writing `@Service` is the same as writing each annotation it lists, in that order, on the same declaration. Arguments can be forwarded: `annotation Repository(name: String) = [Component(name = name), Traced]`.
+- A team's conventions become one annotation: every class marked `@Service` gets its transactions, metrics and traces, as a pointcut over a service package would give them, while each class still says what it is.
+
+**Seeing what applies.** Hovering a function in the editor lists every wrapper that runs around it: from the function, its type and composed annotations, outermost first. The language server shows them as an inlay hint above the function, and the debugger steps into each (20.2, *Generated code*). `dovy explain wrappers <file>` prints the same list for every function of a file.
+
+**The wrapper's API.** In AOP terms:
+
+| Spring AOP | Dovy |
+|---|---|
+| `@Around` with `ProceedingJoinPoint.proceed()` | `target.wrap { call -> ... call.proceed() ... }` |
+| `@Before`, `@After` | Code before or after `call.proceed()` |
+| `@AfterReturning`, `@AfterThrowing` | `match` on the result of `call.proceed()`: `Ok` or `Err`, since failures are values (chapter 9) |
+| `proceed(newArgs)` | `call.proceedWith(args)` |
+| `getArgs()`, `getTarget()`, `getSignature()` | `call.args` and `call.argument(name)`, `call.receiver`, `target.qualifiedName`, `target.params`, `target.returnType` |
+| Pointcut expressions (`execution(...)`, `within(...)`, `@annotation(...)`) | An annotation on the function or its type, with `only` and `except`; a composed annotation for a convention |
+| `@Order` | The order the annotations are written in |
+| `@DeclareParents` (introductions) | Not by an aspect: a trait, implemented by the type or in an `extend` block |
+| Self-invocation bypassing the proxy | No proxies: a method calling another method of its own object goes through that method's wrappers |
+
+**Status:** wrapping one function is done (above). Wrapping from a type, `only`, `except` and `@Unwrapped`, composed annotations, `call.receiver` and `call.proceedWith`, the wrapper list in the editor and `dovy explain wrappers`, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
+
 ## 13.7 `@Derive`
 
 `@Derive(Json)` asks the package that declares `Json` to implement it for the type. That package provides the implementation once, generically, using compile-time reflection as in 13.5. Derivable traits in the standard library: `Eq`, `Hash`, `Ord`, `Show`, `Default`, `Json`, `Binary`, `Row` (database row mapping), `Args` (command-line parsing) and `Reflect` (runtime reflection, 13.5).
@@ -296,6 +348,8 @@ An annotation cannot rewrite the body of a function that has one, add fields to 
 | Spring `@ConfigurationProperties`, `@Value` | `@Derive(Config)` |
 | Bean Validation `@NotNull`, `@Size`, `@Min`, `@Max`, `@Pattern`, `@Email` | A non-nullable type, `@Length`, `@Range`, `@Pattern`, `@Email` |
 | Spring `@Cacheable`, `@Scheduled`, `@Transactional`, `@EventListener` | `@Cached`, `@Every` or `@Cron`, `@Transactional`, `@On` |
+| Spring AOP and AspectJ: `@Aspect`, `@Around`, `@Before`, `@After`, pointcuts | Wrapping annotations (`target.wrap`), written on a function or a whole type; composed annotations for conventions; see *Aspects* in 13.6 |
+| Spring stereotype and meta-annotations: `@Service`, `@RestController`, an annotation carrying others | Composed annotations: `annotation Service = [Component, Transactional, Timed]` |
 | Spring Data repositories | `@Repository` with `@Query` and `Crud` |
 | FastAPI routes, Pydantic models and settings | `@Controller` routes, validated values, `@Derive(Config)` |
 | JPA and Jackson annotations | Metadata annotations read by generic code |
