@@ -1,0 +1,164 @@
+// Device facts as state (30.4): read through `device()`, changed by the
+// shell or the test, rerunning only what reads them.
+@View
+fun Facts() {
+    let d = device()
+    Text("${d.orientation} ${d.pointer} ${Int(d.width)}x${Int(d.height)}")
+}
+
+@View
+fun Plain() {
+    Text("plain")
+}
+
+@View
+fun Both() {
+    Column {
+        Facts()
+        Plain()
+    }
+}
+
+// The box of the one element `q` finds.
+fun boxOf(q: Query): Rect = (q.first() ?? fail("nothing found")).bounds
+
+test "the device facts are state read where they are used" {
+    let screen = render { Both() }
+    expect(screen.get("Landscape Mouse 800x600")).toFindOne()
+    let plain = screen.reruns("Plain")
+    let facts = screen.reruns("Facts")
+    screen.resize(400, 700)
+    expect(screen.get("Portrait Mouse 400x700")).toFindOne()
+    assert(screen.reruns("Facts") == facts + 1)
+    assert(screen.reruns("Plain") == plain)
+    screen.setDevice(Device(400, 700, pointer = PointerKind.Touch, hover = false))
+    expect(screen.get("Portrait Touch 400x700")).toFindOne()
+    assert(screen.reruns("Plain") == plain)
+}
+
+test "touch makes tap targets 48 dp" {
+    let screen = render {
+        let agreed = state(false)
+        Column {
+            Button("Go") {}
+            Checkbox(agreed, label = "Agree")
+        }
+    }
+    assert(boxOf(screen.get("Go")).h == f32(36))
+    screen.setDevice(Device(800, 600, pointer = PointerKind.Touch))
+    assert(boxOf(screen.get("Go")).h == f32(48))
+    assert(boxOf(screen.get("Go")).w >= f32(48))
+    assert(boxOf(screen.get("Agree")).h == f32(48))
+    expect(screen).toPassAudit()
+}
+
+test "the content keeps clear of the safe area and the keyboard" {
+    let screen = render {
+        Column(modifier = Modifier.fill()) {
+            Text("top")
+            Spacer()
+            Text("bottom")
+        }
+    }
+    screen.setDevice(Device(400, 800, safeArea = Insets(top = 44, bottom = 34), keyboard = 300))
+    assert(boxOf(screen.get("top")).y == f32(44))
+    let bottom = boxOf(screen.get("bottom"))
+    assert(bottom.y + bottom.h == f32(800 - 34 - 300))
+}
+
+const SUITE_PLACES: List<NavItem> = [
+    NavItem("Inbox", Icons.Mail),
+    NavItem("Calendar", Icons.Calendar),
+    NavItem("Files", Icons.Folder),
+]
+
+@View
+fun Counted() {
+    let n = state(0)
+    Button("count ${n.value}") { n.value += 1 }
+}
+
+test "navigation follows the size class: bar, rail, sidebar (30.2)" {
+    var held: State<Int>? = null
+    let screen = render(width = 400, height = 700) {
+        let p = state(0)
+        held = p
+        NavigationSuite(p, SUITE_PLACES) { Counted() }
+    }
+    let place = held ?? fail("no state")
+    expect(screen.find(byType<NavigationBar>())).toFindOne()
+    let bar = boxOf(screen.find(byType<NavigationBar>()))
+    assert(bar.y + bar.h == 700)
+    assert(bar.w == 400)
+    let inbox = boxOf(screen.find(byText("Inbox")))
+    assert(inbox.w > 130)
+    screen.find(byText("count 0")).click()
+    screen.find(byText("Inbox")).focus()
+    screen.press(Key.Right)
+    assert(place.peek() == 1)
+    screen.press(Key.Left)
+    screen.press(Key.Left)
+    assert(place.peek() == 2)
+
+    screen.resize(700, 700)
+    expect(screen.find(byType<NavigationBar>())).toFindNone()
+    expect(screen.find(byType<NavigationRail>())).toFindOne()
+    assert(boxOf(screen.find(byText("Files"))).w == 72)
+    expect(screen.find(byText("count 1"))).toFindOne()
+
+    screen.resize(1000, 700)
+    assert(boxOf(screen.find(byText("Files"))).w >= 216)
+    expect(screen.find(byText("count 1"))).toFindOne()
+    let count = boxOf(screen.find(byText("count 1")))
+    assert(count.x >= 216)
+}
+
+test "a dialog is a full-screen sheet on a compact width (30.2)" {
+    let screen = render(width = 400, height = 700) {
+        Dialog("Rename", onDismiss = {}) { Button("Save") {} }
+    }
+    screen.setDevice(Device(width = 400, height = 700, safeArea = Insets(top = 24), keyboard = 200))
+    let sheet = boxOf(screen.find(byRole(Role.Dialog)))
+    assert(sheet.x == 0 and sheet.y == 24)
+    assert(sheet.w == 400 and sheet.h == 700 - 24 - 200)
+    screen.setDevice(Device(width = 1000, height = 700))
+    let card = boxOf(screen.find(byRole(Role.Dialog)))
+    assert(card.w < 1000 and card.x > 0)
+}
+
+test "a dialog can stay a card on a compact width" {
+    let screen = render(width = 400, height = 700) {
+        Dialog("Rename", onDismiss = {}, fullScreenWhenCompact = false) { Button("Save") {} }
+    }
+    let card = boxOf(screen.find(byRole(Role.Dialog)))
+    assert(card.w < 400 and card.y > 0)
+}
+
+test "under touch a menu opens as a sheet along the bottom (30.2)" {
+    let (screen, _, log) = settings()
+    screen.setDevice(Device(width = 360, height = 320, pointer = PointerKind.Touch, hover = false, safeArea = Insets(bottom = 20)))
+    screen.find(byLabel("File")).click()
+    let sheet = boxOf(screen.find(byRole(Role.Menu)))
+    assert(sheet.x == 0 and sheet.w == 360)
+    assert(sheet.y + sheet.h == 300)
+    let open = boxOf(screen.find(byLabel("Open")))
+    assert(open.h >= 48)
+    screen.tap(screen.find(byLabel("Open")))
+    assert(log.peek() == "open;")
+}
+
+test "with a mouse a menu stays under its button" {
+    let (screen, _, _) = settings()
+    screen.find(byLabel("File")).click()
+    let menu = boxOf(screen.find(byRole(Role.Menu)))
+    let file = boxOf(screen.find(byLabel("File")))
+    assert(menu.y >= file.y + file.h and menu.w < 360)
+}
+
+test "the user's text size scales text (sp)" {
+    let screen = render(width = 400, height = 300) { Text("Hello") }
+    let plain = boxOf(screen.find(byText("Hello")))
+    screen.setDevice(Device(width = 400, height = 300, textScale = 1.5))
+    let big = boxOf(screen.find(byText("Hello")))
+    assert(big.h >= plain.h * 1.4 and big.w > plain.w * 1.3)
+}

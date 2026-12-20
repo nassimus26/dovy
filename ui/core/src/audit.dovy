@@ -52,8 +52,10 @@ extend Window {
         }
         if focusable and gs.contains(Guideline.TapTargets) {
             let b = boundsOf(e)
-            if b.w < 24 or b.h < 24 {
-                out.add("${describe(e)} is ${b.w} by ${b.h} dp: a target takes at least 24 by 24 dp")
+            let least = minTarget()
+            if b.w < least or b.h < least {
+                let why = if deviceState.peek().touch then " under touch" else ""
+                out.add("${describe(e)} is ${b.w} by ${b.h} dp: a target takes at least ${Int(least)} by ${Int(least)} dp$why")
             }
         }
         if gs.contains(Guideline.Contrast) {

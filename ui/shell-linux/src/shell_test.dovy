@@ -87,6 +87,39 @@ test "what the person sees is what the reference renderer drew" {
 }
 
 @Serial
+test "after a change only the damaged box is sent, and the screen still matches" {
+    let shown = Clicks()
+    let app = openWindow("damage", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    app.pump()
+    let before = app.window.partialFrames
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    d.close()
+    assert(app.window.partialFrames > before)
+    let seen = app.screenshot()
+    // The frame kept, which ui/core checks against whole frames.
+    let whole = app.window.drawn().rgba()
+    assert(seen.count == whole.count)
+    var differ = 0
+    var i = 0
+    while i < seen.count {
+        if seen[i] != whole[i] and i % 4 != 3 {
+            differ += 1
+        }
+        i += 1
+    }
+    assert(differ == 0)
+    app.close()
+}
+
+@Serial
 test "on a high-density screen the window has twice the pixels, and clicks land in dp" {
     let shown = Clicks()
     let app = openWindow("hidpi", 400, 300, scale = 2, backend = Backend.X11) { Counter(shown) }.ok()

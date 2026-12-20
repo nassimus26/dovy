@@ -219,8 +219,10 @@ pub(crate) fn collect(cx: &mut Cx) {
         let Source::Fun { file, node } = &cx.sources[i] else { continue };
         // In a Python extension module, `@Export` exports to Python, and
         // the generated glue's `__py` wrappers to C (15.3).
-        let python = cx.pkgs.in_python_module(*file)
-            && !cx.hir.funcs[i].name.rsplit('.').next().is_some_and(|n| n.starts_with("__py"));
+        let short = cx.hir.funcs[i].name.rsplit('.').next().unwrap_or("");
+        let python = cx.pkgs.in_python_module(*file) && !short.starts_with("__py");
+        // In a Java library, the same for the `__java` wrappers (15.5).
+        let python = python || (cx.pkgs.in_java_module(*file) && !short.starts_with("__java"));
         if has_annotation(node, "Export") && !python {
             let (file, node) = (*file, node.clone());
             export(cx, crate::FuncId(i as u32), file, &node);

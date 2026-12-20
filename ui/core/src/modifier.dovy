@@ -103,12 +103,18 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
     /// reading direction.
     pub static fun paddingEdges(start: Dp = Dp(0), top: Dp = Dp(0), end: Dp = Dp(0), bottom: Dp = Dp(0)): Modifier =
         Modifier([ModItem.Padding(start.v, top.v, end.v, bottom.v)])
+    @Bounds("width")
     pub static fun width(v: Dp): Modifier = Modifier([ModItem.Width(v.v)])
+    @Bounds("height")
     pub static fun height(v: Dp): Modifier = Modifier([ModItem.Height(v.v)])
+    @Bounds("width height")
     pub static fun size(w: Dp, h: Dp): Modifier =
         Modifier([ModItem.Width(w.v), ModItem.Height(h.v)])
+    @Fills("width")
     pub static fun fillWidth(): Modifier = Modifier([ModItem.FillWidth])
+    @Fills("height")
     pub static fun fillHeight(): Modifier = Modifier([ModItem.FillHeight])
+    @Fills("width height")
     pub static fun fill(): Modifier = Modifier([ModItem.FillWidth, ModItem.FillHeight])
     /// A share of the space left in a `Row` or `Column`; in any other
     /// container it does not compile (30.11).

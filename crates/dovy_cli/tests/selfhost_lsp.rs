@@ -563,6 +563,63 @@ fn completion_fits_the_place() {
     c.finish();
 }
 
+const AMBIENT: &str = r#"annotation AmbientRead on Function
+annotation AmbientProvide on Function
+annotation AmbientRoot on Parameter
+
+value Session(user: String) {}
+
+@AmbientRead
+fun ambient<T>(): T {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    fail("not provided")
+}
+
+@AmbientProvide
+fun provide<T>(value: T, content: () -> Unit) {
+    content()
+}
+
+fun render(@AmbientRoot content: () -> Unit) {
+    content()
+}
+
+fun Profile() {
+    print(ambient<Session>().user)
+}
+
+fun Page(title: String): Unit {
+    print(title)
+    Profile()
+}
+
+fun main() {
+    render {
+        provide(Session("ann")) {
+            Page("home")
+        }
+    }
+}
+"#;
+
+#[test]
+fn the_ambient_values_a_function_needs() {
+    let (_dir, root) = project(AMBIENT);
+    let doc = uri(&root.join("src/main.dovy"));
+    let mut c = Pair::start(&root, "ambient");
+    c.initialize(&root, json!({}));
+    c.open(&doc, AMBIENT);
+    c.diagnostics("diagnostics of the ambient program", &doc);
+    c.request(
+        "inlay hints with ambient requirements",
+        "textDocument/inlayHint",
+        json!({ "textDocument": { "uri": doc }, "range": { "start": pos(0, 0), "end": pos(60, 0) } }),
+    );
+    c.finish();
+}
+
 const HIERARCHY: &str = r#"trait Shape {
     fun area(): f64
 }
