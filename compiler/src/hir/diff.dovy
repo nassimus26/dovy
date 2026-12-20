@@ -73,6 +73,40 @@ fun dvar(text: String, tensor: Bool): DOp = DOp(text, true, tensor)
 
 const NO_OP: DOp = DOp("", false, false)
 
+// The tensor methods that are differentiated, for the error that names them.
+const TENSOR_METHODS: String = "sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, neg, erf, abs, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks"
+
+// The functions of `tensor` that make a tensor from constants.
+const TENSOR_MAKERS: List<String> = ["zeros", "ones", "full", "eye", "tensor", "vector", "matrix", "scalar", "arange", "randn", "uniform"]
+
+// Tensor methods that give a mask, which has no gradient.
+const MASKS: List<String> = ["greater", "less", "above", "below", "sign", "step", "inside"]
+
+// The elementary functions of a scalar that are differentiated, as
+// methods (`x.erf()`) or through `math.diff` (`diff.erf(x)`).
+const SCALAR_FUNCTIONS: List<String> = ["exp", "log", "sqrt", "tanh", "erf", "abs", "sin", "cos"]
+
+// The adjoint a scalar function `name` gives its operand `x`, from its
+// result `r` and the result's adjoint `dr`.
+fun scalarSlope(name: String, x: String, r: String, dr: String): String {
+    if name == "exp" {
+        return "$dr * $r"
+    } else if name == "log" {
+        return "$dr / $x"
+    } else if name == "sqrt" {
+        return "$dr * 0.5 / $r"
+    } else if name == "tanh" {
+        return "$dr * (1.0 - $r * $r)"
+    } else if name == "erf" {
+        return "$dr * 1.1283791670955126 * (0.0 - $x * $x).exp()"
+    } else if name == "abs" {
+        return "$dr * (if $x > 0.0 { 1.0 } else if $x < 0.0 { -1.0 } else { 0.0 })"
+    } else if name == "sin" {
+        return "$dr * $x.cos()"
+    }
+    return "(0.0 - $dr) * $x.sin()"
+}
+
 const SCALAR_BRANCHES: String = "a tensor in an `if` of a @Differentiable function needs a tensor parameter, and no mesh operation, yet"
 
 // A branch of an `if` statement: a block, the `if` of an `else if`, the
@@ -1349,6 +1383,10 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             if failed != "" {
                 return NO_OP
             }
+            if not a.isVar {
+                // `-1`, `f32(-1)`: a constant stays one.
+                return DOp("(-${a.text})", false, a.tensor)
+            }
             let r = temp("-${a.text}", a.tensor)
             if failed != "" {
                 return NO_OP
@@ -1431,7 +1469,34 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         if a.tensor {
             return withScalar(a, b, sym)
         }
-        return fail("write the tensor on the left of a scalar")
+        return scalarLeft(a, b, sym)
+    }
+
+    // A scalar on the left of a tensor (`f32(1) - x`): the scalar's
+    // adjoint sums over every element.
+    fun scalarLeft(a: DOp, b: DOp, sym: String): DOp {
+        let ta = a.text
+        let tb = b.text
+        let value = if sym == "+" or sym == "*" then "$tb $sym $ta" else if sym == "-" then "$tb.subtractedFrom($ta)" else "$tb.dividing($ta)"
+        let r = temp(value, true)
+        if failed != "" {
+            return NO_OP
+        }
+        let dr = adj(r.text)
+        if sym == "+" {
+            add(a, "$dr.sum().item()")
+            add(b, dr)
+        } else if sym == "-" {
+            add(a, "$dr.sum().item()")
+            sub(b, dr)
+        } else if sym == "*" {
+            add(a, "($dr * $tb).sum().item()")
+            add(b, "$dr * $ta")
+        } else {
+            add(a, "($dr / $tb).sum().item()")
+            sub(b, "$dr * ${r.text} / $tb")
+        }
+        return r
     }
 
     fun scalarOp(a: DOp, b: DOp, sym: String): DOp {
@@ -1543,7 +1608,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             return fail("`.$name()` on a mesh is written `.$name(...).must()` in a @Differentiable function")
         }
         if not a.tensor {
-            return fail("`.$name()` of a scalar is not differentiated")
+            return scalarMethod(a, name, args)
         }
         if name == "matmul" and args.count == 1 {
             let arg = argValue(tree, args[0])
@@ -1555,6 +1620,24 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 return NO_OP
             }
             return matmul(a, b)
+        }
+        if ["clamp", "atLeast", "atMost", "maximum", "minimum", "masked", "unmasked"].contains(name) {
+            return selecting(tree, a, name, args)
+        }
+        if MASKS.contains(name) {
+            // A mask has no gradient: a constant of the forward pass.
+            var list: List<String> = []
+            for arg in args {
+                let v = argValue(tree, arg)
+                if v < 0 {
+                    return fail("an empty argument")
+                }
+                list.add(condition(tree, v))
+                if failed != "" {
+                    return NO_OP
+                }
+            }
+            return constantTemp("${a.text}.$name(${list.join(", ")})", true)
         }
         if ((name == "sum" or name == "mean") and args.count > 0) or name == "softmax" or name == "max" or name == "min" {
             return along(tree, a, name, args)
@@ -1581,8 +1664,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             return r
         }
         let scalar = name == "item"
-        if not ["sum", "mean", "item", "relu", "exp", "log", "tanh", "sqrt", "neg"].contains(name) {
-            return fail("`.$name()` is not differentiated (sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)")
+        if not ["sum", "mean", "item", "relu", "exp", "log", "tanh", "sqrt", "neg", "erf", "abs", "gelu", "geluExact"].contains(name) {
+            return fail("`.$name()` is not differentiated ($TENSOR_METHODS are)")
         }
         let r = temp("$ta.$name()", not scalar)
         if failed != "" {
@@ -1607,9 +1690,254 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             add(a, "$dr.tanhBackward($tr)")
         } else if name == "sqrt" {
             add(a, "$dr.sqrtBackward($tr)")
+        } else if name == "erf" {
+            add(a, "$dr.erfBackward($ta)")
+        } else if name == "abs" {
+            add(a, "$dr * $ta.sign()")
+        } else if name == "gelu" {
+            add(a, "$dr.geluBackward($ta)")
+        } else if name == "geluExact" {
+            add(a, "$dr.geluExactBackward($ta)")
         } else {
             sub(a, dr)
         }
+        return r
+    }
+
+    // A value of the forward pass with no gradient (a mask), kept for
+    // the pullback.
+    fun constantTemp(value: String, tensor: Bool): DOp {
+        if depth > 0 {
+            return DOp(value, false, tensor)
+        }
+        next += 1
+        let kk = "__k$next"
+        forward.add("let $kk = $value")
+        if frame != null {
+            record(kk, ty(tensor), -1)
+        }
+        return DOp(kk, false, tensor)
+    }
+
+    // `x.clamp(low, high)`, `x.atLeast(k)`, `x.atMost(k)`, `a.maximum(b)`,
+    // `a.minimum(b)`, `x.masked(mask)` and `x.unmasked(mask)`: the
+    // adjoint goes to the elements selected, with the subgradients of
+    // PyTorch (1 on a clamp's bounds; a tie of `maximum` or `minimum` to
+    // `a`).
+    fun selecting(tree: Tree, a: DOp, name: String, args: List<Int>): DOp {
+        var values: List<Int> = []
+        for arg in args {
+            if isNamedArg(tree, arg) {
+                return failOn(tree, arg, "`.$name()` takes its arguments by position here")
+            }
+            let value = argValue(tree, arg)
+            if value < 0 {
+                return fail("an empty argument")
+            }
+            values.add(value)
+        }
+        let ta = a.text
+        if name == "clamp" {
+            if values.count != 2 {
+                return fail("`.clamp(low, high)` takes two bounds")
+            }
+            let low = condition(tree, values[0])
+            if failed != "" {
+                return NO_OP
+            }
+            let high = condition(tree, values[1])
+            if failed != "" {
+                return NO_OP
+            }
+            let r = temp("$ta.clamp($low, $high)", true)
+            if failed != "" {
+                return NO_OP
+            }
+            add(a, "${adj(r.text)} * $ta.inside($low, $high)")
+            return r
+        }
+        if values.count != 1 {
+            return fail("`.$name()` takes one argument")
+        }
+        if name == "atLeast" or name == "atMost" {
+            let k = condition(tree, values[0])
+            if failed != "" {
+                return NO_OP
+            }
+            let r = temp("$ta.$name($k)", true)
+            if failed != "" {
+                return NO_OP
+            }
+            let cut = if name == "atLeast" then "below" else "above"
+            add(a, "${adj(r.text)}.unmasked($ta.$cut($k))")
+            return r
+        }
+        if name == "masked" or name == "unmasked" {
+            let mask = condition(tree, values[0])
+            if failed != "" {
+                return NO_OP
+            }
+            let r = temp("$ta.$name($mask)", true)
+            if failed != "" {
+                return NO_OP
+            }
+            add(a, "${adj(r.text)}.$name($mask).sumTo($ta.shape)")
+            return r
+        }
+        let b = expr(tree, values[0])
+        if failed != "" {
+            return NO_OP
+        }
+        if not b.tensor {
+            let alt = if name == "maximum" then "atLeast" else "atMost"
+            return fail("`.$name()` takes a tensor; with a scalar, write `.$alt(k)`")
+        }
+        let tb = b.text
+        let r = temp("$ta.$name($tb)", true)
+        if failed != "" {
+            return NO_OP
+        }
+        let dr = adj(r.text)
+        // The elements `b` wins: a tie goes to `a`.
+        let lose = if name == "maximum" then "less" else "greater"
+        next += 1
+        let m = "__m$next"
+        if a.isVar or b.isVar {
+            // Written reversed: the mask, then the adjoints that read it.
+            add(b, "$dr.masked($m).sumTo($tb.shape)")
+            add(a, "$dr.unmasked($m).sumTo($ta.shape)")
+            backward.add("let $m = $ta.$lose($tb)")
+        }
+        return r
+    }
+
+    // The calls that select between values or make a constant tensor:
+    // `select(mask, a, b)` of tensors, `min`, `max` and `clamp` of
+    // scalars, and the tensor constructors (`zeros<f32>([b, n])`) of
+    // arguments the gradient does not go through. Null when `e` is none
+    // of them.
+    fun selectedCall(tree: Tree, e: Int, last: String, args: List<Int>): DOp? {
+        let bare = (if last.contains("<") then last.split("<")[0] else last).trim()
+        var varying = false
+        for a in args {
+            varying = varying or varies(tree, a)
+        }
+        if TENSOR_MAKERS.contains(bare) and not sigs.containsKey(bare) and not varying {
+            // The callee with its type arguments: the text before the arguments.
+            let whole = tree.textOf(e)
+            let argList = tree.child(e, Kind.ARG_LIST)
+            let open = if argList >= 0 then tree.starts[argList] - tree.starts[e] else whole.byteCount
+            var list: List<String> = []
+            if argList >= 0 {
+                for arg in tree.nodes(argList) {
+                    let v = lastKid(tree, arg)
+                    if v < 0 {
+                        continue
+                    }
+                    let text = tree.textOf(arg)
+                    let skip = tree.starts[v] - tree.starts[arg]
+                    let c = condition(tree, v)
+                    if failed != "" {
+                        return NO_OP
+                    }
+                    list.add(text.__slice(0, skip) + c)
+                }
+            }
+            return constantTemp("${whole.__slice(0, open).trim()}(${list.join(", ")})", true)
+        }
+        if last == "select" and args.count == 3 and not sigs.containsKey("select") {
+            let mask = condition(tree, args[0])
+            if failed != "" {
+                return NO_OP
+            }
+            let a = expr(tree, args[1])
+            if failed != "" {
+                return NO_OP
+            }
+            let b = expr(tree, args[2])
+            if failed != "" {
+                return NO_OP
+            }
+            if not a.tensor or not b.tensor {
+                return fail("`select(mask, a, b)` selects between two tensors")
+            }
+            let r = temp("select($mask, ${a.text}, ${b.text})", true)
+            if failed != "" {
+                return NO_OP
+            }
+            let dr = adj(r.text)
+            add(b, "$dr.unmasked($mask).sumTo(${b.text}.shape)")
+            add(a, "$dr.masked($mask).sumTo(${a.text}.shape)")
+            return r
+        }
+        if (((last == "min" or last == "max") and args.count == 2) or (last == "clamp" and args.count == 3)) and not sigs.containsKey(last) {
+            var ops: List<DOp> = []
+            for a in args {
+                ops.add(expr(tree, a))
+                if failed != "" {
+                    return NO_OP
+                }
+            }
+            var texts: List<String> = []
+            for o in ops {
+                if o.tensor {
+                    let m = if last == "min" then "minimum" else if last == "max" then "maximum" else "clamp"
+                    return fail("`$last` of tensors: write `.$m()`")
+                }
+                texts.add(o.text)
+            }
+            let r = temp("$last(${texts.join(", ")})", false)
+            if failed != "" {
+                return NO_OP
+            }
+            let dr = adj(r.text)
+            let x = texts[0]
+            let y = texts[1]
+            // Subgradients as PyTorch's: a tie goes to the first
+            // operand, and a clamp's bounds pass the adjoint through.
+            if last == "max" {
+                add(ops[1], "$dr * (if $x < $y { 1.0 } else { 0.0 })")
+                add(ops[0], "$dr * (if $x < $y { 0.0 } else { 1.0 })")
+            } else if last == "min" {
+                add(ops[1], "$dr * (if $x > $y { 1.0 } else { 0.0 })")
+                add(ops[0], "$dr * (if $x > $y { 0.0 } else { 1.0 })")
+            } else {
+                let z = texts[2]
+                add(ops[2], "$dr * (if $x > $z { 1.0 } else { 0.0 })")
+                add(ops[1], "$dr * (if $x < $y { 1.0 } else { 0.0 })")
+                add(ops[0], "$dr * (if $x < $y or $x > $z { 0.0 } else { 1.0 })")
+            }
+            return r
+        }
+        return null
+    }
+
+    // Whether `e` reads a value that has an adjoint.
+    fun varies(tree: Tree, e: Int): Bool {
+        for n in selfAndBelow(tree, e, Kind.PATH_EXPR) {
+            let o = locals[tree.textOf(n).trim()]
+            if o != null and o.isVar {
+                return true
+            }
+        }
+        return false
+    }
+
+    // `x.exp()` and the other elementary functions of a scalar, as
+    // methods: `exp`, `log`, `sqrt`, `tanh`, `erf`, `abs`, `sin` and `cos`.
+    fun scalarMethod(a: DOp, name: String, args: List<Int>): DOp {
+        if args.count > 0 or not SCALAR_FUNCTIONS.contains(name) {
+            return fail("`.$name()` of a scalar is not differentiated (${SCALAR_FUNCTIONS.join(", ")} are)")
+        }
+        let ta = a.text
+        if not a.isVar {
+            return DOp("$ta.$name()", false, false)
+        }
+        let r = temp("$ta.$name()", false)
+        if failed != "" {
+            return NO_OP
+        }
+        add(a, scalarSlope(name, ta, r.text, adj(r.text)))
         return r
     }
 
@@ -2147,6 +2475,13 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         let lastDot = lastIndexOfDot(path)
         let last = if lastDot >= 0 then path.__slice(lastDot + 1, path.byteCount) else path
         let prefix = path.__slice(0, path.byteCount - last.byteCount)
+        let selected = selectedCall(tree, e, last, args)
+        if failed != "" {
+            return NO_OP
+        }
+        if selected != null {
+            return selected
+        }
         // `ml.linear(...)`: a function of another package, by its name.
         var sig = sigs[path]
         if sig == null and prefix != "" {
@@ -2375,6 +2710,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             add(a, "$dr * 0.5 / $tr")
         } else if last == "tanh" {
             add(a, "$dr * (1.0 - $tr * $tr)")
+        } else if last == "erf" or last == "abs" {
+            add(a, scalarSlope(last, a.text, tr, dr))
         } else if last == "sin" and prefix != "" {
             let c = temp("${prefix}cos(${a.text})", false)
             if failed != "" {
@@ -2388,7 +2725,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             }
             sub(a, "$dr * ${s2.text}")
         } else {
-            return fail("`$path` is not @Differentiable (exp, log, sqrt and tanh of `math.diff`, and sin and cos called through the package, are)")
+            return fail("`$path` is not @Differentiable (exp, log, sqrt, tanh, erf and abs of `math.diff`, and sin and cos called through the package, are)")
         }
         return r
     }
@@ -3777,6 +4114,10 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             if failed != "" {
                 return NO_DUAL
             }
+            if a.d == "" {
+                // `-1`, `f32(-1)`: a constant stays one.
+                return Dual("(-${a.v})", "", a.tensor)
+            }
             let d = if a.d == "" then "" else if a.tensor then "${a.d}.neg()" else "-${a.d}"
             return bind("-${a.v}", d, a.tensor)
         }
@@ -3838,9 +4179,6 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
     fun times(p: String, pt: Bool, q: String, qt: Bool): String = if qt and not pt then "$q * $p" else "$p * $q"
 
     internal fun binary(a: Dual, b: Dual, sym: String): Dual {
-        if b.tensor and not a.tensor and sym != "@" {
-            return fail("write the tensor on the left of a scalar")
-        }
         let tensor = a.tensor or b.tensor
         let r = fresh()
         out.add("let $r = ${a.v} $sym ${b.v}")
@@ -3943,7 +4281,41 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             return fail("`.$name()` on a mesh is written `.$name(...).must()` here")
         }
         if not a.tensor {
-            return fail("`.$name()` of a scalar is not differentiated")
+            if args.count > 0 or not SCALAR_FUNCTIONS.contains(name) {
+                return fail("`.$name()` of a scalar is not differentiated")
+            }
+            let r = fresh()
+            out.add("let $r = ${a.v}.$name()")
+            if a.d == "" {
+                return Dual(r, "", false)
+            }
+            let dr = adj(r)
+            out.add("let $dr = ${scalarTangent(name, a.v, r, a.d)}")
+            return Dual(r, dr, false)
+        }
+        if name == "maximum" or name == "minimum" {
+            if args.count != 1 {
+                return fail("`.$name()` takes one argument")
+            }
+            let other = lastKid(tree, args[0])
+            if other < 0 {
+                return fail("an empty argument")
+            }
+            let b = expr(tree, other)
+            if failed != "" {
+                return NO_DUAL
+            }
+            if not b.tensor {
+                return fail("`.$name()` takes a tensor")
+            }
+            let lose = if name == "maximum" then "less" else "greater"
+            let value = "${a.v}.$name(${b.v})"
+            if a.d == "" and b.d == "" {
+                return bind(value, "", true)
+            }
+            let m = fresh()
+            out.add("let $m = ${a.v}.$lose(${b.v})")
+            return bind(value, "${dualTangent(a)}.unmasked($m) + ${dualTangent(b)}.masked($m)", true)
         }
         if name == "matmul" and args.count == 1 {
             let arg = lastKid(tree, args[0])
@@ -4001,6 +4373,9 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
         if a.d == "" {
             return Dual(r, "", tensor)
         }
+        if MASKS.contains(name) {
+            return Dual(r, "", true)
+        }
         let da = a.d
         var d = ""
         if ["sum", "mean", "item", "reshaped", "transposed", "slice", "contiguous", "neg", "row", "rows", "at", "picked", "addedRows", "placedPicks"].contains(name) {
@@ -4015,11 +4390,27 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             d = "$da - $da * $r * $r"
         } else if name == "relu" {
             d = "$da * ${a.v}.step()"
+        } else if name == "erf" {
+            d = "$da.erfBackward(${a.v})"
+        } else if name == "abs" {
+            d = "$da * ${a.v}.sign()"
+        } else if name == "gelu" {
+            d = "$da.geluBackward(${a.v})"
+        } else if name == "geluExact" {
+            d = "$da.geluExactBackward(${a.v})"
+        } else if name == "clamp" {
+            d = "$da * ${a.v}.inside($list)"
+        } else if name == "atLeast" {
+            d = "$da.unmasked(${a.v}.below($list))"
+        } else if name == "atMost" {
+            d = "$da.unmasked(${a.v}.above($list))"
+        } else if name == "masked" or name == "unmasked" {
+            d = "$da.$name($list)"
         } else if name == "softmax" {
             let alongText = if list == "" then "-1" else list
             d = "$r * ($da - ($r * $da).sum($alongText, true))"
         } else {
-            return fail("`.$name()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, tanh, sqrt, neg, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)")
+            return fail("`.$name()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, tanh, sqrt, neg, erf, abs, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)")
         }
         let dr = adj(r)
         out.add("let $dr = $d")
@@ -4156,6 +4547,93 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
         return Dual(r.v, r.d, r.tensor, onMesh)
     }
 
+    // `select(mask, a, b)` of tensors, `min`, `max` and `clamp` of
+    // scalars, and tensor constructors of constant arguments, as in
+    // reverse mode. Null when `e` is none of them.
+    fun selectedCall(tree: Tree, e: Int, last: String, args: List<Int>): Dual? {
+        let bare = (if last.contains("<") then last.split("<")[0] else last).trim()
+        var varying = false
+        for a in args {
+            varying = varying or varies(tree, a)
+        }
+        if TENSOR_MAKERS.contains(bare) and not sigs.containsKey(bare) and not varying {
+            let whole = tree.textOf(e)
+            let argList = tree.child(e, Kind.ARG_LIST)
+            let open = if argList >= 0 then tree.starts[argList] - tree.starts[e] else whole.byteCount
+            var list: List<String> = []
+            if argList >= 0 {
+                for arg in tree.nodes(argList) {
+                    let v = lastKid(tree, arg)
+                    if v < 0 {
+                        continue
+                    }
+                    let text = tree.textOf(arg)
+                    let skip = tree.starts[v] - tree.starts[arg]
+                    list.add(text.__slice(0, skip) + constant(tree, v))
+                }
+            }
+            return bind("${whole.__slice(0, open).trim()}(${list.join(", ")})", "", true)
+        }
+        if last == "select" and args.count == 3 and not sigs.containsKey("select") {
+            let mask = constant(tree, args[0])
+            let a = expr(tree, args[1])
+            if failed != "" {
+                return NO_DUAL
+            }
+            let b = expr(tree, args[2])
+            if failed != "" {
+                return NO_DUAL
+            }
+            if not a.tensor or not b.tensor {
+                return fail("`select(mask, a, b)` selects between two tensors")
+            }
+            let d = if a.d != "" or b.d != "" then "select($mask, ${dualTangent(a)}, ${dualTangent(b)})" else ""
+            return bind("select($mask, ${a.v}, ${b.v})", d, true)
+        }
+        if (((last == "min" or last == "max") and args.count == 2) or (last == "clamp" and args.count == 3)) and not sigs.containsKey(last) {
+            var ops: List<Dual> = []
+            for a in args {
+                ops.add(expr(tree, a))
+                if failed != "" {
+                    return NO_DUAL
+                }
+            }
+            var texts: List<String> = []
+            var none = true
+            for o in ops {
+                if o.tensor {
+                    return fail("`$last` of tensors is a method here")
+                }
+                texts.add(o.v)
+                none = none and o.d == ""
+            }
+            let value = "$last(${texts.join(", ")})"
+            if none {
+                return bind(value, "", false)
+            }
+            let x = texts[0]
+            let y = texts[1]
+            // Which operand the result is, for each one.
+            var picks: List<String> = []
+            if last == "max" {
+                picks = ["$x < $y { 0.0 } else { 1.0 }", "$x < $y { 1.0 } else { 0.0 }"]
+            } else if last == "min" {
+                picks = ["$x > $y { 0.0 } else { 1.0 }", "$x > $y { 1.0 } else { 0.0 }"]
+            } else {
+                let z = texts[2]
+                picks = ["$x < $y or $x > $z { 0.0 } else { 1.0 }", "$x < $y { 1.0 } else { 0.0 }", "$x > $z { 1.0 } else { 0.0 }"]
+            }
+            var terms: List<String> = []
+            for (i, o) in ops.indexed() {
+                if o.d != "" {
+                    terms.add("${o.d} * (if ${picks[i]})")
+                }
+            }
+            return bind(value, terms.join(" + "), false)
+        }
+        return null
+    }
+
     // Whether `e` reads a value that has a tangent.
     fun varies(tree: Tree, e: Int): Bool {
         for n in selfAndBelow(tree, e, Kind.PATH_EXPR) {
@@ -4202,6 +4680,13 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
         let dot = lastIndexOfDot(path)
         let last = if dot >= 0 then path.__slice(dot + 1, path.byteCount) else path
         let prefix = path.__slice(0, path.byteCount - last.byteCount)
+        let selected = selectedCall(tree, e, last, args)
+        if failed != "" {
+            return NO_DUAL
+        }
+        if selected != null {
+            return selected
+        }
         var sig = sigs[path]
         if sig == null and prefix != "" {
             sig = sigs[last]
@@ -4290,6 +4775,8 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             d = "$da * 0.5 / $r"
         } else if last == "tanh" {
             d = "$da * (1.0 - $r * $r)"
+        } else if last == "erf" or last == "abs" {
+            d = scalarTangent(last, a.v, r, da)
         } else if last == "sin" and prefix != "" {
             d = "$da * ${prefix}cos(${a.v})"
         } else if last == "cos" and prefix != "" {
@@ -4441,4 +4928,25 @@ fun jvp(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>,
     }
     out.append("    return (${result.v}, ${dualTangent(result)})\n}\n")
     return DText(out.build(), "")
+}
+
+// The tangent of a scalar function `name` of `x`, from its result `r`
+// and the tangent `dx` of `x`.
+fun scalarTangent(name: String, x: String, r: String, dx: String): String {
+    if name == "exp" {
+        return "$dx * $r"
+    } else if name == "log" {
+        return "$dx / $x"
+    } else if name == "sqrt" {
+        return "$dx * 0.5 / $r"
+    } else if name == "tanh" {
+        return "$dx * (1.0 - $r * $r)"
+    } else if name == "erf" {
+        return "$dx * 1.1283791670955126 * (0.0 - $x * $x).exp()"
+    } else if name == "abs" {
+        return "$dx * (if $x > 0.0 { 1.0 } else if $x < 0.0 { -1.0 } else { 0.0 })"
+    } else if name == "sin" {
+        return "$dx * $x.cos()"
+    }
+    return "(0.0 - $dx) * $x.sin()"
 }

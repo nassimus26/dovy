@@ -28,6 +28,10 @@ fun main() {
 | `float` | `f64` (`f32`, `f16`, `bf16` for tensors) |
 | `bool`, `True`, `False` | `Bool`, `true`, `false` |
 | `str` | `String` (UTF-8; `byteCount`, `charCount()`) |
+| `c.isalpha()`, `c.isnumeric()`, `c.isalnum()`, `unicodedata.category(c)`, `unicodedata.combining(c)` | `c.isLetter`, `c.isNumeric`, `c.isAlphanumeric`, `c.generalCategory`, `c.combiningClass` (properties of a `Char`) |
+| `regex`'s `\p{L}`, `\p{N}` | the same in `Regex` (`re` has no `\p`) |
+| `(?=...)`, `(?<=...)` look-around | the same in `Regex`; a look-behind has one width, as in `re` |
+| `WORD = re.compile(r"\w+")` at module level | `lazy let WORD = Regex(r"\w+")` |
 | `None`, `Optional[T]` | `null`, `T?` |
 | `list[T]`, `dict[K, V]`, `set[T]` | `List<T>`, `Map<K, V>`, `Set<T>` |
 | `tuple[A, B]` | `(A, B)`, fields `.0` and `.1` |
@@ -134,7 +138,7 @@ Tasks are structured: a task never outlives the block that started it. Data shar
 
 ## 7. Modules
 
-A file belongs to the package of its directory; `import x.y` and `from x.y import z` are `import x.y` and `import x.y.{z}`. A project has a `dovy.toml` (as `pyproject.toml`), and `dovy add` adds a dependency. Python packages stay usable from Dovy (spec chapter 15): `import py "numpy" as np`.
+A file belongs to the package of its directory, whose name is a lowercase identifier (a folder of data files, such as `src/EN/`, may be named anything); `import x.y` and `from x.y import z` are `import x.y` and `import x.y.{z}`. A project has a `dovy.toml` (as `pyproject.toml`), and `dovy add` adds a dependency. Python packages stay usable from Dovy (spec chapter 15): `import py "numpy" as np`.
 
 ## 8. NumPy and PyTorch
 

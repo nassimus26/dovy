@@ -31,8 +31,133 @@ const GENERATOR: &str = include_str!("../../../compiler/src/driver/gobridge.go")
 /// `runtime/cgo.Handle`, and `GOTOOLCHAIN` to fetch a pinned release.
 const MIN_MINOR: u32 = 21;
 
-/// The checksums of the modules, kept beside `dovy.toml` like `dovy.lock`.
+/// Where earlier versions kept the checksums of the modules: read once,
+/// moved into `dovy.lock` as `[[foreign]]` entries of kind `go`.
 pub const SUM_FILE: &str = "dovy-go.sum";
+
+/// The `go.sum` text of the `go` entries of a lock file: Go's own format,
+/// one line for a module's files and one for its `go.mod`.
+pub fn go_sum_of(foreign: &[dovy_pkg::lock::Foreign]) -> String {
+    let mut entries: Vec<_> = foreign.iter().filter(|f| f.kind == "go").collect();
+    entries.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
+    let mut out = String::new();
+    for f in entries {
+        let v = f.version.as_deref().unwrap_or("");
+        if let Some(h) = &f.sha256 {
+            out.push_str(&format!("{} {v} {h}\n", f.name));
+        }
+        if let Some(h) = &f.gomod {
+            out.push_str(&format!("{} {v}/go.mod {h}\n", f.name));
+        }
+    }
+    out
+}
+
+/// The `go` entries of a lock file for a `go.sum` text.
+pub fn go_entries(sum: &str) -> Vec<dovy_pkg::lock::Foreign> {
+    let mut out: Vec<dovy_pkg::lock::Foreign> = Vec::new();
+    for line in sum.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(module), Some(version), Some(hash)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let (version, gomod) = match version.strip_suffix("/go.mod") {
+            Some(v) => (v, true),
+            None => (version, false),
+        };
+        let at = match out.iter().position(|f| f.name == module && f.version.as_deref() == Some(version)) {
+            Some(i) => i,
+            None => {
+                out.push(dovy_pkg::lock::Foreign {
+                    kind: "go".into(),
+                    name: module.into(),
+                    source: "go".into(),
+                    version: Some(version.into()),
+                    ..Default::default()
+                });
+                out.len() - 1
+            }
+        };
+        if gomod {
+            out[at].gomod = Some(hash.into());
+        } else {
+            out[at].sha256 = Some(hash.into());
+        }
+    }
+    out
+}
+
+/// The checksums of the project at `root`: the `go` entries of its lock
+/// file, or an older `dovy-go.sum`.
+fn sums_of(root: &Path) -> String {
+    let lock = crate::lockfile::read(root).unwrap_or_default();
+    let sums = dovy_pkg::lock::parse_foreign(&lock).map(|f| go_sum_of(&f)).unwrap_or_default();
+    if sums.is_empty() { std::fs::read_to_string(root.join(SUM_FILE)).unwrap_or_default() } else { sums }
+}
+
+/// Keep the checksums Go recorded as the `go` entries of the lock file of
+/// the project at `root`, the other entries as they are.
+fn keep_sums(root: &Path, sum: &str) -> Result<(), String> {
+    let old = crate::lockfile::read(root).unwrap_or_else(|| dovy_pkg::lock::HEADER.to_string());
+    let mut foreign: Vec<_> = dovy_pkg::lock::parse_foreign(&old)?.into_iter().filter(|f| f.kind != "go").collect();
+    foreign.extend(go_entries(sum));
+    let new = dovy_pkg::lock::write_all(&dovy_pkg::lock::parse(&old)?, &foreign);
+    if new != old {
+        crate::lockfile::write(root, &new)?;
+    }
+    let _ = std::fs::remove_file(root.join(SUM_FILE));
+    Ok(())
+}
+
+/// Whether the project at `root` names Go modules to fetch: what `dovy
+/// vendor` copies (Go's standard library needs nothing).
+pub fn has_go_modules(root: &Path) -> Result<bool, String> {
+    Ok(manifest(root)?.1.values().any(|m| m.path.is_none()))
+}
+
+/// `vendor/go` of the project at `root`, when `dovy vendor` wrote it.
+fn vendored(root: &Path) -> Option<PathBuf> {
+    let dir = root.join("vendor").join("go");
+    dir.join("modules.txt").is_file().then_some(dir)
+}
+
+/// Copy the tree `from` to `to`, which is emptied first.
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(to);
+    std::fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
+    for e in std::fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            copy_tree(&src, &dst)?;
+        } else {
+            std::fs::copy(&src, &dst).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// `dovy vendor` for Go: the packages of the modules the program's
+/// bridge uses into `vendor/go` (`go mod vendor`), which later builds use
+/// instead of Go's module cache and network. The bridge is the one the
+/// last build of the unit wrote. What to say, or nothing without Go.
+pub fn vendor(unit: &Unit) -> Result<Option<String>, String> {
+    let (Some(root), bridge) = (&unit.root, unit.out_dir.join("go").join("bridge")) else { return Ok(None) };
+    if !bridge.join("go.mod").is_file() {
+        return Ok(None);
+    }
+    let go = go_command()?;
+    let out = root.join("vendor").join("go");
+    let _ = std::fs::remove_dir_all(&out);
+    run(
+        Command::new(&go)
+            .args(["mod", "vendor", "-o", &out.display().to_string()])
+            .current_dir(&bridge)
+            .env("GOFLAGS", "-mod=mod")
+            .env("GOTOOLCHAIN", "local"),
+        "`go mod vendor`",
+    )?;
+    let modules = std::fs::read_to_string(out.join("modules.txt")).unwrap_or_default();
+    let n = modules.lines().filter(|l| l.starts_with("# ")).count();
+    Ok(Some(format!("Vendored {n} Go module{} into vendor/go", if n == 1 { "" } else { "s" })))
+}
 
 /// A module of `[go-dependencies]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +202,19 @@ fn manifest(dir: &Path) -> Result<(Option<String>, BTreeMap<String, Module>), St
         }
     }
     Ok((version, out))
+}
+
+/// `[go] instantiate` of the manifest at `dir`: the instances of generic Go
+/// functions and types to bind, as `path.Name[T1, T2]`, maybe followed by
+/// `as DovyName`.
+fn instantiations(dir: &Path) -> Result<Vec<String>, String> {
+    let path = dir.join("dovy.toml");
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(Vec::new()) };
+    let doc: toml::Table = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some(list) = doc.get("go").and_then(|g| g.get("instantiate")) else { return Ok(Vec::new()) };
+    let bad = || format!("{}: [go] instantiate must be a list of strings, like `[\"slices.Max[[]int]\"]`", path.display());
+    let list = list.as_array().ok_or_else(bad)?;
+    list.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect()
 }
 
 /// The directory of the manifest nearest above `file`.
@@ -143,6 +281,9 @@ pub fn go_command() -> Result<PathBuf, String> {
 
 /// Go's names for the target's system and architecture.
 fn go_target(triple: &str) -> Result<(&'static str, &'static str), String> {
+    if triple.contains("musl") {
+        return Err(format!("Go code cannot run in a program for `{triple}`: Go's C archive starts by reading argc and argv, which musl does not pass to initializers (chapter 15.11); build for the glibc target instead"));
+    }
     let os = if triple.contains("apple-darwin") {
         "darwin"
     } else if triple.contains("apple-ios") {
@@ -304,13 +445,20 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         }
     }
 
+    let insts = match &root {
+        Some(r) => instantiations(r).map_err(wrap)?,
+        None => Vec::new(),
+    };
     let dir = unit.out_dir.join("go");
     let bridge = dir.join("bridge");
     let gen_dir = dir.join("gen");
     for d in [&bridge] {
         std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     }
-    let mut env: Vec<(&str, String)> = vec![("CGO_ENABLED", "1".into()), ("GOFLAGS", "-mod=mod".into())];
+    // After `dovy vendor`, Go reads the modules from `vendor/go` only.
+    let vendor = root.as_deref().and_then(vendored);
+    let mod_flag = if vendor.is_some() { "-mod=vendor" } else { "-mod=mod" };
+    let mut env: Vec<(&str, String)> = vec![("CGO_ENABLED", "1".into()), ("GOFLAGS", mod_flag.into())];
     if crate::OFFLINE.get().copied().unwrap_or(false) {
         // Only Go's module cache: a module not in it fails the build.
         env.push(("GOPROXY", "off".into()));
@@ -383,8 +531,8 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             )));
         }
     }
-    let sum_path = root.as_ref().map(|r| r.join(SUM_FILE));
-    let sums = sum_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let sums = root.as_deref().map(sums_of).unwrap_or_default();
+    let vendor_state = vendor.as_ref().and_then(|v| std::fs::read_to_string(v.join("modules.txt")).ok()).map(|t| hash(&t));
     let mut wanted: Vec<(String, String)> = targets
         .iter()
         .map(|t| {
@@ -397,10 +545,12 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
     wanted.sort();
     let archive = dir.join(if goos == "windows" { "dovygo.lib" } else { "libdovygo.a" });
     let stamp_text = format!(
-        "{}\n{version} {goos} {goarch} {triple}\n{gomod}\n{}\n{local_state}\n{:?}\n",
+        "{}\n{version} {goos} {goarch} {triple}\n{gomod}\n{}\n{local_state}\n{:?}\n{:?}\n{:?}\n",
         hash(GENERATOR),
         hash(&sums),
-        wanted
+        wanted,
+        vendor_state,
+        insts
     );
     let stamp = dir.join("stamp");
     let fresh = std::fs::read_to_string(&stamp).is_ok_and(|s| s == stamp_text)
@@ -410,9 +560,18 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         let _ = std::fs::remove_file(&stamp);
         write_if_changed(&bridge.join("go.mod"), &gomod)?;
         write_if_changed(&bridge.join("go.sum"), &sums)?;
+        match &vendor {
+            Some(v) => copy_tree(v, &bridge.join("vendor"))?,
+            None => {
+                let _ = std::fs::remove_dir_all(bridge.join("vendor"));
+            }
+        }
         let gen_exe = generator(&go, &gen_dir).map_err(wrap)?;
         let mut generator = Command::new(&gen_exe);
         generator.current_dir(&bridge).arg("-out").arg(&dir);
+        for i in &insts {
+            generator.arg("-inst").arg(i);
+        }
         for (t, p) in &wanted {
             generator.arg(format!("{t}={p}"));
         }
@@ -430,13 +589,13 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
             "`go build -buildmode=c-archive`",
         )
         .map_err(wrap)?;
-        // The checksums Go recorded, kept with the project.
-        if let (Some(p), Ok(now)) = (&sum_path, std::fs::read_to_string(bridge.join("go.sum"))) {
-            if now != sums && !now.is_empty() {
-                std::fs::write(p, &now).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
+        // The checksums Go recorded, kept in the lock file.
+        if let (Some(r), Ok(now)) = (&root, std::fs::read_to_string(bridge.join("go.sum"))) {
+            if !now.is_empty() && (go_sum_of(&go_entries(&now)) != sums || r.join(SUM_FILE).is_file()) {
+                keep_sums(r, &now).map_err(wrap)?;
             }
         }
-        let sums_now = sum_path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        let sums_now = root.as_deref().map(sums_of).unwrap_or_default();
         let stamp_text = stamp_text.replacen(&hash(&sums), &hash(&sums_now), 1);
         let _ = std::fs::write(&stamp, stamp_text);
     }

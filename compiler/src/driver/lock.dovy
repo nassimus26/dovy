@@ -198,6 +198,9 @@ internal class Foreign(pub kind: String, pub name: String, pub source: String) {
     pub var commit: String? = null
     pub var baseline: String? = null
     pub var sha256: String? = null
+    // For a Go module (15.11): the `h1:` hash of its `go.mod`; `sha256`
+    // holds the module's own `h1:` hash.
+    pub var gomod: String? = null
     pub var requires: List<String> = []
     pub var artifacts: List<Artifact> = []
     // In the lock file of a workspace (12.6): the member the artifact
@@ -247,6 +250,7 @@ internal fun parseForeign(text: String): Result<List<Foreign>, String> {
         f.commit = stringOf(memberOf(t, "commit"))
         f.baseline = stringOf(memberOf(t, "baseline"))
         f.sha256 = stringOf(memberOf(t, "sha256"))
+        f.gomod = stringOf(memberOf(t, "gomod"))
         match memberOf(t, "requires") {
             JsonValue.Array(rs) -> {
                 for r in rs {
@@ -293,6 +297,9 @@ internal fun writeForeign(entries: List<Foreign>): String {
         if c == 0 {
             c = compareBytes(a.member, b.member)
         }
+        if c == 0 {
+            c = compareBytes(a.version ?? "", b.version ?? "")
+        }
         c
     }
     var out = StringBuilder()
@@ -308,6 +315,7 @@ internal fun writeForeign(entries: List<Foreign>): String {
         field(out, "commit", f.commit)
         field(out, "baseline", f.baseline)
         field(out, "sha256", f.sha256)
+        field(out, "gomod", f.gomod)
         if f.requires.count > 0 {
             out.append("requires = [")
             for r in f.requires {

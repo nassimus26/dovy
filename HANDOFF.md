@@ -1611,11 +1611,26 @@ that compares their dumps.
    reruns with lost parts on their backups. Tests run/ml_tensor_parallel,
    run/ml_pipeline_parallel (match a single model per step and in
    parameters; a node crash before a step makes the first attempt fail
-   and the part move). Left: checkpoint/resume for TensorParallel and
-   PipelineParallel (state() gives the parameters, not the optimizer
-   state), 1F1B scheduling, ColumnLinear/RowLinear for attention heads,
-   combining data with tensor/pipeline parallelism, a data-parallel
-   timing on a real multi-machine cluster, GPU collectives. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   and the part move). Fourth part (20 Dec): `save`/`resume` on both
+   (every part's values, optimizer state, split axes, step count;
+   `Parts.seeds` give the state to the first step after resume, on any
+   node count or replicas; test run/ml_model_parallel_checkpoint).
+   `ShardedAttention` (heads split; Q/K/V rows, output columns; test
+   run/ml_tensor_parallel_attention with SGD: the key bias has zero
+   gradient and Adam amplifies its noise). `Schedule.OneFOneB` (default)
+   and `GPipe`: stage i keeps min(n - i, micro) copies, micro-batch m on
+   copy m % copies (`StageRun`). 2D/3D: `replicas` on both trainers
+   (slot = group * parts + part; each part all-reduces its weighted
+   gradients with the same part of the other groups through `exchange`
+   with space "d{part}."; TP spaces "g{group}." / "g{group}s{stage}."),
+   `PipelineParallel(shards =)` for tensor-parallel stages (part = stage
+   * shards + shard; parcels keyed by receiving part). Tests
+   run/ml_model_parallel_2d (2x2 TP and PP with lost nodes; 1F1B copies
+   [3, 2, 1] vs GPipe [4, 4, 4]), run/ml_model_parallel_3d (2 pipelines x
+   2 stages x 2 shards, a lost node). Left: a data-parallel timing on a
+   real multi-machine cluster and GPU collectives (hardware), interleaved
+   (virtual-stage) 1F1B, sequence parallelism, ZeRO-style optimizer state
+   sharding across the replicas. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
@@ -1727,16 +1742,51 @@ that compares their dumps.
    (it runs on its thread's own stack), so while `main` is inside a Go
    call that waits on a Dovy channel, a producer fiber that `main` made
    ready on the same carrier waits; spec 15.11 says to feed the channel
-   from an `async` and call Go from `main`. Left: generic functions and
-   types; bidirectional channels and channels of handles (handle classes
-   are not shareable), Go funcs returned to Dovy, nil func arguments,
-   func types with lists or maps; `dovy vendor` for Go (`go mod vendor
-   -o vendor/go` from the bridge's go.mod, then `-mod=vendor` with the
-   vendor directory copied into the bridge); `[[foreign]]` entries in
-   `dovy.lock` instead of `dovy-go.sum`; cross builds are
-   wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
-   (link.exe cannot link Go's c-archive); dependency projects' Go modules
-   are found by walking up to the nearest `dovy.toml`.
+   from an `async` and call Go from `main`. Checksums are `[[foreign]]`
+   kind `go` entries in `dovy.lock` (`sha256` = module h1, `gomod` = go.mod
+   h1; a legacy `dovy-go.sum` is read once and removed), and `dovy vendor`
+   runs `go mod vendor -o vendor/go` in the bridge; a build with
+   `vendor/go/modules.txt` copies it into the bridge and uses
+   `-mod=vendor` (test `both_compilers_vendor_go_modules`, skipped when
+   proxy.golang.org is unreachable). 20 Dec (generator `dovy-gobridge 3`):
+   func parameters are nullable (`null` is `nil`); Go funcs returned are
+   `shared` Dovy closures over a `GoValue` calling a generated
+   `goInvokeN(handle, args)` (one per func type, `fn.field == "invoke"`);
+   `GoValue` and the binding classes are `shared class`es without `var`
+   (no lock; `dovygo_release` ignores a second release), so handles cross
+   fibers and channels; channels of handles are `Channel<Cls>` (elements
+   never null); a source analysis (section "uses" of gobridge.go: parses
+   the Go files of the package and of every package it calls, chaotic
+   iteration to a least fixpoint, names matched as written, unknown uses
+   count as all) decides whether a `[]byte` parameter may be written
+   (else plain `Bytes`: `bytes.NewReader(data)`, `bytes.Equal`) and
+   whether a bidirectional `chan T` parameter or returned local is only
+   sent on or only received from (else it stays a handle); `[go]
+   instantiate = ["slices.Max[[]int]", "path.F[T] as Name"]` in the root
+   manifest binds instances of generic functions and types (`-inst` args
+   to the generator; type arguments resolved by `typeOf`, missing ones
+   inferred by `infer` from constraint core types; instance classes
+   registered in `instClass` so other signatures use them). Tests:
+   `selfhost_go` 9 tests (`both_compilers_bind_go_generics` new; the
+   callbacks test covers nil funcs, returned funcs, handle channels,
+   bidirectional channels, read-only bytes). 20 Dec (`dovy-gobridge 4`):
+   func types with lists, maps and a variadic parameter (Dovy results
+   written by `dovyPut`/`elemPutAt`, taken by `dovyTakeList`,
+   `dovyTakeStrings`, `dovyTakeMap`); cross builds tested by `cross.rs`
+   `go_programs_build_for_other_targets` (needs a dovy built with
+   `DOVY_RUNTIME_TARGETS`, as CI does; here: `apt install qemu-user
+   libc6-dev-arm64-cross mingw-w64 musl-tools`, `rustup target add` the
+   three triples, build into a separate `CARGO_TARGET_DIR`): linux-arm64
+   runs under qemu, windows-x64-gnu builds and links (Wine crashes in the
+   cloud container, so it is not run there). musl targets refuse `import
+   go`: Go's c-archive initializer reads argc/argv, which musl does not
+   pass to `.init_array` functions (crash in `runtime.sysargs`). MSVC
+   stays refused; spec 15.11 says why and the way through (a Go
+   `c-shared` DLL built with MinGW plus an import library), not done
+   because nothing here can build or test it. Left: MSVC, musl, func
+   types taking or returning funcs, generics without `[go] instantiate`,
+   macOS targets (need Apple's SDK, untested); dependency projects' Go
+   modules are found by walking up to the nearest `dovy.toml`.
 14. **Dovy-DB: who may copy a table** (cloud thread, 17 Dec; owner's ask:
    the owner of a table decides who gets a copy, each consumer where it
    goes). Done, in both compilers: `@Published(..., to = ["billing"])`,

@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Look-ahead, fixed-width look-behind, and one Regex shared by fibers
+// through a lazy let (17.4).
+
+fun main() {
+    print(Regex(r"\w+(?=!)").findAll("hi! you there!").map { it.value })
+    print(Regex(r"\b\w+\b(?!,)").findAll("one, two, three").map { it.value })
+    print(Regex(r"(?<=\$)\d+").findAll("cost \$42 or 17 or \$5").map { it.value })
+    print(Regex(r"(?<!\$)\b\d+").findAll("cost \$42 or 17 or \$5").map { it.value })
+    print(Regex(r"(?<=é)x").findAll("éx ax").map { it.start.byte })
+    print(Regex(r"^(?=.*\d)(?=.*[a-z]).{6,}$").matches("abc123"))
+    print(Regex(r"^(?=.*\d)(?=.*[a-z]).{6,}$").matches("abcdef"))
+    print(Regex(r"(?<=ab|cd)e").findAll("abe cde xe").count)
+    print(Regex.problem(r"(?<=a+)b"))
+    print(Regex.problem(r"(?<=ab|c)d"))
+    print(Regex.problem(r"(?=a"))
+    print(Regex(r"q(?!u)").replace("quit qat qi", "Q"))
+    print(Regex(r"(?<![^,])\b\w+").findAll("ab,cd ef,gh").map { it.value })
+    print(Regex(r"(\w+)(?= (\w+))").find("big cat")?.group(1) ?? "none")
+    print(Regex(r"(\w+)(?= (\w+))").find("big cat")?.group(2) ?? "none")
+    print(Regex(r"x(?=y)y").matches("xy"))
+    print(WORD.findAll("a bc").count)
+    let tasks = [1, 2, 3].map { i -> async { NUMBER.findAll("x 1 22 333".repeat(i)).count + WORD.findAll("q").count } }
+    for t in tasks {
+        print(await t)
+    }
+}
+
+lazy let WORD = Regex(r"\w+")
+lazy let NUMBER = Regex(r"\d+")

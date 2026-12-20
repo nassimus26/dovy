@@ -60,15 +60,16 @@ pub value GoError(pub text: String, pub type: String, pub value: GoValue?) : Err
 /// goes away, or by `close()`. A binding's class for a Go type extends it,
 /// and any `GoValue` can be passed where Go expects an interface; Go
 /// checks its type then, and a wrong one fails the call.
-pub open class GoValue(pub handle: Int) : Closeable {
-    var released: Bool = false
-
+///
+/// It is a `shared class` without `var` fields, so it takes no lock: Go
+/// values cross fibers, channels and `async` blocks as Go values cross
+/// goroutines, and Go's rules for the type apply (a type Go documents as
+/// unsafe for concurrent use must not be used from two fibers at once).
+pub open shared class GoValue(pub handle: Int) : Closeable {
+    /// Releases the handle; releasing it again does nothing.
     pub fun close() {
-        if not released {
-            released = true
-            let h = handle
-            unsafe { dovygo_release(h) }
-        }
+        let h = handle
+        unsafe { dovygo_release(h) }
     }
 
     /// The Go value as `fmt.Sprint` prints it: its `String()` when it has one.

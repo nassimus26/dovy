@@ -565,3 +565,52 @@ fn python_extension_modules_build_for_other_targets() {
     assert!(o.status.success(), "{}", stderr(&o));
     assert_eq!(stdout(&o), "3 7 ['a', 'b']\n");
 }
+
+/// `import go` for other targets (chapter 15.11): the Go archive is built
+/// with the target's GOOS and GOARCH and clang for it, and the program
+/// runs where this machine can run it, callbacks from goroutines, channels,
+/// errors and panics included. musl targets are refused with the reason.
+#[test]
+fn go_programs_build_for_other_targets() {
+    if !have("go", "version") {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let home = dir.join("home");
+    write_tree(
+        dir,
+        &[
+            (
+                "dovy.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go-dependencies]\n\"example.com/twice\" = { path = \"go/twice\" }\n",
+            ),
+            ("go/twice/go.mod", "module example.com/twice\n\ngo 1.22\n"),
+            (
+                "go/twice/twice.go",
+                "// Package twice calls back.\npackage twice\n\nimport (\n\t\"errors\"\n\t\"runtime\"\n\t\"sync\"\n)\n\n// Each calls f from n goroutines and sums.\nfunc Each(n int, f func(int) int) int {\n\tvar wg sync.WaitGroup\n\tvar mu sync.Mutex\n\tt := 0\n\tfor i := 0; i < n; i++ {\n\t\twg.Add(1)\n\t\tgo func() {\n\t\t\tdefer wg.Done()\n\t\t\tv := f(i)\n\t\t\tmu.Lock()\n\t\t\tt += v\n\t\t\tmu.Unlock()\n\t\t}()\n\t}\n\twg.Wait()\n\treturn t\n}\n\n// Count sends 1..n.\nfunc Count(n int) <-chan int {\n\tch := make(chan int)\n\tgo func() {\n\t\tfor i := 1; i <= n; i++ {\n\t\t\tch <- i\n\t\t}\n\t\tclose(ch)\n\t}()\n\treturn ch\n}\n\n// Where names the platform.\nfunc Where() string { return runtime.GOOS + \"/\" + runtime.GOARCH }\n\n// Fail fails.\nfunc Fail() error { return errors.New(\"no\") }\n\n// Boom panics.\nfunc Boom() { panic(\"boom\") }\n",
+            ),
+            (
+                "src/main.dovy",
+                "import go \"example.com/twice\"\n\nfun main() {\n    print(twice.Where())\n    print(twice.Each(10) { it * 2 })\n    var t = 0\n    for v in twice.Count(4) {\n        t += v\n    }\n    print(t)\n    match twice.Fail() {\n        Ok(_) -> print(\"ok\")\n        Err(e) -> print(e.message)\n    }\n    print(catchFailure({ twice.Boom() }).isErr())\n}\n",
+            ),
+        ],
+    );
+    for t in targets() {
+        let exe_name = if t.name.starts_with("windows") { "app.exe" } else { "app" };
+        let exe = dir.join(format!("out-{}", t.name)).join(exe_name);
+        let Some(o) = build(dir, &home, &t, &[".", "-o", exe.to_str().unwrap()]) else { continue };
+        if t.name.ends_with("-musl") {
+            assert!(!o.status.success() && stderr(&o).contains("musl does not pass"), "{}: {}", t.name, stderr(&o));
+            continue;
+        }
+        assert!(o.status.success(), "{}: {}", t.name, stderr(&o));
+        let (os, arch) = match t.name {
+            "linux-arm64" => ("linux", "arm64"),
+            "windows-x64-gnu" => ("windows", "amd64"),
+            other => panic!("no Go platform for {other}"),
+        };
+        check_exe(&t, &exe, &format!("{os}/{arch}\n90\n10\nno\ntrue\n"));
+    }
+}

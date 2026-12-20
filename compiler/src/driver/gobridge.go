@@ -52,7 +52,7 @@ import (
 )
 
 // Changing what is generated changes this, which makes every bridge stale.
-const generatorVersion = "dovy-gobridge 2"
+const generatorVersion = "dovy-gobridge 4"
 
 type listed struct {
 	ImportPath string
@@ -74,10 +74,16 @@ func main() {
 	}
 	out := ""
 	var targets [][2]string
+	var insts []string
 	for i := 1; i < len(os.Args); i++ {
 		a := os.Args[i]
 		if a == "-out" && i+1 < len(os.Args) {
 			out = os.Args[i+1]
+			i++
+			continue
+		}
+		if a == "-inst" && i+1 < len(os.Args) {
+			insts = append(insts, os.Args[i+1])
 			i++
 			continue
 		}
@@ -106,7 +112,7 @@ func main() {
 		}
 		return os.Open(p.Export)
 	}).(types.ImporterFrom)
-	g := &gen{bound: map[string]string{}, symbols: map[string]bool{}}
+	g := &gen{bound: map[string]string{}, symbols: map[string]bool{}, an: newAnalysis(pkgs)}
 	for _, t := range targets {
 		p := pkgs[t[0]]
 		if p == nil {
@@ -124,6 +130,11 @@ func main() {
 		}
 		g.targets = append(g.targets, &target{path: t[0], dovy: t[1], pkg: tp, docs: docsOf(p)})
 		g.bound[t[0]] = t[1]
+	}
+	for _, text := range insts {
+		if err := g.instantiate(text); err != nil {
+			fatal(fmt.Sprintf("[go] instantiate: %q: %v", text, err))
+		}
 	}
 	files := map[string]string{"dovyrt.go": runtimeGo, "dovycb.go": callbackGo}
 	for i, t := range g.targets {
@@ -248,6 +259,16 @@ type target struct {
 	dovy string
 	pkg  *types.Package
 	docs map[string]string
+	// What `[go] instantiate` asks of its generic functions and types.
+	insts []*inst
+}
+
+// An instantiation of a generic function or type, and its Dovy name.
+type inst struct {
+	obj   types.Object
+	targs []types.Type
+	dovy  string
+	typ   *types.Named // a type's instance
 }
 
 type gen struct {
@@ -263,6 +284,16 @@ type gen struct {
 	symbolOf map[*fn]string
 	// The exported type names of the package.
 	typeNames map[string]bool
+	// The functions calling the Go funcs the package returns, one per
+	// func type, by Go type.
+	invokers  []*fn
+	invokerOf map[string]string
+	// What functions do with their parameters, from their source.
+	an *analysis
+	// The classes of instantiated generic types, by Go type, and their
+	// Dovy packages.
+	instClass map[string]string
+	instPkg   map[string]string
 }
 
 // ------------------------------------------------------------ types
@@ -281,6 +312,7 @@ const (
 	kFunc                // a Go func parameter: a Dovy function Go calls
 	kChan                // a directional Go channel: a Dovy `Channel<T>`
 	kUnit                // struct{}, as the element of a channel
+	kGoFunc              // a Go func result: a Dovy function calling Go
 )
 
 type conv struct {
@@ -314,6 +346,12 @@ type conv struct {
 	ferr     bool
 	// Channels: whether Go sends on it (Dovy receives), else Go receives.
 	goSends bool
+	// Funcs: the Dovy function type, without the `?` of a parameter (Go
+	// may get nil); for a result, the Dovy function that calls it.
+	fdovy   string
+	invoker string
+	// A variadic func: the Go type of its last parameter's elements.
+	fvariadic string
 }
 
 func (g *gen) qual(p *types.Package) string {
@@ -397,11 +435,11 @@ func (g *gen) conv(t types.Type) (*conv, string) {
 		}
 		return g.handle(t, gt, true), ""
 	case *types.Struct, *types.Interface, *types.Pointer, *types.Chan, *types.Array:
-		if named, ok := t.(*types.Named); ok && named.TypeArgs().Len() > 0 {
-			return nil, "the instantiated generic Go type `" + gt + "`"
+		if named, ok := t.(*types.Named); ok && named.TypeArgs().Len() > 0 && !g.isInst(named) {
+			return nil, "the instantiated generic Go type `" + gt + "` (name it in `[go] instantiate`)"
 		}
 		if p, ok := u.(*types.Pointer); ok {
-			if named, ok := p.Elem().(*types.Named); ok && named.TypeArgs().Len() == 0 {
+			if named, ok := p.Elem().(*types.Named); ok && (named.TypeArgs().Len() == 0 || g.isInst(named)) {
 				if _, isIface := named.Underlying().(*types.Interface); !isIface {
 					c := g.handle(p.Elem(), g.goType(p.Elem()), true)
 					c.gotype = gt
@@ -414,6 +452,323 @@ func (g *gen) conv(t types.Type) (*conv, string) {
 		return g.handle(t, gt, false), ""
 	}
 	return nil, "the Go type `" + gt + "`"
+}
+
+// Whether `n` is an instance of a generic type that `[go] instantiate` binds.
+func (g *gen) isInst(n *types.Named) bool {
+	_, ok := g.instClass[types.TypeString(n, nil)]
+	return ok
+}
+
+// Reads an entry of `[go] instantiate`: `path.Name[T1, T2]`, maybe followed
+// by `as DovyName`. Type arguments Go would infer from the others through
+// their constraints (`S ~[]E`) may be left out.
+func (g *gen) instantiate(text string) error {
+	entry, dovyName, _ := strings.Cut(strings.TrimSpace(text), " as ")
+	entry, dovyName = strings.TrimSpace(entry), strings.TrimSpace(dovyName)
+	open := strings.Index(entry, "[")
+	if open < 0 || !strings.HasSuffix(entry, "]") {
+		return fmt.Errorf("expected `path.Name[T1, T2]`")
+	}
+	head := entry[:open]
+	dot := strings.LastIndex(head, ".")
+	if dot < 0 {
+		return fmt.Errorf("expected `path.Name[T1, T2]`")
+	}
+	path, name := head[:dot], head[dot+1:]
+	var t *target
+	for _, x := range g.targets {
+		if x.path == path {
+			t = x
+		}
+	}
+	if t == nil {
+		return fmt.Errorf("the Go package %q is not imported with `import go`", path)
+	}
+	obj := t.pkg.Scope().Lookup(name)
+	if obj == nil || !obj.Exported() {
+		return fmt.Errorf("%q has no exported %s", path, name)
+	}
+	var tparams *types.TypeParamList
+	switch o := obj.(type) {
+	case *types.Func:
+		tparams = o.Type().(*types.Signature).TypeParams()
+	case *types.TypeName:
+		if n, ok := o.Type().(*types.Named); ok {
+			tparams = n.TypeParams()
+		}
+	}
+	if tparams.Len() == 0 {
+		return fmt.Errorf("%s.%s is not generic", path, name)
+	}
+	list, err := parser.ParseExpr("x[" + entry[open+1:len(entry)-1] + "]")
+	if err != nil {
+		return fmt.Errorf("its type arguments: %v", err)
+	}
+	var exprs []ast.Expr
+	switch x := list.(type) {
+	case *ast.IndexExpr:
+		exprs = []ast.Expr{x.Index}
+	case *ast.IndexListExpr:
+		exprs = x.Indices
+	}
+	if len(exprs) > tparams.Len() {
+		return fmt.Errorf("%s takes %d type arguments", name, tparams.Len())
+	}
+	targs := make([]types.Type, tparams.Len())
+	var words []string
+	for i, e := range exprs {
+		ty, err := g.typeOf(e, t.pkg)
+		if err != nil {
+			return err
+		}
+		targs[i] = ty
+		words = append(words, typeWord(ty))
+	}
+	if err := infer(tparams, targs); err != nil {
+		return err
+	}
+	if dovyName == "" {
+		dovyName = name + "_" + strings.Join(words, "_")
+	}
+	in := &inst{obj: obj, targs: targs, dovy: dovyName}
+	if tn, ok := obj.(*types.TypeName); ok {
+		ty, err := types.Instantiate(nil, tn.Type(), targs, true)
+		if err != nil {
+			return err
+		}
+		in.typ = ty.(*types.Named)
+		if g.instClass == nil {
+			g.instClass, g.instPkg = map[string]string{}, map[string]string{}
+		}
+		key := types.TypeString(in.typ, nil)
+		g.instClass[key] = dovyName
+		g.instPkg[key] = t.dovy
+	} else if _, err := types.Instantiate(nil, obj.Type(), targs, true); err != nil {
+		return err
+	}
+	t.insts = append(t.insts, in)
+	return nil
+}
+
+// The type a type argument names, in the scope of `pkg`: Go's predeclared
+// types, the package's own, those of the packages it imports or that are
+// imported with `import go` (by their names), and slices, arrays, maps,
+// pointers, channels and instances of them.
+func (g *gen) typeOf(e ast.Expr, pkg *types.Package) (types.Type, error) {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return g.typeOf(x.X, pkg)
+	case *ast.Ident:
+		if tn, ok := pkg.Scope().Lookup(x.Name).(*types.TypeName); ok {
+			return tn.Type(), nil
+		}
+		if tn, ok := types.Universe.Lookup(x.Name).(*types.TypeName); ok {
+			return tn.Type(), nil
+		}
+		return nil, fmt.Errorf("no type %s", x.Name)
+	case *ast.SelectorExpr:
+		id, ok := x.X.(*ast.Ident)
+		if !ok {
+			break
+		}
+		var from *types.Package
+		for _, p := range pkg.Imports() {
+			if p.Name() == id.Name {
+				from = p
+			}
+		}
+		for _, t := range g.targets {
+			if from == nil && t.pkg.Name() == id.Name {
+				from = t.pkg
+			}
+		}
+		if from == nil {
+			return nil, fmt.Errorf("no package %s: name a package %s imports, or one imported with `import go`", id.Name, pkg.Path())
+		}
+		if tn, ok := from.Scope().Lookup(x.Sel.Name).(*types.TypeName); ok && tn.Exported() {
+			return tn.Type(), nil
+		}
+		return nil, fmt.Errorf("no type %s.%s", id.Name, x.Sel.Name)
+	case *ast.StarExpr:
+		t, err := g.typeOf(x.X, pkg)
+		if err != nil {
+			return nil, err
+		}
+		return types.NewPointer(t), nil
+	case *ast.ArrayType:
+		t, err := g.typeOf(x.Elt, pkg)
+		if err != nil {
+			return nil, err
+		}
+		if x.Len == nil {
+			return types.NewSlice(t), nil
+		}
+		if lit, ok := x.Len.(*ast.BasicLit); ok && lit.Kind == token.INT {
+			n, err := strconv.ParseInt(lit.Value, 0, 64)
+			if err == nil {
+				return types.NewArray(t, n), nil
+			}
+		}
+	case *ast.MapType:
+		k, err := g.typeOf(x.Key, pkg)
+		if err != nil {
+			return nil, err
+		}
+		v, err := g.typeOf(x.Value, pkg)
+		if err != nil {
+			return nil, err
+		}
+		return types.NewMap(k, v), nil
+	case *ast.ChanType:
+		t, err := g.typeOf(x.Value, pkg)
+		if err != nil {
+			return nil, err
+		}
+		dir := types.SendRecv
+		switch x.Dir {
+		case ast.SEND:
+			dir = types.SendOnly
+		case ast.RECV:
+			dir = types.RecvOnly
+		}
+		return types.NewChan(dir, t), nil
+	case *ast.InterfaceType:
+		if len(x.Methods.List) == 0 {
+			return types.NewInterfaceType(nil, nil), nil
+		}
+	case *ast.IndexExpr, *ast.IndexListExpr:
+		var base ast.Expr
+		var args []ast.Expr
+		if ix, ok := x.(*ast.IndexExpr); ok {
+			base, args = ix.X, []ast.Expr{ix.Index}
+		} else {
+			ix := x.(*ast.IndexListExpr)
+			base, args = ix.X, ix.Indices
+		}
+		b, err := g.typeOf(base, pkg)
+		if err != nil {
+			return nil, err
+		}
+		var ts []types.Type
+		for _, a := range args {
+			t, err := g.typeOf(a, pkg)
+			if err != nil {
+				return nil, err
+			}
+			ts = append(ts, t)
+		}
+		return types.Instantiate(nil, b, ts, true)
+	}
+	return nil, fmt.Errorf("the type %s is not understood here", types.ExprString(e))
+}
+
+// Fills the type arguments left nil from the others, through the core
+// types of constraints: `S ~[]E` given `[]int` gives E = int.
+func infer(tparams *types.TypeParamList, targs []types.Type) error {
+	for changed := true; changed; {
+		changed = false
+		for i := 0; i < tparams.Len(); i++ {
+			if targs[i] == nil {
+				continue
+			}
+			core := coreTerm(tparams.At(i))
+			if core == nil {
+				continue
+			}
+			if unify(core, targs[i].Underlying(), tparams, targs) {
+				changed = true
+			}
+		}
+	}
+	for i, t := range targs {
+		if t == nil {
+			return fmt.Errorf("the type argument %s cannot be inferred: give it", tparams.At(i).Obj().Name())
+		}
+	}
+	return nil
+}
+
+// The single `~T` or `T` term of a type parameter's constraint, or nil.
+func coreTerm(tp *types.TypeParam) types.Type {
+	iface, ok := tp.Constraint().Underlying().(*types.Interface)
+	if !ok || iface.NumEmbeddeds() != 1 {
+		return nil
+	}
+	switch e := iface.EmbeddedType(0).(type) {
+	case *types.Union:
+		if e.Len() == 1 {
+			return e.Term(0).Type()
+		}
+	default:
+		return e
+	}
+	return nil
+}
+
+// Binds the type parameters in `pattern` that `t` determines; whether one
+// was bound.
+func unify(pattern, t types.Type, tparams *types.TypeParamList, targs []types.Type) bool {
+	switch p := pattern.(type) {
+	case *types.TypeParam:
+		for i := 0; i < tparams.Len(); i++ {
+			if tparams.At(i) == p && targs[i] == nil {
+				targs[i] = t
+				return true
+			}
+		}
+	case *types.Slice:
+		if s, ok := t.(*types.Slice); ok {
+			return unify(p.Elem(), s.Elem(), tparams, targs)
+		}
+	case *types.Array:
+		if s, ok := t.(*types.Array); ok {
+			return unify(p.Elem(), s.Elem(), tparams, targs)
+		}
+	case *types.Pointer:
+		if s, ok := t.(*types.Pointer); ok {
+			return unify(p.Elem(), s.Elem(), tparams, targs)
+		}
+	case *types.Chan:
+		if s, ok := t.(*types.Chan); ok {
+			return unify(p.Elem(), s.Elem(), tparams, targs)
+		}
+	case *types.Map:
+		if s, ok := t.(*types.Map); ok {
+			a := unify(p.Key(), s.Key(), tparams, targs)
+			return unify(p.Elem(), s.Elem(), tparams, targs) || a
+		}
+	}
+	return false
+}
+
+// A word for a type in a default Dovy name: `ints` for []int.
+func typeWord(t types.Type) string {
+	switch x := t.(type) {
+	case *types.Basic:
+		return x.Name()
+	case *types.Slice:
+		return typeWord(x.Elem()) + "s"
+	case *types.Array:
+		return typeWord(x.Elem()) + "s"
+	case *types.Pointer:
+		return typeWord(x.Elem())
+	case *types.Map:
+		return typeWord(x.Key()) + "_" + typeWord(x.Elem()) + "_map"
+	case *types.Chan:
+		return typeWord(x.Elem()) + "_chan"
+	case *types.Named:
+		w := x.Obj().Name()
+		for i := 0; i < x.TypeArgs().Len(); i++ {
+			w += "_" + typeWord(x.TypeArgs().At(i))
+		}
+		return w
+	case *types.Alias:
+		return x.Obj().Name()
+	case *types.Interface:
+		return "any"
+	}
+	return cIdent(types.TypeString(t, func(p *types.Package) string { return p.Name() }))
 }
 
 func isRune(t types.Type) bool {
@@ -450,7 +805,15 @@ func (g *gen) handle(t types.Type, gt string, nullable bool) *conv {
 		c.deref = true
 		c.addrOf = true
 	}
-	if obj := named.Obj(); obj.Pkg() != nil && obj.Exported() {
+	if cls, ok := g.instClass[types.TypeString(named, nil)]; ok {
+		d := g.instPkg[types.TypeString(named, nil)]
+		if d == g.cur.dovy {
+			c.class = cls
+		} else {
+			c.class = d + "." + cls
+			g.dovyUses[d] = true
+		}
+	} else if obj := named.Obj(); obj.Pkg() != nil && obj.Exported() {
 		if d, ok := g.bound[obj.Pkg().Path()]; ok && named.TypeParams().Len() == 0 {
 			if d == g.cur.dovy {
 				c.class = obj.Name()
@@ -477,19 +840,22 @@ func optional(t string, nullable bool) string {
 // How a parameter of type `t` crosses: as `conv` does, except that a
 // []byte is `inout Bytes`, a func is a Dovy function and a directional
 // channel a Dovy channel.
-func (g *gen) paramConv(t types.Type, variadic bool) (*conv, string) {
+func (g *gen) paramConv(t types.Type, variadic bool, use func() int) (*conv, string) {
 	if !variadic {
 		if c := g.funcConv(t); c != nil {
 			return c, ""
 		}
-		if ch, ok := t.Underlying().(*types.Chan); ok && ch.Dir() != types.SendRecv {
-			if c := g.chanConv(t, ch, ch.Dir() == types.SendOnly); c != nil {
-				return c, ""
+		if ch, ok := t.Underlying().(*types.Chan); ok {
+			goSends, known := direction(ch, use, types.SendOnly)
+			if known {
+				if c := g.chanConv(t, ch, goSends); c != nil {
+					return c, ""
+				}
 			}
 		}
 	}
 	c, why := g.conv(t)
-	if why == "" && c.k == kBytes && !variadic {
+	if why == "" && c.k == kBytes && !variadic && use()&uWrite != 0 {
 		cp := *c
 		cp.inout = true
 		return &cp, ""
@@ -497,12 +863,39 @@ func (g *gen) paramConv(t types.Type, variadic bool) (*conv, string) {
 	return c, why
 }
 
+// Whether Go sends on the channel `ch`, and whether that is known: from
+// its direction, or for a bidirectional one from what Go's source does
+// with it (`goSide` is the direction in which Go sends).
+func direction(ch *types.Chan, use func() int, goSide types.ChanDir) (bool, bool) {
+	if ch.Dir() != types.SendRecv {
+		return ch.Dir() == goSide, true
+	}
+	u := use()
+	switch {
+	case u&uSend != 0 && u&uRecv == 0:
+		return true, true
+	case u&uRecv != 0 && u&uSend == 0:
+		return false, true
+	}
+	return false, false
+}
+
 // How a result of type `t` crosses: as `conv` does, except that a
 // directional channel is a Dovy channel.
-func (g *gen) resultConv(t types.Type) (*conv, string) {
-	if ch, ok := t.Underlying().(*types.Chan); ok && ch.Dir() != types.SendRecv {
-		if c := g.chanConv(t, ch, ch.Dir() == types.RecvOnly); c != nil {
-			return c, ""
+func (g *gen) resultConv(t types.Type, use func() int) (*conv, string) {
+	if c := g.funcConv(t); c != nil {
+		r := *c
+		r.k = kGoFunc
+		r.nullable = false
+		r.dovy = c.fdovy
+		r.invoker = g.invoker(&r)
+		return &r, ""
+	}
+	if ch, ok := t.Underlying().(*types.Chan); ok {
+		if goSends, known := direction(ch, use, types.RecvOnly); known {
+			if c := g.chanConv(t, ch, goSends); c != nil {
+				return c, ""
+			}
 		}
 	}
 	return g.conv(t)
@@ -514,19 +907,30 @@ func simple(c *conv) bool {
 	return c != nil && (c.k == kScalar || c.k == kString || c.k == kBytes || c.k == kHandle)
 }
 
+// What may cross into and out of a Dovy function Go calls: what is simple,
+// and lists and maps of it.
+func callable(c *conv) bool {
+	return simple(c) || c != nil && (c.k == kList || c.k == kHandles || c.k == kMap)
+}
+
 // A Go func type as a Dovy function type, or nil when it does not cross:
-// a generic or variadic one, or one whose parameters or results are not
-// simple. The Dovy function is `shared`: Go may call it from any goroutine.
+// a generic one, or one whose parameters or results are not callable. A
+// variadic parameter is a list. The Dovy function is `shared`: Go may call
+// it from any goroutine.
 func (g *gen) funcConv(t types.Type) *conv {
 	sig, ok := t.Underlying().(*types.Signature)
-	if !ok || sig.TypeParams().Len() > 0 || sig.Variadic() {
+	if !ok || sig.TypeParams().Len() > 0 {
 		return nil
 	}
 	c := &conv{k: kFunc, gotype: g.goType(t)}
+	if sig.Variadic() {
+		last := sig.Params().At(sig.Params().Len() - 1).Type().(*types.Slice)
+		c.fvariadic = g.goType(last.Elem())
+	}
 	var ps []string
 	for i := 0; i < sig.Params().Len(); i++ {
 		pc, why := g.conv(sig.Params().At(i).Type())
-		if why != "" || !simple(pc) {
+		if why != "" || !callable(pc) {
 			return nil
 		}
 		c.fparams = append(c.fparams, pc)
@@ -540,7 +944,7 @@ func (g *gen) funcConv(t types.Type) *conv {
 			continue
 		}
 		rc, why := g.conv(rt)
-		if why != "" || !simple(rc) {
+		if why != "" || !callable(rc) {
 			return nil
 		}
 		c.fresults = append(c.fresults, rc)
@@ -563,12 +967,35 @@ func (g *gen) funcConv(t types.Type) *conv {
 	if c.ferr {
 		ret = "Result<" + ret + ", golang.GoError>"
 	}
-	c.dovy = "shared (" + strings.Join(ps, ", ") + ") -> " + ret
+	// Go may get nil for a func, which a parameter's `null` is.
+	c.fdovy = "shared (" + strings.Join(ps, ", ") + ") -> " + ret
+	c.dovy = "(" + c.fdovy + ")?"
+	c.nullable = true
 	return c
 }
 
-// A directional channel as a Dovy `Channel<T>`, or nil when its elements
-// cannot be shared between fibers: numbers, Bool, Char, String, Bytes and
+// The Dovy function that calls a Go func of `c`'s type held by a handle:
+// `goInvokeN(handle, args...)`, one per func type of the package.
+func (g *gen) invoker(c *conv) string {
+	if name, ok := g.invokerOf[c.gotype]; ok {
+		return name
+	}
+	if g.invokerOf == nil {
+		g.invokerOf = map[string]string{}
+	}
+	name := fmt.Sprintf("goInvoke%d", len(g.invokers))
+	g.invokerOf[c.gotype] = name
+	f := &fn{dovy: name, recv: &conv{k: kHandle, held: c.gotype}, results: c.fresults, err: c.ferr, field: "invoke"}
+	for i, p := range c.fparams {
+		f.params = append(f.params, param{name: fmt.Sprintf("x%d", i), c: p, slice: c.fvariadic != "" && i == len(c.fparams)-1})
+	}
+	f.doc = "Calls the Go `" + c.gotype + "` held by the handle `self_`."
+	g.invokers = append(g.invokers, f)
+	return name
+}
+
+// A channel as a Dovy `Channel<T>`, or nil when its elements cannot be
+// shared between fibers: numbers, Bool, Char, String, Bytes, handles and
 // struct{} (Unit) can.
 func (g *gen) chanConv(t types.Type, ch *types.Chan, goSends bool) *conv {
 	var e *conv
@@ -576,8 +1003,16 @@ func (g *gen) chanConv(t types.Type, ch *types.Chan, goSends bool) *conv {
 		e = &conv{k: kUnit, gotype: g.goType(ch.Elem()), dovy: "Unit"}
 	} else {
 		ec, why := g.conv(ch.Elem())
-		if why != "" || !(ec.k == kScalar || ec.k == kString || ec.k == kBytes) {
+		if why != "" || !simple(ec) {
 			return nil
+		}
+		if ec.k == kHandle && ec.nullable {
+			// `receive()` gives null for a closed channel, so elements
+			// are never null: a Go nil is a value whose use fails.
+			cp := *ec
+			cp.nullable = false
+			cp.dovy = cp.class
+			ec = &cp
 		}
 		e = ec
 	}
@@ -611,6 +1046,8 @@ func (g *gen) generate(index int, t *target) (string, string) {
 	g.goImport = map[string]string{}
 	g.dovyUses = map[string]bool{}
 	g.unbound = nil
+	g.invokers = nil
+	g.invokerOf = nil
 	scope := t.pkg.Scope()
 	names := scope.Names()
 	sort.Strings(names)
@@ -633,6 +1070,49 @@ func (g *gen) generate(index int, t *target) (string, string) {
 		members   []*fn
 	}
 	var classes []*class
+	// The class of a named type: `name` in Dovy, `goName` in Go's docs.
+	buildClass := func(named *types.Named, name, goName string) *class {
+		recv := g.handle(named, g.goType(named), false)
+		_, iface := named.Underlying().(*types.Interface)
+		cl := &class{name: name, doc: t.docs[goName], iface: iface}
+		var ms *types.MethodSet
+		if iface {
+			ms = types.NewMethodSet(named)
+		} else {
+			ms = types.NewMethodSet(types.NewPointer(named))
+		}
+		for i := 0; i < ms.Len(); i++ {
+			m := ms.At(i).Obj().(*types.Func)
+			if !m.Exported() {
+				continue
+			}
+			if f, why := g.function(m, recv, g.memberName(m.Name())); why != "" {
+				g.unbound = append(g.unbound, [2]string{name + "." + m.Name(), why})
+			} else {
+				f.doc = t.docs[goName+"."+m.Name()]
+				cl.members = append(cl.members, f)
+			}
+		}
+		if st, ok := named.Underlying().(*types.Struct); ok {
+			cl.members = append(cl.members, &fn{dovy: "zero", static: true, doc: "The zero value of `" + t.pkg.Name() + "." + goName + "`.", recv: recv, field: "zero"})
+			for i := 0; i < st.NumFields(); i++ {
+				fl := st.Field(i)
+				if !fl.Exported() || fl.Embedded() {
+					continue
+				}
+				c, why := g.conv(fl.Type())
+				if why != "" {
+					g.unbound = append(g.unbound, [2]string{name + "." + fl.Name(), why})
+					continue
+				}
+				d := t.docs[goName+"."+fl.Name()]
+				cl.members = append(cl.members,
+					&fn{goName: fl.Name(), dovy: g.memberName(fl.Name()), doc: d, recv: recv, results: []*conv{c}, field: "get"},
+					&fn{goName: fl.Name(), dovy: "set" + fl.Name(), doc: "Set `" + fl.Name() + "`.", recv: recv, params: []param{{name: "value", c: c}}, field: "set"})
+			}
+		}
+		return cl
+	}
 	for _, name := range names {
 		obj := scope.Lookup(name)
 		if !obj.Exported() {
@@ -673,7 +1153,7 @@ func (g *gen) generate(index int, t *target) (string, string) {
 				continue
 			}
 			if named.TypeParams().Len() > 0 {
-				g.unbound = append(g.unbound, [2]string{name, "a generic Go type"})
+				g.unbound = append(g.unbound, [2]string{name, "a generic Go type (bind an instance with `[go] instantiate`)"})
 				continue
 			}
 			if b, ok := named.Underlying().(*types.Basic); ok {
@@ -703,47 +1183,36 @@ func (g *gen) generate(index int, t *target) (string, string) {
 				}
 				continue
 			}
-			recv := g.handle(named, g.goType(named), false)
-			_, iface := named.Underlying().(*types.Interface)
-			cl := &class{name: name, doc: t.docs[name], iface: iface}
-			var ms *types.MethodSet
-			if iface {
-				ms = types.NewMethodSet(named)
-			} else {
-				ms = types.NewMethodSet(types.NewPointer(named))
-			}
-			for i := 0; i < ms.Len(); i++ {
-				m := ms.At(i).Obj().(*types.Func)
-				if !m.Exported() {
-					continue
-				}
-				if f, why := g.function(m, recv, g.memberName(m.Name())); why != "" {
-					g.unbound = append(g.unbound, [2]string{name + "." + m.Name(), why})
-				} else {
-					f.doc = t.docs[name+"."+m.Name()]
-					cl.members = append(cl.members, f)
-				}
-			}
-			if st, ok := named.Underlying().(*types.Struct); ok {
-				cl.members = append(cl.members, &fn{dovy: "zero", static: true, doc: "The zero value of `" + t.pkg.Name() + "." + name + "`.", recv: recv, field: "zero"})
-				for i := 0; i < st.NumFields(); i++ {
-					fl := st.Field(i)
-					if !fl.Exported() || fl.Embedded() {
-						continue
-					}
-					c, why := g.conv(fl.Type())
-					if why != "" {
-						g.unbound = append(g.unbound, [2]string{name + "." + fl.Name(), why})
-						continue
-					}
-					d := t.docs[name+"."+fl.Name()]
-					cl.members = append(cl.members,
-						&fn{goName: fl.Name(), dovy: g.memberName(fl.Name()), doc: d, recv: recv, results: []*conv{c}, field: "get"},
-						&fn{goName: fl.Name(), dovy: "set" + fl.Name(), doc: "Set `" + fl.Name() + "`.", recv: recv, params: []param{{name: "value", c: c}}, field: "set"})
-				}
-			}
-			classes = append(classes, cl)
+			classes = append(classes, buildClass(named, name, name))
 		}
+	}
+	// What `[go] instantiate` names.
+	for _, in := range t.insts {
+		if in.typ != nil {
+			cl := buildClass(in.typ, in.dovy, in.obj.Name())
+			cl.doc = strings.TrimSpace(cl.doc + "\n\n`" + types.TypeString(in.typ, func(p *types.Package) string { return p.Name() }) + "`, from `[go] instantiate`.")
+			classes = append(classes, cl)
+			continue
+		}
+		o := in.obj.(*types.Func)
+		sig, _ := types.Instantiate(nil, o.Type(), in.targs, false)
+		nf := types.NewFunc(o.Pos(), o.Pkg(), o.Name(), sig.(*types.Signature))
+		f, why := g.function(nf, nil, in.dovy)
+		if why != "" {
+			g.unbound = append(g.unbound, [2]string{in.dovy, why})
+			continue
+		}
+		var ts []string
+		for _, ta := range in.targs {
+			ts = append(ts, g.goType(ta))
+		}
+		f.goName = g.qual(t.pkg) + "." + o.Name() + "[" + strings.Join(ts, ", ") + "]"
+		var shown []string
+		for _, ta := range in.targs {
+			shown = append(shown, types.TypeString(ta, func(p *types.Package) string { return p.Name() }))
+		}
+		f.doc = strings.TrimSpace(t.docs[o.Name()] + "\n\n`" + o.Name() + "[" + strings.Join(shown, ", ") + "]`, from `[go] instantiate`.")
+		funcs = append(funcs, f)
 	}
 
 	// The Go side.
@@ -767,6 +1236,9 @@ func (g *gen) generate(index int, t *target) (string, string) {
 	for _, f := range funcs {
 		emit(f, "")
 	}
+	for _, f := range g.invokers {
+		emit(f, "")
+	}
 	var classText []string
 	for _, cl := range classes {
 		dovyBody.Reset()
@@ -775,7 +1247,7 @@ func (g *gen) generate(index int, t *target) (string, string) {
 		}
 		var b strings.Builder
 		b.WriteString(g.docComment(cl.doc, ""))
-		fmt.Fprintf(&b, "pub class %s(handle: Int) : GoValue(handle) {\n", cl.name)
+		fmt.Fprintf(&b, "pub shared class %s(handle: Int) : GoValue(handle) {\n", cl.name)
 		fmt.Fprintf(&b, "    override fun show(): String = golang.showOf(handle)\n")
 		b.WriteString(dovyBody.String())
 		b.WriteString("}\n")
@@ -784,7 +1256,7 @@ func (g *gen) generate(index int, t *target) (string, string) {
 	funcText := ""
 	{
 		dovyBody.Reset()
-		for _, f := range funcs {
+		for _, f := range append(append([]*fn{}, funcs...), g.invokers...) {
 			g.emitDovyBody(&dovyBody, f, g.symbolOf[f], "")
 		}
 		funcText = dovyBody.String()
@@ -880,8 +1352,8 @@ func init() {
 // A function or method, or why it cannot be bound.
 func (g *gen) function(o *types.Func, recv *conv, dovyName string) (*fn, string) {
 	sig := o.Type().(*types.Signature)
-	if sig.TypeParams().Len() > 0 || (sig.Recv() != nil && sig.RecvTypeParams().Len() > 0) {
-		return nil, "a generic Go function"
+	if sig.TypeParams().Len() > 0 || (sig.Recv() != nil && sig.RecvTypeParams().Len() > 0 && (recv == nil || !strings.Contains(recv.held, "["))) {
+		return nil, "a generic Go function (bind an instance with `[go] instantiate`)"
 	}
 	f := &fn{goName: o.Name(), dovy: dovyName, doc: g.cur.docs[o.Name()], recv: recv}
 	if recv == nil {
@@ -897,7 +1369,8 @@ func (g *gen) function(o *types.Func, recv *conv, dovyName string) (*fn, string)
 			f.params = append(f.params, param{ctx: true})
 			continue
 		}
-		c, why := g.paramConv(pt, variadic)
+		i := i
+		c, why := g.paramConv(pt, variadic, func() int { return g.paramUse(o, i) })
 		if why != "" {
 			return nil, "parameter `" + v.Name() + "`: " + why
 		}
@@ -921,7 +1394,8 @@ func (g *gen) function(o *types.Func, recv *conv, dovyName string) (*fn, string)
 			f.err = true
 			continue
 		}
-		c, why := g.resultConv(rt)
+		i := i
+		c, why := g.resultConv(rt, func() int { return g.resultUse(o, i) })
 		if why != "" {
 			return nil, "result: " + why
 		}
@@ -933,6 +1407,48 @@ func (g *gen) function(o *types.Func, recv *conv, dovyName string) (*fn, string)
 	return f, ""
 }
 
+// The key of a function in its package's source: `F`, or `T.M`.
+func srcKey(o *types.Func) (string, bool) {
+	sig := o.Type().(*types.Signature)
+	if sig.Recv() == nil {
+		return o.Name(), true
+	}
+	rt := sig.Recv().Type()
+	if p, ok := rt.(*types.Pointer); ok {
+		rt = p.Elem()
+	}
+	n, ok := types.Unalias(rt).(*types.Named)
+	if !ok {
+		return "", false
+	}
+	if _, iface := n.Underlying().(*types.Interface); iface {
+		return "", false
+	}
+	return n.Obj().Name() + "." + o.Name(), true
+}
+
+// What the Go function `o` does with its parameter `i`.
+func (g *gen) paramUse(o *types.Func, i int) int {
+	if (o.Name() == "Write" || o.Name() == "WriteAt") && i == 0 && o.Type().(*types.Signature).Recv() != nil {
+		// io.Writer: "Write must not modify the slice data, even temporarily".
+		return 0
+	}
+	key, ok := srcKey(o)
+	if !ok || o.Pkg() == nil {
+		return uAll
+	}
+	return g.an.paramUse(o.Pkg().Path(), key, i) &^ uRet
+}
+
+// What the Go function `o` does with the channel it returns as result `i`.
+func (g *gen) resultUse(o *types.Func, i int) int {
+	key, ok := srcKey(o)
+	if !ok || o.Pkg() == nil {
+		return uAll
+	}
+	return g.an.resultUse(o.Pkg().Path(), key, i)
+}
+
 func isError(t types.Type) bool {
 	n, ok := t.(*types.Named)
 	return ok && n.Obj().Pkg() == nil && n.Obj().Name() == "error"
@@ -941,6 +1457,488 @@ func isError(t types.Type) bool {
 func isContext(t types.Type) bool {
 	n, ok := types.Unalias(t).(*types.Named)
 	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "context" && n.Obj().Name() == "Context"
+}
+
+// ------------------------------------------------------------ uses
+
+// What a Go function does with a parameter, read from its source: whether
+// it may write the elements of a []byte, send on or receive from a
+// channel, or return it (or a value holding it). A use the analysis does
+// not follow counts as all of them, so that a []byte stays `inout` and a
+// channel used both ways stays unbound.
+const (
+	uWrite = 1 << iota
+	uSend
+	uRecv
+	uRet
+	uAll = uWrite | uSend | uRecv | uRet
+)
+
+type srcPkg struct {
+	path      string
+	funcs     map[string]*srcFunc // "F", or "T.M" for a method
+	typeNames map[string]bool
+}
+
+type srcFunc struct {
+	pkg      *srcPkg
+	decl     *ast.FuncDecl
+	imports  map[string]string // the names of its file's imports
+	params   []string          // flattened; "" when unnamed
+	results  []string          // the names of named results
+	nresults int
+	variadic bool
+	use      []int // what it does with each parameter, so far
+}
+
+type analysis struct {
+	listed map[string]*listed
+	fset   *token.FileSet
+	pkgs   map[string]*srcPkg
+	funcs  []*srcFunc // every function reached, in order
+}
+
+func newAnalysis(listed map[string]*listed) *analysis {
+	return &analysis{listed: listed, fset: token.NewFileSet(), pkgs: map[string]*srcPkg{}}
+}
+
+// The parsed source of the package `path`, or nil.
+func (a *analysis) pkg(path string) *srcPkg {
+	if p, ok := a.pkgs[path]; ok {
+		return p
+	}
+	a.pkgs[path] = nil
+	l := a.listed[path]
+	if l == nil {
+		return nil
+	}
+	p := &srcPkg{path: path, funcs: map[string]*srcFunc{}, typeNames: map[string]bool{}}
+	for _, name := range l.GoFiles {
+		file, err := parser.ParseFile(a.fset, filepath.Join(l.Dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		imports := map[string]string{}
+		for _, im := range file.Imports {
+			ip, _ := strconv.Unquote(im.Path.Value)
+			n := ""
+			if im.Name != nil {
+				n = im.Name.Name
+			} else if d := a.listed[ip]; d != nil && d.Name != "" {
+				n = d.Name
+			} else {
+				n = ip[strings.LastIndex(ip, "/")+1:]
+			}
+			imports[n] = ip
+		}
+		for _, d := range file.Decls {
+			switch d := d.(type) {
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					if ts, ok := s.(*ast.TypeSpec); ok {
+						p.typeNames[ts.Name.Name] = true
+					}
+				}
+			case *ast.FuncDecl:
+				key := d.Name.Name
+				if d.Recv != nil && len(d.Recv.List) == 1 {
+					key = recvName(d.Recv.List[0].Type) + "." + key
+				}
+				f := &srcFunc{pkg: p, decl: d, imports: imports}
+				for _, field := range d.Type.Params.List {
+					if _, ok := field.Type.(*ast.Ellipsis); ok {
+						f.variadic = true
+					}
+					if len(field.Names) == 0 {
+						f.params = append(f.params, "")
+					}
+					for _, n := range field.Names {
+						f.params = append(f.params, n.Name)
+					}
+				}
+				if d.Type.Results != nil {
+					for _, field := range d.Type.Results.List {
+						if len(field.Names) == 0 {
+							f.nresults++
+						}
+						for _, n := range field.Names {
+							f.results = append(f.results, n.Name)
+							f.nresults++
+						}
+					}
+				}
+				p.funcs[key] = f
+			}
+		}
+	}
+	a.pkgs[path] = p
+	return p
+}
+
+func recvName(e ast.Expr) string {
+	switch t := e.(type) {
+	case *ast.StarExpr:
+		return recvName(t.X)
+	case *ast.IndexExpr:
+		return recvName(t.X)
+	case *ast.IndexListExpr:
+		return recvName(t.X)
+	case *ast.Ident:
+		return t.Name
+	}
+	return ""
+}
+
+// What the function `key` of package `path` does with parameter `i`,
+// after following every function it calls.
+func (a *analysis) paramUse(path, key string, i int) int {
+	p := a.pkg(path)
+	if p == nil || p.funcs[key] == nil {
+		return uAll
+	}
+	f := p.funcs[key]
+	a.reach(f)
+	a.solve()
+	if i >= len(f.use) {
+		return uAll
+	}
+	return f.use[i]
+}
+
+// What Go does, in the function `key`, with the channel it returns as
+// result `i`: the uses of the local it returns, or uAll.
+func (a *analysis) resultUse(path, key string, i int) int {
+	p := a.pkg(path)
+	if p == nil || p.funcs[key] == nil || p.funcs[key].decl.Body == nil {
+		return uAll
+	}
+	f := p.funcs[key]
+	a.reach(f)
+	a.solve()
+	names := map[string]bool{}
+	unknown := false
+	var visit func(n ast.Node) bool
+	visit = func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			switch {
+			case len(n.Results) == 0 && i < len(f.results):
+				names[f.results[i]] = true
+			case len(n.Results) == f.nresults && i < len(n.Results):
+				if id, ok := unparen(n.Results[i]).(*ast.Ident); ok && id.Name != "nil" {
+					names[id.Name] = true
+				} else {
+					unknown = true
+				}
+			default:
+				unknown = true
+			}
+		}
+		return true
+	}
+	ast.Inspect(f.decl.Body, visit)
+	if unknown || len(names) == 0 {
+		return uAll
+	}
+	return a.uses(f, names, true)
+}
+
+func (a *analysis) reach(f *srcFunc) {
+	if f.use == nil {
+		f.use = make([]int, len(f.params))
+		a.funcs = append(a.funcs, f)
+	}
+}
+
+// Computes what every reached function does with its parameters, from
+// "nothing" up until nothing changes: a function's uses only grow with
+// those of the functions it calls.
+func (a *analysis) solve() {
+	for changed := true; changed; {
+		changed = false
+		for k := 0; k < len(a.funcs); k++ {
+			f := a.funcs[k]
+			for i, name := range f.params {
+				u := 0
+				switch {
+				case f.decl.Body == nil:
+					// Assembly: only internal/bytealg's is known to read.
+					if f.pkg.path != "internal/bytealg" {
+						u = uAll
+					}
+				case name != "" && name != "_":
+					u = a.uses(f, map[string]bool{name: true}, false)
+				}
+				if u|f.use[i] != f.use[i] {
+					f.use[i] |= u
+					changed = true
+				}
+			}
+		}
+	}
+}
+
+func unparen(e ast.Expr) ast.Expr {
+	for {
+		p, ok := e.(*ast.ParenExpr)
+		if !ok {
+			return e
+		}
+		e = p.X
+	}
+}
+
+// What the body of `f` does with the values of the locals `names`, and of
+// the locals they are assigned to. Names are matched as written, so a
+// local that hides one adds its own uses: more than the truth, never less.
+// With `result`, returning them is not a use.
+func (a *analysis) uses(f *srcFunc, names map[string]bool, result bool) int {
+	aliases := map[string]bool{}
+	for n := range names {
+		aliases[n] = true
+	}
+	for {
+		before := len(aliases)
+		u := 0
+		var stack []ast.Node
+		ast.Inspect(f.decl.Body, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+				return true
+			}
+			stack = append(stack, n)
+			if id, ok := n.(*ast.Ident); ok && aliases[id.Name] && len(stack) > 1 {
+				switch p := stack[len(stack)-2].(type) {
+				case *ast.SelectorExpr:
+					if p.Sel == id {
+						return true
+					}
+				case *ast.Field, *ast.LabeledStmt, *ast.BranchStmt:
+					return true
+				case *ast.KeyValueExpr:
+					if p.Key == id {
+						return true // a struct field's name
+					}
+				}
+				u |= a.use(f, stack, len(stack)-1, aliases, result)
+			}
+			return true
+		})
+		if len(aliases) == before || u&uAll == uAll {
+			return u
+		}
+	}
+}
+
+// What is done with the value of stack[i], a value holding the parameter.
+func (a *analysis) use(f *srcFunc, stack []ast.Node, i int, aliases map[string]bool, result bool) int {
+	if i == 0 {
+		return 0
+	}
+	n := stack[i]
+	switch p := stack[i-1].(type) {
+	case *ast.ParenExpr:
+		return a.use(f, stack, i-1, aliases, result)
+	case *ast.SliceExpr:
+		if p.X == n {
+			return a.use(f, stack, i-1, aliases, result)
+		}
+		return 0
+	case *ast.IndexExpr:
+		if p.X != n {
+			return 0
+		}
+		// An element: written when assigned to, or its address taken.
+		if i >= 2 {
+			switch q := stack[i-2].(type) {
+			case *ast.AssignStmt:
+				for _, l := range q.Lhs {
+					if l == p {
+						return uWrite
+					}
+				}
+			case *ast.IncDecStmt:
+				return uWrite
+			case *ast.UnaryExpr:
+				if q.Op == token.AND {
+					return uWrite
+				}
+			case *ast.RangeStmt:
+				if q.Key == p || q.Value == p {
+					return uWrite
+				}
+			}
+		}
+		return 0
+	case *ast.UnaryExpr:
+		switch p.Op {
+		case token.ARROW:
+			return uRecv
+		case token.AND:
+			if _, ok := n.(*ast.CompositeLit); ok {
+				return a.use(f, stack, i-1, aliases, result)
+			}
+			return uAll
+		}
+		return 0
+	case *ast.SendStmt:
+		if p.Chan == n {
+			return uSend
+		}
+		return uAll
+	case *ast.RangeStmt:
+		if p.X == n {
+			return uRecv
+		}
+		return 0
+	case *ast.BinaryExpr:
+		return 0
+	case *ast.ExprStmt, *ast.IncDecStmt:
+		return 0
+	case *ast.AssignStmt:
+		for _, l := range p.Lhs {
+			if l == n {
+				return 0
+			}
+		}
+		if len(p.Lhs) == len(p.Rhs) {
+			for k, r := range p.Rhs {
+				if r == n {
+					if id, ok := p.Lhs[k].(*ast.Ident); ok {
+						if id.Name != "_" {
+							aliases[id.Name] = true
+						}
+						return 0
+					}
+				}
+			}
+		}
+		return uAll
+	case *ast.ValueSpec:
+		for _, nm := range p.Names {
+			if nm == n {
+				return 0
+			}
+		}
+		if len(p.Names) == len(p.Values) {
+			for k, v := range p.Values {
+				if v == n {
+					if p.Names[k].Name != "_" {
+						aliases[p.Names[k].Name] = true
+					}
+					return 0
+				}
+			}
+		}
+		return uAll
+	case *ast.ReturnStmt:
+		if result {
+			return 0
+		}
+		return uRet
+	case *ast.CompositeLit:
+		// A value holding it: what is done with that value.
+		return a.use(f, stack, i-1, aliases, result)
+	case *ast.KeyValueExpr:
+		if p.Value == n && i >= 2 {
+			return a.use(f, stack, i-2, aliases, result)
+		}
+		return uAll
+	case *ast.CallExpr:
+		return a.call(f, p, n, stack, i-1, aliases, result)
+	}
+	return uAll
+}
+
+// What the call `c`, at stack[i], does with its argument `n`.
+func (a *analysis) call(f *srcFunc, c *ast.CallExpr, n ast.Node, stack []ast.Node, i int, aliases map[string]bool, result bool) int {
+	arg := -1
+	for k, x := range c.Args {
+		if x == n {
+			arg = k
+		}
+	}
+	if arg < 0 {
+		return uAll
+	}
+	alias := func() int { return a.use(f, stack, i, aliases, result) }
+	fun := unparen(c.Fun)
+	if ix, ok := fun.(*ast.IndexExpr); ok {
+		fun = ix.X // an instantiation: F[T](x)
+	} else if ix, ok := fun.(*ast.IndexListExpr); ok {
+		fun = ix.X
+	}
+	var callee *srcFunc
+	switch fn := fun.(type) {
+	case *ast.Ident:
+		switch fn.Name {
+		case "len", "cap", "string", "print", "println", "min", "max":
+			return 0
+		case "copy":
+			if arg == 0 {
+				return uWrite
+			}
+			return 0
+		case "append":
+			if arg == 0 {
+				return uWrite | alias()
+			}
+			if c.Ellipsis.IsValid() && arg == len(c.Args)-1 {
+				return 0
+			}
+			return uAll
+		case "close":
+			return uSend
+		case "clear":
+			return uWrite
+		}
+		if f.pkg.typeNames[fn.Name] {
+			return alias() // a conversion
+		}
+		callee = f.pkg.funcs[fn.Name]
+	case *ast.SelectorExpr:
+		if x, ok := fn.X.(*ast.Ident); ok {
+			if path, ok := f.imports[x.Name]; ok {
+				if p := a.pkg(path); p != nil {
+					if p.typeNames[fn.Sel.Name] {
+						return alias()
+					}
+					callee = p.funcs[fn.Sel.Name]
+				}
+				break
+			}
+		}
+		// io.Writer: "Write must not modify the slice data, even
+		// temporarily"; io.WriterAt says the same.
+		if (fn.Sel.Name == "Write" || fn.Sel.Name == "WriteAt") && arg == 0 {
+			return 0
+		}
+		return uAll
+	case *ast.ArrayType:
+		return alias() // a conversion: []byte(x)
+	default:
+		return uAll
+	}
+	if callee == nil {
+		return uAll
+	}
+	a.reach(callee)
+	k := arg
+	if callee.variadic && k >= len(callee.params)-1 {
+		if !c.Ellipsis.IsValid() || k != len(callee.params)-1 {
+			return uAll
+		}
+	}
+	if k >= len(callee.use) {
+		return uAll
+	}
+	u := callee.use[k]
+	if u&uRet != 0 {
+		u = u&^uRet | alias()
+	}
+	return u
 }
 
 // ------------------------------------------------------------ the Go side
@@ -976,7 +1974,8 @@ func (g *gen) goParam(p param) (string, string, string) {
 		return fmt.Sprintf("\tb_%s := %s(dovyBytes(%s_p, %s_n))\n", n, p.c.gotype, n, n), "b_" + n,
 			fmt.Sprintf("\tdovyBytesBack(%s_p, %s_n, b_%s)\n", n, n, n)
 	case p.c.k == kFunc:
-		return fmt.Sprintf("\tf_%s := %s\n", n, goFunc(p.c, "int64("+n+")")), "f_" + n, ""
+		// Dovy's null is Go's nil.
+		return fmt.Sprintf("\tvar f_%s %s\n\tif %s != 0 {\n\t\tf_%s = %s\n\t}\n", n, p.c.gotype, n, n, goFunc(p.c, "int64("+n+")")), "f_" + n, ""
 	case p.c.k == kChan && p.c.goSends:
 		return fmt.Sprintf("\tc_%s := make(%s, int(%s_cap))\n\tdovyPumpIn(c_%s, int64(%s), %d, %s)\n", n, chanOf(p.c), n, n, n, max(1, slots(p.c.elem)), chanPut(p.c.elem)),
 			"c_" + n, ""
@@ -1010,7 +2009,11 @@ func goFunc(c *conv, id string) string {
 	var b strings.Builder
 	var ps, rs []string
 	for i, p := range c.fparams {
-		ps = append(ps, fmt.Sprintf("x%d %s", i, p.gotype))
+		if c.fvariadic != "" && i == len(c.fparams)-1 {
+			ps = append(ps, fmt.Sprintf("x%d ...%s", i, c.fvariadic))
+		} else {
+			ps = append(ps, fmt.Sprintf("x%d %s", i, p.gotype))
+		}
 	}
 	for i, r := range c.fresults {
 		rs = append(rs, fmt.Sprintf("o%d %s", i, r.gotype))
@@ -1065,11 +2068,32 @@ func goTake(c *conv, sv string, i int) string {
 		return fmt.Sprintf("%s(dovyTakeBytes(%s, %d))", c.gotype, sv, i)
 	case kUnit:
 		return c.gotype + "{}"
+	case kList:
+		switch {
+		case c.elem.k == kString:
+			return fmt.Sprintf("dovyTakeStrings[%s](%s, %d)", c.elem.gotype, sv, i)
+		case c.elem.isBool:
+			return fmt.Sprintf("%s(dovyTakeList(%s, %d, func(p *C.int64_t, n C.int64_t) []%s { return dovyBools[%s](p, n) }))", c.gotype, sv, i, c.elem.gotype, c.elem.gotype)
+		}
+		return fmt.Sprintf("%s(dovyTakeList(%s, %d, dovyScalars[%s]))", c.gotype, sv, i, c.elem.gotype)
+	case kHandles:
+		return fmt.Sprintf("%s(dovyTakeList(%s, %d, func(p *C.int64_t, n C.int64_t) []%s { return dovyHandleList[%s](p, n, func(h int64) %s { return %s }) }))",
+			c.gotype, sv, i, c.elem.gotype, c.elem.gotype, c.elem.gotype, goTakeHandle(c.elem, "h"))
+	case kMap:
+		return fmt.Sprintf("dovyTakeMap[%s](%s, %d, %s, %s)", c.gotype, sv, i, slotReader(c.key), slotReader(c.elem))
 	}
 	if c.deref {
 		return fmt.Sprintf("*dovyTake[%s](%s[%d], false)", c.held, sv, i)
 	}
 	return fmt.Sprintf("dovyTake[%s](%s[%d], true)", c.held, sv, i)
+}
+
+// A Go expression taking the handle `h` of a value of `c` that Dovy made.
+func goTakeHandle(c *conv, h string) string {
+	if c.deref {
+		return fmt.Sprintf("*dovyTake[%s](%s, false)", c.held, h)
+	}
+	return fmt.Sprintf("dovyTake[%s](%s, true)", c.held, h)
 }
 
 // A Go expression for the value of `c` read from C parameters named `n`.
@@ -1241,6 +2265,8 @@ func (g *gen) emitGo(b *strings.Builder, sym string, f *fn) {
 			recv = "dovyGet[" + f.recv.held + "](int64(self), false)"
 		}
 		switch f.field {
+		case "invoke":
+			call = recv + "(" + strings.Join(args, ", ") + ")"
 		case "get":
 			call = recv + "." + f.goName
 		case "set":
@@ -1443,6 +2469,18 @@ func dovyOutSlots(c *conv, v string, i int, ind string) string {
 		fmt.Fprintf(&b, "%s    }\n%s    golang.freeSlots(%sK)\n%s    golang.freeSlots(%sV)\n%s}\n", ind, ind, v, ind, v, ind)
 		return b.String()
 	}
+	if c.k == kGoFunc {
+		// The handle is released when the last copy of the function goes.
+		var xs []string
+		for j := range c.fparams {
+			xs = append(xs, fmt.Sprintf("goX%d", j))
+		}
+		head := ""
+		if len(xs) > 0 {
+			head = strings.Join(xs, ", ") + " -> "
+		}
+		return fmt.Sprintf("%slet %sR = GoValue(goSlots.offset(%d).read())\n%slet %s: %s = { %s%s(%s) }\n", ind, v, i, ind, v, c.dovy, head, c.invoker, strings.Join(append([]string{v + "R.handle"}, xs...), ", "))
+	}
 	if c.nullable {
 		return fmt.Sprintf("%slet %sH = goSlots.offset(%d).read()\n%slet %s: %s = if %sH == 0 { null } else { %s(%sH) }\n", ind, v, i, ind, v, c.dovy, v, c.class, v)
 	}
@@ -1538,8 +2576,63 @@ func dovyPut(c *conv, sv string, i int, v, ind string) string {
 		return fmt.Sprintf("%sgolang.putBytes(%s, %d, %s)\n", ind, sv, i, v)
 	case kUnit:
 		return fmt.Sprintf("%s_ = %s\n", ind, v)
+	case kList, kHandles:
+		// Slots Go takes, and frees with what they hold.
+		per := 1
+		if c.elem.k == kString {
+			per = 2
+		}
+		l := fmt.Sprintf("goL%d", i)
+		var b strings.Builder
+		fmt.Fprintf(&b, "%slet %s = golang.slots(%d * %s.count + 1)\n", ind, l, per, v)
+		fmt.Fprintf(&b, "%sfor j in 0..<%s.count {\n", ind, v)
+		b.WriteString(elemPutAt(c.elem, l, v+"[j]", "j", ind+"    "))
+		fmt.Fprintf(&b, "%s}\n%s%s.offset(%d).cast<Ptr<i64>>().write(%s)\n%s%s.offset(%d).write(%s.count)\n", ind, ind, sv, i, l, ind, sv, i+1, v)
+		return b.String()
+	case kMap:
+		kp, vp := 1, 1
+		if c.key.k == kString {
+			kp = 2
+		}
+		if c.elem.k == kString {
+			vp = 2
+		}
+		k, vv, j := fmt.Sprintf("goK%d", i), fmt.Sprintf("goV%d", i), fmt.Sprintf("goJ%d", i)
+		var b strings.Builder
+		fmt.Fprintf(&b, "%slet %s = golang.slots(%d * %s.count + 1)\n", ind, k, kp, v)
+		fmt.Fprintf(&b, "%slet %s = golang.slots(%d * %s.count + 1)\n", ind, vv, vp, v)
+		fmt.Fprintf(&b, "%svar %s = 0\n%sfor (mk, mv) in %s {\n", ind, j, ind, v)
+		b.WriteString(elemPutAt(c.key, k, "mk", j, ind+"    "))
+		b.WriteString(elemPutAt(c.elem, vv, "mv", j, ind+"    "))
+		fmt.Fprintf(&b, "%s    %s += 1\n%s}\n", ind, j, ind)
+		fmt.Fprintf(&b, "%s%s.offset(%d).cast<Ptr<i64>>().write(%s)\n%s%s.offset(%d).cast<Ptr<i64>>().write(%s)\n%s%s.offset(%d).write(%s.count)\n", ind, sv, i, k, ind, sv, i+1, vv, ind, sv, i+2, v)
+		return b.String()
 	}
-	return fmt.Sprintf("%s%s.offset(%d).write(golang.handleFor(%s))\n", ind, sv, i, v)
+	pre, e := handleFor(c, v, fmt.Sprintf("goH%d", i), ind)
+	return fmt.Sprintf("%s%s%s.offset(%d).write(%s)\n", pre, ind, sv, i, e)
+}
+
+// Dovy statements writing element `j` of slots `p` for Go to take: strings
+// in memory Go frees, handles Go owns.
+func elemPutAt(c *conv, p, v, j, ind string) string {
+	switch c.k {
+	case kString:
+		return fmt.Sprintf("%sgolang.putString(%s, 2 * %s, %s)\n", ind, p, j, v)
+	case kHandle:
+		pre, e := handleFor(c, v, "goH", ind)
+		return fmt.Sprintf("%s%s%s.offset(%s).write(%s)\n", pre, ind, p, j, e)
+	}
+	return elemWriteAt(c, p, v, j, ind)
+}
+
+// Dovy statements and an expression for a new handle to the value `v` of
+// `c`, Go's to take. A nullable class is narrowed through the local `h`
+// first: a `T?` is not a `GoValue?`.
+func handleFor(c *conv, v, h, ind string) (string, string) {
+	if c.nullable {
+		return fmt.Sprintf("%slet %s = %s\n", ind, h, v), fmt.Sprintf("if %s == null { 0 } else { golang.handleFor(%s) }", h, h)
+	}
+	return "", "golang.handleFor(" + v + ")"
 }
 
 // Dovy statements registering, as `id`, the function Go calls for the
@@ -1548,7 +2641,10 @@ func dovyPut(c *conv, sv string, i int, v, ind string) string {
 func dovyFuncAdapter(c *conv, f, id, ind string) string {
 	var b strings.Builder
 	in := ind + "    "
-	fmt.Fprintf(&b, "%slet %s = golang.register({ goOp, goArgs, goRet -> unsafe {\n", ind, id)
+	// Null is Go's nil: nothing is registered.
+	fmt.Fprintf(&b, "%slet %s = if %s == null { 0 } else {\n", ind, id, f)
+	fmt.Fprintf(&b, "%s    let goF: %s = %s\n", ind, c.fdovy, f)
+	fmt.Fprintf(&b, "%s    golang.register({ goOp, goArgs, goRet -> unsafe {\n", ind)
 	var args []string
 	slot := 0
 	for i, p := range c.fparams {
@@ -1557,7 +2653,7 @@ func dovyFuncAdapter(c *conv, f, id, ind string) string {
 		args = append(args, a)
 		slot += slots(p)
 	}
-	call := f + "(" + strings.Join(args, ", ") + ")"
+	call := "goF(" + strings.Join(args, ", ") + ")"
 	writes := func(ind2 string) string {
 		var w strings.Builder
 		slot := 0
@@ -1592,7 +2688,7 @@ func dovyFuncAdapter(c *conv, f, id, ind string) string {
 	default:
 		fmt.Fprintf(&b, "%slet goR = %s\n%s%s0\n", in, call, writes(in), in)
 	}
-	fmt.Fprintf(&b, "%s} })\n", ind)
+	fmt.Fprintf(&b, "%s    } })\n%s}\n", ind, ind)
 	return b.String()
 }
 
@@ -1666,15 +2762,21 @@ func (g *gen) emitDovyBody(b *strings.Builder, f *fn, sym, owner string) {
 	if f.field == "zero" {
 		ret = owner
 	}
-	static := ""
+	static := "pub "
 	if f.static {
-		static = "static "
+		static = "pub static "
 	}
-	fmt.Fprintf(b, "%spub %sfun %s(%s): %s = unsafe {\n", ind, static, f.dovy, strings.Join(ps, ", "), ret)
+	if f.field == "invoke" {
+		static = ""
+		ps = append([]string{"self_: Int"}, ps...)
+	}
+	fmt.Fprintf(b, "%s%sfun %s(%s): %s = unsafe {\n", ind, static, f.dovy, strings.Join(ps, ", "), ret)
 	in := ind + "    "
 	fmt.Fprintf(b, "%slet goSlots = golang.slots(%d)\n", in, resultSlots(f))
 	var args []string
-	if f.recv != nil && !f.static {
+	if f.field == "invoke" {
+		args = append(args, "self_")
+	} else if f.recv != nil && !f.static {
 		args = append(args, "handle")
 	}
 	var after strings.Builder
@@ -2131,6 +3233,61 @@ func dovyBools[T ~bool](p *C.int64_t, n C.int64_t) []T {
 	for i := range out {
 		out[i] = s[i] != 0
 	}
+	return out
+}
+
+// The list Dovy wrote at slots i (pointer, count) of s, read by read;
+// the slots are freed.
+func dovyTakeList[T any](s []int64, i int, read func(p *C.int64_t, n C.int64_t) []T) []T {
+	p := (*C.int64_t)(unsafe.Pointer(uintptr(s[i])))
+	out := read(p, C.int64_t(s[i+1]))
+	C.free(unsafe.Pointer(p))
+	s[i] = 0
+	return out
+}
+
+// The strings Dovy wrote at slots i of s, freed with their slots.
+func dovyTakeStrings[T ~string](s []int64, i int) []T {
+	p := (*C.int64_t)(unsafe.Pointer(uintptr(s[i])))
+	n := int(s[i+1])
+	var out []T
+	if p != nil {
+		a := unsafe.Slice((*int64)(unsafe.Pointer(p)), 2*n)
+		out = make([]T, n)
+		for j := range out {
+			out[j] = T(dovyTakeString(a, 2*j))
+		}
+		C.free(unsafe.Pointer(p))
+	}
+	s[i] = 0
+	return out
+}
+
+// The map Dovy wrote at slots i (keys, values, count) of s, freed with the
+// strings it holds.
+func dovyTakeMap[M ~map[K]V, K comparable, V any](s []int64, i int, key func([]int64, int) K, value func([]int64, int) V) M {
+	kp := (*C.int64_t)(unsafe.Pointer(uintptr(s[i])))
+	vp := (*C.int64_t)(unsafe.Pointer(uintptr(s[i+1])))
+	n := int(s[i+2])
+	out := dovyMap[M](kp, vp, C.int64_t(n), key, value)
+	var k0 K
+	var v0 V
+	for _, side := range []struct {
+		p    *C.int64_t
+		text bool
+	}{{kp, reflect.TypeOf(k0).Kind() == reflect.String}, {vp, reflect.TypeOf(&v0).Elem().Kind() == reflect.String}} {
+		if side.p == nil {
+			continue
+		}
+		if side.text {
+			a := unsafe.Slice((*int64)(unsafe.Pointer(side.p)), 2*n)
+			for j := 0; j < n; j++ {
+				C.free(unsafe.Pointer(uintptr(a[2*j])))
+			}
+		}
+		C.free(unsafe.Pointer(side.p))
+	}
+	s[i], s[i+1] = 0, 0
 	return out
 }
 

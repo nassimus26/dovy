@@ -299,8 +299,8 @@ fun main() {
     }
     print("$total sides")
 
-    var data = "hello, go".bytes()
-    let reader = bytes.NewReader(&amp;data) ?? fail("no reader")
+    let data = "hello, go".bytes()
+    let reader = bytes.NewReader(data) ?? fail("no reader")
     var buf = Bytes.zeros(5)
     print(reader.Read(&amp;buf))
     print(buf.decodeUtf8() ?? "")
@@ -313,15 +313,16 @@ Ok(5)
 hello</div></div>
 <p>What happened:</p>
 <ul>
-<li><code>Scale</code> takes a <code>shared (String, f64) -&gt; f64</code>: Go calls the lambda for each shape. It is <code>shared</code> because Go may call it from any goroutine, so it may capture <code>factor</code>, a <code>let</code>, but not a <code>var</code>. A lambda for a Go func whose last result is an <code>error</code> returns a <code>Result</code>, and <code>Err(golang.error("why"))</code> is the error Go gets.</li>
+<li><code>Scale</code> takes a <code>(shared (String, f64) -&gt; f64)?</code>: Go calls the lambda for each shape, and <code>null</code> would be Go's <code>nil</code>. It is <code>shared</code> because Go may call it from any goroutine, so it may capture <code>factor</code>, a <code>let</code>, but not a <code>var</code>. A lambda for a Go func whose last result is an <code>error</code> returns a <code>Result</code>, and <code>Err(golang.error("why"))</code> is the error Go gets. A Go func that Go returns is a Dovy function too, which calls Go.</li>
 <li><code>Sides</code> returns a <code>Channel&lt;Int&gt;</code>: a goroutine moves what Go sends into it, and closes it when Go closes its channel, which ends the <code>for</code>. A <code>Channel</code> passed where Go takes a <code>&lt;-chan T</code> goes the other way.</li>
-<li><code>Read</code> takes <code>buf</code> as <code>inout Bytes</code>: Go writes into it, and the bytes come back to <code>buf</code>. Every <code>[]byte</code> parameter is written this way, <code>&amp;data</code> too, since Go might change it.</li>
+<li><code>Read</code> takes <code>buf</code> as <code>inout Bytes</code>: Go writes into it, and the bytes come back to <code>buf</code>. <code>NewReader</code> takes a plain <code>Bytes</code>: the bridge reads Go's source, and a <code>[]byte</code> that Go never writes, through every function it is passed to, is not <code>inout</code>.</li>
 </ul>
 <h2 id="modules-from-the-internet">Modules from the internet</h2>
 <p>A published module is added by a package path, at its newest version or the one after <code>@</code>:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>terminal</em></div><pre><code class="sh">dovy add --go github.com/google/uuid
 dovy add --go golang.org/x/text/language@v0.21.0</code></pre></div>
-<p><code>dovy add --go</code> asks Go which module holds the package and writes its version into <code>[go-dependencies]</code>; Go downloads it from its module proxy at the first build, and the checksums of every module go into <code>dovy-go.sum</code>, which you commit with <code>dovy.lock</code>. <code>dovy remove --go github.com/google/uuid</code> takes it out. <code>[go] version = "1.23.4"</code> in <code>dovy.toml</code> pins the Go release, which Go fetches by itself.</p>
+<p><code>dovy add --go</code> asks Go which module holds the package and writes its version into <code>[go-dependencies]</code>; Go downloads it from its module proxy at the first build, and the checksums of every module go into <code>dovy.lock</code>, which you commit. <code>dovy vendor</code> copies the Go modules into <code>vendor/go</code>, which later builds use without Go's module cache or the network. <code>dovy remove --go github.com/google/uuid</code> takes it out. <code>[go] version = "1.23.4"</code> in <code>dovy.toml</code> pins the Go release, which Go fetches by itself.</p>
+<p>Generic Go functions and types are bound for the instances you name in <code>[go] instantiate</code>: <code>instantiate = ["slices.Max[[]int]", "slices.Index[[]string] as IndexOf"]</code> gives <code>slices.Max_ints([3, 9, 2])</code> and <code>slices.IndexOf(names, "y")</code>. A type argument Go would infer, such as the <code>E</code> of <code>S ~[]E</code>, may be left out.</p>
 <h2 id="dovy-from-go">Dovy from Go</h2>
 <p>The other way works too. A Dovy C library (<a href="../spec/15-interop.html#152-c">15.2</a>) whose manifest names a Go module path also writes a Go package:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[lib]
@@ -332,7 +333,8 @@ go = "example.com/mathlib"</code></pre></div>
 <ul>
 <li><code>import go "path"</code> binds a Go package; Go's standard library needs nothing more, other modules go in <code>[go-dependencies]</code> with <code>dovy add --go</code>.</li>
 <li>Scalars, strings, byte slices, slices and maps are copied into Dovy types; every other Go value is a handle class, nullable where Go allows <code>nil</code>.</li>
-<li>A Go <code>func</code> parameter takes a <code>shared</code> Dovy lambda, a directional Go channel is a <code>Channel&lt;T&gt;</code>, and a <code>[]byte</code> parameter is <code>inout Bytes</code> (<code>&amp;buf</code>), which gets what Go wrote.</li>
+<li>A Go <code>func</code> parameter takes a <code>shared</code> Dovy lambda or <code>null</code>, a Go func result is a Dovy function, a Go channel whose direction is known is a <code>Channel&lt;T&gt;</code>, and a <code>[]byte</code> parameter Go writes into is <code>inout Bytes</code> (<code>&amp;buf</code>), which gets what Go wrote.</li>
+<li>Generic Go functions and types are bound for the instances <code>[go] instantiate</code> names.</li>
 <li>An <code>error</code> result is a <code>Result&lt;T, golang.GoError&gt;</code>; a panic fails the fiber.</li>
 <li>Every Go package of a program shares one Go runtime, built into the executable.</li>
 </ul>

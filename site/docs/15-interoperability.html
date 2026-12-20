@@ -554,17 +554,22 @@ dovy.cc 2</div></div>
 <tr><td>Several results</td><td>A tuple</td></tr>
 <tr><td><code>context.Context</code> first</td><td>Left out: <code>context.Background()</code> is passed</td></tr>
 <tr><td><code>...T</code></td><td><code>List&lt;T&gt;</code></td></tr>
-<tr><td>Structs, pointers, interfaces, channels, funcs</td><td>A class holding the Go value (<code>url.URL</code>, <code>strings.Builder</code>), nullable where Go allows <code>nil</code></td></tr>
+<tr><td><code>func</code> parameters and results</td><td>Dovy functions <code>shared (A) -&gt; R</code>; a parameter is nullable, <code>null</code> being <code>nil</code></td></tr>
+<tr><td>Channels (direction from the type or from Go's source)</td><td><code>Channel&lt;T&gt;</code> of those types or of handles</td></tr>
+<tr><td>Structs, pointers, interfaces, other values</td><td>A <code>shared</code> class holding the Go value (<code>url.URL</code>, <code>strings.Builder</code>), nullable where Go allows <code>nil</code></td></tr>
 </table></div>
 <ul>
 <li><strong>Go values stay in Go.</strong> A handle class holds a <code>cgo.Handle</code>, so Go's collector keeps the value while Dovy holds it, and frees it when the Dovy object goes away or <code>close()</code> is called. Methods are methods, struct fields have getters and setters (<code>u.Host()</code>, <code>u.setHost("x")</code>), <code>T.zero()</code> makes a zero value, and printing one prints what <code>fmt.Print</code> prints.</li>
 <li><strong>Errors and panics.</strong> An <code>error</code> result is a <code>Result</code>, so <code>?</code> passes it on and <code>errors.Is(e.value, io.EOF())</code> works. A panic, a nil dereference included, fails the calling fiber with <code>Go panic: ...</code> and Go's stack; <code>catchFailure</code> catches it.</li>
 <li><strong>Fibers.</strong> A Go call is a foreign call: it pins its fiber for the call and runs on the carrier's C stack, and a long call gets a replacement carrier, so many fibers call Go in parallel. All Go code of a program shares one Go runtime.</li>
-<li><strong>What is left out.</strong> Generic functions and types, and functions taking callbacks, are not bound yet; the end of each generated binding lists what was left out and why.</li>
+<li><strong>Buffers.</strong> A <code>[]byte</code> parameter that Go writes into is <code>inout Bytes</code> (<code>r.Read(&amp;buf)</code>); one Go only reads is a plain <code>Bytes</code> (<code>bytes.NewReader(data)</code>). The bridge decides by reading Go's source, through the functions it calls, and keeps <code>inout</code> when unsure.</li>
+<li><strong>Generics.</strong> A generic function or type is bound for each instance <code>[go] instantiate</code> names: <code>"slices.Max[[]int]"</code> gives <code>slices.Max_ints(xs)</code>, <code>"slices.Index[[]string] as IndexOf"</code> names it, and type arguments Go infers from a constraint like <code>S ~[]E</code> may be left out.</li>
+<li><strong>What is left out.</strong> The end of each generated binding lists what was left out and why.</li>
 </ul>
 <h3 id="go-dependencies">Go dependencies</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[go]
 version = "1.23.4"                                 # optional: pins the Go release, which Go fetches by itself
+instantiate = ["slices.Max[[]int]"]                # optional: instances of generic Go functions and types
 
 [go-dependencies]
 "github.com/google/uuid" = "v1.6.0"                # from the Go module proxy
@@ -572,7 +577,7 @@ version = "1.23.4"                                 # optional: pins the Go relea
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">$ dovy add --go github.com/google/uuid
 Added go github.com/google/uuid v1.6.0
   use  import go "github.com/google/uuid"</code></pre></div>
-<p><code>dovy add --go &lt;package&gt;[@version]</code> finds the module holding the package and writes its version; <code>--path</code> adds a local module. Checksums go into <code>dovy-go.sum</code> beside <code>dovy.toml</code>: commit it, and a module that changed on its server fails the build. A build that changes no Go file, module or Go version does not run Go at all.</p>
+<p><code>dovy add --go &lt;package&gt;[@version]</code> finds the module holding the package and writes its version; <code>--path</code> adds a local module. Checksums go into <code>dovy.lock</code> as <code>[[foreign]]</code> entries of kind <code>go</code>: commit it, and a module that changed on its server fails the build. <code>dovy vendor</code> copies the modules into <code>vendor/go</code>, and <code>--offline</code> keeps Go off the network. A build that changes no Go file, module or Go version does not run Go at all.</p>
 <h3 id="go-calling-dovy">Go calling Dovy</h3>
 <p>A Dovy C library with a Go module path also writes a Go package:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh">[lib]
@@ -617,8 +622,8 @@ func main() {
 <li><strong>Python is single-threaded by default.</strong> Heavy work in Python serializes your fibers on its lock; move hot loops to Dovy, or use a free-threaded build.</li>
 <li><strong>Versions.</strong> Pin the Python version and the packages in <code>dovy.toml</code>; error messages and behaviour change between versions (<code>math.sqrt(-1.0)</code> says "math domain error" before 3.14 and "expected a nonnegative input" since).</li>
 <li><strong>Rust types that are not <code>Send</code></strong> stay on the fiber that made them: the compiler refuses to store one in a <code>shared</code> object or pass it to another fiber.</li>
-<li><strong>Go values are handles.</strong> A Go struct you get is a handle to Go's copy: setting a field changes Go's value, and two handles to one pointer see the same struct. Strings, slices and maps are copies, so a Go function that fills a <code>[]byte</code> you pass fills a copy.</li>
-<li><strong>Go needs a C toolchain.</strong> cgo compiles with the C compiler <code>dovy</code> links with; Windows with the MSVC tools cannot link Go's archives, so use a <code>windows-gnu</code> target there.</li>
+<li><strong>Go values are handles.</strong> A Go struct you get is a handle to Go's copy: setting a field changes Go's value, and two handles to one pointer see the same struct. Strings, slices and maps are copies, and a Go function that fills a <code>[]byte</code> you pass fills a copy, which comes back only through an <code>inout Bytes</code>. Handle classes cross fibers like Go values cross goroutines: a Go type that is not safe for concurrent use stays so.</li>
+<li><strong>Go needs a C toolchain.</strong> cgo compiles with the C compiler <code>dovy</code> links with, and for another target with <code>clang --target</code>: <code>linux-arm64</code> and <code>windows-x64-gnu</code> build from Linux. Windows with the MSVC tools cannot link Go's archives, so use a <code>windows-gnu</code> target there; musl targets refuse <code>import go</code>, since musl does not pass <code>argc</code> and <code>argv</code> to the initializer that starts Go.</li>
 <li><strong>Shipping.</strong> A release build ships the pinned interpreter and packages next to the executable; test the release build on a machine without Python before you ship.</li>
 </ul>
 <aside class="licence" aria-label="Licence">
