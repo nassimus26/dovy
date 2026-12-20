@@ -1148,7 +1148,15 @@ that compares their dumps.
    333k; 1 node unchanged. Broker suite 38/39: the failing one, sim replay
    (`simChaos(7)` twice in one process ends 11955 vs 11935 ms), fails the
    same with the old sharedlog and the old runtime, so it predates both;
-   CI does not run the broker suite. Not fixed yet.
+   CI does not run the broker suite. Fixed 20 Dec: `clockWatch` kept one
+   watch per node id in a process-wide `lazy let` and returned it for a
+   later cluster with the same id, whose handler and sampling loop were
+   never started (also a real bug for a node restarted in-process); a
+   watch is now reused only while its cluster is open. Broker suite 39/39.
+   Before each merge of this lane, also run the broker suite:
+   `cd stream/broker && ../../target/release/dovy test` (needs
+   `apt-get install -y librdkafka-dev`; ~1 min), with the raft and cluster
+   conformance (`DOVY_CONFORMANCE_ONLY=raft,cluster`).
    20 Dec, copies (`bench/results/2026-12-20-stream-copies-linux-x64.md`):
    Raft log and WAL records framed in place (`frameBuffer`/`sealFrame` in
    filelog.dovy, `Wal.appendCommit`: 8 zero bytes, CRC-32C from seed
@@ -1169,9 +1177,19 @@ that compares their dumps.
    via LOCK on every queue fill (`TICKER_LINGER`): ticker futex 27k ->
    21k, rates unchanged within noise. Syncs are already batched: one
    fdatasync of raft/shared.log per Raft round for all groups, ~245/s per
-   node at 1.8 ms, so the loop waits ~40% of the time. Next: pipeline the
-   sync with the next round (replies/commit wait for the sync covering
-   them), then the global LOCK. Earlier list, for reference: thread
+   node at 1.8 ms, so the loop waits ~40% of the time.
+   20 Dec, sync pipelined (`bench/results/2026-12-20-stream-sync-pipeline-linux-x64.md`):
+   service.dovy runs one sync at a time in a task (`SyncRun`,
+   `startSync`/`endSync`, `ServiceCommand.Synced`); each round's replies,
+   committed entries and reads wait in `SyncRun.held` for a sync started
+   after its appends; leaders count their own log only up to
+   `Raft.markDurable` (`durableLimit`, set by `RaftHost.durableLimit` when
+   logs are files and `syncEntries`); replaced files are closed at the
+   next `dataSync` (SharedLog swap, FileLog snapshot). Stop waits for the
+   running sync and syncs inline once more. Broker suite 39/39 plus seeds
+   20-39 keep every acknowledged record. 1 node 100 B +16%; 3 nodes flat
+   (this 4-core machine is CPU-bound with Kafka's Java tools beside the
+   brokers). Next: the global LOCK. Earlier list, for reference: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
