@@ -175,6 +175,11 @@ pub class AddRequest {
     pub var optional: Bool = false
     // A Go module of `[go-dependencies]` (15.11).
     pub var go: Bool = false
+    // A Rust crate of `[rust-dependencies]` (15.4), maybe from Git, maybe
+    // without its default features.
+    pub var rust: Bool = false
+    pub var git: String? = null
+    pub var noDefaultFeatures: Bool = false
 }
 
 // The default key of a repository: its last path segment, as an
@@ -452,6 +457,9 @@ fun repositoryEntry(a: AddRequest, repo: String, offline: Bool): Result<(String,
 pub fun addDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
     if a.go {
         return addGoDependency(start, a, offline)
+    }
+    if a.rust or (a.repo ?? "").startsWith("rust:") {
+        return addRustDependency(start, a, offline)
     }
     let root = findRoot(start)?
     let tomlPath = joinPath(root, "dovy.toml")

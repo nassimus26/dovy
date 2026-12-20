@@ -1,0 +1,1093 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `import rust "textkit::geo"` (chapter 15.4), as crates/dovy_cli/src/
+// rustbridge.rs does it: a Rust crate called through one static library
+// that Cargo builds for the whole program. The bridge is a Cargo crate in
+// `target/<profile>/rust/bridge` whose dependencies are the projects'
+// `[rust-dependencies]`, with Cargo's keys; Cargo resolves them (its
+// `Cargo.lock` is kept as the `rust` entries of `dovy.lock`), rustdoc
+// writes each imported crate's API as JSON, and the bridge generator
+// (`rustbridge_gen.rs`, the same file the Rust compiler builds, into
+// `rust/gen`) writes the bridge's `extern "C"` functions and a Dovy
+// package of bindings per module. Cargo builds the bridge as a static
+// library, linked into one object that exports only the bridge's
+// functions. Nothing runs again while `rust/stamp` holds the same inputs.
+
+import fs
+import os
+import toml
+import json.{JsonValue, JsonMember}
+
+const RS_GENERATOR: String = embed("rustbridge_gen.rs")
+
+// The oldest Rust release the bridge reads rustdoc's JSON from.
+const RS_MIN_MINOR: Int = 85
+
+// The name of the bridge crate, and of its library.
+const RS_BRIDGE: String = "dovybridge"
+
+// `[rust] version` of the manifest in `dir` (null for none) and its
+// `[rust-dependencies]` in key order, with `path` made absolute.
+fun rsManifest(dir: String): Result<(String?, List<(String, JsonValue)>), String> {
+    let path = joinPath(dir, "dovy.toml")
+    let text = fs.readText(path).ok() ?? return Ok((null, []))
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("$path: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Ok((null, []))
+    var version: String? = null
+    let rust = tableOf(memberOf(table, "rust"))
+    if rust != null {
+        version = stringOf(memberOf(rust, "version"))
+    }
+    var out: List<(String, JsonValue)> = []
+    let deps = memberOf(table, "rust-dependencies") ?? return Ok((version, out))
+    let t = tableOf(deps) ?? return Err("$path: [rust-dependencies] must be a table, like `serde_json = \"1.0\"`")
+    for m in t {
+        let key = m.key
+        match m.value {
+            JsonValue.Str(_) -> out.add((key, m.value))
+            JsonValue.Object(members) -> {
+                var fixed: List<JsonMember> = []
+                for x in members {
+                    let p = if x.key == "path" then stringOf(x.value) else null
+                    if p != null {
+                        let full = joinPath(dir, p)
+                        if not fs.exists(full) {
+                            return Err("$path: Rust dependency `$key`: $full: No such file or directory (os error 2)")
+                        }
+                        fixed.add(JsonMember("path", JsonValue.Str(canonical(full))))
+                    } else {
+                        fixed.add(x)
+                    }
+                }
+                if memberOf(fixed, "version") == null and memberOf(fixed, "path") == null and memberOf(fixed, "git") == null {
+                    return Err("$path: Rust dependency `$key` needs a `version`, a `git` or a `path`")
+                }
+                out.add((key, JsonValue.Object(fixed)))
+            }
+            else -> return Err("$path: Rust dependency `$key` must be a version (\"1.0\") or a table of Cargo's keys")
+        }
+    }
+    out.sortBy { it.0 }
+    return Ok((version, out))
+}
+
+// `a` and then `b`.
+fun rsCat(a: List<String>, b: List<String>): List<String> {
+    var out: List<String> = []
+    for x in a {
+        out.add(x)
+    }
+    for x in b {
+        out.add(x)
+    }
+    return out
+}
+
+// The directory of the manifest nearest above `file`.
+fun rsProjectOf(file: String): String? {
+    var dir = parentOf(file)
+    while dir != null {
+        let d = dir ?? ""
+        if isFile(joinPath(d, "dovy.toml")) {
+            return d
+        }
+        let up = parentOf(d)
+        if up == null or up == d {
+            return null
+        }
+        dir = up
+    }
+    return null
+}
+
+// FNV-1a of the text, for the stamp (the Rust compiler's `hash`).
+fun rsHash(text: String): String {
+    var h: u64 = 0xcbf29ce484222325
+    var i = 0
+    while i < text.byteCount {
+        h = (h ^ u64(text.__byte(i))).wrappingMul(0x100000001b3)
+        i += 1
+    }
+    var out = StringBuilder()
+    var shift = 60
+    while shift >= 0 {
+        let d = Int((h >> u64(shift)) & 15)
+        out.append("0123456789abcdef".__slice(d, d + 1))
+        shift -= 4
+    }
+    return out.build()
+}
+
+// The name a dependency's library is imported by: its key, with `-` as `_`.
+fun rsCrateName(key: String): String = key.replace("-", "_")
+
+// A program of the installed Rust toolchain: `DOVY_CARGO` or `DOVY_RUSTC`
+// for those two, else on the path or in `~/.cargo/bin`.
+fun rsTool(name: String): String? {
+    let given = os.env("DOVY_${name.upper()}")
+    if given != null {
+        return given
+    }
+    let exe = if WINDOWS then "$name.exe" else name
+    for d in (os.env("PATH") ?? "").split(if WINDOWS then ";" else ":") {
+        if d != "" and isFile(joinPath(d, exe)) {
+            return joinPath(d, exe)
+        }
+    }
+    var home = os.env("CARGO_HOME")
+    if home == null {
+        let h = os.env("HOME")
+        if h != null {
+            home = joinPath(h, ".cargo")
+        }
+    }
+    let hm = home ?? return null
+    let p = joinPath(joinPath(hm, "bin"), exe)
+    return if isFile(p) then p else null
+}
+
+// The toolchain a build uses: its `cargo` and `rustc`, run through rustup
+// (`rustup run RELEASE`) for a pinned release that is not the installed
+// one, and its version.
+internal class RsToolchain(pub cargo: String, pub rustc: String) {
+    pub var rustup: String = ""
+    pub var release: String = ""
+    pub var version: String = ""
+
+    // The program and the arguments before `args` that run `which`.
+    pub fun command(which: String, args: List<String>): (String, List<String>) {
+        if release == "" {
+            return (which, args)
+        }
+        var all = ["run", release, baseName(which)]
+        for a in args {
+            all.add(a)
+        }
+        return (rustup, all)
+    }
+}
+
+fun baseName(path: String): String {
+    var start = 0
+    var i = 0
+    while i < path.byteCount {
+        if path.__byte(i) == 0x2F or path.__byte(i) == 0x5C {
+            start = i + 1
+        }
+        i += 1
+    }
+    return path.__slice(start, path.byteCount)
+}
+
+fun rsMissing(): String = "`import rust` needs a Rust toolchain (cargo and rustc), which was not found; install it from https://rustup.rs, or name them with DOVY_CARGO and DOVY_RUSTC"
+
+fun rsRun(program: String, args: List<String>, dir: String, env: Map<String, String?>, what: String): Result<String, String> {
+    let out = match os.run(program, args, dir = dir, env = env) {
+        Ok(o) -> o
+        Err(e) -> return Err("cannot run $what: ${e.message}")
+    }
+    if not out.success {
+        return Err("$what failed:\n${out.stderr.trimEnd()}")
+    }
+    return Ok(out.stdout)
+}
+
+fun rsWith(tc: RsToolchain, which: String, args: List<String>, dir: String, env: Map<String, String?>, what: String): Result<String, String> {
+    let (program, all) = tc.command(which, args)
+    return rsRun(program, all, dir, env, what)
+}
+
+// The toolchain for `[rust] version` (`toolchain`).
+internal fun rsToolchain(pinned: String?, triple: String, offline: Bool): Result<RsToolchain, String> {
+    let cargo = rsTool("cargo") ?? return Err(rsMissing())
+    let rustc = rsTool("rustc") ?? return Err(rsMissing())
+    let tc = RsToolchain(cargo, rustc)
+    let line = rsWith(tc, rustc, ["-V"], "", [:], "`rustc -V`")?
+    let words = line.split(" ").filter { it != "" }
+    let system = if words.count > 1 then words[1].trim() else ""
+    let p = pinned ?? "system"
+    if p == "system" or p == system {
+        tc.version = system
+    } else {
+        let rustup = rsTool("rustup") ?? return Err("[rust] version pins Rust $p, but the installed toolchain is $system and rustup, which would fetch $p, was not found; set `version = \"system\"` or `\"$system\"`")
+        let has = match os.run(rustup, ["run", p, "rustc", "-V"]) {
+            Ok(o) -> o.success
+            Err(_) -> false
+        }
+        if not has {
+            if offline {
+                return Err("Rust $p is not installed, and --offline does not fetch it")
+            }
+            rsRun(rustup, ["toolchain", "install", p, "--profile", "minimal", "--no-self-update"], "", [:], "fetching Rust $p")?
+        }
+        tc.rustup = rustup
+        tc.release = p
+        tc.version = p
+    }
+    let parts = tc.version.split(".")
+    let minor = if parts.count > 1 then parts[1].toInt() ?? 0 else 0
+    if not tc.version.startsWith("1.") or minor < RS_MIN_MINOR {
+        return Err("`import rust` needs Rust 1.$RS_MIN_MINOR or newer; the toolchain is ${tc.version}")
+    }
+    // The standard library of a target other than the host's.
+    if triple != os.target() {
+        var libdir = ""
+        let (prog, args) = tc.command(rustc, ["--print", "target-libdir", "--target", triple])
+        match os.run(prog, args) {
+            Ok(o) -> {
+                if o.success {
+                    libdir = o.stdout.trim()
+                }
+            }
+            Err(_) -> {}
+        }
+        if libdir == "" or not fs.isDirectory(libdir) {
+            let rustup = if tc.rustup != "" then tc.rustup else rsTool("rustup") ?? return Err("the Rust standard library for `$triple` is not installed, and rustup, which would fetch it, was not found")
+            rsRun(rustup, ["target", "add", "--toolchain", tc.version, triple], "", [:], "fetching Rust's standard library for $triple")?
+        }
+    }
+    return Ok(tc)
+}
+
+// A TOML key: bare when it can be.
+fun rsTomlKey(k: String): String {
+    if k == "" {
+        return tomlString(k)
+    }
+    var i = 0
+    while i < k.byteCount {
+        let b = k.__byte(i)
+        let bare = (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b == 45
+        if not bare {
+            return tomlString(k)
+        }
+        i += 1
+    }
+    return k
+}
+
+// A value as one line of TOML, tables inline with their keys in order
+// (`inline`).
+fun rsInline(v: JsonValue): String = match v {
+    JsonValue.Str(s) -> tomlString(s)
+    JsonValue.Integer(n) -> "$n"
+    JsonValue.Number(f) -> "$f"
+    JsonValue.Bool(b) -> if b then "true" else "false"
+    JsonValue.Null -> "\"\""
+    JsonValue.Array(items) -> {
+        var parts: List<String> = []
+        for x in items {
+            parts.add(rsInline(x))
+        }
+        "[${parts.join(", ")}]"
+    }
+    JsonValue.Object(members) -> {
+        var parts: List<String> = []
+        for m in sortedMembers(members) {
+            parts.add("${rsTomlKey(m.key)} = ${rsInline(m.value)}")
+        }
+        if parts.count == 0 then "{}" else "{ ${parts.join(", ")} }"
+    }
+}
+
+// The `Cargo.toml` of the bridge crate.
+fun rsBridgeManifest(deps: List<(String, JsonValue)>): String {
+    var lines = StringBuilder()
+    for (k, v) in deps {
+        lines.append("${rsTomlKey(k)} = ${rsInline(v)}\n")
+    }
+    return "# Written by `dovy` for `import rust` (chapter 15.4): the program's bridge to its Rust crates.\n[package]\nname = \"$RS_BRIDGE\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[lib]\npath = \"src/lib.rs\"\ncrate-type = [\"staticlib\"]\n\n[dependencies]\n${lines.build()}\n[profile.release]\npanic = \"unwind\"\nopt-level = 3\ndebug = false\nincremental = false\n\n# A workspace of its own, whatever lies above it.\n[workspace]\n"
+}
+
+// The packages of a `Cargo.lock` as the `rust` entries of `dovy.lock`
+// (`lock_entries`), the bridge crate left out.
+internal fun rsLockEntries(cargoLock: String): Result<List<Foreign>, String> {
+    let tree = match toml.parse(cargoLock) {
+        Ok(t) -> t
+        Err(e) -> return Err("Cargo.lock: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Ok([])
+    var out: List<Foreign> = []
+    match memberOf(table, "package") {
+        JsonValue.Array(items) -> {
+            for p in items {
+                let t = tableOf(p) ?? continue
+                let name = stringOf(memberOf(t, "name")) ?? ""
+                if name == RS_BRIDGE {
+                    continue
+                }
+                let f = Foreign("rust", name, stringOf(memberOf(t, "source")) ?? "path")
+                f.version = stringOf(memberOf(t, "version"))
+                f.sha256 = stringOf(memberOf(t, "checksum"))
+                match memberOf(t, "dependencies") {
+                    JsonValue.Array(ds) -> {
+                        for d in ds {
+                            let s = stringOf(d)
+                            if s != null {
+                                f.requires.add(s)
+                            }
+                        }
+                    }
+                    else -> {}
+                }
+                out.add(f)
+            }
+        }
+        else -> {}
+    }
+    let sorted = out.sortedWith { a, b ->
+        var c = compareBytes(a.name, b.name)
+        if c == 0 {
+            c = compareBytes(a.version ?? "", b.version ?? "")
+        }
+        if c == 0 {
+            c = compareBytes(a.source, b.source)
+        }
+        c
+    }
+    return Ok(sorted)
+}
+
+// The `Cargo.lock` of the `rust` entries of a lock file, or "" for none
+// (`cargo_lock_of`).
+internal fun rsCargoLockOf(foreign: List<Foreign>): String {
+    var out = StringBuilder()
+    var any = false
+    for f in foreign {
+        if f.kind != "rust" {
+            continue
+        }
+        if not any {
+            out.append("# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n")
+            any = true
+        }
+        out.append("\n[[package]]\nname = ${tomlString(f.name)}\nversion = ${tomlString(f.version ?? "")}\n")
+        if f.source != "path" {
+            out.append("source = ${tomlString(f.source)}\n")
+        }
+        let c = f.sha256
+        if c != null {
+            out.append("checksum = ${tomlString(c)}\n")
+        }
+        if f.requires.count > 0 {
+            out.append("dependencies = [\n")
+            for r in f.requires {
+                out.append(" ${tomlString(r)},\n")
+            }
+            out.append("]\n")
+        }
+    }
+    return out.build()
+}
+
+// The `Cargo.lock` the lock file of the project at `root` holds.
+fun rsLocked(root: String): String {
+    let lock = readLockOf(root) ?? ""
+    return match parseForeign(lock) {
+        Ok(f) -> rsCargoLockOf(f)
+        Err(_) -> ""
+    }
+}
+
+// Keep the crates Cargo resolved as the `rust` entries of the lock file
+// of the project at `root`, the other entries as they are.
+fun rsKeepLock(root: String, cargoLock: String): Result<Unit, String> {
+    let old = readLockOf(root) ?? ""
+    var foreign: List<Foreign> = []
+    for f in parseForeign(old)? {
+        if f.kind != "rust" {
+            foreign.add(f)
+        }
+    }
+    for f in rsLockEntries(cargoLock)? {
+        foreign.add(f)
+    }
+    let new = writeLock(parseLock(old)?, writeForeign(foreign))
+    if new != old {
+        writeLockOf(root, new)?
+    }
+    return Ok(Unit)
+}
+
+// Each file under `dir` with its size and time, but `target`.
+fun rsTreeState(dir: String, out: StringBuilder) {
+    let names = fs.list(dir).ok() ?? return
+    for name in names.sorted() {
+        if name.startsWith(".") or name == "target" {
+            continue
+        }
+        let p = joinPath(dir, name)
+        if fs.isDirectory(p) {
+            rsTreeState(p, out)
+        } else {
+            let size = fs.size(p).ok() ?? 0
+            let time = fs.modified(p).ok() ?? 0
+            out.append("$p $size $time\n")
+        }
+    }
+}
+
+fun rsWriteIfChanged(path: String, text: String): Result<Unit, String> {
+    if (fs.readText(path).ok() ?? "\u{0}") == text {
+        return Ok(Unit)
+    }
+    let dir = parentOf(path)
+    if dir != null {
+        let _ = fs.createDir(dir, parents = true)
+    }
+    return match fs.writeText(path, text) {
+        Ok(_) -> Ok(Unit)
+        Err(e) -> Err("cannot write $path: ${e.message}")
+    }
+}
+
+// A binding package for each Rust module the unit's files import, and the
+// bridge in the link (`add_bindings`).
+internal fun addRustBindings(unit: BuildUnit): Result<Unit, String> {
+    var targets: List<String> = []
+    var scopes: List<Int> = []
+    var projects: List<String> = []
+    var first = -1
+    var i = 0
+    while i < unit.files.count {
+        let f = unit.files[i]
+        if f.generated or not f.text.contains("rust") {
+            i += 1
+            continue
+        }
+        for imp in foreignImportsOf(scanText(unit, i), f.script) {
+            if imp.lang != "rust" {
+                continue
+            }
+            if first < 0 {
+                first = i
+            }
+            if not targets.contains(imp.target) {
+                targets.add(imp.target)
+            }
+            let scope = if i < unit.fileScope.count then unit.fileScope[i] else -1
+            if not scopes.contains(scope) {
+                scopes.add(scope)
+            }
+            let project = rsProjectOf(f.path) ?? (if unit.root != "" { unit.root } else { parentOf(f.path) ?? "." })
+            if not projects.contains(project) {
+                projects.add(project)
+            }
+        }
+        i += 1
+    }
+    if first < 0 {
+        return Ok(Unit)
+    }
+    let shown = shownOf(unit.files[first])
+    let wrap = "$shown: `import rust`: "
+    let triple = unit.target
+    if triple.contains("msvc") or triple.contains("windows") or triple.contains("apple") or triple.contains("wasm") {
+        return Err("${wrap}Rust crates are not linked into programs for `$triple` yet: this release links them for Linux and the BSDs (chapter 15.4)")
+    }
+
+    // The crates: the root project's entry wins over a dependency's; the
+    // root project's `[rust] version` pins the toolchain.
+    var deps: List<(String, JsonValue)> = []
+    var pinned: String? = null
+    let root = if unit.root != "" { unit.root } else if projects.count > 0 { projects[0] } else { "" }
+    var ordered: List<String> = []
+    if root != "" {
+        ordered.add(root)
+    }
+    for p in projects {
+        if p != root {
+            ordered.add(p)
+        }
+    }
+    var local = StringBuilder()
+    var n = 0
+    for dir in ordered {
+        let (version, found) = match rsManifest(dir) {
+            Ok(m) -> m
+            Err(e) -> return Err("$wrap$e")
+        }
+        if n == 0 {
+            pinned = version
+        }
+        n += 1
+        for (key, v) in found {
+            match v {
+                JsonValue.Object(members) -> {
+                    let p = stringOf(memberOf(members, "path"))
+                    if p != null {
+                        rsTreeState(p, local)
+                    }
+                }
+                else -> {}
+            }
+            var known = false
+            for (k, _) in deps {
+                if k == key {
+                    known = true
+                }
+            }
+            if not known {
+                deps.add((key, v))
+            }
+        }
+    }
+    deps.sortBy { it.0 }
+    // Each module comes from a crate the manifests name.
+    var crateOf: Map<String, String> = [:]
+    for t in targets {
+        let name = t.split("::")[0]
+        var key: String? = null
+        for (k, _) in deps {
+            if key == null and rsCrateName(k) == name {
+                key = k
+            }
+        }
+        let k = key ?? return Err("${wrap}the crate `$name` is not in [rust-dependencies]; add it with `dovy add --rust $name`")
+        crateOf[t] = k
+    }
+
+    let tc = match rsToolchain(pinned, triple, unit.offline) {
+        Ok(t) -> t
+        Err(e) -> return Err("$wrap$e")
+    }
+    let dir = joinPath(unit.outDir, "rust")
+    let bridge = joinPath(dir, "bridge")
+    let targetDir = joinPath(dir, "target")
+    let genDir = joinPath(dir, "gen")
+    let cross = triple != os.target()
+    let env: Map<String, String?> = ["CARGO_TARGET_DIR": targetDir, "RUSTFLAGS": null]
+    let offlineArgs: List<String> = if unit.offline then ["--offline"] else []
+
+    let manifestText = rsBridgeManifest(deps)
+    let lock = if root != "" { rsLocked(root) } else { "" }
+    var wanted: List<(String, String)> = []
+    for t in targets {
+        wanted.add((t, bindingPackage("rust", t)))
+    }
+    wanted.sortBy { it.0 }
+    let object = joinPath(dir, "dovyrs.o")
+    var shownWanted = StringBuilder()
+    shownWanted.append("[")
+    var k = 0
+    for (t, p) in wanted {
+        if k > 0 {
+            shownWanted.append(", ")
+        }
+        shownWanted.append("(\"$t\", \"$p\")")
+        k += 1
+    }
+    shownWanted.append("]")
+    let stampText = "${rsHash(RS_GENERATOR)}\n${tc.version} $triple\n$manifestText\n${rsHash(lock)}\n${local.build()}\n${shownWanted.build()}\n"
+    let stamp = joinPath(dir, "stamp")
+    var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(object)
+    for (_, p) in wanted {
+        if not isFile(joinPath(dir, "$p.dovy")) {
+            fresh = false
+        }
+    }
+    let libsFile = joinPath(dir, "native-libs")
+    if not fresh {
+        let _ = fs.remove(stamp)
+        rsWriteIfChanged(joinPath(bridge, "Cargo.toml"), manifestText)?
+        if lock == "" {
+            let _ = fs.remove(joinPath(bridge, "Cargo.lock"))
+        } else {
+            rsWriteIfChanged(joinPath(bridge, "Cargo.lock"), lock)?
+        }
+        let libRs = joinPath(joinPath(bridge, "src"), "lib.rs")
+        if not isFile(libRs) {
+            rsWriteIfChanged(libRs, "")?
+        }
+        // Resolve: Cargo completes the lock with what the manifests add.
+        match rsWith(tc, tc.cargo, rsCat(["metadata", "--format-version", "1"], offlineArgs), bridge, env, "`cargo metadata`") {
+            Err(e) -> return Err("$wrap$e")
+            else -> {}
+        }
+        // Each imported crate's API, as rustdoc's JSON.
+        var docs: Map<String, String> = [:]
+        var docEnv = env
+        docEnv["RUSTC_BOOTSTRAP"] = "1"
+        let docDir = if cross then joinPath(joinPath(targetDir, triple), "doc") else joinPath(targetDir, "doc")
+        for (_, key) in crateOf.entries.sortedBy({ it.0 }) {
+            if docs.containsKey(key) {
+                continue
+            }
+            var package = key
+            for (dk, dv) in deps {
+                if dk == key {
+                    match dv {
+                        JsonValue.Object(members) -> {
+                            package = stringOf(memberOf(members, "package")) ?? key
+                        }
+                        else -> {}
+                    }
+                }
+            }
+            var args = rsCat(["rustdoc", "--locked", "--lib", "-p", package], offlineArgs)
+            if cross {
+                args = rsCat(args, ["--target", triple])
+            }
+            args = rsCat(args, ["--", "-Z", "unstable-options", "--output-format", "json"])
+            match rsWith(tc, tc.cargo, args, bridge, docEnv, "reading the API of the crate `$key` with rustdoc") {
+                Err(e) -> return Err("$wrap$e")
+                else -> {}
+            }
+            var file = ""
+            for cand in [rsCrateName(package), rsCrateName(key)] {
+                let f = joinPath(docDir, "$cand.json")
+                if file == "" and isFile(f) {
+                    file = f
+                }
+            }
+            if file == "" {
+                return Err("${wrap}rustdoc wrote no JSON for the crate `$key` in $docDir")
+            }
+            docs[key] = file
+        }
+        // The bindings and the bridge's code.
+        let genExe = match rsGenerator(tc, genDir) {
+            Ok(g) -> g
+            Err(e) -> return Err("$wrap$e")
+        }
+        var genArgs = ["-out", dir]
+        for (t, p) in wanted {
+            let key = crateOf[t] ?? ""
+            let cut = t.__find("::", 0)
+            let rustPath = if cut >= 0 then "${rsCrateName(key)}::${t.__slice(cut + 2, t.byteCount)}" else rsCrateName(key)
+            genArgs.add("$rustPath=$p=${docs[key] ?? ""}")
+        }
+        match rsRun(genExe, genArgs, "", [:], "the Rust bridge generator") {
+            Err(e) -> return Err("$wrap$e")
+            else -> {}
+        }
+        let code = match fs.readText(joinPath(dir, "lib.rs")) {
+            Ok(c) -> c
+            Err(e) -> return Err("${wrap}cannot read lib.rs: ${e.message}")
+        }
+        rsWriteIfChanged(libRs, code)?
+        // The bridge, as a static library.
+        var buildArgs = rsCat(["rustc", "--locked", "--release", "--lib"], offlineArgs)
+        if cross {
+            buildArgs = rsCat(buildArgs, ["--target", triple])
+        }
+        buildArgs = rsCat(buildArgs, ["--", "--print", "native-static-libs"])
+        let (prog, all) = tc.command(tc.cargo, buildArgs)
+        let built = match os.run(prog, all, dir = bridge, env = env) {
+            Ok(o) -> o
+            Err(e) -> return Err("${wrap}cannot run cargo: ${e.message}")
+        }
+        if not built.success {
+            return Err("${wrap}building the Rust crates failed:\n${built.stderr.trimEnd()}")
+        }
+        var native = ""
+        for l in built.stderr.lines() {
+            let at = l.__find("native-static-libs:", 0)
+            if native == "" and at >= 0 {
+                native = l.__slice(at + 19, l.byteCount).trim()
+            }
+        }
+        let libDir = if cross then joinPath(joinPath(targetDir, triple), "release") else joinPath(targetDir, "release")
+        match rsPrelink(joinPath(libDir, "lib$RS_BRIDGE.a"), object, triple, cross) {
+            Err(e) -> return Err("$wrap$e")
+            else -> {}
+        }
+        rsWriteIfChanged(libsFile, native)?
+        // The crates Cargo resolved, kept in the lock file.
+        var lockNow = lock
+        if root != "" {
+            let now = fs.readText(joinPath(bridge, "Cargo.lock")).ok()
+            if now != null {
+                match rsKeepLock(root, now) {
+                    Err(e) -> return Err("$wrap$e")
+                    else -> {}
+                }
+            }
+            lockNow = rsLocked(root)
+        }
+        let _ = fs.writeText(stamp, stampText.replace(rsHash(lock), rsHash(lockNow)))
+    }
+
+    // Every scope that imports from Rust sees every binding.
+    for (t, package) in wanted {
+        let path = joinPath(dir, "$package.dovy")
+        let text = match fs.readText(path) {
+            Ok(x) -> x
+            Err(e) -> return Err("cannot read $path: ${e.message}")
+        }
+        for scope in scopes {
+            var full = package
+            if scope >= 0 and scope < unit.scopes.count and unit.scopes[scope].prefix != "" {
+                full = "${unit.scopes[scope].prefix}.$package"
+            }
+            let file = SourceFile(path, text, full)
+            file.generated = true
+            file.display = "<rust \"$t\">"
+            unit.files.add(file)
+            if scope >= 0 {
+                unit.fileScope.add(scope)
+            }
+        }
+    }
+    unit.cLibs.link.add(object)
+    let native = fs.readText(libsFile).ok() ?? ""
+    for l in native.split(" ") {
+        // The C library and its start files are the linker's own.
+        if l != "" and l != "-lc" {
+            unit.cLibs.link.add(l.trim())
+        }
+    }
+    return Ok(Unit)
+}
+
+// The bridge's static library as one relocatable object exporting only
+// the bridge's functions (`prelink`): its copy of Rust's standard library
+// stays inside it, beside the Dovy runtime's own Rust code.
+fun rsPrelink(archive: String, object: String, triple: String, cross: Bool): Result<Unit, String> {
+    let whole = if object.endsWith(".o") then "${object.__slice(0, object.byteCount - 2)}.whole.o" else "$object.whole.o"
+    if cross {
+        rsRun("clang", ["--target=$triple", "-fuse-ld=lld", "-nostdlib", "-Wl,-r", "-Wl,--whole-archive", archive, "-Wl,--no-whole-archive", "-o", whole], "", [:], "linking the Rust bridge")?
+    } else {
+        rsRun(os.env("DOVY_LD") ?? "ld", ["-r", "--whole-archive", archive, "--no-whole-archive", "-o", whole], "", [:], "linking the Rust bridge")?
+    }
+    let objcopy = os.env("DOVY_OBJCOPY") ?? (if cross then "llvm-objcopy" else "objcopy")
+    rsRun(objcopy, ["-w", "--keep-global-symbol=dovyrs_*", "--redefine-sym", "DW.ref.rust_eh_personality=DW.ref.dovyrs_eh_personality", whole, object], "", [:], "hiding the Rust bridge's standard library")?
+    let _ = fs.remove(whole)
+    return Ok(Unit)
+}
+
+// The bridge generator, built for this machine into `dir` when its
+// source changed (`generator`).
+fun rsGenerator(tc: RsToolchain, dir: String): Result<String, String> {
+    match fs.createDir(dir, parents = true) {
+        Err(e) -> return Err("cannot create $dir: ${e.message}")
+        else -> {}
+    }
+    let src = joinPath(dir, "main.rs")
+    let exe = joinPath(dir, if WINDOWS { "dovy-rustbridge.exe" } else { "dovy-rustbridge" })
+    if (fs.readText(src).ok() ?? "") != RS_GENERATOR or not isFile(exe) {
+        match fs.writeText(src, RS_GENERATOR) {
+            Err(e) -> return Err("cannot write $src: ${e.message}")
+            else -> {}
+        }
+        rsWith(tc, tc.rustc, ["--edition", "2021", "-O", "-o", exe, src], "", [:], "building the Rust bridge generator")?
+    }
+    return Ok(exe)
+}
+
+// ------------------------------------------------------------ dovyc add --rust
+
+// The `[package] name` of the crate in `dir`.
+fun rsPackageName(dir: String): Result<String, String> {
+    let path = joinPath(dir, "Cargo.toml")
+    let text = fs.readText(path).ok() ?? return Err("$dir has no Cargo.toml")
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("$path: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Err("$path names no package; a workspace's crates are added one by one")
+    let pkg = tableOf(memberOf(table, "package")) ?? return Err("$path names no package; a workspace's crates are added one by one")
+    let name = stringOf(memberOf(pkg, "name")) ?? return Err("$path names no package; a workspace's crates are added one by one")
+    return Ok(name)
+}
+
+// `dovyc add --rust` (`add_rust`): the entry into `[rust-dependencies]`,
+// a toolchain pinned in `[rust]` when none is, and the crate graph
+// resolved by Cargo into the lock file.
+pub fun addRustDependency(start: String, a: AddRequest, offline: Bool): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let (pinned, _) = rsManifestVersion(text)?
+    let tc = rsToolchain(pinned, os.target(), offline)?
+    var name: String? = null
+    var req: String? = null
+    let spec = a.repo
+    if spec != null {
+        let s = if spec.startsWith("rust:") then spec.__slice(5, spec.byteCount) else spec
+        let at = s.__find("@", 0)
+        if at >= 0 {
+            name = s.__slice(0, at)
+            req = s.__slice(at + 1, s.byteCount)
+        } else {
+            name = s
+        }
+    }
+    var fields: List<(String, String)> = []
+    var key = ""
+    let p = a.path
+    if p != null {
+        let found = rsPackageName(joinPath(root, p))?
+        let nm = name
+        if nm != null and rsCrateName(nm) != rsCrateName(found) {
+            return Err("$p holds the crate `$found`, not `$nm`")
+        }
+        fields.add(("path", tomlString(p)))
+        key = found
+    } else {
+        let nm = name ?? return Err("name a crate, such as `dovy add --rust serde_json`, or give --path")
+        // Cargo finds the version and checks the features, in a crate of
+        // its own.
+        let scratch = joinPath(os.tempDir(), "dovyc-rust-add")
+        removeTree(scratch)
+        let _ = fs.createDir(joinPath(scratch, "src"), parents = true)
+        let _ = fs.writeText(joinPath(joinPath(scratch, "src"), "lib.rs"), "")
+        let _ = fs.writeText(joinPath(scratch, "Cargo.toml"), "[package]\nname = \"dovy-add\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n")
+        var args = ["add"]
+        let git = a.git
+        if git != null {
+            args = rsCat(args, ["--git", git])
+            let tag = a.tag
+            if tag != null {
+                args = rsCat(args, ["--tag", tag])
+            }
+            let branch = a.branch
+            if branch != null {
+                args = rsCat(args, ["--branch", branch])
+            }
+            let rev = a.rev
+            if rev != null {
+                args = rsCat(args, ["--rev", rev])
+            }
+            args.add(nm)
+        } else {
+            let r = req
+            args.add(if r != null then "$nm@$r" else nm)
+        }
+        if a.features.count > 0 {
+            args = rsCat(args, ["--features", a.features.join(",")])
+        }
+        if a.noDefaultFeatures {
+            args.add("--no-default-features")
+        }
+        if offline {
+            args.add("--offline")
+        }
+        let (prog, all) = tc.command(tc.cargo, args)
+        let out = match os.run(prog, all, dir = scratch, env = ["CARGO_TARGET_DIR": joinPath(scratch, "target")]) {
+            Ok(o) -> o
+            Err(e) -> return Err("cannot run cargo: ${e.message}")
+        }
+        let added = fs.readText(joinPath(scratch, "Cargo.toml")).ok() ?? ""
+        removeTree(scratch)
+        if not out.success {
+            var errs: List<String> = []
+            for l in out.stderr.lines() {
+                if l.trimStart().startsWith("error") {
+                    errs.add(l)
+                }
+            }
+            return Err("Cargo cannot add the crate `$nm`:\n${errs.join("\n").trimEnd()}")
+        }
+        var version: String? = null
+        match toml.parse(added) {
+            Ok(tree) -> {
+                let t = tableOf(tree)
+                if t != null {
+                    let ds = tableOf(memberOf(t, "dependencies"))
+                    if ds != null {
+                        let entry = memberOf(ds, nm)
+                        version = stringOf(entry)
+                        if version == null {
+                            let et = tableOf(entry)
+                            if et != null {
+                                version = stringOf(memberOf(et, "version"))
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) -> return Err("Cargo.toml: ${e.message}")
+        }
+        if git == null {
+            fields.add(("version", tomlString(version ?? "*")))
+        } else {
+            fields.add(("git", tomlString(git)))
+            let tag = a.tag
+            if tag != null {
+                fields.add(("tag", tomlString(tag)))
+            }
+            let branch = a.branch
+            if branch != null {
+                fields.add(("branch", tomlString(branch)))
+            }
+            let rev = a.rev
+            if rev != null {
+                fields.add(("rev", tomlString(rev)))
+            }
+        }
+        key = nm
+    }
+    if a.features.count > 0 {
+        var list: List<String> = []
+        for f in a.features {
+            list.add(tomlString(f))
+        }
+        fields.add(("features", "[${list.join(", ")}]"))
+    }
+    if a.noDefaultFeatures {
+        fields.add(("default-features", "false"))
+    }
+    var value = ""
+    if fields.count == 1 and fields[0].0 == "version" {
+        value = fields[0].1
+    } else {
+        var parts: List<String> = []
+        for (fk, fv) in fields {
+            parts.add("$fk = $fv")
+        }
+        value = "{ ${parts.join(", ")} }"
+    }
+    if manifestHas(text, "rust-dependencies", key)? {
+        return Err("`$key` is already a Rust dependency; remove it first with `dovy remove --rust $key`")
+    }
+    var edited = manifestWith(text, "rust-dependencies", rsTomlKey(key), value)?
+    var shownAs = ""
+    for (fk, fv) in fields {
+        if shownAs == "" and (fk == "version" or fk == "path" or fk == "git") {
+            shownAs = if fv.startsWith("\"") and fv.endsWith("\"") and fv.byteCount >= 2 then fv.__slice(1, fv.byteCount - 1) else fv
+        }
+    }
+    var said = ["Added rust $key $shownAs"]
+    if pinned == null {
+        edited = manifestWith(edited, "rust", "version", tomlString(tc.version))?
+        said.add("  rust     ${tc.version} (pinned toolchain; none was set)")
+    }
+    match fs.writeText(tomlPath, edited) {
+        Err(e) -> return Err("cannot write dovy.toml: ${e.message}")
+        else -> {}
+    }
+    // The graph, resolved and locked.
+    match rsResolve(root, tc, offline) {
+        Ok(crates) -> {
+            var shown: List<String> = []
+            for (cn, cv) in crates {
+                if cn == key {
+                    shown.add("$cn $cv")
+                }
+            }
+            for (cn, cv) in crates {
+                if cn != key {
+                    shown.add("$cn $cv")
+                }
+            }
+            said.add("  resolve  ${shown.join(", ")}")
+        }
+        Err(e) -> {
+            let _ = fs.writeText(tomlPath, text)
+            return Err(e)
+        }
+    }
+    said.add("  use      import rust \"${rsCrateName(key)}\"")
+    return Ok(said.join("\n"))
+}
+
+// `[rust] version` of a manifest's text.
+fun rsManifestVersion(text: String): Result<(String?, Bool), String> {
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("dovy.toml is not valid TOML: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Ok((null, false))
+    let rust = tableOf(memberOf(table, "rust")) ?? return Ok((null, false))
+    return Ok((stringOf(memberOf(rust, "version")), true))
+}
+
+// Cargo's resolution of the `[rust-dependencies]` of the project at
+// `root`, kept in its lock file: each crate and its version, by name.
+fun rsResolve(root: String, tc: RsToolchain, offline: Bool): Result<List<(String, String)>, String> {
+    let (_, deps) = rsManifest(root)?
+    let dir = joinPath(joinPath(joinPath(root, "target"), "dev"), "rust")
+    let bridge = joinPath(dir, "bridge")
+    rsWriteIfChanged(joinPath(bridge, "Cargo.toml"), rsBridgeManifest(deps))?
+    let lock = rsLocked(root)
+    if lock == "" {
+        let _ = fs.remove(joinPath(bridge, "Cargo.lock"))
+    } else {
+        rsWriteIfChanged(joinPath(bridge, "Cargo.lock"), lock)?
+    }
+    let libRs = joinPath(joinPath(bridge, "src"), "lib.rs")
+    if not isFile(libRs) {
+        rsWriteIfChanged(libRs, "")?
+    }
+    var args = ["metadata", "--format-version", "1"]
+    if offline {
+        args.add("--offline")
+    }
+    rsWith(tc, tc.cargo, args, bridge, ["CARGO_TARGET_DIR": joinPath(dir, "target")], "`cargo metadata`")?
+    let now = match fs.readText(joinPath(bridge, "Cargo.lock")) {
+        Ok(t) -> t
+        Err(e) -> return Err("Cargo wrote no Cargo.lock: ${e.message}")
+    }
+    rsKeepLock(root, now)?
+    var out: List<(String, String)> = []
+    for f in rsLockEntries(now)? {
+        out.add((f.name, f.version ?? ""))
+    }
+    let sorted = out.sortedWith { x, y ->
+        var c = compareBytes(x.0, y.0)
+        if c == 0 {
+            c = compareBytes(x.1, y.1)
+        }
+        c
+    }
+    return Ok(sorted)
+}
+
+// `dovyc remove --rust CRATE`.
+pub fun removeRustDependency(start: String, name: String): Result<String, String> {
+    let root = findRoot(start)?
+    let tomlPath = joinPath(root, "dovy.toml")
+    let text = match fs.readText(tomlPath) {
+        Ok(t) -> t
+        Err(e) -> return Err("cannot read dovy.toml: ${e.message}")
+    }
+    let edited = manifestWithout(text, ["rust-dependencies"], name)? ?? return Err("`$name` is not a Rust dependency")
+    match fs.writeText(tomlPath, edited) {
+        Err(e) -> return Err("cannot write dovy.toml: ${e.message}")
+        else -> {}
+    }
+    // Its crates leave the lock file.
+    let lock = readLockOf(root) ?? ""
+    let foreign = parseForeign(lock).ok() ?? []
+    var any = false
+    for f in foreign {
+        if f.kind == "rust" {
+            any = true
+        }
+    }
+    if any {
+        var resolved = false
+        match rsManifest(root) {
+            Ok((version, deps)) -> {
+                if deps.count > 0 {
+                    match rsToolchain(version, os.target(), true) {
+                        Ok(tc) -> {
+                            let _ = rsResolve(root, tc, true)
+                            resolved = true
+                        }
+                        Err(_) -> {}
+                    }
+                }
+            }
+            Err(_) -> {}
+        }
+        if not resolved {
+            var kept: List<Foreign> = []
+            for f in foreign {
+                if f.kind != "rust" {
+                    kept.add(f)
+                }
+            }
+            writeLockOf(root, writeLock(parseLock(lock)?, writeForeign(kept)))?
+        }
+    }
+    return Ok("Removed rust $name")
+}
