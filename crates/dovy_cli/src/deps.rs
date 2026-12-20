@@ -51,6 +51,18 @@ pub struct AddArgs {
     /// local one. It goes into `[go-dependencies]`.
     #[arg(long, conflicts_with_all = ["branch", "rev", "tag", "dir", "registry", "dev", "optional", "name"])]
     pub go: bool,
+    /// A Rust crate, for `import rust` (chapter 15.4): `dovy add --rust
+    /// serde_json[@1.0]` (or `dovy add rust:serde_json`), `--git URL` with
+    /// `--tag`, `--branch` or `--rev`, or `--rust --path crates/mylib`. It
+    /// goes into `[rust-dependencies]`.
+    #[arg(long, conflicts_with_all = ["go", "dir", "registry", "dev", "optional", "name"])]
+    pub rust: bool,
+    /// For `--rust`: a crate from a Git repository.
+    #[arg(long, requires = "rust", conflicts_with = "path")]
+    pub git: Option<String>,
+    /// For `--rust`: without the crate's default features.
+    #[arg(long, requires = "rust")]
+    pub no_default_features: bool,
 }
 
 fn root() -> Result<std::path::PathBuf, String> {
@@ -79,6 +91,20 @@ fn default_key(repo: &str) -> String {
 pub fn add(args: &AddArgs, offline: bool) -> Result<(), String> {
     if args.go {
         return add_go(args, offline);
+    }
+    if args.rust || args.repo.as_deref().is_some_and(|r| r.starts_with("rust:")) {
+        let a = crate::rustbridge::AddRust {
+            spec: args.repo.as_deref().map(|r| r.strip_prefix("rust:").unwrap_or(r).to_string()),
+            path: args.path.clone(),
+            git: args.git.clone(),
+            tag: args.tag.clone(),
+            branch: args.branch.clone(),
+            rev: args.rev.clone(),
+            features: args.features.clone(),
+            no_default_features: args.no_default_features,
+        };
+        eprintln!("{}", crate::rustbridge::add_rust(&root()?, &a, offline)?);
+        return Ok(());
     }
     let root = root()?;
     let mut doc = read_doc(&root)?;
@@ -362,6 +388,12 @@ pub fn remove_go(name: &str) -> Result<(), String> {
     }
     write_doc(&root, &doc)?;
     eprintln!("Removed go {name}");
+    Ok(())
+}
+
+/// `dovy remove --rust <crate>`.
+pub fn remove_rust(name: &str) -> Result<(), String> {
+    eprintln!("{}", crate::rustbridge::remove_rust(&root()?, name)?);
     Ok(())
 }
 

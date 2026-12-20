@@ -552,6 +552,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
         add_script_dependencies(&mut unit, &path, triple, deps)?;
         crate::cimport::add_bindings(&mut unit)?;
         crate::gobridge::add_bindings(&mut unit)?;
+        crate::rustbridge::add_bindings(&mut unit)?;
         crate::openapi::add_bindings(&mut unit)?;
         crate::proto::add_bindings(&mut unit)?;
         crate::stdlib::add(&mut unit);
@@ -672,6 +673,7 @@ pub fn load(path: Option<&Path>, triple: &str, single_file_out: &Path, deps: &De
     }
     crate::cimport::add_bindings(&mut unit)?;
     crate::gobridge::add_bindings(&mut unit)?;
+    crate::rustbridge::add_bindings(&mut unit)?;
     crate::openapi::add_bindings(&mut unit)?;
     crate::proto::add_bindings(&mut unit)?;
     crate::stdlib::add(&mut unit);

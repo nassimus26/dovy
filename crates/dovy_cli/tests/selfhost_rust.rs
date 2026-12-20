@@ -1,0 +1,403 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Rust crates (chapter 15.4), in both compilers: `import rust` of a local
+//! crate of `[rust-dependencies]` and of a module inside it (numbers of
+//! every width, `usize`, `bool`, `char`, `&str`, `&String`, `String`,
+//! `Option`, `Result` with the error's `Display` and type, `()`, a panic
+//! as a failure of the fiber), the crates Cargo resolved kept in
+//! `dovy.lock`, a crate the manifest does not name refused, and `dovy add
+//! --rust` and `dovy remove --rust`. `dovy` (crates/dovy_cli/src/
+//! rustbridge.rs) and `dovyc` (compiler/src/driver/rustbridge.dovy) must
+//! print the same and write the same files. Skipped where Cargo is not
+//! installed.
+
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn have_cargo() -> bool {
+    Command::new("cargo").arg("-V").output().is_ok_and(|o| o.status.success())
+        && Command::new("objcopy").arg("--version").output().is_ok_and(|o| o.status.success())
+}
+
+/// `compiler/` built with this compiler, once per run.
+fn dovyc(dir: &Path) -> PathBuf {
+    static BUILDING: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+    let mut built = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+    if built.is_none() {
+        let keep = std::env::temp_dir().join(format!("dovyc-rust-{}", std::process::id()));
+        std::fs::create_dir_all(&keep).unwrap();
+        let exe = keep.join("dovyc");
+        let out = Command::new(env!("CARGO_BIN_EXE_dovy"))
+            .env("DOVY_VERIFY_MIR", "0")
+            .current_dir(root())
+            .arg("build")
+            .arg(root().join("compiler"))
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .expect("runs dovy");
+        assert!(out.status.success(), "the compiler written in Dovy does not build:\n{}", stderr(&out));
+        *built = Some(exe);
+    }
+    let exe = dir.join("dovyc");
+    std::fs::copy(built.as_ref().unwrap(), &exe).unwrap();
+    exe
+}
+
+/// The runtime library `dovy build` writes beside its objects, for
+/// `dovyc` to link with: the directory that holds it.
+fn runtime_dir(dir: &Path) -> PathBuf {
+    let project = dir.join("runtime");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("hello.dovy"), "fun main() {\n    print(\"hello\")\n}\n").unwrap();
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_dovy")).arg("build").arg("hello.dovy").current_dir(&project).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    project.join(".dovy-build")
+}
+
+fn write_tree(root: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+}
+
+fn stderr(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// `dovy ARGS` or `dovyc ARGS` in `dir`, offline: the crates here are
+/// local.
+fn compiler(side: &str, dovyc: &Path, runtime: &Path, dir: &Path, args: &[&str]) -> Output {
+    let mut c = if side == "rust" { Command::new(env!("CARGO_BIN_EXE_dovy")) } else { Command::new(dovyc) };
+    c.args(args).current_dir(dir).env("NO_COLOR", "1");
+    if side == "dovy" && args.first() == Some(&"build") {
+        c.arg("--std")
+            .arg(root().join("std"))
+            .arg("--prelude")
+            .arg(root().join("crates/dovy_hir/src"))
+            .arg("--runtime")
+            .arg(runtime);
+    }
+    c.output().expect("the compiler runs")
+}
+
+const TEXTKIT_TOML: &str = "[package]\nname = \"textkit\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+
+const TEXTKIT_RS: &str = r#"//! Text helpers.
+
+/// Adds two numbers.
+pub fn add(a: i64, b: i64) -> i64 {
+    a + b
+}
+
+/// Shouts.
+pub fn shout(s: &str) -> String {
+    s.to_uppercase()
+}
+
+pub fn parse(s: &str) -> Result<i32, std::num::ParseIntError> {
+    s.parse()
+}
+
+pub fn first(s: &str) -> Option<char> {
+    s.chars().next()
+}
+
+/// Fails above 9.
+pub fn digit(n: u8) -> u8 {
+    if n > 9 {
+        panic!("{n} is not a digit");
+    }
+    n
+}
+
+pub fn count(s: &String) -> usize {
+    s.chars().count()
+}
+
+pub fn is_even(n: u32) -> bool {
+    n % 2 == 0
+}
+
+pub fn half(x: f32) -> f32 {
+    x / 2.0
+}
+
+pub fn greet(name: &str, loud: bool) {
+    if loud {
+        println!("HELLO {name}");
+    } else {
+        println!("hello {name}");
+    }
+}
+
+pub fn checked(n: i64) -> Result<(), String> {
+    if n < 0 { Err(format!("{n} is negative")) } else { Ok(()) }
+}
+
+pub fn lookup(n: i16) -> Option<String> {
+    (n == 1).then(|| "one".to_string())
+}
+
+pub fn wide(a: u64, b: i8) -> i128 {
+    a as i128 * b as i128
+}
+
+pub struct Point {
+    pub x: i32,
+}
+
+pub mod geo {
+    /// The area of a rectangle.
+    pub fn area(w: f64, h: f64) -> f64 {
+        w * h
+    }
+}
+"#;
+
+const MAIN_DOVY: &str = r#"import rust "textkit"
+import rust "textkit::geo"
+
+fun main() {
+    print(textkit.add(2, 40))
+    print(textkit.shout("hello, rust"))
+    print(geo.area(2.5, 4.0))
+    match textkit.parse("123") {
+        Ok(n) -> print("parsed $n")
+        Err(e) -> print("error $e")
+    }
+    match textkit.parse("12x") {
+        Ok(n) -> print("parsed $n")
+        Err(e) -> print("error: ${e.message} (${e.type})")
+    }
+    print(textkit.first("été") ?? 'x')
+    print(textkit.first("") ?? 'x')
+    print(textkit.digit(u8(7)))
+    print(textkit.count("été"))
+    print(textkit.is_even(u32(10)))
+    print(textkit.half(f32(3.0)))
+    textkit.greet("dovy", true)
+    print(textkit.checked(-2))
+    print(textkit.checked(2))
+    print(textkit.lookup(i16(1)) ?? "none")
+    print(textkit.lookup(i16(2)) ?? "none")
+    print(textkit.digit(u8(12)))
+}
+"#;
+
+const EXPECTED: &str = "42
+HELLO, RUST
+10
+parsed 123
+error: invalid digit found in string (core::num::error::ParseIntError)
+é
+x
+7
+3
+true
+1.5
+HELLO dovy
+Err(-2 is negative)
+Ok(())
+one
+none
+";
+
+#[test]
+fn both_compilers_call_rust() {
+    if !have_cargo() {
+        eprintln!("skipped: Cargo is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut seen = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust]\nversion = \"system\"\n\n[rust-dependencies]\ntextkit = { path = \"crates/textkit\" }\n",
+                ),
+                ("crates/textkit/Cargo.toml", TEXTKIT_TOML),
+                ("crates/textkit/src/lib.rs", TEXTKIT_RS),
+                ("src/main.dovy", MAIN_DOVY),
+            ],
+        );
+        let exe = base.join(format!("app-{side}"));
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        let ran = Command::new(&exe).output().unwrap();
+        assert_eq!(stdout(&ran), EXPECTED, "{side}: {}", stderr(&ran));
+        // The panic fails the fiber, with where it happened.
+        assert!(!ran.status.success(), "{side}");
+        let err = stderr(&ran);
+        assert!(err.contains("Rust panic: 12 is not a digit"), "{side}: {err}");
+        assert!(err.contains("crates/textkit/src/lib.rs:"), "{side}: {err}");
+        let read = |p: &str| std::fs::read_to_string(app.join(p)).unwrap_or_else(|_| panic!("{side}: no {p}"));
+        let binding = read("target/dev/rust/__rust_textkit.dovy");
+        let geo = read("target/dev/rust/__rust_textkit__geo.dovy");
+        let lock = read("dovy.lock");
+        // A second build runs no Cargo command: the stamp holds.
+        let object = app.join("target/dev/rust/dovyrs.o");
+        let stamp = std::fs::metadata(&object).unwrap().modified().unwrap();
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        assert_eq!(
+            std::fs::metadata(&object).unwrap().modified().unwrap(),
+            stamp,
+            "{side}: the bridge was built again"
+        );
+        seen.push((binding, geo, lock));
+    }
+    assert_eq!(seen[0], seen[1], "the bindings and lock files of dovy, then dovyc");
+    let (binding, geo, lock) = &seen[0];
+    assert!(binding.contains("/// Adds two numbers.\npub fun add(a: Int, b: Int): Int = unsafe {"), "{binding}");
+    assert!(binding.contains("pub fun parse(s: String): Result<i32, rustbridge.RustError> = unsafe {"), "{binding}");
+    assert!(binding.contains("// Not bound yet:\n// - `Point`: a struct\n"), "{binding}");
+    assert!(geo.contains("/// The area of a rectangle.\npub fun area(w: f64, h: f64): f64 = unsafe {"), "{geo}");
+    assert!(
+        lock.contains(
+            "[[foreign]]\nkind     = \"rust\"\nname     = \"textkit\"\nsource   = \"path\"\nversion  = \"0.1.0\"\n"
+        ),
+        "{lock}"
+    );
+}
+
+/// What `import rust` refuses: a crate the manifest does not name, and a
+/// type that does not cross yet, the same from both compilers.
+#[test]
+fn both_compilers_refuse_what_rust_cannot_give() {
+    if !have_cargo() {
+        eprintln!("skipped: Cargo is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut seen = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[rust-dependencies]\ntextkit = { path = \"crates/textkit\" }\n",
+                ),
+                ("crates/textkit/Cargo.toml", TEXTKIT_TOML),
+                ("crates/textkit/src/lib.rs", TEXTKIT_RS),
+                ("src/main.dovy", "import rust \"regex\"\n\nfun main() {\n    print(regex.is_match())\n}\n"),
+                (
+                    "other/dovy.toml",
+                    "[package]\nname = \"other\"\nversion = \"0.1.0\"\n\n[rust-dependencies]\ntextkit = { path = \"../crates/textkit\" }\n",
+                ),
+                (
+                    "other/src/main.dovy",
+                    "import rust \"textkit\"\n\nfun main() {\n    print(textkit.wide(u64(3), i8(-2)))\n    print(textkit.Point)\n}\n",
+                ),
+            ],
+        );
+        let missing = compiler(side, &dovyc, &runtime, &app, &["build", "."]);
+        assert!(!missing.status.success(), "{side}");
+        let unbound = compiler(side, &dovyc, &runtime, &app.join("other"), &["build", "."]);
+        assert!(!unbound.status.success(), "{side}");
+        seen.push((stderr(&missing), stderr(&unbound)));
+    }
+    assert_eq!(seen[0], seen[1], "dovy, then dovyc");
+    let (missing, unbound) = &seen[0];
+    assert!(
+        missing.contains("the crate `regex` is not in [rust-dependencies]; add it with `dovy add --rust regex`"),
+        "{missing}"
+    );
+    assert!(unbound.contains("`wide`"), "{unbound}");
+    assert!(
+        unbound.contains("help: the crate declares it, but it is not bound yet: the Rust type `i128` (chapter 15.4)"),
+        "{unbound}"
+    );
+    assert!(unbound.contains("`Point`"), "{unbound}");
+}
+
+#[test]
+fn both_compilers_add_and_remove_a_rust_crate() {
+    if !have_cargo() {
+        eprintln!("skipped: Cargo is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let version = String::from_utf8_lossy(&Command::new("rustc").arg("-V").output().unwrap().stdout)
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .to_string();
+    let mut seen = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                ("dovy.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n# The Rust code.\n"),
+                ("crates/textkit/Cargo.toml", TEXTKIT_TOML),
+                ("crates/textkit/src/lib.rs", TEXTKIT_RS),
+            ],
+        );
+        let added = compiler(side, &dovyc, &runtime, &app, &["add", "--rust", "--path", "crates/textkit"]);
+        assert!(added.status.success(), "{side}: {}", stderr(&added));
+        let with = std::fs::read_to_string(app.join("dovy.toml")).unwrap();
+        let lock = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+        let again = compiler(side, &dovyc, &runtime, &app, &["add", "--rust", "--path", "crates/textkit"]);
+        let removed = compiler(side, &dovyc, &runtime, &app, &["remove", "--rust", "textkit"]);
+        assert!(removed.status.success(), "{side}: {}", stderr(&removed));
+        let without = std::fs::read_to_string(app.join("dovy.toml")).unwrap();
+        let lock_after = std::fs::read_to_string(app.join("dovy.lock")).unwrap();
+        let unknown = compiler(side, &dovyc, &runtime, &app, &["remove", "--rust", "textkit"]);
+        seen.push((
+            stderr(&added),
+            with,
+            lock,
+            stderr(&again),
+            stderr(&removed),
+            without,
+            lock_after,
+            stderr(&unknown),
+        ));
+    }
+    assert_eq!(seen[0], seen[1], "dovy, then dovyc");
+    let (added, with, lock, again, removed, without, lock_after, unknown) = &seen[0];
+    assert_eq!(
+        added,
+        &format!(
+            "Added rust textkit crates/textkit\n  rust     {version} (pinned toolchain; none was set)\n  resolve  textkit 0.1.0\n  use      import rust \"textkit\"\n"
+        )
+    );
+    assert!(with.contains("[rust-dependencies]\ntextkit = { path = \"crates/textkit\" }\n"), "{with}");
+    assert!(with.contains(&format!("[rust]\nversion = \"{version}\"\n")), "{with}");
+    assert!(lock.contains("name     = \"textkit\""), "{lock}");
+    assert!(again.contains("`textkit` is already a Rust dependency"), "{again}");
+    assert_eq!(removed, "Removed rust textkit\n");
+    assert!(!without.contains("textkit"), "{without}");
+    assert!(!lock_after.contains("textkit"), "{lock_after}");
+    assert!(unknown.contains("`textkit` is not a Rust dependency"), "{unknown}");
+}

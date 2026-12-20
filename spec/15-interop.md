@@ -296,7 +296,7 @@ fun count(text: String): Result<Int, RustError<tokenizers.Error>> {
 - **Threads.** A type that is not `Send` stays on the fiber that made it: it cannot be captured by another fiber or stored in a `shared` object (a compile error), and the fiber stays on its carrier while it holds one. Crates built on Tokio get a Tokio runtime of their own, started on its own threads at the first call that needs it; their futures are awaited from fibers like any other.
 - **Panics.** A panic is caught at the bridge and becomes a failure of the calling fiber (9.6), with the panic's message and Rust's backtrace in the trace; it never unwinds through Dovy frames. A crate built with `panic = "abort"` ends the process, as it would in Rust.
 - **The C ABI by hand still works.** A crate that already exports an `extern "C"` API, or a Dovy program that prefers to write one, uses `@Foreign` as for C (15.2), and Rust code can call Dovy through `@Export` and `[lib] type = "c"`.
-- Status: not implemented yet (Phase 7).
+- Status: in progress (Phase 7). Both compilers build programs for Linux and the BSDs that use `[rust-dependencies]` and `[rust] version`, `dovy add --rust` and `dovy remove --rust`, with Cargo's resolution kept in `dovy.lock`. `import rust` binds a crate's or module's plain functions over numbers to 64 bits, `isize` and `usize`, `bool`, `char`, `&str`, `&String`, `String`, `()`, `Option` and `Result` (as `Result<T, RustError>`, not yet generic). Panics fail the calling fiber. The other items of the table, the toolchain in `dovy`'s cache (a release other than the installed one comes from rustup for now), bridging only what is used, LTO, `dovy bind rust` and the other targets are not done yet ([decision of 2026-12-20](decisions.md)).
 
 ## 15.5 Java
 

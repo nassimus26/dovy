@@ -410,11 +410,10 @@ fn foreign_import(
         python_import(cx, file, f, range);
         return;
     }
-    if f.lang != "c" && f.lang != "openapi" && f.lang != "proto" && f.lang != "go" {
+    if f.lang != "c" && f.lang != "openapi" && f.lang != "proto" && f.lang != "go" && f.lang != "rust" {
         let what = match f.lang.as_str() {
             "java" => "Java",
             "js" => "JavaScript",
-            "rust" => "Rust",
             "cpp" => "C++",
             _ => {
                 cx.error(
@@ -452,6 +451,8 @@ fn foreign_import(
                             format!("the Protocol Buffers file \"{}\"", f.target)
                         } else if f.lang == "go" {
                             format!("the Go package \"{}\"", f.target)
+                        } else if f.lang == "rust" {
+                            format!("the Rust module \"{}\"", f.target)
                         } else {
                             format!("the OpenAPI document \"{}\"", f.target)
                         },
@@ -479,6 +480,12 @@ fn foreign_import(
             f.target_range,
             format!("the Go package `{}` was not read", f.target),
             Some("`import go` is compiled by the `dovy` command, which reads the package with the Go toolchain".into()),
+        ),
+        None if f.lang == "rust" => cx.error(
+            file,
+            f.target_range,
+            format!("the Rust module `{}` was not read", f.target),
+            Some("`import rust` is compiled by the `dovy` command, which reads the crate with Cargo".into()),
         ),
         None if f.lang == "openapi" => cx.error(
             file,
