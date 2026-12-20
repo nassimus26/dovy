@@ -38,7 +38,9 @@ import fs
 // The state of a run as a worker node keeps it: the parameter values and
 // buffers in the order of `parameters()` and `buffers()`, and the
 // optimizer's named state.
-pub value Replica(pub values: List<Shipment>, pub buffers: List<Shipment>, pub names: List<String>, pub state: List<Shipment>) {
+// For a shard of a tensor-parallel model, `axes` gives the axis each
+// parameter is split along, or -1 when every shard has all of it.
+pub value Replica(pub values: List<Shipment>, pub buffers: List<Shipment>, pub names: List<String>, pub state: List<Shipment>, pub axes: List<Int> = []) {
     pub get isEmpty: Bool = values.isEmpty
 }
 
@@ -283,6 +285,31 @@ internal fun slotOf(me: Cluster, run: String, version: Int, kind: String, index:
 shared class RunStore() {
     var replicas: Map<String, Replica> = [:]
     var vectors: Map<String, List<f32>> = [:]
+    var parcels: Map<String, Shipment> = [:]
+    var marks: Map<String, Bool> = [:]
+
+    internal fun putParcel(key: String, p: Shipment) {
+        parcels[key] = p
+    }
+
+    // The tensor under `key` once it is put, taken out of the store, or
+    // null once `failed` is marked.
+    internal fun whenParcel(key: String, failed: String): Shipment? {
+        waitUntil { parcels[key] != null or marks[failed] != null }
+        let got = parcels[key]
+        parcels.remove(key)
+        return got
+    }
+
+    internal fun mark(key: String) {
+        marks[key] = true
+    }
+
+    // The vector under `key` once it is put, or null once `failed` is.
+    internal fun whenPutOr(key: String, failed: String): List<f32>? {
+        waitUntil { vectors[key] != null or marks[failed] != null }
+        return vectors[key]
+    }
 
     internal fun replica(key: String): Replica? = replicas[key]
 
@@ -322,6 +349,28 @@ shared class RunStore() {
         for k in oldVectors {
             vectors.remove(k)
         }
+        dropOthers(prefix, version)
+    }
+
+    fun dropOthers(prefix: String, version: Int) {
+        var oldParcels: List<String> = []
+        for k in parcels.keys {
+            if stepOf(k, prefix) < version {
+                oldParcels.add(k)
+            }
+        }
+        for k in oldParcels {
+            parcels.remove(k)
+        }
+        var oldMarks: List<String> = []
+        for k in marks.keys {
+            if stepOf(k, prefix) < version {
+                oldMarks.add(k)
+            }
+        }
+        for k in oldMarks {
+            marks.remove(k)
+        }
     }
 
     // Drops all that `prefix` keeps.
@@ -344,6 +393,7 @@ shared class RunStore() {
         for k in oldVectors {
             vectors.remove(k)
         }
+        dropOthers(prefix, 9223372036854775807)
     }
 }
 
@@ -369,7 +419,7 @@ shared class RunIds() {
     }
 }
 
-lazy let runIds: RunIds = RunIds()
+internal lazy let runIds: RunIds = RunIds()
 
 // On a node: drops everything kept for `run`.
 fun forgetRun(run: String): Int {
@@ -785,11 +835,11 @@ pub class DataParallel(
 
 // Whether a remote failure is a node lost or out of reach, whose work may
 // run again elsewhere.
-fun lostNode(e: RemoteError): Bool =
+internal fun lostNode(e: RemoteError): Bool =
     e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut or e.message.contains("lost replica") or e.message.contains("lost share") or e.message.contains("lost sum")
 
 // The id of the node `e` says is down (not only something it kept).
-fun downNode(e: RemoteError): String? {
+internal fun downNode(e: RemoteError): String? {
     if e.kind == RemoteErrorKind.NodeLost or e.kind == RemoteErrorKind.Unreachable or e.kind == RemoteErrorKind.TimedOut {
         return e.node?.id
     }

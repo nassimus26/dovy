@@ -1551,10 +1551,28 @@ that compares their dumps.
    nodes between phases. Test run/ml_data_parallel_sync (matches one
    model with BatchNorm2d per step and in parameters/running stats with
    SGD; with Adam a conv bias before BN drifts on float noise, its true
-   gradient being zero; crashes before reduce and before apply). Left: a
-   data-parallel timing next to bench/results/2026-12-17-ai-cpu (needs a
-   real multi-machine cluster; the simulation shares one process), GPU
-   collectives, tensor/pipeline parallelism through `ml.cluster`. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   gradient being zero; crashes before reduce and before apply). Third
+   part (19 Dec): tensor and pipeline parallelism in
+   std/ml/cluster/model_parallel.dovy (listed in both stdlib lists).
+   `ColumnLinear`/`RowLinear` (Megatron; sliced from `Linear(seed)`'s
+   init; sums through the same `exchange` with
+   `SyncPoint(tensorParallel = true)`; each registers its parameters'
+   split axis so `TensorParallel.state()` joins them), `runShard`.
+   `PipelineParallel` + `runStage` (GPipe: one stage copy per
+   micro-batch, activations/gradients as parcels node to node, gradients
+   summed over micro-batches weighted by rows). Shared `Parts` runner:
+   parts placed on live nodes, each stepped where it is with
+   `OptimizerRecipe` (`ml.cluster.sgd`/`adam`), copied to the next node
+   (`keepPart`); a failed part marks the attempt failed on every node
+   (`markFailed`, `RunStore.whenParcel/whenPutOr` wake on it); the step
+   reruns with lost parts on their backups. Tests run/ml_tensor_parallel,
+   run/ml_pipeline_parallel (match a single model per step and in
+   parameters; a node crash before a step makes the first attempt fail
+   and the part move). Left: checkpoint/resume for TensorParallel and
+   PipelineParallel (state() gives the parameters, not the optimizer
+   state), 1F1B scheduling, ColumnLinear/RowLinear for attention heads,
+   combining data with tensor/pipeline parallelism, a data-parallel
+   timing on a real multi-machine cluster, GPU collectives. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,

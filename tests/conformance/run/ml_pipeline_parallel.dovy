@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ml.cluster.PipelineParallel` (29.10): a model cut into three stages on
+// the nodes of a simulated cluster, each batch going through in three
+// micro-batches of uneven sizes (GPipe-style), trained step by step as
+// the whole model is trained on one machine. Each stage steps where it
+// is and keeps a copy of its state on the next node; when a stage's node
+// is lost, the stage moves to its copy's node and training goes on with
+// the same steps. The first and last stages can also load the batch.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml.{Layer, Loss, Sequential, Linear, Tanh, SGD, mse}
+import ml.cluster.{PipelineParallel, PartJob, PartResult, Rows, runStage, sgd}
+
+fun makeStage(i: Int): any Layer = match i {
+    0 -> Sequential([Linear(4, 16, seed = 1), Tanh()])
+    1 -> Sequential([Linear(16, 16, seed = 2), Tanh()])
+    else -> Linear(16, 1, seed = 3)
+}
+
+fun wholeNet(): any Layer = Sequential([Linear(4, 16, seed = 1), Tanh(), Linear(16, 16, seed = 2), Tanh(), Linear(16, 1, seed = 3)])
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun inputs(batch: Int): Tensor<f32> = randn<f32>([10, 4], seed = 20 + batch)
+
+fun targets(x: Tensor<f32>): Tensor<f32> = x.sum(1, keep = true).map({ v -> v * f32(0.3) })
+
+// On a worker: the rows of a batch.
+fun load(r: Rows): (Tensor<f32>, Tensor<f32>) {
+    let x = inputs(r.batch).slice(0, r.from, r.to).contiguous()
+    return (x, targets(x))
+}
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun close(a: f32, b: f32): Bool = a - b < f32(0.0001) and b - a < f32(0.0001)
+
+fun gap(a: Tensor<f32>, b: Tensor<f32>): f32 {
+    let xs = a.toList()
+    let ys = b.toList()
+    var most = f32(0)
+    for i in 0..<xs.count {
+        let d = if xs[i] > ys[i] { xs[i] - ys[i] } else { ys[i] - xs[i] }
+        if d > most {
+            most = d
+        }
+    }
+    return most
+}
+
+fun main() {
+    let sim = cluster.simulate(nodes = 4).ok() ?? fail("start")
+    waitFor(sim, 4)
+    let main = sim.at(0) ?? fail("main")
+    let trainer = PipelineParallel(main, 3, sgd(rate = f32(0.05), momentum = f32(0.9)), micro = 3)
+    let whole = wholeNet()
+    let single = SGD(whole.parameters(), rate = f32(0.05), momentum = f32(0.9))
+    var same = true
+    var moved = 0
+    var retried = 0
+    var first = f32(0)
+    var last = f32(0)
+    for step in 0..<10 {
+        if step == 4 {
+            sim.crash(2)
+        }
+        let x = inputs(step)
+        let y = targets(x)
+        let loss = if step < 7 {
+            trainer.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("step ${step}")
+        } else {
+            trainer.stepLoaded(step, 10) { node, job -> main.run(node) { runStage(job, makeStage, lossOf, data = load) } }.ok() ?? fail("step ${step}")
+        }
+        moved += trainer.lastMoved
+        retried += trainer.lastRetried
+        let l = mse(whole.forward(x), y)
+        whole.backward(l.grad)
+        single.step()
+        same = same and close(loss, l.value)
+        if step == 0 {
+            first = loss
+        }
+        last = loss
+    }
+    print("same as the whole model: ${same}")
+    print("learns: ${last < first}")
+    print("the step with the lost node was taken again: ${retried > 0}")
+    print("stages moved to their copies after the loss: ${moved}")
+    let ours = trainer.state().ok() ?? fail("state")
+    let theirs = whole.parameters()
+    var agree = ours.count == theirs.count
+    for i in 0..<ours.count {
+        agree = agree and ours[i].shape == theirs[i].value.shape and gap(ours[i], theirs[i].value) < f32(0.001)
+    }
+    print("the stages' parameters equal the whole model's: ${agree}")
+    sim.close()
+}
