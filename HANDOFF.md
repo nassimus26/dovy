@@ -1148,7 +1148,19 @@ that compares their dumps.
    333k; 1 node unchanged. Broker suite 38/39: the failing one, sim replay
    (`simChaos(7)` twice in one process ends 11955 vs 11935 ms), fails the
    same with the old sharedlog and the old runtime, so it predates both;
-   CI does not run the broker suite. Not fixed yet. Left for Phase 7's row: thread
+   CI does not run the broker suite. Not fixed yet.
+   20 Dec, copies (`bench/results/2026-12-20-stream-copies-linux-x64.md`):
+   Raft log and WAL records framed in place (`frameBuffer`/`sealFrame` in
+   filelog.dovy, `Wal.appendCommit`: 8 zero bytes, CRC-32C from seed
+   0xDFB7EFED which makes them neutral, header written over; same file
+   format), `FrameReader` and broker `Conn` read one ByteBuffer from an
+   offset (they copied all that waited per frame/read). Profile: CPU per
+   record -25%, memmove per record -31%; bench rates within this
+   machine's spread. Copies left: `__string(bytes.toList())` in fs/net
+   writes (needs a List<u8> runtime entry in both compilers),
+   `Bytes.slice` copying, dovydb TableWriter, broker `placed`. Under load
+   (3 nodes, 1.7 CPUs): 13k context switches/s, 18k futex/s, 700
+   fdatasync/s. Left for Phase 7's row: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
