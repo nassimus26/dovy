@@ -611,8 +611,12 @@ internal fun applyRetention(b: Broker) {
 
 // The bytes of one connection, read a request at a time, over TLS when
 // `tls` is set.
+//
+// What arrived is kept in one buffer read from `at` on: appending a read
+// to it is amortized, where joining `Bytes` copied all that was waiting at
+// each read of a large request.
 internal class Conn(internal tcp: TcpStream, internal tls: TlsStream? = null) {
-    var buffer: Bytes = Bytes.empty()
+    var buffer = ByteBuffer()
     var at = 0
 
     fun readSome(): Bytes? {
@@ -629,14 +633,28 @@ internal class Conn(internal tcp: TcpStream, internal tls: TlsStream? = null) {
             if got.count == 0 {
                 return false
             }
-            if at > 0 {
-                buffer = buffer.drop(at)
+            if at == buffer.count {
+                buffer.clear()
+                at = 0
+            } else if at >= 65536 and at * 2 >= buffer.count {
+                let rest = waiting()
+                buffer = ByteBuffer(capacity = rest.count + got.count)
+                buffer.addBytes(rest)
                 at = 0
             }
-            buffer = buffer.add(got)
+            buffer.addBytes(got)
         }
         return true
     }
+
+    // The bytes not yet taken. Views of the buffer live only in the
+    // functions that read it, so that appending to it afterwards does not
+    // copy it.
+    fun waiting(): Bytes = buffer.toBytes().slice(at)
+
+    fun sizeAt(): Int = buffer.toBytes().readI32(at, true)
+
+    fun bytesAt(from: Int, until: Int): Bytes = buffer.toBytes().slice(from, until)
 
     // The next request, without its size; null when the client has gone
     // or sent more than `max` bytes.
@@ -644,11 +662,11 @@ internal class Conn(internal tcp: TcpStream, internal tls: TlsStream? = null) {
         if not fill(4) {
             return null
         }
-        let size = buffer.readI32(at, true)
+        let size = sizeAt()
         if size < least or size > max or not fill(4 + size) {
             return null
         }
-        let body = buffer.slice(at + 4, at + 4 + size)
+        let body = bytesAt(at + 4, at + 4 + size)
         at += 4 + size
         return body
     }

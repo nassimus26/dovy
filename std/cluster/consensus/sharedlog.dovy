@@ -189,10 +189,14 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
     }
 
     internal fun write(g: Int, payload: Bytes) {
-        let out = ByteBuffer()
-        putInt(out, g)
-        out.addBytes(payload)
-        let record = frame(out.toBytes())
+        writeRecord(groupFrame(g, payload))
+    }
+
+    internal fun writeEntries(g: Int, entries: List<Entry>) {
+        writeRecord(entriesFrame(g, entries))
+    }
+
+    internal fun writeRecord(record: Bytes) {
         sure(file.writeBytesAt(size, record))
         size += record.count
         let r = rewriting
@@ -289,7 +293,7 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
         write(g, stateRecord(mem.hardState()))
         let all = mem.entries(mem.firstIndex(), mem.lastIndex() + 1)
         if all.count > 0 {
-            write(g, encodeEntries(all))
+            writeEntries(g, all)
         }
     }
 
@@ -301,16 +305,10 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
         var at = 0
         var pending = ByteBuffer()
         for (g, mem) in groups.entries {
-            var records = [stateRecord(mem.hardState())]
+            pending.addBytes(groupFrame(g, stateRecord(mem.hardState())))
             let all = mem.entries(mem.firstIndex(), mem.lastIndex() + 1)
             if all.count > 0 {
-                records.add(encodeEntries(all))
-            }
-            for r in records {
-                let out = ByteBuffer()
-                putInt(out, g)
-                out.addBytes(r)
-                pending.addBytes(frame(out.toBytes()))
+                pending.addBytes(entriesFrame(g, all))
             }
             if pending.count >= 1048576 {
                 tmp.writeBytes(pending.toBytes())?
@@ -330,6 +328,14 @@ pub class SharedLog(pub dir: String, internal var file: File, internal var size:
     }
 }
 
+// Group `g`'s record `payload`, framed.
+internal fun groupFrame(g: Int, payload: Bytes): Bytes {
+    let out = frameBuffer(8 + payload.count)
+    putInt(out, g)
+    out.addBytes(payload)
+    return sealFrame(out)
+}
+
 // Writes the logs a rewrite took to a new file at `path` and syncs it.
 internal fun writeTaken(path: String, taken: List<TakenLog>): Result<Unit, IoError> {
     if fs.exists(path) {
@@ -339,15 +345,9 @@ internal fun writeTaken(path: String, taken: List<TakenLog>): Result<Unit, IoErr
     var at = 0
     var pending = ByteBuffer()
     for t in taken {
-        var records = [stateRecord(t.state)]
+        pending.addBytes(groupFrame(t.group, stateRecord(t.state)))
         if t.entries.count > 0 {
-            records.add(encodeEntries(t.entries))
-        }
-        for r in records {
-            let rec = ByteBuffer()
-            putInt(rec, t.group)
-            rec.addBytes(r)
-            pending.addBytes(frame(rec.toBytes()))
+            pending.addBytes(entriesFrame(t.group, t.entries))
         }
         if pending.count >= 1048576 {
             out.writeBytesAt(at, pending.toBytes())?
@@ -402,7 +402,7 @@ pub class GroupLog(internal shared: SharedLog, pub group: Int, pub dir: String, 
             return
         }
         mem.append(entries)
-        shared.write(group, encodeEntries(entries))
+        shared.writeEntries(group, entries)
     }
 
     // The snapshot replaces the whole log: written first, then a reset
