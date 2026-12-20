@@ -52,7 +52,7 @@ import (
 )
 
 // Changing what is generated changes this, which makes every bridge stale.
-const generatorVersion = "dovy-gobridge 3"
+const generatorVersion = "dovy-gobridge 4"
 
 type listed struct {
 	ImportPath string
@@ -350,6 +350,8 @@ type conv struct {
 	// may get nil); for a result, the Dovy function that calls it.
 	fdovy   string
 	invoker string
+	// A variadic func: the Go type of its last parameter's elements.
+	fvariadic string
 }
 
 func (g *gen) qual(p *types.Package) string {
@@ -905,19 +907,30 @@ func simple(c *conv) bool {
 	return c != nil && (c.k == kScalar || c.k == kString || c.k == kBytes || c.k == kHandle)
 }
 
+// What may cross into and out of a Dovy function Go calls: what is simple,
+// and lists and maps of it.
+func callable(c *conv) bool {
+	return simple(c) || c != nil && (c.k == kList || c.k == kHandles || c.k == kMap)
+}
+
 // A Go func type as a Dovy function type, or nil when it does not cross:
-// a generic or variadic one, or one whose parameters or results are not
-// simple. The Dovy function is `shared`: Go may call it from any goroutine.
+// a generic one, or one whose parameters or results are not callable. A
+// variadic parameter is a list. The Dovy function is `shared`: Go may call
+// it from any goroutine.
 func (g *gen) funcConv(t types.Type) *conv {
 	sig, ok := t.Underlying().(*types.Signature)
-	if !ok || sig.TypeParams().Len() > 0 || sig.Variadic() {
+	if !ok || sig.TypeParams().Len() > 0 {
 		return nil
 	}
 	c := &conv{k: kFunc, gotype: g.goType(t)}
+	if sig.Variadic() {
+		last := sig.Params().At(sig.Params().Len() - 1).Type().(*types.Slice)
+		c.fvariadic = g.goType(last.Elem())
+	}
 	var ps []string
 	for i := 0; i < sig.Params().Len(); i++ {
 		pc, why := g.conv(sig.Params().At(i).Type())
-		if why != "" || !simple(pc) {
+		if why != "" || !callable(pc) {
 			return nil
 		}
 		c.fparams = append(c.fparams, pc)
@@ -931,7 +944,7 @@ func (g *gen) funcConv(t types.Type) *conv {
 			continue
 		}
 		rc, why := g.conv(rt)
-		if why != "" || !simple(rc) {
+		if why != "" || !callable(rc) {
 			return nil
 		}
 		c.fresults = append(c.fresults, rc)
@@ -974,7 +987,7 @@ func (g *gen) invoker(c *conv) string {
 	g.invokerOf[c.gotype] = name
 	f := &fn{dovy: name, recv: &conv{k: kHandle, held: c.gotype}, results: c.fresults, err: c.ferr, field: "invoke"}
 	for i, p := range c.fparams {
-		f.params = append(f.params, param{name: fmt.Sprintf("x%d", i), c: p})
+		f.params = append(f.params, param{name: fmt.Sprintf("x%d", i), c: p, slice: c.fvariadic != "" && i == len(c.fparams)-1})
 	}
 	f.doc = "Calls the Go `" + c.gotype + "` held by the handle `self_`."
 	g.invokers = append(g.invokers, f)
@@ -1996,7 +2009,11 @@ func goFunc(c *conv, id string) string {
 	var b strings.Builder
 	var ps, rs []string
 	for i, p := range c.fparams {
-		ps = append(ps, fmt.Sprintf("x%d %s", i, p.gotype))
+		if c.fvariadic != "" && i == len(c.fparams)-1 {
+			ps = append(ps, fmt.Sprintf("x%d ...%s", i, c.fvariadic))
+		} else {
+			ps = append(ps, fmt.Sprintf("x%d %s", i, p.gotype))
+		}
 	}
 	for i, r := range c.fresults {
 		rs = append(rs, fmt.Sprintf("o%d %s", i, r.gotype))
@@ -2051,11 +2068,32 @@ func goTake(c *conv, sv string, i int) string {
 		return fmt.Sprintf("%s(dovyTakeBytes(%s, %d))", c.gotype, sv, i)
 	case kUnit:
 		return c.gotype + "{}"
+	case kList:
+		switch {
+		case c.elem.k == kString:
+			return fmt.Sprintf("dovyTakeStrings[%s](%s, %d)", c.elem.gotype, sv, i)
+		case c.elem.isBool:
+			return fmt.Sprintf("%s(dovyTakeList(%s, %d, func(p *C.int64_t, n C.int64_t) []%s { return dovyBools[%s](p, n) }))", c.gotype, sv, i, c.elem.gotype, c.elem.gotype)
+		}
+		return fmt.Sprintf("%s(dovyTakeList(%s, %d, dovyScalars[%s]))", c.gotype, sv, i, c.elem.gotype)
+	case kHandles:
+		return fmt.Sprintf("%s(dovyTakeList(%s, %d, func(p *C.int64_t, n C.int64_t) []%s { return dovyHandleList[%s](p, n, func(h int64) %s { return %s }) }))",
+			c.gotype, sv, i, c.elem.gotype, c.elem.gotype, c.elem.gotype, goTakeHandle(c.elem, "h"))
+	case kMap:
+		return fmt.Sprintf("dovyTakeMap[%s](%s, %d, %s, %s)", c.gotype, sv, i, slotReader(c.key), slotReader(c.elem))
 	}
 	if c.deref {
 		return fmt.Sprintf("*dovyTake[%s](%s[%d], false)", c.held, sv, i)
 	}
 	return fmt.Sprintf("dovyTake[%s](%s[%d], true)", c.held, sv, i)
+}
+
+// A Go expression taking the handle `h` of a value of `c` that Dovy made.
+func goTakeHandle(c *conv, h string) string {
+	if c.deref {
+		return fmt.Sprintf("*dovyTake[%s](%s, false)", c.held, h)
+	}
+	return fmt.Sprintf("dovyTake[%s](%s, true)", c.held, h)
 }
 
 // A Go expression for the value of `c` read from C parameters named `n`.
@@ -2538,8 +2576,63 @@ func dovyPut(c *conv, sv string, i int, v, ind string) string {
 		return fmt.Sprintf("%sgolang.putBytes(%s, %d, %s)\n", ind, sv, i, v)
 	case kUnit:
 		return fmt.Sprintf("%s_ = %s\n", ind, v)
+	case kList, kHandles:
+		// Slots Go takes, and frees with what they hold.
+		per := 1
+		if c.elem.k == kString {
+			per = 2
+		}
+		l := fmt.Sprintf("goL%d", i)
+		var b strings.Builder
+		fmt.Fprintf(&b, "%slet %s = golang.slots(%d * %s.count + 1)\n", ind, l, per, v)
+		fmt.Fprintf(&b, "%sfor j in 0..<%s.count {\n", ind, v)
+		b.WriteString(elemPutAt(c.elem, l, v+"[j]", "j", ind+"    "))
+		fmt.Fprintf(&b, "%s}\n%s%s.offset(%d).cast<Ptr<i64>>().write(%s)\n%s%s.offset(%d).write(%s.count)\n", ind, ind, sv, i, l, ind, sv, i+1, v)
+		return b.String()
+	case kMap:
+		kp, vp := 1, 1
+		if c.key.k == kString {
+			kp = 2
+		}
+		if c.elem.k == kString {
+			vp = 2
+		}
+		k, vv, j := fmt.Sprintf("goK%d", i), fmt.Sprintf("goV%d", i), fmt.Sprintf("goJ%d", i)
+		var b strings.Builder
+		fmt.Fprintf(&b, "%slet %s = golang.slots(%d * %s.count + 1)\n", ind, k, kp, v)
+		fmt.Fprintf(&b, "%slet %s = golang.slots(%d * %s.count + 1)\n", ind, vv, vp, v)
+		fmt.Fprintf(&b, "%svar %s = 0\n%sfor (mk, mv) in %s {\n", ind, j, ind, v)
+		b.WriteString(elemPutAt(c.key, k, "mk", j, ind+"    "))
+		b.WriteString(elemPutAt(c.elem, vv, "mv", j, ind+"    "))
+		fmt.Fprintf(&b, "%s    %s += 1\n%s}\n", ind, j, ind)
+		fmt.Fprintf(&b, "%s%s.offset(%d).cast<Ptr<i64>>().write(%s)\n%s%s.offset(%d).cast<Ptr<i64>>().write(%s)\n%s%s.offset(%d).write(%s.count)\n", ind, sv, i, k, ind, sv, i+1, vv, ind, sv, i+2, v)
+		return b.String()
 	}
-	return fmt.Sprintf("%s%s.offset(%d).write(golang.handleFor(%s))\n", ind, sv, i, v)
+	pre, e := handleFor(c, v, fmt.Sprintf("goH%d", i), ind)
+	return fmt.Sprintf("%s%s%s.offset(%d).write(%s)\n", pre, ind, sv, i, e)
+}
+
+// Dovy statements writing element `j` of slots `p` for Go to take: strings
+// in memory Go frees, handles Go owns.
+func elemPutAt(c *conv, p, v, j, ind string) string {
+	switch c.k {
+	case kString:
+		return fmt.Sprintf("%sgolang.putString(%s, 2 * %s, %s)\n", ind, p, j, v)
+	case kHandle:
+		pre, e := handleFor(c, v, "goH", ind)
+		return fmt.Sprintf("%s%s%s.offset(%s).write(%s)\n", pre, ind, p, j, e)
+	}
+	return elemWriteAt(c, p, v, j, ind)
+}
+
+// Dovy statements and an expression for a new handle to the value `v` of
+// `c`, Go's to take. A nullable class is narrowed through the local `h`
+// first: a `T?` is not a `GoValue?`.
+func handleFor(c *conv, v, h, ind string) (string, string) {
+	if c.nullable {
+		return fmt.Sprintf("%slet %s = %s\n", ind, h, v), fmt.Sprintf("if %s == null { 0 } else { golang.handleFor(%s) }", h, h)
+	}
+	return "", "golang.handleFor(" + v + ")"
 }
 
 // Dovy statements registering, as `id`, the function Go calls for the
@@ -3140,6 +3233,61 @@ func dovyBools[T ~bool](p *C.int64_t, n C.int64_t) []T {
 	for i := range out {
 		out[i] = s[i] != 0
 	}
+	return out
+}
+
+// The list Dovy wrote at slots i (pointer, count) of s, read by read;
+// the slots are freed.
+func dovyTakeList[T any](s []int64, i int, read func(p *C.int64_t, n C.int64_t) []T) []T {
+	p := (*C.int64_t)(unsafe.Pointer(uintptr(s[i])))
+	out := read(p, C.int64_t(s[i+1]))
+	C.free(unsafe.Pointer(p))
+	s[i] = 0
+	return out
+}
+
+// The strings Dovy wrote at slots i of s, freed with their slots.
+func dovyTakeStrings[T ~string](s []int64, i int) []T {
+	p := (*C.int64_t)(unsafe.Pointer(uintptr(s[i])))
+	n := int(s[i+1])
+	var out []T
+	if p != nil {
+		a := unsafe.Slice((*int64)(unsafe.Pointer(p)), 2*n)
+		out = make([]T, n)
+		for j := range out {
+			out[j] = T(dovyTakeString(a, 2*j))
+		}
+		C.free(unsafe.Pointer(p))
+	}
+	s[i] = 0
+	return out
+}
+
+// The map Dovy wrote at slots i (keys, values, count) of s, freed with the
+// strings it holds.
+func dovyTakeMap[M ~map[K]V, K comparable, V any](s []int64, i int, key func([]int64, int) K, value func([]int64, int) V) M {
+	kp := (*C.int64_t)(unsafe.Pointer(uintptr(s[i])))
+	vp := (*C.int64_t)(unsafe.Pointer(uintptr(s[i+1])))
+	n := int(s[i+2])
+	out := dovyMap[M](kp, vp, C.int64_t(n), key, value)
+	var k0 K
+	var v0 V
+	for _, side := range []struct {
+		p    *C.int64_t
+		text bool
+	}{{kp, reflect.TypeOf(k0).Kind() == reflect.String}, {vp, reflect.TypeOf(&v0).Elem().Kind() == reflect.String}} {
+		if side.p == nil {
+			continue
+		}
+		if side.text {
+			a := unsafe.Slice((*int64)(unsafe.Pointer(side.p)), 2*n)
+			for j := 0; j < n; j++ {
+				C.free(unsafe.Pointer(uintptr(a[2*j])))
+			}
+		}
+		C.free(unsafe.Pointer(side.p))
+	}
+	s[i], s[i+1] = 0, 0
 	return out
 }
 

@@ -151,6 +151,38 @@ pub fun uniform<T: Add + Sub + Mul + Div + Ord>(shape: List<Int>, low: f64 = 0.0
     return Tensor(values, shape, rowMajor(shape), 0, k)
 }
 
+// The elements of `a` where `mask` is not zero and those of `b` where it
+// is, after broadcasting the three: `torch.where` (`where` is a keyword).
+pub fun select<T: Add + Sub + Mul + Div + Ord>(mask: Tensor<T>, a: Tensor<T>, b: Tensor<T>): Tensor<T> =
+    a.masked(mask) + b.unmasked(mask)
+
+// A scalar on the left of a tensor operator: `f32(1) - x`, `2.0 * x`
+// (4.9).
+extend f32 : Add<Tensor<f32>, Tensor<f32>> {
+    fun add(x: Tensor<f32>): Tensor<f32> = x + self
+}
+extend f32 : Sub<Tensor<f32>, Tensor<f32>> {
+    fun sub(x: Tensor<f32>): Tensor<f32> = x.subtractedFrom(self)
+}
+extend f32 : Mul<Tensor<f32>, Tensor<f32>> {
+    fun mul(x: Tensor<f32>): Tensor<f32> = x * self
+}
+extend f32 : Div<Tensor<f32>, Tensor<f32>> {
+    fun div(x: Tensor<f32>): Tensor<f32> = x.dividing(self)
+}
+extend f64 : Add<Tensor<f64>, Tensor<f64>> {
+    fun add(x: Tensor<f64>): Tensor<f64> = x + self
+}
+extend f64 : Sub<Tensor<f64>, Tensor<f64>> {
+    fun sub(x: Tensor<f64>): Tensor<f64> = x.subtractedFrom(self)
+}
+extend f64 : Mul<Tensor<f64>, Tensor<f64>> {
+    fun mul(x: Tensor<f64>): Tensor<f64> = x * self
+}
+extend f64 : Div<Tensor<f64>, Tensor<f64>> {
+    fun div(x: Tensor<f64>): Tensor<f64> = x.dividing(self)
+}
+
 pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     internal data: List<T>,
     internal dims: List<Int>,
@@ -828,6 +860,106 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let (zero, one) = (kind.zero, kind.one)
         return map({ x -> if x > zero { one } else { zero } })
     }
+
+    // The error function of every element: `erf(x) = 2/sqrt(pi) *
+    // integral of exp(-t^2) from 0 to x`.
+    pub fun erf(): Tensor<T> {
+        let k = kind
+        return map({ x -> k.fromFloat(erfOf(k.toFloat(x))) })
+    }
+
+    // `self * 2/sqrt(pi) * exp(-input^2)`: the adjoint of `erf`.
+    pub fun erfBackward(input: Tensor<T>): Tensor<T> {
+        let k = kind
+        return zip(input, { g, x -> g * k.fromFloat(erfSlope(k.toFloat(x))) })
+    }
+
+    // GELU in its exact form, PyTorch's default: `x / 2 * (1 +
+    // erf(x / sqrt(2)))`. `gelu()` is the tanh approximation.
+    pub fun geluExact(): Tensor<T> {
+        let k = kind
+        return map({ x -> k.fromFloat(geluExactScalar(k.toFloat(x))) })
+    }
+
+    // `self * geluExact'(input)`: the adjoint of `geluExact`.
+    pub fun geluExactBackward(input: Tensor<T>): Tensor<T> {
+        let k = kind
+        return zip(input, { g, x -> g * k.fromFloat(geluExactSlope(k.toFloat(x))) })
+    }
+
+    // The absolute value of every element.
+    pub fun abs(): Tensor<T> {
+        let zero = kind.zero
+        return map({ x -> if x < zero { zero - x } else { x } })
+    }
+
+    // 1, 0 or -1 by the sign of every element: the slope of `abs`, whose
+    // subgradient at 0 is 0, as in PyTorch.
+    pub fun sign(): Tensor<T> {
+        let (zero, one) = (kind.zero, kind.one)
+        return map({ x -> if x > zero { one } else if x < zero { zero - one } else { zero } })
+    }
+
+    // Every element held between `low` and `high`.
+    pub fun clamp(low: T, high: T): Tensor<T> = map({ x -> if x < low { low } else if x > high { high } else { x } })
+
+    // 1 where `low <= x <= high`, 0 elsewhere: the slope of `clamp`
+    // (1 on the bounds, as in PyTorch).
+    pub fun inside(low: T, high: T): Tensor<T> {
+        let (zero, one) = (kind.zero, kind.one)
+        return map({ x -> if x < low or x > high { zero } else { one } })
+    }
+
+    // The larger of the elements of `self` and `other` at each place,
+    // after broadcasting.
+    pub fun maximum(other: Tensor<T>): Tensor<T> = zip(other, { a, b -> if b > a { b } else { a } })
+
+    // The smaller of the elements of `self` and `other` at each place.
+    pub fun minimum(other: Tensor<T>): Tensor<T> = zip(other, { a, b -> if b < a { b } else { a } })
+
+    // Every element raised to at least `low`: `maximum` with a scalar.
+    pub fun atLeast(low: T): Tensor<T> = map({ x -> if x < low { low } else { x } })
+
+    // Every element lowered to at most `high`: `minimum` with a scalar.
+    pub fun atMost(high: T): Tensor<T> = map({ x -> if x > high { high } else { x } })
+
+    // Masks, 1 where the comparison holds and 0 elsewhere (after
+    // broadcasting, for two tensors): for `select`, `masked` and the
+    // slopes of `maximum` and `minimum` (a tie goes to `self`).
+    pub fun greater(other: Tensor<T>): Tensor<T> {
+        let (zero, one) = (kind.zero, kind.one)
+        return zip(other, { a, b -> if a > b { one } else { zero } })
+    }
+    pub fun less(other: Tensor<T>): Tensor<T> {
+        let (zero, one) = (kind.zero, kind.one)
+        return zip(other, { a, b -> if a < b { one } else { zero } })
+    }
+    pub fun above(k: T): Tensor<T> {
+        let (zero, one) = (kind.zero, kind.one)
+        return map({ a -> if a > k { one } else { zero } })
+    }
+    pub fun below(k: T): Tensor<T> {
+        let (zero, one) = (kind.zero, kind.one)
+        return map({ a -> if a < k { one } else { zero } })
+    }
+
+    // The elements of `self` where `mask` is not zero, 0 elsewhere, after
+    // broadcasting.
+    pub fun masked(mask: Tensor<T>): Tensor<T> {
+        let zero = kind.zero
+        return zip(mask, { x, m -> if m > zero or m < zero { x } else { zero } })
+    }
+
+    // The elements of `self` where `mask` is zero, 0 elsewhere.
+    pub fun unmasked(mask: Tensor<T>): Tensor<T> {
+        let zero = kind.zero
+        return zip(mask, { x, m -> if m > zero or m < zero { zero } else { x } })
+    }
+
+    // `other - self` and `other / self`: a scalar on the left of a
+    // tensor operator (`f32(1) - x`, `2.0 / x`).
+    pub fun subtractedFrom(other: T): Tensor<T> = map({ x -> other - x })
+    pub fun dividing(other: T): Tensor<T> = map({ x -> other / x })
 
     // --- Gradients ---
     // What the derivatives the compiler writes (chapter 27.8) need.
@@ -1849,6 +1981,17 @@ fun geluSlopeLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
 }
 
 fun geluScalar(v: f64): f64 = 0.5 * v * (1.0 + tanhOf(0.7978845608028654 * (v + 0.044715 * v * v * v)))
+
+fun erfOf(x: f64): f64 = x.erf()
+
+// The slope of `erf`: `2/sqrt(pi) * exp(-x^2)`.
+fun erfSlope(x: f64): f64 = 1.1283791670955126 * expOf(0.0 - x * x)
+
+fun geluExactScalar(v: f64): f64 = 0.5 * v * (1.0 + (v * 0.7071067811865476).erf())
+
+// `Phi(x) + x * phi(x)`, with `Phi` and `phi` the normal distribution's
+// function and density.
+fun geluExactSlope(v: f64): f64 = 0.5 * (1.0 + (v * 0.7071067811865476).erf()) + v * 0.3989422804014327 * expOf(-0.5 * v * v)
 
 fun geluSlopeScalar(v: f64): f64 {
     let u = 0.7978845608028654 * (v + 0.044715 * v * v * v)

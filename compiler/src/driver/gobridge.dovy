@@ -359,6 +359,9 @@ internal fun goCommand(): Result<String, String> {
 
 // Go's names for the target's system and architecture.
 internal fun goTarget(triple: String): Result<(String, String), String> {
+    if triple.contains("musl") {
+        return Err("Go code cannot run in a program for `$triple`: Go's C archive starts by reading argc and argv, which musl does not pass to initializers (chapter 15.11); build for the glibc target instead")
+    }
     var os = ""
     if triple.contains("apple-darwin") {
         os = "darwin"

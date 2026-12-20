@@ -1769,12 +1769,24 @@ that compares their dumps.
    registered in `instClass` so other signatures use them). Tests:
    `selfhost_go` 9 tests (`both_compilers_bind_go_generics` new; the
    callbacks test covers nil funcs, returned funcs, handle channels,
-   bidirectional channels, read-only bytes). Left: func types with
-   variadic parameters, lists or maps (and func parameters of func types);
-   generics without `[go] instantiate`; cross builds are
-   wired (GOOS/GOARCH, `CC=clang --target`) but untested; MSVC is refused
-   (link.exe cannot link Go's c-archive); dependency projects' Go modules
-   are found by walking up to the nearest `dovy.toml`.
+   bidirectional channels, read-only bytes). 20 Dec (`dovy-gobridge 4`):
+   func types with lists, maps and a variadic parameter (Dovy results
+   written by `dovyPut`/`elemPutAt`, taken by `dovyTakeList`,
+   `dovyTakeStrings`, `dovyTakeMap`); cross builds tested by `cross.rs`
+   `go_programs_build_for_other_targets` (needs a dovy built with
+   `DOVY_RUNTIME_TARGETS`, as CI does; here: `apt install qemu-user
+   libc6-dev-arm64-cross mingw-w64 musl-tools`, `rustup target add` the
+   three triples, build into a separate `CARGO_TARGET_DIR`): linux-arm64
+   runs under qemu, windows-x64-gnu builds and links (Wine crashes in the
+   cloud container, so it is not run there). musl targets refuse `import
+   go`: Go's c-archive initializer reads argc/argv, which musl does not
+   pass to `.init_array` functions (crash in `runtime.sysargs`). MSVC
+   stays refused; spec 15.11 says why and the way through (a Go
+   `c-shared` DLL built with MinGW plus an import library), not done
+   because nothing here can build or test it. Left: MSVC, musl, func
+   types taking or returning funcs, generics without `[go] instantiate`,
+   macOS targets (need Apple's SDK, untested); dependency projects' Go
+   modules are found by walking up to the nearest `dovy.toml`.
 14. **Dovy-DB: who may copy a table** (cloud thread, 17 Dec; owner's ask:
    the owner of a table decides who gets a copy, each consumer where it
    goes). Done, in both compilers: `@Published(..., to = ["billing"])`,

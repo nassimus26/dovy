@@ -369,8 +369,41 @@ package cb
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 )
+
+// Gather calls a variadic f.
+func Gather(f func(prefix string, nums ...int) string) string { return f("n", 1, 2, 3) }
+
+// Tally counts words through f, which returns a map.
+func Tally(words []string, f func(ws []string) map[string]int) int {
+	m := f(words)
+	return m["a"]*10 + len(m)
+}
+
+// Pick joins the list f returns.
+func Pick(f func(n int) []string) string { return strings.Join(f(3), "+") }
+
+// Adds returns a variadic func.
+func Adds() func(xs ...int) int {
+	return func(xs ...int) int {
+		t := 0
+		for _, x := range xs {
+			t += x
+		}
+		return t
+	}
+}
+
+// Corners adds the X of the points f returns.
+func Corners(f func() []*Point) int {
+	t := 0
+	for _, p := range f() {
+		t += p.X
+	}
+	return t
+}
 
 // Apply calls f on each number.
 func Apply(xs []int, f func(int) int) []int {
@@ -643,6 +676,20 @@ fun main() {
     print(sq)
     let data = Bytes.zeros(3)
     print(cb.Checksum(data) + bytes.Count(data, Bytes.zeros(1)))
+    print(cb.Gather { prefix, nums -> "$prefix${nums.count}$nums" })
+    print(cb.Tally(["a", "b", "a"]) { ws ->
+        var m: Map<String, Int> = [:]
+        for w in ws {
+            m[w] = (m[w] ?? 0) + 1
+        }
+        m
+    })
+    print(cb.Pick { n -> (0..<n).toList().map { "x$it" } })
+    let adds = cb.Adds()
+    print(adds([1, 2, 3]))
+    let corner = cb.Point.zero()
+    corner.setX(4)
+    print(cb.Corners { [corner, corner] })
 }
 
 fun e2(): golang.GoError = golang.GoError("stop", "", cb.ErrStop())
@@ -677,6 +724,11 @@ true
 20
 [1, 4, 9, 16]
 3
+n3[1, 2, 3]
+22
+x0+x1+x2
+6
+8
 ";
 
 /// Dovy functions passed as Go funcs (called back on the same thread and
@@ -732,6 +784,9 @@ fn both_compilers_pass_closures_channels_and_buffers() {
         "pub fun Ticks(n: Int): Channel<Unit> = unsafe {",
         "pub fun Fill(b: inout Bytes): Int = unsafe {",
         "pub fun Checksum(b: Bytes): Int = unsafe {",
+        "pub fun Gather(f: (shared (String, List<Int>) -> String)?): String = unsafe {",
+        "pub fun Tally(words: List<String>, f: (shared (List<String>) -> Map<String, Int>)?): Int = unsafe {",
+        "pub fun Adds(): shared (List<Int>) -> Int = unsafe {",
         "pub fun Points(n: Int): Channel<Point> = unsafe {",
         "pub fun Total(in_: Channel<Point>): Int = unsafe {",
         "pub fun Squares(n: Int, out: Channel<Int>): Unit = unsafe {",
