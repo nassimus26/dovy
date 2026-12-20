@@ -16,44 +16,108 @@ pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int =
         scaledNormal([filters, channels, kernel, kernel], (2.0 / f64(channels * kernel * kernel)).sqrt(), seed),
     )
     pub let bias: Parameter = Parameter(zeros([filters]))
-    // The input unfolded, one row per weight of a filter (`unfoldRows`).
-    var columns: Tensor<f32> = zeros([0])
+    // The input, kept for the backward pass, which unfolds it again: an
+    // unfolded input is `kernel * kernel` times the input's size.
+    var input: Tensor<f32> = zeros([0])
     var shape: List<Int> = []
     var precision: Precision = Precision.F32
+    // The most values of the unfolded input made at once: the forward and
+    // backward passes unfold that many images at a time (at least one).
+    pub var unfoldLimit: Int = UNFOLDED_VALUES
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         if x.rank != 4 or x.shape[1] != channels {
             fail("Conv2d takes [batch, ${channels}, height, width], not ${x.shape}")
         }
         shape = x.shape
+        input = x
+        let n = shape[0]
         let rows = outputSize(shape[2])
         let cols = outputSize(shape[3])
-        columns = unfoldRows(x, kernel, stride, padding, rows, cols)
-        // [filters, n * rows * cols]: each filter's outputs in one row.
-        let y = product(weight.value.reshaped([filters, -1]), columns, precision)
-        return toImages(y, bias.value.toList(), shape[0], rows * cols, [shape[0], filters, rows, cols])
+        let size = rows * cols
+        let per = imagesPer(size)
+        let w = weight.value.reshaped([filters, -1])
+        let b = bias.value.toList()
+        if per >= n {
+            // [filters, n * rows * cols]: each filter's outputs in one row.
+            let y = product(w, unfoldRows(x, kernel, stride, padding, rows, cols), precision)
+            return toImages(y, b, n, size, [n, filters, rows, cols])
+        }
+        // A few images at a time, so the unfolded input stays small.
+        var out: List<f32> = []
+        out.__addCopies(f32(0), n * filters * size)
+        var i0 = 0
+        while i0 < n {
+            let m = if n - i0 < per { n - i0 } else { per }
+            let y = product(w, unfoldRows(x.slice(0, i0, i0 + m), kernel, stride, padding, rows, cols), precision)
+            let part = toImages(y, b, m, size, [m, filters, rows, cols]).toList()
+            copyLanes(&out, i0 * filters * size, part, 0, part.count)
+            i0 += m
+        }
+        return tensor(out, [n, filters, rows, cols])
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, columns, shape)
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, input, shape, true)
 
     pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
         let y = forward(x)
-        let (cols, was) = (columns, shape)
-        return (y, { g -> backThrough(g, cols, was) })
+        let (kept, was) = (input, shape)
+        return (y, { g -> backThrough(g, kept, was, true) })
     }
 
-    fun backThrough(grad: Tensor<f32>, columns: Tensor<f32>, shape: List<Int>): Tensor<f32> {
+    // The parameters' gradients added to theirs, and the input's gradient
+    // when `withInput` (an empty tensor otherwise), the input unfolded
+    // again a few images at a time.
+    fun backThrough(grad: Tensor<f32>, x: Tensor<f32>, shape: List<Int>, withInput: Bool): Tensor<f32> {
+        let n = shape[0]
+        let rows = outputSize(shape[2])
+        let cols = outputSize(shape[3])
+        let per = imagesPer(rows * cols)
+        if per >= n {
+            return backPart(grad, x, shape, withInput)
+        }
+        let each = shape[1] * shape[2] * shape[3]
+        var out: List<f32> = []
+        if withInput {
+            out.__addCopies(f32(0), n * each)
+        }
+        var i0 = 0
+        while i0 < n {
+            let m = if n - i0 < per { n - i0 } else { per }
+            let part = backPart(grad.slice(0, i0, i0 + m), x.slice(0, i0, i0 + m), [m, shape[1], shape[2], shape[3]], withInput)
+            if withInput {
+                let values = part.toList()
+                copyLanes(&out, i0 * each, values, 0, values.count)
+            }
+            i0 += m
+        }
+        return if withInput { tensor(out, shape) } else { zeros([0]) }
+    }
+
+    fun backPart(grad: Tensor<f32>, x: Tensor<f32>, shape: List<Int>, withInput: Bool): Tensor<f32> {
+        let rows = outputSize(shape[2])
+        let cols = outputSize(shape[3])
+        let columns = unfoldRows(x, kernel, stride, padding, rows, cols)
         let g = fromImages(grad)
         weight.accumulate(product(g, columns.t, precision).reshaped(weight.value.shape))
         bias.accumulate(g.sum(1))
+        if not withInput {
+            return zeros([0])
+        }
         let dcolumns = product(weight.value.reshaped([filters, -1]).t, g, precision)
-        return foldRows(dcolumns, shape, kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
+        return foldRows(dcolumns, shape, kernel, stride, padding, rows, cols)
     }
 
     pub override fun backwardParameters(grad: Tensor<f32>) {
-        let g = fromImages(grad)
-        weight.accumulate(product(g, columns.t, precision).reshaped(weight.value.shape))
-        bias.accumulate(g.sum(1))
+        _ = backThrough(grad, input, shape, false)
+    }
+
+    // How many images are unfolded at once: as many as fit `unfoldLimit`
+    // values, at least one.
+    fun imagesPer(size: Int): Int {
+        let each = channels * kernel * kernel * size
+        let most = unfoldLimit / each
+        return if most < 1 { 1 } else { most }
     }
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
@@ -70,6 +134,9 @@ pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int =
         return out
     }
 }
+
+// The most values of an unfolded input `Conv2d` makes at once (32 MB).
+const UNFOLDED_VALUES = 8388608
 
 // A convolution over sequences: `[batch, channels, length]` in,
 // `[batch, filters, length out]` out, with `filters` kernels of

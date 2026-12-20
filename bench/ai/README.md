@@ -40,6 +40,31 @@ compiling the step, which is what a JAX program waits for. Its peak memory inclu
 is what a training process costs. Runs happen in the cloud, never on a
 developer's machine.
 
+## Training memory
+
+`memory/` trains larger models one step at a time beside their PyTorch
+originals and records each process's peak memory: five 3x3 convolutions
+over a batch of 8 images of 3x128x128, and two pre-norm transformer
+blocks of width 512 over a batch of 8 sequences of 256 tokens. PyTorch's
+line also shows what `import torch` alone takes.
+
+```sh
+python3 bench/ai/memory/run.py --python /opt/torchenv/bin/python
+```
+
+On 20 December, on the 4-core cloud machine:
+
+| Model | Runtime | Step (ms) | Peak memory (MB) |
+|---|---|---|---|
+| Five convolutions, batch 8 of 3x128x128 | Dovy | 2414 | 475 |
+| Five convolutions, batch 8 of 3x128x128 | PyTorch | 390 | 927 (582 for `import torch`) |
+| Two transformer blocks, batch 8 of 256 tokens | Dovy | 904 | 393 |
+| Two transformer blocks, batch 8 of 256 tokens | PyTorch | 331 | 1056 (582 for `import torch`) |
+
+Before `Conv2d` stopped keeping its unfolded input, the convolutions
+peaked at 1774 MB. Dovy loses on time: 6 times PyTorch's step on the
+convolutions and 2.7 times on the transformer blocks.
+
 ## `learn` against scikit-learn
 
 `learn/` compares the `learn` package with scikit-learn: `scikit.py`

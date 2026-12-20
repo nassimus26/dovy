@@ -7,7 +7,7 @@ The `ml` package gives the building blocks of a model, on the CPU today: layers 
 | Layer | Input shape | Notes |
 |---|---|---|
 | `Linear(inputs, outputs, seed)` | `[..., inputs]` | Weight `[outputs, inputs]` as in PyTorch, He initialisation |
-| `Conv2d(channels, filters, kernel, stride, padding, seed)` | `[batch, channels, height, width]` | im2col onto the matrix product |
+| `Conv2d(channels, filters, kernel, stride, padding, seed)` | `[batch, channels, height, width]` | im2col onto the matrix product; keeps its input, not the unfolded input, and unfolds at most `unfoldLimit` values (32 MB) at a time in both passes |
 | `Conv1d(channels, filters, kernel, stride, padding, seed)` | `[batch, channels, length]` | |
 | `ConvTranspose2d(channels, filters, kernel, stride, padding, seed)` | `[batch, channels, height, width]` | Upsampling convolution |
 | `BatchNorm2d(channels)` | `[batch, channels, h, w]` | Running statistics kept as buffers; `SyncBatchNorm2d` shares them across data-parallel replicas |
