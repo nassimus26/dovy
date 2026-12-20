@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A scroll gives its content no end along the axis it scrolls (30.11):
+// `fillHeight` in a child of a vertical `Scroll` has nothing to fill, and
+// a list that scrolls the same way inside it has no height unless its
+// `modifier` gives one. A horizontal scroll, a bounded list and an axis
+// that is not a literal are not reported. The `ui` package marks its
+// functions with these annotations; the compiler knows them by name.
+
+annotation Component on Function
+annotation Container on Function
+annotation Fills(axes: String) on Function
+annotation Bounds(axes: String) on Function
+annotation Scrolls(axis: String) on Function
+
+value Modifier(size: Int) : Add<Modifier, Modifier> {
+    pub fun add(other: Modifier): Modifier = Modifier(size + other.size)
+
+    pub static fun padding(v: Int): Modifier = Modifier(v)
+    @Bounds("height")
+    pub static fun height(v: Int): Modifier = Modifier(v)
+    @Fills("height")
+    pub static fun fillHeight(): Modifier = Modifier(1)
+    @Fills("width height")
+    pub static fun fill(): Modifier = Modifier(2)
+}
+
+@Component
+@Container
+@Scrolls("vertical")
+fun Scroll(vertical: Bool = true, modifier: Modifier = Modifier(0), content: () -> Unit) {
+    content()
+}
+
+@Component
+@Container
+@Scrolls("height")
+fun Lazy(modifier: Modifier = Modifier(0), content: () -> Unit) {
+    content()
+}
+
+@Component
+fun Text(text: String, modifier: Modifier = Modifier(0)) {
+    print("$text ${modifier.size}")
+}
+
+fun Screen(down: Bool) {
+    Scroll {
+        Text("a", modifier = Modifier.fillHeight())
+        Text("b", modifier = Modifier.padding(2) + Modifier.fill())
+        Lazy { Text("c") }
+        Lazy(modifier = Modifier.height(200)) { Text("d", modifier = Modifier.fillHeight()) }
+    }
+    Scroll(vertical = false) {
+        Text("e", modifier = Modifier.fillHeight())
+        Lazy { Text("f") }
+    }
+    Scroll(vertical = down) {
+        Text("g", modifier = Modifier.fillHeight())
+    }
+    Lazy {
+        Scroll(vertical = true) { Text("h") }
+    }
+}
+
+fun main() {
+    Screen(true)
+}

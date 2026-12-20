@@ -132,6 +132,16 @@ pub annotation ChildOf(parents: String) on Function
 /// Marks a component that lays out its children itself, so a child
 /// modifier of another parent is an error inside it.
 pub annotation Container on Function
+/// Marks a modifier that fills its parent along the axes named ("width",
+/// "height"): inside a component that scrolls along one of them it does
+/// not compile, since there is no end to fill (30.11).
+pub annotation Fills(axes: String) on Function
+/// Marks a modifier that gives an element a size along the axes named, so
+/// a scrolling list inside a scroll along that axis has an end.
+pub annotation Bounds(axes: String) on Function
+/// Marks a component whose content scrolls along "width" or "height", or
+/// along the height when its `vertical` argument is `true` ("vertical").
+pub annotation Scrolls(axis: String) on Function
 
 pub annotation View on Function {
     comptime fun apply(target: FunctionDecl) = target.wrap { call ->

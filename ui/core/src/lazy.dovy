@@ -13,6 +13,7 @@
 /// built, from the data alone.
 @Component
 @Container
+@Scrolls("height")
 pub fun LazyColumn<T, K: Hash>(
     items: List<T>,
     key: (T) -> K,
@@ -29,6 +30,7 @@ pub fun LazyColumn<T, K: Hash>(
 /// A horizontal list that builds only what is seen.
 @Component
 @Container
+@Scrolls("width")
 pub fun LazyRow<T, K: Hash>(
     items: List<T>,
     key: (T) -> K,
@@ -47,6 +49,7 @@ pub fun LazyRow<T, K: Hash>(
 /// any cell, built or not.
 @Component
 @Container
+@Scrolls("height")
 pub fun LazyGrid<T, K: Hash>(
     items: List<T>,
     columns: Int,
