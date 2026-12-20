@@ -1814,7 +1814,15 @@ that compares their dumps.
    because nothing here can build or test it. Left: MSVC, musl, func
    types taking or returning funcs, generics without `[go] instantiate`,
    macOS targets (need Apple's SDK, untested); dependency projects' Go
-   modules are found by walking up to the nearest `dovy.toml`.
+   modules are found by walking up to the nearest `dovy.toml`. Full
+   conformance on main 28c4f81 (20 Dec, cloud container, 4 cores): dev
+   (`programs_run_as_specified`, 493 programs, each also on one carrier)
+   passed in 4 shards of ~32 min each (`DOVY_CONFORMANCE_SHARD=i/4`, in a
+   `git worktree` with its own `CARGO_TARGET_DIR` so rebuilding `dovy`
+   elsewhere does not swap the binary under it); errors and sections
+   passed. Release and mixed were stopped: a release build takes 2-16 min
+   per program here, so each mode would need 10+ hours even sharded; they
+   are left to main's CI.
 14. **Dovy-DB: who may copy a table** (cloud thread, 17 Dec; owner's ask:
    the owner of a table decides who gets a copy, each consumer where it
    goes). Done, in both compilers: `@Published(..., to = ["billing"])`,
