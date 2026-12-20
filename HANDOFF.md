@@ -2165,6 +2165,50 @@ that compares their dumps.
    in both compilers); essentials points ports to it. Noted, not
    from this lane: `selfhost_lower` reports a location difference for
    `view_handle_type` that was there before this work.
+19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
+   branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
+   Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
+   artifact, release >= 22; `dovy_pkg::manifest::JavaConfig`,
+   `Manifest.javaGroup`/`javaArtifact`/`javaRelease`). Design: no per-type C
+   code. `crates/dovy_cli/src/java.rs` = `compiler/src/driver/java.dovy`
+   reads the `@Export` functions and values and generates (1) a Dovy glue
+   file `<java>/<lib>.dovy` with a reader/writer per value and composite type
+   and, per function, `__javaBody<n>` plus the C wrapper
+   `@Export("dovy_java_<lib>_<n>") fun __java<n>(input: Ptr<u8>?, length: Int): Ptr<u8>?`
+   and `dovy_java_<lib>_free`; (2) the Java sources: `<Class>` (static
+   methods), a record per value, `<Class>Exception` (checked, `Err`),
+   `<Class>Failure` (unchecked), `<Class>Native` (loads the library, one
+   downcall handle per function, the wire reader `In`/writer `Out`, helpers
+   per composite type). The wire format and `__call` (copy in, run under
+   `catchFailure`, answer = length, status 0/1/2, payload, `malloc`ed) are
+   `std/javalib/javalib.dovy` (`Reader.getX`/`Writer.putX`; named `javalib`
+   so spec 15.5's future `import java` keeps its name). In a Java library
+   `@Export` goes to Java and only `__java*` functions to C:
+   `ProjectScope.java_module` (the layout's scope column is 2), checked in
+   `foreign.rs`/`foreign.dovy`. Build: `clib::build`, then `java::build_jar`
+   (`javac --release N`, the native library under
+   `META-INF/native/<target>/`, the pom in `META-INF/maven/`), at
+   `target/<profile>/java/<artifact>-<version>.jar` with the `.pom` beside
+   it. JDK: `DOVY_JAVA_HOME`, `JAVA_HOME`, else `javac` on the PATH, must
+   be 22+. The container's preinstalled JDK is 21; `openjdk-25-jdk-headless`
+   was installed with apt (`/usr/lib/jvm/java-25-openjdk-amd64`), and the
+   tests probe `/usr/lib/jvm` for a 22+ JDK and skip without one. Tests:
+   `tests/java.rs` (the shared library/program in `tests/javacommon/`),
+   `tests/selfhost_java.rs` (same unit files and layout, same Java sources
+   and pom, the Java program passes on dovyc's jar, dev and release),
+   `run/javalib_wire.dovy` (the exact bytes). The Java NATIVE template is
+   one text in both compilers (`%NAME%` placeholders; in Dovy a raw string
+   right after `r"""`, since the raw string keeps its line breaks).
+   Exported enums without payloads are Java enums (the ordinal as an `i32`
+   on the wire). On 20 Dec the coordinator moved this lane to Dovy-UI
+   (5.5) before the rest; this work is committed and merged as it stands.
+   Left (recommended order): other exported classes as handles (`AutoCloseable` + `Cleaner`,
+   a handle table in `javalib`); callbacks (`(String) -> Bool` as generated
+   functional interfaces through FFM upcall stubs); primitive arrays for
+   `List<Int>`/`List<f64>` and `ByteBuffer` for read-only `Bytes`; the
+   targets of `[lib.java] targets` in one jar (cross builds of the C library
+   per target); JNI glue for release < 22 and Android AARs;
+   `dovy publish --maven`; a Kotlin caller and macOS/Windows runs.
 
 ## Deploying dovy.cc
 

@@ -1,0 +1,32 @@
+// The format the glue of a Java library (chapter 15.5) and its generated
+// Java classes exchange: little-endian numbers, strings and bytes with an
+// `i32` length, a flag byte before a nullable, counts before lists and
+// maps; each written value reads back the same.
+import javalib.{Reader, Writer}
+
+fun main() {
+    let w = Writer()
+    w.putInt(-2)
+    w.putI32(i32(-3))
+    w.putU32(u32(4000000000))
+    w.putI16(i16(-4))
+    w.putU16(u16(60000))
+    w.putI8(i8(-5))
+    w.putU8(u8(200))
+    w.putBool(true)
+    w.putChar('é')
+    w.putF64(1.5)
+    w.putF32(f32(-0.25))
+    w.putString("ünï")
+    w.putBytes(Bytes.fromHex("0aff") ?? Bytes.zeros(0))
+    w.has(false)
+    w.count(2)
+    let b = w.bytes()
+    print(b.count)
+    print(b.slice(0, 16).hex())
+    print(b.slice(16).hex())
+    let r = Reader(b)
+    print("${r.getInt()} ${r.getI32()} ${r.getU32()} ${r.getI16()} ${r.getU16()} ${r.getI8()} ${r.getU8()}")
+    print("${r.getBool()} ${r.getChar()} ${r.getF64()} ${r.getF32()}")
+    print("${r.getString()} ${r.getBytes().hex()} ${r.has()} ${r.count()}")
+}

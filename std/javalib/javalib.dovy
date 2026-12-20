@@ -115,6 +115,9 @@ pub class Reader(data: Bytes) {
 pub class Writer() {
     internal var out = ByteBuffer()
 
+    // What was written.
+    pub fun bytes(): Bytes = out.toBytes()
+
     pub fun putInt(v: Int) {
         _ = out.addI64(v)
     }

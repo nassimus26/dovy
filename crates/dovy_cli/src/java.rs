@@ -24,6 +24,8 @@ enum Ty {
     Map(Box<Ty>, Box<Ty>),
     /// An exported value.
     Value(String),
+    /// An exported enum without payloads.
+    Enum(String),
     Unit,
 }
 
@@ -40,7 +42,7 @@ impl Ty {
             Ty::Nullable(t) => format!("{}?", t.dovy()),
             Ty::List(t) => format!("List<{}>", t.dovy()),
             Ty::Map(k, v) => format!("Map<{}, {}>", k.dovy(), v.dovy()),
-            Ty::Value(n) => n.clone(),
+            Ty::Value(n) | Ty::Enum(n) => n.clone(),
             Ty::Unit => "Unit".into(),
         }
     }
@@ -55,6 +57,7 @@ impl Ty {
             Ty::List(t) => format!("L{}", t.mangle()),
             Ty::Map(k, v) => format!("M{}_{}", k.mangle(), v.mangle()),
             Ty::Value(n) => format!("V{n}"),
+            Ty::Enum(n) => format!("E{n}"),
             Ty::Unit => "Unit".into(),
         }
     }
@@ -102,7 +105,7 @@ impl Ty {
             Ty::Nullable(t) => return t.java(true),
             Ty::List(t) => return format!("java.util.List<{}>", t.java(true)),
             Ty::Map(k, v) => return format!("java.util.Map<{}, {}>", k.java(true), v.java(true)),
-            Ty::Value(n) => return n.clone(),
+            Ty::Value(n) | Ty::Enum(n) => return n.clone(),
             Ty::Unit => return "void".into(),
         };
         if boxed { boxed_name.into() } else { prim.into() }
@@ -110,12 +113,12 @@ impl Ty {
 }
 
 /// A type written in a signature: `List<Int>`, `Span?`.
-fn ty_of(node: &dovy_syntax::SyntaxNode, values: &[String]) -> Result<Ty, String> {
+fn ty_of(node: &dovy_syntax::SyntaxNode, values: &[String], enums: &[String]) -> Result<Ty, String> {
     use dovy_syntax::SyntaxKind::*;
     match node.kind() {
         NULLABLE_TYPE => {
             let inner = node.children().next().ok_or("a nullable type without its type")?;
-            let t = ty_of(&inner, values)?;
+            let t = ty_of(&inner, values, enums)?;
             if matches!(t, Ty::Nullable(_)) {
                 return Err(format!("`{}` is nullable twice", node.text()));
             }
@@ -135,12 +138,15 @@ fn ty_of(node: &dovy_syntax::SyntaxNode, values: &[String]) -> Result<Ty, String
                 ("String", 0) => Ok(Ty::Str),
                 ("Bytes", 0) => Ok(Ty::Bytes),
                 ("Unit", 0) => Ok(Ty::Unit),
-                ("List", 1) => Ok(Ty::List(Box::new(ty_of(&args[0], values)?))),
-                ("Map", 2) => Ok(Ty::Map(Box::new(ty_of(&args[0], values)?), Box::new(ty_of(&args[1], values)?))),
+                ("List", 1) => Ok(Ty::List(Box::new(ty_of(&args[0], values, enums)?))),
+                ("Map", 2) => {
+                    Ok(Ty::Map(Box::new(ty_of(&args[0], values, enums)?), Box::new(ty_of(&args[1], values, enums)?)))
+                }
                 (n, 0) if PRIMS.contains(&n) => Ok(Ty::Prim(PRIMS.iter().find(|p| **p == n).unwrap())),
                 (n, 0) if values.iter().any(|v| v == n) => Ok(Ty::Value(n.to_string())),
+                (n, 0) if enums.iter().any(|v| v == n) => Ok(Ty::Enum(n.to_string())),
                 _ => Err(format!(
-                    "`{}` does not cross to Java yet: exported signatures take numbers, `Bool`, `Char`, `String`, `Bytes`, `List`, `Map`, nullable types and exported values",
+                    "`{}` does not cross to Java yet: exported signatures take numbers, `Bool`, `Char`, `String`, `Bytes`, `List`, `Map`, nullable types, exported values and exported enums",
                     node.text()
                 )),
             }
@@ -165,6 +171,13 @@ struct Fun {
 struct Value {
     name: String,
     fields: Vec<(String, Ty)>,
+}
+
+/// An exported enum without payloads: its name and its variants.
+#[derive(Debug, Clone)]
+struct Enum {
+    name: String,
+    variants: Vec<String>,
 }
 
 /// The words Java reserves, which a name gets `_` after.
@@ -229,7 +242,7 @@ fn java_name(n: &str) -> String {
 }
 
 /// The `@Export` functions and values of the library's own files.
-fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>), String> {
+fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>, Vec<Enum>), String> {
     use dovy_syntax::SyntaxKind::*;
     let parses: Vec<_> = files.iter().map(|f| (f, dovy_syntax::parse(&f.text))).collect();
     let export_of = |decl: &dovy_syntax::SyntaxNode| {
@@ -239,12 +252,16 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>), S
     };
     let name_of =
         |decl: &dovy_syntax::SyntaxNode| decl.children().find(|n| n.kind() == NAME).map(|n| n.text().to_string());
-    // The values first: signatures name them.
+    // The values and enums first: signatures name them.
     let mut names = Vec::new();
+    let mut enum_names = Vec::new();
     for (_, parse) in &parses {
         for decl in parse.syntax().children() {
             if decl.kind() == VALUE_DECL && export_of(&decl).is_some() {
                 names.push(name_of(&decl).unwrap_or_default());
+            }
+            if decl.kind() == ENUM_DECL && export_of(&decl).is_some() {
+                enum_names.push(name_of(&decl).unwrap_or_default());
             }
         }
     }
@@ -255,6 +272,7 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>), S
     };
     let mut funs = Vec::new();
     let mut values = Vec::new();
+    let mut enums = Vec::new();
     for (f, parse) in &parses {
         for decl in parse.syntax().children() {
             let Some(export) = export_of(&decl) else { continue };
@@ -273,7 +291,7 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>), S
                             let (pname, ty) = typed(&p).ok_or_else(|| {
                                 wrap("an exported function needs a written type for each parameter".into())
                             })?;
-                            params.push((pname, ty_of(&ty, &names).map_err(wrap)?));
+                            params.push((pname, ty_of(&ty, &names, &enum_names).map_err(wrap)?));
                         }
                     }
                     let ret = decl.children().find(|n| n.kind() == RET_TYPE).and_then(|r| r.children().next());
@@ -288,9 +306,9 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>), S
                                     .find(|n| n.kind() == TYPE_ARGS)
                                     .and_then(|a| a.children().next())
                                     .ok_or_else(|| wrap("a `Result` without its type".into()))?;
-                                (ty_of(&ok, &names).map_err(wrap)?, true)
+                                (ty_of(&ok, &names, &enum_names).map_err(wrap)?, true)
                             } else {
-                                (ty_of(&r, &names).map_err(wrap)?, false)
+                                (ty_of(&r, &names, &enum_names).map_err(wrap)?, false)
                             }
                         }
                     };
@@ -302,21 +320,40 @@ fn exported(files: &[&crate::project::File]) -> Result<(Vec<Fun>, Vec<Value>), S
                         for p in header.children().filter(|n| n.kind() == FIELD) {
                             let (fname, ty) = typed(&p)
                                 .ok_or_else(|| wrap("an exported value needs a written type for each field".into()))?;
-                            fields.push((fname, ty_of(&ty, &names).map_err(wrap)?));
+                            fields.push((fname, ty_of(&ty, &names, &enum_names).map_err(wrap)?));
                         }
                     }
                     values.push(Value { name, fields });
                 }
+                ENUM_DECL => {
+                    let mut variants = Vec::new();
+                    if let Some(list) = decl
+                        .children()
+                        .find(|n| n.kind() == BODY)
+                        .and_then(|b| b.children().find(|n| n.kind() == VARIANT_LIST))
+                    {
+                        for v in list.children().filter(|n| n.kind() == VARIANT) {
+                            if v.children().any(|c| c.kind() == VARIANT_FIELD) {
+                                return Err(wrap(
+                                    "an exported enum crosses to Java as a Java enum, so its variants carry no fields"
+                                        .into(),
+                                ));
+                            }
+                            variants.push(name_of(&v).unwrap_or_default());
+                        }
+                    }
+                    enums.push(Enum { name, variants });
+                }
                 _ => {
                     return Err(format!(
-                        "{}: `@Export` in a Java library goes on functions and values (chapter 15.5)",
+                        "{}: `@Export` in a Java library goes on functions, values and enums (chapter 15.5)",
                         f.display
                     ));
                 }
             }
         }
     }
-    Ok((funs, values))
+    Ok((funs, values, enums))
 }
 
 /// What a project of kind `java` builds besides its C library: the Java
@@ -337,13 +374,13 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
     let own: Vec<&crate::project::File> =
         unit.files.iter().zip(&unit.file_scope).filter(|(f, s)| **s == 0 && !f.generated).map(|(f, _)| f).collect();
     let package = own.iter().find(|f| f.path.ends_with("lib.dovy")).map(|f| f.package.clone()).unwrap_or_default();
-    let (funs, values) = exported(&own)?;
+    let (funs, values, enums) = exported(&own)?;
     if funs.is_empty() {
         eprintln!("warning: the Java library `{lib}` exports nothing; mark the functions Java calls `@Export`");
     }
     let artifact = config.artifact.clone().unwrap_or_else(|| lib.replace('_', "-"));
     let group = config.group.clone().unwrap_or_else(|| artifact.replace('-', ""));
-    let dovy = glue(&lib, &funs, &values);
+    let dovy = glue(&lib, &funs, &values, &enums);
     unit.files.push(crate::project::File {
         display: format!("<java>/{lib}.dovy"),
         path: PathBuf::from(format!("<java>/{lib}.dovy")),
@@ -353,7 +390,7 @@ pub fn add_glue(unit: &mut Unit, config: &dovy_pkg::manifest::JavaConfig, versio
         script: false,
     });
     unit.file_scope.push(0);
-    let sources = java_sources(&lib, &group, &artifact, version, &funs, &values);
+    let sources = java_sources(&lib, &group, &artifact, version, &funs, &values, &enums);
     Ok(JavaLib { group, artifact, version: version.to_string(), release: config.release, sources })
 }
 
@@ -395,7 +432,7 @@ fn dovy_write(t: &Ty, e: &str) -> String {
 
 /// The Dovy glue: a reader and a writer for each value and composite
 /// type, and for each function a body and its C wrapper.
-fn glue(lib: &str, funs: &[Fun], values: &[Value]) -> String {
+fn glue(lib: &str, funs: &[Fun], values: &[Value], enums: &[Enum]) -> String {
     let mut out = format!(
         "// Generated by `dovy`: the Java library `{lib}` (chapter 15.5). Do not edit.\n\nimport javalib\nimport javalib.{{Reader, Writer}}\n\n"
     );
@@ -424,6 +461,19 @@ fn glue(lib: &str, funs: &[Fun], values: &[Value]) -> String {
             out.push_str(&format!("    {}\n", dovy_write(t, &format!("__v.{f}"))));
         }
         out.push_str("}\n\n");
+    }
+    for e in enums {
+        let n = &e.name;
+        out.push_str(&format!("fun __javaReadE{n}(__r: Reader): {n} {{\n    return match Int(__r.getI32()) {{\n"));
+        for (k, v) in e.variants.iter().enumerate() {
+            out.push_str(&format!("        {k} -> {n}.{v}\n"));
+        }
+        out.push_str(&format!("        else -> fail(\"Java passed no variant of `{n}`\")\n    }}\n}}\n\n"));
+        out.push_str(&format!("fun __javaWriteE{n}(__w: Writer, __v: {n}) {{\n    let k = match __v {{\n"));
+        for (k, v) in e.variants.iter().enumerate() {
+            out.push_str(&format!("        {n}.{v} -> {k}\n"));
+        }
+        out.push_str("    }\n    __w.putI32(i32(k))\n}\n\n");
     }
     for t in &composite {
         let m = t.mangle();
@@ -530,7 +580,7 @@ fn java_package(group: &str, artifact: &str) -> String {
 /// methods of the class `native`.
 fn java_read(t: &Ty, native: &str) -> String {
     match t {
-        Ty::Value(n) => format!("{n}.read(__r)"),
+        Ty::Value(n) | Ty::Enum(n) => format!("{n}.read(__r)"),
         _ => match t.method() {
             Some(m) => format!("__r.get{m}()"),
             None => format!("{native}.read{}(__r)", t.mangle()),
@@ -541,7 +591,7 @@ fn java_read(t: &Ty, native: &str) -> String {
 /// A Java statement that writes `e`, a `t`, with the writer `w`.
 fn java_write(t: &Ty, e: &str, native: &str) -> String {
     match t {
-        Ty::Value(_) => format!("{e}.write(__w);"),
+        Ty::Value(_) | Ty::Enum(_) => format!("{e}.write(__w);"),
         _ => match t.method() {
             Some(m) => format!("__w.put{m}({e});"),
             None => format!("{native}.write{}(__w, {e});", t.mangle()),
@@ -558,6 +608,7 @@ fn java_sources(
     version: &str,
     funs: &[Fun],
     values: &[Value],
+    enums: &[Enum],
 ) -> Vec<(String, String)> {
     let class = class_name(artifact);
     let pkg = java_package(group, artifact);
@@ -614,6 +665,18 @@ fn java_sources(
         }
         s.push_str("    }\n}\n");
         out.push((format!("{dir}/{}.java", v.name), s));
+    }
+    // The enums.
+    for e in enums {
+        let n = &e.name;
+        let variants: Vec<String> = e.variants.iter().map(|v| java_name(v)).collect();
+        out.push((
+            format!("{dir}/{n}.java"),
+            format!(
+                "{head}/** The Dovy enum `{n}`. */\npublic enum {n} {{\n    {};\n\n    private static final {n}[] ALL = values();\n\n    static {n} read({native}.In __r) {{\n        return ALL[__r.getI32()];\n    }}\n\n    void write({native}.Out __w) {{\n        __w.putI32(ordinal());\n    }}\n}}\n",
+                variants.join(", ")
+            ),
+        ));
     }
     // The exceptions.
     out.push((
@@ -686,14 +749,14 @@ fn java_sources(
         format!(
             "{head}{}",
             NATIVE
-                .replace("$NATIVE", &native)
-                .replace("$CLASS", &class)
-                .replace("$LIBC", &lib_c)
-                .replace("$LIB", lib)
-                .replace("$ARTIFACT", artifact)
-                .replace("$VERSION", version)
-                .replace("$SYMBOLS", &symbols.join(", "))
-                .replace("$HELPERS", &helpers)
+                .replace("%NATIVE%", &native)
+                .replace("%CLASS%", &class)
+                .replace("%LIBC%", &lib_c)
+                .replace("%LIB%", lib)
+                .replace("%ARTIFACT%", artifact)
+                .replace("%VERSION%", version)
+                .replace("%SYMBOLS%", &symbols.join(", "))
+                .replace("%HELPERS%", &helpers)
         ),
     ));
     out
@@ -727,11 +790,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.zip.CRC32;
 
-/** Loads the native library of `$LIB` from the jar and calls its functions. */
-final class $NATIVE {
-    private $NATIVE() {}
+/** Loads the native library of `%LIB%` from the jar and calls its functions. */
+final class %NATIVE% {
+    private %NATIVE%() {}
 
-    private static final String[] SYMBOLS = {$SYMBOLS};
+    private static final String[] SYMBOLS = {%SYMBOLS%};
     private static final MethodHandle[] HANDLES = new MethodHandle[SYMBOLS.length];
     private static final MethodHandle FREE;
 
@@ -742,11 +805,11 @@ final class $NATIVE {
         for (int i = 0; i < SYMBOLS.length; i++) {
             HANDLES[i] = linker.downcallHandle(find(lib, SYMBOLS[i]), call);
         }
-        FREE = linker.downcallHandle(find(lib, "dovy_java_$LIBC_free"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        FREE = linker.downcallHandle(find(lib, "dovy_java_%LIBC%_free"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
     }
 
     private static MemorySegment find(SymbolLookup lib, String name) {
-        return lib.find(name).orElseThrow(() -> new UnsatisfiedLinkError("the native library of $LIB has no " + name));
+        return lib.find(name).orElseThrow(() -> new UnsatisfiedLinkError("the native library of %LIB% has no " + name));
     }
 
     /** The system and processor, as Dovy names its targets: `linux-x64`. */
@@ -759,30 +822,30 @@ final class $NATIVE {
     }
 
     /**
-     * The native library: the file the system property `dovy.library.$ARTIFACT` names, else the jar's copy for
+     * The native library: the file the system property `dovy.library.%ARTIFACT%` names, else the jar's copy for
      * this machine, extracted once into a cache directory named by its checksum.
      */
     private static Path library() {
-        String given = System.getProperty("dovy.library.$ARTIFACT");
+        String given = System.getProperty("dovy.library.%ARTIFACT%");
         if (given != null) {
             return Path.of(given);
         }
-        String file = System.mapLibraryName("$LIB");
+        String file = System.mapLibraryName("%LIB%");
         String resource = "/META-INF/native/" + target() + "/" + file;
         byte[] bytes;
-        try (InputStream in = $NATIVE.class.getResourceAsStream(resource)) {
+        try (InputStream in = %NATIVE%.class.getResourceAsStream(resource)) {
             if (in == null) {
-                throw new UnsatisfiedLinkError("$ARTIFACT $VERSION has no native library for " + target());
+                throw new UnsatisfiedLinkError("%ARTIFACT% %VERSION% has no native library for " + target());
             }
             bytes = in.readAllBytes();
         } catch (IOException e) {
-            throw new UnsatisfiedLinkError("cannot read the native library of $ARTIFACT: " + e);
+            throw new UnsatisfiedLinkError("cannot read the native library of %ARTIFACT%: " + e);
         }
         CRC32 crc = new CRC32();
         crc.update(bytes);
         String base = System.getProperty("dovy.cache");
         Path root = base != null ? Path.of(base) : Path.of(System.getProperty("java.io.tmpdir"), "dovy-java-" + System.getProperty("user.name", "user"));
-        Path dir = root.resolve("$ARTIFACT-$VERSION-" + Long.toHexString(crc.getValue()));
+        Path dir = root.resolve("%ARTIFACT%-%VERSION%-" + Long.toHexString(crc.getValue()));
         Path path = dir.resolve(file);
         try {
             if (Files.isRegularFile(path) && Files.size(path) == bytes.length) {
@@ -797,12 +860,12 @@ final class $NATIVE {
                 Files.deleteIfExists(part);
             }
         } catch (IOException e) {
-            throw new UnsatisfiedLinkError("cannot extract the native library of $ARTIFACT to " + dir + ": " + e);
+            throw new UnsatisfiedLinkError("cannot extract the native library of %ARTIFACT% to " + dir + ": " + e);
         }
         return path;
     }
 
-    /** Calls function `index` with the arguments written in `w`; a failure throws `$CLASSFailure`. */
+    /** Calls function `index` with the arguments written in `w`; a failure throws `%CLASS%Failure`. */
     static In call(int index, Out w) {
         byte[] answer;
         try (Arena arena = Arena.ofConfined()) {
@@ -810,7 +873,7 @@ final class $NATIVE {
             MemorySegment.copy(w.buf, 0, args, ValueLayout.JAVA_BYTE, 0, w.size);
             MemorySegment got = (MemorySegment) HANDLES[index].invokeExact(args, (long) w.size);
             if (got.address() == 0) {
-                throw new $CLASSFailure("the Dovy function gave no answer");
+                throw new %CLASS%Failure("the Dovy function gave no answer");
             }
             long n = got.reinterpret(8).get(ValueLayout.JAVA_LONG_UNALIGNED, 0);
             answer = got.reinterpret(n).toArray(ValueLayout.JAVA_BYTE);
@@ -818,13 +881,13 @@ final class $NATIVE {
         } catch (RuntimeException | Error e) {
             throw e;
         } catch (Throwable t) {
-            throw new $CLASSFailure("calling $LIB failed: " + t, t);
+            throw new %CLASS%Failure("calling %LIB% failed: " + t, t);
         }
         In r = new In(answer);
         r.at = 8;
         r.status = r.getU8();
         if (r.status == 2) {
-            throw new $CLASSFailure(r.getString());
+            throw new %CLASS%Failure(r.getString());
         }
         return r;
     }
@@ -913,7 +976,7 @@ final class $NATIVE {
         }
     }
 
-$HELPERS}
+%HELPERS%}
 "#;
 
 /// The JDK's `bin` directory: `DOVY_JAVA_HOME`, else `JAVA_HOME`, else
