@@ -1440,6 +1440,14 @@ fn check(
         if let Some(name) = effects {
             dovy_hir::effects::request_report(name);
         }
+        // A folder of scripts (31.7).
+        if let Some(dir) = path.filter(|p| p.join("script.toml").is_file()) {
+            return match script_worker::check_folder(dir) {
+                Ok(true) => Ok(ExitCode::SUCCESS),
+                Ok(false) => Ok(ExitCode::from(1)),
+                Err(e) => Err(Failure::from(e)),
+            };
+        }
         let checked = frontend(path, &std::env::temp_dir());
         if let Some(text) = dovy_hir::effects::take_report() {
             print!("{text}");

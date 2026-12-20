@@ -528,3 +528,114 @@ fn call(c: &Compiled, req: &Value, top: bool) -> Value {
         Err(e) => json!({"failure": e.to_string(), "kind": "unsupported", "out": ""}),
     }
 }
+
+/// `dovy check DIR` for a folder of scripts (31.7): its `script.toml`
+/// names the API file (`[script] api = "crm-v2.dovyi"`) and the packages
+/// it allows (`allow = [...]`); every `.dovy` file of the folder but
+/// `stubs.dovy` is checked against them as the full engine checks a
+/// script. Prints the problems; false when there are any.
+pub fn check_folder(dir: &Path) -> Result<bool, String> {
+    let manifest = dir.join("script.toml");
+    let text = std::fs::read_to_string(&manifest).map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
+    let table: toml::Table = text.parse().map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let script = table.get("script").and_then(|v| v.as_table()).cloned().unwrap_or_default();
+    let allow: Vec<String> = script
+        .get("allow")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let (api, apis) = match script.get("api").and_then(|v| v.as_str()) {
+        Some(file) => {
+            let path = dir.join(file);
+            let decls = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            api_from_declarations(&decls)
+        }
+        None => (String::new(), Vec::new()),
+    };
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "dovy") && p.file_name().is_some_and(|n| n != "stubs.dovy"))
+        .collect();
+    files.sort();
+    // The worker checks each one, so that only its answer is printed.
+    let exe = std::env::current_exe().map_err(|e| format!("the `dovy` command: {e}"))?;
+    let mut child = std::process::Command::new(exe)
+        .arg("script-worker")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start the script worker: {e}"))?;
+    let mut to = child.stdin.take().ok_or("the script worker's input")?;
+    let mut from = std::io::BufReader::new(child.stdout.take().ok_or("the script worker's output")?);
+    let mut clean = true;
+    for file in &files {
+        let source = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let req = json!({"op": "compile", "name": name, "source": source, "api": api, "apis": apis, "allow": allow});
+        writeln!(to, "{req}").map_err(|e| format!("the script worker: {e}"))?;
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut from, &mut line).map_err(|e| format!("the script worker: {e}"))?;
+        let answer: Value =
+            serde_json::from_str(line.trim()).map_err(|_| format!("the script worker answered `{line}`"))?;
+        if let Some(problems) = answer["error"].as_str() {
+            clean = false;
+            eprint!("{problems}");
+            if !problems.ends_with('\n') {
+                eprintln!();
+            }
+        } else if let Some(id) = answer["id"].as_u64() {
+            let _ = writeln!(to, "{}", json!({"op": "drop", "id": id}));
+            let mut ack = String::new();
+            let _ = std::io::BufRead::read_line(&mut from, &mut ack);
+        }
+    }
+    drop(to);
+    let _ = child.wait();
+    if clean {
+        println!("{} script{} checked against {}", files.len(), if files.len() == 1 { "" } else { "s" }, {
+            script.get("api").and_then(|v| v.as_str()).unwrap_or("no API")
+        });
+    }
+    Ok(clean)
+}
+
+/// The API of a `.dovyi` file as the host sends it to the worker: its
+/// values and enums as written, and each trait (an API, by the name scripts
+/// import) as a class of static functions that only check, since nothing
+/// answers them.
+fn api_from_declarations(decls: &str) -> (String, Vec<String>) {
+    let parse = dovy_syntax::parse(decls);
+    let mut out = String::new();
+    let mut apis = Vec::new();
+    for decl in parse.tree().decls() {
+        if decl.kind() != dovy_syntax::SyntaxKind::TRAIT_DECL {
+            out.push_str(&decl.text().to_string());
+            out.push('\n');
+            continue;
+        }
+        let Some(name) = decl.children().find(|n| n.kind() == dovy_syntax::SyntaxKind::NAME) else { continue };
+        let name = name.text().to_string().trim().to_string();
+        out.push_str(&format!("class {name} {{\n"));
+        let body = decl.children().find(|n| n.kind() == dovy_syntax::SyntaxKind::BODY);
+        for fun in body.iter().flat_map(|b| b.children()).filter(|n| n.kind() == dovy_syntax::SyntaxKind::FUN_DECL) {
+            // The signature without its documentation.
+            let sig: String = fun
+                .children_with_tokens()
+                .filter(|e| {
+                    e.kind() != dovy_syntax::SyntaxKind::COMMENT && e.kind() != dovy_syntax::SyntaxKind::DOC_COMMENT
+                })
+                .map(|e| e.to_string())
+                .collect::<String>()
+                .trim()
+                .to_string();
+            out.push_str(&format!(
+                "    pub static {sig} {{\n        fail(\"`{name}` is answered by the host\")\n    }}\n"
+            ));
+        }
+        out.push_str("}\n");
+        apis.push(name);
+    }
+    (out, apis)
+}

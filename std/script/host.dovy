@@ -73,26 +73,51 @@ pub value ScriptApi(
     pub fun encode<T>(x: T, type: String): ScriptValue = encodeFor(self, x, type)
 
     // The declarations file of this API for script writers and editors
-    // (31.7): its functions and types, as a script sees them.
+    // (31.7), Dovy that `dovy check` reads through a folder's
+    // `script.toml`: its records and enums, and the API as a trait of the
+    // name scripts import, one method per function.
     pub fun declarations(): String {
         let sb = StringBuilder()
-        sb.append("// The `$name` API, version $version, for scripts (chapter 31).\n")
+        sb.append("// The `$name` API, version $version, for scripts (chapter 31.7).\n")
         sb.append("// script: $name $version\n\n")
         for (_, t) in types {
             if t.isEnum {
                 sb.append("pub enum ${t.name} { ${t.cases.map { it.show() }.join(", ")} }\n")
             } else {
-                sb.append("pub value ${t.name}(${t.fields.join(", ")})\n")
+                sb.append("pub value ${t.name}(${t.fields.map { "pub $it" }.join(", ")})\n")
             }
         }
         if not types.isEmpty {
             sb.append("\n")
         }
+        sb.append("pub trait $name {\n")
         for (_, f) in functions {
             let r = if f.result == "Unit" or f.result == "" { "" } else { ": ${f.result}" }
-            sb.append("pub fun ${f.name}(${f.params.join(", ")})$r\n")
+            sb.append("    fun ${f.name}(${f.params.join(", ")})$r\n")
         }
+        sb.append("}\n")
         return sb.build()
+    }
+
+    // Writes `declarations()` to `<name>-v<version>.dovyi` in `dir`, with a
+    // `script.toml` naming it and the packages of `allow` when the folder
+    // has none: the path of the file written.
+    pub fun writeDovyi(dir: String, allow: Allow = Allow()): Result<String, String> {
+        let file = "$name-v$version.dovyi"
+        let path = fs.join(dir, file)
+        match fs.writeText(path, declarations()) {
+            Ok(_) -> {}
+            Err(e) -> return Err(e.message)
+        }
+        let manifest = fs.join(dir, "script.toml")
+        if not fs.exists(manifest) {
+            let packages = allow.packages.map { "\"$it\"" }.join(", ")
+            match fs.writeText(manifest, "[script]\napi = \"$file\"\nallow = [$packages]\n") {
+                Ok(_) -> {}
+                Err(e) -> return Err(e.message)
+            }
+        }
+        return Ok(path)
     }
 }
 
