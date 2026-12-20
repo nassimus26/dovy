@@ -671,3 +671,6 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 @media (max-width: 1240px) { .share-side .share-btn { font-size: 12.5px; gap: 5px; padding: 7px 4px; } .share-side .share-btn svg { width: 13px; height: 13px; } }
 @media (max-width: 1100px) and (min-width: 961px) { .share-side .share-btn svg { display: none; } }
 @media (max-width: 400px) { .share-side .share-btn svg { display: none; } }
+/* Ecosystem: the product docs row floats right, on the button's line. */
+.poc-more-docs { justify-content: space-between; }
+.poc-more-docs .poc-chips { margin-left: auto; }
