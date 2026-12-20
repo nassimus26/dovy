@@ -18,7 +18,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | none |
-| 2.6 Enums | run/enum_backing.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
+| 2.6 Enums | run/enum_backing.dovy, run/recursive_enum.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
 | 2.7 Tuples | run/method_type_arguments.dovy, run/tuples.dovy, errors/call_mistakes.dovy, errors/report_ranges.dovy, errors/tuples.dovy |
 | 2.8 Arrays | run/arrays.dovy, errors/arrays.dovy |
 | 2.9 Nullable types *(Locked)* | none |

@@ -79,6 +79,7 @@ Point(x=1, y=5)
 
 ## Values, classes and passing arguments
 
+- An enum may hold itself (`enum Expr { Num(value: Int), Add(left: Expr, right: Expr) }`, also `next: Chain?` or a generic `Tree<T>`): the compiler boxes the field, with nothing to write. A `value` cannot hold itself.
 - A `value` is copied on assignment and compared by its fields; its fields are as visible as the value itself. Change a field of a `var` copy, or make a changed copy with `copy(field = ...)`. Its fields are never declared `var`.
 - A `class` is shared by reference. Its members are private unless marked `pub` (or `internal`, `protected`): `class Counter(pub var count: Int = 0)`.
 - `List`, `Map`, `Set`, `String` and tuples are values too: copying one is cheap (copy-on-write), and a change never shows through another copy.
@@ -527,6 +528,8 @@ at x = 1
 ```
 
 Patterns take values and classes apart by their fields: `Point(x, _)`, and `Counter(n)` reads the fields a class declares in its header.
+
+An enum may hold itself: `enum Expr { Num(value: Int), Add(left: Expr, right: Expr) }` is a tree, and `match` walks it as any enum (`Add(Num(a), b) -> ...`). The compiler stores such a field behind a pointer, so the enum keeps a fixed size; a `value` cannot hold itself, since it is stored in place.
 
 Fields are private unless marked `pub`; `internal` makes a member visible to its whole package. Classes can be `open` and extended, override members and call `super`. A subclass's fields and `init` read the fields it inherits by name, once the parent part has run (a `private` field of the parent stays hidden):
 
@@ -1621,7 +1624,7 @@ enum Shape {
 - Variants are separated by line breaks or commas. A variant may carry fields, named (`Circle(radius: f64)`) or positional (`Number(Int)`).
 - A variant name can be written bare wherever the expected type is known, and as `Shape.Circle` elsewhere.
 - Enums have methods, properties and static members, and implement traits.
-- A recursive enum is allowed; the compiler boxes the recursive field.
+- A recursive enum is allowed; the compiler boxes the recursive field. A field of a variant is boxed when its type holds the enum again, stored in place: the enum itself (`Add(left: Expr, right: Expr)`), a nullable one (`next: Chain?`), or a value or another enum that holds it (`Two(pair: Pair)` with `value Pair(a: Shape, b: Shape)`). The box is a counted block made when the variant is built and shared by copies, which is safe because an enum's fields never change; the field keeps its type, so patterns, `==`, hashing and `show` read through the box unseen. A field that holds the enum through a list, a map or a class is already a pointer and is not boxed. A cycle of values with no enum on the way is still an error: a value is stored in place, so it would have no size. *Status: implemented in both compilers and the reference interpreter, generic enums and constants included (`run/recursive_enum.dovy`); dropping a long chain does not grow the stack (10.12).*
 
 An enum whose variants carry no fields may have a backing value:
 

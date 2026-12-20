@@ -68,6 +68,7 @@ Point(x=1, y=5)
 
 ## Values, classes and passing arguments
 
+- An enum may hold itself (`enum Expr { Num(value: Int), Add(left: Expr, right: Expr) }`, also `next: Chain?` or a generic `Tree<T>`): the compiler boxes the field, with nothing to write. A `value` cannot hold itself.
 - A `value` is copied on assignment and compared by its fields; its fields are as visible as the value itself. Change a field of a `var` copy, or make a changed copy with `copy(field = ...)`. Its fields are never declared `var`.
 - A `class` is shared by reference. Its members are private unless marked `pub` (or `internal`, `protected`): `class Counter(pub var count: Int = 0)`.
 - `List`, `Map`, `Set`, `String` and tuples are values too: copying one is cheap (copy-on-write), and a change never shows through another copy.

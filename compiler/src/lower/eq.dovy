@@ -82,7 +82,7 @@ extend Lower {
         while vi < hir.adts[id].variants.count {
             var i = 0
             while i < hir.adts[id].variants[vi].fields.count {
-                out.add(variantFieldTy(ty, vi, i))
+                out.add(variantValueTy(ty, vi, i))
                 i += 1
             }
             vi += 1
@@ -361,7 +361,7 @@ extend FnLower {
                 var fields: List<Type> = []
                 var i = 0
                 while i < n {
-                    fields.add(l.variantFieldTy(t, vi, i))
+                    fields.add(l.variantValueTy(t, vi, i))
                     i += 1
                 }
                 let isIt = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, Operand.Copy(pa.field(0, tag)), intOp(vi, tag), s2))
@@ -370,9 +370,10 @@ extend FnLower {
                 termTo(Terminator.Branch(isIt, yes, next), yes)
                 i = 0
                 while i < n {
-                    let f = l.variantField(t, vi, i)
-                    if f != null {
-                        eqInto(at(pa.field(f.offset, f.ty)), at(pb.field(f.offset, f.ty)), fields[i], failB)
+                    let fa = variantPlace(pa, t, vi, i)
+                    let fb = variantPlace(pb, t, vi, i)
+                    if fa != null and fb != null {
+                        eqInto(at(fa), at(fb), fields[i], failB)
                     }
                     i += 1
                 }
@@ -412,7 +413,7 @@ extend FnLower {
                 var fields: List<Type> = []
                 var i = 0
                 while i < n {
-                    fields.add(l.variantFieldTy(t, vi, i))
+                    fields.add(l.variantValueTy(t, vi, i))
                     i += 1
                 }
                 let isIt = compute(MTy.I8, Rvalue.Bin(BinOp.Eq, num, Operand.Copy(p.field(0, tag)), intOp(vi, tag), s2))
@@ -421,9 +422,9 @@ extend FnLower {
                 termTo(Terminator.Branch(isIt, yes, next), yes)
                 i = 0
                 while i < n {
-                    let f = l.variantField(t, vi, i)
-                    if f != null {
-                        hashInto(acc, at(p.field(f.offset, f.ty)), fields[i])
+                    let fp = variantPlace(p, t, vi, i)
+                    if fp != null {
+                        hashInto(acc, at(fp), fields[i])
                     }
                     i += 1
                 }
