@@ -271,6 +271,7 @@ language
 - In `ml`, a layer applied more than once before `backward` (an unrolled recurrence, a shared encoder) uses `let (y, back) = layer.apply(x)` and `back(dy)`, or `Tape` (`tape.apply(layer, x)`, `tape.addGrad(step, g)`, `tape.backward(dy)`): `forward`/`backward` keep only the last call.
 - In `std/tensor` and `ml`, prefer the in-place methods in training loops (`accumulate`, `scaledAdd`, `scaleBy`, `fill`, `adamApply`): a training step should make no new tensor for its parameters and gradients. `text.localAlignmentScore`/`globalAlignmentScore` and `math.dtw` are SIMD wavefront kernels: use them instead of hand-written DP loops.
 - A registry by name (Python's `@register("relu")` pattern) is injection: mark each class `@Component @Named("relu")`, and a component taking `Map<String, any Activation>` from `wire<T>()` receives them all by name (`List<any Activation>` without names). There is no `@Register`.
+- Zip archives: `import compress.zip.{ZipReader, unzip, unpackZip, writeZip}`; `ZipReader.open(path)?` reads only the directory, `zip.read(entry)?` / `zip.readFile(name)?` one entry (CRC checked); `unzip(bytes)?` gives `Map<String, Bytes>`. The HTTP client follows `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` by default; `Client(proxy = Proxy.none())` or `Proxy(https = "http://host:3128")` to choose.
 - Media for models: `image.read(path)?` (PNG, baseline JPEG) gives an `Image` value (`toTensor(channelsFirst = true)`, `resize(img, w, h, Filter.Area)`, `image.writePng`); `audio.read(path)?` (WAV, FLAC) gives an `Audio` of interleaved `f32` samples (`mono()`, `resample(a, 16000)`, `stft`, `melSpectrogram(a.samples, a.rate)`, `audio.writeWav`/`writeFlac`); `video.Ffmpeg()` drives the `ffmpeg` program (`info`, `frames(path, every = 10, size = (224, 224))`, `eachFrame { i, img -> more }`, `audio`, `write`). Progressive JPEG is refused.
 - A block sent to another node (`on.run(node) { ... }`) cannot capture function values; it calls named functions, which every node has. Import the types it captures and returns in its file (`import ml.{WorkerResult}`), even when they are only inferred. To train an `ml` model on a cluster use `ml.cluster.DataParallel`: `trainer.step(x, y) { node, job -> on.run(node) { runJob(makeNet(), job, lossOf) } }?`, plus `trainer.save(path)` and `trainer.resume(path)`. The workers keep the run and add the gradients up between themselves, so the caller's `net` is stale until `trainer.pull()?` (`save` pulls). `ml.cluster.SyncBatchNorm2d` in the model gives the whole batch's statistics; `trainer.stepLoaded(batch, rows) { node, job -> on.run(node) { runJob(makeNet(), job, lossOf, data = load) } }` has the workers load their rows with a named `fun load(r: Rows): (Tensor<f32>, Tensor<f32>)`. Tensor parallelism: build the model with `ColumnLinear`/`RowLinear` and train with `TensorParallel(on, shards, adam(rate = ...))` and `{ node, job -> on.run(node) { runShard(job, makeNet, lossOf) } }`; pipelines: `PipelineParallel(on, stages, sgd(...), micro = 4)` with `runStage(job, makeStage, lossOf)` and `fun makeStage(i: Int): any Layer`. `ShardedAttention(size, heads, seed = s)` is `MultiHeadAttention` split by heads; `replicas = 2` adds data parallelism, `PipelineParallel(shards = 2)` tensor-parallel stages; `save(path)` and `resume(path)` keep the optimizer state. `DataParallel(..., zero = 3)` shards optimizer state, gradients and parameters across the workers (1 and 2 shard less); `PipelineParallel(stages = 4, chunks = 2)` runs interleaved 1F1B, two stages per node; sequence parallelism wraps the TP layers with `SequenceSplit()` ... `SequenceGather()`, uses `ColumnLinear(..., sequence = true)`/`RowLinear(..., sequence = true)` and `SequenceShared(LayerNorm(n))`.
 - `@NoAlloc` and `@NoFail` make the compiler prove a function never allocates, or never fails, through every call; in a `@NoFail` function use `wrappingAdd` and the like (plain `+` may overflow), loop with `for x in xs` or over a range, and avoid `xs[i]` with an `i` the compiler cannot prove in range.
@@ -5069,7 +5070,7 @@ import collections.{Deque, SortedMap}
 | `sync` | Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques ([thread-safe collections](https://dovy.cc/docs/22-thread-safe-collections.md)) |
 | `fs` | Files and directories (`fs.removeAll(path)` deletes a directory with all it holds, without following links), symbolic links and permission bits, the standard streams |
 | `os` | The environment, arguments and processors; other programs run to their end (`os.run`) or started and driven through pipes while they run (`os.start`); the request to end, so a server stops in order (`os.awaitShutdown`, `os.shutdownAsked`); `SIGHUP` and the user signals as events (`os.signals(Signal.Hangup).next()`) |
-| `compress`, `archive` | gzip, Zstandard and Brotli in memory; tar archives read, written and unpacked safely, with no external program |
+| `compress`, `archive` | gzip, Zstandard and Brotli in memory; zip archives read (from memory or a file, entry by entry) and written (`compress.zip`); tar archives read, written and unpacked safely, with no external program |
 | `memory` | Memory budgets |
 | `schedule` | Cron expressions and scheduled jobs |
 | `resilience` | Retries, circuit breakers, rate limits, bulkheads |
@@ -5081,7 +5082,7 @@ import collections.{Deque, SortedMap}
 | Package | What it gives |
 |---|---|
 | `net` | TCP, UDP, DNS (with DNSSEC), TLS 1.2 and 1.3, QUIC |
-| `http` | Client and server for HTTP/1.1, HTTP/2 and HTTP/3, WebSockets, server-sent events |
+| `http` | Client and server for HTTP/1.1, HTTP/2 and HTTP/3, WebSockets, server-sent events; the client follows `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` |
 | `web` | Controllers (`@Controller`, `@Get`, `@Post`), routing, request decoding |
 | `grpc`, `graphql` | gRPC services from `.proto` files, GraphQL schemas and resolvers |
 | `sql`, `data` | Checked SQL, and `@Repository` traits with derived queries |
@@ -5148,7 +5149,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `cluster` | Nodes, membership, `Remote<T>`, remote tasks and channels, placement, sharded objects, `Replicated`, leases and leaders (`cluster.consensus`), distributed datasets, the simulated cluster for tests; [chapter 29](https://dovy.cc/spec/29-distributed-execution.md) |
 | `crypto` | Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry `crypto.algorithms`, key stores (17.11) |
 | `encoding` | Base64, hex, URL, Dovy's binary format (`encoding.binary`, 29.3), ASN.1 DER (`encoding.der`) |
-| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
+| `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`), zip archives read and written (`compress.zip`, [17.13](#1713-archives)) |
 | `archive` | tar archives read, written and unpacked in memory and onto disk, with no external program ([17.13](#1713-archives)) |
 | `image`, `audio`, `video` | PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg ([17.14](#1714-images-sound-and-video)) |
 | `log` | Structured logging with levels and context |
@@ -5323,6 +5324,7 @@ Client:
 - `http.send`, `get`, `post` and `postText`, with `https` URLs and `timeout`.
 - `http.Client` keeps a connection per origin, HTTP/1.1 or HTTP/2. `sendAll` sends requests together on one HTTP/2 connection.
 - `WebSocket.connect`, `EventSource.open` and `Client.stream`.
+- Proxies, read from the environment as curl and Go read them: `HTTPS_PROXY` for `https` URLs, `HTTP_PROXY` for `http` ones (ignored in a CGI program, where a request's `Proxy:` header lands), `ALL_PROXY` for both, each also in lower case, and `NO_PROXY` (host names covering their subdomains, `.domain`, `host:port`, addresses, IPv4 ranges such as `10.0.0.0/8`, `*`). `localhost` and loopback addresses always go direct. A plain `http` request goes to the proxy with its whole URL; `https`, WebSockets and HTTP/2 with prior knowledge go through a `CONNECT` tunnel, so TLS runs end to end. `user:password@` in the proxy's URL sends basic credentials. `Client(proxy = Proxy(https = "http://proxy:3128"))`, `Proxy.none()`, and the `proxy` parameter of `WebSocket.connect` and `EventSource.open` choose otherwise; `proxy.forUrl(url)` tells which proxy a URL would use. Tested by `run/http_proxy.dovy` against a proxy written in the test. Not yet: `https://` and SOCKS proxies.
 
 `Request` has `header`, `param`, `queryParam`, `bodyText` and `json<T>()`. `Response` has `text`, `html`, `json(value)`, `bytes`, `empty`, `notFound`, `badRequest` and `redirect`.
 
@@ -5916,6 +5918,43 @@ The whole archive is in memory, twice with its unpacked files while they are wri
 
 *Status (17.13): implemented in Dovy (`std/archive/tar.dovy`) over `fs`. Tested by `run/archive_tar.dovy` in every build and the interpreter (round trip with long names, unpacking with `strip`, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*
 
+
+### Zip archives
+
+`compress.zip` reads zip archives from memory or from a file and writes them in memory. A reader over a file reads the central directory when it opens and each entry when it is asked for, so an archive larger than memory is read one entry at a time.
+
+```kotlin dovy preview
+import compress.zip.{ZipReader, unzip, unpackZip, writeZip}
+import fs
+
+fun load(): Result<Unit> {
+    let zip = ZipReader.open("dataset.zip")?
+    for e in zip.entries {
+        if e.name.endsWith(".csv") {
+            let rows = zip.read(e)?          // decompressed, size and CRC-32 checked
+            print("${e.name}: ${rows.count} bytes")
+        }
+    }
+    let small = unzip(fs.readBytes("labels.zip")?)?  // Map<String, Bytes>
+    unpackZip(fs.readBytes("model.zip")?, "model")?
+    fs.writeBytes("out.zip", writeZip([("notes/", Bytes.empty()), ("notes/a.txt", "hello".bytes())]))?
+    return Ok(())
+}
+```
+
+| Function | What it does |
+|---|---|
+| `ZipReader.of(bytes)`, `ZipReader.open(path)` | The archive's `entries`, read from its central directory |
+| `reader.read(entry)`, `reader.readFile(name)`, `reader.find(name)` | An entry's contents, decompressed and checked against its size and CRC-32 |
+| `unzip(bytes)` | Every file of a small archive, by name |
+| `unpackZip(bytes, dest, strip = 0)` | The entries written under `dest` with the rules of `archive.unpack`: nothing outside `dest`, no link leading out, permission bits kept |
+| `writeZip(files, modified)` | An archive of names and contents; each file deflated, or stored when that is not smaller |
+
+A `ZipEntry` has its `name`, `size`, `compressedSize`, `method`, `crc32`, `modified` (seconds since 1970), Unix `mode`, and `isDirectory`, `isLink` and `encrypted`.
+
+**What is read.** Stored, DEFLATE and Zstandard (method 93) entries; Zip64 archives (sizes and offsets past 4 GiB, more than 65,535 entries); data descriptors; UTF-8 names, and CP437 names read as Latin-1; Unix permission bits and symbolic links. Encrypted entries and other methods (bzip2, LZMA, XZ) are refused with a `CompressError` naming them.
+
+*Status: implemented in Dovy (`std/compress/zip/zip.dovy`). Tested by `run/zip_archives.dovy` (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter. Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*
 
 ## 17.14 Images, sound and video
 

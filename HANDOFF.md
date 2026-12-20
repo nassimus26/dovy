@@ -2162,7 +2162,31 @@ that compares their dumps.
    today) and JPEG writing. Decision: no `@Register("name")` annotation, since
    injection already gives a registry by name (`@Component @Named("relu")`
    classes, received as `Map<String, any Activation>` from `wire`; checked
-   in both compilers); essentials points ports to it. Noted, not
+   in both compilers); essentials points ports to it.
+   Later the same day, from the port's list: `compress.zip` (G16; spec
+   17.13 "Zip archives", `run/zip_archives`); the HTTP client follows
+   `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` (G17; std/http/proxy.dovy,
+   `run/http_proxy` with a proxy written in the test; checked through
+   this container's own proxy). Left: `https://` and SOCKS proxies, Zip64
+   and Zstandard when writing zips.
+   G18, release builds of ML projects (a generated 40-module project
+   importing `ml`, 446k MIR statements, 4 cores): `dovy build --release
+   --timings` puts 99.4% in codegen. Per part (4 parts of ~23 MB IR,
+   direct mode past 8 MB): O3 ~20 s, then the optimized IR compiled to an
+   object twice, ~35 s and ~38 s, the first only to read DWARF back for
+   the trace table. Fixed in both compilers: the table is assembled
+   alone and joined to the first object with `cc -nostdlib -r` when every
+   function it names is a global symbol of that object (ELF, native
+   builds; otherwise the old path; `DOVY_TABLE_JOIN=0` turns it off):
+   102 s -> 67 s with `dovy`, 108 s -> 66 s with `dovyc`, traces
+   byte-identical. What is left, in order of gain: (1) the Rust driver
+   has no object cache for release parts (dovyc keys each part by its
+   IR), so every release build compiles all of std's `ml`/`tensor` code
+   again; (2) each part carries ~23 MB of IR for a small program: the
+   std code reached through `ml` is most of it, so a cached prebuilt
+   release object of std (or parts split by package, so std parts hit
+   the cache) would take most of the rest; (3) parts are capped at
+   min(cores, 8), and O3 time grows faster than part size. Noted, not
    from this lane: `selfhost_lower` reports a location difference for
    `view_handle_type` that was there before this work.
 

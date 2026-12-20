@@ -1,0 +1,275 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Proxies (chapter 17.5): which proxy a request goes through, read from
+// the environment as other tools read it, and the connection through it.
+// A plain `http` request is sent to the proxy with its whole URL; an
+// `https` one, a WebSocket and HTTP/2 with prior knowledge go through a
+// tunnel the proxy opens with `CONNECT`, so TLS still runs end to end.
+
+import os
+import net.{TcpStream}
+import net.tls.{TlsStream, TlsConfig}
+
+// The proxies of `http` and `https` URLs (`http://host:port`, with
+// `user:password@` for basic authentication; a bare `host:port` is read
+// as `http://`), and the hosts that go direct: `NO_PROXY`'s list,
+// separated by commas or spaces, of host names (`example.com` also
+// covers its subdomains, `.example.com` only them), `host:port`, IP
+// addresses, IPv4 ranges such as `10.0.0.0/8`, or `*` for every host.
+// `localhost` and loopback addresses always go direct.
+pub value Proxy(pub http: String? = null, pub https: String? = null, pub noProxy: String = "") {
+    // No proxy at all.
+    pub static fun none(): Proxy = Proxy()
+
+    // The proxies the environment names, as curl and Go read them:
+    // `HTTPS_PROXY` (or `https_proxy`) for `https` URLs, `HTTP_PROXY` (or
+    // `http_proxy`) for `http` ones, `ALL_PROXY` for both when those are
+    // unset, and `NO_PROXY` (or `no_proxy`). In a CGI program (one with
+    // `REQUEST_METHOD` set) `HTTP_PROXY` is ignored, since a request's
+    // `Proxy:` header arrives in it.
+    pub static fun fromEnvironment(): Proxy {
+        let all = named("ALL_PROXY") ?? named("all_proxy")
+        let cgi = os.env("REQUEST_METHOD") != null
+        let upperHttp = if cgi then null else named("HTTP_PROXY")
+        return Proxy(
+            http = upperHttp ?? named("http_proxy") ?? all,
+            https = named("HTTPS_PROXY") ?? named("https_proxy") ?? all,
+            noProxy = named("NO_PROXY") ?? named("no_proxy") ?? "",
+        )
+    }
+
+    // The proxy a request to `url` goes through, or null when it goes
+    // direct.
+    pub fun forUrl(url: String): String? {
+        let u = Url.parse(url).ok() ?? return null
+        return chosen(u)
+    }
+
+    internal fun chosen(u: Url): String? {
+        let p = if u.scheme == "https" then https else http
+        if p == null {
+            return null
+        }
+        let host = bare(u.host).lower()
+        if host == "localhost" or host.endsWith(".localhost") or host == "::1" or host.startsWith("127.") {
+            return null
+        }
+        for raw in noProxy.replace(" ", ",").split(",") {
+            let entry = raw.trim().lower()
+            if entry == "" {
+                continue
+            }
+            if entry == "*" {
+                return null
+            }
+            if bypasses(entry, host, u.port) {
+                return null
+            }
+        }
+        return p
+    }
+}
+
+// An environment variable, unless it is empty.
+fun named(name: String): String? {
+    let v = os.env(name) ?? return null
+    return if v.trim() == "" then null else v.trim()
+}
+
+// A host without the brackets of an IPv6 address.
+internal fun bare(host: String): String =
+    if host.startsWith("[") then host.__slice(1, host.byteCount - 1) else host
+
+// Whether the `NO_PROXY` entry `entry` covers `host` on `port`.
+fun bypasses(entry0: String, host: String, port: Int): Bool {
+    var entry = entry0
+    // An IPv4 range.
+    let slash = entry.__find("/", 0)
+    if slash > 0 {
+        let base = ipv4(entry.__slice(0, slash)) ?? return false
+        let bits = entry.__slice(slash + 1, entry.byteCount).toInt() ?? return false
+        let ip = ipv4(host) ?? return false
+        if bits <= 0 {
+            return true
+        }
+        let shift = 32 - min(bits, 32)
+        return (ip >> shift) == (base >> shift)
+    }
+    // `host:port` (an IPv6 address in brackets may carry one too).
+    var wantPort = -1
+    if entry.startsWith("[") {
+        let close = entry.__find("]", 0)
+        if close > 0 {
+            if close + 1 < entry.byteCount and entry.__slice(close + 1, close + 2) == ":" {
+                wantPort = entry.__slice(close + 2, entry.byteCount).toInt() ?? -1
+            }
+            entry = entry.__slice(1, close)
+        }
+    } else {
+        let colon = entry.__find(":", 0)
+        if colon > 0 and entry.__find(":", colon + 1) < 0 {
+            wantPort = entry.__slice(colon + 1, entry.byteCount).toInt() ?? -1
+            entry = entry.__slice(0, colon)
+        }
+    }
+    if wantPort >= 0 and wantPort != port {
+        return false
+    }
+    if entry.startsWith("*.") {
+        entry = entry.__slice(1, entry.byteCount)
+    }
+    if entry.startsWith(".") {
+        return host.endsWith(entry)
+    }
+    return host == entry or host.endsWith(".$entry")
+}
+
+// An IPv4 address as a number.
+fun ipv4(text: String): Int? {
+    let parts = text.split(".")
+    if parts.count != 4 {
+        return null
+    }
+    var v = 0
+    for p in parts {
+        let n = p.toInt() ?? return null
+        if n < 0 or n > 255 {
+            return null
+        }
+        v = (v << 8) | n
+    }
+    return v
+}
+
+// A connection made for a request: through a proxy or not, and how the
+// request must be written on it.
+internal class Dialed(internal tcp: TcpStream, internal secure: TlsStream?, internal absolute: Bool, internal auth: String)
+
+// Connect for a request to `u`: TLS for `https`, offering `alpn`, through
+// the proxy `proxy` chooses for it. With `tunnel`, a plain `http`
+// request also goes through a `CONNECT` tunnel rather than being sent to
+// the proxy whole.
+internal fun dial(u: Url, tls: TlsConfig, alpn: List<String>, proxy: Proxy, tunnel: Bool = false): Result<Dialed, HttpError> {
+    let host = bare(u.host)
+    let through = proxy.chosen(u)
+    if through == null {
+        let tcp = match TcpStream.connect(host, u.port) {
+            Ok(c) -> c
+            Err(e) -> return Err(netFailure(e))
+        }
+        return Ok(Dialed(tcp, secured(tcp, u, host, tls, alpn)?, false, ""))
+    }
+    let text = if through.__find("://", 0) < 0 then "http://$through" else through
+    let scheme = text.__slice(0, text.__find("://", 0)).lower()
+    if scheme != "http" {
+        return Err(HttpError(HttpErrorKind.Unsupported, "the proxy $text: only http:// proxies are supported"))
+    }
+    let p = Url.parse(text)?
+    let auth = credentials(text)
+    let tcp = match TcpStream.connect(bare(p.host), p.port) {
+        Ok(c) -> c
+        Err(e) -> return Err(HttpError(HttpErrorKind.Network, "the proxy ${p.host}:${p.port}: ${e.message}", e))
+    }
+    if u.scheme == "http" and not tunnel {
+        return Ok(Dialed(tcp, null, true, auth))
+    }
+    let authority = "${u.host}:${u.port}"
+    var request = "CONNECT $authority HTTP/1.1\r\nHost: $authority\r\n"
+    if auth != "" {
+        request += "Proxy-Authorization: $auth\r\n"
+    }
+    request += "\r\n"
+    match tcp.write(request.bytes()) {
+        Ok(_) -> {}
+        Err(e) -> {
+            tcp.close()
+            return Err(netFailure(e))
+        }
+    }
+    // The proxy's answer, up to the blank line; nothing follows it until
+    // the client speaks.
+    var head = ByteBuffer()
+    while true {
+        let n = head.count
+        if n >= 4 and head[n - 4] == u8(13) and head[n - 3] == u8(10) and head[n - 2] == u8(13) and head[n - 1] == u8(10) {
+            break
+        }
+        if n > 65536 {
+            tcp.close()
+            return Err(HttpError(HttpErrorKind.Malformed, "the proxy ${p.host}:${p.port} sent an answer too long to CONNECT"))
+        }
+        let got = match tcp.read(1) {
+            Ok(b) -> b
+            Err(e) -> {
+                tcp.close()
+                return Err(netFailure(e))
+            }
+        }
+        if got.count == 0 {
+            tcp.close()
+            return Err(HttpError(HttpErrorKind.Network, "the proxy ${p.host}:${p.port} closed the connection before answering CONNECT"))
+        }
+        head.addBytes(got)
+    }
+    let answer = __string(head.toBytes().toList())
+    let line = answer.split("\r\n")[0]
+    let parts = line.split(" ")
+    let status = if parts.count >= 2 then parts[1].toInt() ?? 0 else 0
+    if status < 200 or status > 299 {
+        tcp.close()
+        return Err(HttpError(HttpErrorKind.Network, "the proxy ${p.host}:${p.port} refused CONNECT $authority: $line"))
+    }
+    return Ok(Dialed(tcp, secured(tcp, u, host, tls, alpn)?, false, ""))
+}
+
+// TLS over `tcp` for an `https` URL, offering `alpn`; nothing for `http`.
+fun secured(tcp: TcpStream, u: Url, host: String, tls: TlsConfig, alpn: List<String>): Result<TlsStream?, HttpError> {
+    if u.scheme != "https" {
+        return Ok(null)
+    }
+    return match TlsStream.over(tcp, host, TlsConfig(tls.roots, alpn, tls.verify)) {
+        Ok(t) -> Ok(t)
+        Err(e) -> Err(tlsFailure(e))
+    }
+}
+
+// The `Proxy-Authorization` value of `user:password@` in a proxy URL, or
+// "" when it has none.
+fun credentials(text: String): String {
+    let start = text.__find("://", 0) + 3
+    var end = text.byteCount
+    let slash = text.__find("/", start)
+    if slash >= 0 {
+        end = slash
+    }
+    let authority = text.__slice(start, end)
+    let at = authority.__find("@", 0)
+    if at < 0 {
+        return ""
+    }
+    return "Basic ${base64Encode(percentDecoded(authority.__slice(0, at)).bytes())}"
+}
+
+// `%XX` escapes replaced by their bytes.
+fun percentDecoded(text: String): String {
+    if text.__find("%", 0) < 0 {
+        return text
+    }
+    let b = text.bytes()
+    var out: List<u8> = []
+    var i = 0
+    while i < b.count {
+        if b[i] == u8(37) and i + 2 < b.count {
+            let hex = Bytes.fromHex(__string(b.slice(i + 1, i + 3).toList()))
+            if hex != null {
+                out.add(hex[0])
+                i += 3
+                continue
+            }
+        }
+        out.add(b[i])
+        i += 1
+    }
+    return __string(out)
+}
