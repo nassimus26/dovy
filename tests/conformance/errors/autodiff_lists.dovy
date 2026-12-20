@@ -1,0 +1,22 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A `List<Tensor>` parameter of a @Differentiable function (27.8) is read
+// by index, looped over, or passed whole to another such function; any
+// other use is told where it is. `jacobian` and forward mode of such a
+// function are not compiled yet.
+
+import math.diff.{grad, jacobian, jvp}
+import tensor.{Tensor, tensor}
+
+@Differentiable
+fun last(ws: List<Tensor<f64>>): f64 = ws.reversed()[0].sum().item()
+
+@Differentiable
+fun first(ws: List<Tensor<f64>>): f64 = ws[0].sum().item()
+
+fun main() {
+    let ws = [tensor([1.0], [1])]
+    print(jacobian(first)(ws))
+    print(jvp(first)(ws))
+}
