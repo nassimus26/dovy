@@ -146,7 +146,7 @@ import collections.{Deque, SortedMap}</code></pre></div>
 <tr><td><code>sync</code></td><td>Atomics and lock-free collections: concurrent maps, queues, sets, skip lists, work-stealing deques (<a href="22-thread-safe-collections.html">thread-safe collections</a>)</td></tr>
 <tr><td><code>fs</code></td><td>Files and directories (<code>fs.removeAll(path)</code> deletes a directory with all it holds, without following links), symbolic links and permission bits, the standard streams</td></tr>
 <tr><td><code>os</code></td><td>The environment, arguments and processors; other programs run to their end (<code>os.run</code>) or started and driven through pipes while they run (<code>os.start</code>); the request to end, so a server stops in order (<code>os.awaitShutdown</code>, <code>os.shutdownAsked</code>); <code>SIGHUP</code> and the user signals as events (<code>os.signals(Signal.Hangup).next()</code>)</td></tr>
-<tr><td><code>compress</code>, <code>archive</code></td><td>gzip, Zstandard and Brotli in memory; tar archives read, written and unpacked safely, with no external program</td></tr>
+<tr><td><code>compress</code>, <code>archive</code></td><td>gzip, Zstandard and Brotli in memory; zip archives read (from memory or a file, entry by entry) and written (<code>compress.zip</code>); tar archives read, written and unpacked safely, with no external program</td></tr>
 <tr><td><code>memory</code></td><td>Memory budgets</td></tr>
 <tr><td><code>schedule</code></td><td>Cron expressions and scheduled jobs</td></tr>
 <tr><td><code>resilience</code></td><td>Retries, circuit breakers, rate limits, bulkheads</td></tr>
@@ -157,7 +157,7 @@ import collections.{Deque, SortedMap}</code></pre></div>
 <div class="table"><table>
 <tr><th>Package</th><th>What it gives</th></tr>
 <tr><td><code>net</code></td><td>TCP, UDP, DNS (with DNSSEC), TLS 1.2 and 1.3, QUIC</td></tr>
-<tr><td><code>http</code></td><td>Client and server for HTTP/1.1, HTTP/2 and HTTP/3, WebSockets, server-sent events</td></tr>
+<tr><td><code>http</code></td><td>Client and server for HTTP/1.1, HTTP/2 and HTTP/3, WebSockets, server-sent events; the client follows <code>HTTPS_PROXY</code>, <code>HTTP_PROXY</code> and <code>NO_PROXY</code></td></tr>
 <tr><td><code>web</code></td><td>Controllers (<code>@Controller</code>, <code>@Get</code>, <code>@Post</code>), routing, request decoding</td></tr>
 <tr><td><code>grpc</code>, <code>graphql</code></td><td>gRPC services from <code>.proto</code> files, GraphQL schemas and resolvers</td></tr>
 <tr><td><code>sql</code>, <code>data</code></td><td>Checked SQL, and <code>@Repository</code> traits with derived queries</td></tr>
