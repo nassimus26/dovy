@@ -226,6 +226,8 @@ Both are part of 1.0.
 
 Each layer writes its own backward pass until compiled derivatives (27.8) replace them behind the same layers.
 
+`forward` and `backward` keep only a layer's last call. `layer.apply(x)` gives the output with that call's own pullback (`(y, back)`, `back(dy)` is `dx` and adds the parameters' gradients), so a layer can be applied several times before any call is run back, in any order: a step of a recurrence, an encoder shared by two inputs. `Tape` chains calls whose inputs are the previous outputs: `tape.apply(layer, x)`, `tape.record(pullback)` for any other step, `tape.addGrad(step, g)` for a loss on an intermediate output, then `tape.backward(dy)`. The package's layers keep exactly what their call needs; a layer of yours without its own `apply` runs `forward` on the call's input again before `backward`, exact when `forward` is deterministic (`run/ml_pullbacks.dovy`).
+
 Not yet: half-precision storage of activations, and fast convolution and attention kernels.
 
 PyTorch and other frameworks remain usable through 14.6, for existing models and checkpoints; they are not required to train or serve a model.

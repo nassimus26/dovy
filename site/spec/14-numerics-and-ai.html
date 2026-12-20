@@ -319,6 +319,7 @@ let y = (x @ w).softmax(axis = 1)                // vendor matmul, then one fuse
 <li>A two-block transformer, a convolutional classifier and a small language model train in the tests.</li>
 </ul>
 <p>Each layer writes its own backward pass until compiled derivatives (27.8) replace them behind the same layers.</p>
+<p><code>forward</code> and <code>backward</code> keep only a layer's last call. <code>layer.apply(x)</code> gives the output with that call's own pullback (<code>(y, back)</code>, <code>back(dy)</code> is <code>dx</code> and adds the parameters' gradients), so a layer can be applied several times before any call is run back, in any order: a step of a recurrence, an encoder shared by two inputs. <code>Tape</code> chains calls whose inputs are the previous outputs: <code>tape.apply(layer, x)</code>, <code>tape.record(pullback)</code> for any other step, <code>tape.addGrad(step, g)</code> for a loss on an intermediate output, then <code>tape.backward(dy)</code>. The package's layers keep exactly what their call needs; a layer of yours without its own <code>apply</code> runs <code>forward</code> on the call's input again before <code>backward</code>, exact when <code>forward</code> is deterministic (<code>run/ml_pullbacks.dovy</code>).</p>
 <p>Not yet: half-precision storage of activations, and fast convolution and attention kernels.</p>
 <p>PyTorch and other frameworks remain usable through 14.6, for existing models and checkpoints; they are not required to train or serve a model.</p>
 </details>

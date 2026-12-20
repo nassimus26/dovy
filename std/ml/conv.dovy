@@ -34,7 +34,15 @@ pub class Conv2d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padd
         return toImages(y, bias.value.toList(), shape[0], rows * cols, [shape[0], filters, rows, cols])
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, columns, shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (cols, was) = (columns, shape)
+        return (y, { g -> backThrough(g, cols, was) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, columns: Tensor<f32>, shape: List<Int>): Tensor<f32> {
         let g = fromImages(grad)
         weight.accumulate(product(g, columns.t, precision).reshaped(weight.value.shape))
         bias.accumulate(g.sum(1))
@@ -207,7 +215,17 @@ pub class BatchNorm2d(channels: Int, momentum: f32 = f32(0.1), epsilon: f32 = f3
         return y.reshaped([shape[0], shape[2], shape[3], channels]).transposed(1, 2).transposed(1, 3).contiguous()
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, normal, inverse, shape, training)
+
+    // The pullback keeps this call's statistics; running `forward` again
+    // would move the running ones twice.
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (n, inv, was, batch) = (normal, inverse, shape, training)
+        return (y, { g -> backThrough(g, n, inv, was, batch) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, normal: Tensor<f32>, inverse: Tensor<f32>, shape: List<Int>, training: Bool): Tensor<f32> {
         let g = grad.transposed(1, 3).transposed(1, 2).reshaped([-1, channels])
         weight.accumulate((g * normal).sum(0))
         bias.accumulate(g.sum(0))

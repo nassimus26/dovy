@@ -48,6 +48,35 @@ pub class MultiHeadAttention(size: Int, heads: Int, causal: Bool = true, seed: I
         return query.backward(merge(dq)) + key.backward(merge(dk)) + value.backward(merge(dv))
     }
 
+    // The same steps through the projections' own pullbacks, with this
+    // call's queries, keys, values and weights.
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        if x.rank != 3 or x.shape[2] != size {
+            fail("MultiHeadAttention takes [batch, positions, ${size}], not ${x.shape}")
+        }
+        if size % heads != 0 {
+            fail("MultiHeadAttention: ${size} features do not split into ${heads} heads")
+        }
+        shape = x.shape
+        let was = shape
+        let (qy, qBack) = query.apply(x)
+        let (ky, kBack) = key.apply(x)
+        let (vy, vBack) = value.apply(x)
+        let (cq, ck, cv) = (split(qy), split(ky), split(vy))
+        let w = product(cq, ck.transposed(-2, -1), precision).scaledSoftmax(scale(), causal = causal)
+        let (y, oBack) = output.apply(merge(product(w, cv, precision)))
+        return (y, { g ->
+            shape = was
+            let dcontext = split(oBack(g))
+            let dweights = product(dcontext, cv.transposed(-2, -1), precision)
+            let dv = product(w.transposed(-2, -1), dcontext, precision)
+            let dscores = w.softmaxBackward(dweights, scale())
+            let dq = product(dscores, ck, precision)
+            let dk = product(dscores.transposed(-2, -1), cq, precision)
+            qBack(merge(dq)) + kBack(merge(dk)) + vBack(merge(dv))
+        })
+    }
+
     pub fun named(): List<(String, Parameter)> {
         var out: List<(String, Parameter)> = []
         for (prefix, layer) in [("query", query), ("key", key), ("value", value), ("output", output)] {

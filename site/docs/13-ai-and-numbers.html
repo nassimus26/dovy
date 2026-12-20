@@ -230,6 +230,25 @@ true
 true
 [0, 1, 1, 0]
 4</div></div>
+<p><code>forward</code> and <code>backward</code> keep a layer's last call only. To apply one layer several times before running back, as a step of a recurrence does, <code>apply</code> returns each call's output with its own pullback, and a <code>Tape</code> runs a chain of them back:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import ml.{Linear, Tanh, Sequential, Tape, mse}
+import tensor.{Tensor, tensor}
+
+fun main() {
+    let step = Sequential([Linear(2, 2, seed = 1), Tanh()])
+    let x: Tensor&lt;f32&gt; = tensor([0.5, -1.0], [1, 2])
+    let tape = Tape()
+    var h = x
+    for i in 0..&lt;4 {
+        h = tape.apply(step, h)
+    }
+    let loss = mse(h, tensor([0.0, 1.0], [1, 2]))
+    let dx = tape.backward(loss.grad)
+    print(dx.shape)
+    print(step.parameters()[0].grad.shape)
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+[1, 2]
+[2, 2]</div></div>
 <p>Weights saved by PyTorch load into a Dovy model with <code>ml.loadTorch(model, "model.safetensors")</code>, which maps PyTorch's parameter names to the layers'. Names that do not line up one to one are mapped too: <code>nn.MultiheadAttention</code> packs query, key and value into one <code>in_proj_weight</code>, which <code>loadTorch</code> splits:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import tensor.{Tensor, randn}
 import ml.{MultiHeadAttention, saveTensors, loadTorch, fromTorch}
