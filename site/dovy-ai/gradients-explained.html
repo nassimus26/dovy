@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>What is differentiation? · Dovy-AI documentation</title>
-<meta name="description" content="Differentiation is the mathematical operation that measures how much a function&#39;s output changes when its input changes a little; its result is the derivative. Explained with no prior mathematics and live charts, then why AI needs it.">
+<meta name="description" content="Differentiation is the mathematical operation that measures how much a function&#39;s output changes when its input changes a little; its result is the derivative. How it is done by hand, by a computer, and by Dovy&#39;s compiler.">
 <link rel="canonical" href="https://dovy.cc/dovy-ai/gradients-explained.html">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, derivative explained, gradient descent, chain rule, backpropagation, automatic differentiation">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
 <meta property="og:title" content="What is differentiation? · Dovy-AI documentation">
-<meta property="og:description" content="Differentiation is the mathematical operation that measures how much a function&#39;s output changes when its input changes a little; its result is the derivative. Explained with no prior mathematics and live charts, then why AI needs it.">
+<meta property="og:description" content="Differentiation is the mathematical operation that measures how much a function&#39;s output changes when its input changes a little; its result is the derivative. How it is done by hand, by a computer, and by Dovy&#39;s compiler.">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/gradients-explained.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -81,6 +81,7 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="tensors.html">Tensors</a></li>
+<li><a href="derivatives-and-gradients.html">Derivatives and gradients</a></li>
 <li><a href="gradients-explained.html" aria-current="page">What is differentiation?</a></li>
 <li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
 <li><a href="layers-and-models.html">Layers and models</a></li>
@@ -114,7 +115,6 @@
 <h1>What is differentiation?</h1>
 <p class="hero-lead"><strong>Differentiation is the mathematical operation that measures how much the output of a function changes when its input changes by a tiny amount.</strong> Its result is called the <strong>derivative</strong>. Training an AI model is built on it: for each of the model's numbers, differentiation answers <em>“if I nudge this number, does the error go up or down, and by how much?”</em></p>
 </header>
-
 <h2 id="in-short">Differentiation in four lines</h2>
 <div class="ge-card ge-short">
 <p><strong>A function</strong> turns an input into an output: f(x) = x² turns 3 into 9.</p>
@@ -122,25 +122,8 @@
 <p><strong>The derivative</strong> is the answer, itself a function: for x², it is 2x. At x = 3 the output changes 6 times as fast as x.</p>
 <p><strong>Automatic differentiation</strong> is a computer doing this operation on a whole program, exactly, so nobody has to work the derivatives out by hand. That is what Dovy's compiler does (next page).</p>
 </div>
-<p>The rest of this page explains each of these ideas step by step, with live charts, and then why AI needs them.</p>
-<h2 id="a-derivative-is-a-rate-of-change">1. What it measures: a rate of change</h2>
-<p>A function takes a number and gives a number. Take <span class="m">f(x) = x²</span>: give it 3, it gives 9.</p>
-<div class="table"><table><thead><tr><th>x</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody><tr><td>f(x) = x²</td><td>1</td><td>4</td><td>9</td><td>16</td><td>25</td></tr><tr><td>how much it grew</td><td></td><td>+3</td><td>+5</td><td>+7</td><td>+9</td></tr></tbody></table></div>
-<p>The output grows faster and faster. The <strong>derivative</strong> measures exactly how fast, at one precise point: if x moves by a tiny amount, the output moves by <em>derivative × that amount</em>. For x², the derivative is <span class="m">2x</span>: at x = 3 the output changes 6 times as fast as the input.</p>
-<p>On a chart, the derivative is the <strong>slope</strong> of the curve at that point: the steepness of the straight line that just touches it (the orange line below).</p>
-<figure class="ge-card">
-  <svg id="tangent" viewBox="0 0 520 300" role="img" aria-label="The curve x squared with its tangent line at the chosen point"></svg>
-  <label class="ge-row"><span>x</span><input id="tx" type="range" min="-3.5" max="3.5" step="0.1" value="2"><b id="txv">2.0</b></label>
-  <div class="ge-stats"><div><small>value, x²</small><b id="tval">4.00</b></div><div><small>derivative, 2x (the slope)</small><b id="tder" class="or">4.00</b></div><div><small>meaning</small><b id="tmean">rising</b></div></div>
-</figure>
-<ul>
-<li><strong>Positive</strong> derivative: the function goes up when x goes up.</li>
-<li><strong>Negative</strong>: it goes down.</li>
-<li><strong>Zero</strong>: the curve is flat there. A minimum (the bottom of a valley) is always at such a point, which is why derivatives find the best settings of a model.</li>
-</ul>
-<p>An everyday example: a car's <em>position</em> over time is a function. Its derivative is the <em>speed</em> (how fast the position changes), and the derivative of the speed is the <em>acceleration</em>. If the position is <span class="m">5t²</span> metres after t seconds, the speed is <span class="m">10t</span> m/s and the acceleration is 10 m/s²: after 3 seconds the car has gone 45 m and is doing 30 m/s.</p>
-
-<h2 id="the-words">2. The words: differentiation, derivative, gradient</h2>
+<p>New to derivatives and gradients? Start with <a href="derivatives-and-gradients.html">Derivatives and gradients: the basics</a>, with live charts. This page is about the operation itself, and how a computer, and Dovy, perform it.</p>
+<h2 id="the-words">1. Differentiation, derivative, gradient: the words</h2>
 <div class="table"><table><thead><tr><th>Word</th><th>What it is</th><th>Example</th></tr></thead><tbody>
 <tr><td><strong>Differentiation</strong> (French: <em>dérivation</em>)</td><td>The operation: working out a derivative</td><td>differentiating x²</td></tr>
 <tr><td><strong>Derivative</strong> (French: <em>dérivée</em>)</td><td>The result of that operation</td><td>2x</td></tr>
@@ -150,7 +133,7 @@
 </tbody></table></div>
 <p>Differentiation is <em>not</em> integration. They are opposites: differentiation gives a slope (x³ → 3x² → 6x), integration gives an accumulated area and goes back up (6x → 3x² → x³, up to a constant). Training uses differentiation, because the question is “which way should this weight move?”, which is a slope question.</p>
 
-<h2 id="how-a-derivative-is-computed">3. How a derivative is worked out</h2>
+<h2 id="how-a-derivative-is-computed">2. How differentiation is done by hand</h2>
 <p>The definition: move x by a tiny step <em>h</em>, see how much the output moved, divide by h, and let h shrink towards zero. For x²: ((x + h)² − x²) / h = (2xh + h²) / h = 2x + h, which becomes <strong>2x</strong> as h vanishes.</p>
 <p>Nobody redoes that every time. A few rules cover almost everything, and a computer applies them mechanically:</p>
 <div class="table"><table><thead><tr><th>Function</th><th>Derivative</th><th>Function</th><th>Derivative</th></tr></thead><tbody>
@@ -161,33 +144,7 @@
 <tr><td>xⁿ</td><td>n·xⁿ⁻¹</td><td>a + b</td><td>a′ + b′ (each part separately)</td></tr>
 </tbody></table></div>
 
-<h2 id="several-inputs">4. Several inputs: the gradient</h2>
-<p>A model has many adjustable numbers (its <strong>parameters</strong>, or weights). For <span class="m">f(x, y) = x² + 3y²</span>, you can ask how f changes when only x moves (y held still): that is <span class="m">2x</span>. When only y moves: <span class="m">6y</span>. The pair <span class="m">(2x, 6y)</span> is the <strong>gradient</strong>. It is an arrow pointing in the direction where f grows fastest; walking the opposite way makes f smaller fastest.</p>
-<p>A large language model has billions of parameters, so its gradient has billions of entries, one per parameter, recomputed at every training step.</p>
-
-<h2 id="why-ai-needs-derivatives">5. Why AI needs derivatives: gradient descent</h2>
-<p>Training means making the model's <strong>loss</strong> (a number measuring how wrong it is on the examples) as small as possible. Imagine a model with a single weight <em>w</em> whose loss is <span class="m">(w − 3)²</span>: the best weight is 3, but the model doesn't know that. It only knows the derivative, <span class="m">2(w − 3)</span>, at the weight it has now. So it repeats one step:</p>
-<p class="ge-formula">new w = w − learning rate × derivative</p>
-<p>If the derivative is positive, increasing w would increase the loss, so w goes down; if negative, w goes up. The <strong>learning rate</strong> sets the size of the step. Press the buttons:</p>
-<figure class="ge-card">
-  <svg id="descent" viewBox="0 0 520 300" role="img" aria-label="Gradient descent on the loss (w minus 3) squared"></svg>
-  <div class="ge-stats"><div><small>weight w</small><b id="dw">8.000</b></div><div><small>loss (w − 3)²</small><b id="dl">25.000</b></div><div><small>derivative 2(w − 3)</small><b id="dd" class="or">10.000</b></div><div><small>steps</small><b id="ds">0</b></div></div>
-  <label class="ge-row"><span>learning rate</span><input id="lr" type="range" min="0.02" max="1.05" step="0.01" value="0.1"><b id="lrv">0.10</b></label>
-  <div class="ge-buttons"><button type="button" id="step1">Train one step</button><button type="button" id="step10">10 steps</button><button type="button" id="reset">Start again</button></div>
-  <p class="ge-hint" id="dhint">Each step moves w against the slope, towards 3. Try a learning rate above 1: the steps overshoot and the weight runs away. Choosing it well is part of training.</p>
-</figure>
-<p>A real network does exactly this, with every one of its billions of weights moved by its own partial derivative at every step.</p>
-
-<h2 id="the-chain-rule">6. The chain rule and backpropagation</h2>
-<p>A network is many simple functions applied one after the other: multiply by weights, add, squash with an activation, multiply again, measure the error. The <strong>chain rule</strong> says how to differentiate such a chain: multiply the derivatives of the links. For <span class="m">y = (3x + 2)²</span>, the outer link (something squared) has derivative 2·(3x + 2), the inner link (3x + 2) has derivative 3, so <span class="m">y′ = 2(3x + 2) × 3 = 18x + 12</span>.</p>
-<figure class="ge-card ge-chain">
-  <div class="ge-flow"><span>x</span><i>→ ×3 +2 →</i><span>u = 3x + 2</span><i>→ square →</i><span>y = u²</span></div>
-  <div class="ge-flow back"><span>dy/dx = 6u</span><i>← ×3 ←</i><span>dy/du = 2u</span><i>← start: 1 ←</i><span>y</span></div>
-  <p class="ge-hint">Forward: compute the value. Backward: start from the result and multiply each link's derivative on the way back.</p>
-</figure>
-<p><strong>Backpropagation</strong> is the chain rule applied backwards through the whole network: start from the loss, walk back layer by layer, and each layer hands the layer before it “how much the loss depends on you”. One backward walk gives the derivative for every weight at once.</p>
-
-<h2 id="how-computers-find-derivatives">7. How a computer finds derivatives</h2>
+<h2 id="how-computers-find-derivatives">3. How a computer finds derivatives</h2>
 <div class="table"><table><thead><tr><th>Method</th><th>How</th><th>Problem</th></tr></thead><tbody>
 <tr><td>By hand</td><td>A person writes the derivative code</td><td>Slow, error-prone, impossible for large models</td></tr>
 <tr><td>Numerically</td><td>Run the function twice with a tiny difference, as in the definition</td><td>Approximate, and one extra run per parameter: billions of runs</td></tr>
@@ -201,7 +158,7 @@
 </div>
 <p>A model with a billion parameters and one loss needs one reverse walk; forward mode would need a billion runs. In Dovy, reverse mode is <code>grad</code>, <code>valueAndGrad</code> and <code>vjp</code>; forward mode is <code>jvp</code>.</p>
 
-<h2 id="what-dovy-does-differently">8. What Dovy does differently</h2>
+<h2 id="what-dovy-does-differently">4. What Dovy does differently</h2>
 <p>Both PyTorch and Dovy differentiate automatically. The difference is <strong>when</strong> the backward computation is built.</p>
 <div class="ge-two">
   <figure class="ge-card"><p class="ge-title">PyTorch, default (“eager”) mode</p>
@@ -270,7 +227,7 @@ fun main() {
 </figure>
 <p>Some features need all gradients before any update: clipping by the total size of the gradient, summing gradients over several batches, or averaging them across machines. Dovy handles these cases (see <a href="training.html">Training</a> and <a href="parallel-and-distributed.html">Parallel and distributed</a>); for them the update waits as it must.</p>
 
-<h2 id="compared">9. Dovy, PyTorch and JAX side by side</h2>
+<h2 id="compared">5. Dovy, PyTorch and JAX side by side</h2>
 <div class="table"><table><thead><tr><th>Feature</th><th>PyTorch (eager)</th><th>JAX</th><th>Dovy</th></tr></thead><tbody>
 <tr><td>Automatic differentiation</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><td>Derivatives made by a compiler</td><td>Not by default (<code>torch.compile</code> can)</td><td>Yes: transformation, then compilation</td><td>Yes, in the language's own compiler</td></tr>
@@ -283,28 +240,24 @@ fun main() {
 </tbody></table></div>
 <p>Dovy is not the first to put differentiation in a language: Swift for TensorFlow did it in the Swift compiler (the project stopped in 2021), and Julia differentiates ordinary Julia code through libraries such as Zygote and Enzyme. What Dovy adds is the combination: derivatives made by the same compiler that makes the native binary, the deep-learning stack written in the language itself rather than bound from C++, and memory planning of the backward pass done by that compiler (<a href="memory.html">Memory</a>).</p>
 <p>Why it matters: Dovy is not one more machine-learning library. It makes differentiation something the programming language itself understands. A neural network, a physics simulation, a financial model or an optimization problem is an ordinary program, and the compiler can produce both the program and its derivative. That is called <strong>differentiable programming</strong>: a language that knows not only how to run a mathematical program, but also how to differentiate it and so optimize its parameters.</p>
-<h2 id="is-it-faster">10. Does this make Dovy faster than PyTorch?</h2>
+<h2 id="is-it-faster">6. Does this make Dovy faster than PyTorch?</h2>
 <p>It removes costs PyTorch's default mode pays, but speed also depends on other things: how good the GPU kernels are, how operations are fused, how activations are kept or recomputed, memory layout, mixed precision and communication between machines. Dovy's measured comparison with PyTorch is on the <a href="../benchmarks.html">benchmarks page</a>, and the <a href="status.html">status page</a> says what works today: compiled differentiation and training run on the CPU now; GPU kernels are being built.</p>
 
-<h2 id="in-one-paragraph">11. In one paragraph</h2>
+<h2 id="in-one-paragraph">7. In one paragraph</h2>
 <p>A <strong>function</strong> gives a result. Its <strong>derivative</strong> says how sensitive that result is to a change of the input, and the <strong>gradient</strong> says it for every input at once. <strong>Gradient descent</strong> uses the gradient to move each weight of a model a little in the direction that lowers its error, millions of times, and that is training. <strong>Automatic differentiation</strong> computes those gradients exactly from the program itself, by the chain rule. Dovy does it in the compiler, so the backward pass is ordinary compiled code, written for you.</p>
 <p>Next: <a href="automatic-differentiation.html">Automatic differentiation</a>, the reference for <code>@Differentiable</code>, <code>grad</code>, <code>vjp</code>, <code>jvp</code> and <code>jacobian</code>, then <a href="getting-started.html">Getting started</a> to train a first network.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a>, like the rest of Dovy-AI's documentation.</p>
 </aside>
-<nav class="pager"><a class="prev" href="tensors.html"><small>Previous</small>Tensors</a><a class="next" href="automatic-differentiation.html"><small>Next</small>Automatic differentiation</a></nav>
+<nav class="pager"><a class="prev" href="derivatives-and-gradients.html"><small>Previous</small>Derivatives and gradients</a><a class="next" href="automatic-differentiation.html"><small>Next</small>Automatic differentiation</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
 <li><a href="#in-short">In four lines</a></li>
-<li><a href="#a-derivative-is-a-rate-of-change">A rate of change</a></li>
 <li><a href="#the-words">The words</a></li>
-<li><a href="#how-a-derivative-is-computed">How it is worked out</a></li>
-<li><a href="#several-inputs">The gradient</a></li>
-<li><a href="#why-ai-needs-derivatives">Gradient descent</a></li>
-<li><a href="#the-chain-rule">Chain rule</a></li>
-<li><a href="#how-computers-find-derivatives">How computers do it</a></li>
+<li><a href="#how-a-derivative-is-computed">By hand</a></li>
+<li><a href="#how-computers-find-derivatives">By a computer</a></li>
 <li><a href="#what-dovy-does-differently">What Dovy does</a></li>
 <li><a href="#compared">Side by side</a></li>
 <li><a href="#is-it-faster">Is it faster?</a></li>
@@ -312,7 +265,6 @@ fun main() {
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>
-
 </div>
 <footer class="foot">
   <div class="wrap foot-grid">

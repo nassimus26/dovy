@@ -1255,8 +1255,9 @@ fn sidebar(groups: &[(String, Vec<&Page>)], current: Option<&str>) -> String {
         out.push_str(&format!("<p class=\"side-group\">{}</p>\n<ul>\n", esc(name)));
         for p in list {
             let here = if current == Some(p.file.as_str()) { " aria-current=\"page\"" } else { "" };
-            // Dovy-AI's hand-written page (site/dovy-ai/gradients-explained.html, not generated).
+            // Dovy-AI's hand-written pages (site/dovy-ai/derivatives-and-gradients.html and gradients-explained.html, not generated).
             if p.file == "automatic-differentiation" && ai {
+                out.push_str("<li><a href=\"derivatives-and-gradients.html\">Derivatives and gradients</a></li>\n");
                 out.push_str("<li><a href=\"gradients-explained.html\">What is differentiation?</a></li>\n");
             }
             out.push_str(&format!("<li><a href=\"{}.html\"{here}>{}</a></li>\n", p.file, esc(&p.title)));
