@@ -87,7 +87,7 @@ fun dvar(text: String, tensor: Bool): DOp = DOp(text, true, tensor)
 const NO_OP: DOp = DOp("", false, false)
 
 // The tensor methods that are differentiated, for the error that names them.
-const TENSOR_METHODS: String = "sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, neg, erf, abs, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks"
+const TENSOR_METHODS: String = "sum, mean, max, min, softmax, item, relu, exp, log, log1p, tanh, sqrt, neg, erf, abs, sin, cos, asinh, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks"
 
 // The functions of `tensor` that make a tensor from constants.
 const TENSOR_MAKERS: List<String> = ["zeros", "ones", "full", "eye", "tensor", "vector", "matrix", "scalar", "arange", "randn", "uniform"]
@@ -97,7 +97,7 @@ const MASKS: List<String> = ["greater", "less", "above", "below", "sign", "step"
 
 // The elementary functions of a scalar that are differentiated, as
 // methods (`x.erf()`) or through `math.diff` (`diff.erf(x)`).
-const SCALAR_FUNCTIONS: List<String> = ["exp", "log", "sqrt", "tanh", "erf", "abs", "sin", "cos"]
+const SCALAR_FUNCTIONS: List<String> = ["exp", "log", "sqrt", "tanh", "erf", "abs", "sin", "cos", "asinh", "log1p"]
 
 // The adjoint a scalar function `name` gives its operand `x`, from its
 // result `r` and the result's adjoint `dr`.
@@ -116,6 +116,10 @@ fun scalarSlope(name: String, x: String, r: String, dr: String): String {
         return "$dr * (if $x > 0.0 { 1.0 } else if $x < 0.0 { -1.0 } else { 0.0 })"
     } else if name == "sin" {
         return "$dr * $x.cos()"
+    } else if name == "asinh" {
+        return "$dr / (1.0 + $x * $x).sqrt()"
+    } else if name == "log1p" {
+        return "$dr / (1.0 + $x)"
     }
     return "(0.0 - $dr) * $x.sin()"
 }
@@ -2031,7 +2035,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             return r
         }
         let scalar = name == "item"
-        if not ["sum", "mean", "item", "relu", "exp", "log", "tanh", "sqrt", "neg", "erf", "abs", "gelu", "geluExact"].contains(name) {
+        if not ["sum", "mean", "item", "relu", "exp", "log", "tanh", "sqrt", "neg", "erf", "abs", "gelu", "geluExact", "sin", "cos", "asinh", "log1p"].contains(name) {
             return fail("`.$name()` is not differentiated ($TENSOR_METHODS are)")
         }
         let r = temp("$ta.$name()", not scalar)
@@ -2065,6 +2069,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             add(a, "$dr.geluBackward($ta)")
         } else if name == "geluExact" {
             add(a, "$dr.geluExactBackward($ta)")
+        } else if ["sin", "cos", "asinh", "log1p"].contains(name) {
+            add(a, "$dr.${name}Backward($ta)")
         } else {
             sub(a, dr)
         }
@@ -4859,6 +4865,8 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             d = "$da.geluBackward(${a.v})"
         } else if name == "geluExact" {
             d = "$da.geluExactBackward(${a.v})"
+        } else if ["sin", "cos", "asinh", "log1p"].contains(name) {
+            d = "$da.${name}Backward(${a.v})"
         } else if name == "clamp" {
             d = "$da * ${a.v}.inside($list)"
         } else if name == "atLeast" {
@@ -4871,7 +4879,7 @@ internal class FwdWriter(internal sigs: Map<String, DSig>, internal returns: Map
             let alongText = if list == "" then "-1" else list
             d = "$r * ($da - ($r * $da).sum($alongText, true))"
         } else {
-            return fail("`.$name()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, tanh, sqrt, neg, erf, abs, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)")
+            return fail("`.$name()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, log1p, tanh, sqrt, neg, erf, abs, sin, cos, asinh, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)")
         }
         let dr = adj(r)
         out.add("let $dr = $d")
@@ -5414,6 +5422,10 @@ fun scalarTangent(name: String, x: String, r: String, dx: String): String {
         return "$dx * (if $x > 0.0 { 1.0 } else if $x < 0.0 { -1.0 } else { 0.0 })"
     } else if name == "sin" {
         return "$dx * $x.cos()"
+    } else if name == "asinh" {
+        return "$dx / (1.0 + $x * $x).sqrt()"
+    } else if name == "log1p" {
+        return "$dx / (1.0 + $x)"
     }
     return "(0.0 - $dx) * $x.sin()"
 }

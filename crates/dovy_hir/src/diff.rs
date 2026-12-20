@@ -288,7 +288,8 @@ struct Frame {
 type Fail = (TextRange, String);
 
 /// The tensor methods that are differentiated, for the error that names them.
-const TENSOR_METHODS: &str = "sum, mean, max, min, softmax, item, relu, exp, log, tanh, sqrt, neg, erf, abs, gelu, \
+const TENSOR_METHODS: &str = "sum, mean, max, min, softmax, item, relu, exp, log, log1p, tanh, sqrt, neg, erf, abs, sin, \
+     cos, asinh, gelu, \
      geluExact, clamp, atLeast, atMost, maximum, minimum, masked, unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, \
      concatenated, at, picked, rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks";
 
@@ -301,7 +302,7 @@ const MASKS: [&str; 7] = ["greater", "less", "above", "below", "sign", "step", "
 
 /// The elementary functions of a scalar that are differentiated, as
 /// methods (`x.erf()`) or through `math.diff` (`diff.erf(x)`).
-const SCALAR_FUNCTIONS: [&str; 8] = ["exp", "log", "sqrt", "tanh", "erf", "abs", "sin", "cos"];
+const SCALAR_FUNCTIONS: [&str; 10] = ["exp", "log", "sqrt", "tanh", "erf", "abs", "sin", "cos", "asinh", "log1p"];
 
 /// The adjoint a scalar function `name` gives its operand `x`, from its
 /// result `r` and the result's adjoint `dr`.
@@ -314,6 +315,8 @@ fn scalar_slope(name: &str, x: &str, r: &str, dr: &str) -> String {
         "erf" => format!("{dr} * 1.1283791670955126 * (0.0 - {x} * {x}).exp()"),
         "abs" => format!("{dr} * (if {x} > 0.0 {{ 1.0 }} else if {x} < 0.0 {{ -1.0 }} else {{ 0.0 }})"),
         "sin" => format!("{dr} * {x}.cos()"),
+        "asinh" => format!("{dr} / (1.0 + {x} * {x}).sqrt()"),
+        "log1p" => format!("{dr} / (1.0 + {x})"),
         _ => format!("(0.0 - {dr}) * {x}.sin()"),
     }
 }
@@ -1604,6 +1607,10 @@ impl Writer<'_> {
                 | "abs"
                 | "gelu"
                 | "geluExact"
+                | "sin"
+                | "cos"
+                | "asinh"
+                | "log1p"
         ) {
             return Err((at, format!("`.{name}()` is not differentiated ({TENSOR_METHODS} are)")));
         }
@@ -1623,6 +1630,7 @@ impl Writer<'_> {
             "abs" => self.add(&a, format!("{dr} * {ta}.sign()")),
             "gelu" => self.add(&a, format!("{dr}.geluBackward({ta})")),
             "geluExact" => self.add(&a, format!("{dr}.geluExactBackward({ta})")),
+            "sin" | "cos" | "asinh" | "log1p" => self.add(&a, format!("{dr}.{name}Backward({ta})")),
             _ => self.sub(&a, dr),
         }
         Ok(r)
@@ -1801,7 +1809,8 @@ impl Writer<'_> {
     }
 
     /// `x.exp()` and the other elementary functions of a scalar, as
-    /// methods: `exp`, `log`, `sqrt`, `tanh`, `erf`, `abs`, `sin` and `cos`.
+    /// methods: `exp`, `log`, `sqrt`, `tanh`, `erf`, `abs`, `sin`, `cos`, `asinh`
+    /// and `log1p`.
     fn scalar_method(&mut self, a: &Operand, name: &str, args: &[SyntaxNode], at: TextRange) -> Result<Operand, Fail> {
         if !args.is_empty() || !SCALAR_FUNCTIONS.contains(&name) {
             return Err((

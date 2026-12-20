@@ -513,6 +513,7 @@ impl Fwd<'_> {
             "abs" => format!("{da} * {}.sign()", a.v),
             "gelu" => format!("{da}.geluBackward({})", a.v),
             "geluExact" => format!("{da}.geluExactBackward({})", a.v),
+            "sin" | "cos" | "asinh" | "log1p" => format!("{da}.{name}Backward({})", a.v),
             "clamp" => format!("{da} * {}.inside({list})", a.v),
             "atLeast" => format!("{da}.unmasked({}.below({list}))", a.v),
             "atMost" => format!("{da}.unmasked({}.above({list}))", a.v),
@@ -526,7 +527,7 @@ impl Fwd<'_> {
                     at,
                     format!(
                         "`.{name}()` is not differentiated in forward mode (sum, mean, item, softmax, relu, exp, log, \
-                         tanh, sqrt, neg, erf, abs, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, \
+                         log1p, tanh, sqrt, neg, erf, abs, sin, cos, asinh, gelu, geluExact, clamp, atLeast, atMost, maximum, minimum, masked, \
                          unmasked, matmul, reshaped, transposed, slice, contiguous, row, rows, concatenated, at, picked, \
                          rowsAdded, rowsReplaced, placedAt, replacedAt, addedRows and placedPicks are)"
                     ),
@@ -981,6 +982,8 @@ fn scalar_tangent(name: &str, x: &str, r: &str, dx: &str) -> String {
         "erf" => format!("{dx} * 1.1283791670955126 * (0.0 - {x} * {x}).exp()"),
         "abs" => format!("{dx} * (if {x} > 0.0 {{ 1.0 }} else if {x} < 0.0 {{ -1.0 }} else {{ 0.0 }})"),
         "sin" => format!("{dx} * {x}.cos()"),
+        "asinh" => format!("{dx} / (1.0 + {x} * {x}).sqrt()"),
+        "log1p" => format!("{dx} / (1.0 + {x})"),
         _ => format!("(0.0 - {dx}) * {x}.sin()"),
     }
 }

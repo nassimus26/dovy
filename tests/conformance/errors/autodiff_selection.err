@@ -3,7 +3,7 @@ error: `.clamp()` takes its arguments by position here
    |
 11 | fun bounded(x: Tensor<f64>): Tensor<f64> = x.clamp(low = 0.0, high = 1.0)
    |                                                    ^^^^^^^^^
-error: `.floor()` of a scalar is not differentiated (exp, log, sqrt, tanh, erf, abs, sin, cos are)
+error: `.floor()` of a scalar is not differentiated (exp, log, sqrt, tanh, erf, abs, sin, cos, asinh, log1p are)
   --> autodiff_selection.dovy:14:27
    |
 14 | fun rounds(x: f64): f64 = x.floor() * 2.0
