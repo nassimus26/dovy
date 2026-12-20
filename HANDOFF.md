@@ -1627,10 +1627,43 @@ that compares their dumps.
    * shards + shard; parcels keyed by receiving part). Tests
    run/ml_model_parallel_2d (2x2 TP and PP with lost nodes; 1F1B copies
    [3, 2, 1] vs GPipe [4, 4, 4]), run/ml_model_parallel_3d (2 pipelines x
-   2 stages x 2 shards, a lost node). Left: a data-parallel timing on a
-   real multi-machine cluster and GPU collectives (hardware), interleaved
-   (virtual-stage) 1F1B, sequence parallelism, ZeRO-style optimizer state
-   sharding across the replicas. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   2 stages x 2 shards, a lost node). Fifth part (20 Dec): ZeRO in
+   std/ml/cluster/zero.dovy (in both stdlib lists): `DataParallel(zero =
+   1..3)`, pieces = reduce-scatter spans (`PieceAt(from, to, owner,
+   backup)`, `trainer.layout`), owner steps its piece as one flat
+   Parameter (elementwise SGD/Adam, so bitwise equal to stage 0; state
+   names `K.0` per kind, globals `rate`/`steps`), copies it to the next
+   reducer; phases shares -> reduce -> apply -> settle (settle drops old
+   steps, below stage 3 joins the full vector as `full` for the next
+   share; stage >= 2 drops shares/sums in apply). A lost node before
+   every piece stepped reruns the step; after, the copy serves.
+   `trainer.kept()` = elements per node (stage 0 now drops its old
+   replica after stepping). Test run/ml_data_parallel_zero (4 nodes,
+   Adam, SyncBatchNorm2d so a rerun on fewer nodes matches; kept per node
+   1037/917/613/370; crash in apply and in settle; checkpoint of stage 3
+   resumed at stage 2 bitwise). Sequence parallelism: `SequenceSplit`,
+   `SequenceGather`, `SequenceShared(layer)`, `sequence = true` on
+   ColumnLinear/RowLinear/ShardedAttention; `exchange` refactored into
+   `collect` + `gatherAll` (all-gather) + `scatterSum` (reduce-scatter,
+   only the slice crosses: `syncSlice`); the split shape is kept in
+   `SyncPoint.sequence`. Test run/ml_sequence_parallel (MLP with LayerNorm
+   Adam on 2/3 shards, attention block SGD on 3 and on 2 with a lost
+   node). Interleaved 1F1B: `PipelineParallel(chunks = v)` (devices =
+   stages / v, node d holds stages d, d + devices, ...), `chunkWork` runs
+   `pipelineOrder` (Megatron order; needs micro % devices == 0), copies
+   per chunk = most in flight, parcels kinds `act.c{chunk}` /
+   `grad.c{chunk}`, `Replica.chunks` gives each parameter's chunk (saved
+   as `part.k.chunks`); `pipelineTicks`/`timeline()` simulate the
+   schedule (2 nodes, 4 micro: 1F1B idle 2 stages, interleaved idle 2
+   half-stages). Test run/ml_pipeline_interleaved (vs whole model, lost
+   node, checkpoint, 2 pipelines). Interleaving with `shards` is refused.
+   Roadmap percentages unchanged: the Dovy-AI `ml` row's 2% left is
+   autodiff (27.8, the ml-gaps lane), and the 29.10 row lists nothing
+   left for training. Left: data-parallel timing on a real multi-machine
+   cluster and GPU collectives (hardware); ZeRO pieces gathered layer by
+   layer rather than whole (stage 3 fetches the whole model per share);
+   ring/context parallelism for attention over very long sequences;
+   interleaving combined with tensor-parallel stages. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,

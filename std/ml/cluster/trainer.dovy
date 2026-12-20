@@ -26,7 +26,9 @@
 // step count, in one safetensors file written whole or not at all) so it
 // goes on elsewhere with the step it would have taken. An optimizer with
 // no recipe (or `allReduce = false`) has the gradients gathered on the
-// caller instead, which steps its own model.
+// caller instead, which steps its own model. With `zero` above 0 the
+// run's state is sharded across the workers instead of replicated on
+// each (ZeRO stages 1 to 3, see zero.dovy).
 
 import cluster
 import cluster.{Cluster, Node, RemoteError, RemoteErrorKind}
