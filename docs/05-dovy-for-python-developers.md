@@ -30,6 +30,8 @@ fun main() {
 | `str` | `String` (UTF-8; `byteCount`, `charCount()`) |
 | `c.isalpha()`, `c.isnumeric()`, `c.isalnum()`, `unicodedata.category(c)`, `unicodedata.combining(c)` | `c.isLetter`, `c.isNumeric`, `c.isAlphanumeric`, `c.generalCategory`, `c.combiningClass` (properties of a `Char`) |
 | `regex`'s `\p{L}`, `\p{N}` | the same in `Regex` (`re` has no `\p`) |
+| `(?=...)`, `(?<=...)` look-around | the same in `Regex`; a look-behind has one width, as in `re` |
+| `WORD = re.compile(r"\w+")` at module level | `lazy let WORD = Regex(r"\w+")` |
 | `None`, `Optional[T]` | `null`, `T?` |
 | `list[T]`, `dict[K, V]`, `set[T]` | `List<T>`, `Map<K, V>`, `Set<T>` |
 | `tuple[A, B]` | `(A, B)`, fields `.0` and `.1` |

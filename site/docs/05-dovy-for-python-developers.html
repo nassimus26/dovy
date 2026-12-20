@@ -149,6 +149,8 @@
 <tr><td><code>str</code></td><td><code>String</code> (UTF-8; <code>byteCount</code>, <code>charCount()</code>)</td></tr>
 <tr><td><code>c.isalpha()</code>, <code>c.isnumeric()</code>, <code>c.isalnum()</code>, <code>unicodedata.category(c)</code>, <code>unicodedata.combining(c)</code></td><td><code>c.isLetter</code>, <code>c.isNumeric</code>, <code>c.isAlphanumeric</code>, <code>c.generalCategory</code>, <code>c.combiningClass</code> (properties of a <code>Char</code>)</td></tr>
 <tr><td><code>regex</code>'s <code>\p{L}</code>, <code>\p{N}</code></td><td>the same in <code>Regex</code> (<code>re</code> has no <code>\p</code>)</td></tr>
+<tr><td><code>(?=...)</code>, <code>(?&lt;=...)</code> look-around</td><td>the same in <code>Regex</code>; a look-behind has one width, as in <code>re</code></td></tr>
+<tr><td><code>WORD = re.compile(r"\w+")</code> at module level</td><td><code>lazy let WORD = Regex(r"\w+")</code></td></tr>
 <tr><td><code>None</code>, <code>Optional[T]</code></td><td><code>null</code>, <code>T?</code></td></tr>
 <tr><td><code>list[T]</code>, <code>dict[K, V]</code>, <code>set[T]</code></td><td><code>List&lt;T&gt;</code>, <code>Map&lt;K, V&gt;</code>, <code>Set&lt;T&gt;</code></td></tr>
 <tr><td><code>tuple[A, B]</code></td><td><code>(A, B)</code>, fields <code>.0</code> and <code>.1</code></td></tr>
