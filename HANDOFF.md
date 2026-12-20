@@ -1160,7 +1160,18 @@ that compares their dumps.
    writes (needs a List<u8> runtime entry in both compilers),
    `Bytes.slice` copying, dovydb TableWriter, broker `placed`. Under load
    (3 nodes, 1.7 CPUs): 13k context switches/s, 18k futex/s, 700
-   fdatasync/s. Left for Phase 7's row: thread
+   fdatasync/s.
+   20 Dec, wake-ups and syncs
+   (`bench/results/2026-12-20-stream-wakeups-linux-x64.md`): futex trace
+   by caller: carrier park 71k, wake after unlock 49k, LOCK contention
+   40k, ticker 27k, io_main 13k (of 241k per 8 s, 3 nodes). The ticker now
+   lingers 100 ms (2 ms ticks) after busy queues instead of being woken
+   via LOCK on every queue fill (`TICKER_LINGER`): ticker futex 27k ->
+   21k, rates unchanged within noise. Syncs are already batched: one
+   fdatasync of raft/shared.log per Raft round for all groups, ~245/s per
+   node at 1.8 ms, so the loop waits ~40% of the time. Next: pipeline the
+   sync with the next round (replies/commit wait for the sync covering
+   them), then the global LOCK. Earlier list, for reference: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
