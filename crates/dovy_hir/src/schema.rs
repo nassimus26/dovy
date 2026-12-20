@@ -138,10 +138,23 @@ fn word(t: Option<&Tok>) -> Option<&str> {
 }
 
 /// The schema after `migrations`, in order.
+/// The part of a migration that applies it: the text before a line
+/// `-- down`, which starts the part that undoes it (24.6).
+pub fn up_section(text: &str) -> &str {
+    let mut at = 0;
+    for line in text.split('\n') {
+        if line.trim().eq_ignore_ascii_case("-- down") {
+            return text[..at].strip_suffix('\n').unwrap_or(&text[..at]);
+        }
+        at += line.len() + 1;
+    }
+    text
+}
+
 pub fn build(migrations: &[(String, String)]) -> Result<Schema, String> {
     let mut s = Schema::default();
     for (file, text) in migrations {
-        for st in statements(tokens(text)) {
+        for st in statements(tokens(up_section(text))) {
             let w = |i: usize| word(st.get(i));
             let mut at = 2;
             match (w(0), w(1)) {

@@ -16,6 +16,7 @@ mod confine;
 mod coverage;
 mod dap;
 mod db;
+mod dbrunner;
 mod deps;
 mod diag;
 mod doc;
@@ -814,7 +815,11 @@ enum Failure {
 }
 
 impl From<String> for Failure {
+    /// An empty message: a program the command ran reported it already.
     fn from(m: String) -> Self {
+        if m.is_empty() {
+            return Failure::Reported;
+        }
         Failure::Message(m)
     }
 }

@@ -199,11 +199,26 @@ fun sqlWithoutTable(tables: List<Table>, name: String): List<Table> {
     return out
 }
 
+// The part of a migration that applies it: the text before a line
+// `-- down`, which starts the part that undoes it (24.6; `up_section` of
+// schema.rs).
+pub fun upSection(text: String): String {
+    var at = 0
+    for line in text.split("\n") {
+        if line.trim().lower() == "-- down" {
+            let end = if at > 0 then at - 1 else 0
+            return text.slice(StrIndex(0), StrIndex(end))
+        }
+        at += line.byteCount + 1
+    }
+    return text
+}
+
 fun sqlBuildSchema(migrations: List<Migration>): SqlBuilt {
     var tables: List<Table> = []
     for m in migrations {
         let file = m.name
-        for st in sqlStatements(sqlTokens(m.text)) {
+        for st in sqlStatements(sqlTokens(upSection(m.text))) {
             var at = 2
             let w0 = sqlWordAt(st, 0)
             let w1 = sqlWordAt(st, 1)

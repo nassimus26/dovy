@@ -1,0 +1,15 @@
+dialect: sqlite
+steps: [0001_accounts.sql, 0002_balance.sql, R_views.sql]
+first: [0001_accounts.sql, 0002_balance.sql, R_views.sql]
+second connection: []
+view: [['ada@example.com']]
+validate: Ok(())
+held: true
+stale: [0004_notes.sql]
+lock rows left: [[0]]
+the database does not match the migrations:
+  column `notes.body` is missing
+undo: [0004_notes.sql, 0002_balance.sql]
+pending: [0002_balance.sql, 0004_notes.sql, R_views.sql]
+again: [0002_balance.sql, 0004_notes.sql, R_views.sql]
+history: [0001:Versioned:true, 0002:Versioned:true, 0004:Versioned:true, :Repeatable:true]

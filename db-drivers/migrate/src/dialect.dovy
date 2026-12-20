@@ -1,0 +1,340 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What differs from one database to the next (24.6): how a migration
+// holds the lock that keeps two starting instances from applying it
+// twice, whether its DDL runs in a transaction, how the live schema is
+// read, and the SQL types written for Dovy's.
+//
+// A driver says what it is with `Driver.dialect()`; `dialectFor` gives
+// its pieces. A driver outside this repository implements `Dialect` and
+// passes it: `Migrator(db, dialect = MyDialect())`.
+
+import sql.{Driver, DbError, DbErrorKind, SqlValue, Rows, Exec}
+
+pub trait Dialect {
+    // "postgres", "mysql", "sqlite", "dovydb", "memory" or "sql".
+    fun name(): String
+
+    // Open the transaction one step runs in, holding the migrations'
+    // lock: a second instance waits here until the first has committed,
+    // then sees the step applied.
+    fun begin(d: any Driver, transactional: Bool): Result<Unit, DbError>
+
+    // Commit (or roll back) that transaction and let the lock go.
+    fun end(d: any Driver, transactional: Bool, commit: Bool): Result<Unit, DbError>
+
+    // Whether DDL runs inside a transaction, so that a failed step leaves
+    // nothing behind (PostgreSQL, SQLite, Dovy-DB); MySQL commits each
+    // DDL statement, so a failed step is recorded as failed instead.
+    fun transactionalDdl(): Bool
+
+    // The live tables and their columns, lowercase, without the
+    // migrations' own tables.
+    fun liveSchema(d: any Driver): Result<Map<String, List<String>>, DbError>
+
+    // Whether the database is on this machine (a file, memory, a loopback
+    // address): `Create` and `CreateDrop` refuse any other unless allowed.
+    fun isLocal(d: any Driver): Bool
+
+    // The column type for a Dovy type name: "Int", "String", "Bool",
+    // "f64", "Instant"...
+    fun columnType(dovy: String): String
+}
+
+// The pieces for the driver's dialect.
+pub fun dialectFor(d: any Driver): any Dialect = match d.dialect() {
+    "postgres" -> Postgres()
+    "mysql" -> MySql()
+    "sqlite" -> LockRow("sqlite")
+    "dovydb" -> LockRow("dovydb")
+    "memory" -> LockRow("memory")
+    else -> LockRow("sql")
+}
+
+// The key of PostgreSQL's advisory lock: "dovy" in ASCII.
+const ADVISORY_KEY: Int = 1685026425
+
+fun firstText(r: Rows): String {
+    if r.rows.count == 0 or r.rows[0].count == 0 {
+        return ""
+    }
+    return match r.rows[0][0] {
+        SqlValue.Text(t) -> t
+        SqlValue.Integer(n) -> "$n"
+        SqlValue.Boolean(b) -> "$b"
+        SqlValue.Null -> ""
+        else -> r.rows[0][0].show()
+    }
+}
+
+fun columnsFrom(r: Rows): Map<String, List<String>> {
+    var out: Map<String, List<String>> = Map()
+    for row in r.rows {
+        let t = match row[0] {
+            SqlValue.Text(s) -> s.lower()
+            else -> continue
+        }
+        let c = match row[1] {
+            SqlValue.Text(s) -> s.lower()
+            else -> continue
+        }
+        if t.startsWith("dovy_migrations") {
+            continue
+        }
+        var cols = out[t] ?? []
+        cols.add(c)
+        out[t] = cols
+    }
+    return out
+}
+
+fun commonType(dovy: String): String = match dovy {
+    "Int" -> "bigint"
+    "i64" -> "bigint"
+    "i32" -> "integer"
+    "i16" -> "smallint"
+    "i8" -> "smallint"
+    "u8" -> "smallint"
+    "u16" -> "integer"
+    "u32" -> "bigint"
+    "u64" -> "bigint"
+    "f64" -> "double precision"
+    "f32" -> "real"
+    "Bool" -> "boolean"
+    "Instant" -> "timestamp"
+    "Date" -> "date"
+    "Uuid" -> "uuid"
+    "Bytes" -> "bytea"
+    else -> "text"
+}
+
+// PostgreSQL: a transaction-level advisory lock, taken at the start of
+// each step's transaction and freed by its commit, so it holds on a pooled
+// connection too.
+pub class Postgres() : Dialect {
+    pub fun name(): String = "postgres"
+
+    pub fun begin(d: any Driver, transactional: Bool): Result<Unit, DbError> {
+        if transactional {
+            d.execute("begin", [])?
+            d.query("select pg_advisory_xact_lock($ADVISORY_KEY)", [])?
+        } else {
+            d.query("select pg_advisory_lock($ADVISORY_KEY)", [])?
+        }
+        return Ok(())
+    }
+
+    pub fun end(d: any Driver, transactional: Bool, commit: Bool): Result<Unit, DbError> {
+        if transactional {
+            d.execute(if commit then "commit" else "rollback", [])?
+        } else {
+            d.query("select pg_advisory_unlock($ADVISORY_KEY)", [])?
+        }
+        return Ok(())
+    }
+
+    pub fun transactionalDdl(): Bool = true
+
+    pub fun liveSchema(d: any Driver): Result<Map<String, List<String>>, DbError> {
+        let r = d.query("select table_name::text, column_name::text from information_schema.columns where table_schema = current_schema() order by table_name, ordinal_position", [])?
+        return Ok(columnsFrom(r))
+    }
+
+    pub fun isLocal(d: any Driver): Bool {
+        let r = d.query("select coalesce(host(inet_server_addr()), 'local')", []).ok() ?? return false
+        let h = firstText(r)
+        return h == "local" or h == "127.0.0.1" or h == "::1"
+    }
+
+    pub fun columnType(dovy: String): String = match dovy {
+        "Instant" -> "timestamptz"
+        else -> commonType(dovy)
+    }
+}
+
+// MySQL and MariaDB: `GET_LOCK`, held by the step's connection (the
+// driver keeps one connection from `begin` to `commit`) and given back
+// before the commit. DDL commits on its own, so a failed step is
+// recorded as failed and must be repaired.
+pub class MySql() : Dialect {
+    pub fun name(): String = "mysql"
+
+    pub fun begin(d: any Driver, transactional: Bool): Result<Unit, DbError> {
+        d.execute("begin", [])?
+        let r = d.query("select get_lock('dovy_migrations', 600)", [])?
+        if firstText(r) != "1" {
+            d.execute("rollback", [])?
+            return Err(DbError(DbErrorKind.Driver, "the migrations' lock (GET_LOCK) was not given within 600 seconds"))
+        }
+        return Ok(())
+    }
+
+    pub fun end(d: any Driver, transactional: Bool, commit: Bool): Result<Unit, DbError> {
+        d.query("select release_lock('dovy_migrations')", [])?
+        d.execute(if commit then "commit" else "rollback", [])?
+        return Ok(())
+    }
+
+    pub fun transactionalDdl(): Bool = false
+
+    pub fun liveSchema(d: any Driver): Result<Map<String, List<String>>, DbError> {
+        let r = d.query("select table_name, column_name from information_schema.columns where table_schema = database() order by table_name, ordinal_position", [])?
+        return Ok(columnsFrom(r))
+    }
+
+    pub fun isLocal(d: any Driver): Bool {
+        let r = d.query("select @@hostname = @@global.hostname and (substring_index(user(), '@', -1) in ('localhost', '127.0.0.1', '::1'))", []).ok() ?? return false
+        return firstText(r) == "1"
+    }
+
+    pub fun columnType(dovy: String): String = match dovy {
+        "Int" -> "bigint"
+        "f64" -> "double"
+        "Bool" -> "boolean"
+        "Instant" -> "datetime(6)"
+        "Uuid" -> "char(36)"
+        "Bytes" -> "blob"
+        "String" -> "text"
+        else -> commonType(dovy)
+    }
+}
+
+// Every other database: a lock row. A step first inserts the one row of
+// `dovy_migrations_lock`, which only one instance can do at a time, runs
+// in its own transaction, then deletes the row. A row older than
+// `staleAfter` was left by an instance that died, and is taken over.
+pub class LockRow(kind: String, pub staleAfter: Duration = 10min, pub timeout: Duration = 10min) : Dialect {
+    var owner = ""
+    var ready = false
+
+    pub fun name(): String = kind
+
+    fun prepare(d: any Driver): Result<Unit, DbError> {
+        if not ready {
+            d.execute("create table if not exists dovy_migrations_lock (id integer primary key, owner text, since bigint)", [])?
+            owner = "${__wallNanos()}-${__wallNanos() % 1000003}"
+            ready = true
+        }
+        return Ok(())
+    }
+
+    pub fun begin(d: any Driver, transactional: Bool): Result<Unit, DbError> {
+        prepare(d)?
+        let started = __wallNanos()
+        var wait = 20ms
+        while true {
+            let now = __wallNanos()
+            match d.execute("insert into dovy_migrations_lock (id, owner, since) values (1, ?, ?)", [SqlValue.Text(owner), SqlValue.Integer(now)]) {
+                Ok(_) -> break
+                Err(_) -> {}
+            }
+            // Held: by an instance that died, when the row is old.
+            match d.query("select since from dovy_migrations_lock where id = 1", []) {
+                Ok(r) -> {
+                    let since = (firstText(r)).toInt() ?? now
+                    if now - since > staleAfter.nanos {
+                        _ = d.execute("delete from dovy_migrations_lock where id = 1 and since = ?", [SqlValue.Integer(since)])
+                        continue
+                    }
+                }
+                Err(_) -> {}
+            }
+            if now - started > timeout.nanos {
+                return Err(DbError(DbErrorKind.Driver, "the migrations' lock (the row of dovy_migrations_lock) was held for longer than $timeout; delete it if no instance is migrating"))
+            }
+            sleep(wait)
+            if wait < 200ms {
+                wait = wait + wait
+            }
+        }
+        if transactional {
+            match d.execute("begin", []) {
+                Ok(_) -> {}
+                Err(e) -> {
+                    _ = release(d)
+                    return Err(e)
+                }
+            }
+        }
+        return Ok(())
+    }
+
+    fun release(d: any Driver): Result<Unit, DbError> {
+        d.execute("delete from dovy_migrations_lock where id = 1 and owner = ?", [SqlValue.Text(owner)])?
+        return Ok(())
+    }
+
+    pub fun end(d: any Driver, transactional: Bool, commit: Bool): Result<Unit, DbError> {
+        let done = if transactional then d.execute(if commit then "commit" else "rollback", []) else Ok(Exec(0))
+        release(d)?
+        done?
+        return Ok(())
+    }
+
+    pub fun transactionalDdl(): Bool = true
+
+    pub fun liveSchema(d: any Driver): Result<Map<String, List<String>>, DbError> = match kind {
+        "sqlite" -> {
+            let tables = d.query("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name", [])?
+            var out: Map<String, List<String>> = Map()
+            for row in tables.rows {
+                let t = match row[0] {
+                    SqlValue.Text(s) -> s
+                    else -> continue
+                }
+                if t.lower().startsWith("dovy_migrations") {
+                    continue
+                }
+                let cols = d.query("select name from pragma_table_info('$t')", [])?
+                out[t.lower()] = cols.rows.map { c -> firstText(Rows(["name"], [c])).lower() }
+            }
+            Ok(out)
+        }
+        "memory" -> Ok(memoryTables(d)?)
+        else -> {
+            let r = d.query("select table_name, column_name from information_schema.columns order by table_name, ordinal_position", [])?
+            Ok(columnsFrom(r))
+        }
+    }
+
+    pub fun isLocal(d: any Driver): Bool = kind == "sqlite" or kind == "memory"
+
+    pub fun columnType(dovy: String): String = match kind {
+        "sqlite" -> match dovy {
+            "Int" -> "integer"
+            "i32" -> "integer"
+            "f64" -> "real"
+            "f32" -> "real"
+            "Bool" -> "boolean"
+            "Bytes" -> "blob"
+            else -> "text"
+        }
+        "memory" -> match dovy {
+            "Int" -> "integer"
+            "f64" -> "real"
+            "Bool" -> "boolean"
+            else -> "text"
+        }
+        else -> commonType(dovy)
+    }
+}
+
+// The tables of the in-memory driver, which has no catalog of its own: a
+// `select * from t limit 0` per table it names in `show tables`.
+fun memoryTables(d: any Driver): Result<Map<String, List<String>>, DbError> {
+    let names = d.query("show tables", [])?
+    var out: Map<String, List<String>> = Map()
+    for row in names.rows {
+        let t = match row[0] {
+            SqlValue.Text(s) -> s
+            else -> continue
+        }
+        if t.lower().startsWith("dovy_migrations") {
+            continue
+        }
+        let r = d.query("select * from $t limit 0", [])?
+        out[t.lower()] = r.columns.map { it.lower() }
+    }
+    return Ok(out)
+}
