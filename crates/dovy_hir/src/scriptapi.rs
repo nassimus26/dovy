@@ -197,6 +197,86 @@ pub(crate) fn script_api_functions(parse: &dovy_syntax::Parse) -> String {
             lines.join("\n")
         ));
     }
+    out
+}
+
+/// The class that lets a script implement each `@PluginInterface` trait of
+/// `parse` (31.4): `<Trait>FromScript(source)`, marked `@ScriptAdapter` so
+/// `ScriptHost.loadAs<any Trait>` finds it. Each method without a body
+/// calls the script's function of its name; `problems` lists the methods
+/// the script lacks or declares otherwise. compiler/src/hir/scriptapi.dovy
+/// writes the same text.
+pub(crate) fn script_adapters(parse: &dovy_syntax::Parse) -> String {
+    let mut out = String::new();
+    for decl in parse.tree().decls().filter(|d| d.kind() == TRAIT_DECL) {
+        if crate::web::annotation_named(&decl, "PluginInterface").is_none() {
+            continue;
+        }
+        let trait_name = name_of(&decl);
+        let vis = child(&decl, VISIBILITY).map(|v| format!("{} ", v.text().to_string().trim())).unwrap_or_default();
+        let mut sigs = Vec::new();
+        let mut methods = Vec::new();
+        for fun in child(&decl, BODY).iter().flat_map(|b| b.children()).filter(|n| n.kind() == FUN_DECL) {
+            let statik = child(&fun, MODIFIERS).is_some_and(|m| m.text().to_string().contains("static"));
+            if statik
+                || child(&fun, RECEIVER).is_some()
+                || child(&fun, TYPE_PARAMS).is_some()
+                || child(&fun, FUN_BODY).is_some()
+            {
+                continue;
+            }
+            let name = name_of(&fun);
+            let params: Vec<(String, String)> = child(&fun, PARAM_LIST)
+                .iter()
+                .flat_map(|l| l.children())
+                .filter(|n| n.kind() == PARAM)
+                .map(|p| (name_of(&p), type_of(&p).unwrap_or_default()))
+                .collect();
+            let ret = child(&fun, RET_TYPE).and_then(|r| type_of(&r)).unwrap_or_else(|| "Unit".to_string());
+            let types: Vec<String> = params.iter().map(|(_, t)| t.clone()).collect();
+            sigs.push(format!("\"{name}\", \"({}) -> {ret}\"", types.join(", ")));
+            let list: Vec<String> = params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
+            let args: Vec<String> =
+                params.iter().map(|(n, t)| format!("script.adapterArgument(source, {n}, \"{t}\")")).collect();
+            let head = if ret == "Unit" {
+                format!("    fun {name}({}) {{", list.join(", "))
+            } else {
+                format!("    fun {name}({}): {ret} {{", list.join(", "))
+            };
+            let mut lines = vec![
+                head,
+                format!(
+                    "        let r: Result<{ret}, script.ScriptFailure> = script.adapterResult(source.call(\"{name}\", [{}]), \"{name}\")",
+                    args.join(", ")
+                ),
+            ];
+            if ret == "Unit" {
+                lines.push("        match r {".to_string());
+                lines.push("            Ok(_) -> {}".to_string());
+            } else {
+                lines.push("        return match r {".to_string());
+                lines.push("            Ok(v) -> v".to_string());
+            }
+            lines.push(format!(
+                "            Err(e) -> fail(\"the script `${{source.name}}` failed in `{name}`: ${{e.text}}\")"
+            ));
+            lines.push("        }".to_string());
+            lines.push("    }".to_string());
+            methods.push(lines.join("\n"));
+        }
+        out.push_str(&format!(
+            "\n// Generated from `@PluginInterface` on `{trait_name}` (chapter 31.4): a script that implements it.\n@ScriptAdapter\n{vis}class {trait_name}FromScript(pub source: script.Script) : {trait_name} {{\n    pub get problems: List<String> = script.adapterProblems(source, [{}])\n{}\n}}\n",
+            sigs.join(", "),
+            methods.join("\n")
+        ));
+    }
+    out
+}
+
+/// What `@ScriptApi` and `@PluginInterface` add to a file, with
+/// `import script` when the file does not import it.
+pub(crate) fn script_generated(parse: &dovy_syntax::Parse) -> String {
+    let mut out = script_api_functions(parse) + &script_adapters(parse);
     let imported = parse.syntax().text().to_string().lines().any(|l| l.trim() == "import script");
     if !out.is_empty() && !imported {
         out.push_str("import script\n");

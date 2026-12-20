@@ -1,0 +1,205 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Typed access to a script's functions (31.4): `script.function<F>(name)`
+// checks the function's signature against `F`, a function type such as
+// `(Deal) -> Unit`, when it is taken, and its `call1(deal)` (and `call0`
+// to `call4`) take the host's own values and give its own types back:
+//
+//     let onChange = rules.function<(Deal) -> Unit>("onDealChanged")?
+//     let done: Result<Unit, ScriptFailure> = onChange.call1(deal)
+//
+// Arguments cross as the script values of the declared parameter types,
+// results as the type the call is expected to give.
+
+import json
+import json.{JsonValue}
+
+// A function of a loaded script, its signature checked against the host's.
+pub value TypedFunction(
+    pub script: Script,
+    pub name: String,
+    // The types of its parameters and of its result, as Dovy writes them.
+    pub params: List<String>,
+    pub result: String,
+) {
+    // Calls it with script values.
+    pub fun call(
+        args: List<ScriptValue>,
+        run: RunState = RunState(),
+    ): Result<ScriptValue, ScriptFailure> =
+        script.call(name, args, run)
+
+    pub fun call0<R>(run: RunState = RunState()): Result<R, ScriptFailure> =
+        resultAs<R>(script.call(name, [], run), name, result)
+
+    pub fun call1<A, R>(a: A, run: RunState = RunState()): Result<R, ScriptFailure> {
+        let args = [argumentOf(script, a, params[0])]
+        return resultAs<R>(script.call(name, args, run), name, result)
+    }
+
+    pub fun call2<A, B, R>(a: A, b: B, run: RunState = RunState()): Result<R, ScriptFailure> {
+        let args = [argumentOf(script, a, params[0]), argumentOf(script, b, params[1])]
+        return resultAs<R>(script.call(name, args, run), name, result)
+    }
+
+    pub fun call3<A, B, C, R>(
+        a: A,
+        b: B,
+        c: C,
+        run: RunState = RunState(),
+    ): Result<R, ScriptFailure> {
+        let args = [
+            argumentOf(script, a, params[0]),
+            argumentOf(script, b, params[1]),
+            argumentOf(script, c, params[2]),
+        ]
+        return resultAs<R>(script.call(name, args, run), name, result)
+    }
+
+    pub fun call4<A, B, C, D, R>(
+        a: A,
+        b: B,
+        c: C,
+        d: D,
+        run: RunState = RunState(),
+    ): Result<R, ScriptFailure> {
+        let args = [
+            argumentOf(script, a, params[0]),
+            argumentOf(script, b, params[1]),
+            argumentOf(script, c, params[2]),
+            argumentOf(script, d, params[3]),
+        ]
+        return resultAs<R>(script.call(name, args, run), name, result)
+    }
+}
+
+// A host value as the script value of `type`.
+internal fun argumentOf<A>(s: Script, a: A, type: String): ScriptValue {
+    let v = json.parse(json.encode(a)).ok() ?? JsonValue.Null
+    return valueOfJson(v, type, s.config)
+}
+
+// A script's answer as the host's type `R`.
+internal fun resultAs<R>(
+    r: Result<ScriptValue, ScriptFailure>,
+    name: String,
+    type: String,
+): Result<R, ScriptFailure> {
+    let v = r?
+    comptime if R.name == "Unit" {
+        return Ok(())
+    } else {
+        return match json.decode<R>(toJsonText(v)) {
+            Ok(x)  -> Ok(x)
+            Err(e) -> Err(
+                ScriptFailure(
+                    FailureKind.Failure,
+                    "`$name` gave ${describeValue(v)}, not a `${R.name}`: ${e.reason}",
+                ),
+            )
+        }
+    }
+}
+
+// A type as one text, so `Map<String,Int>` and `Map<String, Int>` agree.
+internal fun sameType(a: String, b: String): Bool =
+    parseTypeText(a).show() == parseTypeText(b).show()
+
+internal fun refused(s: Script, line: Int, text: String): Result<TypedFunction, ScriptError> =
+    Err(ScriptError(s.name, [Diagnostic(s.name, line, text)]))
+
+// `script.function<F>(name)`: the function, if its signature is `sig`.
+internal fun typedFunction(
+    s: Script,
+    name: String,
+    sig: String,
+): Result<TypedFunction, ScriptError> {
+    let t = parseTypeText(sig)
+    if t.name != "fun" or t.args.isEmpty {
+        return refused(
+            s,
+            0,
+            "`function` takes a function type, as in `function<(Deal) -> Unit>`, not `$sig`",
+        )
+    }
+    let wanted = t.args.slice(0, t.args.count - 1).map { it.show() }
+    let wantedResult = t.args[t.args.count - 1].show()
+    var declared: List<String> = []
+    var declaredResult = ""
+    var line = 0
+    let f = s.full
+    if f != null {
+        let fn = f.functions[name] ?? return refused(s, 0, "the script has no function `$name`")
+        declared = fn.params.map { if it.contains(":") { typeOf(it) } else { it.trim() } }
+        declaredResult = if fn.result == "?" { "" } else { fn.result }
+    } else {
+        let node =
+            s.program.funcs[name] ?? return refused(s, 0, "the script has no function `$name`")
+        line = node.line
+        for i in 0..<node.slot {
+            declared.add(if i < node.types.count { node.types[i].show() } else { "" })
+        }
+        declaredResult = if node.slot < node.types.count { node.types[
+            node.slot
+        ].show() } else { "" }
+    }
+    if declared.count != wanted.count {
+        return refused(
+            s,
+            line,
+            "`$name` takes ${plural(declared.count, "parameter")}, and the host wants ${plural(wanted.count, "parameter")} (`$sig`)",
+        )
+    }
+    for i in 0..<wanted.count {
+        if declared[i] != "" and not sameType(declared[i], wanted[i]) {
+            return refused(s, line, "parameter ${i + 1} of `$name` is `${declared[i]}`, and the host gives `${wanted[i]}`")
+        }
+    }
+    if declaredResult != "" and not sameType(declaredResult, wantedResult) {
+        return refused(s, line, "`$name` gives `$declaredResult`, and the host wants `$wantedResult`")
+    }
+    return Ok(TypedFunction(s, name, wanted, wantedResult))
+}
+
+// For the classes the compiler writes for `@PluginInterface` traits
+// (`<Trait>FromScript`): an argument of a method as a script value.
+pub fun adapterArgument<A>(source: Script, a: A, type: String): ScriptValue = argumentOf(source, a, type)
+
+// The script's answer to a method as the method's result type.
+pub fun adapterResult<R>(r: Result<ScriptValue, ScriptFailure>, name: String): Result<R, ScriptFailure> =
+    resultAs<R>(r, name, "")
+
+// What keeps the script from implementing the trait: `signatures` holds,
+// for each method, its name then its type, as `"export", "(String) -> String"`.
+pub fun adapterProblems(source: Script, signatures: List<String>): List<String> {
+    var out: List<String> = []
+    var i = 0
+    while i + 1 < signatures.count {
+        match typedFunction(source, signatures[i], signatures[i + 1]) {
+            Ok(_)  -> {}
+            Err(e) -> {
+                for p in e.problems {
+                    out.add(p.message)
+                }
+            }
+        }
+        i += 2
+    }
+    return out
+}
+
+// `ScriptHost.loadAs<I>` and `compileAs<I>`: the script as an `I`.
+internal fun scriptAs<I>(r: Result<Script, ScriptError>): Result<I, ScriptError> {
+    let s = r?
+    comptime for t in I.implementations {
+        comptime if t.annotation<ScriptAdapter>() != null {
+            let adapter = t.construct(s)
+            if not adapter.problems.isEmpty {
+                return Err(ScriptError(s.name, adapter.problems.map { Diagnostic(s.name, 0, it) }))
+            }
+            return Ok(adapter)
+        }
+    }
+    return Err(ScriptError(s.name, [Diagnostic(s.name, 0, "`${I.name}` is not a `@PluginInterface` trait, so a script cannot implement it")]))
+}

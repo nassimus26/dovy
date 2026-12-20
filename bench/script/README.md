@@ -16,9 +16,25 @@ cargo build --release -p dovy_cli --bin dovy     # std is embedded in dovy: rebu
 PATH=$PWD/../../target/release:$PATH python3.13 run.py --full
 ```
 
+`fast` is the full engine with its in-process interpreter (the default of `ScriptHost`); `--full` adds the full engine with every call in its worker (`inProcess = false`).
+
 The full engine is the compiler's reference MIR interpreter: it runs a tenth of the work (and `fib(22)` for `calls`), scaled back for the ratio.
 
 ## Results
+
+20 December 2026, same machine, CPython 3.13.18, `dovy` from main plus the in-process interpreter. Times for `bench(n)` at the full size; `lists` and `maps` are not covered by the in-process interpreter yet, so the `fast` column runs them in the worker at the full size.
+
+| Program | n | CPython 3.13 | Stage 1 (compact) | x CPython | Full engine, in process | x CPython |
+|---|---|---|---|---|---|---|
+| loop | 3,000,000 | 77.5 ms | 152.5 ms | 2.0x | 74.0 ms | 1.0x |
+| while | 3,000,000 | 100.5 ms | 294.2 ms | 2.9x | 72.0 ms | 0.7x |
+| calls | fib(30) | 67.2 ms | 742.7 ms | 11.1x | 102.8 ms | 1.5x |
+| lists | 300,000 | 19.9 ms | 64.9 ms | 3.3x | 211.2 ms (worker) | 10.6x |
+| maps | 200,000 | 19.0 ms | 82.5 ms | 4.3x | 2905.3 ms (worker) | 153x |
+
+Load: stage 1 0.1 ms; the full engine about 150 ms, and about 5 ms with `ScriptHost(diskCache = dir)` once the script was checked by an earlier run (worker start included).
+
+Earlier, 19 December:
 
 19 December 2026, a shared 4-core Linux x86-64 cloud machine, CPython 3.13.18, `dovy` built in release from main plus the full engine. Times are for `bench(n)`; the ratio is the engine's time over CPython's for the same work.
 
