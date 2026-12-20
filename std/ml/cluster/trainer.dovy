@@ -40,7 +40,9 @@ import fs
 // optimizer's named state.
 // For a shard of a tensor-parallel model, `axes` gives the axis each
 // parameter is split along, or -1 when every shard has all of it.
-pub value Replica(pub values: List<Shipment>, pub buffers: List<Shipment>, pub names: List<String>, pub state: List<Shipment>, pub axes: List<Int> = []) {
+// For a node's part of an interleaved pipeline, `chunks` gives the
+// model chunk (virtual stage) each parameter belongs to.
+pub value Replica(pub values: List<Shipment>, pub buffers: List<Shipment>, pub names: List<String>, pub state: List<Shipment>, pub axes: List<Int> = [], pub chunks: List<Int> = []) {
     pub get isEmpty: Bool = values.isEmpty
 }
 
