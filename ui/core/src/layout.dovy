@@ -32,10 +32,17 @@ extend Window {
                 arena.y[Int(k)] = arena.y[Int(k)] + inset.top
             }
         }
-        // Modal surfaces, centred over the window.
+        // Modal surfaces, centred over the window; on a compact width, a
+        // dialog fills the usable area as a sheet.
         for d in openTraps() {
-            let s = measureEl(d, Constraints(0, width, 0, height))
             let p = boundsOf(arena.parent[Int(d)])
+            if isSheet(d) {
+                let _ = measureEl(d, tight(usableW, usableH))
+                arena.x[Int(d)] = inset.left - p.x
+                arena.y[Int(d)] = inset.top - p.y
+                continue
+            }
+            let s = measureEl(d, Constraints(0, width, 0, height))
             arena.x[Int(d)] = (width - s.w) / 2 - p.x
             arena.y[Int(d)] = (height - s.h) / 2 - p.y
         }
@@ -61,6 +68,12 @@ extend Window {
         }
         return out
     }
+
+    // A dialog shown as a full-screen sheet: on a compact width, unless it
+    // asked not to be.
+    internal fun isSheet(e: u32): Bool =
+        arena.kind[Int(e)] == K_DIALOG and sizeClassOf(width) == SizeClass.Compact
+            and dialogs.get(arena.props[Int(e)]).sheet
 
     internal fun isTransparent(e: u32): Bool =
         arena.kind[Int(e)] == K_GROUP or arena.kind[Int(e)] == K_FRAGMENT

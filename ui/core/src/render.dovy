@@ -148,6 +148,8 @@ extend Window {
             )
         } else if k == K_CONTROL {
             self.paintControl(e, b, &ops)
+        } else if k == K_DIALOG and isSheet(e) {
+            ops.add(Op.Fill(b, pal.paper))
         } else if k == K_DIALOG {
             ops.add(Op.Shadow(b, 12, 24, pal.shadow))
             ops.add(Op.Round(b, 12, pal.paper))
