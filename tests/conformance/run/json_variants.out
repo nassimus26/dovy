@@ -1,0 +1,12 @@
+["Dot",{"Circle":{"r":2.5}},{"Rect":{"w":3,"h":4}}]
+Ok([Dot, Circle(r=2.5), Rect(w=3, h=4)])
+{"name":"b","shape":{"Rect":{"w":1,"h":2}},"pair":[7,"seven"]}
+Ok(Box(name=b, shape=Rect(w=1, h=2), pair=(7, seven)))
+{"Circle": {
+  "r": 1
+}}
+Ok((1, a))
+Err($: expected 2 items, found 1)
+Err($.Rect.h: missing)
+Err($: `Hex` is not a `Shape`)
+Err($: expected a variant of `Shape`, found an object of 2 members)

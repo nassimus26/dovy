@@ -167,7 +167,7 @@ internal fun apiSource(cfg: HostConfig): String {
         if t.isEnum {
             sb.append("pub enum ${t.name} {\n")
             for c in t.cases {
-                sb.append("    ${c.name}\n")
+                sb.append("    ${c.show()}\n")
             }
             sb.append("}\n")
         } else {
@@ -181,6 +181,16 @@ internal fun apiSource(cfg: HostConfig): String {
             let send = "__dovyHost(\"${a.name}\", \"${f.name}\", [$args])"
             if f.result == "Unit" or f.result == "" {
                 sb.append("    pub static fun ${f.name}(${f.params.join(", ")}) {\n        $send\n    }\n")
+            } else if parseTypeText(f.result).name == "Result" and not parseTypeText(f.result).nullable {
+                let r = parseTypeText(f.result)
+                let ok = r.args.first?.show() ?? "Unit"
+                let err = if r.args.count > 1 { r.args[1].show() } else { "String" }
+                let wrong = "fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")"
+                let okValue = if ok == "Unit" { "()" } else { "json.decode<$ok>(t.drop(6).dropLast(1)).ok() ?? $wrong" }
+                sb.append("    pub static fun ${f.name}(${f.params.join(", ")}): ${f.result} {\n")
+                sb.append("        let t = $send\n")
+                sb.append("        if t.startsWith(\"[\\\"Ok\\\",\") {\n            return Ok($okValue)\n        }\n")
+                sb.append("        return Err(json.decode<$err>(t.drop(7).dropLast(1)).ok() ?? $wrong)\n    }\n")
             } else {
                 sb.append("    pub static fun ${f.name}(${f.params.join(", ")}): ${f.result} =\n")
                 sb.append("        json.decode<${f.result}>($send).ok() ?? fail(\"`${a.name}.${f.name}` did not give a `${f.result}`\")\n")
@@ -192,6 +202,16 @@ internal fun apiSource(cfg: HostConfig): String {
 }
 
 internal fun quoted(s: String): String = json.encode(s)
+
+// A case with fields as `json` writes it: `{"Circle":{"r":2.0}}`.
+internal fun variantJson(name: String, fields: List<String>, values: List<ScriptValue>): String {
+    var parts: List<String> = []
+    for i in 0..<values.count {
+        let n = if i < fields.count { fields[i] } else { "$i" }
+        parts.add("${quoted(n)}:${toJsonText(values[i])}")
+    }
+    return "{${quoted(name)}:{${parts.join(",")}}}"
+}
 
 // A script value as JSON, as Dovy's `json` package reads it.
 internal fun toJsonText(v: ScriptValue): String = match v {
@@ -215,7 +235,7 @@ internal fun toJsonText(v: ScriptValue): String = match v {
         }
         "{${parts.join(",")}}"
     }
-    Variant(_, name, _, values) -> if values.isEmpty then quoted(name) else "{${quoted(name)}:[${values.map { toJsonText(it) }.join(",")}]}"
+    Variant(type, name, fields, values) -> if type == "Result" and values.count == 1 then "[${quoted(name)},${toJsonText(values[0])}]" else if values.isEmpty then quoted(name) else variantJson(name, fields, values)
     Span(a, b, s) -> "[$a,$b,$s]"
     Function(_) -> "null"
 }
@@ -264,15 +284,33 @@ internal fun valueOfJsonRef(v: JsonValue, t: TypeRef, cfg: HostConfig): ScriptVa
     let decl = cfg.types[t.name]
     if decl != null {
         if decl.isEnum {
-            return match v {
-                Str(s) -> ScriptValue.variant(decl.name, s)
-                else -> generic(v)
+            match v {
+                Str(s) -> return ScriptValue.variant(decl.name, s)
+                Object(ms) -> {
+                    if ms.count == 1 {
+                        for c in decl.cases {
+                            if c.name == ms[0].key {
+                                var values: List<ScriptValue> = []
+                                for i in 0..<c.fields.count {
+                                    let type = if i < c.types.count { parseTypeText(c.types[i]) } else { TypeRef("Any") }
+                                    values.add(valueOfJsonRef(memberOf(ms[0].value, c.fields[i]) ?? JsonValue.Null, type, cfg))
+                                }
+                                return ScriptValue.variant(decl.name, c.name, values, c.fields)
+                            }
+                        }
+                    }
+                }
+                else -> {}
             }
+            return generic(v)
         }
         var fields: Map<String, ScriptValue> = [:]
+        // `json` writes a value of one field as that field.
+        let alone = decl.fields.count == 1 and memberOf(v, nameOf(decl.fields[0])) == null
         for f in decl.fields {
             let n = nameOf(f)
-            fields[n] = valueOfJsonRef(memberOf(v, n) ?? JsonValue.Null, parseTypeText(typeOf(f)), cfg)
+            let part = if alone { v } else { memberOf(v, n) ?? JsonValue.Null }
+            fields[n] = valueOfJsonRef(part, parseTypeText(typeOf(f)), cfg)
         }
         return ScriptValue.record(decl.name, fields)
     }
@@ -283,6 +321,14 @@ internal fun valueOfJsonRef(v: JsonValue, t: TypeRef, cfg: HostConfig): ScriptVa
             return ScriptValue.ok(valueOfJsonRef(items[1], t.args[0], cfg))
         }
         return ScriptValue.err(generic(items[1]))
+    }
+    // A tuple reaches the host as a list of its items.
+    if t.name == "tuple" and items != null and items.count == t.args.count {
+        var out: List<ScriptValue> = []
+        for i in 0..<items.count {
+            out.add(valueOfJsonRef(items[i], t.args[i], cfg))
+        }
+        return ScriptValue.list(out)
     }
     if (t.name == "List" or t.name == "Set") and t.args.count == 1 and items != null {
         return ScriptValue.list(items.map { valueOfJsonRef(it, t.args[0], cfg) })
@@ -429,7 +475,7 @@ internal fun fullCall(
     let cfg = script.config
     var resultType = "Unit"
     let lim = cfg.limits
-    let limits = "{\"timeMs\":${lim.time.nanos / 1000000},\"depth\":${lim.depth},\"output\":${lim.output}}"
+    let limits = "{\"timeMs\":${lim.time.nanos / 1000000},\"depth\":${lim.depth},\"output\":${lim.output},\"memory\":${lim.memory},\"tasks\":${lim.tasks}}"
     var request = ""
     if name == "" {
         request = "{\"op\":\"run\",\"id\":${fs.id},\"limits\":$limits}"
@@ -462,9 +508,22 @@ internal fun fullCall(
             "time" -> FailureKind.Limit(LimitKind.Time)
             "depth" -> FailureKind.Limit(LimitKind.Depth)
             "output" -> FailureKind.Limit(LimitKind.Output)
+            "memory" -> FailureKind.Limit(LimitKind.Memory)
+            "tasks" -> FailureKind.Limit(LimitKind.Tasks)
             else -> FailureKind.Failure
         }
-        return Err(failureOf(kind, failure))
+        // A limit reads as in the compact engine.
+        let said = match kind {
+            Limit(k) -> match k {
+                Time -> "the script ran past its time limit (${showDuration(lim.time)})"
+                Memory -> "the script used more than its memory limit (${lim.memory} bytes)"
+                Tasks -> "the script started more tasks at once than its limit (${lim.tasks})"
+                Depth -> "the script's calls nested deeper than its limit (${lim.depth})"
+                Output -> "the script printed more than its output limit (${lim.output} bytes)"
+            }
+            else -> failure
+        }
+        return Err(failureOf(kind, said))
     }
     let r = textOf(memberOf(reply, "result")) ?? return Ok(ScriptValue.Null)
     let v = json.parse(r).ok() ?? return Ok(ScriptValue.text(r))
@@ -535,7 +594,7 @@ internal fun hostAnswer(script: Script, call: JsonValue, run: RunState): String 
     }
     return match f.call(HostCall(args, run, script.name, 0)) {
         Ok(v) -> "{\"ok\":${quoted(toJsonText(v))}}"
-        Err(e) -> "{\"err\":${quoted(e)}}"
+        Err(e) -> "{\"err\":${quoted("`$apiName.$fname` failed: $e")}}"
     }
 }
 
@@ -546,4 +605,24 @@ internal fun scalarType(v: ScriptValue): String? = match v {
     Number(_) -> "f64"
     Str(_) -> "String"
     else -> null
+}
+
+// The argument at `i` of a host call as a `T`: what the functions that
+// `@ScriptApi` generates read their parameters with (31.3).
+pub fun argument<T>(call: HostCall, i: Int): Result<T, String> {
+    if i >= call.args.count {
+        return Err("argument ${i + 1} is missing")
+    }
+    return match json.decode<T>(toJsonText(call.args[i])) {
+        Ok(v) -> Ok(v)
+        Err(_) -> Err("argument ${i + 1} is not a `${T.name}`: ${call.args[i].show()}")
+    }
+}
+
+// A host value as the script value of `type`, written as in Dovy, with the
+// records and enums of `api`.
+internal fun encodeFor<T>(api: ScriptApi, x: T, type: String): ScriptValue {
+    let v = json.parse(json.encode(x)).ok() ?? JsonValue.Null
+    let cfg = HostConfig([api.name: api], api.types, Allow(), Limits(), "")
+    return valueOfJson(v, type, cfg)
 }

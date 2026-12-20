@@ -44,6 +44,7 @@ mod reflect;
 pub mod replicated;
 mod repo;
 pub mod schema;
+mod scriptapi;
 pub mod testing;
 mod tx;
 pub mod ty;

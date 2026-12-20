@@ -40,7 +40,8 @@ internal fun checkProgram(prog: Program, cfg: HostConfig): List<Diagnostic> {
         }
         let why = match imp.name {
             "os" | "os.process" | "process"     -> ": processes and the environment are never available to scripts"
-            "net" | "http" | "net.tls" | "grpc" -> ": the network is not available to scripts yet"
+            "http"                              -> ": the host grants no network (`Allow(connect = [...])` with a `fetcher`)"
+            "net" | "net.tls" | "grpc"          -> ": scripts reach the network only through `http`, when the host grants it"
             else                                -> ""
         }
         out.add(Diagnostic(name, imp.line, "the package `${imp.name}` is not available to this script$why${if why == "" { allowedHint(cfg) } else { "" }}"))

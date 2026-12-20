@@ -6335,6 +6335,12 @@ pub annotation BeforeWrite on Function
 /// error. `strict` makes a source field nothing reads an error too.
 pub annotation Mapper(strict: Bool = false) on Type
 
+/// A trait scripts may call (31.3): the compiler writes
+/// `<name>ScriptApi(impl)`, the `script.ScriptApi` of the trait's
+/// methods and of the value and enum types they name. `name` is what
+/// scripts import, the trait's name with a lower first letter by default.
+pub annotation ScriptApi(name: String = "", version: Int = 1) on Type
+
 /// Rules of a mapping method, each `"field = path"` (a path into the
 /// source, `customer.name`) or `"field = method()"` (a method of the
 /// mapper, called with the sources).

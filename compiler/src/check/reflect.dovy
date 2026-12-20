@@ -1390,7 +1390,7 @@ extend BodyCk {
         }
         let targs = types.argsOf(t)
         let def = program.adts[adt]
-        if def.kind == AdtKind.Enum or self.tupleArity(t) >= 0 {
+        if def.kind == AdtKind.Enum {
             error(start, "`${show(t)}` has no constructor to call", end, "`construct` makes a value or a class")
             return errorExpr(start, end)
         }
