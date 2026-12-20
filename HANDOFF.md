@@ -1422,6 +1422,19 @@ that compares their dumps.
    the box's edges. Goldens unchanged. Flake seen 1 in ~12 `dovy test`
    runs of ui/core: the runner aborts with "corrupted double-linked list"
    (a runtime heap bug, not reproducible on demand; a re-run passes).
+   Found since: it needs parallel tests (`dovy test --jobs 1`: 0 of 15
+   runs fail; default jobs: about 1 in 12, SIGABRT or SIGSEGV); `main`
+   before this lane's work gave 0 of 10, so more rendering per test
+   thread exposes it. Copying the glyph masks out of the `shared class
+   FontSet` cache did not help (1 of 24), so suspect reference counts of
+   values shared between threads (`static const` themes, `shared class`
+   fonts) in the runtime. Use `--jobs 1` until the runtime lane fixes it.
+   Row 6 68%: `@Preview` (ui/core/src/preview.dovy, a `Registry` filled
+   by the annotation's `apply`; the entry's function is `shared () ->
+   Unit`, a plain one is refused in a comptime registry); dark previews
+   use `Window.setTheme`, since `provide` does not restyle the paper.
+   Left there: previews shown by the IDE plugins (a `dovy` command that
+   runs `writePreviews` is the likely path), live reload, the inspector.
    Next in the peer's order: rest of the renderer (glyph atlas, shaping;
    GPU needs hardware), shells, row 6, then the web row.
 
