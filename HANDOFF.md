@@ -2420,7 +2420,36 @@ that compares their dumps.
    the JIT of `dovy repl`, 18.7: code loaded into a live process, in both
    compilers); Hugging Face pipelines tested against a model with PyTorch
    (download.pytorch.org and the Hub are not reachable from this
-   container). Next in this lane: the `gpu` row.
+   container).
+   `gpu` row, first slice (30%): `@Kernel` in both compilers
+   (`crates/dovy_hir/src/kernel.rs`, `compiler/src/hir/kernels.dovy`,
+   which write the same launcher text byte for byte: change both
+   together); the first parameter is `gpu.Thread`, and next to the
+   kernel come `launchName(..., on, threads, block = 0)` and the stubs
+   `__kernelPtx_name`/`__kernelMsl_name`, whose `@@dovy-kernel:...@@`
+   text `crates/dovy_cli/src/kernels.rs` replaces after lowering with
+   what the new crate `crates/dovy_codegen_gpu` writes (MIR flattened,
+   PTX through LLVM's NVPTX via `llc`/`clang`, Metal source directly;
+   `DOVY_EMIT_KERNELS=dir` dumps them). A kernel's file sees `gpu` as
+   `__gpu` (an implicit import, never reported unused). `std/gpu/gpu.dovy`:
+   devices, buffers, `GpuSlice`, `Args`, the CUDA driver through dlopen.
+   Prelude: `CLayout` (generic `Ptr<T>` access) and `annotation Kernel`.
+   Tests: `gpu_kernels` in the run and errors suites, in
+   `selfhost_lower`'s `WITH_IMPORTS`, and `crates/dovy_cli/tests/gpu.rs`
+   (ptxas, Metal as C++ against `tests/gpu/metal/metal_stdlib`, the GPU
+   form run on the CPU by `tests/gpu/harness.c` against the fallback, a
+   refused kernel; each check skipped without its tool). `ptxas` here
+   came from the pip wheel `nvidia-cuda-nvcc-cu12`
+   (`site-packages/nvidia/cuda_nvcc/bin/ptxas` copied to
+   /usr/local/bin). Decision row of 2026-12-20 in spec/decisions.md: PTX
+   through LLVM, not MLIR, since MLIR is the ml-gaps lane's.
+   Left in the row: the PTX/Metal code generation in dovyc (dovyc only
+   declares the launchers; its builds keep the placeholders), the Metal
+   launch (`Device.run` says it is not bound), several dimensions,
+   shared memory, `gpu.sync()`, atomics and `math` in kernels, Dovy's own
+   matrix-product, attention and normalization kernels, then cuBLAS,
+   cuDNN and Metal Performance Shaders bindings; moving the kernels onto
+   the MLIR path once the ml-gaps lane's backend can take them.
 
 ## Deploying dovy.cc
 
