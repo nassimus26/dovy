@@ -1444,8 +1444,39 @@ that compares their dumps.
    the damaged rows/box (`Image.bgraRows`); its tests need Xvfb plus
    libdbus-1-dev, libwayland-dev, libxkbcommon-dev and libxtst-dev
    (apt), run as `DISPLAY=:97 dovy test --jobs 1` after `Xvfb :97 &`.
-   Next in the peer's order: rest of the renderer (glyph atlas, shaping;
-   GPU needs hardware), shells, row 6, then the web row.
+   libxi-dev too since the shells report device facts.
+   Responsive 94%: the shells set `Device` at open (`facts`,
+   `pointersOf` over XInput 2 `XIQueryDevice` on X11, the seat's
+   capability bits on Wayland, `GetSystemMetrics(SM_DIGITIZER /
+   SM_MOUSEPRESENT)` and HKCU Accessibility `TextScaleFactor` on
+   Windows). Windows: `dovy test --target windows-x64-gnu --no-run`
+   builds (dovy with `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu` in its
+   own `CARGO_TARGET_DIR`, apt gcc-mingw-w64-x86-64), but Wine 9 from apt
+   aborts in this container on any exe, a C hello included ("free():
+   invalid pointer"), so its new test is unrun. A device plugged in while
+   the window is open is not seen yet (XI hierarchy events, WM_POINTER).
+   Renderer 48%: shaping (ui/core/src/shape.dovy): `shape(text, weight)`
+   gives `Shaped(face, glyph, kern, advance, blank)` left to right and is
+   the one path of `textWidth`, `Image.glyphs` and `glyphQuadsOf`; text
+   with no RTL/Arabic character takes the old per-character loop, so
+   Latin pixels and goldens are unchanged. RTL lines: `bidiLevels`
+   (UAX #9 subset) + `visualOrder` (L2) + `mirrored`; Arabic:
+   `joiningOf` forms through `Font.substitute(g, "init"|"medi"|"fina"|
+   "isol")` and `Font.ligature(glyphs, at, "rlig"|"liga")` (ttf.dovy,
+   GSUB types 1, 4 and 7). Tests use fonts/test/DejaVuSans-ArabicHebrew.ttf
+   (pyftsubset of DejaVu Sans, licence beside it). Left: GPOS mark
+   positioning, carets/selection/hit-testing in RTL text (editing.dovy
+   still measures logical prefixes), the paragraph direction from
+   `Window.rtl` rather than the first strong letter, other complex
+   scripts (Indic needs reordering GSUB).
+   Row 6 72%: the inspector (ui/core/src/inspector.dovy; `Window.inspect`,
+   `inspectAt`, `highlight`, `inspectJson`, `inspecting`, `onInspect`,
+   `inspectedNode` on the class; pick mode runs first in
+   `dispatchInside`). Left: the IDE side (plugins showing previews and
+   the tree; a `dovy preview`/`dovy inspect` command would be the bridge),
+   live reload, the performance targets.
+   Next in the peer's order: rest of the renderer (GPU needs hardware),
+   shells, then the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

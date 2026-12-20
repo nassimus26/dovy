@@ -6,7 +6,7 @@
 // `dovy test --target windows-x64-gnu`.
 
 @When(os = "windows")
-import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View}
+import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View, PointerKind}
 
 @When(os = "windows")
 class Clicks(pub var n: Int = 0) {}
@@ -122,5 +122,39 @@ test "at 200% the window has twice the pixels, and clicks land in dp" {
     let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
     d.click(Int((b.x + b.w / 2) * 2), Int((b.y + b.h / 2) * 2))
     assert(until(app) { shown.n == 1 })
+    app.close()
+}
+
+// Sets Windows' text size (`TextScaleFactor`, in percent), or clears it.
+@When(os = "windows")
+fun setTextSize(percent: Int?) {
+    unsafe {
+        let key = wide("Software\\Microsoft\\Accessibility")
+        let name = wide("TextScaleFactor")
+        if percent != null {
+            let data = calloc(1, 4) ?? fail("out of memory")
+            putI32(data, 0, i32(percent))
+            RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_DWORD, data, 4)
+            free(data)
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, key, name)
+        }
+        free(key.cast<u8>())
+        free(name.cast<u8>())
+    }
+}
+
+@Serial
+@When(os = "windows")
+test "the window reports the mouse and Windows' text size as device facts" {
+    setTextSize(150)
+    let app = openWindow("device", 400, 300) { Counter(Clicks()) }?
+    let d = app.window.deviceFacts
+    setTextSize(null)
+    assert(d.textScale == 1.5)
+    assert(d.pointer == PointerKind.Mouse)
+    assert(d.hover)
+    assert(d.width == 400 and d.height == 300)
+    assert(textScaleOf() == 1)
     app.close()
 }

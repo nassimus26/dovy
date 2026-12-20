@@ -50,6 +50,14 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var framesKept: Int = 0
     internal var framesPartial: Int = 0
     internal var framesWhole: Int = 0
+    // The element the inspector highlights, if any.
+    internal var inspected: Handle? = null
+    /// Whether the inspector is picking (Ctrl+Shift+I turns it on and off):
+    /// the pointer highlights elements and a click picks one, and none of
+    /// it reaches the program.
+    pub var inspecting: Bool = false
+    /// Told of the element picked while `inspecting`.
+    pub var onInspect: ((InspectNode) -> Unit)? = null
     // Whether a focused text field shows its caret (it blinks in a shell).
     internal var caretOn: Bool = true
     pub var density: f32 = 1
@@ -977,6 +985,30 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// only where it changed since the last call (30.3; `lastFrameWork`
     /// says what was drawn).
     pub fun drawn(scale: f32 = 1): Image = self.drawnFrame(scale)
+
+    /// The inspector's tree (30.12): every element in tree order, with its
+    /// depth, type, component, role, label, text, box, padding and state.
+    pub fun inspect(): List<InspectNode> = self.inspectTree()
+
+    /// The element the inspector picks at (`x`, `y`) dp: the deepest shown
+    /// one there, a dialog open over the rest first.
+    pub fun inspectAt(x: f32, y: f32): InspectNode? = self.inspectPoint(x, y)
+
+    /// Highlights `h` over the frame, its box tinted, its padding outlined,
+    /// its type and size above it; null takes the highlight away.
+    pub fun highlight(h: Handle?) {
+        inspected = h
+        repaints += 1
+    }
+
+    /// The element highlighted, as the inspector shows it.
+    pub get inspectedNode: InspectNode? {
+        let e = inspected?.live() ?? return null
+        return if e == 0 then null else self.inspectNode(e, self.depthOf(e))
+    }
+
+    /// The inspector's tree as JSON, for the IDE plugins.
+    pub fun inspectJson(): String = self.inspectToJson()
 
     /// What the last call of `drawn` did.
     pub get lastFrameWork: FrameWork = lastWork

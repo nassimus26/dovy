@@ -283,3 +283,14 @@ internal fun putInt(p: Ptr<u8>, offset: Int, v: Int) {
         p.offset(offset).cast<i32>().write(i32(v))
     }
 }
+
+// XInput 2, for the kinds of pointer the display has (touch screens).
+@Foreign
+internal unsafe fun XIQueryDevice(d: Ptr<Unit>?, device: c.Int, count: Ptr<u8>?): Ptr<u8>?
+
+@Foreign
+internal unsafe fun XIFreeDeviceInfo(info: Ptr<u8>?)
+
+internal const XI_SLAVE_POINTER: Int = 3
+internal const XI_TOUCH_CLASS: Int = 8
+internal const XI_DIRECT_TOUCH: Int = 1

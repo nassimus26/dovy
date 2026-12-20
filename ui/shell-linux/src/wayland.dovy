@@ -420,6 +420,9 @@ internal class Wayland(internal var app: AppWindow) {
             WlKind.Seat       -> {
                 if opcode == 0 {
                     let caps = argU32(args, 0)
+                    // The seat's pointer and touch screen are the device facts' (30.4).
+                    let touch = (caps & 4) != 0
+                    app.ui.setDevice(facts(app.ui, Pointers(touch, (caps & 1) != 0 or not touch)))
                     if (caps & 1) != 0 and pointer == null {
                         pointer = unsafe { wl_proxy_marshal_flags(
                             seat,
