@@ -1022,7 +1022,7 @@ pub class Db(internal dir: String, internal options: Options, internal var wal: 
         } else {
             unsynced = true
         }
-        match wal.append(encodeCommit(c), sync = not deferSync) {
+        match wal.appendCommit(c, sync = not deferSync) {
             Ok(_) -> {}
             Err(e) -> {
                 return Err(io(e))
