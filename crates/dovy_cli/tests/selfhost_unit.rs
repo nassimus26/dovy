@@ -2972,6 +2972,26 @@ fn dovyc_runs_notebook_cells_as_dovy_does() {
     assert_eq!(kept("rust"), kept("dovy"));
     assert_eq!(kept("dovy").len(), 5, "four cells and the notebook's script");
 
+    // The script an editor sees while a cell is written, which the kernel
+    // gives `dovy lsp` for completion and inspection: the cursor's place
+    // in characters, then the kept cells and the cell as typed.
+    let view = |code: &str, cursor: usize| {
+        let c = cursor.to_string();
+        let a = run("rust", &["jupyter", "compose", "--state", "rust-notebook", "--cursor", &c], code);
+        let b = run("dovy", &["jupyter", "compose", "--state", "dovy-notebook", &format!("--cursor={c}")], code);
+        assert_eq!(a, b, "compose of {code:?}: `dovy` (left) and `dovyc` (right) differ");
+        b
+    };
+    let (code, out, err) = view("import text\nlet é = x.\n", 22);
+    assert_eq!(code, Some(0), "{err}");
+    let (at, text) = out.split_once('\n').unwrap();
+    assert!(text.starts_with("import text\nimport jupyter\n") && !text.contains("dovy-cell"), "{text}");
+    assert!(text.chars().take(at.parse().unwrap()).collect::<String>().ends_with("if true {\nlet é = x."), "{text}");
+    let (_, out, _) = view("import te", 9);
+    let (at, text) = out.split_once('\n').unwrap();
+    assert_eq!(text.chars().take(at.parse().unwrap()).collect::<String>(), "import te");
+    assert_eq!(run("dovy", &["jupyter", "compose", "--state", "dovy-notebook"], "").0, Some(2));
+
     // The kernel installed: the same Python file, and a spec that names
     // the compiler that wrote it (and, for `dovyc`, where its library is).
     let a = run("rust", &["jupyter", "install", "--prefix", "rust-prefix"], "");

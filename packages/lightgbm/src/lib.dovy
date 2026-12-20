@@ -1,0 +1,500 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// LightGBM through its C API (roadmap 5.4), as the Kafka client binds
+// librdkafka: gradient-boosted trees trained, saved, loaded and run in a
+// Dovy binary with no Python. Model files are LightGBM's text format, the
+// same as `python.lightgbm` and LightGBM's own command line write.
+//
+// - `Dataset.of(features, labels)` bins a 2-D `Tensor<f32>` of features,
+//   rows by columns, with one label per row; `validation` builds a set
+//   that shares its bins.
+// - `train(params, data, rounds)` boosts; with `validation` and
+//   `earlyStopping` it stops once the first validation metric has not
+//   improved for that many rounds, and keeps the trees up to the best one.
+// - `Booster` predicts on a tensor, gives feature importances and saves;
+//   `load(path)` reads a model saved here or by any LightGBM.
+//
+// Every failure, bad parameters included, is a `LightGBMError` with
+// LightGBM's own message. Handles are freed with their last reference.
+
+import tensor.{Tensor, tensor}
+
+@Foreign
+unsafe fun malloc(size: c.Size): Ptr<u8>?
+
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+@Foreign
+unsafe fun LGBM_GetLastError(): c.Str
+
+@Foreign
+unsafe fun LGBM_DatasetCreateFromMat(
+    data: Ptr<u8>?,
+    dataType: c.Int,
+    rows: i32,
+    columns: i32,
+    rowMajor: c.Int,
+    parameters: c.Str,
+    reference: Ptr<Unit>?,
+    out: Ptr<u8>?,
+): c.Int
+
+@Foreign
+unsafe fun LGBM_DatasetSetField(handle: Ptr<Unit>?, field: c.Str, data: Ptr<u8>?, count: c.Int, dataType: c.Int): c.Int
+
+@Foreign
+unsafe fun LGBM_DatasetGetNumData(handle: Ptr<Unit>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_DatasetGetNumFeature(handle: Ptr<Unit>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_DatasetFree(handle: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterCreate(train: Ptr<Unit>?, parameters: c.Str, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterCreateFromModelfile(path: c.Str, iterations: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterFree(handle: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterAddValidData(handle: Ptr<Unit>?, valid: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterUpdateOneIter(handle: Ptr<Unit>?, finished: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterRollbackOneIter(handle: Ptr<Unit>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterGetCurrentIteration(handle: Ptr<Unit>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterGetEvalCounts(handle: Ptr<Unit>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterGetEval(handle: Ptr<Unit>?, data: c.Int, count: Ptr<u8>?, results: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterGetEvalNames(handle: Ptr<Unit>?, len: c.Int, count: Ptr<u8>?, bufferLen: c.Size, needed: Ptr<u8>?, names: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterGetNumFeature(handle: Ptr<Unit>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterGetNumClasses(handle: Ptr<Unit>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterGetFeatureNames(handle: Ptr<Unit>?, len: c.Int, count: Ptr<u8>?, bufferLen: c.Size, needed: Ptr<u8>?, names: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterCalcNumPredict(handle: Ptr<Unit>?, rows: c.Int, kind: c.Int, start: c.Int, count: c.Int, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterPredictForMat(
+    handle: Ptr<Unit>?,
+    data: Ptr<u8>?,
+    dataType: c.Int,
+    rows: i32,
+    columns: i32,
+    rowMajor: c.Int,
+    kind: c.Int,
+    start: c.Int,
+    count: c.Int,
+    parameters: c.Str,
+    outLen: Ptr<u8>?,
+    out: Ptr<u8>?,
+): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterFeatureImportance(handle: Ptr<Unit>?, iterations: c.Int, kind: c.Int, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun LGBM_BoosterSaveModel(handle: Ptr<Unit>?, start: c.Int, count: c.Int, importance: c.Int, path: c.Str): c.Int
+
+// LightGBM's type codes and prediction kinds.
+const float32 = 0
+const float64 = 1
+
+// A failure LightGBM reported, with its message.
+pub value LightGBMError(pub message: String) : Error {
+    pub fun describe(): String = message
+}
+
+fun lastError(): LightGBMError = unsafe { LightGBMError(String.fromC(LGBM_GetLastError())) }
+
+fun check(rc: c.Int): Result<Unit, LightGBMError> = if Int(rc) == 0 { Ok(()) } else { Err(lastError()) }
+
+// A copy of `values` in C memory, which the caller frees.
+fun floats(values: List<f32>): Ptr<u8> {
+    unsafe {
+        let p = malloc(u64(4 * (if values.count == 0 { 1 } else { values.count }))) ?? fail("out of memory")
+        let f = p.cast<f32>()
+        for i in 0..<values.count {
+            f.offset(i).write(values[i])
+        }
+        return p
+    }
+}
+
+// An 8-byte cell for an out parameter.
+fun cell(): Ptr<u8> = unsafe { malloc(u64(8)) ?? fail("out of memory") }
+
+fun intAt(p: Ptr<u8>): Int = unsafe { Int(p.cast<i32>().read()) }
+
+// The rows and columns of a feature matrix, or why it is not one.
+fun matrixShape(features: Tensor<f32>): Result<(Int, Int), LightGBMError> {
+    if features.shape.count != 2 {
+        return Err(LightGBMError("the features must be a matrix, rows by columns, not of shape ${features.shape}"))
+    }
+    return Ok((features.shape[0], features.shape[1]))
+}
+
+// `key=value` pairs separated by spaces, as LightGBM reads its parameters.
+fun paramText(pairs: List<(String, String)>): String = pairs.map({ "${it.0}=${it.1}" }).join(" ")
+
+// Names LightGBM writes into a list of fixed-size buffers.
+fun names(count: Int, call: (Ptr<u8>, Ptr<u8>, Ptr<u8>) -> c.Int): Result<List<String>, LightGBMError> {
+    let size = 256
+    unsafe {
+        let n = if count == 0 { 1 } else { count }
+        let table = malloc(u64(8 * n)) ?? fail("out of memory")
+        let buffers = malloc(u64(size * n)) ?? fail("out of memory")
+        for i in 0..<n {
+            table.cast<Ptr<u8>?>().offset(i).write(buffers.offset(i * size))
+        }
+        let got = cell()
+        let needed = cell()
+        let rc = call(got, needed, table)
+        var out: List<String> = []
+        if Int(rc) == 0 {
+            for i in 0..<intAt(got) {
+                out.add(String.fromC(buffers.offset(i * size)))
+            }
+        }
+        free(table)
+        free(buffers)
+        free(got)
+        free(needed)
+        check(rc)?
+        return Ok(out)
+    }
+}
+
+// Features binned for training, with a label per row (LightGBM's
+// `Dataset`). Its memory is LightGBM's.
+pub class Dataset(internal handle: Ptr<Unit>?, internal params: String) : Closeable {
+    var closed = false
+
+    // A dataset of `features` (2-D, rows by columns) and one label per row.
+    // `categorical` lists the columns that hold categories.
+    pub static fun of(features: Tensor<f32>, labels: List<f32>, categorical: List<Int> = []): Result<Dataset, LightGBMError> {
+        var pairs: List<(String, String)> = [("verbosity", "-1")]
+        if not categorical.isEmpty {
+            pairs.add(("categorical_feature", categorical.map({ "$it" }).join(",")))
+        }
+        return build(features, labels, paramText(pairs), null)
+    }
+
+    // A dataset of rows of features, each a list of the same length.
+    pub static fun ofRows(rows: List<List<f64>>, labels: List<f64>, categorical: List<Int> = []): Result<Dataset, LightGBMError> {
+        let columns = if rows.isEmpty { 0 } else { rows[0].count }
+        var flat: List<f32> = []
+        for r in rows {
+            if r.count != columns {
+                return Err(LightGBMError("rows of ${columns} and ${r.count} features"))
+            }
+            for v in r {
+                flat.add(f32(v))
+            }
+        }
+        return of(tensor(flat, [rows.count, columns]), labels.map({ f32(it) }), categorical)
+    }
+
+    internal static fun build(features: Tensor<f32>, labels: List<f32>, params: String, reference: Ptr<Unit>?): Result<Dataset, LightGBMError> {
+        let (rows, columns) = matrixShape(features)?
+        if labels.count != rows {
+            return Err(LightGBMError("${labels.count} labels for ${rows} rows"))
+        }
+        unsafe {
+            let data = floats(features.toList())
+            let out = cell()
+            let rc = LGBM_DatasetCreateFromMat(data, i32(float32), i32(rows), i32(columns), i32(1), params.toC(), reference, out)
+            free(data)
+            let handle = out.cast<Ptr<Unit>?>().read()
+            free(out)
+            check(rc)?
+            let d = Dataset(handle, params)
+            let l = floats(labels)
+            let set = LGBM_DatasetSetField(handle, "label".toC(), l, i32(labels.count), i32(float32))
+            free(l)
+            check(set)?
+            return Ok(d)
+        }
+    }
+
+    // A validation set binned as this one is.
+    pub fun validation(features: Tensor<f32>, labels: List<f32>): Result<Dataset, LightGBMError> = build(features, labels, params, handle)
+
+    pub get rows: Int = count(true)
+    pub get columns: Int = count(false)
+
+    fun count(rows: Bool): Int {
+        unsafe {
+            let out = cell()
+            let rc = if rows { LGBM_DatasetGetNumData(handle, out) } else { LGBM_DatasetGetNumFeature(handle, out) }
+            let n = intAt(out)
+            free(out)
+            check(rc).orFail("the size of a dataset")
+            return n
+        }
+    }
+
+    pub fun close() {
+        if not closed {
+            closed = true
+            unsafe { LGBM_DatasetFree(handle) }
+        }
+    }
+}
+
+// The common training parameters; `extra` holds any other by its LightGBM
+// name. The same as `python.lightgbm.Params`.
+pub value Params(
+    // `regression`, `binary`, `multiclass`, `lambdarank`, ...
+    pub objective: String = "regression",
+    pub numLeaves: Int = 31,
+    pub learningRate: f64 = 0.1,
+    // -1 for no limit.
+    pub maxDepth: Int = -1,
+    pub minDataInLeaf: Int = 20,
+    pub featureFraction: f64 = 1.0,
+    pub baggingFraction: f64 = 1.0,
+    pub baggingFreq: Int = 0,
+    pub lambdaL1: f64 = 0.0,
+    pub lambdaL2: f64 = 0.0,
+    // For `multiclass`.
+    pub numClass: Int = 1,
+    pub seed: Int = 0,
+    pub metric: String = "",
+    pub extra: Map<String, String> = [:],
+) {
+    // The parameters by their LightGBM names, in a fixed order.
+    pub fun toList(): List<(String, String)> {
+        var out: List<(String, String)> = [
+            ("objective", objective), ("num_leaves", "$numLeaves"), ("learning_rate", "$learningRate"),
+            ("max_depth", "$maxDepth"), ("min_data_in_leaf", "$minDataInLeaf"), ("feature_fraction", "$featureFraction"),
+            ("bagging_fraction", "$baggingFraction"), ("bagging_freq", "$baggingFreq"), ("lambda_l1", "$lambdaL1"),
+            ("lambda_l2", "$lambdaL2"), ("num_class", "$numClass"), ("seed", "$seed"), ("verbosity", "-1"),
+            ("deterministic", "true"), ("num_threads", "1"),
+        ]
+        if not metric.isEmpty {
+            out.add(("metric", metric))
+        }
+        for (k, v) in extra.entries {
+            out.add((k, v))
+        }
+        return out
+    }
+}
+
+// Metrics where a larger value is better.
+fun higherIsBetter(metric: String): Bool =
+    ["auc", "average_precision", "map", "ndcg", "auc_mu"].any({ metric == it or metric.startsWith("$it@") })
+
+// A model trained for `rounds` boosting rounds on `data`. With
+// `validation`, each round is scored on it, and with `earlyStopping` above
+// 0 training stops once its first metric has not improved for that many
+// rounds; the model keeps the trees up to its best round.
+pub fun train(params: Params, data: Dataset, rounds: Int, validation: Dataset? = null, earlyStopping: Int = 0): Result<Booster, LightGBMError> {
+    let b = unsafe {
+        let out = cell()
+        let rc = LGBM_BoosterCreate(data.handle, paramText(params.toList()).toC(), out)
+        let h = out.cast<Ptr<Unit>?>().read()
+        free(out)
+        check(rc)?
+        Booster(h)
+    }
+    var metric = ""
+    if validation != null {
+        unsafe { check(LGBM_BoosterAddValidData(b.handle, validation.handle))? }
+        let all = b.evalNames()?
+        metric = all.first ?? ""
+    }
+    let maximize = higherIsBetter(metric)
+    var best = -1
+    var bestScore = 0.0
+    for i in 0..<rounds {
+        let finished = unsafe {
+            let f = cell()
+            let rc = LGBM_BoosterUpdateOneIter(b.handle, f)
+            let done = intAt(f) == 1
+            free(f)
+            check(rc)?
+            done
+        }
+        if validation != null and not metric.isEmpty {
+            let score = b.evalScore(1)?
+            if best < 0 or (if maximize { score > bestScore } else { score < bestScore }) {
+                best = i
+                bestScore = score
+            } else if earlyStopping > 0 and i - best >= earlyStopping {
+                break
+            }
+        }
+        if finished {
+            break
+        }
+    }
+    if earlyStopping > 0 and best >= 0 {
+        while b.rounds > best + 1 {
+            unsafe { check(LGBM_BoosterRollbackOneIter(b.handle))? }
+        }
+    }
+    if best >= 0 {
+        b.best = best
+        b.bestScore = bestScore
+    }
+    return Ok(b)
+}
+
+// A model loaded from a file `save` wrote, or any LightGBM did.
+pub fun load(path: String): Result<Booster, LightGBMError> {
+    unsafe {
+        let iterations = cell()
+        let out = cell()
+        let rc = LGBM_BoosterCreateFromModelfile(path.toC(), iterations, out)
+        let h = out.cast<Ptr<Unit>?>().read()
+        free(iterations)
+        free(out)
+        check(rc)?
+        return Ok(Booster(h))
+    }
+}
+
+// A trained model (LightGBM's `Booster`).
+pub class Booster(internal handle: Ptr<Unit>?) : Closeable {
+    var closed = false
+    // The best round on the validation set, when training scored one.
+    pub var best: Int? = null
+    // Its validation score.
+    pub var bestScore: f64? = null
+
+    pub get bestIteration: Int? = best
+
+    // The number of boosting rounds in the model.
+    pub get rounds: Int = int({ unsafe { LGBM_BoosterGetCurrentIteration(handle, it) } })
+    pub get features: Int = int({ unsafe { LGBM_BoosterGetNumFeature(handle, it) } })
+    pub get classes: Int = int({ unsafe { LGBM_BoosterGetNumClasses(handle, it) } })
+
+    fun int(call: (Ptr<u8>) -> c.Int): Int {
+        let out = cell()
+        let rc = unsafe { call(out) }
+        let n = intAt(out)
+        unsafe { free(out) }
+        check(rc).orFail("a LightGBM count")
+        return n
+    }
+
+    // The names of the features, `Column_0`, `Column_1`, ... unless the
+    // model was trained with others.
+    pub get featureNames: List<String> {
+        let n = features
+        return names(n, { got, needed, table -> unsafe { LGBM_BoosterGetFeatureNames(handle, i32(n), got, u64(256), needed, table) } }).orFail("feature names")
+    }
+
+    internal fun evalNames(): Result<List<String>, LightGBMError> {
+        let n = int({ unsafe { LGBM_BoosterGetEvalCounts(handle, it) } })
+        return names(n, { got, needed, table -> unsafe { LGBM_BoosterGetEvalNames(handle, i32(n), got, u64(256), needed, table) } })
+    }
+
+    // The first metric on data set `index` (0 for training, 1 for the first validation set).
+    internal fun evalScore(index: Int): Result<f64, LightGBMError> {
+        let n = int({ unsafe { LGBM_BoosterGetEvalCounts(handle, it) } })
+        unsafe {
+            let count = cell()
+            let results = malloc(u64(8 * (if n == 0 { 1 } else { n }))) ?? fail("out of memory")
+            let rc = LGBM_BoosterGetEval(handle, i32(index), count, results)
+            let v = results.cast<f64>().read()
+            free(count)
+            free(results)
+            check(rc)?
+            return Ok(v)
+        }
+    }
+
+    // One prediction per row of `features` (for `multiclass`, the class
+    // probabilities of each row, one after the other).
+    pub fun predict(features: Tensor<f32>): Result<List<f64>, LightGBMError> {
+        let (rows, columns) = matrixShape(features)?
+        unsafe {
+            let need = cell()
+            let calc = LGBM_BoosterCalcNumPredict(handle, i32(rows), i32(0), i32(0), i32(-1), need)
+            let n = Int(need.cast<i64>().read())
+            free(need)
+            check(calc)?
+            let data = floats(features.toList())
+            let got = cell()
+            let out = malloc(u64(8 * (if n == 0 { 1 } else { n }))) ?? fail("out of memory")
+            let rc = LGBM_BoosterPredictForMat(handle, data, i32(float32), i32(rows), i32(columns), i32(1), i32(0), i32(0), i32(-1), "num_threads=1".toC(), got, out)
+            var values: List<f64> = []
+            if Int(rc) == 0 {
+                let len = Int(got.cast<i64>().read())
+                let f = out.cast<f64>()
+                for i in 0..<len {
+                    values.add(f.offset(i).read())
+                }
+            }
+            free(data)
+            free(got)
+            free(out)
+            check(rc)?
+            return Ok(values)
+        }
+    }
+
+    // The predictions as a tensor: one per row, or rows by classes.
+    pub fun predictTensor(features: Tensor<f32>): Result<Tensor<f64>, LightGBMError> {
+        let values = predict(features)?
+        let k = classes
+        return Ok(if k > 1 { tensor(values, [values.count / k, k]) } else { tensor(values, [values.count]) })
+    }
+
+    // Each feature's importance by its name, by `split` count or total `gain`.
+    pub fun importance(kind: String = "split"): Result<Map<String, f64>, LightGBMError> {
+        let code = match kind {
+            "split" -> 0
+            "gain" -> 1
+            else -> return Err(LightGBMError("the importance is by `split` or `gain`, not `$kind`"))
+        }
+        let names = featureNames
+        var out: Map<String, f64> = [:]
+        unsafe {
+            let values = malloc(u64(8 * (if names.isEmpty { 1 } else { names.count }))) ?? fail("out of memory")
+            let rc = LGBM_BoosterFeatureImportance(handle, i32(0), i32(code), values)
+            if Int(rc) == 0 {
+                for i in 0..<names.count {
+                    out[names[i]] = values.cast<f64>().offset(i).read()
+                }
+            }
+            free(values)
+            check(rc)?
+        }
+        return Ok(out)
+    }
+
+    // The model saved to `path` in LightGBM's text format.
+    pub fun save(path: String): Result<Unit, LightGBMError> = unsafe { check(LGBM_BoosterSaveModel(handle, i32(0), i32(-1), i32(0), path.toC())) }
+
+    pub fun close() {
+        if not closed {
+            closed = true
+            unsafe { LGBM_BoosterFree(handle) }
+        }
+    }
+}

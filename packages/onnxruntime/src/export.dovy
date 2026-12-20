@@ -1,0 +1,431 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy's `ml` layers written as an ONNX model, with no Python and no
+// protobuf library: the few messages of ONNX's format (a model, its
+// graph, nodes, attributes, weights and the types of its input and
+// output) are written here, field by field.
+//
+// The layers are applied in order to the input `x`, whose shape is given
+// with -1 for any size (the batch); the output is `y`. Opset 20, IR
+// version 9, so ONNX Runtime 1.17 and later load the model. Layers and
+// their operators:
+//
+// - `Linear` as `MatMul` and `Add` (any number of leading axes), `ReLU`,
+//   `Tanh`, `Sigmoid`, `GELU` (`Gelu`, exact or tanh) and `SiLU`
+//   (`Sigmoid` then `Mul`);
+// - `Conv2d` as `Conv`, `MaxPool2d` and `AvgPool2d` as their pools,
+//   `GlobalAvgPool` as `GlobalAveragePool` and `Flatten`, `Flatten`;
+// - `BatchNorm2d` as `BatchNormalization` with its running statistics (the
+//   layer as it is in evaluation), `LayerNorm` as `LayerNormalization`;
+// - `MultiHeadAttention` (self-attention, causal or not) as its steps:
+//   projections, heads split by `Reshape` and `Transpose`, scaled scores,
+//   the causal mask, `Softmax`, and the output projection;
+// - `Dropout` as nothing, as in evaluation.
+
+import fs
+import ml
+import ml.{Layer, Linear, ReLU, Tanh, Sigmoid, GELU, SiLU, Conv2d, MaxPool2d, AvgPool2d, GlobalAvgPool, Flatten, BatchNorm2d, LayerNorm, MultiHeadAttention, Dropout}
+import tensor.{Tensor}
+
+// An ONNX model: its bytes, and each node's operator in graph order.
+pub value OnnxModel(pub bytes: Bytes, pub ops: List<String>) {
+    // The model written to `path`.
+    pub fun save(path: String): Result<Unit, OrtError> = match fs.writeBytes(path, bytes) {
+        Ok(_) -> Ok(())
+        Err(e) -> Err(OrtError("cannot write $path: $e"))
+    }
+
+    // A session over it.
+    pub fun session(threads: Int = 1): Result<Session, OrtError> = Session.fromBytes(bytes, threads)
+}
+
+// The layers, applied in order to an input of shape `input` (-1 for any
+// size), as an ONNX model. A layer with no ONNX form here is an error
+// that names it.
+pub fun export(layers: List<any Layer>, input: List<Int>): Result<OnnxModel, OrtError> {
+    let g = Graph(input)
+    for layer in layers {
+        g.add(layer)?
+    }
+    return Ok(g.model())
+}
+
+// --- the protobuf wire format ---
+
+fun key(b: ByteBuffer, field: Int, wire: Int) {
+    varint(b, field * 8 + wire)
+}
+
+fun varint(b: ByteBuffer, value: Int) {
+    var v = value
+    if v < 0 {
+        fail("ONNX export writes no negative varints")
+    }
+    while v >= 128 {
+        b.add(u8(v % 128 + 128))
+        v = v / 128
+    }
+    b.add(u8(v))
+}
+
+fun intField(b: ByteBuffer, field: Int, value: Int) {
+    key(b, field, 0)
+    varint(b, value)
+}
+
+fun bytesField(b: ByteBuffer, field: Int, value: Bytes) {
+    key(b, field, 2)
+    varint(b, value.count)
+    b.addBytes(value)
+}
+
+fun textField(b: ByteBuffer, field: Int, value: String) {
+    bytesField(b, field, value.bytes())
+}
+
+fun floatField(b: ByteBuffer, field: Int, value: f32) {
+    key(b, field, 5)
+    // Views of bytes are aligned: the float is laid out on its own first.
+    let one = ByteBuffer(4)
+    one.addU32(0)
+    one.write<f32>(0, value)
+    b.addBytes(one.toBytes())
+}
+
+// --- ONNX's messages ---
+
+// AttributeProto: name 1, f 2, i 3, s 4, ints 8, type 20.
+fun attrInt(name: String, value: Int): Bytes {
+    let b = ByteBuffer()
+    textField(b, 1, name)
+    if value < 0 {
+        fail("ONNX export writes no negative attributes")
+    }
+    intField(b, 3, value)
+    intField(b, 20, 2)
+    return b.toBytes()
+}
+
+fun attrFloat(name: String, value: f32): Bytes {
+    let b = ByteBuffer()
+    textField(b, 1, name)
+    floatField(b, 2, value)
+    intField(b, 20, 1)
+    return b.toBytes()
+}
+
+fun attrInts(name: String, values: List<Int>): Bytes {
+    let b = ByteBuffer()
+    textField(b, 1, name)
+    for v in values {
+        intField(b, 8, v)
+    }
+    intField(b, 20, 7)
+    return b.toBytes()
+}
+
+fun attrText(name: String, value: String): Bytes {
+    let b = ByteBuffer()
+    textField(b, 1, name)
+    textField(b, 4, value)
+    intField(b, 20, 3)
+    return b.toBytes()
+}
+
+// TensorProto of floats: dims 1, data_type 2 (FLOAT is 1), name 8, raw_data 9.
+fun floatTensor(name: String, dims: List<Int>, values: List<f32>): Bytes {
+    let b = ByteBuffer()
+    for d in dims {
+        intField(b, 1, d)
+    }
+    intField(b, 2, 1)
+    textField(b, 8, name)
+    let raw = ByteBuffer(4 * values.count)
+    for i in 0..<values.count {
+        raw.addU32(0)
+        raw.write<f32>(4 * i, values[i])
+    }
+    bytesField(b, 9, raw.toBytes())
+    return b.toBytes()
+}
+
+// TensorProto of int64 (data_type 7), as raw little-endian bytes.
+fun intTensor(name: String, values: List<Int>): Bytes {
+    let b = ByteBuffer()
+    intField(b, 1, values.count)
+    intField(b, 2, 7)
+    textField(b, 8, name)
+    let raw = ByteBuffer(8 * values.count)
+    for v in values {
+        raw.addI64(v)
+    }
+    bytesField(b, 9, raw.toBytes())
+    return b.toBytes()
+}
+
+// ValueInfoProto of a float tensor: name 1, type 2; TypeProto.tensor_type
+// 1 holds elem_type 1 and shape 2, whose dims (1) are a dim_value (1) or,
+// for -1, a dim_param (2).
+fun valueInfo(name: String, shape: List<Int>?): Bytes {
+    let tensorType = ByteBuffer()
+    intField(tensorType, 1, 1)
+    if shape != null {
+        let s = ByteBuffer()
+        for i in 0..<shape.count {
+            let d = ByteBuffer()
+            if shape[i] < 0 {
+                textField(d, 2, if i == 0 { "batch" } else { "d$i" })
+            } else {
+                intField(d, 1, shape[i])
+            }
+            bytesField(s, 1, d.toBytes())
+        }
+        bytesField(tensorType, 2, s.toBytes())
+    }
+    let type = ByteBuffer()
+    bytesField(type, 1, tensorType.toBytes())
+    let b = ByteBuffer()
+    textField(b, 1, name)
+    bytesField(b, 2, type.toBytes())
+    return b.toBytes()
+}
+
+// A graph being built: its nodes and weights, and the name and shape of
+// the value the next layer reads.
+class Graph(input: List<Int>) {
+    let start: List<Int> = input
+    var nodes: List<Bytes> = []
+    var weights: List<Bytes> = []
+    var ops: List<String> = []
+    var current: String = "x"
+    var shape: List<Int> = input
+    var counter: Int = 0
+
+    fun fresh(prefix: String): String {
+        counter = counter + 1
+        return "$prefix$counter"
+    }
+
+    // NodeProto: input 1, output 2, name 3, op_type 4, attribute 5.
+    fun node(op: String, inputs: List<String>, attributes: List<Bytes> = []): String {
+        let output = fresh("t")
+        let b = ByteBuffer()
+        for i in inputs {
+            textField(b, 1, i)
+        }
+        textField(b, 2, output)
+        textField(b, 3, fresh("n"))
+        textField(b, 4, op)
+        for a in attributes {
+            bytesField(b, 5, a)
+        }
+        nodes.add(b.toBytes())
+        ops.add(op)
+        return output
+    }
+
+    fun weight(t: Tensor<f32>): String {
+        let name = fresh("w")
+        weights.add(floatTensor(name, t.shape, t.contiguous().toList()))
+        return name
+    }
+
+    fun floats(dims: List<Int>, values: List<f32>): String {
+        let name = fresh("w")
+        weights.add(floatTensor(name, dims, values))
+        return name
+    }
+
+    fun ints(values: List<Int>): String {
+        let name = fresh("s")
+        weights.add(intTensor(name, values))
+        return name
+    }
+
+    fun rank(want: Int, layer: String): Result<Unit, OrtError> {
+        if shape.count != want {
+            return Err(OrtError("$layer takes rank-$want input, and the input here has shape $shape"))
+        }
+        return Ok(())
+    }
+
+    // `x @ wᵀ + b` over the last axis of `x`.
+    fun linear(x: String, l: Linear): String {
+        let w = weight(l.weight.value.t.contiguous())
+        let b = weight(l.bias.value)
+        return node("Add", [node("MatMul", [x, w]), b])
+    }
+
+    internal fun add(layer: any Layer): Result<Unit, OrtError> {
+        let linear = layer as? Linear
+        if linear != null {
+            let ws = linear.weight.value.shape
+            if shape.isEmpty or (shape[shape.count - 1] >= 0 and shape[shape.count - 1] != ws[1]) {
+                return Err(OrtError("Linear of ${ws[1]} inputs after a value of shape $shape"))
+            }
+            current = self.linear(current, linear)
+            shape[shape.count - 1] = ws[0]
+            return Ok(())
+        }
+        if (layer as? ReLU) != null {
+            current = node("Relu", [current])
+            return Ok(())
+        }
+        if (layer as? Tanh) != null {
+            current = node("Tanh", [current])
+            return Ok(())
+        }
+        if (layer as? Sigmoid) != null {
+            current = node("Sigmoid", [current])
+            return Ok(())
+        }
+        if (layer as? Dropout) != null {
+            return Ok(())
+        }
+        let gelu = layer as? GELU
+        if gelu != null {
+            current = node("Gelu", [current], [attrText("approximate", if gelu.exact { "none" } else { "tanh" })])
+            return Ok(())
+        }
+        if (layer as? SiLU) != null {
+            current = node("Mul", [current, node("Sigmoid", [current])])
+            return Ok(())
+        }
+        let conv = layer as? Conv2d
+        if conv != null {
+            rank(4, "Conv2d")?
+            let ws = conv.weight.value.shape
+            let (k, s, p) = (conv.kernel, conv.stride, conv.padding)
+            current = node("Conv", [current, weight(conv.weight.value), weight(conv.bias.value)], [
+                attrInts("kernel_shape", [k, k]), attrInts("strides", [s, s]), attrInts("pads", [p, p, p, p]),
+            ])
+            shape = [shape[0], ws[0], spatial(shape[2], k, s, p), spatial(shape[3], k, s, p)]
+            return Ok(())
+        }
+        let maxPool = layer as? MaxPool2d
+        if maxPool != null {
+            rank(4, "MaxPool2d")?
+            pool("MaxPool", maxPool.kernel, maxPool.stride)
+            return Ok(())
+        }
+        let avgPool = layer as? AvgPool2d
+        if avgPool != null {
+            rank(4, "AvgPool2d")?
+            pool("AveragePool", avgPool.kernel, avgPool.stride)
+            return Ok(())
+        }
+        if (layer as? GlobalAvgPool) != null {
+            rank(4, "GlobalAvgPool")?
+            current = node("Flatten", [node("GlobalAveragePool", [current])], [attrInt("axis", 1)])
+            shape = [shape[0], shape[1]]
+            return Ok(())
+        }
+        if (layer as? Flatten) != null {
+            current = node("Flatten", [current], [attrInt("axis", 1)])
+            var rest = 1
+            for d in shape.drop(1) {
+                rest = if d < 0 or rest < 0 { -1 } else { rest * d }
+            }
+            shape = [shape[0], rest]
+            return Ok(())
+        }
+        let bn = layer as? BatchNorm2d
+        if bn != null {
+            rank(4, "BatchNorm2d")?
+            current = node("BatchNormalization", [
+                current, weight(bn.weight.value), weight(bn.bias.value), weight(bn.runningMean.value), weight(bn.runningVar.value),
+            ], [attrFloat("epsilon", bn.epsilon)])
+            return Ok(())
+        }
+        let ln = layer as? LayerNorm
+        if ln != null {
+            current = node("LayerNormalization", [current, weight(ln.weight.value), weight(ln.bias.value)], [
+                attrInt("axis", shape.count - 1), attrFloat("epsilon", ln.epsilon),
+            ])
+            return Ok(())
+        }
+        let mha = layer as? MultiHeadAttention
+        if mha != null {
+            return attention(mha)
+        }
+        return Err(OrtError("no ONNX form for this layer yet: export covers Linear, ReLU, Tanh, Sigmoid, GELU, SiLU, Conv2d, MaxPool2d, AvgPool2d, GlobalAvgPool, Flatten, BatchNorm2d, LayerNorm, MultiHeadAttention and Dropout"))
+    }
+
+    fun pool(op: String, kernel: Int, stride: Int) {
+        let s = if stride > 0 { stride } else { kernel }
+        current = node(op, [current], [attrInts("kernel_shape", [kernel, kernel]), attrInts("strides", [s, s])])
+        shape = [shape[0], shape[1], spatial(shape[2], kernel, s, 0), spatial(shape[3], kernel, s, 0)]
+    }
+
+    // Self-attention over `[batch, positions, size]`, as `forward` computes it.
+    fun attention(m: MultiHeadAttention): Result<Unit, OrtError> {
+        rank(3, "MultiHeadAttention")?
+        let size = m.query.weight.value.shape[0]
+        let heads = m.heads
+        let d = size / heads
+        let t = shape[1]
+        if m.causal and t < 0 {
+            return Err(OrtError("a causal MultiHeadAttention is exported for a fixed number of positions; the input shape has -1 there"))
+        }
+        let x = current
+        // [b, t, size] to [b, heads, t, d].
+        let split = ints([0, 0, heads, d])
+        let q = node("Transpose", [node("Reshape", [self.linear(x, m.query), split])], [attrInts("perm", [0, 2, 1, 3])])
+        let k = node("Transpose", [node("Reshape", [self.linear(x, m.key), split])], [attrInts("perm", [0, 2, 3, 1])])
+        let v = node("Transpose", [node("Reshape", [self.linear(x, m.value), split])], [attrInts("perm", [0, 2, 1, 3])])
+        let scale = floats([], [f32(1.0 / f64(d).sqrt())])
+        var scores = node("Mul", [node("MatMul", [q, k]), scale])
+        if m.causal {
+            var mask: List<f32> = []
+            for i in 0..<t {
+                for j in 0..<t {
+                    mask.add(if j > i { f32(-1e9) } else { f32(0) })
+                }
+            }
+            scores = node("Add", [scores, floats([t, t], mask)])
+        }
+        let weights = node("Softmax", [scores], [attrInt("axis", 3)])
+        let context = node("Transpose", [node("MatMul", [weights, v])], [attrInts("perm", [0, 2, 1, 3])])
+        let merged = node("Reshape", [context, ints([0, 0, size])])
+        current = self.linear(merged, m.output)
+        return Ok(())
+    }
+
+    // ModelProto: ir_version 1, producer_name 2, graph 7, opset_import 8
+    // (domain 1, version 2). GraphProto: node 1, name 2, initializer 5,
+    // input 11, output 12.
+    internal fun model(): OnnxModel {
+        let graph = ByteBuffer()
+        for n in nodes {
+            bytesField(graph, 1, n)
+        }
+        textField(graph, 2, "dovy")
+        for w in weights {
+            bytesField(graph, 5, w)
+        }
+        bytesField(graph, 11, valueInfo("x", start))
+        // The output is renamed `y` by an `Identity` at the end.
+        let y = ByteBuffer()
+        textField(y, 1, current)
+        textField(y, 2, "y")
+        textField(y, 3, fresh("n"))
+        textField(y, 4, "Identity")
+        bytesField(graph, 1, y.toBytes())
+        bytesField(graph, 12, valueInfo("y", null))
+        let opset = ByteBuffer()
+        textField(opset, 1, "")
+        intField(opset, 2, 20)
+        let m = ByteBuffer()
+        intField(m, 1, 9)
+        textField(m, 2, "dovy")
+        bytesField(m, 7, graph.toBytes())
+        bytesField(m, 8, opset.toBytes())
+        return OnnxModel(m.toBytes(), ops)
+    }
+
+}
+
+// The size of a spatial axis after a window of `kernel`, moved by
+// `stride`, over `padding` on each side; -1 stays -1.
+fun spatial(size: Int, kernel: Int, stride: Int, padding: Int): Int = if size < 0 { -1 } else { (size + 2 * padding - kernel) / stride + 1 }

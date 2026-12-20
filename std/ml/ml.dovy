@@ -193,7 +193,7 @@ pub class Tanh() : Layer {
 // The Gaussian error linear unit, in the tanh form GPT-2 and PyTorch's
 // `approximate="tanh"` use: `x/2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)))`;
 // with `exact = true`, PyTorch's default `x/2 (1 + erf(x / sqrt(2)))`.
-pub class GELU(exact: Bool = false) : Layer {
+pub class GELU(pub exact: Bool = false) : Layer {
     var input: Tensor<f32> = zeros([0])
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
@@ -428,7 +428,7 @@ pub class Embedding(count: Int, size: Int, seed: Int = 0, padding: Int? = null) 
 
 // Normalization over the last axis, of size `size`, to mean 0 and
 // variance 1, then scaled by `weight` and shifted by `bias`.
-pub class LayerNorm(size: Int, epsilon: f32 = f32(1e-5)) : Layer {
+pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
     pub let weight: Parameter = Parameter(ones([size]))
     pub let bias: Parameter = Parameter(zeros([size]))
     var normal: Tensor<f32> = zeros([0])

@@ -2373,6 +2373,41 @@ that compares their dumps.
    coordinator's request; whoever takes 15.4 up again starts from "Next"
    above.
 
+19. **Dovy-AI: data science bindings, then `gpu`** (cloud thread, 20 Dec,
+   the Rust lane's thread, branch `claude/upbeat-tesla-kdxfpj`; the
+   coordinator's order: the Jupyter, XGBoost/LightGBM and Hugging
+   Face/ONNX rows of 5.4's bindings group to 100%, then the `gpu` row).
+   Stays out of the ml-gaps lane's files (MLIR backend, autodiff).
+   Done: `packages/xgboost` and `packages/lightgbm` (C APIs, typed
+   `Params` as in `python.*`, early stopping that keeps the trees up to
+   the best round, importances, save/load, the library's message on every
+   error) and `packages/onnxruntime` (the `OrtApi` table called through
+   fixed places of API version 17, no header; sessions from file or
+   bytes, ports, `f32`/`i64` feeds; `export.dovy` writes `ml` layers as
+   ONNX protobuf by hand: dense, activations, Conv2d, pools, BatchNorm2d,
+   LayerNorm, self-attention), workspace group `ml-native`; tests:
+   `build.rs` `the_native_data_science_packages_pass_their_tests` (5, 4
+   and 7 package tests, each skipped without its library) and
+   `models_trained_in_python_run_in_a_dovy_binary` (Python-trained models
+   served, same predictions). Jupyter: `dovy jupyter compose` (both
+   compilers) and completion/inspection through `dovy lsp` in the
+   kernel; `python.rs` `a_jupyter_client_runs_completes_and_inspects`
+   drives the installed kernel with jupyter_client. `std/ml` layers got
+   `pub` on a few constructor settings (kernel, stride, padding, epsilon,
+   heads, causal, exact) for the exporter.
+   Container setup these tests need (not in the image): the libraries
+   from the PyPI wheels copied to /usr/local/lib (`libxgboost.so` with
+   its bundled `libgomp-e985bcbb.so.1.0.0`, `lib_lightgbm.so`,
+   `libonnxruntime.so` symlinked from the onnxruntime Python package),
+   `ldconfig`; `pip install --break-system-packages scipy narwhals
+   ipykernel jupyter_client` and the xgboost/lightgbm wheels with
+   `--no-deps` for the Python-side tests.
+   Left: the Jupyter kernel's one running process between cells (needs
+   the JIT of `dovy repl`, 18.7: code loaded into a live process, in both
+   compilers); Hugging Face pipelines tested against a model with PyTorch
+   (download.pytorch.org and the Hub are not reachable from this
+   container). Next in this lane: the `gpu` row.
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
