@@ -1645,6 +1645,15 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         }
         None => files,
     };
+    // `@Fused` functions call their kernel (chapter 27.6).
+    let fused = crate::fused::with_kernels(files);
+    let files: &[Parse] = match &fused {
+        Some((out, errors)) => {
+            generated_errors.extend(errors.iter().map(|(f, (r, m))| (*f, *r, m.clone())));
+            out
+        }
+        None => files,
+    };
     let mut cx = Cx {
         hir: Hir { tys, ..Hir::default() },
         incr: Default::default(),

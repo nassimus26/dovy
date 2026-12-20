@@ -332,6 +332,8 @@ internal fun withGeneratedFor(files: List<Tree>, schema: Schema): GeneratedFiles
     }
     let sink = DiffErrors()
     out.files = withDerivatives(out.files, sink)
+    // `@Fused` functions call their kernel (chapter 27.6).
+    out.files = withKernels(out.files, sink)
     for e in sink.errors {
         out.errors.add(e)
     }

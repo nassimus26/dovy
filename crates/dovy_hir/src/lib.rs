@@ -23,6 +23,7 @@ mod consume;
 mod derive;
 mod diff;
 mod docquery;
+pub mod fused;
 mod docrepo;
 pub mod effects;
 pub mod embed;
@@ -1849,7 +1850,11 @@ pub fn expanded(files: &[Parse]) -> String {
     all.push(dovy_syntax::parse(PRELUDE));
     let (augmented, _, _) = crate::web::with_generated(&all);
     let all: Vec<Parse> = augmented.unwrap_or(all);
-    match crate::diff::with_derivatives(&all) {
+    let all = match crate::diff::with_derivatives(&all) {
+        Some((out, _)) => out,
+        None => all,
+    };
+    match crate::fused::with_kernels(&all) {
         Some((out, _)) => out[0].syntax().text().to_string(),
         None => all[0].syntax().text().to_string(),
     }

@@ -258,7 +258,7 @@ fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
 <p><code>Tensor&lt;T&gt;</code> is part of 1.0, in the <code>tensor</code> package described in <a href="14-numerics-and-ai.html#147-native-tensors">chapter 14</a>.</p>
 <ul>
 <li><strong>One type for CPU and GPU.</strong> A tensor lives on a device: <code>Tensor.zeros([1024, 1024], on = gpu)</code>. Operations run where their operands are; moving data is explicit with <code>x.to(device)</code>.</li>
-<li><strong>Fusion.</strong> Chains of element-wise operations and reductions are fused into one loop on the CPU and one kernel on the GPU, with no temporaries. The fusion is done at compile time where the expression is visible, by the MLIR backend (<a href="21-implementation.html#how-the-mlir-path-works">21.8</a>). For a graph built dynamically, a small planner at run time composes precompiled kernels on the CPU, so the shipped program generates no machine code; on a GPU, the fused kernel is compiled by the vendor's driver, as GPU code always is (<a href="23-targets-and-execution.html#where-compilation-at-run-time-does-appear">23.1</a>).</li>
+<li><strong>Fusion.</strong> Chains of element-wise operations and reductions are fused into one loop on the CPU and one kernel on the GPU, with no temporaries. The fusion is done at compile time where the expression is visible, by the MLIR backend (<a href="21-implementation.html#how-the-mlir-path-works">21.8</a>). For a graph built dynamically, a small planner at run time composes precompiled kernels on the CPU, so the shipped program generates no machine code; on a GPU, the fused kernel is compiled by the vendor's driver, as GPU code always is (<a href="23-targets-and-execution.html#where-compilation-at-run-time-does-appear">23.1</a>).<ul><li><strong>Status.</strong> A function marked <code>@Fused</code> is fused on the CPU. Its parameters are tensors of one shape and scalars of their element type (<code>f32</code> or <code>f64</code>). Its body is <code>let</code>s and one result made of <code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, number literals and the methods <code>exp</code>, <code>log</code>, <code>log1p</code>, <code>tanh</code>, <code>sqrt</code>, <code>sin</code>, <code>cos</code>, <code>abs</code>, <code>relu</code> and <code>neg</code>. The compiler reads it as a <code>dovy.tensor</code> graph and lowers it to one <code>linalg.generic</code>, which <code>mlir-opt</code>, <code>mlir-translate</code> and clang compile into an object linked with the program. The function calls that kernel on the tensors' buffers, after making views contiguous. A tensor of another shape is a failure. Without MLIR's tools, when building for another machine, and in the interpreter, the function runs the same operations as a loop written in Dovy. Both call the C library's functions on each element, so they give the same bytes. Not yet: fusion found without <code>@Fused</code>, the planner for graphs built at run time, horizontal fusion, reductions in a fused loop, and vector math inside kernels.</li></ul></li>
 </ul>
 <details class="deep"><summary>More details</summary>
 <ul>
@@ -302,6 +302,46 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>WebGPU</td><td><code>wasm32-web</code></td><td>Tier 1</td></tr>
 <tr><td>ROCm</td><td>Linux x64</td><td>Tier 2</td></tr>
 </table></div>
+<h3 id="backend-specific-operations">Backend-specific operations</h3>
+<p>Portable code is the default: a tensor operation or a <code>@Kernel</code> runs on every backend. When one platform has something faster or something no other has, code can use it directly, and the rest of the program stays portable.</p>
+<ul>
+<li><strong>Per-backend packages.</strong> <code>gpu.cuda</code>, <code>gpu.rocm</code>, <code>gpu.metal</code>, <code>gpu.vulkan</code> and <code>gpu.webgpu</code> each expose what only that backend has. CUDA: cuBLASLt with epilogues (bias, GELU, FP8 scaling), cuDNN's fused graphs, CUTLASS-style tensor-core operations (<code>mma</code>, <code>wgmma</code>), the tensor memory accelerator (<code>tma.load</code>), thread-block clusters and distributed shared memory, NCCL, NVSHMEM, CUDA graphs, streams with priorities, unified and pinned memory, MIG and MPS queries. ROCm: rocBLAS, hipBLASLt, MIOpen, rocWMMA matrix cores, RCCL. Metal: Metal Performance Shaders and MPSGraph, <code>simdgroup_matrix</code> operations, unified memory without copies, and the Neural Engine through Core ML for inference. Vulkan: cooperative matrices, subgroup operations, push constants. WebGPU: subgroups and <code>f16</code> where the browser has them.</li>
+<li><strong>Asking what a device has.</strong> <code>dev.backend</code> (<code>Cuda</code>, <code>Rocm</code>, <code>Metal</code>, <code>Vulkan</code>, <code>WebGpu</code>, <code>Cpu</code>), <code>dev.cuda?.computeCapability</code> (<code>sm_90</code>), <code>dev.has(Feature.TensorCores)</code>, <code>Feature.Fp8</code>, <code>Feature.Bf16</code>, <code>Feature.Tma</code>, <code>Feature.UnifiedMemory</code>, <code>Feature.SubgroupMatrix</code>. <code>dev.cuda</code> is null on any other device, so the compiler makes code check before it uses CUDA-only calls.</li>
+<li><strong>Variants of one kernel.</strong> A <code>@Kernel</code> may have variants for a backend or a capability; the launch picks the most specific one the device supports, and the portable one otherwise:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@Kernel
+fun matmul(a: GpuSlice&lt;bf16&gt;, b: GpuSlice&lt;bf16&gt;, c: inout GpuSlice&lt;f32&gt;, n: Int) { /* portable tiles */ }
+
+@Kernel(variantOf = matmul, on = Cuda, minCapability = sm_90)
+fun matmulHopper(a: GpuSlice&lt;bf16&gt;, b: GpuSlice&lt;bf16&gt;, c: inout GpuSlice&lt;f32&gt;, n: Int) {
+    let tile = cuda.tma.load(a, ...)            // CUDA-only calls are allowed here
+    cuda.wgmma(tile, ...)
+}
+
+@Kernel(variantOf = matmul, on = Metal)
+fun matmulApple(a: GpuSlice&lt;bf16&gt;, b: GpuSlice&lt;bf16&gt;, c: inout GpuSlice&lt;f32&gt;, n: Int) {
+    metal.simdgroupMatrixMultiply(...)
+}</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<p>Inside a variant, that backend's intrinsics are in scope; outside one, using them is a compile error, so portable code can never call a CUDA instruction by accident. Every variant is tested against the portable kernel's results.</p>
+<ul>
+<li><strong>Custom tensor operations with dispatch.</strong> <code>@Op</code> declares a tensor operation once, with its shape rule and its derivative, and registers implementations per backend (a <code>@Kernel</code>, a vendor library call, or plain tensor code as the fallback). Layers call the operation; the dispatcher picks the implementation for the tensors' device. This is how <code>ml</code> reaches FlashAttention-style fused attention on CUDA, MPSGraph on Apple and the portable kernel elsewhere, and how a user adds their own fused operation, as <code>torch.library</code> and custom CUDA extensions do in PyTorch, with no C++ and no separate build:</li>
+</ul>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>output</em></div><pre><code class="">@Op
+fun fusedRmsNorm(x: Tensor&lt;bf16&gt;, weight: Tensor&lt;bf16&gt;, eps: f32): Tensor&lt;bf16&gt;
+    = rmsNormReference(x, weight, eps)          // fallback, and the reference in tests
+
+@Op.impl(fusedRmsNorm, on = Cuda) fun rmsNormCuda(...) = rmsNormKernel.launch(...)
+@Op.impl(fusedRmsNorm, on = Metal) fun rmsNormMetal(...) = metal.mpsGraph { ... }
+@Op.grad(fusedRmsNorm) fun rmsNormBack(...) = ...</code></pre></div>
+<ul>
+<li><strong>Existing vendor code.</strong> A <code>.cubin</code>, <code>.ptx</code>, <code>.hsaco</code> or <code>.metallib</code> loads with <code>gpu.cuda.Module.load(path)</code> (and its ROCm and Metal counterparts) and its kernels launch like Dovy ones; CUDA C++ or Metal Shading Language sources compile at build time with the vendor compiler through <code>[gpu] sources</code> in <code>dovy.toml</code>. Libraries such as FlashAttention, xFormers or Triton-generated kernels are usable this way until Dovy kernels match them.</li>
+<li><strong>Builds and tests.</strong> A program built for a target without a backend leaves that backend's variants out. <code>dovy test --device cuda,metal,cpu</code> runs the same tests on each device present and compares every variant with the portable result; CI marks the tests of a missing device as skipped, never passed.</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status.</strong> Planned, roadmap step 5.4, *Backend-specific operations*.</p>
+</details>
 <h2 id="278-automatic-differentiation">27.8 Automatic differentiation</h2>
 <p><code>@Differentiable</code> is part of 1.0. The compiler differentiates functions as a source transformation on its intermediate representation, before optimization, so the derivative is optimized together with the original code and runs as compiled code, with no tape interpreter.</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import math.diff.{valueAndGrad}

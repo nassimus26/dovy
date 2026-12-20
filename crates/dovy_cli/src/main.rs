@@ -24,6 +24,7 @@ mod docexamples;
 mod fingerprint;
 mod fix;
 mod fmt;
+mod fused;
 mod gobridge;
 mod java;
 mod jupyter;
@@ -1848,6 +1849,8 @@ fn release_paths(unit: &mut project::Unit) {
 /// interpreter when the program uses it (chapter 15.3).
 fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
     let mut libs = unit.c_libs.link.clone();
+    // The kernels of `@Fused` functions (27.6).
+    libs.splice(0..0, fused::objects(unit)?);
     // An extension module is loaded by Python, which has the interpreter.
     if python::used(unit) && unit.python_module.is_none() {
         match &unit.python_home {

@@ -1,10 +1,10 @@
 # Status
 
-Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 74% done (checked on 2026-12-20). Everything marked done is on `main` with its tests passing.
+Dovy-AI, step 5.4 of the [roadmap](../../spec/roadmap.md), is about 72% done (checked on 2026-12-20). Everything marked done is on `main` with its tests passing.
 
 | Item | Done | Weight |
 |---|---|---|
-| Native tensors on the CPU (views, broadcasting, reductions, `softmax`, `.npy`), packed matrix products on every core, vector `exp`, `tanh` and GELU, ragged tensors; MLIR backend and fusion left | 18% | 24% |
+| Native tensors on the CPU (views, broadcasting, reductions, `softmax`, `.npy`), packed matrix products on every core, vector `exp`, `tanh` and GELU, ragged tensors; `@Fused` element-wise functions compiled through MLIR (`dovy.tensor` graph, `linalg`, `mlir-opt`) into one kernel; vector math in kernels, horizontal fusion and linear algebra through MLIR left | 30% | 24% |
 | The `gpu` package: `@Kernel` for CUDA and Metal, Dovy's own kernels, vendor libraries where faster | 0%, planned | 20% |
 | Automatic differentiation as a compiled transform and the `ml` package: layers, losses, optimizers, mixed precision, data loading on fibers, safetensors, per-task gradients, data-parallel training over cores and machines | Done | 26% |
 | Training memory: pullbacks that keep only what they read, `wrt`, `valueAndStep`, `@Checkpoint`, `@MemoryBudget`, in-place updates, fused backward kernels | 95% | 8% |

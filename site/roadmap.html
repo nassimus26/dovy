@@ -99,7 +99,7 @@
         <li class="ph wip"><div class="ph-head"><strong><a href="spec/20-debugging.html#2010-runtime-metrics-and-monitoring">7.3 Monitoring and profiling</a></strong><span>About 10%</span></div><div class="bar"><i style="width:10%"></i></div><p>What Java gets from the JVM, the Prometheus client and VisualVM, without a virtual machine: the runtime measures its own memory, fibers and scheduler in every build, the <code>metrics</code> package publishes it to Prometheus, <code>dovy monitor</code> watches a running program live, and tests check time, allocations and memory as easily as JMH.</p><ul class="ph-steps"><li class="done"><span class="lib">The <code>metrics</code> package: counters, gauges, histograms, <code>@Timed</code>, the Prometheus format at <code>/metrics</code></span><span class="st">Done</span></li><li><span class="lib">Runtime metrics in every build: memory, cycle collector, fibers, scheduler, locks, I/O, under Prometheus names, with a Grafana dashboard</span><span class="st">Planned</span></li><li><span class="lib"><code>dovy monitor</code>: a live console for a running program, in the terminal or a web page, with heap snapshots, attached with no agent</span><span class="st">Planned</span></li><li><span class="lib">CPU, allocation, heap, lock and task profilers, flame graphs, pprof, an always-on flight recorder</span><span class="st">Planned</span></li><li><span class="lib">Performance and profiling tests: JMH-style benchmarks, assertions on time, allocations and memory, <code>profile { }</code> in a test</span><span class="st">Planned</span></li></ul></li>
         <li class="ph wip"><div class="ph-head"><strong>8. Stable release: every platform</strong><span>About 8%</span></div><div class="bar"><i style="width:8%"></i></div><p>Every GPU backend, distributed pipelines and training across machines, a stable API, the full conformance suite and long-term support.</p></li>
       </ol>
-      <p class="overall"><strong>Overall to 1.0, code complete: about 72%</strong> (91.4 of 126.2 units of work, weighted by each phase's estimated effort).</p>
+      <p class="overall"><strong>Overall to 1.0, code complete: about 72%</strong> (91.1 of 126.2 units of work, weighted by each phase's estimated effort).</p>
       <div class="bar overall-bar"><i style="width:72%"></i></div>
       <p class="fine">Details, risks and the checklist: <a href="spec/roadmap.html">the roadmap</a>.</p>
     </div>
@@ -130,6 +130,7 @@
 <script src="home-examples.js?v=20261218fib" defer></script>
 <script src="common.js?v=20261218ex" defer></script>
 <script src="app.js?v=20261217side" defer></script>
+<script src="search.js?v=20261220a" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
 </body>
 </html>

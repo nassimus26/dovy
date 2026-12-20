@@ -248,6 +248,11 @@ fn href(target: &str, dir: &str) -> String {
             if let Some(stem) = rest.strip_suffix(".md") {
                 return format!("../{}/{stem}.html{anchor}", product.slug);
             }
+            // A hand-written page of the product's site, such as Dovy-AI's
+            // gradients-explained.html, is linked where it is served.
+            if rest.ends_with(".html") && repo().join("site").join(product.slug).join(rest).is_file() {
+                return format!("../{}/{rest}{anchor}", product.slug);
+            }
         }
     }
     if joined == "SPEC.md" {
