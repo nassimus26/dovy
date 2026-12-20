@@ -40,6 +40,7 @@ mod publish;
 mod pystubs;
 mod python;
 mod sbom;
+mod script_fast;
 mod script_worker;
 mod scripts;
 mod serve;

@@ -131,6 +131,8 @@ internal value FullScript(
     internal token: Channel<Int>,
     internal program: String,
     internal cache: String = "",
+    // The in-process code of its scalar functions (`fast.dovy`).
+    internal fast: FastProgram? = null,
 )
 
 // Why the full engine cannot serve this host's API, or null when it can.
@@ -453,7 +455,7 @@ internal fun fullCompile(
         fns[fname] = FullFunction(fname, params, textOf(memberOf(item, "result")) ?? "?")
     }
     let empty = parseProgram(name, "", []).ok() ?? fail("an empty script parses")
-    return Ok(Script(name, hash, version, compileProgram(empty), cfg, [], FullScript(id, fns, w, host.token, host.dovy, host.diskCache)))
+    return Ok(Script(name, hash, version, compileProgram(empty), cfg, [], FullScript(id, fns, w, host.token, host.dovy, host.diskCache, if host.inProcess then fastProgramOf(memberOf(reply, "fast")) else null)))
 }
 
 // Sends a request and reads its answer: one round trip, with no host call.
@@ -490,6 +492,10 @@ internal fun fullCall(
             return Err(ScriptFailure(FailureKind.Failure, "`$name` takes ${f.params.count} $word, not ${args.count}"))
         }
         resultType = f.result
+        let quick = fastCall(script, fs, name, args)
+        if quick != null {
+            return quick
+        }
         request = "{\"op\":\"call\",\"id\":${fs.id},\"fn\":${quoted(name)},\"args\":[${args.map { quoted(toJsonText(it)) }.join(",")}],\"limits\":$limits}"
     }
     _ = fs.token.receive()

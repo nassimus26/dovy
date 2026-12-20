@@ -232,6 +232,10 @@ pub value Script(
         return it.runMain(inputs)
     }
 
+    // Whether a call of `name` runs in the host's process (31.10): the
+    // full engine's in-process interpreter covers it.
+    pub fun runsInProcess(name: String): Bool = full?.fast?.entries?.containsKey(name) ?? false
+
     // Whether the script declares the function `name`.
     pub fun has(name: String): Bool {
         let f = full
@@ -281,6 +285,10 @@ pub value ScriptHost(
     // A folder the full engine keeps checked scripts in between runs, so
     // a script loaded again by a later run skips the check; "" for none.
     pub diskCache: String = "",
+    // Whether the full engine runs in the host's process the functions
+    // its in-process interpreter covers (`Int` and `Bool` arithmetic,
+    // branches and calls), instead of in the worker.
+    pub inProcess: Bool = true,
     // What makes the requests of scripts granted the network.
     pub fetcher: Fetcher? = null,
     internal store: ScriptStore = ScriptStore(),

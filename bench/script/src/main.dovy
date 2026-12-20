@@ -3,18 +3,21 @@
 
 // Times each program of `programs/` in each engine of `script`: the load
 // (parse, check and compile), then `bench(n)` called once, best of three.
-// `dovy run --release -- ENGINE NAME N` prints `load_ms call_ms result`.
+// `dovy run --release -- ENGINE NAME N` (ENGINE: compact, fast or full)
+// prints `load_ms call_ms result`.
 
 import script.{ScriptHost, ScriptValue, Limits, Engine}
 import fs
 import time.{Instant}
 
 fun main(args: List<String>): Result<Unit> {
-    let engine = if args[0] == "full" then Engine.Full else Engine.Compact
+    // `fast`: the full engine with its in-process interpreter; `full`:
+    // the full engine with every call in the worker.
+    let engine = if args[0] == "compact" then Engine.Compact else Engine.Full
     let name = args[1]
     let n = args[2].toInt() ?? 0
     let source = fs.readText("programs/$name.dovy")?
-    let host = ScriptHost(engine = engine, cache = false, limits = Limits(time = 600s, depth = 100000))
+    let host = ScriptHost(engine = engine, cache = false, inProcess = args[0] == "fast", limits = Limits(time = 600s, depth = 100000))
     var best = 1.0e18
     var bestLoad = 1.0e18
     var result = ""

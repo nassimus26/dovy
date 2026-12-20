@@ -111,9 +111,10 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
         let answer = match op {
             "compile" => match cached_compile(&req, &dir, next, cache.as_deref(), &build) {
                 Ok((c, functions)) => {
+                    let fast = fast_entries(&c, &functions);
                     programs.insert(next, c);
                     next += 1;
-                    json!({"id": next - 1, "functions": functions})
+                    json!({"id": next - 1, "functions": functions, "fast": fast})
                 }
                 Err(text) => json!({"error": text}),
             },
@@ -142,6 +143,32 @@ pub fn run(cache: Option<&Path>) -> Result<(), String> {
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+
+/// The in-process code of the script's functions the host may call whose
+/// parameters and result are `Int` or `Bool` (31.10).
+fn fast_entries(c: &Compiled, functions: &Value) -> Value {
+    let file = safe_name(&c.name);
+    let scalar = |t: &str| t == "Int" || t == "Bool";
+    let mut entries: Vec<(String, u32)> = Vec::new();
+    for f in functions.as_array().into_iter().flatten() {
+        let name = f["name"].as_str().unwrap_or("");
+        let params = f["params"].as_array().cloned().unwrap_or_default();
+        if !scalar(f["result"].as_str().unwrap_or("")) || !params.iter().all(|p| scalar(p.as_str().unwrap_or(""))) {
+            continue;
+        }
+        let found = c.program.functions.iter().position(|m| {
+            m.name == name
+                && c.program
+                    .files
+                    .get(m.loc.file as usize)
+                    .is_some_and(|s| Path::new(&s.display).file_name().is_some_and(|n| n.to_string_lossy() == file))
+        });
+        if let Some(i) = found {
+            entries.push((name.to_string(), i as u32));
+        }
+    }
+    crate::script_fast::fast_code(&c.program, &entries)
 }
 
 /// What tells this build of `dovy` from another: a program kept on disk

@@ -7,6 +7,10 @@ cargo after a change to std/script) and `python3.13` installed:
 
     python3 run.py [--full]
 
+`fast` is the full engine with its in-process interpreter (31.10), which
+runs the `Int` and `Bool` functions in the host's process; `--full` adds
+the full engine with every call in its worker.
+
 Prints, per program, CPython's time for `bench(n)` and each engine's, and
 how many times slower the engine is (best of three; load time apart)."""
 import subprocess, sys, time, importlib.util, os, shutil
@@ -35,7 +39,7 @@ def dovy_ms(engine, name, n):
 
 def main():
     py = sys.version.split()[0]
-    engines = ["compact"] + (["full"] if "--full" in sys.argv else [])
+    engines = ["compact", "fast"] + (["full"] if "--full" in sys.argv else [])
     print(f"| Program | n | CPython {py} | " + " | ".join(f"{e} (load, call, x CPython)" for e in engines) + " |")
     print("|---|---|---|" + "---|" * len(engines))
     for name, n in SIZES.items():
