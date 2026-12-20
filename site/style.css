@@ -663,3 +663,11 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 .share-side .share-news { margin-top: 14px; max-width: none; }
 .share-side .share-news label { display: inline; margin: 0 10px 0 0; }
 .share-side .share-news .news-row { margin-top: 6px; }
+/* Share buttons: always two rows on wide screens (5 + 4). */
+.share-side .share-buttons { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.share-side .share-btn { justify-content: center; padding: 7px 4px; gap: 6px; font-size: 13px; white-space: nowrap; min-width: 0; }
+.share-side .share-btn[hidden] { display: none; }
+@media (max-width: 560px) { .share-side .share-buttons { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 1240px) { .share-side .share-btn { font-size: 12.5px; gap: 5px; padding: 7px 4px; } .share-side .share-btn svg { width: 13px; height: 13px; } }
+@media (max-width: 1100px) and (min-width: 961px) { .share-side .share-btn svg { display: none; } }
+@media (max-width: 400px) { .share-side .share-btn svg { display: none; } }
