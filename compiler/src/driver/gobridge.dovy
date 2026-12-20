@@ -206,6 +206,32 @@ pub fun vendorGo(unit: BuildUnit): Result<String?, String> {
 // local module ("" for none).
 value GoModule(version: String, path: String)
 
+// `[go] instantiate` of the manifest in `dir`: the instances of generic Go
+// functions and types to bind, as `path.Name[T1, T2]`, maybe followed by
+// `as DovyName`.
+fun goInstantiations(dir: String): Result<List<String>, String> {
+    let path = joinPath(dir, "dovy.toml")
+    let text = fs.readText(path).ok() ?? return Ok([])
+    let tree = match toml.parse(text) {
+        Ok(t) -> t
+        Err(e) -> return Err("$path: ${e.message}")
+    }
+    let table = tableOf(tree) ?? return Ok([])
+    let go = tableOf(memberOf(table, "go")) ?? return Ok([])
+    let list = memberOf(go, "instantiate") ?? return Ok([])
+    let bad = "$path: [go] instantiate must be a list of strings, like `[\"slices.Max[[]int]\"]`"
+    var out: List<String> = []
+    match list {
+        JsonValue.Array(items) -> {
+            for item in items {
+                out.add(stringOf(item) ?? return Err(bad))
+            }
+        }
+        else -> return Err(bad)
+    }
+    return Ok(out)
+}
+
 // `[go] version` of the manifest in `dir` ("" for none) and its
 // `[go-dependencies]` in key order.
 fun goManifest(dir: String): Result<(String, List<(String, GoModule)>), String> {
@@ -636,7 +662,11 @@ internal fun addGoBindings(unit: BuildUnit): Result<Unit, String> {
         k += 1
     }
     shownWanted.append("]")
-    let stampText = "${goHash(GO_GENERATOR)}\n$version $goos $goarch $triple\n$gomodText\n${goHash(sums)}\n${local.build()}\n${shownWanted.build()}\n$vendorState\n"
+    let insts = if root == "" then [] else match goInstantiations(root) {
+        Ok(l) -> l
+        Err(e) -> return Err("$shown: `import go`: $e")
+    }
+    let stampText = "${goHash(GO_GENERATOR)}\n$version $goos $goarch $triple\n$gomodText\n${goHash(sums)}\n${local.build()}\n${shownWanted.build()}\n$vendorState\n$insts\n"
     let stamp = joinPath(dir, "stamp")
     var fresh = (fs.readText(stamp).ok() ?? "") == stampText and isFile(archive)
     for (_, p) in wanted {
@@ -659,6 +689,10 @@ internal fun addGoBindings(unit: BuildUnit): Result<Unit, String> {
             Err(e) -> return Err("$shown: `import go`: $e")
         }
         var args = ["-out", dir]
+        for i in insts {
+            args.add("-inst")
+            args.add(i)
+        }
         for (t, p) in wanted {
             args.add("$t=$p")
         }

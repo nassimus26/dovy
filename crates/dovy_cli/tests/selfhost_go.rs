@@ -249,8 +249,8 @@ fun main() {
     let wc = mathx.WordCount("a b a c b a")
     print("${wc["a"]} ${mathx.Keys(wc)}")
     print(mathx.Squares([1, 2, 3, 4]))
-    var raw = Bytes.of([u8(1), u8(2), u8(3)])
-    print(mathx.Reverse(&raw))
+    let raw = Bytes.of([u8(1), u8(2), u8(3)])
+    print(mathx.Reverse(raw))
     print(mathx.Center([p, mathx.NewPoint(5, 5)]))
     print(mathx.Weekday_String(mathx.Monday))
     print("${mathx.Pi} ${mathx.Greeting.trimEnd()}")
@@ -349,7 +349,7 @@ fn both_compilers_call_go() {
     for want in [
         "pub fun Sum(xs: List<f64>): Result<f64, golang.GoError> = unsafe {",
         "pub fun NewPoint(x: Int, y: Int): Point? = unsafe {",
-        "pub class Point(handle: Int) : GoValue(handle) {",
+        "pub shared class Point(handle: Int) : GoValue(handle) {",
         "    pub fun Dist2(q: Point): Int = unsafe {",
         "    pub fun setName(value: String): Unit = unsafe {",
         "    pub static fun zero(): Point = unsafe {",
@@ -473,6 +473,77 @@ func Ticks(n int) <-chan struct{} {
 
 // Panicky calls f and passes its panic on.
 func Panicky(f func() int) int { return f() + 1 }
+
+// Optional calls f, or negates x when f is nil.
+func Optional(x int, f func(int) int) int {
+	if f == nil {
+		return -x
+	}
+	return f(x)
+}
+
+// Adder returns a func adding n.
+func Adder(n int) func(int) int {
+	return func(x int) int { return x + n }
+}
+
+// Checker returns a func that fails on negative numbers.
+func Checker() func(int) (string, error) {
+	return func(x int) (string, error) {
+		if x < 0 {
+			return "", errors.New("negative")
+		}
+		return fmt.Sprint(x), nil
+	}
+}
+
+// Nothing returns a nil func.
+func Nothing() func() int { return nil }
+
+// Point is a pair of numbers.
+type Point struct{ X, Y int }
+
+// Points sends n points on the channel it returns, then closes it.
+func Points(n int) chan *Point {
+	ch := make(chan *Point)
+	go func() {
+		for i := 1; i <= n; i++ {
+			ch <- &Point{i, i * i}
+		}
+		close(ch)
+	}()
+	return ch
+}
+
+// Total receives points until the channel is closed.
+func Total(in chan *Point) int {
+	t := 0
+	for p := range in {
+		t += p.X + p.Y
+	}
+	return t
+}
+
+// Squares sends the squares of 1..n on out.
+func Squares(n int, out chan int) {
+	for i := 1; i <= n; i++ {
+		out <- i * i
+	}
+	close(out)
+}
+
+// Checksum adds b's bytes: it never writes b.
+func Checksum(b []byte) int {
+	return sum(b[1:]) + int(b[0])
+}
+
+func sum(b []byte) int {
+	s := 0
+	for _, x := range b {
+		s += int(x)
+	}
+	return s
+}
 "#;
 
 const CB_MAIN: &str = r#"import go "example.com/cb"
@@ -519,7 +590,7 @@ fun main() {
     var buf = Bytes.zeros(4)
     print(cb.Fill(&buf))
     print(buf)
-    let r = bytes.NewReader(&buf)
+    let r = bytes.NewReader(buf)
     var dst = Bytes.zeros(3)
     print(r?.Read(&dst))
     print(dst)
@@ -534,6 +605,44 @@ fun main() {
         Err(e) -> print(e.message.lines()[0])
     }
     print(golang.liveCallbacks() > 0)
+    print(cb.Optional(4, null))
+    print(cb.Optional(4) { it * 3 })
+    let add5 = cb.Adder(5)
+    print(add5(1))
+    print(cb.Apply([1, 2], add5))
+    let later = async { add5(10) }
+    print(await later)
+    let check = cb.Checker()
+    print(check(3))
+    match check(-1) {
+        Ok(s) -> print(s)
+        Err(e) -> print(e.message)
+    }
+    let none = cb.Nothing()
+    print(catchFailure({ none() }).isErr())
+    var xs: List<Int> = []
+    for p in cb.Points(3) {
+        xs.add(p.X() * 10 + p.Y())
+    }
+    print(xs)
+    let pts = Channel<cb.Point>(capacity = 3)
+    let feeder = async {
+        for p in cb.Points(3) {
+            pts.send(p)
+        }
+        pts.close()
+    }
+    print(cb.Total(pts))
+    await feeder
+    let squares = Channel<Int>(capacity = 8)
+    cb.Squares(4, squares)
+    var sq: List<Int> = []
+    for v in squares {
+        sq.add(v)
+    }
+    print(sq)
+    let data = Bytes.zeros(3)
+    print(cb.Checksum(data) + bytes.Count(data, Bytes.zeros(1)))
 }
 
 fun e2(): golang.GoError = golang.GoError("stop", "", cb.ErrStop())
@@ -556,6 +665,18 @@ GO/7
 3
 Go panic: Dovy failure: from Dovy
 true
+-4
+12
+6
+[6, 7]
+15
+Ok(3)
+negative
+true
+[11, 24, 39]
+20
+[1, 4, 9, 16]
+3
 ";
 
 /// Dovy functions passed as Go funcs (called back on the same thread and
@@ -600,16 +721,125 @@ fn both_compilers_pass_closures_channels_and_buffers() {
     assert_eq!(bindings[0], bindings[1], "the bindings of dovy, then dovyc");
     let b = &bindings[0];
     for want in [
-        "pub fun Apply(xs: List<Int>, f: shared (Int) -> Int): List<Int> = unsafe {",
-        "pub fun Walk(names: List<String>, v: shared (String, Int) -> Result<Unit, golang.GoError>): Result<Int, golang.GoError> = unsafe {",
-        "pub fun Pair(f: shared (String) -> (String, Int)): String = unsafe {",
+        "pub fun Apply(xs: List<Int>, f: (shared (Int) -> Int)?): List<Int> = unsafe {",
+        "pub fun Adder(n: Int): shared (Int) -> Int = unsafe {",
+        "pub fun Checker(): shared (Int) -> Result<String, golang.GoError> = unsafe {",
+        "pub fun Walk(names: List<String>, v: (shared (String, Int) -> Result<Unit, golang.GoError>)?): Result<Int, golang.GoError> = unsafe {",
+        "pub fun Pair(f: (shared (String) -> (String, Int))?): String = unsafe {",
         "pub fun Count(n: Int): Channel<Int> = unsafe {",
         "pub fun Produce(words: List<String>, out: Channel<String>): Unit = unsafe {",
         "pub fun Sum(in_: Channel<Int>): Int = unsafe {",
         "pub fun Ticks(n: Int): Channel<Unit> = unsafe {",
         "pub fun Fill(b: inout Bytes): Int = unsafe {",
+        "pub fun Checksum(b: Bytes): Int = unsafe {",
+        "pub fun Points(n: Int): Channel<Point> = unsafe {",
+        "pub fun Total(in_: Channel<Point>): Int = unsafe {",
+        "pub fun Squares(n: Int, out: Channel<Int>): Unit = unsafe {",
+        "pub shared class Point(handle: Int) : GoValue(handle) {",
     ] {
         assert!(b.contains(want), "the bindings lack `{want}`:\n{b}");
+    }
+}
+
+const GN_GO: &str = r#"// Package gn has generic functions and types.
+package gn
+
+// Pair holds a key and a value.
+type Pair[K comparable, V any] struct {
+	Key K
+	Val V
+}
+
+// NewPair makes a pair.
+func NewPair[K comparable, V any](k K, v V) *Pair[K, V] { return &Pair[K, V]{k, v} }
+
+// Describe names the pair.
+func (p *Pair[K, V]) Describe() string { return "pair" }
+
+// Set changes the value.
+func (p *Pair[K, V]) Set(v V) { p.Val = v }
+
+// Map applies f to each element.
+func Map[T, U any](xs []T, f func(T) U) []U {
+	out := make([]U, 0, len(xs))
+	for _, x := range xs {
+		out = append(out, f(x))
+	}
+	return out
+}
+
+// Sum adds numbers.
+func Sum[S ~[]E, E int | float64](xs S) E {
+	var t E
+	for _, x := range xs {
+		t += x
+	}
+	return t
+}
+"#;
+
+const GN_MAIN: &str = r#"import go "example.com/gn"
+import go "slices"
+
+fun main() {
+    let p = gn.NewPair_string_int("a", 1) ?? fail("nil")
+    p.Set(5)
+    print("${p.Key()} ${p.Val()} ${p.Describe()}")
+    print(gn.IntsToStrings([1, 2]) { "<$it>" })
+    print(gn.Sum_float64s([1.5, 2.5]))
+    print(slices.Max_ints([3, 9, 2]))
+    print(slices.IndexOf(["x", "y"], "y"))
+    print(gn.Pair_string_int.zero().Val())
+}
+"#;
+
+/// `[go] instantiate` binds instances of generic Go functions and types,
+/// with type arguments inferred through constraints (`S ~[]E`), default
+/// names (`Max_ints`) and chosen ones (`as IndexOf`).
+#[test]
+fn both_compilers_bind_go_generics() {
+    if !have_go() {
+        eprintln!("skipped: the Go toolchain is not installed");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let dovyc = dovyc(&base);
+    let runtime = runtime_dir(&base);
+    let mut bindings = Vec::new();
+    for side in ["rust", "dovy"] {
+        let app = base.join(side);
+        write_tree(
+            &app,
+            &[
+                (
+                    "dovy.toml",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[go]\ninstantiate = [\n    \"example.com/gn.Pair[string, int]\",\n    \"example.com/gn.NewPair[string, int]\",\n    \"example.com/gn.Map[int, string] as IntsToStrings\",\n    \"example.com/gn.Sum[[]float64]\",\n    \"slices.Max[[]int]\",\n    \"slices.Index[[]string] as IndexOf\",\n]\n\n[go-dependencies]\n\"example.com/gn\" = { path = \"go/gn\" }\n",
+                ),
+                ("go/gn/go.mod", "module example.com/gn\n\ngo 1.22\n"),
+                ("go/gn/gn.go", GN_GO),
+                ("src/main.dovy", GN_MAIN),
+            ],
+        );
+        let exe = base.join(format!("app-{side}"));
+        let o = compiler(side, &dovyc, &runtime, &app, &["build", ".", "-o", exe.to_str().unwrap()]);
+        assert!(o.status.success(), "{side}: {}", stderr(&o));
+        let ran = Command::new(&exe).output().unwrap();
+        assert!(ran.status.success(), "{side}: {}", stderr(&ran));
+        assert_eq!(stdout(&ran), "a 5 pair\n[<1>, <2>]\n4\n9\n1\n0\n", "{side}");
+        let generated = app.join("target/dev/go/__go_example_com_gn.dovy");
+        bindings
+            .push(std::fs::read_to_string(&generated).unwrap_or_else(|_| panic!("{side}: no {}", generated.display())));
+    }
+    assert_eq!(bindings[0], bindings[1], "the bindings of dovy, then dovyc");
+    for want in [
+        "pub shared class Pair_string_int(handle: Int) : GoValue(handle) {",
+        "    pub fun Set(v: Int): Unit = unsafe {",
+        "pub fun NewPair_string_int(k: String, v: Int): Pair_string_int? = unsafe {",
+        "pub fun Sum_float64s(xs: List<f64>): f64 = unsafe {",
+        "/// `Map[int, string]`, from `[go] instantiate`.",
+    ] {
+        assert!(bindings[0].contains(want), "the bindings lack `{want}`:\n{}", bindings[0]);
     }
 }
 

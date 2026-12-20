@@ -483,33 +483,34 @@ All the Go packages a program imports, from the project and its dependencies, ar
 | `bool`, `int8` ... `int64`, `uint8` ... `uint64`, `float32`, `float64`, `uintptr` | The same widths: `Bool`, `i8` ... `Int`, `u8` ... `u64`, `f32`, `f64`; `int` is `Int`, `uint` is `u64` |
 | `rune` | `Char` |
 | `string` | `String`, copied each way; a Go string that is not valid UTF-8 has its bad bytes replaced |
-| `[]byte` | `Bytes`, copied; a parameter is `inout Bytes`, so that what Go writes into it reaches the caller's bytes |
+| `[]byte` | `Bytes`, copied; a parameter Go may write into is `inout Bytes`, so that what Go writes reaches the caller's bytes |
 | `[]T`, `map[K]V` of the types above | `List<T>`, `Map<K, V>`, copied |
 | A named type over a basic type (`time.Weekday`) | `pub type Weekday = Int`, with its methods as functions `Weekday_String(d)` |
-| A `func` parameter whose parameters and results are numbers, `Bool`, `Char`, `String`, `Bytes` or handles, the last result maybe an `error` | A Dovy function `shared (A, B) -> R`, with `Result<R, golang.GoError>` for the `error` |
-| `<-chan T` and `chan<- T` of numbers, `Bool`, `Char`, `String`, `Bytes` or `struct{}` | `Channel<T>` (`Channel<Unit>` for `struct{}`), its values moved by a goroutine |
-| A struct, pointer, interface, bidirectional channel, func result or other value | A handle class: `uuid.UUID`, `strings.Builder`, `golang.GoValue` for types of unbound packages |
+| A `func` whose parameters and results are numbers, `Bool`, `Char`, `String`, `Bytes` or handles, the last result maybe an `error` | A Dovy function `shared (A, B) -> R`, with `Result<R, golang.GoError>` for the `error`; nullable as a parameter (`null` is `nil`) |
+| A channel of numbers, `Bool`, `Char`, `String`, `Bytes`, handles or `struct{}` whose direction is known | `Channel<T>` (`Channel<Unit>` for `struct{}`), its values moved by a goroutine |
+| A struct, pointer, interface, channel used both ways, or other value | A handle class: `uuid.UUID`, `strings.Builder`, `golang.GoValue` for types of unbound packages |
 | `error` as the last result | `Result<T, golang.GoError>`, whose `message` is `Error()`, `type` the Go type (`*fs.PathError`), and `value` the error itself, for `errors.Is` and `errors.As` |
 | Several results | A tuple |
 | `context.Context` as the first parameter | Left out; the call gets `context.Background()` |
 | `...T` | `List<T>` |
 
-- A handle holds the Go value in a `cgo.Handle`, so Go's collector keeps it alive while Dovy holds it, and frees it when the handle is closed or dropped. A pointer, interface, map, channel or func may be `nil`, so its type is nullable. Handles of a named type are classes of the binding: methods are methods, exported struct fields are getters `Name()` and setters `setName(v)`, and `X.zero()` makes a zero value. `show()` and string templates print what `fmt.Print` prints, and `same(other)` compares two Go values with `==`.
+- A handle holds the Go value in a `cgo.Handle`, so Go's collector keeps it alive while Dovy holds it, and frees it when the handle is closed or dropped. A pointer, interface, map, channel or func may be `nil`, so its type is nullable. Handle classes are `shared` classes without `var` fields, so they take no lock and cross fibers, channels and `async` blocks as Go values cross goroutines; Go's rules for the type apply (a type Go documents as unsafe for concurrent use is not used from two fibers at once). Handles of a named type are classes of the binding: methods are methods, exported struct fields are getters `Name()` and setters `setName(v)`, and `X.zero()` makes a zero value. `show()` and string templates print what `fmt.Print` prints, and `same(other)` compares two Go values with `==`.
 - Package variables are functions that read them (`io.EOF()`); constants are Dovy constants.
-- A `[]byte` parameter is `inout Bytes`, written `&buf` at the call: Go works on a copy, and what it holds when the call returns, written or not, is copied back, even when the call returns an error (`Read` gives `n` bytes and `io.EOF`). Go cannot change the length: `append` inside Go does not grow the caller's bytes, and a copy Go keeps after the call (`bytes.NewReader`) no longer reaches them. A variadic `...byte`, a struct field and a list element stay copies.
+- The bridge reads the Go source of each function it binds, and follows the functions it calls, in its own package and others, to learn what it does with a `[]byte` or a bidirectional channel. Names are matched as written and anything it cannot follow (a method called through an interface, a function value, a field that stores the slice, assembly outside `internal/bytealg`) counts as every use, so the answer errs only on the safe side; an `io.Writer`'s `Write` and `WriteAt` read their slice, as `io` requires.
+- A `[]byte` parameter that Go may write into is `inout Bytes`, written `&buf` at the call; one Go only reads (`bytes.NewReader`, `bytes.Equal`, `hex.EncodeToString`) is a plain `Bytes`. Go works on a copy, and what it holds when the call returns, written or not, is copied back, even when the call returns an error (`Read` gives `n` bytes and `io.EOF`). Go cannot change the length: `append` inside Go does not grow the caller's bytes, and a copy Go keeps after the call (`bytes.NewReader`) no longer reaches them. A variadic `...byte`, a struct field and a list element stay copies.
 
 ```kotlin dovy
 import go "bytes"
 
-var data = "hello".bytes()
-let reader = bytes.NewReader(&data) ?? fail("nil")
+let data = "hello".bytes()
+let reader = bytes.NewReader(data) ?? fail("nil")
 var buf = Bytes.zeros(3)
 print(reader.Read(&buf))   // Ok(3)
 print(buf.decodeUtf8())    // hel
 ```
 
-- A Dovy function given for a Go `func` parameter is a Go func value that calls it: `strings.Map({ c -> if c == 'a' { 'A' } else { c } }, "banana")` gives `"bAnAnA"`. Its type is `shared`, since Go may call it from any goroutine, so it captures only shareable values ([11.5](11-concurrency.md#115-what-may-cross-fibers)). A call on the thread of the Go call runs as the calling fiber, one from another goroutine on a fiber of Dovy's pool ([15.8](#158-foreign-calls-and-fibers)). Its `Err(e)` is the Go `error` it returns: `e.value` when the `GoError` came from Go (so `filepath.SkipDir` works), else `errors.New(e.text)`; `golang.error("text")` makes one. A failure in it becomes a Go panic, `Dovy failure: <message>`, which unwinds the Go code and, when it reached the Dovy call on the same goroutine, fails the calling fiber like any Go panic. The Dovy function stays alive while Go holds the func value, and is forgotten after Go's collector frees it (`golang.liveCallbacks()` counts them). Func types with a variadic parameter, lists or maps, func results and nil funcs are not bound yet.
-- A directional channel is a Dovy `Channel<T>`: a goroutine moves each value between the Go channel and the Dovy one. For `<-chan T` results (Go sends) and `chan<- T` parameters (Go sends on what Dovy gave), the Dovy channel receives what Go sends and is closed when Go closes its channel. For `<-chan T` parameters (Go receives) and `chan<- T` results, Go's channel gets what is sent on the Dovy channel and is closed once the Dovy channel is closed and drained. A Go channel made for a Dovy channel has its `capacity`; that goroutine holds at most one value in flight. While such a goroutine runs, a fiber waiting on its channel is not taken for a deadlock. A bidirectional `chan T`, whose direction Go does not say, and channels of handles (which are not shareable) stay handles.
+- A Dovy function given for a Go `func` parameter is a Go func value that calls it: `strings.Map({ c -> if c == 'a' { 'A' } else { c } }, "banana")` gives `"bAnAnA"`. Its type is `shared`, since Go may call it from any goroutine, so it captures only shareable values ([11.5](11-concurrency.md#115-what-may-cross-fibers)). A call on the thread of the Go call runs as the calling fiber, one from another goroutine on a fiber of Dovy's pool ([15.8](#158-foreign-calls-and-fibers)). Its `Err(e)` is the Go `error` it returns: `e.value` when the `GoError` came from Go (so `filepath.SkipDir` works), else `errors.New(e.text)`; `golang.error("text")` makes one. A failure in it becomes a Go panic, `Dovy failure: <message>`, which unwinds the Go code and, when it reached the Dovy call on the same goroutine, fails the calling fiber like any Go panic. The Dovy function stays alive while Go holds the func value, and is forgotten after Go's collector frees it (`golang.liveCallbacks()` counts them). `null` passes Go's `nil`, so func parameters are nullable: `(shared (Int) -> Int)?`, a trailing lambda included. A Go func that a function returns is a Dovy `shared` function that calls it, holding its handle until the last copy goes; calling a nil one fails. Func types with a variadic parameter, lists or maps are not bound yet.
+- A directional channel is a Dovy `Channel<T>`: a goroutine moves each value between the Go channel and the Dovy one. For `<-chan T` results (Go sends) and `chan<- T` parameters (Go sends on what Dovy gave), the Dovy channel receives what Go sends and is closed when Go closes its channel. For `<-chan T` parameters (Go receives) and `chan<- T` results, Go's channel gets what is sent on the Dovy channel and is closed once the Dovy channel is closed and drained. A Go channel made for a Dovy channel has its `capacity`; that goroutine holds at most one value in flight. While such a goroutine runs, a fiber waiting on its channel is not taken for a deadlock. A bidirectional `chan T` is a `Channel<T>` when Go's source only sends on it (or, for a result, on the local it returns) or only receives from it; one used both ways, or in a way the bridge cannot follow, stays a handle. Elements may be handles too (`Channel<Point>` for `chan *Point`): they are never null, since `receive()` gives null for a closed channel, so a Go nil arrives as a value whose use fails.
 
 ```kotlin dovy
 import go "example.com/feed"                     // func Words() <-chan string
@@ -518,7 +519,18 @@ for w in feed.Words() {                          // ends when Go closes the chan
     print(w)
 }
 ```
-- Generic functions and types, and the rest that has no Dovy form, are left out, and the binding's last lines list each with why.
+- A generic function or type is bound for the instances `[go] instantiate` of the root manifest names: `path.Name[T1, T2]`, maybe followed by `as DovyName`. Type arguments are Go types written as Go writes them: predeclared ones, the package's own, those of a package it imports or of one imported with `import go` (by its name: `time.Duration`), and slices, arrays, maps, pointers, channels and instances of those. One that Go would infer from another through its constraint's core type (`S ~[]E` given `[]int`) may be left out. The default Dovy name is the Go name and a word per type argument written (`Max_ints`, `Pair_string_int`); an instantiated type is a class with its methods and fields, used wherever the instance appears in the package's other bindings. An entry that names a package not imported, a function that is not generic or arguments that do not satisfy the constraints fails the build with the reason.
+
+```toml
+[go]
+instantiate = [
+    "slices.Max[[]int]",                         # slices.Max_ints(xs: List<Int>): Int
+    "slices.Index[[]string] as IndexOf",         # slices.IndexOf(s: List<String>, v: String): Int
+    "example.com/gn.Pair[string, int]",          # class gn.Pair_string_int
+]
+```
+
+- The rest that has no Dovy form is left out, and the binding's last lines list each with why.
 - The `golang` package boxes Dovy values for Go parameters of type `any` (`golang.string("x")`, `golang.int(3)`) and reads them back (`v.asString()`, `v.asInt()`, `v.goType()`).
 
 ### Panics, fibers and threads
@@ -541,8 +553,8 @@ go = "example.com/mathlib"
 
 ### Status
 
-- Implemented, in both compilers: `import go`, `[go-dependencies]` with versions and paths, `[go] version`, `dovy add --go`, `dovy remove --go`, checksums in `dovy.lock`, `dovy vendor`, the types, handles, errors and panics above, Dovy functions as Go funcs, directional channels as `Channel<T>`, `[]byte` parameters as `inout Bytes`, `--offline`, the stamp that skips Go, Go packages of C libraries, cross builds through clang; tested on Linux with Go 1.24 (`selfhost_go`).
-- Not yet: generic functions and types; bidirectional channels and channels of handles other than as handles; Go funcs returned to Dovy (handles that cannot be called); Windows with the MSVC tools.
+- Implemented, in both compilers: `import go`, `[go-dependencies]` with versions and paths, `[go] version`, `dovy add --go`, `dovy remove --go`, checksums in `dovy.lock`, `dovy vendor`, `[go] instantiate` for generic functions and types, the types, handles, errors and panics above, Dovy functions as Go funcs and nil funcs, Go funcs returned as Dovy functions, channels as `Channel<T>` (bidirectional ones by what Go's source does with them, handles as elements), `[]byte` parameters as `inout Bytes` only where Go's source may write them, shareable handle classes, `--offline`, the stamp that skips Go, Go packages of C libraries, cross builds through clang; tested on Linux with Go 1.24 (`selfhost_go`).
+- Not yet: generic functions and types used without `[go] instantiate` (Dovy generics are compiled per type, but Go's are bound before the Dovy program is checked); func types with variadic parameters, lists or maps; Windows with the MSVC tools.
 
 
 ---
