@@ -1148,7 +1148,15 @@ that compares their dumps.
    333k; 1 node unchanged. Broker suite 38/39: the failing one, sim replay
    (`simChaos(7)` twice in one process ends 11955 vs 11935 ms), fails the
    same with the old sharedlog and the old runtime, so it predates both;
-   CI does not run the broker suite. Not fixed yet.
+   CI does not run the broker suite. Fixed 20 Dec: `clockWatch` kept one
+   watch per node id in a process-wide `lazy let` and returned it for a
+   later cluster with the same id, whose handler and sampling loop were
+   never started (also a real bug for a node restarted in-process); a
+   watch is now reused only while its cluster is open. Broker suite 39/39.
+   Before each merge of this lane, also run the broker suite:
+   `cd stream/broker && ../../target/release/dovy test` (needs
+   `apt-get install -y librdkafka-dev`; ~1 min), with the raft and cluster
+   conformance (`DOVY_CONFORMANCE_ONLY=raft,cluster`).
    20 Dec, copies (`bench/results/2026-12-20-stream-copies-linux-x64.md`):
    Raft log and WAL records framed in place (`frameBuffer`/`sealFrame` in
    filelog.dovy, `Wal.appendCommit`: 8 zero bytes, CRC-32C from seed
