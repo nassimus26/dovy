@@ -27,6 +27,7 @@ use std::fmt::Write as _;
 use dovy_syntax::{SyntaxKind, SyntaxNode, TextRange};
 
 mod forward;
+mod values;
 
 /// The type of a parameter or a result: `f64` or `f32`, or a `Tensor`
 /// of them.
@@ -68,6 +69,12 @@ impl Ty {
     /// names the devices.
     fn constant(&self) -> bool {
         matches!(self.elem.as_str(), "Int" | "Mesh")
+    }
+
+    /// A value type, standing for a function's value parameter where
+    /// `grad(f)` is called (see `values`).
+    fn is_value(&self) -> bool {
+        !self.tensor && !matches!(self.elem.as_str(), "f64" | "f32" | "Int" | "Mesh")
     }
 }
 
@@ -2777,6 +2784,13 @@ fn call_sites(
             errors.push((call.text_range(), format!("`jvp({name})`: {why}")));
             continue;
         }
+        if matches!(which, "jacobian" | "valueAndStep") && sig.params.iter().any(Ty::is_value) {
+            errors.push((
+                call.text_range(),
+                format!("`{which}` of a function of a value type is not compiled yet; `{name}` takes one"),
+            ));
+            continue;
+        }
         if which == "jacobian" && sig.params.iter().filter(|t| !t.constant()).count() != 1 {
             errors.push((
                 call.text_range(),
@@ -2842,6 +2856,11 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
     }) {
         return None;
     }
+    // Value parameters first: their functions are differentiated through
+    // a flattened twin.
+    let original = files;
+    let (flat, values_text) = values::flatten(files);
+    let files = &flat.files[..];
     let sigs = signatures(files);
     let returns: HashMap<String, bool> = files
         .iter()
@@ -2849,9 +2868,9 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
         .filter_map(|f| Some((name_of(&f)?, ret_of(&f).contains("Tensor<"))))
         .collect();
     if sigs.is_empty() {
-        return None;
+        return (!flat.errors.is_empty()).then(|| (original.to_vec(), flat.errors.clone()));
     }
-    let mut errors = Vec::new();
+    let mut errors = flat.errors.clone();
     // Forward mode, `f__jvp`, for every `@Differentiable` function it can
     // differentiate; why not for the others, told where `jvp(f)` is used.
     let differentiables: Vec<(usize, SyntaxNode)> = files
@@ -2874,7 +2893,15 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
         }
     }
     // Every call site first: the `wrt`s asked for decide which variants
-    // of each function's derivatives are written.
+    // of each function's derivatives are written. A function of value
+    // types is called by its own name, and has no forward mode yet.
+    let mut site_sigs: HashMap<String, Signature> = HashMap::new();
+    for (name, w) in &flat.wrapped {
+        site_sigs.insert(name.clone(), Signature { params: w.tys(), ret: w.ret(), checkpoint: false });
+        no_jvp.insert(name.clone(), "forward mode through value types is not compiled yet".to_string());
+    }
+    let callable: std::collections::HashSet<String> =
+        forwardable.iter().cloned().chain(flat.wrapped.keys().cloned()).collect();
     let mut wrts: HashMap<String, Vec<Vec<usize>>> = HashMap::new();
     let mut stepped: HashMap<String, Vec<(String, Vec<usize>)>> = HashMap::new();
     let all_sites: Vec<Vec<(TextRange, String)>> = files
@@ -2882,11 +2909,32 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
         .enumerate()
         .map(|(i, p)| {
             let mut wrong = Vec::new();
-            let sites = call_sites(p, &sigs, &no_jvp, &forwardable, &mut wrts, &mut stepped, &mut wrong);
+            let sites = if site_sigs.is_empty() {
+                call_sites(p, &sigs, &no_jvp, &forwardable, &mut wrts, &mut stepped, &mut wrong)
+            } else {
+                let mut all = HashMap::new();
+                for (k, v) in sigs.iter().chain(site_sigs.iter()) {
+                    all.insert(k.clone(), Signature { params: v.params.clone(), ret: v.ret.clone(), checkpoint: v.checkpoint });
+                }
+                call_sites(p, &all, &no_jvp, &callable, &mut wrts, &mut stepped, &mut wrong)
+            };
             errors.extend(wrong.into_iter().map(|e| (i, e)));
             sites
         })
         .collect();
+    // The `wrt`s of a function of value types are those of its twin's
+    // leaves.
+    for name in &flat.order {
+        let w = &flat.wrapped[name];
+        for picked in wrts.get(name).cloned().unwrap_or_default() {
+            let known = wrts.entry(format!("{name}__flat")).or_default();
+            let leaves = w.flat_wrt(&picked);
+            if !known.contains(&leaves) {
+                known.push(leaves);
+            }
+        }
+    }
+
     // The functions whose pullbacks a budget measures: those a function
     // under `@MemoryBudget` calls, and those they call, of this package.
     let callees = |f: &SyntaxNode| -> Vec<String> {
@@ -2936,6 +2984,13 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             if let Some(t) = tangents.get(&i) {
                 extra.push_str(t);
             }
+            for name in flat.order.iter().filter(|n| flat.wrapped[*n].file() == i) {
+                let w = &flat.wrapped[name];
+                extra.push_str(&values::wrappers(name, w, None, &values_text));
+                for picked in wrts.get(name).map_or(&[][..], Vec::as_slice) {
+                    extra.push_str(&values::wrappers(name, w, Some(picked), &values_text));
+                }
+            }
             if sites.is_empty() && extra.is_empty() {
                 return p.clone();
             }
@@ -2948,6 +3003,7 @@ pub(crate) fn with_derivatives(files: &[dovy_syntax::Parse]) -> Option<(Vec<dovy
             if full.errors().is_empty() { full } else { dovy_syntax::parse_snippet(&text) }
         })
         .collect();
+    let errors = errors.into_iter().map(|(i, e)| (i, flat.place(i, e))).collect();
     Some((out, errors))
 }
 
@@ -2961,6 +3017,37 @@ mod tests {
         let start = text.find(&format!("fun {name}(")).expect("the function is written");
         let end = text[start..].find("\n}\n").map_or(text.len(), |e| start + e);
         text[start..end].to_string()
+    }
+
+    /// A function of a value type is differentiated through a twin of
+    /// its leaves, and its gradient is a value of that type.
+    #[test]
+    fn value_parameters_are_flattened() {
+        let source = "
+value Inner(a: f32, t: Tensor<f32>)
+value Params(w: Tensor<f32>, inner: Inner)
+
+@Differentiable
+fun part(q: Inner, x: Tensor<f32>): f32 = (x * q.t).sum().item() * q.a
+
+@Differentiable
+fun loss(p: Params, x: Tensor<f32>, n: Int): f32 = part(p.inner, x @ p.w) + part(Inner(p.inner.a, p.w), x)
+
+fun main() {
+    print(grad(loss)(p, x, 2))
+    print(grad(loss, wrt = (0))(p, x, 2))
+}
+";
+        if std::env::var_os("DOVY_SHOW_DIFF").is_some() {
+            let (files, errors) = super::with_derivatives(&[dovy_syntax::parse(source)]).expect("derivatives");
+            eprintln!("{}\n{:?}", files[0].syntax().text(), errors.iter().map(|e| &e.1.1).collect::<Vec<_>>());
+        }
+        let twin = written(source, "loss__flat");
+        assert!(twin.contains("fun loss__flat(p__w: Tensor<f32>, p__inner__a: f32, p__inner__t: Tensor<f32>, x: Tensor<f32>, n: Int): f32"), "{twin}");
+        assert!(twin.contains("part__flat(p__inner__a, p__inner__t, x @ p__w) + part__flat(p__inner__a, p__w, x)"), "{twin}");
+        let grad = written(source, "loss__grad");
+        assert!(grad.contains("loss__flat__grad(p.w, p.inner.a, p.inner.t, x, n)"), "{grad}");
+        assert!(grad.contains("Params(__d.0, Inner(__d.1, __d.2))"), "{grad}");
     }
 
     const LAYER: &str = "

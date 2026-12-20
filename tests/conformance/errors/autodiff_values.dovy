@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A value parameter of a @Differentiable function (27.8) is read through
+// its fields or passed whole to another such function; any other use is
+// told at the read. `jacobian` of such a function is not compiled yet.
+
+import math.diff.{grad, jacobian}
+import tensor.{Tensor, vector}
+
+value Pair(a: f64, b: f64)
+
+@Differentiable
+fun sum(p: Pair): f64 = p.a + p.b
+
+@Differentiable
+fun kept(p: Pair): f64 {
+    let q = p
+    return q.a
+}
+
+@Differentiable
+fun named(p: Pair): f64 = sum(Pair(b = p.a, a = p.b))
+
+fun main() {
+    print(grad(kept)(Pair(1.0, 2.0)))
+    print(grad(named)(Pair(1.0, 2.0)))
+    print(jacobian(sum)(Pair(1.0, 2.0)))
+}
