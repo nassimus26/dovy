@@ -88,7 +88,6 @@
       <a href="interop.html">Interop</a>
       <a href="faq.html">FAQ</a>
       <a href="roadmap.html">Status</a>
-      <a href="#latest">Latest</a>
       <a href="/community/">Community</a>
       <a href="get-started.html">Get started</a>
       <a href="docs/24-tools-and-plugins.html">Download</a>
@@ -570,33 +569,10 @@ fun main() {
       </ol>
       <p class="overall"><strong>Overall to 1.0, code complete: about 66%</strong> (83.2 of 126.2 units of work, weighted by each phase's estimated effort).</p>
       <div class="bar overall-bar"><i style="width:66%"></i></div>
-      <p class="fine">Details, risks and the checklist: <a href="spec/roadmap.html">the roadmap</a>. What landed this week, hour by hour: <a href="#latest">Latest progress</a>, just below.</p>
+      <p class="fine">Details, risks and the checklist: <a href="spec/roadmap.html">the roadmap</a>.</p>
     </div>
   </section>
 
-  <section id="latest" aria-labelledby="latest-title">
-    <div class="wrap">
-      <h2 id="latest-title">Latest progress</h2>
-      <p class="section-lead">What reached <code>main</code> with its tests passing, newest first. Updated every hour.</p>
-      <!-- LATEST: the hourly cycle adds new items at the top of this list. -->
-      <ul class="ph-steps latest-list">
-        <li class="done"><span class="lib"><b>20 Dec</b> · <code>ml</code> layers: GRU, LSTM, Transformer encoder and decoder, masked cross-attention, Conv1d, transposed convolutions, GroupNorm and initializers; a layer can now be reused at every time step before one backward pass</span><span class="st">Dovy-AI</span></li>
-        <li class="done"><span class="lib"><b>20 Dec</b> · Three-node stalls of up to 21 s fixed: the Raft log is rewritten beside the Raft loop, worst latency from 20.7 s to 2.6 s</span><span class="st">Dovy-Stream</span></li>
-        <li class="done"><span class="lib"><b>20 Dec</b> · Recursive enums compile (a field holding the enum is boxed), so expression trees are plain enums</span><span class="st">Language</span></li>
-        <li class="done"><span class="lib"><b>20 Dec</b> · <code>erf</code>, exact GELU, <code>abs</code>, <code>clamp</code>, <code>maximum</code>/<code>minimum</code>, <code>select</code> and a true Huber loss, all differentiable</span><span class="st">Autodiff</span></li>
-        <li class="done"><span class="lib"><b>20 Dec</b> · Regex look-ahead and look-behind, one Regex shared by fibers, Unicode properties on <code>Char</code> and <code>\p{L}</code> classes; <code>List.generate</code>, <code>toSet</code>/<code>toList</code></span><span class="st">Std library</span></li>
-        <li class="done"><span class="lib"><b>20 Dec</b> · Go: cross builds for Linux arm64 and Windows, func types with variadic, list and map parameters</span><span class="st">Interop</span></li>
-        <li class="done"><span class="lib"><b>20 Dec</b> · Scripts: host APIs from <code>@ScriptApi</code> traits, network access only to granted hosts, memory and task limits in the full engine, enums and tuples across the host boundary</span><span class="st">Scripting</span></li>
-        <li class="done"><span class="lib"><b>20 Dec</b> · Training across machines: tensor and pipeline parallelism (1F1B), attention heads split across nodes, data + tensor + pipeline together, checkpoint and resume, each matching a single model even when a node is lost</span><span class="st">Dovy-AI</span></li>
-        <li class="done"><span class="lib"><b>20 Dec</b> · Dovy-Stream: a fiber scheduler that no longer spins idle; three nodes produce 1.7 to 2.8 times faster, p50 latency from 54 ms to 2 ms</span><span class="st">Performance</span></li>
-        <li class="done"><span class="lib"><b>20 Dec</b> · Go interop: Dovy lambdas as Go funcs, Go channels as Dovy channels, generic Go functions, <code>dovy vendor</code> and offline builds, Go writes into <code>[]byte</code> seen by Dovy</span><span class="st">Interop</span></li>
-        <li class="done"><span class="lib"><b>19 Dec</b> · Training: workers add up gradients among themselves (all-reduce), SyncBatchNorm, workers load their own data</span><span class="st">Dovy-AI</span></li>
-        <li class="done"><span class="lib"><b>19 Dec</b> · Scripts use the whole language (classes, traits, generics, enums with fields) through the compiler's front end</span><span class="st">Scripting</span></li>
-        <li class="done"><span class="lib"><b>19 Dec</b> · Dovy-UI: missing <code>ambient</code> providers and misplaced layout modifiers are compile errors, the same in both compilers</span><span class="st">Dovy-UI</span></li>
-        <li class="done"><span class="lib"><b>19 Dec</b> · Presentation videos: services (Spring Boot, Hibernate, MapStruct equivalents), fibers without async/await, deploy on Alpine or an empty container</span><span class="st">Site</span></li>
-      </ul>
-    </div>
-  </section>
   <section id="start">
     <div class="wrap two">
       <div>
