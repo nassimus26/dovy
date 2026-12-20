@@ -78,17 +78,22 @@ struct Compiled {
     lines: usize,
 }
 
-pub fn run() -> Result<(), String> {
+pub fn run(cache: Option<&Path>) -> Result<(), String> {
     // Every call changes fibers only at polls, as in `dovy interpret`.
     dovy_mir::opt::poll_every_turn();
     let dir = std::env::temp_dir().join(format!("dovy-script-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     capture_into(&dir);
-    // Nothing the worker does from here needs more than its folder.
+    let cache = cache.and_then(|c| std::fs::create_dir_all(c).ok().and_then(|()| c.canonicalize().ok()));
+    let build = build_identity();
+    // Nothing the worker does from here needs more than its folder and
+    // the cache's.
+    let mut writable = vec![dir.clone()];
+    writable.extend(cache.clone());
     let confined = if std::env::var_os("DOVY_SCRIPT_UNCONFINED").is_some() {
         crate::confine::Confined::default()
     } else {
-        crate::confine::confine(&dir)
+        crate::confine::confine(&writable)
     };
     let mut programs: HashMap<u64, Compiled> = HashMap::new();
     let mut next = 1u64;
@@ -104,7 +109,7 @@ pub fn run() -> Result<(), String> {
         };
         let op = req["op"].as_str().unwrap_or("");
         let answer = match op {
-            "compile" => match compile(&req, &dir, next) {
+            "compile" => match cached_compile(&req, &dir, next, cache.as_deref(), &build) {
                 Ok((c, functions)) => {
                     programs.insert(next, c);
                     next += 1;
@@ -137,6 +142,94 @@ pub fn run() -> Result<(), String> {
     }
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+
+/// What tells this build of `dovy` from another: a program kept on disk
+/// is read back only by the build that wrote it.
+fn build_identity() -> String {
+    let exe = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok());
+    let stamp = exe.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    format!("{} {} {}", env!("CARGO_PKG_VERSION"), exe.map_or(0, |m| m.len()), stamp.map_or(0, |d| d.as_nanos()))
+}
+
+/// FNV-1a, 64 bits, over every part, each ended by a zero byte.
+fn fnv(parts: &[&[u8]]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for p in parts {
+        for b in p.iter().chain(std::iter::once(&0u8)) {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+const CACHE_MAGIC: &[u8] = b"dovy-script-cache 1\n";
+
+/// `compile`, reading the checked program from the cache folder when the
+/// same script, API and grants were checked by this build before, and
+/// writing it there when not. A script with errors is never kept.
+fn cached_compile(
+    req: &Value,
+    dir: &Path,
+    id: u64,
+    cache: Option<&Path>,
+    build: &str,
+) -> Result<(Compiled, Value), String> {
+    let Some(cache) = cache else { return compile(req, dir, id) };
+    let text = |k: &str| req[k].to_string();
+    let key = fnv(&[
+        build.as_bytes(),
+        text("name").as_bytes(),
+        text("source").as_bytes(),
+        text("api").as_bytes(),
+        text("apis").as_bytes(),
+        text("allow").as_bytes(),
+    ]);
+    let file = cache.join(format!("{key:016x}.mir"));
+    if let Some(hit) = std::fs::read(&file).ok().and_then(|b| read_entry(&b)) {
+        return Ok(hit);
+    }
+    let (c, functions) = compile(req, dir, id)?;
+    let bytes = write_entry(&c, &functions);
+    let tmp = cache.join(format!("{key:016x}.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &file).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok((c, functions))
+}
+
+fn write_entry(c: &Compiled, functions: &Value) -> Vec<u8> {
+    let mut out = CACHE_MAGIC.to_vec();
+    let lines = c.lines.to_string();
+    let functions = functions.to_string();
+    let program = c.program.to_bytes();
+    for part in [&c.marker[..], c.path.as_bytes(), c.name.as_bytes(), lines.as_bytes(), functions.as_bytes(), &program]
+    {
+        out.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+fn read_entry(bytes: &[u8]) -> Option<(Compiled, Value)> {
+    let mut rest = bytes.strip_prefix(CACHE_MAGIC)?;
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for _ in 0..6 {
+        let n = u64::from_le_bytes(rest.get(..8)?.try_into().ok()?) as usize;
+        parts.push(rest.get(8..8 + n)?);
+        rest = &rest[8 + n..];
+    }
+    let s = |b: &[u8]| String::from_utf8(b.to_vec()).ok();
+    let c = Compiled {
+        program: dovy_mir::Program::from_bytes(parts[5])?,
+        marker: parts[0].to_vec(),
+        path: s(parts[1])?,
+        name: s(parts[2])?,
+        lines: s(parts[3])?.parse().ok()?,
+    };
+    let functions = serde_json::from_slice(parts[4]).ok()?;
+    Some((c, functions))
 }
 
 fn reply(v: &Value) {

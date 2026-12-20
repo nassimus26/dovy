@@ -12,7 +12,7 @@
 //! nothing is confined. Each part is best effort: what the kernel lacks is
 //! reported, not fatal.
 
-use std::path::Path;
+use std::path::PathBuf;
 
 /// What the confinement achieved, for the worker's `confinement` answer.
 #[derive(Default, Debug, Clone)]
@@ -23,7 +23,7 @@ pub struct Confined {
 }
 
 #[cfg(target_os = "linux")]
-pub fn confine(folder: &Path) -> Confined {
+pub fn confine(folders: &[PathBuf]) -> Confined {
     let mut c = Confined::default();
     // SAFETY: plain system calls on this thread's own process state.
     unsafe {
@@ -31,7 +31,7 @@ pub fn confine(folder: &Path) -> Confined {
             return c;
         }
     }
-    c.landlock = landlock(folder);
+    c.landlock = landlock(folders);
     c.seccomp = seccomp();
     c
 }
@@ -109,7 +109,7 @@ fn seccomp() -> bool {
 
 /// Landlock, ABI 1: read anywhere, write only beneath `folder`.
 #[cfg(target_os = "linux")]
-fn landlock(folder: &Path) -> bool {
+fn landlock(folders: &[PathBuf]) -> bool {
     use std::os::unix::ffi::OsStrExt;
     const EXECUTE: u64 = 1;
     const WRITE_FILE: u64 = 1 << 1;
@@ -161,7 +161,7 @@ fn landlock(folder: &Path) -> bool {
         let read = READ_FILE | READ_DIR;
         let write = WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG | MAKE_SYM;
         let ok = add(b"/", read)
-            && add(folder.as_os_str().as_bytes(), read | write)
+            && folders.iter().all(|f| add(f.as_os_str().as_bytes(), read | write))
             // `/dev/null` and the like stay writable.
             && add(b"/dev", read | WRITE_FILE);
         let _ = (EXECUTE, MAKE_CHAR, MAKE_SOCK, MAKE_FIFO, MAKE_BLOCK);
@@ -172,15 +172,21 @@ fn landlock(folder: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub fn confine(folder: &Path) -> Confined {
+pub fn confine(folders: &[PathBuf]) -> Confined {
     unsafe extern "C" {
         fn sandbox_init(profile: *const libc::c_char, flags: u64, errorbuf: *mut *mut libc::c_char) -> libc::c_int;
     }
-    let dir = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
-    let quoted = dir.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+    let quoted: Vec<String> = folders
+        .iter()
+        .map(|f| {
+            let dir = f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
+            format!("(subpath \"{}\")", dir.display().to_string().replace('\\', "\\\\").replace('"', "\\\""))
+        })
+        .collect();
+    let quoted = quoted.join(" ");
     let profile = format!(
         "(version 1)(allow default)(deny network*)(deny process-exec*)(deny process-fork)\
-         (deny file-write* (require-not (require-any (subpath \"{quoted}\") (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))))"
+         (deny file-write* (require-not (require-any {quoted} (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))))"
     );
     let Ok(text) = std::ffi::CString::new(profile) else { return Confined::default() };
     let mut err: *mut libc::c_char = std::ptr::null_mut();
@@ -190,6 +196,6 @@ pub fn confine(folder: &Path) -> Confined {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn confine(_folder: &Path) -> Confined {
+pub fn confine(_folders: &[PathBuf]) -> Confined {
     Confined::default()
 }

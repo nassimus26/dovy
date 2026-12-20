@@ -393,7 +393,11 @@ enum Command {
     /// The full engine of the `script` package (chapter 31.10): checks
     /// and runs the scripts of the program that started it.
     #[command(hide = true)]
-    ScriptWorker,
+    ScriptWorker {
+        /// A folder checked scripts are kept in between runs.
+        #[arg(long)]
+        cache: Option<PathBuf>,
+    },
     #[command(hide = true)]
     Interpret {
         path: Option<PathBuf>,
@@ -666,7 +670,9 @@ fn command(cli: Cli) -> ExitCode {
             .map_err(Failure::from)
         }
         Command::Interpret { path, args } => interpret(path.as_deref(), &args),
-        Command::ScriptWorker => script_worker::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
+        Command::ScriptWorker { cache } => {
+            script_worker::run(cache.as_deref()).map(|()| ExitCode::SUCCESS).map_err(Failure::from)
+        }
         Command::BenchGate(args) => bench::run(&args).map_err(Failure::from),
         Command::Mir { path } => frontend(path.as_deref(), &std::env::temp_dir()).map(|(_, program)| {
             print!("{program}");

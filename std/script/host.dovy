@@ -278,6 +278,9 @@ pub value ScriptHost(
     // The `dovy` command of the full engine; "" for `DOVY_SCRIPT_WORKER`,
     // else `dovy` from the `PATH`.
     pub dovy: String = "",
+    // A folder the full engine keeps checked scripts in between runs, so
+    // a script loaded again by a later run skips the check; "" for none.
+    pub diskCache: String = "",
     // What makes the requests of scripts granted the network.
     pub fetcher: Fetcher? = null,
     internal store: ScriptStore = ScriptStore(),

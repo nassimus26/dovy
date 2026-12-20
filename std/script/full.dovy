@@ -51,7 +51,7 @@ pub shared class ScriptWorker() {
     // One call at a time reaches here (the host's token): waiting under
     // the lock delays no other.
     @ParksLocked
-    internal fun started(asked: String): Result<Unit, String> {
+    internal fun started(asked: String, cache: String = ""): Result<Unit, String> {
         if proc != null {
             return Ok(())
         }
@@ -59,7 +59,10 @@ pub shared class ScriptWorker() {
             return Err(failed)
         }
         let program = workerProgram(asked)
-        match os.start(program, ["script-worker"], stderr = os.Stdio.Null) {
+        // The folder checked scripts are kept in, between runs: the only
+        // one the worker may write to besides its own.
+        let args = if cache == "" then ["script-worker"] else ["script-worker", "--cache", cache]
+        match os.start(program, args, stderr = os.Stdio.Null) {
             Ok(p) -> {
                 proc = p
                 return Ok(())
@@ -127,6 +130,7 @@ internal value FullScript(
     internal worker: ScriptWorker,
     internal token: Channel<Int>,
     internal program: String,
+    internal cache: String = "",
 )
 
 // Why the full engine cannot serve this host's API, or null when it can.
@@ -428,7 +432,7 @@ internal fun fullCompile(
     }
     let request = "{\"op\":\"compile\",\"name\":${quoted(name)},\"source\":${quoted(source)},\"api\":${quoted(apiSource(cfg))},\"apis\":[${cfg.apis.keys.map { quoted(it) }.join(",")}],\"allow\":[${cfg.allow.packages.map { quoted(it) }.join(",")}]}"
     _ = host.token.receive()
-    let answer = exchange(w, host.dovy, request)
+    let answer = exchange(w, host.dovy, request, host.diskCache)
     host.token.send(1)
     let reply = match answer {
         Ok(r) -> r
@@ -449,12 +453,12 @@ internal fun fullCompile(
         fns[fname] = FullFunction(fname, params, textOf(memberOf(item, "result")) ?? "?")
     }
     let empty = parseProgram(name, "", []).ok() ?? fail("an empty script parses")
-    return Ok(Script(name, hash, version, compileProgram(empty), cfg, [], FullScript(id, fns, w, host.token, host.dovy)))
+    return Ok(Script(name, hash, version, compileProgram(empty), cfg, [], FullScript(id, fns, w, host.token, host.dovy, host.diskCache)))
 }
 
 // Sends a request and reads its answer: one round trip, with no host call.
-internal fun exchange(w: ScriptWorker, program: String, request: String): Result<JsonValue, String> {
-    w.started(program)?
+internal fun exchange(w: ScriptWorker, program: String, request: String, cache: String = ""): Result<JsonValue, String> {
+    w.started(program, cache)?
     w.send(request)?
     let line = w.receive()?
     return match json.parse(line) {
@@ -560,7 +564,7 @@ internal fun failureOf(kind: FailureKind, printed: String): ScriptFailure {
 // One request, and the host calls the script makes before its answer.
 internal fun talk(script: Script, fs: FullScript, request: String, run: RunState): Result<JsonValue, String> {
     let w = fs.worker
-    w.started(fs.program)?
+    w.started(fs.program, fs.cache)?
     w.send(request)?
     while true {
         let line = w.receive()?
