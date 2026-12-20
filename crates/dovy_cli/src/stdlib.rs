@@ -116,6 +116,7 @@ const FILES: &[(&str, &str, &str)] = &[
     ("mail", "mail/mail.dovy", include_str!("../../../std/mail/mail.dovy")),
     ("term", "term/term.dovy", include_str!("../../../std/term/term.dovy")),
     ("jupyter", "jupyter/jupyter.dovy", include_str!("../../../std/jupyter/jupyter.dovy")),
+    ("gpu", "gpu/gpu.dovy", include_str!("../../../std/gpu/gpu.dovy")),
     ("parquet", "parquet/parquet.dovy", include_str!("../../../std/parquet/parquet.dovy")),
     ("parquet", "parquet/snappy.dovy", include_str!("../../../std/parquet/snappy.dovy")),
     ("parquet", "parquet/nested.dovy", include_str!("../../../std/parquet/nested.dovy")),

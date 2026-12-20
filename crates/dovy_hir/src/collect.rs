@@ -1872,6 +1872,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                     if let Some(id) = fun_signature(&mut cx, file, &decl, name.clone(), FuncKind::Free, None, false) {
                         annotations::note(&mut cx, file, &decl, Annotated::Func(id), Target::Function);
                         cx.insert_item(file, name.clone(), Item::Func(id));
+                        if crate::kernel::is_kernel(&decl) {
+                            crate::kernel::expand(&mut cx, file, &decl, id);
+                        }
                         if let Some(adt) = view {
                             cx.func_views.insert(id, adt);
                         }
@@ -2004,6 +2007,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
             let slots = [&mut cx.hir.show_trait, &mut cx.hir.eq_trait, &mut cx.hir.hash_trait, &mut cx.hir.ord_trait];
             *slots.into_iter().nth(slot).unwrap() = Some(id);
         }
+    }
+    if let Some(Item::Trait(id)) = cx.prelude_item("CLayout") {
+        cx.hir.c_layout_trait = Some(id);
     }
     // `Ord.compare` has a body for primitives only: a type writes its own.
     if let Some(ord) = cx.hir.ord_trait

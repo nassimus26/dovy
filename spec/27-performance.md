@@ -145,26 +145,27 @@ fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
 GPU support is first class. Kernels are written in Dovy, read like ordinary Dovy, and are compiled by the same compiler.
 
 ```kotlin dovy
-import gpu.{Device, GpuSlice, Kernel, thread}
+import gpu.{Device, GpuSlice, Thread}
 
 @Kernel
-fun saxpy(a: f32, x: GpuSlice<f32>, y: inout GpuSlice<f32>) {
+fun saxpy(thread: Thread, a: f32, x: GpuSlice<f32>, y: GpuSlice<f32>) {
     let i = thread.global.x
     if i < x.count { y[i] = a * x[i] + y[i] }
 }
 
 fun main(): Result<Unit> {
-    let dev = Device.best()?                         // CUDA, ROCm, Metal, Vulkan or WebGPU
+    let dev = Device.best()?                         // CUDA when the machine has it, else the CPU
     let x = dev.upload(xs)?
-    var y = dev.upload(ys)?
-    saxpy.launch(on = dev, threads = xs.count)(2.0, x, &y)?
+    let y = dev.upload(ys)?
+    launchSaxpy(2.0, x.slice, y.slice, on = dev, threads = xs.count)?
     print(y.download()?.take(4))
-    Ok(())
+    Ok(Unit)
 }
 ```
 
+- **A kernel and its launcher.** The first parameter of a `@Kernel` function is the `gpu.Thread` it runs as: its `global`, `local` and `block` positions and the `blockSize` and `gridSize` of the launch, each a `Dim3`. The others are plain values: numbers, `@Layout(C)` value types and `GpuSlice<T>`, a view of device memory that a kernel reads and writes through. Next to the kernel the compiler declares `launchSaxpy(a, x, y, on: Device, threads: Int, block: Int = 0): Result<Unit, GpuError>`, of the kernel's visibility, which runs `threads` threads in blocks of `block` (256 when 0). On `Device.cpu()` it calls the kernel once per thread; a kernel that fails (an index out of range, an overflow) gives an `Err` naming the first thread that failed, on every backend. A kernel cannot be generic, returns nothing and takes no `inout`, `lazy`, variadic or default parameter.
 - **One kernel language, every vendor.** A `@Kernel` function is compiled through MLIR ([21.8](21-implementation.md#how-the-mlir-path-works)), and LLVM's GPU code generators where they are the last step, to PTX for CUDA, to AMDGPU code for ROCm and to SPIR-V for Vulkan. For Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and to WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
-- **What a kernel may use.** Value types, `Simd`, `Array`, `math` functions, `GpuSlice` and shared memory through `gpu.shared<T>(n)`. Allocation, class references, fibers and I/O are compile errors inside a kernel, so a kernel can never hide a slow path.
+- **What a kernel may use.** Numbers, value types of C layout, `GpuSlice`, the functions it calls, loops and branches; later `Simd`, `Array`, `math` functions and shared memory through `gpu.shared<T>(n)`. Strings, lists, class references, allocation, fibers, recursion, function values and I/O are compile errors inside a kernel or any function it calls, told where they are used, so a kernel can never hide a slow path. Metal has no `f64`, so a kernel that uses it has no Metal form and runs on CUDA and the CPU.
 - **Control.** `thread`, `block` and `grid` indices, `gpu.sync()`, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, and streams for overlapping copies and kernels.
 - **Launch graphs.** `dev.capture { step(batch) }` records the kernels, copies and collectives of a block once and returns a `LaunchGraph` that `graph.replay(...)` runs again with one call, through CUDA graphs, Metal indirect command buffers or Vulkan secondary command buffers, and as a recorded sequence elsewhere. A replay may change the contents of buffers but not their shapes; a block whose shapes change is captured once per shape.
 - **Libraries.** The `gpu` package binds the vendor libraries of 27.6 and NCCL for multi-GPU collectives. Any other GPU library is bound through the C interop of [chapter 15](15-interop.md), and its device buffers are usable as `GpuSlice` directly.
@@ -177,6 +178,8 @@ fun main(): Result<Unit> {
 | Vulkan compute | Linux and Windows | Tier 1 |
 | WebGPU | `wasm32-web` | Tier 1 |
 | ROCm | Linux x64 | Tier 2 |
+
+Today the build compiles each kernel to PTX (for `sm_70` and later) through LLVM's NVPTX code generator, and to Metal Shading Language, and embeds both in the binary; `Device.cuda()` loads the CUDA driver at run time and launches the PTX, and `Device.cpu()` runs the launcher's loop. `DOVY_EMIT_KERNELS=dir` writes each kernel's LLVM IR, PTX and Metal source to `dir`. The Metal launch, the MLIR path, ROCm, Vulkan and WebGPU, and the controls above beyond `Thread` are not built yet.
 
 ### Backend-specific operations
 

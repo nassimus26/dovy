@@ -130,6 +130,9 @@ extend BodyCk {
         if tr.id == preludeTrait("Ord") and hasOrder(t) {
             return true
         }
+        if tr.id == preludeTrait("CLayout") and crosses(t) {
+            return true
+        }
         return primitiveOperator(t, tr)
     }
 
