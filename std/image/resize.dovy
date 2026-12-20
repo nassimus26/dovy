@@ -1,0 +1,96 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Resizing. Pixel centers sit at half-pixel positions, as in PIL and in
+// PyTorch's `interpolate(..., align_corners=False)`.
+
+// How a resized pixel is computed from the source.
+pub enum Filter {
+    // The source pixel whose center is nearest.
+    Nearest
+    // The four nearest source pixels, weighted by distance.
+    Bilinear
+    // The mean of the source pixels the target pixel covers, each
+    // weighted by how much of it is covered: the filter for shrinking.
+    Area
+}
+
+// `image` resized to `width` × `height` pixels.
+pub fun resize(image: Image, width: Int, height: Int, filter: Filter = Filter.Bilinear): Image {
+    require(width > 0 and height > 0, "an image is resized to at least 1 × 1, not $width × $height")
+    if width == image.width and height == image.height {
+        return image
+    }
+    let c = image.channels
+    var out: List<u8> = []
+    out.reserve(width * height * c)
+    let sx = f64(image.width) / f64(width)
+    let sy = f64(image.height) / f64(height)
+    match filter {
+        Nearest -> {
+            for y in 0..<height {
+                let yy = min(image.height - 1, Int(((f64(y) + 0.5) * sy).floor()))
+                for x in 0..<width {
+                    let xx = min(image.width - 1, Int(((f64(x) + 0.5) * sx).floor()))
+                    for k in 0..<c {
+                        out.add(image.data[(yy * image.width + xx) * c + k])
+                    }
+                }
+            }
+        }
+        Bilinear -> {
+            for y in 0..<height {
+                let (y0, y1, fy) = taps((f64(y) + 0.5) * sy - 0.5, image.height)
+                for x in 0..<width {
+                    let (x0, x1, fx) = taps((f64(x) + 0.5) * sx - 0.5, image.width)
+                    for k in 0..<c {
+                        let a = f64(image.data[(y0 * image.width + x0) * c + k])
+                        let b = f64(image.data[(y0 * image.width + x1) * c + k])
+                        let d = f64(image.data[(y1 * image.width + x0) * c + k])
+                        let e = f64(image.data[(y1 * image.width + x1) * c + k])
+                        let top = a + (b - a) * fx
+                        let bottom = d + (e - d) * fx
+                        out.add(byteOf((top + (bottom - top) * fy) / 255.0))
+                    }
+                }
+            }
+        }
+        Area -> {
+            for y in 0..<height {
+                let top = f64(y) * sy
+                let bottom = f64(y + 1) * sy
+                for x in 0..<width {
+                    let left = f64(x) * sx
+                    let right = f64(x + 1) * sx
+                    for k in 0..<c {
+                        var sum = 0.0
+                        var weight = 0.0
+                        var yy = Int(top.floor())
+                        while f64(yy) < bottom and yy < image.height {
+                            let wy = min(bottom, f64(yy + 1)) - max(top, f64(yy))
+                            var xx = Int(left.floor())
+                            while f64(xx) < right and xx < image.width {
+                                let w = wy * (min(right, f64(xx + 1)) - max(left, f64(xx)))
+                                sum += w * f64(image.data[(yy * image.width + xx) * c + k])
+                                weight += w
+                                xx += 1
+                            }
+                            yy += 1
+                        }
+                        out.add(byteOf(sum / weight / 255.0))
+                    }
+                }
+            }
+        }
+    }
+    return Image(width, height, c, out)
+}
+
+// The two source positions around `at` and the weight of the second,
+// held inside `0..<n`.
+fun taps(at: f64, n: Int): (Int, Int, f64) {
+    let p = if at < 0.0 then 0.0 else at
+    let i = min(n - 1, Int(p.floor()))
+    let j = min(n - 1, i + 1)
+    return (i, j, p - f64(i))
+}
