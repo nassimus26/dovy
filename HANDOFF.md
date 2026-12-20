@@ -1475,8 +1475,28 @@ that compares their dumps.
    `dispatchInside`). Left: the IDE side (plugins showing previews and
    the tree; a `dovy preview`/`dovy inspect` command would be the bridge),
    live reload, the performance targets.
+   Web row 35% (ui/shell-web, package `uiweb`): `host.js` (embedded,
+   served at /dovy-ui/host.js) draws frames (32-byte LE header + RGBA of
+   the box) and keeps the semantic DOM layer from JSON `dom` messages
+   (`DomDiff`: put/del ops, `order`, `focus`, `title`); page -> program
+   JSON: down/move/up/wheel/key/text/compose/resize(w,h,dpr,touch,hover)/
+   activate/focus. `domNodes(window)` maps `Window.inspect()` by role.
+   `startWeb(title, port = 0, hashFrames)` returns `WebHost` (a plain
+   class: a shared class method may not call `Listening.close`, which can
+   park); the server runs on the host's own `TaskScope`, and `stop()`
+   closes the listener, waits for `serve` to return (channel `done`),
+   then closes the scope: closing the scope while `serve` still runs
+   deadlocks (runtime cancel of nested tasks), and `_ = async {...}` is
+   awaited at the end of its block, so it cannot detach a server. In
+   tests, run a child process in `async` and keep the test fiber turning
+   (as the AT-SPI test does). web_test's browser test needs node with
+   playwright (present in the cloud image), else it skips. Left: the
+   program as WebAssembly in the page (Phase 7 targets; no wasm32
+   codegen exists yet, only target names in targets.rs), WebGPU, the
+   1.5 MB budget; the DOM layer's scroll containers as one element moved
+   by a transform (spec 30.7) are not done (every node is placed flat).
    Next in the peer's order: rest of the renderer (GPU needs hardware),
-   shells, then the web row.
+   shells, then the WebAssembly side of the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

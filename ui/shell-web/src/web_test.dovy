@@ -1,0 +1,197 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The web host: the semantic DOM layer, its changes, frame messages and
+// prerendered pages; and the real page in Chromium (Playwright, when
+// `node` and `playwright` are there), driven like a person and like a
+// screen reader.
+
+import ui.{Column, Button, TextField, Switch, Text, state, View, Window, Screen, byText}
+import os
+import json
+
+@View
+fun Counter() {
+    let n = state(0)
+    let name = state("")
+    let on = state(false)
+    Column {
+        Button("Clicked ${n.value}") {
+            n.value += 1
+        }
+        TextField(name, label = "Name")
+        Switch(on, label = "Lights")
+        Text("ready")
+    }
+}
+
+fun counterWindow(): Window {
+    let w = Window("Counter", { Counter() })
+    w.width = 400
+    w.height = 300
+    w.settle()
+    return w
+}
+
+fun nodeOf(nodes: List<DomNode>, tag: String): DomNode = nodes.find { it.tag == tag } ?? fail("no <$tag>")
+
+test "the semantic DOM layer has one element per element a person reads or uses" {
+    let w = counterWindow()
+    let nodes = domNodes(w)
+    let b = nodeOf(nodes, "button")
+    assert(b.attrs.contains("\"aria-label\":\"Clicked 0\""))
+    assert(b.focusable)
+    let field = nodeOf(nodes, "input")
+    assert(field.type == "text")
+    assert(field.attrs.contains("\"aria-label\":\"Name\""))
+    let sw = nodes.find { it.attrs.contains("\"role\":\"switch\"") } ?? fail("no switch")
+    assert(sw.attrs.contains("\"aria-checked\":\"false\""))
+    assert(nodeOf(nodes, "span").text == "ready")
+    // The button's own text is its label, not a second element.
+    assert(nodes.filter { it.text == "Clicked 0" and it.tag == "span" }.isEmpty)
+    // Each sits on its element.
+    let h = Screen(w).find(byText("Clicked 0")).first() ?? fail("no button")
+    assert(b.box == h.bounds)
+}
+
+test "the DOM layer goes to the page as changes" {
+    let w = counterWindow()
+    let d = DomDiff()
+    let first = d.next(domNodes(w), null, w.title) ?? fail("no first message")
+    assert(first.contains("\"op\":\"put\""))
+    assert(first.contains("\"order\":["))
+    assert(first.contains("\"title\":\"Counter\""))
+    assert(d.next(domNodes(w), null, w.title) == null)
+    (Screen(w).find(byText("Clicked 0")).first() ?? fail("no button")).click()
+    w.settle()
+    let next = d.next(domNodes(w), "x", w.title) ?? fail("no change sent")
+    assert(next.contains("\"aria-label\":\"Clicked 1\""))
+    assert(not next.contains("\"order\""))
+    assert(next.contains("\"focus\":\"x\""))
+    assert(next.split("\"op\":\"put\"").count == 2)
+}
+
+test "a frame message is a header and the box's pixels" {
+    let w = counterWindow()
+    let img = w.drawn(1)
+    let m = frameMessage(img, 10, 20, 30, 4, 1.5)
+    assert(m.count == 32 + 30 * 4 * 4)
+    assert(m[0] == u8(1))
+    assert(Int(m[4]) + Int(m[5]) * 256 == 400)
+    assert(Int(m[28]) == 150)
+    let px = img.rgba()
+    assert(m[32] == px[(20 * 400 + 10) * 4])
+}
+
+test "a prerendered page shows the first frame and its DOM before any script runs" {
+    let html = prerender("Counter <1>", 400, 300) { Counter() }
+    assert(html.startsWith("<!DOCTYPE html>"))
+    assert(html.contains("<title>Counter &lt;1&gt;</title>"))
+    assert(html.contains("src=\"data:image/png;base64,iVBOR"))
+    assert(html.contains("<button data-id="))
+    assert(html.contains("aria-label=\"Clicked 0\""))
+    assert(html.contains(">ready</span>"))
+    assert(html.contains("<script src=\"/dovy-ui/host.js\"></script>"))
+    assert(quoted("a\"<b") == "\"a\\\"\\u003cb\"")
+}
+
+// The page, driven in Chromium: a person's click on the button, a screen
+// reader's activation of it, the canvas's pixels against the frame the
+// program drew, typing in the field, and find-in-page text.
+const DRIVER: String = """
+const { chromium } = require('playwright');
+(async () => {
+  const url = process.argv[1];
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
+  const out = {};
+  try {
+    await page.goto(url);
+    out.prerendered = await page.evaluate(() => !!document.querySelector('.dovy-prerendered'));
+    await page.waitForFunction(() => window.dovyUi && window.dovyUi.frames > 0);
+    await page.getByRole('button', { name: 'Clicked 0' }).click();
+    await page.getByRole('button', { name: 'Clicked 1' }).waitFor({ timeout: 5000 });
+    await page.evaluate(() => document.querySelector('.dovy-dom button').click());
+    await page.getByRole('button', { name: 'Clicked 2' }).waitFor({ timeout: 5000 });
+    out.switchRole = await page.getByRole('switch', { name: 'Lights' }).count();
+    out.title = await page.title();
+    // Wait for the frames to stop, then hash the canvas.
+    let last = -1;
+    for (let i = 0; i < 50; i++) {
+      const f = await page.evaluate(() => window.dovyUi.frames);
+      if (f === last) break;
+      last = f;
+      await page.waitForTimeout(150);
+    }
+    out.hash = await page.evaluate(() => {
+      const c = document.querySelector('#dovy-ui canvas');
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let h = 0x811c9dc5;
+      for (let i = 0; i < d.length; i++) { h ^= d[i]; h = Math.imul(h, 0x01000193) >>> 0; }
+      return h >>> 0;
+    });
+    out.size = await page.evaluate(() => { const c = document.querySelector('#dovy-ui canvas'); return c.width + 'x' + c.height; });
+    await page.getByRole('textbox', { name: 'Name' }).click();
+    await page.keyboard.type('ada');
+    await page.waitForFunction(() => [...document.querySelectorAll('.dovy-dom input')].some(e => e.getAttribute('aria-valuetext') === 'ada'), null, { timeout: 5000 });
+    out.typed = true;
+    out.found = await page.evaluate(() => window.find('ready'));
+  } catch (e) {
+    out.error = String(e);
+  }
+  console.log(JSON.stringify(out));
+  await browser.close();
+})();
+"""
+
+shared class Finished(var done: Bool = false) {
+    pub fun set() {
+        done = true
+    }
+
+    pub fun get(): Bool = done
+}
+
+@Serial
+test "in Chromium the page shows the program, takes a person's input and a screen reader's" {
+    let node = os.run("node", ["-e", "require('playwright')"], timeout = 30s).ok()
+    if node == null or node.status != 0 {
+        print("node with playwright not found: browser test skipped")
+        return Ok(())
+    }
+    let host = startWeb("Counter", port = 0, hashFrames = true) { Counter() }?
+    let finished = Finished()
+    let url = "http://127.0.0.1:${host.port}/"
+    let driver = async {
+        let out = os.run("node", ["-e", DRIVER, url], timeout = 90s)
+        finished.set()
+        out
+    }
+    // The test's own fiber keeps turning while the browser drives the page.
+    var turns = 0
+    while not finished.get() and turns < 20000 {
+        sleep(5ms)
+        turns += 1
+    }
+    let run = (await driver)?
+    host.stop()
+    print(run.stdout)
+    printError(run.stderr)
+    let out = json.parse(run.stdout.trim()).ok() ?? fail("no result")
+    assert(out.get("error") == null)
+    assert(out.get("prerendered") == json.JsonValue.Bool(true))
+    assert(out.get("switchRole") == json.JsonValue.Integer(1))
+    assert(out.get("title") == json.JsonValue.Str("Counter"))
+    assert(out.get("size") == json.JsonValue.Str("400x300"))
+    assert(out.get("typed") == json.JsonValue.Bool(true))
+    assert(out.get("found") == json.JsonValue.Bool(true))
+    assert(host.tabs == 1)
+    assert(host.lastDevice == "400x300 mouse")
+    // The canvas holds exactly the pixels of a frame the program drew.
+    assert(out.get("hash") != null)
+    let hash = match out.get("hash") {
+        json.JsonValue.Integer(h) -> h
+        else -> -1
+    }
+    assert(host.sentHash(hash))
+}
