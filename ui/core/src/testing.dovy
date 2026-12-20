@@ -116,6 +116,13 @@ pub class Screen(pub window: Window) : Expectable {
         idle()
     }
 
+    /// Gives the window device facts, its size included (30.4): a phone
+    /// under touch with a notch, a tablet with the keyboard up.
+    pub fun setDevice(d: Device) {
+        window.setDevice(d)
+        idle()
+    }
+
     /// How many times the component named `name` ran (30.2).
     pub fun reruns(name: String): Int = window.runs(name)
 

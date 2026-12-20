@@ -1,0 +1,67 @@
+// Device facts as state (30.4): read through `device()`, changed by the
+// shell or the test, rerunning only what reads them.
+@View
+fun Facts() {
+    let d = device()
+    Text("${d.orientation} ${d.pointer} ${Int(d.width)}x${Int(d.height)}")
+}
+
+@View
+fun Plain() {
+    Text("plain")
+}
+
+@View
+fun Both() {
+    Column {
+        Facts()
+        Plain()
+    }
+}
+
+// The box of the one element `q` finds.
+fun boxOf(q: Query): Rect = (q.first() ?? fail("nothing found")).bounds
+
+test "the device facts are state read where they are used" {
+    let screen = render { Both() }
+    expect(screen.get("Landscape Mouse 800x600")).toFindOne()
+    let plain = screen.reruns("Plain")
+    let facts = screen.reruns("Facts")
+    screen.resize(400, 700)
+    expect(screen.get("Portrait Mouse 400x700")).toFindOne()
+    assert(screen.reruns("Facts") == facts + 1)
+    assert(screen.reruns("Plain") == plain)
+    screen.setDevice(Device(400, 700, pointer = PointerKind.Touch, hover = false))
+    expect(screen.get("Portrait Touch 400x700")).toFindOne()
+    assert(screen.reruns("Plain") == plain)
+}
+
+test "touch makes tap targets 48 dp" {
+    let screen = render {
+        let agreed = state(false)
+        Column {
+            Button("Go") {}
+            Checkbox(agreed, label = "Agree")
+        }
+    }
+    assert(boxOf(screen.get("Go")).h == f32(36))
+    screen.setDevice(Device(800, 600, pointer = PointerKind.Touch))
+    assert(boxOf(screen.get("Go")).h == f32(48))
+    assert(boxOf(screen.get("Go")).w >= f32(48))
+    assert(boxOf(screen.get("Agree")).h == f32(48))
+    expect(screen).toPassAudit()
+}
+
+test "the content keeps clear of the safe area and the keyboard" {
+    let screen = render {
+        Column(modifier = Modifier.fill()) {
+            Text("top")
+            Spacer()
+            Text("bottom")
+        }
+    }
+    screen.setDevice(Device(400, 800, safeArea = Insets(top = 44, bottom = 34), keyboard = 300))
+    assert(boxOf(screen.get("top")).y == f32(44))
+    let bottom = boxOf(screen.get("bottom"))
+    assert(bottom.y + bottom.h == f32(800 - 34 - 300))
+}

@@ -101,6 +101,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var ambients: Map<String, any Slot> = [:]
     // The theme, an ambient every component can read (30.5).
     internal let themeState: State<Theme> = State<Theme>(Theme.light, tracker, { a, b -> a == b })
+    // The device facts (30.4, device.dovy), an ambient too; its size
+    // follows `width` and `height` at the start of each frame.
+    internal let deviceState: State<Device> = State<Device>(Device(), tracker, { a, b -> a == b })
     internal var retainable: Set<u64> = []
     // Sparse side tables, present only for the elements that need them.
     internal var mods: Map<u32, Mods> = [:]
@@ -130,6 +133,29 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // each opened; and where focus goes back to when one closes.
     internal var trapOpeners: Map<u32, u64> = [:]
     internal var restoreTo: u64 = 0
+
+    /// The device facts the window was last given (30.4).
+    pub get deviceFacts: Device = deviceState.peek().sized(width, height)
+
+    /// Gives the window the platform's device facts, its size included: the
+    /// components that read them run again.
+    pub fun setDevice(d: Device) {
+        width = d.width
+        height = d.height
+        deviceState.value = d
+        needsLayout = true
+    }
+
+    // The size set on `width` and `height` into the device facts.
+    internal fun syncDevice() {
+        let d = deviceState.peek()
+        if d.width != width or d.height != height {
+            deviceState.value = d.sized(width, height)
+        }
+    }
+
+    // The smallest tap target under the current pointer (30.4).
+    internal fun minTarget(): f32 = deviceState.peek().minTarget
 
     // ---- scopes ----
 
@@ -794,6 +820,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         sc.body = content
         sc.parentEl = root
         sc.ambients[ambientName<Theme>()] = themeState
+        sc.ambients[ambientName<Device>()] = deviceState
         markDirty(rootScope)
     }
 
@@ -811,6 +838,7 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal fun frameInside() {
         start()
         frames += 1
+        syncDevice()
         // Events.
         let q = queue
         queue = []
