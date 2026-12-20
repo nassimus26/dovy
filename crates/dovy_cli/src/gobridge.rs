@@ -281,6 +281,9 @@ pub fn go_command() -> Result<PathBuf, String> {
 
 /// Go's names for the target's system and architecture.
 fn go_target(triple: &str) -> Result<(&'static str, &'static str), String> {
+    if triple.contains("musl") {
+        return Err(format!("Go code cannot run in a program for `{triple}`: Go's C archive starts by reading argc and argv, which musl does not pass to initializers (chapter 15.11); build for the glibc target instead"));
+    }
     let os = if triple.contains("apple-darwin") {
         "darwin"
     } else if triple.contains("apple-ios") {
