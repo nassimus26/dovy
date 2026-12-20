@@ -73,26 +73,51 @@ pub value ScriptApi(
     pub fun encode<T>(x: T, type: String): ScriptValue = encodeFor(self, x, type)
 
     // The declarations file of this API for script writers and editors
-    // (31.7): its functions and types, as a script sees them.
+    // (31.7), Dovy that `dovy check` reads through a folder's
+    // `script.toml`: its records and enums, and the API as a trait of the
+    // name scripts import, one method per function.
     pub fun declarations(): String {
         let sb = StringBuilder()
-        sb.append("// The `$name` API, version $version, for scripts (chapter 31).\n")
+        sb.append("// The `$name` API, version $version, for scripts (chapter 31.7).\n")
         sb.append("// script: $name $version\n\n")
         for (_, t) in types {
             if t.isEnum {
                 sb.append("pub enum ${t.name} { ${t.cases.map { it.show() }.join(", ")} }\n")
             } else {
-                sb.append("pub value ${t.name}(${t.fields.join(", ")})\n")
+                sb.append("pub value ${t.name}(${t.fields.map { "pub $it" }.join(", ")})\n")
             }
         }
         if not types.isEmpty {
             sb.append("\n")
         }
+        sb.append("pub trait $name {\n")
         for (_, f) in functions {
             let r = if f.result == "Unit" or f.result == "" { "" } else { ": ${f.result}" }
-            sb.append("pub fun ${f.name}(${f.params.join(", ")})$r\n")
+            sb.append("    fun ${f.name}(${f.params.join(", ")})$r\n")
         }
+        sb.append("}\n")
         return sb.build()
+    }
+
+    // Writes `declarations()` to `<name>-v<version>.dovyi` in `dir`, with a
+    // `script.toml` naming it and the packages of `allow` when the folder
+    // has none: the path of the file written.
+    pub fun writeDovyi(dir: String, allow: Allow = Allow()): Result<String, String> {
+        let file = "$name-v$version.dovyi"
+        let path = fs.join(dir, file)
+        match fs.writeText(path, declarations()) {
+            Ok(_) -> {}
+            Err(e) -> return Err(e.message)
+        }
+        let manifest = fs.join(dir, "script.toml")
+        if not fs.exists(manifest) {
+            let packages = allow.packages.map { "\"$it\"" }.join(", ")
+            match fs.writeText(manifest, "[script]\napi = \"$file\"\nallow = [$packages]\n") {
+                Ok(_) -> {}
+                Err(e) -> return Err(e.message)
+            }
+        }
+        return Ok(path)
     }
 }
 
@@ -163,6 +188,11 @@ pub value Script(
     // The engine that runs it: `Engine.Compact` or `Engine.Full`.
     pub get engine: Engine = if full != null then Engine.Full else Engine.Compact
 
+    // The function `name`, its signature checked against `F`, a function
+    // type such as `(Deal) -> Unit`: `Err` when the script has no such
+    // function or its parameters or result differ (31.4).
+    pub fun function<F>(name: String): Result<TypedFunction, ScriptError> = typedFunction(self, name, F.name)
+
     // Calls the script's function `name`.
     pub fun call(
         name: String,
@@ -201,6 +231,10 @@ pub value Script(
         }
         return it.runMain(inputs)
     }
+
+    // Whether a call of `name` runs in the host's process (31.10): the
+    // full engine's in-process interpreter covers it.
+    pub fun runsInProcess(name: String): Bool = full?.fast?.entries?.containsKey(name) ?? false
 
     // Whether the script declares the function `name`.
     pub fun has(name: String): Bool {
@@ -248,6 +282,13 @@ pub value ScriptHost(
     // The `dovy` command of the full engine; "" for `DOVY_SCRIPT_WORKER`,
     // else `dovy` from the `PATH`.
     pub dovy: String = "",
+    // A folder the full engine keeps checked scripts in between runs, so
+    // a script loaded again by a later run skips the check; "" for none.
+    pub diskCache: String = "",
+    // Whether the full engine runs in the host's process the functions
+    // its in-process interpreter covers (`Int` and `Bool` arithmetic,
+    // branches and calls), instead of in the worker.
+    pub inProcess: Bool = true,
     // What makes the requests of scripts granted the network.
     pub fetcher: Fetcher? = null,
     internal store: ScriptStore = ScriptStore(),
@@ -275,6 +316,15 @@ pub value ScriptHost(
         }
         return HostConfig(all, types, allow, limits, root)
     }
+
+    // Loads the script at `path` as an implementation of `I`, written
+    // `any Trait` for a `@PluginInterface` trait: `Err` when a method of the
+    // trait has no function of its name and signature in the script. A
+    // failure of the script inside a method fails the method (31.4).
+    pub fun loadAs<I>(path: String): Result<I, ScriptError> = scriptAs<I>(load(path))
+
+    // `loadAs` for a script given as text.
+    pub fun compileAs<I>(name: String, source: String): Result<I, ScriptError> = scriptAs<I>(compile(name, source))
 
     // Loads and checks the script at `path`.
     pub fun load(path: String): Result<Script, ScriptError> {

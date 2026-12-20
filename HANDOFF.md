@@ -1929,10 +1929,46 @@ that compares their dumps.
    script_full (memory/tasks cases). Roadmap: Scripts 52% -> 60% (Phase 7
    stays 21%); site/index.html not touched: on the next deploy 7.1's
    scripting figure can move up and its `@ScriptApi` / network steps say done.
-   Left: `function<F>`, `load<I>`, traits as handles and `@Adapts`, `.dovyi`
-   files, seccomp/sandbox confinement of the worker, the Dovy-written front
-   end + fast MIR interpreter in-process (the real stage 2), disk cache,
-   editor support, `dovy build --script`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   Stage 2, third part (20 Dec, same branch): DONE and on main.
+   `Script.function<F>(name)` (std/script/typed.dovy: `TypedFunction` with
+   call0..call4, signature from `F.name`); `@PluginInterface` traits: both
+   compilers write `@ScriptAdapter class <Trait>FromScript(source)` (same
+   scriptapi files, `script_generated`/`scriptGenerated`, text checked
+   identical), `host.loadAs<I>`/`compileAs<I>` (`load<I>` can't be a
+   type-overload). `.dovyi`: `ScriptApi.declarations()` is valid Dovy,
+   `host.writeDovyi(dir, allow)` writes it plus script.toml; `dovy check
+   DIR` with a script.toml checks every script through a quiet worker child
+   (script_worker.rs `check_folder`; test crates/dovy_cli/tests/script_check.rs).
+   Confinement: crates/dovy_cli/src/confine.rs (seccomp + Landlock ABI 1
+   on Linux, `sandbox_init` profile on macOS, untested there; libc dep);
+   diagnostics read from a stderr file instead of spawning `dovy check`;
+   `DOVY_SCRIPT_UNCONFINED` for debugging; op `confinement` for the test.
+   Disk cache: dovy_mir types derive serde, `Program::to_bytes/from_bytes`
+   (postcard); `ScriptHost(diskCache = dir)` -> `dovy script-worker --cache
+   DIR` (Landlock write grant); key = FNV-1a of build identity (version +
+   exe size + mtime), name, source, api, apis, allow; 150 ms -> 5 ms.
+   In-process interpreter (first piece of the real stage 2):
+   crates/dovy_cli/src/script_fast.rs turns host-callable functions whose
+   MIR is only Int/Bool locals, Bin/Neg on 64-bit signed ints (And/Or/Xor/
+   comparisons on I8 too), Goto/Branch/Return/Trap and Func calls into a
+   register code sent as `"fast"` in the compile reply; std/script/fast.dovy
+   runs it in the host (flat code/meta lists, one `inout` register list for
+   all frames; a struct copy or a local `let code = p.code` per call cost
+   20-40% on calls, measured). `ScriptHost(inProcess = true)` default,
+   `script.runsInProcess(name)`. Bench (bench/script, `fast` column):
+   loop 1.0x, while 0.7x, calls 1.5x CPython 3.13. Tests run/script_typed,
+   script_plugin, script_cache, script_fast (each call both ways). Traits as
+   handles: blocked on the language (`any Trait` is not shareable; `shared
+   trait` is "not compiled yet"), noted in spec 31.3. Roadmap: Scripts 60%
+   -> 70% (Phase 7 figure not recomputed, stays 21%); site/index.html not
+   touched.
+   Left, in order: the in-process interpreter for the rest of the MIR
+   (f64 first, then strings/lists/maps/records as runtime values, then host
+   calls), so lists/maps stop going to the worker; then the Dovy-written
+   front end in the host (load under 20 ms with no worker; the compiler in
+   `compiler/` would have to be linkable as a package); traits as handles
+   once `shared trait` exists, `@Adapts`, editor support for script
+   folders, `dovy build --script`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
    and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
    `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython

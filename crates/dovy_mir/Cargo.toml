@@ -11,6 +11,9 @@ rust-version.workspace = true
 
 [dependencies]
 dovy_hir.workspace = true
+# A lowered program saved and read back, for the script worker's disk cache.
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", features = ["use-std"] }
 
 [dev-dependencies]
 dovy_syntax.workspace = true
