@@ -1177,6 +1177,16 @@ impl<'p> Machine<'p> {
                     // split work by (their results do not depend on it):
                     // the interpreter runs one carrier.
                     Callee::Foreign(id) if self.p.foreigns[id.0 as usize].symbol == "dovy_rt_worker_count" => Some(1),
+                    // The kernel of a `@Fused` function (27.6) is not
+                    // linked here: the function runs its loop.
+                    Callee::Foreign(id)
+                        if {
+                            let s = &self.p.foreigns[id.0 as usize].symbol;
+                            s.starts_with("dovy_fused_") && s.ends_with("_ready")
+                        } =>
+                    {
+                        Some(0)
+                    }
                     Callee::Foreign(id) => {
                         let c = &self.p.foreigns[id.0 as usize];
                         let float = |t: MTy| matches!(t, MTy::F64 | MTy::F32);

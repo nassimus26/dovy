@@ -751,6 +751,19 @@ Customer: id name
 
 Annotations such as `@Data`, `@Builder` and your own `annotation` declarations attach information that compile-time code reads.
 
+Your own annotations can act, with the same power as the standard library's `@Timed`, `@Repository` or `@Builder`: an annotation's `apply` runs in the compiler on the declaration it is written on, checks it, visits its fields, methods and function bodies, wraps functions, implements traits, and generates new methods, nested types or resource files beside it. Nothing is registered: users import the annotation like any declaration. (`apply` with checks, registries and wrapping works today; visitors, generated members, `finish` over every use, `assertCompileError` and `dovy expand` are planned: [spec 13.9](../spec/13-annotations-and-comptime.md#139-writing-your-own-annotations).)
+
+```kotlin
+annotation Entity(table: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        comptime for f in target.fields {
+            if f.annotation<Id>() != null && f.type.isNullable { f.error("an @Id field cannot be nullable") }
+        }
+        target.addStaticMethod(quote { pub fun tableName(): String = $table })
+    }
+}
+```
+
 ## Memory
 
 There is no garbage collector to pause the program, and no borrow checker. Values are reference counted, the compiler removes most of the counting, and a cycle collector reclaims cycles. `weak var` breaks a cycle by design. The [memory model](02-memory-model.md) explains the details.

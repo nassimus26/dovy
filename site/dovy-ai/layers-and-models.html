@@ -81,6 +81,8 @@
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="tensors.html">Tensors</a></li>
+<li><a href="derivatives-and-gradients.html">Derivatives and gradients</a></li>
+<li><a href="gradients-explained.html">What is differentiation?</a></li>
 <li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
 <li><a href="layers-and-models.html" aria-current="page">Layers and models</a></li>
 </ul>
@@ -118,18 +120,36 @@
 <tr><th>Layer</th><th>Input shape</th><th>Notes</th></tr>
 <tr><td><code>Linear(inputs, outputs, seed)</code></td><td><code>[..., inputs]</code></td><td>Weight <code>[outputs, inputs]</code> as in PyTorch, He initialisation</td></tr>
 <tr><td><code>Conv2d(channels, filters, kernel, stride, padding, seed)</code></td><td><code>[batch, channels, height, width]</code></td><td>im2col onto the matrix product</td></tr>
-<tr><td><code>BatchNorm2d(channels)</code></td><td><code>[batch, channels, h, w]</code></td><td>Running statistics kept as buffers</td></tr>
+<tr><td><code>Conv1d(channels, filters, kernel, stride, padding, seed)</code></td><td><code>[batch, channels, length]</code></td><td></td></tr>
+<tr><td><code>ConvTranspose2d(channels, filters, kernel, stride, padding, seed)</code></td><td><code>[batch, channels, height, width]</code></td><td>Upsampling convolution</td></tr>
+<tr><td><code>BatchNorm2d(channels)</code></td><td><code>[batch, channels, h, w]</code></td><td>Running statistics kept as buffers; <code>SyncBatchNorm2d</code> shares them across data-parallel replicas</td></tr>
+<tr><td><code>GroupNorm(groups, channels)</code></td><td><code>[batch, channels, ...]</code></td><td></td></tr>
+<tr><td><code>PixelShuffle(factor)</code></td><td><code>[batch, channels, h, w]</code></td><td></td></tr>
 <tr><td><code>MaxPool2d</code>, <code>AvgPool2d</code>, <code>GlobalAvgPool</code>, <code>Flatten</code></td><td><code>[batch, channels, h, w]</code></td><td></td></tr>
 <tr><td><code>LayerNorm(size)</code></td><td><code>[..., size]</code></td><td></td></tr>
 <tr><td><code>Embedding(count, size, seed)</code></td><td>indices</td><td></td></tr>
 <tr><td><code>PositionalEmbedding(positions, size, seed)</code></td><td><code>[batch, positions, size]</code></td><td></td></tr>
 <tr><td><code>MultiHeadAttention(size, heads, causal, seed)</code></td><td><code>[batch, positions, size]</code></td><td>Batch first, separate query, key and value projections; causal by default</td></tr>
 <tr><td><code>Dropout(rate, seed)</code></td><td>any</td><td>Off after <code>train(false)</code></td></tr>
-<tr><td><code>ReLU</code>, <code>Tanh</code>, <code>GELU</code>, <code>Sigmoid</code></td><td>any</td><td></td></tr>
+<tr><td><code>ReLU</code>, <code>Tanh</code>, <code>GELU</code>, <code>SiLU</code>, <code>Sigmoid</code></td><td>any</td><td></td></tr>
 <tr><td><code>Residual(layer)</code></td><td>any</td><td>Adds its input to the layer's output</td></tr>
 <tr><td><code>Sequential([...])</code></td><td>Chains layers</td></tr>
+<tr><td><code>GRU(inputs, hidden, layers, seed)</code>, <code>LSTM(...)</code></td><td><code>[batch, positions, inputs]</code></td><td>Batch first, PyTorch's gate order; <code>GRUCell</code> and <code>LSTMCell</code> for one step</td></tr>
+<tr><td><code>TransformerEncoderLayer</code>, <code>TransformerDecoderLayer</code></td><td><code>[batch, positions, size]</code></td><td>As in PyTorch</td></tr>
+<tr><td><code>ColumnLinear</code>, <code>RowLinear</code>, <code>ShardedAttention</code></td><td>Tensor and sequence parallel versions, for training across GPUs and machines</td></tr>
 </table></div>
 <p>Every layer implements the <code>Layer</code> trait: <code>forward</code>, <code>backward</code>, <code>named</code> (its parameters under PyTorch's names), <code>buffers</code>, <code>parameters</code> and <code>train(on)</code>; layers with matrix products also take <code>autocast(precision)</code>.</p>
+<h3 id="coming-next-the-rest-of-pytorchs-layers">Coming next: the rest of PyTorch's layers</h3>
+<p>The list above is not yet PyTorch's breadth. The next step (spec <a href="../spec/14-numerics-and-ai.html#1410-the-layer-library-pytorchs-breadth">14.10</a>) adds, under PyTorch's names: <code>Conv3d</code>, dilated, grouped and depthwise convolutions, <code>Upsample</code> and <code>interpolate</code>, adaptive pooling, <code>BatchNorm1d</code>, <code>InstanceNorm</code>, <code>RMSNorm</code>, the remaining activations (<code>LeakyReLU</code>, <code>ELU</code>, <code>Mish</code>, <code>Softplus</code>, <code>Softmax</code>, <code>SwiGLU</code> and others), a fused <code>scaledDotProductAttention</code> with grouped-query attention, rotary positions and a key-value cache, mixture of experts, <code>RNN</code> and packed sequences, <code>EmbeddingBag</code>, the remaining losses (<code>l1</code>, <code>smoothL1</code>, <code>nll</code>, <code>kl</code>, <code>ctc</code>, the margin losses, focal and dice), <code>AdamW</code>, <code>RMSprop</code>, <code>Lion</code>, <code>LAMB</code>, <code>LBFGS</code> and the others, rate schedules (<code>OneCycleLR</code>, <code>ReduceLROnPlateau</code>, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.</p>
+<h2 id="running-on-every-device-and-using-what-one-device-does-best">Running on every device, and using what one device does best</h2>
+<p>Every layer runs on the CPU, CUDA, ROCm, Metal, Vulkan and WebGPU from the same code. Where a platform has a faster implementation (cuDNN and FlashAttention-style kernels on NVIDIA, MPSGraph on Apple, MIOpen on AMD) the layer uses it automatically. Your own code can also use one platform's features directly (planned, spec 27.7, *Backend-specific operations*):</p>
+<ul>
+<li><code>gpu.cuda</code>, <code>gpu.rocm</code>, <code>gpu.metal</code>, <code>gpu.vulkan</code> expose what only that backend has: tensor-core instructions, TMA, cuBLASLt epilogues, NCCL; <code>simdgroup_matrix</code>, MPSGraph and the Neural Engine; cooperative matrices.</li>
+<li><code>dev.has(Feature.Fp8)</code>, <code>dev.cuda?.computeCapability</code> tell what the device supports.</li>
+<li><code>@Kernel(variantOf = matmul, on = Cuda, minCapability = sm_90)</code> gives a kernel a faster version for one platform; the portable one runs everywhere else, and tests compare them.</li>
+<li><code>@Op</code> declares your own tensor operation with its derivative and one implementation per backend, as <code>torch.library</code> and CUDA extensions do, with no C++.</li>
+<li>Existing <code>.cubin</code>, <code>.ptx</code> and <code>.metallib</code> files, and CUDA C++ or Metal sources, load and build from <code>dovy.toml</code>.</li>
+</ul>
 <h2 id="losses">Losses</h2>
 <p><code>mse</code>, <code>crossEntropy</code> (on logits, with class indices) and <code>binaryCrossEntropy</code> (from logits, stable for large ones) return a <code>Loss</code> with its <code>value</code> and <code>grad</code>, the gradient of the prediction, which <code>model.backward(loss.grad)</code> sends back through the model. The <code>@Differentiable</code> forms are <code>mseLoss</code> and <code>crossEntropyLoss</code> (<a href="automatic-differentiation.html">Automatic differentiation</a>).</p>
 <h2 id="optimizers">Optimizers</h2>
@@ -156,6 +176,7 @@
 <p>On this page</p>
 <ul>
 <li><a href="#layers">Layers</a></li>
+<li><a href="#running-on-every-device-and-using-what-one-device-does-best">Running on every device, and using what one device does best</a></li>
 <li><a href="#losses">Losses</a></li>
 <li><a href="#optimizers">Optimizers</a></li>
 <li><a href="#checkpoints">Checkpoints</a></li>

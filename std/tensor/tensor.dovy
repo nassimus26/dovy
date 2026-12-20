@@ -205,6 +205,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // Checked without building the row-major steps: every tensor
     // operation asks, so it must not allocate.
     pub get isContiguous: Bool = isRowMajor(dims, steps)
+    // The buffer the elements are read from and where this tensor starts
+    // in it: what a compiled kernel reads (27.6), on contiguous tensors.
+    pub get storage: List<T> = data
+    pub get storageStart: Int = start
 
     // The element at `index`, one number per dimension.
     pub fun at(index: List<Int>): T = data[offset(index)]

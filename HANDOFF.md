@@ -1475,8 +1475,35 @@ that compares their dumps.
    `dispatchInside`). Left: the IDE side (plugins showing previews and
    the tree; a `dovy preview`/`dovy inspect` command would be the bridge),
    live reload, the performance targets.
+   Web row 35% (ui/shell-web, package `uiweb`): `host.js` (embedded,
+   served at /dovy-ui/host.js) draws frames (32-byte LE header + RGBA of
+   the box) and keeps the semantic DOM layer from JSON `dom` messages
+   (`DomDiff`: put/del ops, `order`, `focus`, `title`); page -> program
+   JSON: down/move/up/wheel/key/text/compose/resize(w,h,dpr,touch,hover)/
+   activate/focus. `domNodes(window)` maps `Window.inspect()` by role.
+   `startWeb(title, port = 0, hashFrames)` returns `WebHost` (a plain
+   class: a shared class method may not call `Listening.close`, which can
+   park); the server runs on the host's own `TaskScope`, and `stop()`
+   closes the listener, waits for `serve` to return (channel `done`),
+   then closes the scope: closing the scope while `serve` still runs
+   deadlocks (runtime cancel of nested tasks), and `_ = async {...}` is
+   awaited at the end of its block, so it cannot detach a server. In
+   tests, run a child process in `async` and keep the test fiber turning
+   (as the AT-SPI test does). web_test's browser test needs node with
+   playwright (present in the cloud image), else it skips. Left: the
+   program as WebAssembly in the page (Phase 7 targets; no wasm32
+   codegen exists yet, only target names in targets.rs), WebGPU, the
+   1.5 MB budget; the DOM layer's scroll containers as one element moved
+   by a transform (spec 30.7) are not done (every node is placed flat).
+   Renderer 52%: frame pacing (ui/core/src/pacing.dovy `FramePacer`,
+   `Window.moving`); the shells' `pump()` now runs tick + present only
+   when the pacer's slot is due, so a test must wait for the frame
+   (`until(app) { ... }`) rather than assume the pump that took the input
+   drew it; `AppWindow.runFor(d)` runs the paced loop for a while. The
+   runtime has no wait on a file descriptor, so input is still polled
+   (4 ms steps).
    Next in the peer's order: rest of the renderer (GPU needs hardware),
-   shells, then the web row.
+   shells, then the WebAssembly side of the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -2298,6 +2325,31 @@ that compares their dumps.
    row in parts (mlir-18-tools from apt matches clang 18), then the
    PyTorch benchmark row. Release object cache and progressive JPEG are
    dropped for now.
+   G28 done (`run/autodiff_trig`). MLIR row, part 1 (30%): `@Fused`
+   functions (tensors of one shape and scalars, element by element) are
+   read as a graph by `crates/dovy_hir/src/fused.rs` =
+   `compiler/src/hir/fused.dovy`, which writes the `dovy.tensor` text and
+   one `linalg.generic` per function and rewrites the body to call
+   `@Foreign("dovy_fused_<name>_<fnv32>_kernel")` when `..._ready()` is 1,
+   else a loop in Dovy (same bytes; the interpreter answers 0 to
+   `_ready`). Bodies are replaced by `= __fK(...)` padded to their length
+   so diagnostics keep their offsets. `crates/dovy_cli/src/fused.rs` =
+   `compiler/src/driver/fused.dovy` runs mlir-opt, mlir-translate and
+   clang (found through `DOVY_MLIR`, the toolchain or beside clang; a C
+   stub answering 0 otherwise, when cross-compiling or with
+   `DOVY_NO_MLIR`). LLVM 18's math-to-libm refuses the whole math
+   dialect, so kernels call libm by `func.call` and use `llvm.intr.fabs`
+   and `sqrt`. Measured: axpy-like bodies 4.4x faster than plain tensor
+   ops, but `tanh` 6x slower (libm per element against Dovy's vector
+   polynomials). Next parts: vector math in kernels, fusion without the
+   annotation, the `dovy.kernel` dialect, linear algebra through MLIR.
+   PyTorch benchmark: torch installs from PyPI into a venv
+   (download.pytorch.org is refused by the proxy). With PyTorch's default
+   initialization in the Dovy programs, the MLP and CNN reach PyTorch's
+   accuracy; the transformer loaded with PyTorch's own initial weights
+   gives PyTorch's losses to 6 digits for 20 steps and its final 0.873,
+   and over seeds both span about 0.80 to 0.87 (PyTorch's seed 1 is a
+   lucky draw).
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
@@ -2487,6 +2539,25 @@ that compares their dumps.
   `DOVY_BLESS=1 cargo test -p dovy_cli --test tutorials`.
 
 ## Releases and packages
+
+State on 2026-12-20 19:30 UTC: **the package registry is live.** Index
+`github.com/nassimus26/dovy-index` (public, from `registry/index-template`;
+its `check` and `pages` workflows pass; search page
+https://nassimus26.github.io/dovy-index/). It is the compiled-in default from
+main 56dd6c51 on (`DEFAULT_INDEX` in crates/dovy_pkg/src/registry.rs and
+compiler/src/driver/registry.dovy); a `dovy-lang` organization can take it
+over later by transfer (GitHub redirects). First entries, all 0.1.0, tagged
+`<dir>/v0.1.0` on 56dd6c51 of this repo: ui, postgres, mysql, sqlite, mongo,
+migrate, kafka, xgboost, lightgbm, onnxruntime, keystore_java (`dovycache`
+waits: path dependency on dovylua). To publish a new version of one: bump its
+`dovy.toml`, merge, tag `<dir>/vX.Y.Z`, push the tag, then from its folder
+`dovy publish --index <clone of dovy-index>`, `python3 tools/index.py check`,
+commit and push the index. Checked from an empty project: `dovy search`,
+`dovy add migrate` and `dovy add postgres` resolve and lock; building needs a
+toolchain from main (std/sql members added after 0.3.0). **Version 0.4.0 is
+bumped on main (96c700ac); `gh release create v0.4.0` was refused by the
+Mac's auto mode and is left to the owner**; notes as in the release flow
+below. After it: dispatch bump.yml and publish.yml as for 0.3.0.
 
 State on 2026-12-18 15:00 UTC: **v0.3.0** created (target 16dd099a, from the
 Mac). Its first release.yml run failed in both `musl` jobs: the smoke test ran

@@ -6,6 +6,8 @@
 [package]
 name = "sqlite"
 version = "0.1.0"
+description = "SQLite driver for std/sql, over the system libsqlite3"
+keywords = ["database", "sqlite", "sql", "driver"]
 license = "MIT OR Apache-2.0"
 
 [c-dependencies]

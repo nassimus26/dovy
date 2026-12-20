@@ -1070,7 +1070,7 @@ Each annotation is also a function in the `resilience`, `cache` and `schedule` m
 
 - Each package logs under its own name. Levels are set by `DOVY_LOG`, such as `DOVY_LOG=info,orders=debug`, or in configuration, and can be changed at run time through the diagnostics endpoint ([chapter 20](20-debugging.md)).
 - The message parameter of the logging functions is `lazy` ([chapter 3](03-bindings-and-functions.md#lazy-parameters)), so `log.debug("state: ${expensive()}")` costs nothing when debug logging is off.
-- `Server(metrics = true)` serves metrics at `/metrics` in the Prometheus format. Traces and metrics export through OpenTelemetry.
+- `Server(metrics = true)` serves metrics at `/metrics` in the Prometheus format, the runtime's own metrics (memory, cycle collector, fibers, scheduler, process) included ([20.10](20-debugging.md#2010-runtime-metrics-and-monitoring)). Traces and metrics export through OpenTelemetry.
 
 **Status:** the `log`, `metrics` and `trace` packages are written in Dovy under `std/` (`run/observability.dovy`): loggers with levels from `DOVY_LOG`, fields, lazy messages and text or JSON lines; counters, gauges and histograms rendered in the Prometheus format, with `timed` and `counted`; spans with fields, children and `traceparent`, a span opened inside another, in the same fiber or a task started there, being its child; fields added to every record logged inside `log.withFields`, in that fiber and its tasks; and `@Timed`, `@Counted` and `@Traced` (with `fields`, never recording a `@Hidden` parameter) on free functions and methods (`run/wrapping.dovy`, `run/wrapping_methods.dovy`). Not yet: the diagnostics endpoint, `Server(metrics = true)` and OpenTelemetry export.
 

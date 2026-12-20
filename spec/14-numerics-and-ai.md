@@ -231,9 +231,37 @@ Each layer writes its own backward pass until compiled derivatives (27.8) replac
 
 `forward` and `backward` keep only a layer's last call. `layer.apply(x)` gives the output with that call's own pullback (`(y, back)`, `back(dy)` is `dx` and adds the parameters' gradients), so a layer can be applied several times before any call is run back, in any order: a step of a recurrence, an encoder shared by two inputs. `Tape` chains calls whose inputs are the previous outputs: `tape.apply(layer, x)`, `tape.record(pullback)` for any other step, `tape.addGrad(step, g)` for a loss on an intermediate output, then `tape.backward(dy)`. The package's layers keep exactly what their call needs; a layer of yours without its own `apply` runs `forward` on the call's input again before `backward`, exact when `forward` is deterministic (`run/ml_pullbacks.dovy`).
 
-Not yet: half-precision storage of activations, and fast convolution and attention kernels.
+Not yet: half-precision storage of activations, fast convolution and attention kernels, and the rest of PyTorch's layers (14.10).
 
 PyTorch and other frameworks remain usable through 14.6, for existing models and checkpoints; they are not required to train or serve a model.
+
+## 14.10 The layer library: PyTorch's breadth
+
+`ml` aims at the breadth of `torch.nn`, `torch.nn.functional` and `torch.optim`, under PyTorch's names and argument order, so a PyTorch model ports layer by layer and its checkpoint loads under the same parameter names. Each layer is ordinary Dovy over `Tensor<T>`: it runs on every device (CPU, CUDA, ROCm, Metal, Vulkan, WebGPU) through the portable kernels, and takes the vendor's fastest implementation where one exists (27.7, *Backend-specific operations*), with the same results within the tolerance of the precision.
+
+**Has today.** `Linear`, `Conv1d`, `Conv2d`, `ConvTranspose2d`, `BatchNorm2d`, `SyncBatchNorm2d`, `LayerNorm`, `GroupNorm`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool`, `Flatten`, `PixelShuffle`, `Embedding`, `PositionalEmbedding`, `MultiHeadAttention`, `TransformerEncoderLayer`, `TransformerDecoderLayer`, `GRU`, `LSTM`, `GRUCell`, `LSTMCell`, `Dropout`, `ReLU`, `Tanh`, `GELU`, `SiLU`, `Sigmoid`, `Residual`, `Sequential`; tensor and sequence parallel layers (`ColumnLinear`, `RowLinear`, `ShardedAttention`); losses `mse`, `crossEntropy`, `binaryCrossEntropy`, `huber`; `SGD`, `Adam` (AdamW with `weightDecay`), `clipGradients`, `cosineRate`.
+
+**To add, by family.**
+
+| Family | Layers and functions |
+|---|---|
+| Convolution | `Conv3d`, `ConvTranspose1d`, `ConvTranspose3d`, `dilation`, `groups` (depthwise), `padding = "same"`, padding modes (`reflect`, `replicate`, `circular`), `Unfold`, `Fold` |
+| Pooling and resizing | `MaxPool1d/3d`, `AvgPool1d/3d`, `AdaptiveAvgPool1d/2d/3d`, `AdaptiveMaxPool2d`, `LPPool2d`, `MaxUnpool2d`, `Upsample` and `interpolate` (nearest, bilinear, bicubic, trilinear), `PixelUnshuffle`, `ZeroPad2d`, `ReflectionPad2d` |
+| Normalization | `BatchNorm1d/3d`, `InstanceNorm1d/2d/3d`, `RMSNorm`, `LocalResponseNorm`, weight and spectral normalization |
+| Activations | `LeakyReLU`, `PReLU`, `ELU`, `SELU`, `CELU`, `ReLU6`, `Hardtanh`, `Hardswish`, `Hardsigmoid`, `Mish`, `Softplus`, `Softsign`, `Tanhshrink`, `LogSigmoid`, `Softmax`, `LogSoftmax`, `Softmin`, `GLU` and the gated `SwiGLU` and `GeGLU` |
+| Attention and transformers | `scaledDotProductAttention` (one call, dispatched to a fused kernel), grouped-query and multi-query attention, rotary (`RotaryEmbedding`) and ALiBi positions, sliding-window and block-sparse masks, a key-value cache for generation, `Transformer`, `TransformerEncoder`, `TransformerDecoder`, mixture of experts (`MoE` with top-k routing and expert parallelism) |
+| Recurrent | `RNN`, `RNNCell`, bidirectional and packed (variable-length) sequences for `GRU`, `LSTM` and `RNN` |
+| Embeddings and sparse | `EmbeddingBag`, `maxNorm`, sparse gradients for embeddings, `oneHot` |
+| Losses | `l1`, `smoothL1`, `nll`, `kl` (KL divergence), `binaryCrossEntropyWithLogits` with `posWeight`, label smoothing and class weights for `crossEntropy`, `ctc`, `cosineEmbedding`, `marginRanking`, `tripletMargin`, `hingeEmbedding`, `multiLabelSoftMargin`, `poissonNll`, `gaussianNll`, focal and dice losses |
+| Optimizers | `AdamW` by name, `RMSprop`, `Adagrad`, `Adadelta`, `Adamax`, `NAdam`, `RAdam`, `LAMB`, `Lion`, `LBFGS`, parameter groups with their own rate and decay, a fused update across all parameters (one kernel) and an 8-bit optimizer state |
+| Rate schedules | `StepLR`, `MultiStepLR`, `ExponentialLR`, `OneCycleLR`, `CyclicLR`, `CosineAnnealingWarmRestarts`, `ReduceLROnPlateau`, `LinearLR` warm-up, chained schedules, as `Schedule` objects an optimizer takes |
+| Model tools | `ModuleList`, `ModuleDict`, `Identity`, `Bilinear`, `Parameter` freezing, hooks before and after `forward`, `model.to(device)`, exponential moving average of weights, stochastic weight averaging, pruning |
+| Quantization | int8 and int4 weights (per channel and per group), quantization-aware training, FP8 (E4M3, E5M2) matrix products where the device has them, loading GPTQ and AWQ checkpoints |
+| Functional | every layer as a function (`ml.functional`), plus `pad`, `gridSample`, `affineGrid`, `normalize`, `pairwiseDistance`, `cosineSimilarity`, `dropout1d/2d/3d`, `gumbelSoftmax` |
+
+Each entry comes with its backward pass (or `@Differentiable` code from which the compiler derives it), a test against PyTorch's output on the same inputs and weights, a checkpoint test under PyTorch's names, and a line in the PyTorch migration table. `dovy port` (14.6) maps each `torch.nn` class to its `ml` name.
+
+**Status.** Planned, roadmap step 5.4, *Layer library at PyTorch's breadth*.
 
 ---
 

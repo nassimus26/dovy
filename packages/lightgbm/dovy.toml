@@ -6,6 +6,8 @@
 [package]
 name = "lightgbm"
 version = "0.1.0"
+description = "Typed LightGBM bindings: training, early stopping, predictions and importances"
+keywords = ["ml", "lightgbm", "gradient-boosting"]
 license = "MIT OR Apache-2.0"
 
 [c-dependencies]

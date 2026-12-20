@@ -19,7 +19,7 @@ internal const DEFAULT_REGISTRY = "dovy"
 
 // The repository of the default registry's index; `DOVY_REGISTRY`
 // replaces it.
-internal const DEFAULT_INDEX = "https://github.com/dovy-lang/index"
+internal const DEFAULT_INDEX = "https://github.com/nassimus26/dovy-index"
 
 // The branch of an index that is read.
 internal const INDEX_BRANCH = "main"

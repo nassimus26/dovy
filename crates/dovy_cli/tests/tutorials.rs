@@ -248,6 +248,11 @@ fn href(target: &str, dir: &str) -> String {
             if let Some(stem) = rest.strip_suffix(".md") {
                 return format!("../{}/{stem}.html{anchor}", product.slug);
             }
+            // A hand-written page of the product's site, such as Dovy-AI's
+            // gradients-explained.html, is linked where it is served.
+            if rest.ends_with(".html") && repo().join("site").join(product.slug).join(rest).is_file() {
+                return format!("../{}/{rest}{anchor}", product.slug);
+            }
         }
     }
     if joined == "SPEC.md" {
@@ -1245,10 +1250,16 @@ fn sidebar(groups: &[(String, Vec<&Page>)], current: Option<&str>) -> String {
     let mut out = String::new();
     let overview = if current.is_none() { " aria-current=\"page\"" } else { "" };
     out.push_str(&format!("<a class=\"side-home\" href=\"index.html\"{overview}>Overview</a>\n"));
+    let ai = groups.iter().any(|(_, list)| list.iter().any(|p| p.file == "automatic-differentiation"));
     for (name, list) in groups {
         out.push_str(&format!("<p class=\"side-group\">{}</p>\n<ul>\n", esc(name)));
         for p in list {
             let here = if current == Some(p.file.as_str()) { " aria-current=\"page\"" } else { "" };
+            // Dovy-AI's hand-written pages (site/dovy-ai/derivatives-and-gradients.html and gradients-explained.html, not generated).
+            if p.file == "automatic-differentiation" && ai {
+                out.push_str("<li><a href=\"derivatives-and-gradients.html\">Derivatives and gradients</a></li>\n");
+                out.push_str("<li><a href=\"gradients-explained.html\">What is differentiation?</a></li>\n");
+            }
             out.push_str(&format!("<li><a href=\"{}.html\"{here}>{}</a></li>\n", p.file, esc(&p.title)));
         }
         out.push_str("</ul>\n");

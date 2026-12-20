@@ -429,3 +429,10 @@ internal unsafe fun RegSetKeyValueW(key: u64, subkey: Ptr<u16>?, value: Ptr<u16>
 internal unsafe fun RegDeleteKeyValueW(key: u64, subkey: Ptr<u16>?, value: Ptr<u16>?): c.Int
 
 internal const REG_DWORD: u32 = 4
+
+// The display's current mode, for its refresh rate.
+@When(os = "windows")
+@Foreign
+internal unsafe fun EnumDisplaySettingsW(device: Ptr<u16>?, mode: u32, out: Ptr<u8>?): c.Int
+
+internal const ENUM_CURRENT_SETTINGS: u32 = 0xFFFFFFFF

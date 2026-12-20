@@ -192,12 +192,18 @@
 <tr><td>Dump</td><td>The stack of every fiber, written to a file</td></tr>
 </table></div>
 <p><code>SIGQUIT</code> (or the platform equivalent) prints every fiber's stack.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> planned, roadmap step 7.3; what the runtime measures for it is listed in <a href="#2010-runtime-metrics-and-monitoring">20.10</a>.</p>
+</details>
 <h2 id="207-post-mortem">20.7 Post-mortem</h2>
 <p>A crash writes a core file that <code>lldb</code>, <code>gdb</code> and <code>dovy dap</code> can open with the same views: fibers, readable values and logical stacks. <code>dovy debug core &lt;file&gt;</code> opens it directly.</p>
 <h2 id="208-sanitizers">20.8 Sanitizers</h2>
 <p>Dev builds accept <code>--sanitize address</code>, <code>--sanitize thread</code> and <code>--sanitize leak</code>. Safe Dovy code cannot trigger them; they exist to find errors in <code>unsafe</code> blocks and in foreign code.</p>
 <h2 id="209-profiling">20.9 Profiling</h2>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> planned, roadmap step 7.3 (<a href="#2010-runtime-metrics-and-monitoring">20.10</a> lists its parts).</p>
 <p>Profiling is part of the runtime, not an add-on. Every build, release builds included, carries what the profilers need: frame pointers, the function and line table of 20.4, and the runtime's event hooks. Nothing has to be rebuilt or restarted to profile a program. This section is <strong>Locked</strong>.</p>
+</details>
 <h3 id="flight-recorder">Flight recorder</h3>
 <p>Every program runs with a flight recorder on by default. It keeps the last stretch of the program's life in per-carrier ring buffers in memory:</p>
 <ul>
@@ -247,6 +253,59 @@
 <li><code>dovy test --profile</code> and <code>dovy bench --profile</code> record while tests or benchmarks run, and a benchmark gate failure (<a href="27-performance.html#279-benchmark-gates">27.9</a>) attaches the differential flame graph against the last passing run.</li>
 <li>WebAssembly: on <code>wasi</code>, the CPU profiler samples with the host's support where it exists and falls back to instrumented function entry; on <code>web</code>, recordings export to the browser's performance tools.</li>
 </ul>
+<h2 id="2010-runtime-metrics-and-monitoring">20.10 Runtime metrics and monitoring</h2>
+<p>A Java service gets its numbers from two places: the JVM measures itself (memory pools, garbage collection, threads, JIT) and a client library such as the Prometheus client or Micrometer publishes those numbers with the application's own; VisualVM and Java Flight Recorder then show and record them. Dovy has no virtual machine, so the same capabilities are split between the runtime, which is the only place the numbers can be measured, and packages, which decide where they go.</p>
+<h3 id="what-the-runtime-measures">What the runtime measures</h3>
+<p>The runtime keeps these counters in every build, release builds included, always on. Each is a per-carrier counter added together when read, so measuring costs no lock and no shared cache line; together they cost under 1% of a busy program's time.</p>
+<div class="table"><table>
+<tr><th>Area</th><th>Counters</th></tr>
+<tr><td>Memory</td><td>Bytes and objects allocated (total and by size class), live bytes, bytes freed by reference counting and by the cycle collector, resident and virtual memory of the process, the allocator's own overhead, memory returned to the system</td></tr>
+<tr><td>Cycle collector</td><td>Runs, objects examined and freed, time spent, the longest pause</td></tr>
+<tr><td>Arenas and budgets</td><td>Live arenas and their bytes; the use and limit of each <code>memory.budget</code> (<a href="10-memory.html">10</a>)</td></tr>
+<tr><td>Tasks and fibers</td><td>Fibers created and finished, live fibers by state (running, ready, parked by wait kind), the longest current wait, stack bytes</td></tr>
+<tr><td>Scheduler</td><td>Carrier threads, run-queue length per carrier, steals, preemptions, time spent in foreign calls and in blocking system calls</td></tr>
+<tr><td>Locks and channels</td><td>Waits and time waited on locks, <code>Atomic</code> retry loops, channels and <code>sync</code> collections, by kind</td></tr>
+<tr><td>I/O</td><td>Open files and sockets, bytes read and written, reactor wake-ups</td></tr>
+<tr><td>Process</td><td>CPU time (user and system), start time, threads, context switches, page faults</td></tr>
+<tr><td>Build</td><td>The Dovy version, the target, the build profile and the release backend, as an info metric</td></tr>
+</table></div>
+<p><code>runtime.stats()</code> returns a snapshot of all of them as a value, for a program that reads its own state; the diagnostics endpoint of <a href="#206-runtime-inspection">20.6</a> serves the same snapshot, and the flight recorder of 20.9 samples it once a second, so a recording carries the memory and scheduler curves next to its stacks.</p>
+<h3 id="the-metrics-package-the-prometheus-client">The <code>metrics</code> package: the Prometheus client</h3>
+<p>The <code>metrics</code> package is Dovy's equivalent of the Prometheus client library and of Micrometer. It is a package of the standard library, written in Dovy and linked only when imported: a program that does not import it pays nothing beyond the runtime's counters.</p>
+<ul>
+<li><strong>Instruments:</strong> counters, gauges, histograms (fixed buckets and native exponential histograms), summaries with quantiles, and info and state-set metrics; labels; <code>@Timed</code>, <code>@Counted</code> (<a href="24-conveniences.html#248-observability">24.8</a>); a registry per program or per test.</li>
+<li><strong>Runtime metrics:</strong> <code>metrics.runtime()</code> registers a collector that reads <code>runtime.stats()</code> at each scrape and publishes it under Prometheus' names where one exists (<code>process_cpu_seconds_total</code>, <code>process_resident_memory_bytes</code>, <code>process_open_fds</code>, <code>process_start_time_seconds</code>) and under <code>dovy_</code> names otherwise (<code>dovy_memory_live_bytes</code>, <code>dovy_memory_allocated_bytes_total</code>, <code>dovy_cycle_collector_seconds_total</code>, <code>dovy_fibers{state}</code>, <code>dovy_scheduler_run_queue</code>, <code>dovy_foreign_call_seconds_total</code>, <code>dovy_lock_wait_seconds_total{kind}</code>, <code>dovy_build_info</code>). <code>Server(metrics = true)</code> registers it by default.</li>
+<li><strong>Formats:</strong> the Prometheus text format, OpenMetrics with exemplars that carry the trace id of the request that produced a sample (<a href="24-conveniences.html#248-observability"><code>trace</code></a>), and the protobuf format; a scrape endpoint on the application's server or on its own port; the Pushgateway for batch jobs; OTLP metrics through the <code>otel</code> package.</li>
+<li><strong>Dashboards:</strong> the package ships a Grafana dashboard for the runtime metrics and alert rules for the usual cases (memory growth, run-queue saturation, long cycle-collector pauses, blocked carriers).</li>
+</ul>
+<h3 id="works-with-grafana-and-the-usual-monitoring-tools">Works with Grafana and the usual monitoring tools</h3>
+<p>Everything a Dovy program measures leaves it in an open, standard format, so Grafana and the tools around it read it with no Dovy-specific plugin:</p>
+<div class="table"><table>
+<tr><th>What</th><th>Format</th><th>Read by</th></tr>
+<tr><td>Metrics</td><td>Prometheus at <code>/metrics</code>, OpenMetrics, OTLP metrics</td><td>Prometheus, Grafana Mimir, Grafana Cloud, VictoriaMetrics, Datadog, New Relic</td></tr>
+<tr><td>Logs</td><td>JSON lines on standard output, OTLP logs</td><td>Grafana Loki (through Alloy or Promtail), Elasticsearch, any OpenTelemetry collector</td></tr>
+<tr><td>Traces</td><td>OTLP traces, <code>traceparent</code> propagation</td><td>Grafana Tempo, Jaeger, Zipkin, Honeycomb</td></tr>
+<tr><td>Profiles</td><td>OTLP profiles, pprof</td><td>Grafana Pyroscope, Parca, <code>go tool pprof</code></td></tr>
+</table></div>
+<ul>
+<li>The shipped Grafana dashboard and alert rules import with one click; metric exemplars carry the trace id, so a slow point on a Grafana chart opens its trace in Tempo, and its logs in Loki.</li>
+<li><code>[observability] otlp = "http://collector:4318"</code> in configuration sends metrics, logs, traces and profiles to one OpenTelemetry collector or straight to Grafana Cloud; each signal can also be turned on alone.</li>
+<li><code>dovy monitor</code> is for one program, now, on a developer's screen; Grafana is for the fleet, over time. They read the same numbers.</li>
+</ul>
+<h3 id="in-tests">In tests</h3>
+<p>The same counters and profilers are available to tests: benchmarks with JMH's features, assertions on time, allocations, live memory and lock waits, and tests that record a profile and assert on it (<a href="19-testing.html#1914-performance-and-profiling-tests">19.14</a>).</p>
+<h3 id="dovy-monitor-the-live-console"><code>dovy monitor</code>: the live console</h3>
+<p><code>dovy monitor &lt;pid&gt;</code> is Dovy's equivalent of VisualVM and JConsole. It attaches to a running program on the same machine through the runtime's diagnostics socket, with no flag, no restart and no agent, and shows, live:</p>
+<ul>
+<li><strong>Overview:</strong> CPU, resident memory and live bytes over time, allocation rate, cycle-collector activity, carriers and run queues, open files and sockets;</li>
+<li><strong>Memory:</strong> live bytes and objects by type, the largest allocation sites, a heap snapshot on request and the comparison of two;</li>
+<li><strong>Tasks:</strong> fibers by state, the longest waits with their stacks, the task tree, a dump of every fiber's stack;</li>
+<li><strong>Profiler:</strong> start and stop the CPU, memory, lock and task profilers of 20.9 and see the flame graph as it fills; save the recording as <code>.dovyrec</code>.</li>
+</ul>
+<p>It runs as a terminal interface by default and as a local web page with <code>--web</code>. <code>dovy monitor --remote &lt;url&gt;</code> connects through the diagnostics endpoint of 20.6 when the program enables it, authenticated with mutual TLS or a token. <code>dovy monitor</code> with no process lists the Dovy programs running on the machine, as <code>jps</code> does.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p><strong>Status:</strong> the <code>metrics</code> package's counters, gauges and histograms, <code>timed</code>, <code>counted</code>, <code>@Timed</code> and the Prometheus text format are done (<a href="24-conveniences.html#248-observability">24.8</a>). The runtime's counters, <code>runtime.stats()</code>, the runtime collector, OpenMetrics and exemplars, summaries and native histograms, the Pushgateway, the diagnostics socket, <code>dovy monitor</code>, the profilers of 20.9 and the performance tests of 19.14 are planned: roadmap Phase 7, step 7.3.</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -264,6 +323,7 @@
 <li><a href="#207-post-mortem">20.7 Post-mortem</a></li>
 <li><a href="#208-sanitizers">20.8 Sanitizers</a></li>
 <li><a href="#209-profiling">20.9 Profiling</a></li>
+<li><a href="#2010-runtime-metrics-and-monitoring">20.10 Runtime metrics and monitoring</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>
