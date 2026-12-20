@@ -131,7 +131,8 @@
 <tr><td><strong>Gradient</strong></td><td>All the partial derivatives together, one per input</td><td>(2x, 6y)</td></tr>
 <tr><td><strong>Automatic differentiation</strong></td><td>A program that computes derivatives of another program, exactly, with no human writing them</td><td>Dovy's <code>@Differentiable</code></td></tr>
 </tbody></table></div>
-<p>Differentiation is <em>not</em> integration. They are opposites: differentiation gives a slope (x³ → 3x² → 6x), integration gives an accumulated area and goes back up (6x → 3x² → x³, up to a constant). Training uses differentiation, because the question is “which way should this weight move?”, which is a slope question.</p>
+<p><strong>Differentiation is the opposite of integration.</strong> Differentiation gives a slope and goes down (x³ → 3x² → 6x); integration gives an accumulated area and goes back up (6x → 3x² → x³, up to a constant). Training uses differentiation, because the question is “which way should this weight move?”, which is a slope question.</p>
+<p><strong>Differentiation is also different from the derivative.</strong> Differentiation is the operation; the derivative is what it produces. Differentiating x² gives the derivative 2x, just as adding gives a sum and multiplying gives a product.</p>
 
 <h2 id="how-a-derivative-is-computed">2. How differentiation is done by hand</h2>
 <p>The definition: move x by a tiny step <em>h</em>, see how much the output moved, divide by h, and let h shrink towards zero. For x²: ((x + h)² − x²) / h = (2xh + h²) / h = 2x + h, which becomes <strong>2x</strong> as h vanishes.</p>
