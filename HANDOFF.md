@@ -2104,6 +2104,36 @@ that compares their dumps.
        types, migration steps and startup validation.
    Order: SQL first (1 to 10), then the models in the order of 11.
    State: scope recorded; code starting.
+18. **Language and library gaps for ML ports** (cloud thread, 19-20 Dec;
+   branch `claude/beautiful-brown-g7kurz`). Gaps found while porting a
+   Python ML code base, each landed on its own in both compilers with
+   conformance programs in run, run --release, interpret and dovyc.
+   Done: `erf` and exact GELU; differentiable `abs`, `select`, `min`/`max`/
+   `clamp` and Huber loss; three `@Differentiable` frictions; Unicode `Char`
+   properties and `\p{L}` classes; regex look-around and a `Regex` shared
+   between fibers (decision: a shared regex is a `lazy let`, not a `const`,
+   since compiling it is not a compile-time evaluation); collection
+   conveniences; recursive enums; `ml` pullbacks (`layer.apply`) and `Tape`;
+   `ml` layers (GRU, LSTM, masked/cross attention, Transformer encoder and
+   decoder layers, Conv1d, ConvTranspose2d, PixelShuffle, GroupNorm, SiLU,
+   initializers; `run/ml_layers_more`); `@Differentiable` functions of value
+   types (flattened into leaf parameters before differentiation by
+   `crates/dovy_hir/src/diff/values.rs` and `compiler/src/hir/diffvalues.dovy`,
+   gradients packed back into the value; `run/autodiff_values`,
+   `errors/autodiff_values`); the `image`, `audio` and `video` packages
+   (spec 17.14; `run/image_codecs`, `run/audio_codecs`, `run/video_ffmpeg`;
+   checked by hand against PIL, NumPy and ffmpeg 6, including real videos,
+   which the suite cannot assume).
+   Left (recommended order): `List<Tensor>` parameters of `@Differentiable`
+   functions (deferred: it needs list pullbacks in both transforms);
+   forward mode, `jacobian` and `valueAndStep` of functions of value types,
+   and value types as results; progressive JPEG (refused with a message
+   today) and JPEG writing. Decision: no `@Register("name")` annotation, since
+   injection already gives a registry by name (`@Component @Named("relu")`
+   classes, received as `Map<String, any Activation>` from `wire`; checked
+   in both compilers); essentials points ports to it. Noted, not
+   from this lane: `selfhost_lower` reports a location difference for
+   `view_handle_type` that was there before this work.
 
 ## Deploying dovy.cc
 

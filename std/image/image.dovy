@@ -1,0 +1,178 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Images in memory: 8-bit pixels, row after row, with 1 (gray), 2 (gray
+// and alpha), 3 (RGB) or 4 (RGBA) channels per pixel. PNG is read and
+// written (png.dovy), baseline JPEG read (jpeg.dovy), and images resized
+// (resize.dovy); `toTensor` and `fromTensor` go to and from `ml`.
+
+import fs
+import tensor.{Tensor, tensor}
+
+// Why an image could not be read or written.
+pub value ImageError(pub detail: String) : Error {
+    get message = "image: $detail"
+}
+
+// `width` × `height` pixels of `channels` bytes each, row after row, top
+// row first: the byte of channel `c` of pixel (`x`, `y`) is at
+// `(y * width + x) * channels + c`.
+pub value Image(pub width: Int, pub height: Int, pub channels: Int, pub data: List<u8>) {
+    // A black (or transparent) image.
+    pub static fun blank(width: Int, height: Int, channels: Int = 3): Image {
+        require(width >= 0 and height >= 0 and channels >= 1 and channels <= 4, "an image is at least 0 × 0 with 1 to 4 channels")
+        var data: List<u8> = []
+        data.reserve(width * height * channels)
+        for _ in 0..<width * height * channels {
+            data.add(0)
+        }
+        return Image(width, height, channels, data)
+    }
+
+    // Channel `c` of pixel (`x`, `y`).
+    pub fun at(x: Int, y: Int, c: Int = 0): Int = Int(data[(y * width + x) * channels + c])
+
+    // Sets channel `c` of pixel (`x`, `y`) to `v`, from 0 to 255.
+    pub mut fun put(x: Int, y: Int, c: Int, v: Int) {
+        data[(y * width + x) * channels + c] = u8(v)
+    }
+
+    // The same pixels with `channels` channels: gray from RGB by the
+    // luma of ITU-R BT.601 (as PIL), an opaque alpha added, alpha dropped.
+    pub fun converted(channels: Int): Image {
+        require(channels >= 1 and channels <= 4, "an image has 1 to 4 channels")
+        if channels == self.channels {
+            return self
+        }
+        var out: List<u8> = []
+        out.reserve(width * height * channels)
+        let from = self.channels
+        for p in 0..<width * height {
+            let at = p * from
+            var r = Int(data[at])
+            var g = r
+            var b = r
+            var a = 255
+            if from >= 3 {
+                g = Int(data[at + 1])
+                b = Int(data[at + 2])
+            }
+            if from == 2 {
+                a = Int(data[at + 1])
+            } else if from == 4 {
+                a = Int(data[at + 3])
+            }
+            if channels <= 2 {
+                let gray = if from >= 3 then (r * 299 + g * 587 + b * 114 + 500) / 1000 else r
+                out.add(u8(gray))
+                if channels == 2 {
+                    out.add(u8(a))
+                }
+            } else {
+                out.add(u8(r))
+                out.add(u8(g))
+                out.add(u8(b))
+                if channels == 4 {
+                    out.add(u8(a))
+                }
+            }
+        }
+        return Image(width, height, channels, out)
+    }
+
+    // The rectangle of `w` × `h` pixels from (`x`, `y`).
+    pub fun cropped(x: Int, y: Int, w: Int, h: Int): Image {
+        require(x >= 0 and y >= 0 and w >= 0 and h >= 0 and x + w <= width and y + h <= height, "the crop ($x, $y, $w, $h) leaves the ${width} × ${height} image")
+        var out: List<u8> = []
+        out.reserve(w * h * channels)
+        for row in y..<y + h {
+            let start = (row * width + x) * channels
+            for i in start..<start + w * channels {
+                out.add(data[i])
+            }
+        }
+        return Image(w, h, channels, out)
+    }
+
+    // The image mirrored left to right.
+    pub fun flippedHorizontally(): Image {
+        var out = data
+        for y in 0..<height {
+            for x in 0..<width {
+                for c in 0..<channels {
+                    out[(y * width + x) * channels + c] = data[(y * width + width - 1 - x) * channels + c]
+                }
+            }
+        }
+        return Image(width, height, channels, out)
+    }
+
+    // The pixels as a `[height, width, channels]` tensor of values from 0
+    // to 1 (`[channels, height, width]` with `channelsFirst`, as PyTorch's
+    // `ToTensor`).
+    pub fun toTensor(channelsFirst: Bool = false): Tensor<f32> {
+        var values: List<f32> = []
+        values.reserve(data.count)
+        if channelsFirst {
+            for c in 0..<channels {
+                for p in 0..<width * height {
+                    values.add(f32(data[p * channels + c]) / f32(255))
+                }
+            }
+            return tensor(values, [channels, height, width])
+        }
+        for b in data {
+            values.add(f32(b) / f32(255))
+        }
+        return tensor(values, [height, width, channels])
+    }
+
+    // An image from a `[height, width, channels]` tensor (or `[channels,
+    // height, width]` with `channelsFirst`) of values from 0 to 1,
+    // clamped and rounded.
+    pub static fun fromTensor(t: Tensor<f32>, channelsFirst: Bool = false): Image {
+        require(t.rank == 3, "Image.fromTensor takes a tensor of rank 3, not ${t.shape}")
+        let values = t.contiguous().toList()
+        let (h, w, c) = if channelsFirst then (t.shape[1], t.shape[2], t.shape[0]) else (t.shape[0], t.shape[1], t.shape[2])
+        require(c >= 1 and c <= 4, "an image has 1 to 4 channels, not $c")
+        var out: List<u8> = []
+        out.reserve(h * w * c)
+        for p in 0..<h * w {
+            for k in 0..<c {
+                let v = if channelsFirst then values[k * h * w + p] else values[p * c + k]
+                out.add(byteOf(f64(v)))
+            }
+        }
+        return Image(w, h, c, out)
+    }
+}
+
+// A value from 0 to 1 as a byte, rounded and clamped.
+internal fun byteOf(v: f64): u8 {
+    let x = (v * 255.0).round()
+    return if x <= 0.0 then u8(0) else if x >= 255.0 then u8(255) else u8(Int(x))
+}
+
+// An image from the bytes of a PNG or a JPEG file, told apart by their
+// first bytes.
+pub fun decode(bytes: Bytes): Result<Image, ImageError> {
+    if bytes.count >= 8 and bytes.get(0) == 0x89 and bytes.get(1) == 0x50 and bytes.get(2) == 0x4E and bytes.get(3) == 0x47 {
+        return decodePng(bytes)
+    }
+    if bytes.count >= 3 and bytes.get(0) == 0xFF and bytes.get(1) == 0xD8 {
+        return decodeJpeg(bytes)
+    }
+    return Err(ImageError("not a PNG or JPEG file"))
+}
+
+// The image of the PNG or JPEG file at `path`.
+pub fun read(path: String): Result<Image, any Error> {
+    let bytes = fs.readBytes(path)?
+    return Ok(decode(bytes)?)
+}
+
+// Writes `image` to `path` as a PNG file.
+pub fun writePng(path: String, image: Image): Result<Unit, any Error> {
+    fs.writeBytes(path, encodePng(image))?
+    return Ok(())
+}

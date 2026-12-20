@@ -160,6 +160,7 @@
 <tr><td><code>encoding</code></td><td>Base64, hex, URL, Dovy's binary format (<code>encoding.binary</code>, 29.3), ASN.1 DER (<code>encoding.der</code>)</td></tr>
 <tr><td><code>compress</code></td><td>gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; <code>xxh64</code>), Brotli read and written (<code>compress.brotli</code>, <code>decode</code> and <code>encode</code>)</td></tr>
 <tr><td><code>archive</code></td><td>tar archives read, written and unpacked in memory and onto disk, with no external program (<a href="#1713-archives">17.13</a>)</td></tr>
+<tr><td><code>image</code>, <code>audio</code>, <code>video</code></td><td>PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg (<a href="#1714-images-sound-and-video">17.14</a>)</td></tr>
 <tr><td><code>log</code></td><td>Structured logging with levels and context</td></tr>
 <tr><td><code>metrics</code>, <code>trace</code>, <code>otel</code></td><td>Counters, histograms, spans; <code>otel</code> sends them, with <code>log</code>'s records, to an OpenTelemetry collector</td></tr>
 <tr><td><code>os</code></td><td>Environment, the directory for temporary files (<code>os.tempDir()</code>: <code>TMPDIR</code>, or <code>TEMP</code> on Windows), the working directory (<code>os.currentDir()</code>), arguments, the target the program was built for (<code>os.target()</code>), the number of processors (<code>os.cpuCount()</code>), running programs (<a href="#1712-running-programs">17.12</a>), signals</td></tr>
@@ -852,6 +853,56 @@ fun pack(): Bytes = archive.writeTar([
 <details class="deep status"><summary>Implementation status</summary>
 <p>*Status (17.13): implemented in Dovy (<code>std/archive/tar.dovy</code>) over <code>fs</code>. Tested by <code>run/archive_tar.dovy</code> in every build and the interpreter (round trip with long names, unpacking with <code>strip</code>, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*</p>
 </details>
+<h2 id="1714-images-sound-and-video">17.14 Images, sound and video</h2>
+<p>Three packages read what models are trained on, written in Dovy with no system library: <code>image</code> and <code>audio</code> decode and encode the files themselves, and <code>video</code> drives the <code>ffmpeg</code> and <code>ffprobe</code> programs.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import image
+import image.{resize, Filter}
+import audio
+import audio.{resample, melSpectrogram}
+import video.{Ffmpeg}
+
+fun prepare(): Result&lt;Unit&gt; {
+    let photo = image.read("cat.jpg")?.converted(3)
+    let small = resize(photo, 224, 224, Filter.Area)
+    let pixels = small.toTensor(channelsFirst = true)   // [3, 224, 224], 0 to 1
+    image.writePng("small.png", small)?
+
+    let sound = resample(audio.read("speech.flac")?.mono(), 16000)
+    let mel = melSpectrogram(sound.samples, 16000)     // [128, frames]
+    audio.writeWav("speech.wav", sound, bits = 16)?
+
+    let ff = Ffmpeg()
+    print(ff.info("clip.mp4")?)                         // VideoInfo(width=..., fps=..., ...)
+    let frames = ff.frames("clip.mp4", every = 10, size = (224, 224))?
+    ff.write("small.mp4", frames, fps = 2.5)?
+    return Ok(())
+}</code></pre></div>
+<details class="deep"><summary>More details</summary>
+<p><strong><code>image</code>.</strong> An <code>Image</code> is a value: <code>width</code>, <code>height</code>, <code>channels</code> (1 gray, 2 gray and alpha, 3 RGB, 4 RGBA) and its bytes row by row, channels interleaved. <code>image.decode(bytes)</code> and <code>image.read(path)</code> tell PNG from JPEG by their first bytes.</p>
+<ul>
+<li>PNG: every color type and bit depth (1 to 16, palettes, <code>tRNS</code> transparency as an alpha channel, 16-bit samples kept as their high byte), interlaced (Adam7) or not, read; <code>encodePng</code> writes 8-bit gray, gray and alpha, RGB or RGBA, choosing each row's filter.</li>
+<li>JPEG: baseline and extended Huffman files, gray, YCbCr at every sampling (4:4:4, 4:2:2, 4:2:0) and Adobe RGB, with restart markers; chroma is upsampled as libjpeg does, and pixels come within two steps of libjpeg's. Progressive, arithmetic-coded, lossless and CMYK files are refused with an <code>ImageError</code> naming what they are.</li>
+<li><code>at</code>, <code>put</code>, <code>converted(channels)</code> (gray by BT.601 weights), <code>cropped</code>, <code>flippedHorizontally</code>, <code>Image.blank</code>; <code>toTensor(channelsFirst)</code> gives <code>f32</code> from 0 to 1 and <code>Image.fromTensor</code> takes them back.</li>
+<li><code>resize(image, width, height, filter)</code>: <code>Nearest</code>, <code>Bilinear</code> (the default; centers aligned as OpenCV and PIL do) or <code>Area</code> (the mean of the pixels covered, for shrinking).</li>
+</ul>
+<p><strong><code>audio</code>.</strong> An <code>Audio</code> is a value: <code>rate</code>, <code>channels</code> and its <code>samples</code> as <code>f32</code> from -1 to 1, channels interleaved; <code>frames</code>, <code>seconds</code>, <code>channel(c)</code>, <code>mono()</code>, <code>toTensor()</code> (<code>[channels, frames]</code>), <code>Audio.fromTensor</code> and <code>Audio.ofChannels</code>.</p>
+<ul>
+<li>WAV: 8, 16, 24 and 32-bit integers and 32 and 64-bit floats read (also in the extensible header); <code>writeWav(path, audio, bits, float)</code> writes 16, 24 or 32-bit integers or 32-bit floats.</li>
+<li>FLAC: every stream read (constant, verbatim, fixed and LPC subframes, every stereo decorrelation, wasted bits, escaped partitions); <code>writeFlac(path, audio, bits)</code> writes 16 or 24-bit files with fixed predictors, which every decoder reads back exactly.</li>
+<li><code>resample(audio, rate)</code> and <code>resampled(signal, from, to)</code>: band-limited sinc interpolation with a Hann window (torchaudio's default kernel, <code>width</code> zero crossings, <code>rolloff</code>).</li>
+<li><code>stft(signal, nFft, hop, window)</code> gives a <code>Spectrum</code> (<code>real</code> and <code>imag</code> as <code>[bins, frames]</code> tensors, <code>magnitude(power)</code>), centered with reflected padding as torch and librosa do; <code>istft</code> inverts it. <code>hannWindow</code>, <code>melFilters(bins, rate, mels, low, high)</code> (HTK mel scale, <code>[bins, mels]</code>) and <code>melSpectrogram(signal, rate, nFft = 400, hop, mels = 128, power = 2)</code>.</li>
+</ul>
+<p><strong><code>video</code>.</strong> <code>Ffmpeg(program = "ffmpeg", probe = "ffprobe")</code> runs the programs it names, which the machine must have; each method gives a <code>VideoError</code> with the program's own message when one fails or is missing.</p>
+<ul>
+<li><code>info(path)</code>: a <code>VideoInfo</code> of the first video stream (<code>width</code>, <code>height</code>, <code>fps</code>, <code>frames</code> when known, <code>seconds</code>, <code>codec</code>, <code>hasAudio</code>).</li>
+<li><code>eachFrame(path, every, fps, start, limit, size, gray) { index, image -&gt; more }</code> decodes frames one at a time as <code>Image</code>s through a pipe, without holding the video in memory; the lambda returns <code>false</code> to stop. <code>frames(...)</code> collects them, <code>frameAt(path, seconds)</code> gives one.</li>
+<li><code>audio(path, rate, channels)</code>: the sound track as an <code>Audio</code>.</li>
+<li><code>write(path, frames, fps)</code>: <code>Image</code>s of one size encoded in the format the extension names (H.264 in YUV 4:2:0 for <code>.mp4</code>).</li>
+</ul>
+</details>
+<details class="deep status"><summary>Implementation status</summary>
+<p>*Status (17.14): implemented in Dovy under <code>std/image/</code>, <code>std/audio/</code> and <code>std/video/</code>. Tested by <code>run/image_codecs.dovy</code> (PNG of every kind and baseline JPEG against PIL's pixels, round trips, resizing, tensors), <code>run/audio_codecs.dovy</code> (WAV of every sample format and FLAC written by ffmpeg, read to the same samples; WAV and FLAC round trips; STFT against NumPy, its inverse, mel filters, resampling) and <code>run/video_ffmpeg.dovy</code> (errors without ffmpeg) in every build and the interpreter. Reading and writing real videos was checked against ffmpeg 6 by hand, since the suite does not assume ffmpeg is installed. Not yet: progressive JPEG, JPEG and other formats written, <code>ffmpeg</code> as a library rather than a program.*</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -873,6 +924,7 @@ fun pack(): Bytes = archive.writeTar([
 <li><a href="#1711-reading-what-is-not-trusted">17.11 Reading what is not trusted</a></li>
 <li><a href="#1712-running-programs">17.12 Running programs</a></li>
 <li><a href="#1713-archives">17.13 Archives</a></li>
+<li><a href="#1714-images-sound-and-video">17.14 Images, sound and video</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>

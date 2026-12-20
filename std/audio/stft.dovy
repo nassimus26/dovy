@@ -1,0 +1,278 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Short-time Fourier transforms, as `torch.stft` with `center = True`,
+// `pad_mode = "reflect"` and `onesided = True`, a periodic Hann window by
+// default (as torchaudio's `Spectrogram`); the inverse by overlap-add, as
+// `torch.istft`; and mel spectrograms with torchaudio's filter banks
+// (HTK mel scale, no normalization). A power-of-two `nFft` goes through a
+// radix-2 FFT, any other length through a direct transform.
+
+import tensor.{Tensor, tensor}
+
+const PI: f64 = 3.141592653589793
+
+// A one-sided spectrum: `bins` = `nFft / 2 + 1` rows of `frames` columns
+// each, real and imaginary parts, as `torch.stft(..., return_complex =
+// True)` shaped `[bins, frames]`.
+pub value Spectrum(pub real: Tensor<f32>, pub imag: Tensor<f32>, pub nFft: Int, pub hop: Int) {
+    pub get bins: Int = real.shape[0]
+
+    pub get frames: Int = real.shape[1]
+
+    // `|X|^power`: 1 for the magnitude, 2 for the power.
+    pub fun magnitude(power: f64 = 1.0): Tensor<f32> {
+        let re = real.toList()
+        let im = imag.toList()
+        var out: List<f32> = []
+        out.reserve(re.count)
+        for i in 0..<re.count {
+            let m2 = f64(re[i]) * f64(re[i]) + f64(im[i]) * f64(im[i])
+            out.add(f32(if power == 2.0 then m2 else m2.sqrt() ** power))
+        }
+        return tensor(out, real.shape)
+    }
+}
+
+// A Hann window of `n` points: periodic (`torch.hann_window(n)`), or
+// symmetric with `periodic = false`.
+pub fun hannWindow(n: Int, periodic: Bool = true): List<f32> {
+    let d = if periodic then f64(n) else f64(n - 1)
+    var out: List<f32> = []
+    for i in 0..<n {
+        out.add(if d == 0.0 then f32(1) else f32(0.5 - 0.5 * (2.0 * PI * f64(i) / d).cos()))
+    }
+    return out
+}
+
+// The discrete Fourier transform of `re` + i `im`, in place.
+fun fft(re: inout List<f64>, im: inout List<f64>) {
+    let n = re.count
+    if n <= 1 {
+        return
+    }
+    if (n & (n - 1)) != 0 {
+        // Not a power of two: the direct sum.
+        var outRe: List<f64> = []
+        var outIm: List<f64> = []
+        for k in 0..<n {
+            var sr = 0.0
+            var si = 0.0
+            for t in 0..<n {
+                let a = -2.0 * PI * f64((k * t) % n) / f64(n)
+                let c = a.cos()
+                let s = a.sin()
+                sr += re[t] * c - im[t] * s
+                si += re[t] * s + im[t] * c
+            }
+            outRe.add(sr)
+            outIm.add(si)
+        }
+        re = outRe
+        im = outIm
+        return
+    }
+    // Bit-reversed order, then butterflies.
+    var j = 0
+    for i in 1..<n {
+        var bit = n >> 1
+        while (j & bit) != 0 {
+            j = j ^ bit
+            bit = bit >> 1
+        }
+        j = j | bit
+        if i < j {
+            let tr = re[i]
+            re[i] = re[j]
+            re[j] = tr
+            let ti = im[i]
+            im[i] = im[j]
+            im[j] = ti
+        }
+    }
+    var len = 2
+    while len <= n {
+        let a = -2.0 * PI / f64(len)
+        let wr = a.cos()
+        let wi = a.sin()
+        var start = 0
+        while start < n {
+            var cr = 1.0
+            var ci = 0.0
+            for k in 0..<len / 2 {
+                let p = start + k
+                let q = p + len / 2
+                let xr = re[q] * cr - im[q] * ci
+                let xi = re[q] * ci + im[q] * cr
+                re[q] = re[p] - xr
+                im[q] = im[p] - xi
+                re[p] = re[p] + xr
+                im[p] = im[p] + xi
+                let nr = cr * wr - ci * wi
+                ci = cr * wi + ci * wr
+                cr = nr
+            }
+            start += len
+        }
+        len *= 2
+    }
+}
+
+// Index `i` of a signal of `n` samples reflected at both ends, as
+// `pad_mode = "reflect"`.
+fun reflected(i: Int, n: Int): Int {
+    if n == 1 {
+        return 0
+    }
+    var k = i
+    while k < 0 or k >= n {
+        if k < 0 {
+            k = -k
+        }
+        if k >= n {
+            k = 2 * (n - 1) - k
+        }
+    }
+    return k
+}
+
+// The short-time Fourier transform of `signal`: frames of `nFft` samples
+// every `hop` (`nFft / 4` by default) under `window` (a periodic Hann
+// window of `nFft` points by default, or one of at most `nFft` points,
+// centered), the signal reflected at its ends by `nFft / 2`.
+pub fun stft(signal: List<f32>, nFft: Int, hop: Int? = null, window: List<f32>? = null): Spectrum {
+    require(nFft >= 1, "nFft is positive")
+    let step = hop ?? max(1, nFft / 4)
+    let win = windowOf(window, nFft)
+    let n = signal.count
+    require(n > nFft / 2, "a signal of $n samples is shorter than the reflection of ${nFft / 2} it needs")
+    let pad = nFft / 2
+    let frames = 1 + n / step
+    let bins = nFft / 2 + 1
+    var re: List<f32> = []
+    var im: List<f32> = []
+    for _ in 0..<bins * frames {
+        re.add(f32(0))
+        im.add(f32(0))
+    }
+    for f in 0..<frames {
+        var fr: List<f64> = []
+        var fi: List<f64> = []
+        for k in 0..<nFft {
+            let i = reflected(f * step + k - pad, n)
+            fr.add(f64(signal[i]) * f64(win[k]))
+            fi.add(0.0)
+        }
+        fft(&fr, &fi)
+        for b in 0..<bins {
+            re[b * frames + f] = f32(fr[b])
+            im[b * frames + f] = f32(fi[b])
+        }
+    }
+    return Spectrum(tensor(re, [bins, frames]), tensor(im, [bins, frames]), nFft, step)
+}
+
+// `window` padded with zeros on both sides to `nFft` points, or a
+// periodic Hann window.
+fun windowOf(window: List<f32>?, nFft: Int): List<f32> {
+    let w = window ?? return hannWindow(nFft)
+    require(w.count <= nFft, "a window of ${w.count} points is longer than nFft = $nFft")
+    var out: List<f32> = []
+    let left = (nFft - w.count) / 2
+    for i in 0..<nFft {
+        out.add(if i >= left and i < left + w.count then w[i - left] else f32(0))
+    }
+    return out
+}
+
+// The signal of a spectrum, as `torch.istft` with the same window: each
+// frame's inverse transform under the window, added up and divided by
+// the sum of the squared windows; `length` samples when given.
+pub fun istft(spectrum: Spectrum, window: List<f32>? = null, length: Int? = null): List<f32> {
+    let nFft = spectrum.nFft
+    let hop = spectrum.hop
+    let win = windowOf(window, nFft)
+    let frames = spectrum.frames
+    let bins = spectrum.bins
+    let re = spectrum.real.toList()
+    let im = spectrum.imag.toList()
+    let total = nFft + hop * (frames - 1)
+    var out: List<f64> = []
+    var norm: List<f64> = []
+    for _ in 0..<total {
+        out.add(0.0)
+        norm.add(0.0)
+    }
+    for f in 0..<frames {
+        // The full spectrum from the one-sided half, conjugated.
+        var fr: List<f64> = []
+        var fi: List<f64> = []
+        for k in 0..<nFft {
+            if k < bins {
+                fr.add(f64(re[k * frames + f]))
+                fi.add(-f64(im[k * frames + f]))
+            } else {
+                let m = nFft - k
+                fr.add(f64(re[m * frames + f]))
+                fi.add(f64(im[m * frames + f]))
+            }
+        }
+        // The inverse transform is the conjugate of the forward one of
+        // the conjugate, divided by n.
+        fft(&fr, &fi)
+        for k in 0..<nFft {
+            let v = fr[k] / f64(nFft)
+            out[f * hop + k] = out[f * hop + k] + v * f64(win[k])
+            norm[f * hop + k] = norm[f * hop + k] + f64(win[k]) * f64(win[k])
+        }
+    }
+    let pad = nFft / 2
+    let wanted = length ?? (total - 2 * pad)
+    var result: List<f32> = []
+    for i in pad..<pad + wanted {
+        if i < total {
+            result.add(if norm[i] > 1e-11 then f32(out[i] / norm[i]) else f32(0))
+        } else {
+            result.add(f32(0))
+        }
+    }
+    return result
+}
+
+fun hzToMel(f: f64): f64 = 2595.0 * (1.0 + f / 700.0).log() / 10.0.log()
+
+fun melToHz(m: f64): f64 = 700.0 * (10.0 ** (m / 2595.0) - 1.0)
+
+// The triangular filters of `torchaudio.functional.melscale_fbanks`
+// (HTK scale, no normalization): `[bins, mels]`.
+pub fun melFilters(bins: Int, rate: Int, mels: Int = 128, low: f64 = 0.0, high: f64? = null): Tensor<f32> {
+    let top = high ?? f64(rate / 2)
+    var freqs: List<f64> = []
+    for i in 0..<bins {
+        freqs.add(if bins == 1 then 0.0 else f64(rate / 2) * f64(i) / f64(bins - 1))
+    }
+    let mLow = hzToMel(low)
+    let mHigh = hzToMel(top)
+    var points: List<f64> = []
+    for i in 0..<mels + 2 {
+        points.add(melToHz(mLow + (mHigh - mLow) * f64(i) / f64(mels + 1)))
+    }
+    var out: List<f32> = []
+    for b in 0..<bins {
+        for m in 0..<mels {
+            let down = (freqs[b] - points[m]) / (points[m + 1] - points[m])
+            let up = (points[m + 2] - freqs[b]) / (points[m + 2] - points[m + 1])
+            out.add(f32(max(0.0, min(down, up))))
+        }
+    }
+    return tensor(out, [bins, mels])
+}
+
+// The mel spectrogram of `signal`, as `torchaudio.transforms.
+// MelSpectrogram(rate, nFft, hop = nFft / 2, mels)`: the power spectrum
+// of `stft` through `melFilters`, `[mels, frames]`.
+pub fun melSpectrogram(signal: List<f32>, rate: Int, nFft: Int = 400, hop: Int? = null, mels: Int = 128, power: f64 = 2.0): Tensor<f32> {
+    let spec = stft(signal, nFft, hop ?? max(1, nFft / 2))
+    let p = spec.magnitude(power)
+    return melFilters(spec.bins, rate, mels).t @ p
+}

@@ -1,0 +1,16 @@
+error: `p` is a `Pair`: in a @Differentiable function, read a value parameter through its fields, or pass it whole to another @Differentiable function
+  --> autodiff_values.dovy:18:13
+   |
+18 |     let q = p
+   |             ^
+error: a `Pair` passed to a @Differentiable function must be a value parameter, one of its fields, or `Pair(...)` with every field by position
+  --> autodiff_values.dovy:23:31
+   |
+23 | fun named(p: Pair): f64 = sum(Pair(b = p.a, a = p.b))
+   |                               ^^^^^^^^^^^^^^^^^^^^^^
+error: `jacobian` of a function of a value type is not compiled yet; `sum` takes one
+  --> autodiff_values.dovy:28:11
+   |
+28 |     print(jacobian(sum)(Pair(1.0, 2.0)))
+   |           ^^^^^^^^^^^^^
+error: could not compile `autodiff_values`: 3 errors

@@ -263,12 +263,15 @@ language
 - `@NoSuspend` on a function makes the compiler prove it never parks (sleep, I/O, `await`, channels), through every call; `dovy check --effects NAME` shows what a function may do and through which call.
 - `dovy fix` applies the fixes that keep what the program does (class `proven`) and lists those that change it (class `compiles`); `dovy check --json` gives every problem with its fixes and `cause`, the first problem the same change fixes. Apply proven fixes first, then choose once per cause.
 - `Simd` integer lanes fail on overflow like scalars; `a.wrappingAdd(b)`, `wrappingSub`, `wrappingMul` wrap and stay fast. `v.sqrt()` takes each lane's root in one vector instruction.
+- A `@Differentiable` function may take a `value` of tensors and scalars (and nested such values), such as a model's parameters: `grad(loss, wrt = (0))(params, x)` gives a value of the same type, field for field. In the body read it through its fields (`p.layer.weight`) or pass it whole to another `@Differentiable` function; `let q = p` is refused.
 - In a `@Differentiable` function, write `select(mask, a, b)` for `torch.where` (`where` is a keyword), `x.atLeast(k)` / `x.atMost(k)` for `maximum`/`minimum` with a scalar (`maximum(other)` takes a tensor), and `ml.GELU(exact = true)` for PyTorch's default GELU (`gelu()` is the tanh form). A scalar may stand on the left of a tensor operator: `f32(1) - x`.
 - In a `@Differentiable` function, `if` statements can assign `var`s and declare `let`s, but a `var` is declared before the `if`, and a branch holds no loop and no `return`. `break` and `continue` go alone in an `if` at the top level of a loop's body (`if done { break }`), anywhere among its statements.
 - `v.bits<i32>()` reads each lane's bits as another type of the same size (an `f32`'s representation, or `n.shl(23).bits<f32>()` for 2^n); `convert<U>()` converts values instead. In a training loop call `model.backwardParameters(loss.grad)`: it skips the input gradient of the first layer, which `backward` computes.
 - In `ml`, recurrent models use `GRU`/`LSTM` (`run(x)` gives the outputs, then the last hidden state, and for `LSTM` the last cell state) or step a `GRUCell`/`LSTMCell` with `stepApply`; attention over other keys and values is `attention.attend(q, k, v, mask)` with `causalMask(n)` or `paddingMask(lengths, steps)` (a mask is added to the scores), and `TransformerDecoderLayer` runs with `decode(target, memory)`, not `forward`.
 - In `ml`, a layer applied more than once before `backward` (an unrolled recurrence, a shared encoder) uses `let (y, back) = layer.apply(x)` and `back(dy)`, or `Tape` (`tape.apply(layer, x)`, `tape.addGrad(step, g)`, `tape.backward(dy)`): `forward`/`backward` keep only the last call.
 - In `std/tensor` and `ml`, prefer the in-place methods in training loops (`accumulate`, `scaledAdd`, `scaleBy`, `fill`, `adamApply`): a training step should make no new tensor for its parameters and gradients. `text.localAlignmentScore`/`globalAlignmentScore` and `math.dtw` are SIMD wavefront kernels: use them instead of hand-written DP loops.
+- A registry by name (Python's `@register("relu")` pattern) is injection: mark each class `@Component @Named("relu")`, and a component taking `Map<String, any Activation>` from `wire<T>()` receives them all by name (`List<any Activation>` without names). There is no `@Register`.
+- Media for models: `image.read(path)?` (PNG, baseline JPEG) gives an `Image` value (`toTensor(channelsFirst = true)`, `resize(img, w, h, Filter.Area)`, `image.writePng`); `audio.read(path)?` (WAV, FLAC) gives an `Audio` of interleaved `f32` samples (`mono()`, `resample(a, 16000)`, `stft`, `melSpectrogram(a.samples, a.rate)`, `audio.writeWav`/`writeFlac`); `video.Ffmpeg()` drives the `ffmpeg` program (`info`, `frames(path, every = 10, size = (224, 224))`, `eachFrame { i, img -> more }`, `audio`, `write`). Progressive JPEG is refused.
 - A block sent to another node (`on.run(node) { ... }`) cannot capture function values; it calls named functions, which every node has. Import the types it captures and returns in its file (`import ml.{WorkerResult}`), even when they are only inferred. To train an `ml` model on a cluster use `ml.cluster.DataParallel`: `trainer.step(x, y) { node, job -> on.run(node) { runJob(makeNet(), job, lossOf) } }?`, plus `trainer.save(path)` and `trainer.resume(path)`. The workers keep the run and add the gradients up between themselves, so the caller's `net` is stale until `trainer.pull()?` (`save` pulls). `ml.cluster.SyncBatchNorm2d` in the model gives the whole batch's statistics; `trainer.stepLoaded(batch, rows) { node, job -> on.run(node) { runJob(makeNet(), job, lossOf, data = load) } }` has the workers load their rows with a named `fun load(r: Rows): (Tensor<f32>, Tensor<f32>)`. Tensor parallelism: build the model with `ColumnLinear`/`RowLinear` and train with `TensorParallel(on, shards, adam(rate = ...))` and `{ node, job -> on.run(node) { runShard(job, makeNet, lossOf) } }`; pipelines: `PipelineParallel(on, stages, sgd(...), micro = 4)` with `runStage(job, makeStage, lossOf)` and `fun makeStage(i: Int): any Layer`. `ShardedAttention(size, heads, seed = s)` is `MultiHeadAttention` split by heads; `replicas = 2` adds data parallelism, `PipelineParallel(shards = 2)` tensor-parallel stages; `save(path)` and `resume(path)` keep the optimizer state. `DataParallel(..., zero = 3)` shards optimizer state, gradients and parameters across the workers (1 and 2 shard less); `PipelineParallel(stages = 4, chunks = 2)` runs interleaved 1F1B, two stages per node; sequence parallelism wraps the TP layers with `SequenceSplit()` ... `SequenceGather()`, uses `ColumnLinear(..., sequence = true)`/`RowLinear(..., sequence = true)` and `SequenceShared(LayerNorm(n))`.
 - `@NoAlloc` and `@NoFail` make the compiler prove a function never allocates, or never fails, through every call; in a `@NoFail` function use `wrappingAdd` and the like (plain `+` may overflow), loop with `for x in xs` or over a range, and avoid `xs[i]` with an `i` the compiler cannot prove in range.
 - Events in a transaction: `@On` handlers run after commit; `@On(phase = Phase.BeforeCommit)` inside it (failure rolls back), `Phase.AfterRollback`, `Phase.AfterCompletion` (`import events.{On, Phase}`).
@@ -5101,6 +5104,9 @@ import collections.{Deque, SortedMap}
 |---|---|
 | `tensor` | `Tensor<T>` on the CPU, f16 and bf16, NumPy `.npy` files |
 | `ml` | Layers, losses, optimizers, convolution and attention, data-parallel training (under development) |
+| `image` | PNG and baseline JPEG read, PNG written, crops, conversions and resizing, images to tensors and back |
+| `audio` | WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms |
+| `video` | Frames, sound and file facts read through ffmpeg, frames written to a video |
 | `python` | Calling Python libraries, with a pinned interpreter |
 | `compat.py` | Python's semantics where a migrated program needs them |
 
@@ -5144,6 +5150,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `encoding` | Base64, hex, URL, Dovy's binary format (`encoding.binary`, 29.3), ASN.1 DER (`encoding.der`) |
 | `compress` | gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; `xxh64`), Brotli read and written (`compress.brotli`, `decode` and `encode`) |
 | `archive` | tar archives read, written and unpacked in memory and onto disk, with no external program ([17.13](#1713-archives)) |
+| `image`, `audio`, `video` | PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg ([17.14](#1714-images-sound-and-video)) |
 | `log` | Structured logging with levels and context |
 | `metrics`, `trace`, `otel` | Counters, histograms, spans; `otel` sends them, with `log`'s records, to an OpenTelemetry collector |
 | `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
@@ -5908,3 +5915,56 @@ The entries before the refused one stay on disk: unpack into a directory of its 
 The whole archive is in memory, twice with its unpacked files while they are written: `archive` is for packages, toolchains and bundles, not for backups of many gigabytes.
 
 *Status (17.13): implemented in Dovy (`std/archive/tar.dovy`) over `fs`. Tested by `run/archive_tar.dovy` in every build and the interpreter (round trip with long names, unpacking with `strip`, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*
+
+
+## 17.14 Images, sound and video
+
+Three packages read what models are trained on, written in Dovy with no system library: `image` and `audio` decode and encode the files themselves, and `video` drives the `ffmpeg` and `ffprobe` programs.
+
+```kotlin dovy preview
+import image
+import image.{resize, Filter}
+import audio
+import audio.{resample, melSpectrogram}
+import video.{Ffmpeg}
+
+fun prepare(): Result<Unit> {
+    let photo = image.read("cat.jpg")?.converted(3)
+    let small = resize(photo, 224, 224, Filter.Area)
+    let pixels = small.toTensor(channelsFirst = true)   // [3, 224, 224], 0 to 1
+    image.writePng("small.png", small)?
+
+    let sound = resample(audio.read("speech.flac")?.mono(), 16000)
+    let mel = melSpectrogram(sound.samples, 16000)     // [128, frames]
+    audio.writeWav("speech.wav", sound, bits = 16)?
+
+    let ff = Ffmpeg()
+    print(ff.info("clip.mp4")?)                         // VideoInfo(width=..., fps=..., ...)
+    let frames = ff.frames("clip.mp4", every = 10, size = (224, 224))?
+    ff.write("small.mp4", frames, fps = 2.5)?
+    return Ok(())
+}
+```
+
+**`image`.** An `Image` is a value: `width`, `height`, `channels` (1 gray, 2 gray and alpha, 3 RGB, 4 RGBA) and its bytes row by row, channels interleaved. `image.decode(bytes)` and `image.read(path)` tell PNG from JPEG by their first bytes.
+
+- PNG: every color type and bit depth (1 to 16, palettes, `tRNS` transparency as an alpha channel, 16-bit samples kept as their high byte), interlaced (Adam7) or not, read; `encodePng` writes 8-bit gray, gray and alpha, RGB or RGBA, choosing each row's filter.
+- JPEG: baseline and extended Huffman files, gray, YCbCr at every sampling (4:4:4, 4:2:2, 4:2:0) and Adobe RGB, with restart markers; chroma is upsampled as libjpeg does, and pixels come within two steps of libjpeg's. Progressive, arithmetic-coded, lossless and CMYK files are refused with an `ImageError` naming what they are.
+- `at`, `put`, `converted(channels)` (gray by BT.601 weights), `cropped`, `flippedHorizontally`, `Image.blank`; `toTensor(channelsFirst)` gives `f32` from 0 to 1 and `Image.fromTensor` takes them back.
+- `resize(image, width, height, filter)`: `Nearest`, `Bilinear` (the default; centers aligned as OpenCV and PIL do) or `Area` (the mean of the pixels covered, for shrinking).
+
+**`audio`.** An `Audio` is a value: `rate`, `channels` and its `samples` as `f32` from -1 to 1, channels interleaved; `frames`, `seconds`, `channel(c)`, `mono()`, `toTensor()` (`[channels, frames]`), `Audio.fromTensor` and `Audio.ofChannels`.
+
+- WAV: 8, 16, 24 and 32-bit integers and 32 and 64-bit floats read (also in the extensible header); `writeWav(path, audio, bits, float)` writes 16, 24 or 32-bit integers or 32-bit floats.
+- FLAC: every stream read (constant, verbatim, fixed and LPC subframes, every stereo decorrelation, wasted bits, escaped partitions); `writeFlac(path, audio, bits)` writes 16 or 24-bit files with fixed predictors, which every decoder reads back exactly.
+- `resample(audio, rate)` and `resampled(signal, from, to)`: band-limited sinc interpolation with a Hann window (torchaudio's default kernel, `width` zero crossings, `rolloff`).
+- `stft(signal, nFft, hop, window)` gives a `Spectrum` (`real` and `imag` as `[bins, frames]` tensors, `magnitude(power)`), centered with reflected padding as torch and librosa do; `istft` inverts it. `hannWindow`, `melFilters(bins, rate, mels, low, high)` (HTK mel scale, `[bins, mels]`) and `melSpectrogram(signal, rate, nFft = 400, hop, mels = 128, power = 2)`.
+
+**`video`.** `Ffmpeg(program = "ffmpeg", probe = "ffprobe")` runs the programs it names, which the machine must have; each method gives a `VideoError` with the program's own message when one fails or is missing.
+
+- `info(path)`: a `VideoInfo` of the first video stream (`width`, `height`, `fps`, `frames` when known, `seconds`, `codec`, `hasAudio`).
+- `eachFrame(path, every, fps, start, limit, size, gray) { index, image -> more }` decodes frames one at a time as `Image`s through a pipe, without holding the video in memory; the lambda returns `false` to stop. `frames(...)` collects them, `frameAt(path, seconds)` gives one.
+- `audio(path, rate, channels)`: the sound track as an `Audio`.
+- `write(path, frames, fps)`: `Image`s of one size encoded in the format the extension names (H.264 in YUV 4:2:0 for `.mp4`).
+
+*Status (17.14): implemented in Dovy under `std/image/`, `std/audio/` and `std/video/`. Tested by `run/image_codecs.dovy` (PNG of every kind and baseline JPEG against PIL's pixels, round trips, resizing, tensors), `run/audio_codecs.dovy` (WAV of every sample format and FLAC written by ffmpeg, read to the same samples; WAV and FLAC round trips; STFT against NumPy, its inverse, mel filters, resampling) and `run/video_ffmpeg.dovy` (errors without ffmpeg) in every build and the interpreter. Reading and writing real videos was checked against ffmpeg 6 by hand, since the suite does not assume ffmpeg is installed. Not yet: progressive JPEG, JPEG and other formats written, `ffmpeg` as a library rather than a program.*
