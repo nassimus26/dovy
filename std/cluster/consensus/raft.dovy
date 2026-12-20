@@ -248,6 +248,9 @@ pub enum RaftError {
     Invalid(detail: String)
 }
 
+// How far a log reached when a sync started (`Raft.durableMark`).
+pub value DurableMark(pub index: Int, pub replaced: Int)
+
 // A read that may be served once the state machine has applied `index`.
 pub value ReadState(pub id: Int, pub index: Int)
 
@@ -401,6 +404,15 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
     var receiving: ByteBuffer? = null
     var receivingIndex = 0
     var dirty = false
+    // With `durableLimit`, a leader counts its own log for a quorum only up
+    // to `durable`, the last index the program said is on stable storage
+    // (`markDurable`). The program may then sync while the next rounds go
+    // on, rather than finish every sync before taking more work.
+    pub var durableLimit = false
+    var durable = 0
+    // Counts the appends that replaced entries already held, so that a
+    // mark taken before one (`durableMark`) is not used after it.
+    var replaced = 0
     var pendingConfig = 0
     var transferee = 0
     var transferElapsed = 0
@@ -1158,6 +1170,13 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
     // --- Replication ------------------------------------------------------
 
     internal fun appendLocal(entries: List<Entry>) {
+        // Entries replaced from here on are no longer the ones synced.
+        if entries.count > 0 and entries[0].index <= store.lastIndex() {
+            replaced += 1
+            if entries[0].index <= durable {
+                durable = entries[0].index - 1
+            }
+        }
         store.append(entries)
         dirty = true
         for e in entries {
@@ -1315,7 +1334,8 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
 
     internal fun matchOf(node: Int): Int {
         if node == id and role == Role.Leader {
-            return store.lastIndex()
+            let last = store.lastIndex()
+            return if durableLimit and durable < last { durable } else { last }
         }
         let p = progress.get(node) ?? return 0
         return p.matched
@@ -1371,6 +1391,24 @@ pub class Raft(pub id: Int, pub group: Int, internal store: any LogStore, intern
             }
         }
         return m
+    }
+
+    // The log's end as a sync about to start covers it, for `markDurable`
+    // once that sync has ended.
+    pub fun durableMark(): DurableMark = DurableMark(store.lastIndex(), replaced)
+
+    // Entries up to `mark` are on stable storage: a sync the program
+    // started once they were appended has ended. A leader may count them
+    // now, and commit what a quorum then holds.
+    pub fun markDurable(mark: DurableMark) {
+        let index = mark.index
+        if mark.replaced != replaced or index <= durable {
+            return
+        }
+        durable = index
+        if role == Role.Leader {
+            advanceCommit()
+        }
     }
 
     // What to do next; see `Ready`. Entries listed as committed count as
