@@ -77,6 +77,7 @@
 <ul>
 <li><a href="overview.html">Overview</a></li>
 <li><a href="getting-started.html">Getting started</a></li>
+<li><a href="gradients-explained.html">Derivatives explained</a></li>
 </ul>
 <p class="side-group">Concepts</p>
 <ul>
@@ -113,6 +114,10 @@
 <h1>Automatic differentiation</h1>
 <p class="hero-lead"><code>@Differentiable</code> asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program. There is no tape recorded at run time and no graph built by tracing.</p>
 </header>
+<div class="note"><p>New to derivatives, gradients or backpropagation? <a href="gradients-explained.html">Derivatives and gradients, explained from zero</a> explains them with no prior mathematics and live charts, then what Dovy does differently from PyTorch.</p></div>
+<h2 id="in-plain-words">In plain words</h2>
+<p>Training a model means nudging each of its weights in the direction that lowers its error, and the derivative of the error with respect to a weight says which direction that is. Automatic differentiation computes those derivatives exactly from the program itself, by applying the chain rule to each operation.</p>
+<p>PyTorch, by default, records every operation in a graph while the model runs and walks that graph backwards afterwards. Dovy's compiler writes the backward function as ordinary code at compile time, before the program runs, and optimizes it with the rest: nothing is recorded at run time and no graph is kept in memory. Reverse mode (<code>grad</code>, <code>valueAndGrad</code>, <code>vjp</code>) gives the derivatives of many parameters from one walk back from a single loss, which is what training needs; forward mode (<code>jvp</code>) suits functions with few inputs and many outputs. <code>wrt</code> leaves out the gradients you don't need, such as those of frozen layers, and <code>valueAndStep</code> updates each weight as soon as its gradient is ready, so the gradients of a large model never all sit in memory at once.</p>
 <h2 id="the-calls">The calls</h2>
 <div class="table"><table>
 <tr><th>Call (<code>math.diff</code>)</th><th>Gives</th></tr>
@@ -232,6 +237,7 @@ after 300 steps below 0.001: true
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
+<li><a href="#in-plain-words">In plain words</a></li>
 <li><a href="#the-calls">The calls</a></li>
 <li><a href="#scalars">Scalars</a></li>
 <li><a href="#tensors">Tensors</a></li>
