@@ -1714,6 +1714,10 @@ pub struct ProjectScope {
     /// its `@Export` functions and values are exported to Python, and only
     /// the generated glue's `__py` functions to C.
     pub python_module: bool,
+    /// A Java library, `[lib] type = "java"` (chapter 15.5): its `@Export`
+    /// functions and values are exported to Java, and only the generated
+    /// glue's `__java` functions to C.
+    pub java_module: bool,
     /// The features enabled in a dependency (12.7): those its dependents
     /// ask for. The first project's are those of the build
     /// ([`facts::features`]).

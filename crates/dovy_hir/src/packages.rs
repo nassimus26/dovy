@@ -149,6 +149,11 @@ impl Packages {
         self.file_scope.get(file).and_then(|s| self.scopes.get(*s)).is_some_and(|s| s.python_module)
     }
 
+    /// Whether `file` belongs to a Java library (15.5).
+    pub fn in_java_module(&self, file: usize) -> bool {
+        self.file_scope.get(file).and_then(|s| self.scopes.get(*s)).is_some_and(|s| s.java_module)
+    }
+
     /// Whether package `pkg` is in a project marked `migrated`.
     pub fn migrated(&self, pkg: usize) -> bool {
         let Some(&file) = self.files_of.get(pkg).and_then(|f| f.first()) else { return false };
