@@ -648,3 +648,9 @@ details.vs-more[open]>summary::before{content:"▼ ";font-size:.85em;color:var(-
 .share-btn.s-hn:hover { border-color: #ff6600; } .share-btn.s-hn svg { fill: #ff6600; }
 .share-btn.s-whatsapp:hover { border-color: #25d366; } .share-btn.s-whatsapp svg { fill: #25d366; }
 .share-btn.s-copy.ok { border-color: #3ec27a; color: #3ec27a; }
+.share-news { margin-top: 18px; max-width: 460px; }
+.share-news label { display: block; font-weight: 700; font-size: 14px; margin-bottom: 6px; }
+.share-news .news-row { display: flex; gap: 8px; }
+.share-news input { flex: 1; min-width: 0; padding: 9px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; font-size: 14px; }
+.share-news .btn { padding: 9px 16px; font-size: 14px; }
+.share-news small { display: block; margin-top: 6px; font-size: 12px; opacity: .7; }
