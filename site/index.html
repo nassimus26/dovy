@@ -100,6 +100,14 @@
 <main id="top">
   <section class="hero">
     <div class="wrap hero-grid">
+      <form class="site-search" role="search" action="#" autocomplete="off">
+        <label class="sr-only" for="site-search-q">Search the documentation</label>
+        <svg class="site-search-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4.2-4.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input id="site-search-q" type="search" placeholder="Search the docs, spec and tutorials" aria-controls="site-search-results">
+        <kbd>/</kbd>
+        <button type="submit">Search</button>
+        <ul id="site-search-results" class="site-search-results" role="listbox" hidden></ul>
+      </form>
       <div>
         <p class="eyebrow">Native cross-platform · AI, mathematics and the web</p>
         <h1><span class="line">Write it like Python or Kotlin.</span> <span class="line">Run it faster than C.</span> <span class="line grad">Ship it as one file.</span></h1>
@@ -725,6 +733,7 @@ dovy run</code></pre></div>
 <script src="home-examples.js?v=20261218fib" defer></script>
 <script src="common.js?v=20261218ex" defer></script>
 <script src="app.js?v=20261217side" defer></script>
+<script src="search.js?v=20261220a" defer></script>
 <script src="code-hints.js?v=20261216a" defer></script>
 </body>
 </html>
