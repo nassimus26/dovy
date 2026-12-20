@@ -32,3 +32,17 @@ of a repository and a transactional service, with what each part gives.
 ## Alpine line (mobile, 19 Dec 2026)
 
 The deploy scene now says "or even in an empty container" (`alpine-m.wav`, `scenes/make_alpine.py`); its caption was redrawn with `scenes/cap.swift` over a patch that erases the old one, and the scene holds its last still frame 2.26 s longer. The desktop video already said it.
+
+## Monitoring scene (20 Dec 2026)
+
+One scene after "No VM. Instant start." in both videos: desktop at 5:53.533 (24.5 s), mobile at
+2:42.600 (9.27 s). `dovy monitor` live in a terminal card (stats, live charts, then the profiler's
+flame graph), then `/metrics` in the Prometheus format, `@Timed`, and performance tests.
+Described in the present tense; Grafana is not named in the videos.
+
+- `scenes/make_monitor.py`: the voice lines (`monitor-a.wav`, `monitor-b.wav`, `monitor-m.wav`).
+- `scenes/monitor.swift`: draws the frames over `plate_clean.png` (desktop) and `plate_mob.png` (mobile).
+  `monitor a plate.png outDir 735 30 0.8 14.3`, `monitor ma plate.png outDir 278 30 0.7 6.2`.
+- `scenes/clip.py` with the music-only stretches 85.886, 96.586, 120.606, 130.976 and 307.533 (desktop)
+  and 33.28 and 138.634 (mobile), 1.2 s each; then the clip is cut in at the scene boundary with one
+  re-encode (libx264 crf 20, stillimage), and `addcues.py` shifts the subtitles.
