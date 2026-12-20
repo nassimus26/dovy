@@ -109,7 +109,7 @@ shared class CrmForScripts() : Crm {
 let host = ScriptHost(api = crmScriptApi(CrmForScripts()))
 ```
 
-An `Err` of a method reaches the script as an `Err` holding its text. Enums whose cases carry fields are left out of the API for now, and a method with type parameters or a receiver is not offered to scripts.
+An `Err` of a method reaches the script as an `Err` holding its text. Enums whose cases carry fields cross too (`enumType("Shape", ["Dot", "Circle(r: f64)"])` when written by hand); a method with type parameters or a receiver is not offered to scripts.
 
 The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (`// script: crm 1`). Arguments and results are checked against the declared types when they cross. `api.declarations()` gives the API as Dovy declarations, to publish for script writers.
 

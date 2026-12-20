@@ -196,6 +196,24 @@ fun onDealChanged(deal: Deal) {
         crm.tag(deal.id, "big")
     }
 }</code></pre></div>
+<p>A trait marked <code>@ScriptApi</code> writes all of that for you: the compiler gives it a function <code>&lt;name&gt;ScriptApi(impl)</code> that builds the <code>ScriptApi</code> from the trait's methods, with the value and enum types they name (and the types of those types' fields) as records and enums, and each host function calling the implementation you pass. <code>name</code> defaults to the trait's name with a lower first letter, <code>version</code> to 1. The implementation is a <code>shared class</code> (or a value), since the host calls it from any script's fiber:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">pub enum Stage { Lead, Won }
+
+pub value Deal(pub id: String, pub amount: Int, pub stage: Stage)
+
+@ScriptApi(name = "crm", version = 2)
+pub trait Crm {
+    fun deal(id: String): Deal?
+    fun close(id: String): Result&lt;Int, String&gt;
+}
+
+shared class CrmForScripts() : Crm {
+    fun deal(id: String): Deal? = if id == "d1" then Deal("d1", 900, Stage.Won) else null
+    fun close(id: String): Result&lt;Int, String&gt; = if id == "d1" then Ok(900) else Err("no deal $id")
+}
+
+let host = ScriptHost(api = crmScriptApi(CrmForScripts()))</code></pre></div>
+<p>An <code>Err</code> of a method reaches the script as an <code>Err</code> holding its text. Enums whose cases carry fields cross too (<code>enumType("Shape", ["Dot", "Circle(r: f64)"])</code> when written by hand); a method with type parameters or a receiver is not offered to scripts.</p>
 <p>The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (<code>// script: crm 1</code>). Arguments and results are checked against the declared types when they cross. <code>api.declarations()</code> gives the API as Dovy declarations, to publish for script writers.</p>
 <h3 id="the-sandbox-and-the-limits">The sandbox and the limits</h3>
 <div class="table"><table>
@@ -204,8 +222,19 @@ fun onDealChanged(deal: Deal) {
 <tr><td><code>math</code>, <code>text</code>, <code>json</code>, <code>time</code></td><td><code>Allow(packages = [...])</code></td></tr>
 <tr><td>The clock and random numbers</td><td>Yes by default; <code>Allow(clock = false)</code> makes every run the same</td></tr>
 <tr><td>Files</td><td><code>Allow(packages = ["fs"], files = [FileGrant("data", write = true)])</code>: paths relative to the host's <code>root</code>, never absolute, never through <code>..</code> out of a grant or through a symbolic link</td></tr>
-<tr><td>Processes, the environment, the network, other languages</td><td>Never</td></tr>
+<tr><td>The network, as a client</td><td><code>Allow(connect = ["api.example.com"])</code> with <code>ScriptHost(fetcher = ...)</code>: the script imports <code>http</code></td></tr>
+<tr><td>Processes, the environment, listening on the network, other languages</td><td>Never</td></tr>
 </table></div>
+<p>A script reaches the network only through the host. <code>Allow(connect)</code> names the hosts (<code>"api.example.com"</code> for ports 80 and 443, <code>"data.example.com:8443"</code> for another), and the host hands <code>ScriptHost</code> a <code>Fetcher</code>, the function that makes each request with whatever client it likes: its HTTP client, a proxy, a cache, recorded answers in a test. A script then calls <code>http.get(url)</code>, <code>http.post(url, body, contentType)</code> or <code>http.send(method, url, headers, body)</code> and gets <code>Result&lt;Response, String&gt;</code>; a host no grant names stops the script:</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import script.{ScriptHost, Allow, Fetcher, FetchRequest, FetchResponse}
+import http as web
+
+fun fetch(r: FetchRequest): Result&lt;FetchResponse, String&gt; {
+    let answer = web.get(r.url).ok() ?? return Err("cannot reach ${r.url}")
+    return Ok(FetchResponse(answer.status, body = answer.body.decodeUtf8() ?? ""))
+}
+
+let host = ScriptHost(allow = Allow(connect = ["api.example.com"]), fetcher = Fetcher { r -&gt; fetch(r) })</code></pre></div>
 <p>Each call has <code>Limits(time = 1s, memory = 64 * 1024 * 1024, depth = 200, output = 8 * 1024 * 1024)</code> by default (memory and output in bytes). Time is counted in the interpreter's steps and checked against a deadline, so a loop that calls nothing is stopped too; memory is charged for every string, list and map the script makes; depth bounds recursion with the interpreter's own stack. A limit, a <code>fail</code>, or a bug in the script (an index out of range, an overflow) ends the call with a <code>ScriptFailure</code> that gives its kind and the script's stack trace by line, and the program goes on.</p>
 <h3 id="the-language-of-scripts">The language of scripts</h3>
 <p>Scripts are Dovy. The compact interpreter takes <code>let</code>, <code>var</code>, <code>const</code>, functions with default and named arguments, lambdas, <code>value</code> records and <code>enum</code>s, <code>if</code>, <code>match</code>, loops, strings with interpolation, lists, maps, ranges, <code>T?</code>, <code>Result</code> and <code>?</code>, durations and <code>sleep</code>. Lists and maps are values, as in compiled Dovy. <code>async</code>, <code>await</code> and <code>parMap</code> work, but a script runs the tasks one after the other: same results, not the speed. Classes, traits, tuples and generics need the full interpreter.</p>

@@ -1821,18 +1821,32 @@ that compares their dumps.
    Phase 7 figure on dovy.cc can go to 21% and 7.1's step "The whole
    language in scripts through the compiler's front end" can say "Partly
    (worker)". `dovyc` has no `script-worker` (as it has no `interpret`):
-   the worker is the Rust `dovy`. Left: `@ScriptApi` traits (needs both
-   compilers to generate a `ScriptApi` from the trait, or std reflection
-   over trait methods; generic `ScriptValue` <-> T converters by
-   reflection, like `json.encode`), `function<F>`, `load<I>`, network
-   grants (`Allow(connect = [...])`; stage 1 cannot import std `http`
-   without linking TLS into every host: give it a host-supplied fetcher;
-   the full engine could serve `http` as a built-in API answered by the
-   host), tasks and the memory limit in the full engine, seccomp/sandbox
-   confinement of the worker, enums with fields and tuples across the
-   boundary (std json writes neither), the Dovy-written front end + fast
-   MIR interpreter in-process (the real stage 2), disk cache, editor
-   support. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   the worker is the Rust `dovy`.
+   Stage 2, second part (19-20 Dec, same branch): DONE and on main.
+   `@ScriptApi` traits: both compilers write `<name>ScriptApi<T: Trait>(impl)`
+   (crates/dovy_hir/src/scriptapi.rs, compiler/src/hir/scriptapi.dovy,
+   hooked into `with_generated`/`withGeneratedFor`; annotation declared in
+   prelude.dovy; text checked identical between the two by dumping it);
+   host functions use `script.argument<T>` and `ScriptApi.encode` (JSON
+   through std json). The implementation must be a `shared class` (`any
+   Trait` is not shareable). Network grants: std/script/net.dovy,
+   `Allow(connect)` + `ScriptHost(fetcher = Fetcher(f))` serve a built-in
+   `http` API (get/post/send) in both engines; refusals stop the script.
+   Memory and task limits in the full engine: dovy_interp counts heap bytes
+   (`ScriptRun.memory`, +4 MB for the wrapper) and live fibers
+   (`ScriptRun.tasks`). Enums with fields and tuples: std json now writes
+   `{"Variant":{fields}}` and tuples as arrays and reads both (`T.construct`
+   on tuples allowed in both checkers); `enumType` takes `"Circle(r: f64)"`;
+   tuples reach the host as lists. Also fixed: script_host.dovy's 200 ms
+   limit under the reference interpreter (a patient host for the memory and
+   counts checks). Tests: run/script_api, run/script_net, run/json_variants,
+   script_full (memory/tasks cases). Roadmap: Scripts 52% -> 60% (Phase 7
+   stays 21%); site/index.html not touched: on the next deploy 7.1's
+   scripting figure can move up and its `@ScriptApi` / network steps say done.
+   Left: `function<F>`, `load<I>`, traits as handles and `@Adapts`, `.dovyi`
+   files, seccomp/sandbox confinement of the worker, the Dovy-written front
+   end + fast MIR interpreter in-process (the real stage 2), disk cache,
+   editor support, `dovy build --script`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
    and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
    `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython
