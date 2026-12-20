@@ -162,7 +162,7 @@ internal class Exported(pub name: String, pub python: String) {
 const MAX_OPTIONAL: Int = 6
 
 // The first token of `kind` anywhere inside the element at `index`.
-fun tokenInside(tree: Tree, index: Int, kind: Kind): Int {
+internal fun tokenInside(tree: Tree, index: Int, kind: Kind): Int {
     var i = index + 1
     while i < tree.afters[index] {
         if tree.isToken(i) and tree.kinds[i] == kind {

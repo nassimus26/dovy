@@ -25,6 +25,7 @@ mod fingerprint;
 mod fix;
 mod fmt;
 mod gobridge;
+mod java;
 mod jupyter;
 mod link;
 mod lockfile;
@@ -976,7 +977,8 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
             s.prefix,
             s.name,
             u8::from(s.migrated),
-            u8::from(s.python_module),
+            // 1 for a Python module, 2 for a Java library.
+            if s.java_module { 2 } else { u8::from(s.python_module) },
             deps.join(","),
             s.features.join(","),
             s.off.join(",")
@@ -1704,6 +1706,16 @@ fn build(args: &BuildArgs, for_run: bool) -> Result<Vec<PathBuf>, Failure> {
         }
         let mut written = clib::build(&object, &runtime, &unit.name, &program, &unit.files, &out, &libs)
             .map_err(|e| format!("{}{}", e.trim_end(), unit.c_libs.hints(None)))?;
+        if let Some(lib) = &unit.java_lib {
+            // The jar holds the shared library, the second file written.
+            let native = written
+                .get(1)
+                .cloned()
+                .ok_or_else(|| "the C library of the Java library was not written".to_string())?;
+            let jar = java::build_jar(lib, &unit.name, &native, &out)?;
+            written.extend(jar);
+            return Ok(written);
+        }
         let go = gobridge::go_package(unit.root.as_deref(), &unit.name, &written, &out, &libs)?;
         written.extend(go);
         return Ok(written);

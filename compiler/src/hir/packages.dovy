@@ -51,6 +51,9 @@ pub value ProjectScope(
     // The keys of its optional dependencies that the build leaves out, so
     // that an import of one says what to enable.
     off: List<String>,
+    // A Java library (15.5): its `@Export` go to Java, and only the
+    // glue's `__java` functions to C.
+    javaModule: Bool = false,
 )
 
 // The system and processor this compiler was built for.

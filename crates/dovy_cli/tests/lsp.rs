@@ -362,6 +362,84 @@ fn errors_point_at_their_utf16_columns() {
     assert!(c.child.wait().unwrap().success());
 }
 
+const AMBIENT: &str = r#"annotation AmbientRead on Function
+annotation AmbientProvide on Function
+annotation AmbientRoot on Parameter
+
+value Session(user: String) {}
+
+@AmbientRead
+fun ambient<T>(): T {
+    comptime if T.name == "" {
+        fail("a type without a name")
+    }
+    fail("not provided")
+}
+
+@AmbientProvide
+fun provide<T>(value: T, content: () -> Unit) {
+    content()
+}
+
+fun render(@AmbientRoot content: () -> Unit) {
+    content()
+}
+
+fun Profile() {
+    print(ambient<Session>().user)
+}
+
+fun Page(title: String): Unit {
+    print(title)
+    Profile()
+}
+
+fun main() {
+    render {
+        provide(Session("ann")) {
+            Page("home")
+        }
+    }
+}
+"#;
+
+#[test]
+fn the_ambient_values_a_function_needs_show_after_its_header() {
+    let (_dir, root) = project();
+    let main = root.join("src/main.dovy");
+    std::fs::write(&main, AMBIENT).unwrap();
+    let doc = uri(&main);
+    let mut c = Client::start(&root);
+    initialize(&mut c, &root);
+    c.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": doc, "languageId": "dovy", "version": 1, "text": AMBIENT } }),
+    );
+    assert_eq!(c.diagnostics(&doc), Vec::<Value>::new(), "the program checks");
+    let hints = c.request(
+        "textDocument/inlayHint",
+        json!({ "textDocument": { "uri": doc }, "range": { "start": pos(0, 0), "end": pos(60, 0) } }),
+    );
+    let needs: Vec<(Value, &str)> = hints
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| (h["position"].clone(), h["label"].as_str().unwrap()))
+        .filter(|h| h.1.starts_with(" needs"))
+        .collect();
+    assert_eq!(
+        needs,
+        [
+            (at(AMBIENT, "() {\n    print(ambient", 0, 2), " needs ambient<Session>"),
+            (at(AMBIENT, " {\n    print(title)", 0, 0), " needs ambient<Session>"),
+        ],
+        "{hints}"
+    );
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}
+
 const FIXABLE: &str = r#"import math.{BigInt}
 
 enum Color {

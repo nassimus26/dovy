@@ -49,6 +49,12 @@ internal class Manifest(pub name: String) {
     pub var dependencies: List<Dep> = []
     pub var devDependencies: List<Dep> = []
     pub var libType: String? = null
+    // `[lib.java]` (chapter 15.5): the Maven group and artifact of a Java
+    // library, and the Java release of its classes; `javaRelease` is 0
+    // when the project is no Java library.
+    pub var javaGroup: String? = null
+    pub var javaArtifact: String? = null
+    pub var javaRelease: Int = 0
     // `[package] dovy = "0.1"`: the toolchain versions the project builds with.
     pub var dovy: Req? = null
     pub var migrated: Bool = false
@@ -785,7 +791,7 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
     let lib = memberOf(table, "lib")
     if lib != null {
         let t = tableOf(lib) ?? return Err("[lib] must be a table, like `[lib]` then `type = \"c\"`")
-        onlyKeys(t, ["type", "go"], "[lib]", "`type` and `go`")?
+        onlyKeys(t, ["type", "go", "java"], "[lib]", "`type`, `go` and `java`")?
         // `go`: the Go module path of the package a C library writes for
         // Go programs (chapter 15.11).
         let goPath = memberOf(t, "go")
@@ -797,12 +803,54 @@ internal fun parseManifest(text: String, dir: String): Result<Manifest, String> 
                 return Err("[lib] go writes a Go package for a C library; it goes with type = \"c\"")
             }
         }
-        let ty = memberOf(t, "type") ?? return Err("[lib] needs a `type`: \"c\", \"python\", \"dynamic\" or \"plugin\"")
+        let ty = memberOf(t, "type") ?? return Err("[lib] needs a `type`: \"c\", \"python\", \"java\", \"dynamic\" or \"plugin\"")
         let s = stringOf(ty)
-        if s == null or not ["c", "python", "dynamic", "plugin"].contains(s) {
-            return Err("[lib] type = ${shown(ty)} is not a kind of library; write \"c\", \"python\", \"dynamic\" or \"plugin\"")
+        if s == null or not ["c", "python", "java", "dynamic", "plugin"].contains(s) {
+            return Err("[lib] type = ${shown(ty)} is not a kind of library; write \"c\", \"python\", \"java\", \"dynamic\" or \"plugin\"")
         }
         m.libType = s
+        // `[lib.java]`: the Maven coordinates of a Java library (15.5).
+        let java = memberOf(t, "java")
+        if java != null and s != "java" {
+            return Err("[lib.java] describes a Java library; it goes with type = \"java\"")
+        }
+        if s == "java" {
+            m.javaRelease = 22
+        }
+        if java != null {
+            let j = tableOf(java) ?? return Err("[lib.java] must be a table, like `[lib.java]` then `group = \"com.acme\"`")
+            onlyKeys(j, ["group", "artifact", "release"], "[lib.java]", "`group`, `artifact` and `release`")?
+            let group = memberOf(j, "group")
+            if group != null {
+                let g = stringOf(group) ?? ""
+                if g.isEmpty {
+                    return Err("[lib.java] group is a Maven group, like \"com.acme\"")
+                }
+                m.javaGroup = g
+            }
+            let artifact = memberOf(j, "artifact")
+            if artifact != null {
+                let a = stringOf(artifact) ?? ""
+                if a.isEmpty {
+                    return Err("[lib.java] artifact is a Maven artifact, like \"textkit\"")
+                }
+                m.javaArtifact = a
+            }
+            let release = memberOf(j, "release")
+            if release != null {
+                let n = match release {
+                    JsonValue.Integer(n) -> n
+                    else -> return Err("[lib.java] release is a Java release, like 22")
+                }
+                if n >= 8 and n < 22 {
+                    return Err("[lib.java] release = $n: the classes call through the Foreign Function and Memory API, final in Java 22; releases below 22, over JNI, are not built yet")
+                }
+                if n < 8 or n >= 1000 {
+                    return Err("[lib.java] release is a Java release, like 22")
+                }
+                m.javaRelease = n
+            }
+        }
     }
     let targets = memberOf(table, "target")
     if targets != null {

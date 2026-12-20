@@ -1382,6 +1382,70 @@ that compares their dumps.
    XDG_RUNTIME_DIR), UI Automation on Windows, the macOS shell, complex-script shaping (HarfBuzz-like),
    publishing `ui`/`uishell` where users get them without a clone, then
    GPU rendering (needs hardware the cloud lacks).
+   20 Dec (lane 8's thread, moved here from the Java library by the peer
+   "Dovy ecosystem work", which asked for this order: responsive row,
+   components row, renderer, shells, themes/`@Preview`/`ui.test`, then the
+   web row): responsive layout is at 90%. `ui/core/src/device.dovy`:
+   `Device` (@AmbientDefault value: size, PointerKind, hover, safeArea
+   Insets, keyboard, textScale; `minTarget` 48 under touch) held in
+   `Window.deviceState`, put in the root ambients in `start()`; shells and
+   tests set it with `Window.setDevice` / `Screen.setDevice` (Window
+   members, since `extend Window` is invisible to other packages).
+   `layoutWindow` lays the root out inside the safe area and above the
+   keyboard; buttons, checkboxes, menu items and the audit use
+   `minTarget()`; Text sizes multiply by `textScale()`. Adaptive
+   components: `NavigationBar` and `NavigationSuite` (navigation.dovy, by
+   `sizeClassOf(device().width)`), `Dialog(fullScreenWhenCompact = true)`
+   as a sheet (`isSheet` in layout.dovy, flat paint in render.dovy),
+   popups as bottom sheets when `popupsAsSheets()` (touch and not
+   expanded; overlays.dovy), `DataTable` rows as cards on compact (no
+   header there, so no sorting on compact). Table tests now render at 640
+   wide (table.png regenerated; table-cards.png new). Tests in
+   device_test.dovy. Left in the row: the shells reporting pointer kind,
+   insets, keyboard and text size. Row 1 is done (100%): the scroll
+   check is part 3 of views.rs / check/views.dovy (`@Fills`, `@Bounds`,
+   `@Scrolls("vertical")` reads a literal `vertical` argument, a
+   non-literal axis is skipped), test errors/view_scroll; the solver's
+   per-function requirements are kept in `Hir.ambient_requires` /
+   `Checker.ambientRequires` and both LSPs give an inlay hint
+   " needs ambient<T>" after the header (PARAM_LIST or RET_TYPE end);
+   the add-type action only takes hints starting with ":". Tests:
+   lsp.rs and selfhost_lsp.rs `the_ambient_values_a_function_needs*`.
+   Renderer row 35%: ui/core/src/damage.dovy. `Window.drawn(scale)`
+   (moved there from window.dovy) keeps `LastFrame` (image, ops, op
+   keys); keys diffed as a multiset, damage = box of new and gone ops
+   (`opBounds`, margins generous), redrawn with `Image.redraw` clipped
+   to it; `lastFrameWork` says Kept / Partial / Whole. Exactness needed
+   `Path.mask(..., imageW, imageH)`: coverage always accumulated from the
+   image origin (a path's box always holds (0,0) because `close()` marks
+   it), the clip only picks kept pixels; and `addClipped` splits lines at
+   the box's edges. Goldens unchanged. Flake seen 1 in ~12 `dovy test`
+   runs of ui/core: the runner aborts with "corrupted double-linked list"
+   (a runtime heap bug, not reproducible on demand; a re-run passes).
+   Found since: it needs parallel tests (`dovy test --jobs 1`: 0 of 15
+   runs fail; default jobs: about 1 in 12, SIGABRT or SIGSEGV); `main`
+   before this lane's work gave 0 of 10, so more rendering per test
+   thread exposes it. Copying the glyph masks out of the `shared class
+   FontSet` cache did not help (1 of 24), so suspect reference counts of
+   values shared between threads (`static const` themes, `shared class`
+   fonts) in the runtime. Use `--jobs 1` until the runtime lane fixes it.
+   Row 6 68%: `@Preview` (ui/core/src/preview.dovy, a `Registry` filled
+   by the annotation's `apply`; the entry's function is `shared () ->
+   Unit`, a plain one is refused in a comptime registry); dark previews
+   use `Window.setTheme`, since `provide` does not restyle the paper.
+   Left there: previews shown by the IDE plugins (a `dovy` command that
+   runs `writePreviews` is the likely path), live reload, the inspector.
+   Renderer 40%: the glyph atlas (atlas.dovy: `GlyphAtlas` shelves,
+   `Window.glyphQuads`, `Image.drawQuads` checks it pixel for pixel).
+   Public members a shell or another package needs must be on the
+   `Window` class itself (`drawn`, `lastFrameWork`, `partialFrames`,
+   `glyphQuads` delegate to internal extension functions): `extend
+   Window` members are invisible outside `ui`. The X11 shell sends only
+   the damaged rows/box (`Image.bgraRows`); its tests need Xvfb plus
+   libdbus-1-dev, libwayland-dev, libxkbcommon-dev and libxtst-dev
+   (apt), run as `DISPLAY=:97 dovy test --jobs 1` after `Xvfb :97 &`.
+   Next in the peer's order: rest of the renderer (glyph atlas, shaping;
+   GPU needs hardware), shells, row 6, then the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -2189,6 +2253,50 @@ that compares their dumps.
    min(cores, 8), and O3 time grows faster than part size. Noted, not
    from this lane: `selfhost_lower` reports a location difference for
    `view_handle_type` that was there before this work.
+19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
+   branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
+   Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
+   artifact, release >= 22; `dovy_pkg::manifest::JavaConfig`,
+   `Manifest.javaGroup`/`javaArtifact`/`javaRelease`). Design: no per-type C
+   code. `crates/dovy_cli/src/java.rs` = `compiler/src/driver/java.dovy`
+   reads the `@Export` functions and values and generates (1) a Dovy glue
+   file `<java>/<lib>.dovy` with a reader/writer per value and composite type
+   and, per function, `__javaBody<n>` plus the C wrapper
+   `@Export("dovy_java_<lib>_<n>") fun __java<n>(input: Ptr<u8>?, length: Int): Ptr<u8>?`
+   and `dovy_java_<lib>_free`; (2) the Java sources: `<Class>` (static
+   methods), a record per value, `<Class>Exception` (checked, `Err`),
+   `<Class>Failure` (unchecked), `<Class>Native` (loads the library, one
+   downcall handle per function, the wire reader `In`/writer `Out`, helpers
+   per composite type). The wire format and `__call` (copy in, run under
+   `catchFailure`, answer = length, status 0/1/2, payload, `malloc`ed) are
+   `std/javalib/javalib.dovy` (`Reader.getX`/`Writer.putX`; named `javalib`
+   so spec 15.5's future `import java` keeps its name). In a Java library
+   `@Export` goes to Java and only `__java*` functions to C:
+   `ProjectScope.java_module` (the layout's scope column is 2), checked in
+   `foreign.rs`/`foreign.dovy`. Build: `clib::build`, then `java::build_jar`
+   (`javac --release N`, the native library under
+   `META-INF/native/<target>/`, the pom in `META-INF/maven/`), at
+   `target/<profile>/java/<artifact>-<version>.jar` with the `.pom` beside
+   it. JDK: `DOVY_JAVA_HOME`, `JAVA_HOME`, else `javac` on the PATH, must
+   be 22+. The container's preinstalled JDK is 21; `openjdk-25-jdk-headless`
+   was installed with apt (`/usr/lib/jvm/java-25-openjdk-amd64`), and the
+   tests probe `/usr/lib/jvm` for a 22+ JDK and skip without one. Tests:
+   `tests/java.rs` (the shared library/program in `tests/javacommon/`),
+   `tests/selfhost_java.rs` (same unit files and layout, same Java sources
+   and pom, the Java program passes on dovyc's jar, dev and release),
+   `run/javalib_wire.dovy` (the exact bytes). The Java NATIVE template is
+   one text in both compilers (`%NAME%` placeholders; in Dovy a raw string
+   right after `r"""`, since the raw string keeps its line breaks).
+   Exported enums without payloads are Java enums (the ordinal as an `i32`
+   on the wire). On 20 Dec the coordinator moved this lane to Dovy-UI
+   (5.5) before the rest; this work is committed and merged as it stands.
+   Left (recommended order): other exported classes as handles (`AutoCloseable` + `Cleaner`,
+   a handle table in `javalib`); callbacks (`(String) -> Bool` as generated
+   functional interfaces through FFM upcall stubs); primitive arrays for
+   `List<Int>`/`List<f64>` and `ByteBuffer` for read-only `Bytes`; the
+   targets of `[lib.java] targets` in one jar (cross builds of the C library
+   per target); JNI glue for release < 22 and Android AARs;
+   `dovy publish --maven`; a Kotlin caller and macOS/Windows runs.
 
 18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
    `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,

@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The glyph atlas (30.3).
+
+fun overlap(a: AtlasSlot, b: AtlasSlot): Bool =
+    a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h
+
+test "text drawn from the atlas has the reference rasterizer's pixels" {
+    let screen = render(width = 300, height = 80) { Text("") }
+    let w = screen.window
+    let atlas = GlyphAtlas(256, 256)
+    for scale in [f32(1), f32(2)] {
+        let ink = Color(20, 30, 40, 255)
+        let direct = Image(Int(300 * scale), Int(80 * scale))
+        direct.scale = f64(scale)
+        direct.draw([Op.Text(10, 12, "Waving AVA, 1234 éà", 15, Weight.Regular, ink), Op.Text(10, 40, "Bold Type", 18, Weight.SemiBold, ink)])
+        let quads = w.glyphQuads(atlas, 10, 12, "Waving AVA, 1234 éà", 15, Weight.Regular, scale)
+        let more = w.glyphQuads(atlas, 10, 40, "Bold Type", 18, Weight.SemiBold, scale)
+        let fromAtlas = Image(Int(300 * scale), Int(80 * scale))
+        fromAtlas.scale = f64(scale)
+        fromAtlas.drawQuads(atlas, quads, ink)
+        fromAtlas.drawQuads(atlas, more, ink)
+        assert(direct.rgba() == fromAtlas.rgba())
+    }
+}
+
+test "glyphs are packed without overlap, each once" {
+    let screen = render(width = 300, height = 80) { Text("") }
+    let w = screen.window
+    let atlas = GlyphAtlas(128, 128)
+    let quads = w.glyphQuads(atlas, 0, 0, "abcabc", 14)
+    assert(quads.count == 6)
+    // A glyph at a pen position already seen is placed once; kerning can
+    // move the pen to another quarter pixel, which needs a mask of its own.
+    assert(atlas.count >= 3 and atlas.count <= 6)
+    let slots = quads.map { it.atlas }
+    for i in 0..<slots.count {
+        for j in 0..<slots.count {
+            if slots[i] != slots[j] {
+                assert(not overlap(slots[i], slots[j]))
+            }
+        }
+    }
+}
+
+test "a full atlas starts again, and the run is placed in it whole" {
+    let screen = render(width = 300, height = 80) { Text("") }
+    let w = screen.window
+    let atlas = GlyphAtlas(64, 64)
+    let _ = w.glyphQuads(atlas, 0, 0, "ABCDEFGH", 20)
+    assert(atlas.generation == 0)
+    let quads = w.glyphQuads(atlas, 0, 0, "IJKLMNO", 20)
+    assert(atlas.generation == 1)
+    // Only this run's glyphs are in the atlas now, each where its quad says.
+    assert(atlas.count == 7 and quads.count == 7)
+    let ink = Color(0, 0, 0, 255)
+    let direct = Image(300, 80)
+    direct.draw([Op.Glyphs(0, 0, "IJKLMNO", 20, ink)])
+    let fromAtlas = Image(300, 80)
+    fromAtlas.drawQuads(atlas, quads, ink)
+    assert(direct.rgba() == fromAtlas.rgba())
+}

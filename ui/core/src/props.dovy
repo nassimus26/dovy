@@ -204,4 +204,4 @@ internal class LazyProps(
     internal var focusIndex: Int = -1
 }
 
-internal class DialogProps(internal var title: String, internal var onDismiss: () -> Unit) {}
+internal class DialogProps(internal var title: String, internal var onDismiss: () -> Unit, internal var sheet: Bool = true) {}

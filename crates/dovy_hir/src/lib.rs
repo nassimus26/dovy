@@ -393,6 +393,10 @@ pub struct Hir {
     /// In a test view: each `test` block's function, with its name
     /// (chapter 19.1).
     pub tests: Vec<(FuncId, String)>,
+    /// The ambient types each function requires of its callers, as the
+    /// checks of Dovy-UI infer them (30.11): the type's name and the
+    /// smallest name of a function that reads it, for editors to show.
+    pub ambient_requires: std::collections::HashMap<FuncId, Vec<(String, String)>>,
 }
 
 impl Hir {
@@ -1714,6 +1718,10 @@ pub struct ProjectScope {
     /// its `@Export` functions and values are exported to Python, and only
     /// the generated glue's `__py` functions to C.
     pub python_module: bool,
+    /// A Java library, `[lib] type = "java"` (chapter 15.5): its `@Export`
+    /// functions and values are exported to Java, and only the generated
+    /// glue's `__java` functions to C.
+    pub java_module: bool,
     /// The features enabled in a dependency (12.7): those its dependents
     /// ask for. The first project's are those of the build
     /// ([`facts::features`]).

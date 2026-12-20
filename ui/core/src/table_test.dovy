@@ -34,7 +34,7 @@ fun Planets(chosen: State<String?>, opened: State<String>) {
 fun planetsScreen(): (Screen, State<String?>, State<String>) {
     var a: State<String?>? = null
     var b: State<String>? = null
-    let screen = render(width = 420, height = 320) {
+    let screen = render(width = 640, height = 320) {
         let chosen: State<String?> = state(null)
         let opened = state("")
         a = chosen
@@ -90,4 +90,19 @@ test "a table, sorted and with a row chosen, as drawn" {
     screen.find(byText("Moons") + byRole(Role.ColumnHeader)).click()
     screen.find(byRole(Role.Row).containing(byText("Earth"))).click()
     expect(screen).toMatchGolden("table.png")
+}
+
+test "on a compact width a table shows its rows as cards (30.2)" {
+    let (screen, chosen, _) = planetsScreen()
+    expect(screen.find(byRole(Role.ColumnHeader))).toFind(3)
+    screen.resize(400, 640)
+    expect(screen.find(byRole(Role.ColumnHeader))).toFindNone()
+    let shown = names(screen)
+    assert(shown.count >= 3 and shown[0] == "Mercury" and shown[1] == "Venus" and shown[2] == "Earth")
+    expect(screen.find(byText("Moons"))).toFindAtLeast(3)
+    let venus = (screen.find(byRole(Role.Row).containing(byText("Venus"))).first() ?? fail("no card")).bounds
+    assert(venus.h >= 60 and venus.w == 400)
+    screen.find(byRole(Role.Row).containing(byText("Venus"))).click()
+    assert(chosen.peek() == "Venus")
+    expect(screen).toMatchGolden("table-cards.png")
 }

@@ -105,15 +105,15 @@ fun Mail(model: Inbox) = Adaptive { size ->
 
 - **Container queries, not screen queries.** `Adaptive` reads the space its own parent gives, so the same component lays itself out in a phone screen, in a side panel of a desktop window, or in a split view, without knowing which.
 - **Units that follow the user.** Lengths are in density-independent `dp`, text in `sp`, which follows the system's text size; layouts are tested at 200% text size by `dovy test` (30.8).
-- **Device facts as state.** Orientation, safe areas (notches, rounded corners, the keyboard), the pointer kind (touch, mouse, pen), hover, and the window's size are state, so a change re-lays out only what reads it. Touch targets grow to 48 dp under touch.
-- **Adaptive components.** The standard components adapt by themselves: navigation shows as a bottom bar, a rail or a drawer; dialogs become full-screen sheets on compact widths; menus become bottom sheets under touch; tables become lists of cards.
+- **Device facts as state.** Orientation, safe areas (notches, rounded corners, the keyboard), the pointer kind (touch, mouse, pen), hover, the text size and the window's size are state, read through the `Device` ambient (`device()`), so a change re-lays out only what reads it. Touch targets grow to 48 dp under touch.
+- **Adaptive components.** The standard components adapt by themselves: navigation (`NavigationSuite`) shows as a bottom bar, a rail or a drawer; dialogs become full-screen sheets on compact widths; menus become bottom sheets under touch; tables become lists of cards.
 - **Right-to-left** layouts mirror automatically from the locale ([17.6](17-standard-library.md)).
 
 ## 30.5 Styling and theming
 
 - **Styles are values.** A `Theme` holds colors, type scale, shapes, spacing and motion as typed tokens; components read tokens, never raw values, so a theme change restyles an application at once. Light, dark and high-contrast variants follow the system setting unless the application chooses.
 - **One design system by default**, Dovy-UI's own, the same on every platform. An application may supply its own theme, or a platform-flavored one (the `ui.theme.cupertino` and `ui.theme.material` packages), without changing its components.
-- **The standard components** cover what applications need without a third-party kit: text input (`TextField`, `SecureField`, `TextArea`), actions (`Button`, `IconButton`, `Link`, `MenuButton`), choices (`Checkbox`, `Switch`, `RadioGroup`, `Select`, `Slider`, `Chip`, `DatePicker`), entries (`InputChip`), navigation (`Tabs`, `NavigationRail`, the router), data (`DataTable`, lazy lists and grids), surfaces (`Card`, `Dialog`, popups, tooltips, toasts) and status (`ProgressBar`, `Spinner`, `Badge`, `Avatar`, `Icon`). Each carries its role, label and state for assistive technology, answers its platform's keys, and is a type for `byType<T>()` (30.10).
+- **The standard components** cover what applications need without a third-party kit: text input (`TextField`, `SecureField`, `TextArea`), actions (`Button`, `IconButton`, `Link`, `MenuButton`), choices (`Checkbox`, `Switch`, `RadioGroup`, `Select`, `Slider`, `Chip`, `DatePicker`), entries (`InputChip`), navigation (`Tabs`, `NavigationRail`, `NavigationBar`, `NavigationSuite`, the router), data (`DataTable`, lazy lists and grids), surfaces (`Card`, `Dialog`, popups, tooltips, toasts) and status (`ProgressBar`, `Spinner`, `Badge`, `Avatar`, `Icon`). Each carries its role, label and state for assistive technology, answers its platform's keys, and is a type for `byType<T>()` (30.10).
 - **Animation** is declared on state: `animate(value, spec)` interpolates a change with springs or curves, at the display's refresh rate, and respects reduced motion.
 
 ## 30.6 Platforms
