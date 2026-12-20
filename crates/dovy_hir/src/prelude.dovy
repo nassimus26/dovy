@@ -7309,6 +7309,67 @@ fun __ucdFind(t: String, width: Int, key: Int): Int {
 // The value of the run that holds `c`, in a table of (start, value) runs.
 fun __ucdRun(t: String, c: Int): Int = __ucdNumber(t, __ucdFind(t, 8, c) * 8 + 4)
 
+// The General_Category values, two letters each, in the order of the
+// table's indices.
+const __CATEGORY_NAMES: String = "LuLlLtLmLoMnMcMeNdNlNoPcPdPsPePiPfPoSmScSkSoZsZlZpCcCfCsCoCn"
+
+// The index of `c`'s General_Category in `__CATEGORY_NAMES`.
+fun __category(c: Int): Int {
+    if c < 0x80 {
+        // ASCII without the table.
+        return if c >= 0x41 and c <= 0x5A {
+            0
+        } else if c >= 0x61 and c <= 0x7A {
+            1
+        } else if c >= 0x30 and c <= 0x39 {
+            8
+        } else if c == 0x20 {
+            22
+        } else if c < 0x20 or c == 0x7F {
+            25
+        } else {
+            __ucdRun(__ucdCategory(), c)
+        }
+    }
+    return __ucdRun(__ucdCategory(), c)
+}
+
+// The ranges of `\p{name}` (17.4): a General_Category (`Lu`), a group of
+// them by its first letter (`L`), `LC` (cased letters) or `Any`; null for
+// any other name.
+fun __unicodeClass(name: String): List<Int>? {
+    if name == "Any" {
+        return [0, 0x10FFFF]
+    }
+    var wanted = List<Bool>()
+    var any = false
+    for k in 0..<30 {
+        let cat = __CATEGORY_NAMES.__slice(k * 2, k * 2 + 2)
+        let yes = cat == name or cat.__slice(0, 1) == name or (name == "LC" and k <= 2) or (name == "L&" and k <= 2)
+        wanted.add(yes)
+        any = any or yes
+    }
+    if not any {
+        return null
+    }
+    let t = __ucdCategory()
+    let n = t.byteCount / 8
+    var out = List<Int>()
+    for i in 0..<n {
+        if wanted[__ucdNumber(t, i * 8 + 4)] {
+            let start = __ucdNumber(t, i * 8)
+            let end = if i + 1 < n { __ucdNumber(t, (i + 1) * 8) - 1 } else { 0x10FFFF }
+            if out.count > 0 and out[out.count - 1] == start - 1 {
+                out[out.count - 1] = end
+            } else {
+                out.add(start)
+                out.add(end)
+            }
+        }
+    }
+    return out
+}
+
 // The index of the entry whose first number is `c`, or -1.
 fun __ucdExact(t: String, width: Int, c: Int): Int {
     let i = __ucdFind(t, width, c)
@@ -8890,6 +8951,40 @@ extend Char {
     /// An ASCII digit, 0 to 9.
     pub get isDigit: Bool = self >= '0' and self <= '9'
 
+    /// A letter: General_Category `L` (`Lu`, `Ll`, `Lt`, `Lm`, `Lo`).
+    pub get isLetter: Bool = __category(Int(self)) <= 4
+
+    /// A number: General_Category `N` (`Nd`, `Nl`, `No`), so `'٣'` and
+    /// `'½'` too; `isDigit` is ASCII only.
+    pub get isNumeric: Bool {
+        let k = __category(Int(self))
+        return k >= 8 and k <= 10
+    }
+
+    /// A letter or a number.
+    pub get isAlphanumeric: Bool {
+        let k = __category(Int(self))
+        return k <= 4 or (k >= 8 and k <= 10)
+    }
+
+    /// An upper-case letter (`Lu`).
+    pub get isUpperCase: Bool = __category(Int(self)) == 0
+
+    /// A lower-case letter (`Ll`).
+    pub get isLowerCase: Bool = __category(Int(self)) == 1
+
+    /// The Unicode General_Category, as its two-letter abbreviation:
+    /// `Lu`, `Ll`, `Nd`, `Po`, `Zs`..., and `Cn` for an unassigned code
+    /// point.
+    pub get generalCategory: String {
+        let k = __category(Int(self))
+        return __CATEGORY_NAMES.__slice(k * 2, k * 2 + 2)
+    }
+
+    /// The Canonical_Combining_Class: 0 for a base character, 230 for an
+    /// accent above (`U+0301`), and so on.
+    pub get combiningClass: Int = __combiningClass(Int(self))
+
     /// The simple, one-character case mappings.
     pub fun upper(): Char {
         let c = Int(self)
@@ -9398,9 +9493,12 @@ class __RegexParser(source: String) {
         return literal(v)
     }
 
-    // `\d`, `\w`, `\s` and their negations, or null.
+    // `\d`, `\w`, `\s`, `\p{L}` and their negations, or null.
     internal fun shorthand(): List<Int>? {
         let c = peek()
+        if c == 0x70 or c == 0x50 {
+            return unicodeClass(c == 0x50)
+        }
         var set: List<Int> = if c == 0x64 or c == 0x44 {
             [0x30, 0x39]
         } else if c == 0x77 or c == 0x57 {
@@ -9412,6 +9510,37 @@ class __RegexParser(source: String) {
         }
         at += 1
         return if c == 0x44 or c == 0x57 or c == 0x53 { __regexComplement(set) } else { set }
+    }
+
+    // `\p{L}`, `\pL`, `\p{^L}` and `\P{L}`: a Unicode General_Category
+    // or a group of them, after the `\`.
+    internal fun unicodeClass(negated: Bool): List<Int>? {
+        at += 1
+        var name = ""
+        var flip = negated
+        if peek0() == 0x7B {
+            let close = source.__find("}", at)
+            if close < 0 {
+                problem("a Unicode class without `}`")
+                return List<Int>()
+            }
+            name = source.__slice(at + 1, close)
+            at = close + 1
+            if name.byteCount > 0 and name.__byte(0) == 0x5E {
+                name = name.__slice(1, name.byteCount)
+                flip = not flip
+            }
+        } else if more() {
+            name = source.__slice(at, at + __utf8Width(source.__byte(at)))
+            at += name.byteCount
+        }
+        let set = __unicodeClass(name)
+        if set == null {
+            at -= 1
+            problem("an unknown Unicode class `$name`")
+            return List<Int>()
+        }
+        return if flip { __regexComplement(set) } else { set }
     }
 
     // The character an escape stands for, after the `\`; -1 after a
