@@ -103,6 +103,17 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// The number of elements, in O(1).
     pub get count: Int = intrinsic()
 
+    /// `count` elements, the one at `i` being `element(i)`, made in order:
+    /// `List.generate(4) { it * it }` is `[0, 1, 4, 9]`.
+    pub static fun generate(count: Int, element: (Int) -> T): List<T> {
+        var out = List<T>()
+        out.reserve(count)
+        for i in 0..<count {
+            out.add(element(i))
+        }
+        return out
+    }
+
     /// Appends `element`: the list's `Buildable` member, `add` by another
     /// name.
     pub mut fun include(element: T) {
@@ -1270,6 +1281,9 @@ pub fun Map<K, V>.collect<K: Hash, V, C: Buildable<(K, V)>>(into: C): C {
 }
 
 pub fun List<T>.sorted<T: Ord>(): List<T> = __mergeSortOrd(self)
+
+/// The distinct elements, in the order they first appear: `Set.of(xs)`.
+pub fun List<T>.toSet<T: Hash>(): Set<T> = Set.of(self)
 
 /// A copy sorted from the largest to the smallest.
 pub fun List<T>.sortedDescending<T: Ord>(): List<T> = __mergeSort(self) { a, b -> b.compare(a) }
@@ -2661,6 +2675,9 @@ pub value Set<T: Hash>(map: Map<T, Bool> = Map()) : MutableDistinct<T>, Buildabl
     /// The number of elements, in O(1).
     pub get count: Int = map.count
 
+    /// The elements in a list, in insertion order.
+    pub fun toList(): List<T> = map.keys
+
     /// Whether there are no elements.
     pub get isEmpty: Bool = map.isEmpty
 
@@ -2736,6 +2753,11 @@ fun __errorTrace(): String = intrinsic()
 pub fun printError(text: String) {
     __printError(text)
 }
+
+/// The box a field of an enum variant is stored in when its type holds
+/// the enum again (`Add(left: Expr, right: Expr)`, chapter 2.6): the
+/// compiler makes and reads it; the field keeps its declared type.
+class __Indirect<T>(let value: T)
 
 /// The argument of a `lazy` parameter (chapter 3.4): the call passes the
 /// argument's code, and the first read of the parameter runs it, once.
@@ -6313,6 +6335,12 @@ pub annotation BeforeWrite on Function
 /// error. `strict` makes a source field nothing reads an error too.
 pub annotation Mapper(strict: Bool = false) on Type
 
+/// A trait scripts may call (31.3): the compiler writes
+/// `<name>ScriptApi(impl)`, the `script.ScriptApi` of the trait's
+/// methods and of the value and enum types they name. `name` is what
+/// scripts import, the trait's name with a lower first letter by default.
+pub annotation ScriptApi(name: String = "", version: Int = 1) on Type
+
 /// Rules of a mapping method, each `"field = path"` (a path into the
 /// source, `customer.name`) or `"field = method()"` (a method of the
 /// mapper, called with the sources).
@@ -7743,6 +7771,42 @@ pub value Chars(text: String, at: Int = 0) : Iterator<Char> {
         }
         return out
     }
+
+    /// The rest of them, each with its position counted in characters
+    /// from here: `for (i, c) in s.chars().indexed()`.
+    pub fun indexed(): List<(Int, Char)> {
+        var rest = self
+        var out = List<(Int, Char)>()
+        var i = 0
+        while true {
+            let c = rest.next() ?? break
+            out.add((i, c))
+            i += 1
+        }
+        return out
+    }
+
+    /// The next `n` of them, or all that are left when there are fewer.
+    pub fun take(n: Int): List<Char> {
+        var rest = self
+        var out = List<Char>()
+        while out.count < n {
+            let c = rest.next() ?? break
+            out.add(c)
+        }
+        return out
+    }
+
+    /// What is left after the next `n` of them.
+    pub fun drop(n: Int): Chars {
+        var rest = self
+        var i = 0
+        while i < n {
+            _ = rest.next() ?? break
+            i += 1
+        }
+        return rest
+    }
 }
 
 /// An immutable sequence of bytes (chapters 17.10 and 28.3): what files,
@@ -9008,10 +9072,13 @@ extend Char {
 // linear in the text, whatever the pattern. A pattern written as a literal
 // is checked when the program is built.
 
-/// A regular expression. Compiled on first use; a pattern that is not valid
-/// fails there, unless it is a literal, which the compiler checks.
-pub class Regex(pub pattern: String) {
-    var code: __RegexCode? = null
+/// A regular expression, compiled once when it is made; a pattern that is
+/// not valid fails where it is first used, unless it is a literal, which
+/// the compiler checks. Nothing in it changes after it is made, so one
+/// `Regex` serves any number of fibers at once without a lock: a `const`
+/// or a `lazy let` holds it for the whole program (11.6).
+pub shared class Regex(pub pattern: String) {
+    let built: __RegexBuilt = __regexBuild(pattern)
 
     /// Why `pattern` is not a valid regular expression, or null if it is.
     pub static fun problem(pattern: String): String? {
@@ -9022,31 +9089,20 @@ pub class Regex(pub pattern: String) {
 
     /// The expression, or the reason it is not valid.
     pub static fun parse(pattern: String): Result<Regex, RegexError> {
-        let p = __RegexParser(pattern)
-        let root = p.parse()
-        let problem = p.error
+        let r = Regex(pattern)
+        let problem = r.built.error
         if problem != null {
             return Result.Err(RegexError(pattern, problem))
         }
-        let r = Regex(pattern)
-        r.code = __regexCompile(p, root)
         return Result.Ok(r)
     }
 
+    // The code for one search: the compiled program, with the automaton
+    // the search builds as it reads (its own, so searches share nothing
+    // that changes).
     internal fun compiled(): __RegexCode {
-        let have = code
-        if have != null {
-            return have
-        }
-        let p = __RegexParser(pattern)
-        let root = p.parse()
-        let problem = p.error
-        if problem != null {
-            fail("invalid regular expression `$pattern`: $problem")
-        }
-        let made = __regexCompile(p, root)
-        code = made
-        return made
+        let program = built.program ?? fail("invalid regular expression `$pattern`: ${built.error ?? ""}")
+        return __regexCodeOf(program)
     }
 
     /// Whether the whole of `text` matches.
@@ -9404,6 +9460,10 @@ class __RegexParser(source: String) {
         if peek0() == 0x3F {
             at += 1
             let c = peek0()
+            let behind = c == 0x3C and at + 1 < source.byteCount and (source.__byte(at + 1) == 0x3D or source.__byte(at + 1) == 0x21)
+            if c == 0x3D or c == 0x21 or behind {
+                return look()
+            }
             if c == 0x3A {
                 at += 1
             } else if c == 0x3C or (c == 0x50 and at + 1 < source.byteCount and source.__byte(at + 1) == 0x3C) {
@@ -9470,6 +9530,38 @@ class __RegexParser(source: String) {
         var child = List<Int>()
         child.add(inner)
         return node(5, capture, 0, 0, child)
+    }
+
+    // `(?=...)`, `(?!...)`, `(?<=...)` and `(?<!...)`, after the `(?`: a
+    // look-around (node 9: its kind, 0 ahead, 1 not ahead, 2 behind, 3
+    // not behind, and the width of a look-behind in characters).
+    internal fun look(): Int {
+        let start = at - 2
+        var behind = false
+        if peek0() == 0x3C {
+            behind = true
+            at += 1
+        }
+        let negative = peek0() == 0x21
+        at += 1
+        let saved = (caseless, multiline, dotAll)
+        let inner = alternatives()
+        (caseless, multiline, dotAll) = saved
+        if not more() or peek0() != 0x29 {
+            return problem("a look-around that is not closed")
+        }
+        at += 1
+        var width = 0
+        if behind {
+            width = __regexWidth(self, inner)
+            if width < 0 {
+                at = start
+                return problem("a look-behind whose width is not fixed")
+            }
+        }
+        var child = List<Int>()
+        child.add(inner)
+        return node(9, (if behind { 2 } else { 0 }) + (if negative { 1 } else { 0 }), width, 0, child)
     }
 
     // An escape outside a class.
@@ -9846,8 +9938,56 @@ fun __posixClass(name: String): List<Int>? = match name {
     else -> null
 }
 
+// A pattern compiled, or why it is not valid.
+value __RegexBuilt(program: __RegexProgram?, error: String?)
+
+fun __regexBuild(pattern: String): __RegexBuilt {
+    let p = __RegexParser(pattern)
+    let root = p.parse()
+    let problem = p.error
+    if problem != null {
+        return __RegexBuilt(null, problem)
+    }
+    return __RegexBuilt(__regexCompile(p, root).program(), null)
+}
+
+// The instructions of a compiled pattern and what `finish` worked out
+// from them, with its look-arounds'.
+value __RegexProgram(
+    classes: List<List<Int>>,
+    slots: Int,
+    names: List<String>,
+    nameGroups: List<Int>,
+    ops: List<Int>,
+    first: List<Int>,
+    second: List<Int>,
+    ascii: List<Int>,
+    firsts: List<Int>,
+    leaps: Bool,
+    looks: List<__RegexProgram>,
+    lookWidths: List<Int>,
+)
+
+// The code for one search of `p`.
+fun __regexCodeOf(p: __RegexProgram): __RegexCode {
+    let code = __RegexCode(p.classes, p.slots, p.names, p.nameGroups)
+    code.ops = p.ops
+    code.first = p.first
+    code.second = p.second
+    code.ascii = p.ascii
+    code.firsts = p.firsts
+    code.leaps = p.leaps
+    code.lookWidths = p.lookWidths
+    for sub in p.looks {
+        code.looks.add(__regexCodeOf(sub))
+    }
+    code.start()
+    return code
+}
+
 // A compiled pattern: instructions (0 character, 1 any, 2 class, 3 split,
-// 4 jump, 5 save, 6 match, 7 assertion) with two numbers each.
+// 4 jump, 5 save, 6 match, 7 assertion, 8 look-around) with two numbers
+// each.
 class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, internal names: List<String>, internal nameGroups: List<Int>) {
     internal var ops = List<Int>()
     internal var first = List<Int>()
@@ -9861,6 +10001,10 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     internal var firsts = List<Int>()
     internal var leaps: Bool = false
     internal var seen = List<Int>()
+    // The code of each look-around (instruction 8) and the width of each
+    // look-behind.
+    internal var looks = List<__RegexCode>()
+    internal var lookWidths = List<Int>()
 
     internal fun finish() {
         for r in classes {
@@ -9881,11 +10025,30 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
             k += 1
         }
         leaps = begins(0)
+    }
+
+    // Ready for a search: the scout's first state.
+    internal fun start() {
+        seen.clear()
+        var k = 0
+        while k < ops.count {
+            seen.add(0)
+            k += 1
+        }
         if leaps {
             stamp = 2
             reach(0)
             scouting = state(false) == 0
         }
+    }
+
+    // What does not change once compiled, as a value that fibers share.
+    internal fun program(): __RegexProgram {
+        var subs = List<__RegexProgram>()
+        for sub in looks {
+            subs.add(sub.program())
+        }
+        return __RegexProgram(classes, slots, names, nameGroups, ops, first, second, ascii, firsts, leaps, subs, lookWidths)
     }
 
     // Marks the bytes the code at `pc` can read first; false when it can
@@ -9907,7 +10070,7 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
             let other = begins(second[pc])
             return one and other
         }
-        if op == 5 or op == 7 {
+        if op == 5 or op == 7 or op == 8 {
             return begins(pc + 1)
         }
         var from = 256
@@ -9969,7 +10132,7 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
         } else if op == 3 {
             reach(first[pc])
             reach(second[pc])
-        } else if op == 5 or op == 7 {
+        } else if op == 5 or op == 7 or op == 8 {
             reach(pc + 1)
         } else {
             work.add(pc)
@@ -10163,6 +10326,47 @@ class __RegexCode(internal classes: List<List<Int>>, internal slots: Int, intern
     internal fun inClass(index: Int, c: Int): Bool = __regexIn(classes[index], c)
 }
 
+// The characters a node always matches, or -1 when that varies.
+fun __regexWidth(p: __RegexParser, n: Int): Int {
+    let kind = p.kinds[n]
+    if kind == 1 or kind == 2 or kind == 3 {
+        return 1
+    }
+    if kind == 5 {
+        return __regexWidth(p, p.kids[n][0])
+    }
+    if kind == 6 {
+        var total = 0
+        for child in p.kids[n] {
+            let w = __regexWidth(p, child)
+            if w < 0 {
+                return -1
+            }
+            total += w
+        }
+        return total
+    }
+    if kind == 7 {
+        var width = -2
+        for child in p.kids[n] {
+            let w = __regexWidth(p, child)
+            if w < 0 or (width >= 0 and w != width) {
+                return -1
+            }
+            width = w
+        }
+        return width
+    }
+    if kind == 8 {
+        if p.first[n] != p.second[n] {
+            return -1
+        }
+        let w = __regexWidth(p, p.kids[n][0])
+        return if w < 0 { -1 } else { w * p.first[n] }
+    }
+    return 0
+}
+
 // Whether `c` is in the sorted ranges `r`.
 fun __regexIn(r: List<Int>, c: Int): Bool {
     var lo = 0
@@ -10202,6 +10406,19 @@ fun __regexEmit(p: __RegexParser, code: __RegexCode, n: Int) {
         code.emit(2, p.first[n], 0)
     } else if kind == 4 {
         code.emit(7, p.first[n], 0)
+    } else if kind == 9 {
+        // Its own code, run where the look-around is met: a look-behind
+        // starts its width before and must end there (assertion 8).
+        let sub = __RegexCode(p.classes, code.slots, code.names, code.nameGroups)
+        __regexEmit(p, sub, p.kids[n][0])
+        if p.first[n] >= 2 {
+            sub.emit(7, 8, 0)
+        }
+        sub.emit(6, 0, 0)
+        sub.finish()
+        code.looks.add(sub)
+        code.lookWidths.add(p.second[n])
+        code.emit(8, code.looks.count - 1, p.first[n])
     } else if kind == 5 {
         code.emit(5, 2 * p.first[n], 0)
         __regexEmit(p, code, p.kids[n][0])
@@ -10280,6 +10497,51 @@ class __RegexVM(code: __RegexCode, text: String) {
     internal var tried = List<Int>()
     internal var trial: Int = 0
     internal var jobs = List<Int>()
+    // Where a look-behind's code must end (assertion 8), and what each
+    // look-around gave at each place: 0 not asked yet, 1 holds, 2 not.
+    internal var limit: Int = -1
+    internal var lookMemo = List<Int>()
+    internal var lookMachines = List<__RegexVM>()
+
+    // Whether look-around `index` of kind `kind` holds at `pos`; each is
+    // run once per place.
+    internal fun looks(index: Int, kind: Int, pos: Int): Bool {
+        let n = text.byteCount
+        let cell = index * (n + 1) + pos
+        while lookMemo.count <= cell {
+            lookMemo.add(0)
+        }
+        if lookMemo[cell] != 0 {
+            return lookMemo[cell] == 1
+        }
+        while lookMachines.count < code.looks.count {
+            lookMachines.add(__RegexVM(code.looks[lookMachines.count], text))
+        }
+        let machine = lookMachines[index]
+        var found = false
+        if kind < 2 {
+            machine.limit = -1
+            found = machine.run(pos, true, false) != null
+        } else {
+            let width = code.lookWidths[index]
+            var start = pos
+            var k = 0
+            while k < width and start > 0 {
+                start -= 1
+                while start > 0 and text.__byte(start) >= 0x80 and text.__byte(start) < 0xC0 {
+                    start -= 1
+                }
+                k += 1
+            }
+            if k == width {
+                machine.limit = pos
+                found = machine.run(start, true, false) != null
+            }
+        }
+        let holds = found != (kind % 2 == 1)
+        lookMemo[cell] = if holds { 1 } else { 2 }
+        return holds
+    }
 
     internal fun add(pc: Int, pos: Int) {
         if marks[pc] == generation {
@@ -10300,6 +10562,10 @@ class __RegexVM(code: __RegexCode, text: String) {
             cur[slot] = before
         } else if op == 7 {
             if holds(code.first[pc], pos) {
+                add(pc + 1, pos)
+            }
+        } else if op == 8 {
+            if looks(code.first[pc], code.second[pc], pos) {
                 add(pc + 1, pos)
             }
         } else {
@@ -10355,6 +10621,8 @@ class __RegexVM(code: __RegexCode, text: String) {
             wordAt(pos - 1) != wordAt(pos)
         } else if kind == 5 {
             wordAt(pos - 1) == wordAt(pos)
+        } else if kind == 8 {
+            pos == limit
         } else if kind == 6 {
             pos == 0 or text.__byte(pos - 1) == 0x0A
         } else {
@@ -10464,6 +10732,12 @@ class __RegexVM(code: __RegexCode, text: String) {
                     pc += 1
                 } else if op == 7 {
                     if holds(a, pos) {
+                        pc += 1
+                    } else {
+                        going = false
+                    }
+                } else if op == 8 {
+                    if looks(a, code.second[pc], pos) {
                         pc += 1
                     } else {
                         going = false

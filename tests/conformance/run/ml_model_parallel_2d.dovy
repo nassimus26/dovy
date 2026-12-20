@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Data parallelism on top of tensor and pipeline parallelism (29.10):
+// `replicas = 2` runs two groups of shards, or two pipelines, each on its
+// half of the batch, and every part adds its gradients up with the same
+// part of the other group before stepping, so the run takes the steps of
+// one model on the whole batch. A node is lost in each run. Then the
+// pipeline schedules: 1F1B keeps fewer copies of each stage at once than
+// GPipe, for the same steps.
+import cluster
+import cluster.{Simulation}
+import tensor.{Tensor, randn}
+import ml.{Layer, Loss, Sequential, Linear, Tanh, SGD, mse}
+import ml.cluster.{TensorParallel, PipelineParallel, Schedule, PartJob, PartResult, ColumnLinear, RowLinear, runShard, runStage, sgd}
+
+fun shardNet(): any Layer = Sequential([ColumnLinear(3, 8, seed = 1), Tanh(), RowLinear(8, 1, seed = 2)])
+
+fun twinNet(): any Layer = Sequential([Linear(3, 8, seed = 1), Tanh(), Linear(8, 1, seed = 2)])
+
+fun makeStage(i: Int): any Layer = match i {
+    0 -> Sequential([Linear(3, 8, seed = 1), Tanh()])
+    1 -> Sequential([Linear(8, 8, seed = 2), Tanh()])
+    else -> Linear(8, 1, seed = 3)
+}
+
+fun wholeNet(): any Layer = Sequential([Linear(3, 8, seed = 1), Tanh(), Linear(8, 8, seed = 2), Tanh(), Linear(8, 1, seed = 3)])
+
+fun twoStages(i: Int): any Layer = match i {
+    0 -> Sequential([Linear(3, 8, seed = 1), Tanh()])
+    else -> Sequential([Linear(8, 8, seed = 2), Tanh(), Linear(8, 1, seed = 3)])
+}
+
+fun lossOf(p: Tensor<f32>, t: Tensor<f32>): Loss = mse(p, t)
+
+fun settled(sim: Simulation, count: Int): Bool = sim.running().all { it.nodes().count == count }
+
+fun waitFor(sim: Simulation, count: Int) {
+    var tries = 0
+    while not settled(sim, count) and tries < 600 {
+        sleep(Duration(50000000))
+        tries += 1
+    }
+}
+
+fun close(a: f32, b: f32): Bool = a - b < f32(0.0001) and b - a < f32(0.0001)
+
+fun main() {
+    let sim = cluster.simulate(nodes = 6).ok() ?? fail("start")
+    waitFor(sim, 6)
+    let main = sim.at(0) ?? fail("main")
+    let x = randn<f32>([11, 3], seed = 7)
+    let y = x.sum(1, keep = true).map({ v -> v * f32(0.5) })
+
+    // Two groups of two shards.
+    let tp = TensorParallel(main, 2, sgd(rate = f32(0.1), momentum = f32(0.9)), replicas = 2)
+    let twin = twinNet()
+    let single = SGD(twin.parameters(), rate = f32(0.1), momentum = f32(0.9))
+    var same = true
+    var moved = 0
+    for step in 0..<7 {
+        if step == 3 {
+            sim.crash(2)
+        }
+        let loss = tp.step(x, y) { node, job -> main.run(node) { runShard(job, shardNet, lossOf) } }.ok() ?? fail("tp ${step}")
+        moved += tp.lastMoved
+        let l = mse(twin.forward(x), y)
+        twin.backward(l.grad)
+        single.step()
+        same = same and close(loss, l.value)
+    }
+    print("2 x 2 shards, same as one model on the whole batch: ${same}")
+    print("2 x 2 shards, parts on nodes: ${tp.placement.count}, moved after the loss: ${moved}")
+
+    // Two pipelines of two stages.
+    let pp = PipelineParallel(main, 2, sgd(rate = f32(0.1), momentum = f32(0.9)), micro = 2, replicas = 2)
+    let whole = wholeNet()
+    let alone = SGD(whole.parameters(), rate = f32(0.1), momentum = f32(0.9))
+    same = true
+    moved = 0
+    for step in 0..<7 {
+        if step == 3 {
+            sim.crash(4)
+        }
+        let loss = pp.step(x, y) { node, job -> main.run(node) { runStage(job, twoStages, lossOf) } }.ok() ?? fail("pp ${step}")
+        moved += pp.lastMoved
+        let l = mse(whole.forward(x), y)
+        whole.backward(l.grad)
+        alone.step()
+        same = same and close(loss, l.value)
+    }
+    print("2 x 2 stages, same as one model on the whole batch: ${same}")
+    print("2 x 2 stages, moved after the loss: ${moved}")
+
+    // The schedules, three stages and four micro-batches.
+    let flush = PipelineParallel(main, 3, sgd(rate = f32(0.1)), micro = 4)
+    let gpipe = PipelineParallel(main, 3, sgd(rate = f32(0.1)), micro = 4, schedule = Schedule.GPipe)
+    var agree = true
+    for _ in 0..<3 {
+        let a = flush.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("1f1b")
+        let b = gpipe.step(x, y) { node, job -> main.run(node) { runStage(job, makeStage, lossOf) } }.ok() ?? fail("gpipe")
+        agree = agree and close(a, b)
+    }
+    print("1F1B and GPipe take the same steps: ${agree}")
+    print("copies of each stage at once, 1F1B: ${flush.lastCopies}, GPipe: ${gpipe.lastCopies}")
+    sim.close()
+}

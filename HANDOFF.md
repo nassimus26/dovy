@@ -1130,9 +1130,37 @@ that compares their dumps.
    archive.apache.org. Conformance: dev suite all passed; release subset
    (task, sync, channel, par, async, memory, lazy, raft, select, time).
    One 3-node "after" run.sh set stopped after a p1k-all with a 21 s stall
-   (run.sh is set -e; logs lost); the rerun passed all 15 cases, and the
-   baseline shows the same 21 s p1k-all stalls, so look for the stall
-   (Raft leader change? merges?) next. Left for Phase 7's row: thread
+   (run.sh is set -e; logs lost); the rerun passed all 15 cases.
+   20 Dec, the stalls found and fixed: `SharedLog` (one file per node for
+   all its groups' Raft logs) rewrote itself synchronously in the Raft loop
+   every ~3 s at load (150-800 ms, growing with the file, plus 46-255 ms
+   freeing the old file's blocks on close); loop gaps up to 2.6 s gave
+   elections, a node counted lost (topic create refused "replication
+   factor 3 larger than available brokers: 2") and producer tails of
+   6-21 s. Found with scratchpad stall.sh: 3 nodes with `--metrics`,
+   a 1 s sampler of CPU and metrics, node logs kept. Now
+   `sharedlog.dovy` rewrites in a task (`startRewrite`/`pollRewrite`/
+   `swapRewrite`, `writeTaken`, `copyRange`): catch-up in 4 MiB parts,
+   swap by rename-aside plus background remove (<= 9 ms), open recovers a
+   half-done swap (test `run/raft_shared_log_rewrite`).
+   `bench/results/2026-12-20-stream-raft-rewrite-linux-x64.md`: 3 nodes
+   p1k-all 27.9k -> 40.6k, worst latency 20.7 s -> 2.6 s, acks=1 267k ->
+   333k; 1 node unchanged. Broker suite 38/39: the failing one, sim replay
+   (`simChaos(7)` twice in one process ends 11955 vs 11935 ms), fails the
+   same with the old sharedlog and the old runtime, so it predates both;
+   CI does not run the broker suite. Not fixed yet.
+   20 Dec, copies (`bench/results/2026-12-20-stream-copies-linux-x64.md`):
+   Raft log and WAL records framed in place (`frameBuffer`/`sealFrame` in
+   filelog.dovy, `Wal.appendCommit`: 8 zero bytes, CRC-32C from seed
+   0xDFB7EFED which makes them neutral, header written over; same file
+   format), `FrameReader` and broker `Conn` read one ByteBuffer from an
+   offset (they copied all that waited per frame/read). Profile: CPU per
+   record -25%, memmove per record -31%; bench rates within this
+   machine's spread. Copies left: `__string(bytes.toList())` in fs/net
+   writes (needs a List<u8> runtime entry in both compilers),
+   `Bytes.slice` copying, dovydb TableWriter, broker `placed`. Under load
+   (3 nodes, 1.7 CPUs): 13k context switches/s, 18k futex/s, 700
+   fdatasync/s. Left for Phase 7's row: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
@@ -1611,11 +1639,26 @@ that compares their dumps.
    reruns with lost parts on their backups. Tests run/ml_tensor_parallel,
    run/ml_pipeline_parallel (match a single model per step and in
    parameters; a node crash before a step makes the first attempt fail
-   and the part move). Left: checkpoint/resume for TensorParallel and
-   PipelineParallel (state() gives the parameters, not the optimizer
-   state), 1F1B scheduling, ColumnLinear/RowLinear for attention heads,
-   combining data with tensor/pipeline parallelism, a data-parallel
-   timing on a real multi-machine cluster, GPU collectives. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
+   and the part move). Fourth part (20 Dec): `save`/`resume` on both
+   (every part's values, optimizer state, split axes, step count;
+   `Parts.seeds` give the state to the first step after resume, on any
+   node count or replicas; test run/ml_model_parallel_checkpoint).
+   `ShardedAttention` (heads split; Q/K/V rows, output columns; test
+   run/ml_tensor_parallel_attention with SGD: the key bias has zero
+   gradient and Adam amplifies its noise). `Schedule.OneFOneB` (default)
+   and `GPipe`: stage i keeps min(n - i, micro) copies, micro-batch m on
+   copy m % copies (`StageRun`). 2D/3D: `replicas` on both trainers
+   (slot = group * parts + part; each part all-reduces its weighted
+   gradients with the same part of the other groups through `exchange`
+   with space "d{part}."; TP spaces "g{group}." / "g{group}s{stage}."),
+   `PipelineParallel(shards =)` for tensor-parallel stages (part = stage
+   * shards + shard; parcels keyed by receiving part). Tests
+   run/ml_model_parallel_2d (2x2 TP and PP with lost nodes; 1F1B copies
+   [3, 2, 1] vs GPipe [4, 4, 4]), run/ml_model_parallel_3d (2 pipelines x
+   2 stages x 2 shards, a lost node). Left: a data-parallel timing on a
+   real multi-machine cluster and GPU collectives (hardware), interleaved
+   (virtual-stage) 1F1B, sequence parallelism, ZeRO-style optimizer state
+   sharding across the replicas. AI benchmark (17 Dec, bench/results/2026-12-17-ai-cpu):
    bench/ai/jax (JAX 0.12 + optax ports), inference timing in all three
    (`inference` in torch/common.py and jax/common.py, a function in each
    .dovy), charts ai-first-step/ai-infer-one/ai-infer-batch; torch, jax,
@@ -1864,18 +1907,32 @@ that compares their dumps.
    Phase 7 figure on dovy.cc can go to 21% and 7.1's step "The whole
    language in scripts through the compiler's front end" can say "Partly
    (worker)". `dovyc` has no `script-worker` (as it has no `interpret`):
-   the worker is the Rust `dovy`. Left: `@ScriptApi` traits (needs both
-   compilers to generate a `ScriptApi` from the trait, or std reflection
-   over trait methods; generic `ScriptValue` <-> T converters by
-   reflection, like `json.encode`), `function<F>`, `load<I>`, network
-   grants (`Allow(connect = [...])`; stage 1 cannot import std `http`
-   without linking TLS into every host: give it a host-supplied fetcher;
-   the full engine could serve `http` as a built-in API answered by the
-   host), tasks and the memory limit in the full engine, seccomp/sandbox
-   confinement of the worker, enums with fields and tuples across the
-   boundary (std json writes neither), the Dovy-written front end + fast
-   MIR interpreter in-process (the real stage 2), disk cache, editor
-   support. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
+   the worker is the Rust `dovy`.
+   Stage 2, second part (19-20 Dec, same branch): DONE and on main.
+   `@ScriptApi` traits: both compilers write `<name>ScriptApi<T: Trait>(impl)`
+   (crates/dovy_hir/src/scriptapi.rs, compiler/src/hir/scriptapi.dovy,
+   hooked into `with_generated`/`withGeneratedFor`; annotation declared in
+   prelude.dovy; text checked identical between the two by dumping it);
+   host functions use `script.argument<T>` and `ScriptApi.encode` (JSON
+   through std json). The implementation must be a `shared class` (`any
+   Trait` is not shareable). Network grants: std/script/net.dovy,
+   `Allow(connect)` + `ScriptHost(fetcher = Fetcher(f))` serve a built-in
+   `http` API (get/post/send) in both engines; refusals stop the script.
+   Memory and task limits in the full engine: dovy_interp counts heap bytes
+   (`ScriptRun.memory`, +4 MB for the wrapper) and live fibers
+   (`ScriptRun.tasks`). Enums with fields and tuples: std json now writes
+   `{"Variant":{fields}}` and tuples as arrays and reads both (`T.construct`
+   on tuples allowed in both checkers); `enumType` takes `"Circle(r: f64)"`;
+   tuples reach the host as lists. Also fixed: script_host.dovy's 200 ms
+   limit under the reference interpreter (a patient host for the memory and
+   counts checks). Tests: run/script_api, run/script_net, run/json_variants,
+   script_full (memory/tasks cases). Roadmap: Scripts 52% -> 60% (Phase 7
+   stays 21%); site/index.html not touched: on the next deploy 7.1's
+   scripting figure can move up and its `@ScriptApi` / network steps say done.
+   Left: `function<F>`, `load<I>`, traits as handles and `@Adapts`, `.dovyi`
+   files, seccomp/sandbox confinement of the worker, the Dovy-written front
+   end + fast MIR interpreter in-process (the real stage 2), disk cache,
+   editor support, `dovy build --script`. Old list: stage 2 (compiler front end + MIR interpreter, `@ScriptApi`,
    tasks, network grants, `Isolation.Process`, disk cache, editor support)
    and the speed target (12-18 Dec: vm.dovy fuses local/Int ops, compare+jump,
    `x op= y`, methods on locals, compiles lambdas, fast calls; vs CPython

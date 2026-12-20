@@ -567,8 +567,12 @@ pub fn vendor(offline: bool) -> Result<(), String> {
     if crate::gobridge::has_go_modules(&root)? {
         let _ = std::fs::remove_dir_all(root.join("vendor").join("go"));
         let triple = crate::targets::host_triple();
-        let unit =
-            project::load(Some(&root), triple, Path::new(""), &DepOptions { offline, dev: false, ..Default::default() })?;
+        let unit = project::load(
+            Some(&root),
+            triple,
+            Path::new(""),
+            &DepOptions { offline, dev: false, ..Default::default() },
+        )?;
         if let Some(said) = crate::gobridge::vendor(&unit)? {
             eprintln!("{said}");
         }

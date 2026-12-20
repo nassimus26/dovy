@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Recursive enums (2.6): a variant's field that holds the enum again,
+// directly, through a nullable, a value or another enum, or in a generic
+// enum, is boxed; construction, patterns, ==, hashing, show, constants
+// and dropping a long chain all work on it.
+
+enum Tree<T> {
+    Leaf
+    Node(left: Tree<T>, value: T, right: Tree<T>)
+}
+
+fun insert<T: Ord>(t: Tree<T>, x: T): Tree<T> = match t {
+    Leaf -> Tree.Node(Tree.Leaf, x, Tree.Leaf)
+    Node(l, v, r) -> if x < v then Tree.Node(insert(l, x), v, r) else Tree.Node(l, v, insert(r, x))
+}
+
+fun walk<T>(t: Tree<T>, out: inout List<T>) {
+    match t {
+        Node(l, v, r) -> {
+            walk(l, &out)
+            out.add(v)
+            walk(r, &out)
+        }
+        Leaf -> {}
+    }
+}
+
+enum Chain {
+    Link(name: String, next: Chain?)
+}
+
+fun length(c: Chain): Int = match c {
+    Link(_, null) -> 1
+    Link(_, n) -> 1 + length(n ?? fail("x"))
+}
+
+enum Stmt {
+    Print(text: String)
+    Block(body: List<Stmt>)
+    When(cond: Cond, body: Stmt)
+}
+
+enum Cond {
+    Always
+    Not(inner: Cond)
+    Has(stmt: Stmt)
+}
+
+value Pair(a: Shape, b: Shape)
+
+enum Shape {
+    Dot
+    Two(pair: Pair)
+}
+
+fun run(s: Stmt): String = match s {
+    Print(t) -> t
+    Block(b) -> b.map { run(it) }.join(",")
+    When(Not(Always), _) -> "never"
+    When(_, b) -> run(b)
+}
+
+enum Num {
+    Lit(v: Int)
+    Sum(a: Num, b: Num)
+}
+
+enum Expr {
+    Lit(value: Int)
+    Add(left: Expr, right: Expr)
+    Neg(inner: Expr)
+}
+
+const SAMPLE: Expr = Expr.Add(Expr.Lit(2), Expr.Neg(Expr.Add(Expr.Lit(3), Expr.Lit(4))))
+
+fun eval(e: Expr): Int = match e {
+    Lit(v) -> v
+    Add(a, b) -> eval(a) + eval(b)
+    Neg(x) -> -eval(x)
+}
+
+fun main() {
+    var t: Tree<String> = Tree.Leaf
+    for w in ["m", "c", "x", "a", "e"] {
+        t = insert(t, w)
+    }
+    var out: List<String> = []
+    walk(t, &out)
+    print(out)
+    let u = t
+    t = insert(t, "z")
+    var o2: List<String> = []
+    walk(u, &o2)
+    print(o2.count)
+    print("${t == u} ${u == u} ${insert(u, "z") == t}")
+    let s: Set<Tree<String>> = [t, u, insert(u, "z")]
+    print(s.count)
+    let c = Chain.Link("a", Chain.Link("b", Chain.Link("c", null)))
+    print(length(c))
+    print(c)
+    print(run(Stmt.Block([Stmt.Print("hi"), Stmt.When(Cond.Not(Cond.Always), Stmt.Print("no")), Stmt.When(Cond.Has(Stmt.Print("q")), Stmt.Print("yes"))])))
+    print(Shape.Two(Pair(Shape.Dot, Shape.Two(Pair(Shape.Dot, Shape.Dot)))))
+    var long = Num.Lit(0)
+    for i in 1..100000 {
+        long = Num.Sum(long, Num.Lit(i))
+    }
+    var total = 0
+    var cur = long
+    while true {
+        match cur {
+            Sum(a, Lit(v)) -> {
+                total += v
+                cur = a
+            }
+            _ -> break
+        }
+    }
+    print(total)
+    match long {
+        Sum(Sum(_, Lit(x)), Lit(y)) -> print("$x $y")
+        _ -> print("?")
+    }
+    print(eval(SAMPLE))
+    print(SAMPLE)
+    let again = SAMPLE
+    print(again == SAMPLE and again != Expr.Lit(2))
+}

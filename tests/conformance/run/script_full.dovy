@@ -25,7 +25,7 @@ fun main() {
         }
         .function("owners", [], result = "List<String>") { call -> Ok(ScriptValue.list([ScriptValue.text("ada"), ScriptValue.text("bob")])) }
         .function("refuse", ["why: String"]) { call -> Err("refused: ${call.string(0)?}") }
-    let host = ScriptHost(api = api, allow = Allow(packages = ["math"]), limits = Limits(time = 300ms, depth = 60, output = 400))
+    let host = ScriptHost(api = api, allow = Allow(packages = ["math"]), limits = Limits(time = 300ms, memory = 4000000, tasks = 2, depth = 60, output = 400))
 
     print("-- the whole language")
     let rule = host.compile("big-deals.dovy", """
@@ -75,6 +75,24 @@ fun main() {
                 print("spam spam spam spam spam spam")
             }
         }
+        fun hoard(): Int {
+            var t = "x"
+            while true {
+                t = t + t
+            }
+            return t.byteCount
+        }
+        fun crowd(): Int {
+            var tasks: List<Task<Int>> = []
+            for i in 0..<3 {
+                tasks.add(async { i })
+            }
+            var n = 0
+            for t in tasks {
+                n += await t
+            }
+            return n
+        }
         fun ask(): Int {
             crm.refuse("no")
             return 1
@@ -104,6 +122,8 @@ fun main() {
                 ("spin", none),
                 ("down", [ScriptValue.int(0)]),
                 ("shout", none),
+                ("hoard", none),
+                ("crowd", none),
                 ("ask", none),
                 ("onDealChanged", [ScriptValue.int(3)]),
                 ("onDealChanged", none),

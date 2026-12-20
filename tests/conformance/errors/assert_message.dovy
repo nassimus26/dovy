@@ -1,0 +1,10 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An assert's message follows a comma, not `else` (19.3).
+
+fun main() {
+    let n = 2
+    assert n == 2 else "two"
+    print(n)
+}

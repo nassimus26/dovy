@@ -295,6 +295,7 @@ true
 at x = 1
 1</div></div>
 <p>Patterns take values and classes apart by their fields: <code>Point(x, _)</code>, and <code>Counter(n)</code> reads the fields a class declares in its header.</p>
+<p>An enum may hold itself: <code>enum Expr { Num(value: Int), Add(left: Expr, right: Expr) }</code> is a tree, and <code>match</code> walks it as any enum (<code>Add(Num(a), b) -&gt; ...</code>). The compiler stores such a field behind a pointer, so the enum keeps a fixed size; a <code>value</code> cannot hold itself, since it is stored in place.</p>
 <p>Fields are private unless marked <code>pub</code>; <code>internal</code> makes a member visible to its whole package. Classes can be <code>open</code> and extended, override members and call <code>super</code>. A subclass's fields and <code>init</code> read the fields it inherits by name, once the parent part has run (a <code>private</code> field of the parent stays hidden):</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">open class Shape(pub sides: Int)
 

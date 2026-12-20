@@ -4110,41 +4110,67 @@ internal fun fieldNode(tree: Tree, decl: Int, name: String): Int {
     return -1
 }
 
-// A value is stored inline, so it cannot contain itself.
+// A value is stored inline, so it cannot contain itself. An enum can: a
+// field of a variant whose type reaches the enum again, through values
+// and enums stored inline (and nullable ones), is stored in a box
+// (chapter 2.6), which breaks the cycle. So only a cycle of values, with
+// no enum on the way, is an error.
 internal fun Collector.checkValueCycles() {
     for a in syntax {
         let def = program.adts[a.id]
-        if def.kind == AdtKind.Class {
+        if def.kind != AdtKind.Enum {
+            continue
+        }
+        var v = 0
+        while v < def.variants.count {
+            var f = 0
+            while f < def.variants[v].fields.count {
+                let inner = self.inlineAdt(def.variants[v].fields[f].ty)
+                if inner >= 0 {
+                    var seen: List<Int> = [inner]
+                    if inner == a.id or self.holdsValue(inner, a.id, true, &seen) {
+                        program.boxedFields["${a.id}.$v.$f"] = true
+                    }
+                }
+                f += 1
+            }
+            v += 1
+        }
+    }
+    for a in syntax {
+        let def = program.adts[a.id]
+        if def.kind != AdtKind.Value {
             continue
         }
         var seen: List<Int> = []
-        if not self.holdsValue(a.id, a.id, &seen) {
+        if not self.holdsValue(a.id, a.id, false, &seen) {
             continue
         }
         let n = a.tree.child(a.node, Kind.NAME)
         let at = if n >= 0 then n else a.node
-        if def.kind == AdtKind.Enum {
-            problem(a.file, a.tree, at, "a recursive enum is not compiled yet")
-        } else {
-            problem(a.file, a.tree, at, "the value `${def.name}` contains itself, so it would have no size", "a value is stored inline; hold the inner one in a class, a `Box` or a collection")
-        }
+        problem(a.file, a.tree, at, "the value `${def.name}` contains itself, so it would have no size", "a value is stored inline; hold the inner one in a class, a `Box` or a collection")
         // Break the cycle so later passes terminate.
         var i = 0
         while i < def.fields.count {
             def.fields[i] = brokenField(def.fields[i])
             i += 1
         }
-        var v = 0
-        while v < def.variants.count {
-            let old = def.variants[v]
-            var fs: List<FieldDef> = []
-            for f in old.fields {
-                fs.add(brokenField(f))
-            }
-            def.variants[v] = VariantDef(old.name, fs, old.named)
-            v += 1
-        }
     }
+}
+
+// The value or enum a field of type `ty` stores inline, or -1.
+internal fun Collector.inlineAdt(ty: Type): Int {
+    // A nullable value is stored inline too.
+    var t = ty
+    while true {
+        let i = program.types.inner(t) ?? break
+        t = i
+    }
+    let id = program.types.adtOf(t)
+    if id < 0 or program.adts[id].kind == AdtKind.Class {
+        return -1
+    }
+    return id
 }
 
 // `f`, with the error type when its type is a declared type or nullable.
@@ -4155,9 +4181,13 @@ fun brokenField(f: FieldDef): FieldDef {
     return f
 }
 
-// Whether the value or enum `id` holds `target` inline.
-internal fun Collector.holdsValue(id: Int, target: Int, seen: inout List<Int>): Bool {
+// Whether the value or enum `id` holds `target` inline; `throughEnums`
+// lets the walk go into enums' variants.
+internal fun Collector.holdsValue(id: Int, target: Int, throughEnums: Bool, seen: inout List<Int>): Bool {
     let def = program.adts[id]
+    if def.kind == AdtKind.Enum and not throughEnums and id != target {
+        return false
+    }
     var fields: List<FieldDef> = def.fields
     for v in def.variants {
         for f in v.fields {
@@ -4165,17 +4195,8 @@ internal fun Collector.holdsValue(id: Int, target: Int, seen: inout List<Int>): 
         }
     }
     for f in fields {
-        // A nullable value is stored inline too.
-        var ty = f.ty
-        while true {
-            let i = program.types.inner(ty) ?? break
-            ty = i
-        }
-        if ty.kind != TypeKind.Adt {
-            continue
-        }
-        let inner = ty.id
-        if program.adts[inner].kind == AdtKind.Class {
+        let inner = self.inlineAdt(f.ty)
+        if inner < 0 {
             continue
         }
         if inner == target {
@@ -4183,7 +4204,7 @@ internal fun Collector.holdsValue(id: Int, target: Int, seen: inout List<Int>): 
         }
         if not seen.contains(inner) {
             seen.add(inner)
-            if self.holdsValue(inner, target, &seen) {
+            if self.holdsValue(inner, target, throughEnums, &seen) {
                 return true
             }
         }
