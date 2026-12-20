@@ -339,10 +339,15 @@ internal fun encodeResponse(response: Response, keepAlive: Bool, head: Bool): By
 }
 
 // The bytes of a request.
-internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Bytes, keepAlive: Bool = false): Bytes {
+internal fun encodeRequest(method: String, url: Url, headers: Headers, body: Bytes, keepAlive: Bool = false, absolute: Bool = false, proxyAuth: String = ""): Bytes {
     var out = ByteBuffer(body.count + 256)
-    out.addText("$method ${url.target} HTTP/1.1\r\n")
     let standard = (url.scheme == "http" and url.port == 80) or (url.scheme == "https" and url.port == 443)
+    // To a proxy, the whole URL (absolute form).
+    let target = if absolute { if standard { "${url.scheme}://${url.host}${url.target}" } else { "${url.scheme}://${url.host}:${url.port}${url.target}" } } else { url.target }
+    out.addText("$method $target HTTP/1.1\r\n")
+    if proxyAuth != "" {
+        out.addText("Proxy-Authorization: $proxyAuth\r\n")
+    }
     if not headers.contains("Host") {
         out.addText(if standard { "Host: ${url.host}\r\n" } else { "Host: ${url.host}:${url.port}\r\n" })
     }
@@ -993,26 +998,9 @@ internal fun exchange(
     h2c: Bool = false
 ): Result<Response, HttpError> {
     let u = Url.parse(url)?
-    let host = if u.host.startsWith("[") { u.host.__slice(1, u.host.byteCount - 1) } else { u.host }
-    let tcp = match TcpStream.connect(host, u.port) {
-        Ok(c) -> c
-        Err(e) -> {
-            return Err(netFailure(e))
-        }
-    }
-    var secure: TlsStream? = null
-    if u.scheme == "https" {
-        let config = TlsConfig(tls.roots, if http2 { ["h2", "http/1.1"] } else { ["http/1.1"] }, tls.verify)
-        match TlsStream.over(tcp, host, config) {
-            Ok(t) -> {
-                secure = t
-            }
-            Err(e) -> {
-                return Err(tlsFailure(e))
-            }
-        }
-    }
-    let conn = Connection(tcp, secure)
+    let d = dial(u, tls, if http2 { ["h2", "http/1.1"] } else { ["http/1.1"] }, Proxy.fromEnvironment(), tunnel = h2c)?
+    let secure = d.secure
+    let conn = Connection(d.tcp, secure)
     if (secure?.alpn ?? "") == "h2" or (h2c and secure == null) {
         let h2 = H2Conn(conn, Wire(conn, maxBody), false, maxBody)
         return match h2.request(method, u, headers, body) {
@@ -1023,7 +1011,7 @@ internal fun exchange(
             }
         }
     }
-    match conn.write(encodeRequest(method, u, headers, body)) {
+    match conn.write(encodeRequest(method, u, headers, body, absolute = d.absolute, proxyAuth = d.auth)) {
         Ok(_) -> {}
         Err(e) -> {
             conn.close()

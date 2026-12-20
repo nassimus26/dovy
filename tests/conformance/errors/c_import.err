@@ -1,8 +1,8 @@
-error: importing from Rust is not compiled yet
+error: importing from Java is not compiled yet
  --> c_import.dovy:7:1
   |
-7 | import rust "serde" as serde
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+7 | import java "org.example.Ledger" as ledgerJ
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   |
 help: this build compiles primitives, strings, lists, functions, values, classes, enums, `match`, nullable types, generics, `Result`, traits, extensions and lambdas; the rest of the language arrives in the next steps of the roadmap
 error: Dovy does not import from `cobol`

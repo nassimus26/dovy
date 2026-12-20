@@ -623,7 +623,13 @@ impl Cx {
             ),
             None => {
                 let why = self.pkgs.foreign.get(&pkg).and_then(|f| f.unbound.get(name));
-                let help = why.map(|w| format!("the header declares it, but it is not bound yet: {w} (chapter 15.2)"));
+                let help = why.map(|w| {
+                    if shown.starts_with("the Rust module") {
+                        format!("the crate declares it, but it is not bound yet: {w} (chapter 15.4)")
+                    } else {
+                        format!("the header declares it, but it is not bound yet: {w} (chapter 15.2)")
+                    }
+                });
                 self.error(file, range, format!("{shown} has no `{name}`"), help)
             }
         }

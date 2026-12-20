@@ -105,9 +105,15 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
     var finals: List<Task<Result<String, String>>> = []
     for b in builds {
         k = b.index
-        let info = readDebugInfo(program, readObject(readBytes(fs.join(b.dir, "first.o"))?)?)?
+        let firstObject = readObject(readBytes(fs.join(b.dir, "first.o"))?)?
+        let info = readDebugInfo(program, firstObject)?
         let table = traceTable(program, info, darwin, coff, tableSymbol(k), if k == 0 then tables else null)
         let obj = fs.join(b.dir, "module.o")
+        // The table in an object of its own, joined to the code's: the
+        // code is compiled once, not again with the table.
+        if joinedTable(clang, triple, firstObject, info, b.dir, table, obj) {
+            continue
+        }
         var command: List<String> = []
         if llvm != null {
             let final = fs.join(b.dir, "final.ll")
@@ -146,6 +152,39 @@ fun buildPartsIn(program: Program, irs: List<String>, triple: String, moduleName
         objects.add(bytes)
     }
     return Ok(objects)
+}
+
+// Whether the part in `dir` got its object `obj` as `first.o` and the
+// trace table `table` assembled alone, joined by a relocatable link, as
+// crates/dovy_codegen_llvm/src/asm.rs `joined` does: compiling a large
+// part's code takes most of a release build, and the code is the same
+// either way. The table's object names the functions by symbol, so every
+// function it names must be a global symbol of `first.o`. Only for ELF
+// objects of the machine the build runs on, linked by `cc -r`
+// (`DOVY_LINKER`); `DOVY_TABLE_JOIN=0` turns it off. False when it cannot
+// be done here, and the part is compiled again with its table.
+internal fun joinedTable(clang: String, triple: String, first: ObjFile, info: DebugInfo, dir: String, table: String, obj: String): Bool {
+    if os.env("DOVY_TABLE_JOIN") == "0" or triple != os.target() or first.format != ObjFormat.Elf {
+        return false
+    }
+    var globals: Set<String> = Set()
+    for s in first.symbols {
+        if s.definition and not s.local {
+            globals.add(s.name)
+        }
+    }
+    for c in info.codes {
+        if not globals.contains(c.symbol) {
+            return false
+        }
+    }
+    let source = fs.join(dir, "table.s")
+    let tableObject = fs.join(dir, "table.o")
+    if write(source, table).isErr() or runTool(clang, ["-target", triple, "-c", source, "-o", tableObject]).isErr() {
+        return false
+    }
+    let linker = os.env("DOVY_LINKER") ?? "cc"
+    return runTool(linker, ["-nostdlib", "-r", fs.join(dir, "first.o"), tableObject, "-o", obj]).isOk()
 }
 
 // Run clang with each of `steps` in turn, stopping at the first failure.

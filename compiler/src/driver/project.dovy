@@ -540,6 +540,7 @@ fun foreignBindings(unit: BuildUnit): Result<Unit, String> {
     }
     addCBindings(unit)?
     addGoBindings(unit)?
+    addRustBindings(unit)?
     addOpenApiBindings(unit)?
     addProtoBindings(unit)?
     return Ok(Unit)

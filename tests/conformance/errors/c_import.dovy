@@ -4,7 +4,7 @@
 // What `import c` refuses (chapter 15.2).
 
 import c "stdlib.h"
-import rust "serde" as serde
+import java "org.example.Ledger" as ledgerJ
 import cobol "ledger"
 
 fun main() {

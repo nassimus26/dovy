@@ -158,7 +158,7 @@
 <tr><td><code>cluster</code></td><td>Nodes, membership, <code>Remote&lt;T&gt;</code>, remote tasks and channels, placement, sharded objects, <code>Replicated</code>, leases and leaders (<code>cluster.consensus</code>), distributed datasets, the simulated cluster for tests; <a href="29-distributed-execution.html">chapter 29</a></td></tr>
 <tr><td><code>crypto</code></td><td>Hashes, HMAC, key derivation, AEAD ciphers, signatures, key exchange, post-quantum ML-KEM and ML-DSA, secure random, password hashing, X.509 parsing and validation as separate steps, the algorithm registry <code>crypto.algorithms</code>, key stores (17.11)</td></tr>
 <tr><td><code>encoding</code></td><td>Base64, hex, URL, Dovy's binary format (<code>encoding.binary</code>, 29.3), ASN.1 DER (<code>encoding.der</code>)</td></tr>
-<tr><td><code>compress</code></td><td>gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; <code>xxh64</code>), Brotli read and written (<code>compress.brotli</code>, <code>decode</code> and <code>encode</code>)</td></tr>
+<tr><td><code>compress</code></td><td>gzip, zstd, brotli: DEFLATE, gzip, zlib and Zstandard read and written in memory (Zstandard frames with their XXH64 content checksum, written and checked; <code>xxh64</code>), Brotli read and written (<code>compress.brotli</code>, <code>decode</code> and <code>encode</code>), zip archives read and written (<code>compress.zip</code>, <a href="#1713-archives">17.13</a>)</td></tr>
 <tr><td><code>archive</code></td><td>tar archives read, written and unpacked in memory and onto disk, with no external program (<a href="#1713-archives">17.13</a>)</td></tr>
 <tr><td><code>image</code>, <code>audio</code>, <code>video</code></td><td>PNG and baseline JPEG read, PNG written, resizing; WAV and FLAC read and written, resampling, the short-time Fourier transform and mel spectrograms; video frames and sound through ffmpeg (<a href="#1714-images-sound-and-video">17.14</a>)</td></tr>
 <tr><td><code>log</code></td><td>Structured logging with levels and context</td></tr>
@@ -317,6 +317,7 @@ fun main(): Result&lt;Unit&gt; {
 <li><code>http.send</code>, <code>get</code>, <code>post</code> and <code>postText</code>, with <code>https</code> URLs and <code>timeout</code>.</li>
 <li><code>http.Client</code> keeps a connection per origin, HTTP/1.1 or HTTP/2. <code>sendAll</code> sends requests together on one HTTP/2 connection.</li>
 <li><code>WebSocket.connect</code>, <code>EventSource.open</code> and <code>Client.stream</code>.</li>
+<li>Proxies, read from the environment as curl and Go read them: <code>HTTPS_PROXY</code> for <code>https</code> URLs, <code>HTTP_PROXY</code> for <code>http</code> ones (ignored in a CGI program, where a request's <code>Proxy:</code> header lands), <code>ALL_PROXY</code> for both, each also in lower case, and <code>NO_PROXY</code> (host names covering their subdomains, <code>.domain</code>, <code>host:port</code>, addresses, IPv4 ranges such as <code>10.0.0.0/8</code>, <code>*</code>). <code>localhost</code> and loopback addresses always go direct. A plain <code>http</code> request goes to the proxy with its whole URL; <code>https</code>, WebSockets and HTTP/2 with prior knowledge go through a <code>CONNECT</code> tunnel, so TLS runs end to end. <code>user:password@</code> in the proxy's URL sends basic credentials. <code>Client(proxy = Proxy(https = "http://proxy:3128"))</code>, <code>Proxy.none()</code>, and the <code>proxy</code> parameter of <code>WebSocket.connect</code> and <code>EventSource.open</code> choose otherwise; <code>proxy.forUrl(url)</code> tells which proxy a URL would use. Tested by <code>run/http_proxy.dovy</code> against a proxy written in the test. Not yet: <code>https://</code> and SOCKS proxies.</li>
 </ul>
 <p><code>Request</code> has <code>header</code>, <code>param</code>, <code>queryParam</code>, <code>bodyText</code> and <code>json&lt;T&gt;()</code>. <code>Response</code> has <code>text</code>, <code>html</code>, <code>json(value)</code>, <code>bytes</code>, <code>empty</code>, <code>notFound</code>, <code>badRequest</code> and <code>redirect</code>.</p>
 <p>Not yet:</p>
@@ -852,6 +853,37 @@ fun pack(): Bytes = archive.writeTar([
 </details>
 <details class="deep status"><summary>Implementation status</summary>
 <p>*Status (17.13): implemented in Dovy (<code>std/archive/tar.dovy</code>) over <code>fs</code>. Tested by <code>run/archive_tar.dovy</code> in every build and the interpreter (round trip with long names, unpacking with <code>strip</code>, hard links, each refusal, archives that are cut or are not tar), and against archives made by GNU tar and bsdtar in the three formats by the tests of the Dovy-written compiler, which unpacks its downloads with it. Not yet: entries read one at a time from a file without holding the archive in memory, sparse files, extended attributes and owners restored, zip archives.*</p>
+</details>
+<h3 id="zip-archives">Zip archives</h3>
+<p><code>compress.zip</code> reads zip archives from memory or from a file and writes them in memory. A reader over a file reads the central directory when it opens and each entry when it is asked for, so an archive larger than memory is read one entry at a time.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import compress.zip.{ZipReader, unzip, unpackZip, writeZip}
+import fs
+
+fun load(): Result&lt;Unit&gt; {
+    let zip = ZipReader.open("dataset.zip")?
+    for e in zip.entries {
+        if e.name.endsWith(".csv") {
+            let rows = zip.read(e)?          // decompressed, size and CRC-32 checked
+            print("${e.name}: ${rows.count} bytes")
+        }
+    }
+    let small = unzip(fs.readBytes("labels.zip")?)?  // Map&lt;String, Bytes&gt;
+    unpackZip(fs.readBytes("model.zip")?, "model")?
+    fs.writeBytes("out.zip", writeZip([("notes/", Bytes.empty()), ("notes/a.txt", "hello".bytes())]))?
+    return Ok(())
+}</code></pre></div>
+<div class="table"><table>
+<tr><th>Function</th><th>What it does</th></tr>
+<tr><td><code>ZipReader.of(bytes)</code>, <code>ZipReader.open(path)</code></td><td>The archive's <code>entries</code>, read from its central directory</td></tr>
+<tr><td><code>reader.read(entry)</code>, <code>reader.readFile(name)</code>, <code>reader.find(name)</code></td><td>An entry's contents, decompressed and checked against its size and CRC-32</td></tr>
+<tr><td><code>unzip(bytes)</code></td><td>Every file of a small archive, by name</td></tr>
+<tr><td><code>unpackZip(bytes, dest, strip = 0)</code></td><td>The entries written under <code>dest</code> with the rules of <code>archive.unpack</code>: nothing outside <code>dest</code>, no link leading out, permission bits kept</td></tr>
+<tr><td><code>writeZip(files, modified)</code></td><td>An archive of names and contents; each file deflated, or stored when that is not smaller</td></tr>
+</table></div>
+<p>A <code>ZipEntry</code> has its <code>name</code>, <code>size</code>, <code>compressedSize</code>, <code>method</code>, <code>crc32</code>, <code>modified</code> (seconds since 1970), Unix <code>mode</code>, and <code>isDirectory</code>, <code>isLink</code> and <code>encrypted</code>.</p>
+<p><strong>What is read.</strong> Stored, DEFLATE and Zstandard (method 93) entries; Zip64 archives (sizes and offsets past 4 GiB, more than 65,535 entries); data descriptors; UTF-8 names, and CP437 names read as Latin-1; Unix permission bits and symbolic links. Encrypted entries and other methods (bzip2, LZMA, XZ) are refused with a <code>CompressError</code> naming them.</p>
+<details class="deep status"><summary>Implementation status</summary>
+<p>*Status: implemented in Dovy (<code>std/compress/zip/zip.dovy</code>). Tested by <code>run/zip_archives.dovy</code> (archives from Python's zipfile, Info-ZIP and a hand-made Zip64 one; a refused bzip2 entry; a damaged entry; written archives read back from a file and unpacked, links included) in every build and the interpreter. Not yet: Zip64 and Zstandard when writing, writing to a file entry by entry.*</p>
 </details>
 <h2 id="1714-images-sound-and-video">17.14 Images, sound and video</h2>
 <p>Three packages read what models are trained on, written in Dovy with no system library: <code>image</code> and <code>audio</code> decode and encode the files themselves, and <code>video</code> drives the <code>ffmpeg</code> and <code>ffprobe</code> programs.</p>

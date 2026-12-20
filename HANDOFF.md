@@ -1382,6 +1382,28 @@ that compares their dumps.
    XDG_RUNTIME_DIR), UI Automation on Windows, the macOS shell, complex-script shaping (HarfBuzz-like),
    publishing `ui`/`uishell` where users get them without a clone, then
    GPU rendering (needs hardware the cloud lacks).
+   20 Dec (lane 8's thread, moved here from the Java library by the peer
+   "Dovy ecosystem work", which asked for this order: responsive row,
+   components row, renderer, shells, themes/`@Preview`/`ui.test`, then the
+   web row): responsive layout is at 90%. `ui/core/src/device.dovy`:
+   `Device` (@AmbientDefault value: size, PointerKind, hover, safeArea
+   Insets, keyboard, textScale; `minTarget` 48 under touch) held in
+   `Window.deviceState`, put in the root ambients in `start()`; shells and
+   tests set it with `Window.setDevice` / `Screen.setDevice` (Window
+   members, since `extend Window` is invisible to other packages).
+   `layoutWindow` lays the root out inside the safe area and above the
+   keyboard; buttons, checkboxes, menu items and the audit use
+   `minTarget()`; Text sizes multiply by `textScale()`. Adaptive
+   components: `NavigationBar` and `NavigationSuite` (navigation.dovy, by
+   `sizeClassOf(device().width)`), `Dialog(fullScreenWhenCompact = true)`
+   as a sheet (`isSheet` in layout.dovy, flat paint in render.dovy),
+   popups as bottom sheets when `popupsAsSheets()` (touch and not
+   expanded; overlays.dovy), `DataTable` rows as cards on compact (no
+   header there, so no sorting on compact). Table tests now render at 640
+   wide (table.png regenerated; table-cards.png new). Tests in
+   device_test.dovy. Left in the row: the shells reporting pointer kind,
+   insets, keyboard and text size. Next in the peer's order: row 1's
+   compiler items, then renderer, shells, row 6, then the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -2162,7 +2184,31 @@ that compares their dumps.
    today) and JPEG writing. Decision: no `@Register("name")` annotation, since
    injection already gives a registry by name (`@Component @Named("relu")`
    classes, received as `Map<String, any Activation>` from `wire`; checked
-   in both compilers); essentials points ports to it. Noted, not
+   in both compilers); essentials points ports to it.
+   Later the same day, from the port's list: `compress.zip` (G16; spec
+   17.13 "Zip archives", `run/zip_archives`); the HTTP client follows
+   `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` (G17; std/http/proxy.dovy,
+   `run/http_proxy` with a proxy written in the test; checked through
+   this container's own proxy). Left: `https://` and SOCKS proxies, Zip64
+   and Zstandard when writing zips.
+   G18, release builds of ML projects (a generated 40-module project
+   importing `ml`, 446k MIR statements, 4 cores): `dovy build --release
+   --timings` puts 99.4% in codegen. Per part (4 parts of ~23 MB IR,
+   direct mode past 8 MB): O3 ~20 s, then the optimized IR compiled to an
+   object twice, ~35 s and ~38 s, the first only to read DWARF back for
+   the trace table. Fixed in both compilers: the table is assembled
+   alone and joined to the first object with `cc -nostdlib -r` when every
+   function it names is a global symbol of that object (ELF, native
+   builds; otherwise the old path; `DOVY_TABLE_JOIN=0` turns it off):
+   102 s -> 67 s with `dovy`, 108 s -> 66 s with `dovyc`, traces
+   byte-identical. What is left, in order of gain: (1) the Rust driver
+   has no object cache for release parts (dovyc keys each part by its
+   IR), so every release build compiles all of std's `ml`/`tensor` code
+   again; (2) each part carries ~23 MB of IR for a small program: the
+   std code reached through `ml` is most of it, so a cached prebuilt
+   release object of std (or parts split by package, so std parts hit
+   the cache) would take most of the rest; (3) parts are capped at
+   min(cores, 8), and O3 time grows faster than part size. Noted, not
    from this lane: `selfhost_lower` reports a location difference for
    `view_handle_type` that was there before this work.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
@@ -2209,6 +2255,50 @@ that compares their dumps.
    targets of `[lib.java] targets` in one jar (cross builds of the C library
    per target); JNI glue for release < 22 and Android AARs;
    `dovy publish --maven`; a Kotlin caller and macOS/Windows runs.
+
+18. **Rust crates, spec 15.4** (cloud thread, 20 Dec, after the ML lane;
+   `crates/dovy_cli/src/rustbridge.rs`, `compiler/src/driver/rustbridge.dovy`,
+   the generator `compiler/src/driver/rustbridge_gen.rs` both compilers
+   embed and build with `rustc` into `target/<profile>/rust/gen`,
+   `std/rustbridge/rustbridge.dovy`, test `crates/dovy_cli/tests/selfhost_rust.rs`).
+   Roadmap: Phase 7 row 15.4 at 10% (its weight 13% also covers JavaScript
+   interop for `wasm32-web`). Done, the same in both compilers:
+   `[rust-dependencies]` (Cargo's keys, copied into the bridge crate's
+   `Cargo.toml` with paths made absolute) and `[rust] version` (`system`,
+   the installed release, or rustup's for now: see the decision of
+   2026-12-20); `dovy add --rust` / `rust:<crate>` (`cargo add` in a
+   scratch crate finds the version, the entry is written in a fixed key
+   order, the toolchain pinned, the graph resolved) and `dovy remove
+   --rust`; `Cargo.lock` kept as `rust` entries of `dovy.lock`; the
+   bridge crate in `target/<profile>/rust/bridge`, documented by rustdoc's
+   JSON (`RUSTC_BOOTSTRAP=1 cargo rustdoc -- -Z unstable-options
+   --output-format json`, format 57 with Rust 1.97), built with `cargo
+   rustc --release --locked -- --print native-static-libs`, then prelinked
+   to `rust/dovyrs.o` with only `dovyrs_*` global (`ld -r`, `objcopy`:
+   the bridge's std would clash with the runtime's `rust_eh_personality`);
+   plain functions over numbers to 64 bits, `isize`/`usize`, `bool`,
+   `char`, `&str`, `&String`, `String`, `()`, `Option`, `Result` (as
+   `Result<T, RustError>` with `Display` text and type); panics caught and
+   failing the fiber with message and place; a stamp so nothing reruns.
+   ABI: `dovyrs_<package>_<n>(params, ret: *mut i64) -> i32`, results in
+   8-byte slots, status 0/1 (Err: text at slots 0-1, type at 2-3)/2
+   (panic: message 0-1, place 2-3). Next, in order: structs and enums as
+   handles (a `RustValue`-like class with drop on release, `Copy` structs
+   as values) and methods; slices and `Vec`; maps; generic `RustError<E>`;
+   128-bit numbers; generics instantiated at their uses (needs the
+   checker's uses, 21.3); traits; closures; iterators as `Seq`; `async fn`;
+   bridging only the items used; the toolchain downloaded into `dovy`'s
+   cache (static.rust-lang.org components: rustc, cargo, rust-std per
+   target); build scripts in the 12.11 sandbox; macOS (`ld -r` with
+   `-exported_symbols_list`), Windows, WebAssembly and cross targets
+   (`clang -r` + `llvm-objcopy` is written but untested); LTO; `dovy bind
+   rust`. The older `import rust "serde"` line of the errors test
+   `c_import` became an `import java` line, as Rust is now imported.
+   State: paused on 20 Dec at this first slice, which is complete and
+   tested (selfhost_rust, the errors suite, the conformance programs that
+   use foreign imports). The lane moved to Dovy-AI (5.4) at the
+   coordinator's request; whoever takes 15.4 up again starts from "Next"
+   above.
 
 ## Deploying dovy.cc
 
