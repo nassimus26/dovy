@@ -1,0 +1,13 @@
+[a, c, e, m, x]
+5
+false true true
+2
+3
+Link(name=a, next=Link(name=b, next=Link(name=c, next=null)))
+hi,never,yes
+Two(pair=Pair(a=Dot, b=Two(pair=Pair(a=Dot, b=Dot))))
+5000050000
+99999 100000
+-5
+Add(left=Lit(value=2), right=Neg(inner=Add(left=Lit(value=3), right=Lit(value=4))))
+true

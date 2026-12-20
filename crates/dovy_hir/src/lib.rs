@@ -289,6 +289,12 @@ pub struct Hir {
     /// The prelude's `Provider<T>` (chapter 24.4): it holds only a shared
     /// function, so it is safe to share whatever `T` is.
     pub provider: Option<AdtId>,
+    /// The prelude's `__Indirect<T>`: the box a field of an enum variant
+    /// is stored in when its type holds the enum again (chapter 2.6).
+    pub indirect: Option<AdtId>,
+    /// Those fields: (enum, variant, field). They keep their declared type;
+    /// only how they are stored changes.
+    pub boxed_fields: std::collections::HashSet<(AdtId, usize, usize)>,
     /// The prelude's `Dynamic`, the class behind `dyn` (chapter 2.15), and
     /// the trait `Anything`, which every type implements, for the value
     /// it holds.

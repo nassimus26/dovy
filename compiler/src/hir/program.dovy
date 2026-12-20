@@ -179,6 +179,9 @@ pub class Program {
     pub var overrides: Map<Int, Int> = [:]
     // The methods a subclass may replace, or that replace one.
     pub var virtuals: Map<Int, Bool> = [:]
+    // The fields of enum variants stored in a `__Indirect` box because
+    // their type holds the enum again (chapter 2.6), as `adt.variant.field`.
+    pub var boxedFields: Map<String, Bool> = [:]
     // The function the program starts at, or -1.
     pub var entry: Int = -1
     pub var types: TypeTable = TypeTable()

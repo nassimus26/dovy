@@ -18,7 +18,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 2.3 Strings | run/min_max_edit_distance.dovy, run/string_api.dovy, run/string_builder.dovy, run/string_slice_boundary.dovy, run/unicode_text.dovy |
 | 2.4 Value types *(Locked)* | none |
 | 2.5 Classes *(Locked)* | none |
-| 2.6 Enums | run/enum_backing.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
+| 2.6 Enums | run/enum_backing.dovy, run/recursive_enum.dovy, errors/enum_backing.dovy, errors/report_ranges.dovy |
 | 2.7 Tuples | run/method_type_arguments.dovy, run/tuples.dovy, errors/call_mistakes.dovy, errors/report_ranges.dovy, errors/tuples.dovy |
 | 2.8 Arrays | run/arrays.dovy, errors/arrays.dovy |
 | 2.9 Nullable types *(Locked)* | none |
@@ -282,7 +282,7 @@ with no program is a gap of the suite (chapter 25.10).
 | 27.5 SIMD: portable vectors, first class from the first release | run/edit_distance_recognised.dovy, run/extend_traits.dovy, run/simd.dovy, run/simd_auto.dovy, run/simd_bits.dovy, run/simd_compare.dovy, run/simd_convert_lossy.dovy, run/simd_dot_exact.dovy, run/simd_dot_width.dovy, run/simd_fma.dovy, run/simd_gather.dovy, run/simd_gather_outside.dovy, run/simd_lanes.dovy, run/simd_live_lanes.dovy, run/simd_scalar.dovy, run/simd_shuffle_outside.dovy, run/tensor_gemm.dovy, run/wavefront.dovy, errors/simd.dovy |
 | 27.6 Tensors | none |
 | 27.7 GPU programming | none |
-| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_branch_calls.dovy, run/autodiff_branches_memory.dovy, run/autodiff_break.dovy, run/autodiff_budget.dovy, run/autodiff_checkpoint.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_loops_memory.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/autodiff_selection.dovy, run/autodiff_statements.dovy, run/autodiff_step.dovy, run/autodiff_tensor_branches.dovy, run/autodiff_wrt.dovy, run/ml_functional.dovy, run/ml_tasks.dovy, run/tensor_in_place.dovy, errors/autodiff_checkpoint.dovy, errors/autodiff_mesh.dovy, errors/autodiff_selection.dovy, errors/autodiff_statements.dovy, errors/autodiff_step.dovy, errors/autodiff_wrt.dovy |
+| 27.8 Automatic differentiation | run/autodiff.dovy, run/autodiff_branch_calls.dovy, run/autodiff_branches_memory.dovy, run/autodiff_break.dovy, run/autodiff_budget.dovy, run/autodiff_checkpoint.dovy, run/autodiff_gather.dovy, run/autodiff_index.dovy, run/autodiff_loops_memory.dovy, run/autodiff_mesh.dovy, run/autodiff_scatter.dovy, run/autodiff_selection.dovy, run/autodiff_statements.dovy, run/autodiff_step.dovy, run/autodiff_tensor_branches.dovy, run/autodiff_wrt.dovy, run/ml_functional.dovy, run/ml_pullbacks.dovy, run/ml_tasks.dovy, run/tensor_in_place.dovy, errors/autodiff_checkpoint.dovy, errors/autodiff_mesh.dovy, errors/autodiff_selection.dovy, errors/autodiff_statements.dovy, errors/autodiff_step.dovy, errors/autodiff_wrt.dovy |
 | 27.9 Benchmark gates | none |
 | 27.10 Web and I/O | none |
 | 27.11 What is written where | none |

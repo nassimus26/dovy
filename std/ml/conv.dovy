@@ -34,7 +34,15 @@ pub class Conv2d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padd
         return toImages(y, bias.value.toList(), shape[0], rows * cols, [shape[0], filters, rows, cols])
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, columns, shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (cols, was) = (columns, shape)
+        return (y, { g -> backThrough(g, cols, was) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, columns: Tensor<f32>, shape: List<Int>): Tensor<f32> {
         let g = fromImages(grad)
         weight.accumulate(product(g, columns.t, precision).reshaped(weight.value.shape))
         bias.accumulate(g.sum(1))
@@ -58,6 +66,162 @@ pub class Conv2d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padd
         let out = (size + 2 * padding - kernel) / stride + 1
         if out < 1 {
             fail("Conv2d: a kernel of ${kernel} does not fit ${size} with padding ${padding}")
+        }
+        return out
+    }
+}
+
+// A convolution over sequences: `[batch, channels, length]` in,
+// `[batch, filters, length out]` out, with `filters` kernels of
+// `kernel` positions over every channel, as PyTorch's `Conv1d`; weight
+// `[filters, channels, kernel]`, initialized as `Conv2d`'s.
+pub class Conv1d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padding: Int = 0, seed: Int = 0) : Layer {
+    pub let weight: Parameter = Parameter(scaledNormal([filters, channels, kernel], (2.0 / f64(channels * kernel)).sqrt(), seed))
+    pub let bias: Parameter = Parameter(zeros([filters]))
+    var columns: Tensor<f32> = zeros([0])
+    var shape: List<Int> = []
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 3 or x.shape[1] != channels {
+            fail("Conv1d takes [batch, ${channels}, length], not ${x.shape}")
+        }
+        shape = x.shape
+        let out = outputSize(shape[2])
+        columns = unfoldLine(x, kernel, stride, padding, out)
+        let y = weight.value.reshaped([filters, -1]) @ columns
+        return toImages(y, bias.value.toList(), shape[0], out, [shape[0], filters, out])
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, columns, shape)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (cols, was) = (columns, shape)
+        return (y, { g -> backThrough(g, cols, was) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, columns: Tensor<f32>, shape: List<Int>): Tensor<f32> {
+        let g = fromImages(grad.reshaped([grad.shape[0], filters, 1, grad.shape[2]]))
+        weight.accumulate((g @ columns.t).reshaped(weight.value.shape))
+        bias.accumulate(g.sum(1))
+        let dcolumns = weight.value.reshaped([filters, -1]).t @ g
+        return foldLine(dcolumns, shape, kernel, stride, padding, outputSize(shape[2]))
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+
+    fun outputSize(length: Int): Int {
+        let out = (length + 2 * padding - kernel) / stride + 1
+        if out < 1 {
+            fail("Conv1d: a kernel of ${kernel} does not fit ${length} with padding ${padding}")
+        }
+        return out
+    }
+}
+
+// `[n, c, length]` to `[c * kernel, n * out]`: row `(ch, k)` holds, for
+// each output `(i, o)`, the input under that weight, zero outside.
+fun unfoldLine(x: Tensor<f32>, kernel: Int, stride: Int, padding: Int, out: Int): Tensor<f32> {
+    let n = x.shape[0]
+    let c = x.shape[1]
+    let len = x.shape[2]
+    let data = x.contiguous().toList()
+    let positions = n * out
+    var cols: List<f32> = []
+    cols.__addCopies(f32(0), c * kernel * positions)
+    for ch in 0..<c {
+        for k in 0..<kernel {
+            let row = (ch * kernel + k) * positions
+            for i in 0..<n {
+                for o in 0..<out {
+                    let at = o * stride - padding + k
+                    if at >= 0 and at < len {
+                        cols[row + i * out + o] = data[(i * c + ch) * len + at]
+                    }
+                }
+            }
+        }
+    }
+    return tensor(cols, [c * kernel, positions])
+}
+
+// The adjoint of `unfoldLine`.
+fun foldLine(columns: Tensor<f32>, shape: List<Int>, kernel: Int, stride: Int, padding: Int, out: Int): Tensor<f32> {
+    let n = shape[0]
+    let c = shape[1]
+    let len = shape[2]
+    let data = columns.contiguous().toList()
+    let positions = n * out
+    var back: List<f32> = []
+    back.__addCopies(f32(0), n * c * len)
+    for ch in 0..<c {
+        for k in 0..<kernel {
+            let row = (ch * kernel + k) * positions
+            for i in 0..<n {
+                for o in 0..<out {
+                    let at = o * stride - padding + k
+                    if at >= 0 and at < len {
+                        let to = (i * c + ch) * len + at
+                        back[to] = back[to] + data[row + i * out + o]
+                    }
+                }
+            }
+        }
+    }
+    return tensor(back, shape)
+}
+
+// The transpose of a convolution (sometimes called a deconvolution): it
+// spreads each input pixel over a `kernel x kernel` window of the output,
+// moved by `stride`, so it grows an image: `[batch, channels, h, w]` to
+// `[batch, filters, (h - 1) * stride - 2 * padding + kernel, ...]`. Its
+// weight is `[channels, filters, kernel, kernel]`, as PyTorch's
+// `ConvTranspose2d`, and its forward pass is a `Conv2d`'s input gradient.
+pub class ConvTranspose2d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padding: Int = 0, seed: Int = 0) : Layer {
+    pub let weight: Parameter = Parameter(
+        scaledNormal([channels, filters, kernel, kernel], (2.0 / f64(channels * kernel * kernel)).sqrt(), seed),
+    )
+    pub let bias: Parameter = Parameter(zeros([filters]))
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        if x.rank != 4 or x.shape[1] != channels {
+            fail("ConvTranspose2d takes [batch, ${channels}, height, width], not ${x.shape}")
+        }
+        input = x
+        let n = x.shape[0]
+        let rows = outputSize(x.shape[2])
+        let cols = outputSize(x.shape[3])
+        let spread = weight.value.reshaped([channels, -1]).t @ fromImages(x)
+        let y = foldRows(spread, [n, filters, rows, cols], kernel, stride, padding, x.shape[2], x.shape[3])
+        return y + bias.value.reshaped([1, filters, 1, 1])
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let seen = input
+        return (y, { g -> backThrough(g, seen) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, input: Tensor<f32>): Tensor<f32> {
+        let s = input.shape
+        let columns = unfoldRows(grad, kernel, stride, padding, s[2], s[3])
+        let flat = weight.value.reshaped([channels, -1])
+        weight.accumulate((fromImages(input) @ columns.t).reshaped(weight.value.shape))
+        bias.accumulate(grad.contiguous().reshaped([grad.shape[0], filters, -1]).sum(2).sum(0))
+        var none: List<f32> = []
+        none.__addCopies(f32(0), channels)
+        return toImages(flat @ columns, none, s[0], s[2] * s[3], s)
+    }
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
+
+    fun outputSize(size: Int): Int {
+        let out = (size - 1) * stride - 2 * padding + kernel
+        if out < 1 {
+            fail("ConvTranspose2d: ${size} with a kernel of ${kernel} and padding ${padding} gives no output")
         }
         return out
     }
@@ -207,7 +371,17 @@ pub class BatchNorm2d(channels: Int, momentum: f32 = f32(0.1), epsilon: f32 = f3
         return y.reshaped([shape[0], shape[2], shape[3], channels]).transposed(1, 2).transposed(1, 3).contiguous()
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, normal, inverse, shape, training)
+
+    // The pullback keeps this call's statistics; running `forward` again
+    // would move the running ones twice.
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = forward(x)
+        let (n, inv, was, batch) = (normal, inverse, shape, training)
+        return (y, { g -> backThrough(g, n, inv, was, batch) })
+    }
+
+    fun backThrough(grad: Tensor<f32>, normal: Tensor<f32>, inverse: Tensor<f32>, shape: List<Int>, training: Bool): Tensor<f32> {
         let g = grad.transposed(1, 3).transposed(1, 2).reshaped([-1, channels])
         weight.accumulate((g * normal).sum(0))
         bias.accumulate(g.sum(0))

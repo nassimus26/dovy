@@ -148,7 +148,7 @@ enum Shape {
 - Variants are separated by line breaks or commas. A variant may carry fields, named (`Circle(radius: f64)`) or positional (`Number(Int)`).
 - A variant name can be written bare wherever the expected type is known, and as `Shape.Circle` elsewhere.
 - Enums have methods, properties and static members, and implement traits.
-- A recursive enum is allowed; the compiler boxes the recursive field.
+- A recursive enum is allowed; the compiler boxes the recursive field. A field of a variant is boxed when its type holds the enum again, stored in place: the enum itself (`Add(left: Expr, right: Expr)`), a nullable one (`next: Chain?`), or a value or another enum that holds it (`Two(pair: Pair)` with `value Pair(a: Shape, b: Shape)`). The box is a counted block made when the variant is built and shared by copies, which is safe because an enum's fields never change; the field keeps its type, so patterns, `==`, hashing and `show` read through the box unseen. A field that holds the enum through a list, a map or a class is already a pointer and is not boxed. A cycle of values with no enum on the way is still an error: a value is stored in place, so it would have no size. *Status: implemented in both compilers and the reference interpreter, generic enums and constants included (`run/recursive_enum.dovy`); dropping a long chain does not grow the stack (10.12).*
 
 An enum whose variants carry no fields may have a backing value:
 

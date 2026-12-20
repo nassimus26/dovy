@@ -196,6 +196,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
     internal var cstr: Int = -1
     internal var cfn: Int = -1
     internal var task: Int = -1
+    internal var indirect: Int = -1
     internal var digitsLayout: Int = -1
     // The functions made for lambdas, and what is known of environments.
     internal var lambdas: Map<String, Int> = [:]
@@ -242,6 +243,7 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         cstr = cx.preludeAdt("CStr")
         cfn = cx.preludeAdt("CFunction")
         task = cx.preludeAdt("Task")
+        indirect = cx.preludeAdt("__Indirect")
         failure = cx.preludeAdt("Failure")
         closeable = cx.preludeTrait("Closeable")
         showTrait = cx.preludeTrait("Show")
@@ -588,8 +590,29 @@ pub class Lower(pub cx: Collected, pub ck: Checker, pub package: List<String>) {
         return tys.subst(hir.adts[adtOf(ty)].fields[index].ty, adtSubst(ty))
     }
 
-    internal fun variantFieldTy(ty: Type, variant: Int, index: Int): Type =
+    // The declared type of a field of a variant of the enum type `ty`.
+    internal fun variantValueTy(ty: Type, variant: Int, index: Int): Type =
         tys.subst(hir.adts[adtOf(ty)].variants[variant].fields[index].ty, adtSubst(ty))
+
+    // The type a field of a variant of the enum type `ty` is stored as: its
+    // declared type, or `__Indirect<T>` for a field whose type holds the
+    // enum again (chapter 2.6).
+    internal fun variantFieldTy(ty: Type, variant: Int, index: Int): Type {
+        let t = variantValueTy(ty, variant, index)
+        return boxedTy(ty, variant, index, t) ?? t
+    }
+
+    // The box type of a boxed field, whose declared type is `t`.
+    internal fun boxedTy(ty: Type, variant: Int, index: Int, t: Type): Type? {
+        let a = adtOf(ty)
+        if a < 0 or not (hir.boxedFields["$a.$variant.$index"] ?? false) {
+            return null
+        }
+        if indirect < 0 {
+            fail("the prelude declares `__Indirect`")
+        }
+        return tys.app(indirect, [t])
+    }
 
     // Whether field `index` of the class `ty` holds weakly.
     internal fun isWeak(ty: Type, index: Int): Bool {

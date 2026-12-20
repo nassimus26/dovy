@@ -2003,6 +2003,9 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
     if let Some(Item::Adt(id)) = &cx.prelude_item("Provider") {
         cx.hir.provider = Some(*id);
     }
+    if let Some(Item::Adt(id)) = &cx.prelude_item("__Indirect") {
+        cx.hir.indirect = Some(*id);
+    }
     check_shared(&mut cx, &adts);
     cx.check_dyn();
     check_value_cycles(&mut cx, &adts);
@@ -5193,26 +5196,36 @@ fn is_taken(
     false
 }
 
-/// A value is stored inline, so it cannot contain itself.
+/// A value is stored inline, so it cannot contain itself. An enum can:
+/// a field of a variant whose type reaches the enum again, through values
+/// and enums stored inline (and nullable ones), is stored in a box
+/// (chapter 2.6), which breaks the cycle. So only a cycle of values,
+/// with no enum on the way, is an error.
 fn check_value_cycles(cx: &mut Cx, adts: &[AdtSyntax]) {
-    fn visit(cx: &Cx, id: AdtId, target: AdtId, seen: &mut Vec<AdtId>) -> bool {
+    /// The value or enum a field's type stores inline, if any.
+    fn inline_adt(cx: &Cx, ty: Ty) -> Option<AdtId> {
+        let mut ty = ty;
+        while let Some(i) = cx.hir.inner(ty) {
+            ty = i;
+        }
+        let (inner, _) = cx.hir.adt_of(ty)?;
+        cx.hir.adts[inner.0 as usize].kind.is_value().then_some(inner)
+    }
+    /// Whether `id` reaches `target` through fields stored inline;
+    /// `through_enums` lets the walk go into enums' variants.
+    fn visit(cx: &Cx, id: AdtId, target: AdtId, through_enums: bool, seen: &mut Vec<AdtId>) -> bool {
         let def = &cx.hir.adts[id.0 as usize];
+        if def.kind == AdtKind::Enum && !through_enums && id != target {
+            return false;
+        }
         for f in def.fields.iter().chain(def.variants.iter().flat_map(|v| &v.fields)) {
-            // A nullable value is stored inline too.
-            let mut ty = f.ty;
-            while let Some(i) = cx.hir.inner(ty) {
-                ty = i;
-            }
-            if let Ty::Adt(inner) = ty {
-                if !cx.hir.adts[inner.0 as usize].kind.is_value() {
-                    continue;
-                }
+            if let Some(inner) = inline_adt(cx, f.ty) {
                 if inner == target {
                     return true;
                 }
                 if !seen.contains(&inner) {
                     seen.push(inner);
-                    if visit(cx, inner, target, seen) {
+                    if visit(cx, inner, target, through_enums, seen) {
                         return true;
                     }
                 }
@@ -5221,26 +5234,39 @@ fn check_value_cycles(cx: &mut Cx, adts: &[AdtSyntax]) {
         false
     }
     for adt in adts {
-        let kind = cx.hir.adts[adt.id.0 as usize].kind;
-        if !kind.is_value() {
+        let def = &cx.hir.adts[adt.id.0 as usize];
+        if def.kind != AdtKind::Enum {
             continue;
         }
-        if visit(cx, adt.id, adt.id, &mut Vec::new()) {
+        let mut boxed = Vec::new();
+        for (vi, v) in def.variants.iter().enumerate() {
+            for (fi, f) in v.fields.iter().enumerate() {
+                if let Some(inner) = inline_adt(cx, f.ty)
+                    && (inner == adt.id || visit(cx, inner, adt.id, true, &mut vec![inner]))
+                {
+                    boxed.push((adt.id, vi, fi));
+                }
+            }
+        }
+        cx.hir.boxed_fields.extend(boxed);
+    }
+    for adt in adts {
+        let kind = cx.hir.adts[adt.id.0 as usize].kind;
+        if kind != AdtKind::Value {
+            continue;
+        }
+        if visit(cx, adt.id, adt.id, false, &mut Vec::new()) {
             let name = cx.hir.adts[adt.id.0 as usize].name.clone();
             let (_, range) = name_of(&adt.node).unwrap();
-            if kind == AdtKind::Enum {
-                cx.not_yet(adt.file, range, "a recursive enum");
-            } else {
-                cx.error(
-                    adt.file,
-                    range,
-                    format!("the value `{name}` contains itself, so it would have no size"),
-                    Some("a value is stored inline; hold the inner one in a class, a `Box` or a collection".into()),
-                );
-            }
+            cx.error(
+                adt.file,
+                range,
+                format!("the value `{name}` contains itself, so it would have no size"),
+                Some("a value is stored inline; hold the inner one in a class, a `Box` or a collection".into()),
+            );
             // Break the cycle so later passes terminate.
             let def = &mut cx.hir.adts[adt.id.0 as usize];
-            for f in def.fields.iter_mut().chain(def.variants.iter_mut().flat_map(|v| v.fields.iter_mut())) {
+            for f in def.fields.iter_mut() {
                 if matches!(f.ty, Ty::Adt(_) | Ty::Nullable(_)) {
                     f.ty = Ty::Error;
                 }
