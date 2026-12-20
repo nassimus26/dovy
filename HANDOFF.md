@@ -1189,7 +1189,17 @@ that compares their dumps.
    running sync and syncs inline once more. Broker suite 39/39 plus seeds
    20-39 keep every acknowledged record. 1 node 100 B +16%; 3 nodes flat
    (this 4-core machine is CPU-bound with Kafka's Java tools beside the
-   brokers). Next: the global LOCK. Earlier list, for reference: thread
+   brokers).
+   20 Dec, global LOCK (`bench/results/2026-12-20-runtime-lock-sites-linux-x64.md`,
+   DOVY_RUNTIME_STATS=1 on a 3-node run): 604k takes per node, 362 slow
+   waits (130 ms), held 215 ms in all: not contended. Busiest sites
+   shield 147k, catch_leave 96k, task_end_wait 67k (fast paths would save
+   ~0.2% of a core; catch_leave could skip LOCK when the fiber has no live
+   tasks and no failure, as the function above it does). The 40k
+   lll_lock_wake in the futex trace are condvar waiters (park_locked,
+   io_main) re-taking LOCK inside pthread_cond_wait: removing them needs
+   per-carrier wait locks and a new lost-wakeup protocol; ~3-5% of a core
+   per node, not measurable here, left for a quiet machine with bench/ai. Earlier list, for reference: thread
    wake-ups (futex in cond signal from `unlock`, the I/O thread for each
    fsync), memmove of Bytes copies (now the top symbol, ~18%), fsync.
    Docs: spec 10.4 and 11.1 status, roadmap Phase 7 performance row (5%,
