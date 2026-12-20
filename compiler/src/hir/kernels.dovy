@@ -1,0 +1,199 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `@Kernel` functions (chapter 27.7). A kernel's first parameter is the
+// `gpu.Thread` it runs as; next to it the compiler declares, written as
+// Dovy source and checked like the rest:
+//
+// - `launchName(params..., on: Device, threads: Int, block: Int = 0)`,
+//   which runs the kernel on a device: on the CPU by calling it once per
+//   thread, elsewhere through `Device.run` with its arguments packed;
+// - `__kernelPtx_name()` and `__kernelMsl_name()`, whose text the build
+//   replaces with the kernel's PTX and Metal source once the program is
+//   lowered.
+//
+// The file of a kernel sees the `gpu` package as `__gpu`, which the
+// generated functions name, whatever the file imports itself. It follows
+// crates/dovy_hir/src/kernel.rs and writes the same text.
+
+import syntax.{Tree, Kind, parse}
+import types.{Type, TypeKind}
+
+// The name under which a kernel's file sees the `gpu` package.
+internal const GPU_ALIAS: String = "__gpu"
+
+// The text the stub of a kernel's PTX (`ptx`) or Metal source (`msl`)
+// gives until the build replaces it.
+pub fun kernelPlaceholder(what: String, kernel: String): String = "@@dovy-kernel:$what:$kernel@@"
+
+// Whether `decl` is a `fun` marked `@Kernel`.
+internal fun isKernelDecl(tree: Tree, decl: Int): Bool {
+    if tree.kinds[decl] != Kind.FUN_DECL {
+        return false
+    }
+    for a in tree.nodes(decl) {
+        if tree.kinds[a] == Kind.ANNOTATION {
+            let path = tree.child(a, Kind.PATH)
+            if path >= 0 and tree.textOf(path) == "Kernel" {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// The name of the launch function of kernel `name`: `launchSaxpy`.
+pub fun launcherName(name: String): String {
+    if name == "" {
+        return "launch"
+    }
+    let first = name.take(1)
+    return "launch${first.upper()}${name.drop(1)}"
+}
+
+extend Collector {
+    // A file with kernels sees `gpu` as `__gpu`.
+    internal fun importGpuForKernels(file: Int, tree: Tree) {
+        for decl in tree.nodes(0) {
+            if isKernelDecl(tree, decl) {
+                let pkg = pkgs.findFrom(file, "gpu")
+                if pkg >= 0 and pkg != pkgs.pkgOf(file) {
+                    pushImport(file, IMPORT_PACKAGE, pkg, "", GPU_ALIAS, false, tree, decl)
+                }
+                return
+            }
+        }
+    }
+
+    // Whether `ty` is the type `name` of the `gpu` package, as `file`
+    // sees it.
+    fun isGpuType(file: Int, ty: Type, name: String): Bool {
+        let adt = program.types.adtOf(ty)
+        if adt < 0 {
+            return false
+        }
+        let pkg = pkgs.findFrom(file, "gpu")
+        if pkg < 0 {
+            return false
+        }
+        let item = pkgs.declared[pkg].items[name] ?? return false
+        return item.kind == ADT and item.id == adt
+    }
+
+    // Declare the launcher and the code stubs of kernel `id`, declared at
+    // `decl` in `file`.
+    internal fun expandKernel(file: Int, tree: Tree, decl: Int, id: Int) {
+        let at = tree.child(decl, Kind.NAME)
+        if at < 0 {
+            return
+        }
+        let name = tree.textOf(at)
+        let def = program.funcs[id]
+        if def.generics.count > 0 {
+            problem(file, tree, at, "kernel `$name` cannot be generic", "write one kernel per element type")
+            return
+        }
+        if def.ret.kind != TypeKind.Unit {
+            problem(file, tree, at, "kernel `$name` returns nothing", "write its results to a `GpuSlice`")
+            return
+        }
+        var nodes: List<Int> = []
+        let list = tree.child(decl, Kind.PARAM_LIST)
+        if list >= 0 {
+            for p in tree.nodes(list) {
+                if tree.kinds[p] == Kind.PARAM {
+                    nodes.add(p)
+                }
+            }
+        }
+        if def.params.count == 0 or not isGpuType(file, def.params[0].ty, "Thread") {
+            problem(file, tree, at, "the first parameter of kernel `$name` is the `gpu.Thread` it runs as", "fun $name(thread: Thread, ...)")
+            return
+        }
+        let launch = launcherName(name)
+        var sig: List<String> = []
+        var pass: List<String> = []
+        var pack = StringBuilder()
+        var k = 1
+        while k < def.params.count and k < nodes.count {
+            let p = def.params[k]
+            let node = nodes[k]
+            k += 1
+            if p.isInout or p.isLazy or p.variadic or p.fallback >= 0 {
+                problem(file, tree, node, "a parameter of kernel `$name` is a plain value", "a kernel writes through a `GpuSlice`, so it needs no `inout`")
+                return
+            }
+            if p.name == "on" or p.name == "threads" or p.name == "block" or p.name.startsWith("__") {
+                problem(file, tree, node, "`${p.name}` names a parameter of `$launch`, so a kernel's parameter cannot", "rename it")
+                return
+            }
+            let ty = writtenType(tree, node)
+            if ty < 0 {
+                return
+            }
+            sig.add("${p.name}: ${tree.textOf(ty)}")
+            pass.add(p.name)
+            let how = if isGpuType(file, p.ty, "GpuSlice") then "slice" else "value"
+            pack.append("    __args.$how(${p.name})\n")
+        }
+        let g = GPU_ALIAS
+        let declVis = visOf(tree, decl)
+        let vis = if declVis == Vis.Pub or declVis == Vis.PubRead then "pub " else if declVis == Vis.Internal then "internal " else ""
+        let sep = if sig.count == 0 then "" else ", "
+        let args = if pass.count == 0 then "" else ", ${pass.join(", ")}"
+        var launcher = StringBuilder()
+        launcher.append("${vis}fun $launch(${sig.join(", ")}${sep}on: $g.Device, threads: Int, block: Int = 0): Result<Unit, $g.GpuError> {\n")
+        launcher.append("    if on.backend == $g.Backend.Cpu {\n")
+        launcher.append("        var __at = 0\n")
+        launcher.append("        let __run = catchFailure {\n")
+        launcher.append("            for __i in 0..<threads {\n")
+        launcher.append("                __at = __i\n")
+        launcher.append("                $name(on.threadAt(__i, threads, block)$args)\n")
+        launcher.append("            }\n")
+        launcher.append("        }\n")
+        launcher.append("        return match __run {\n")
+        launcher.append("            Ok(_) -> Ok(Unit)\n")
+        launcher.append("            Err(e) -> Err($g.GpuError(\"kernel `$name` failed in thread \$__at: \${e.message}\"))\n")
+        launcher.append("        }\n")
+        launcher.append("    }\n")
+        launcher.append("    let __args = $g.Args()\n")
+        launcher.append(pack.build())
+        launcher.append("    return on.run($g.KernelCode(\"$name\", __kernelPtx_$name(), __kernelMsl_$name()), threads, block, __args)\n")
+        launcher.append("}\n")
+        let ptx = "fun __kernelPtx_$name(): String = \"${kernelPlaceholder("ptx", name)}\"\n"
+        let msl = "fun __kernelMsl_$name(): String = \"${kernelPlaceholder("msl", name)}\"\n"
+        let fnames = [launch, "__kernelPtx_$name", "__kernelMsl_$name"]
+        let texts = [launcher.build(), ptx, msl]
+        let visOfMade = [declVis, Vis.Private, Vis.Private]
+        var i = 0
+        while i < fnames.count {
+            let fname = fnames[i]
+            let text = texts[i]
+            let made = visOfMade[i]
+            i += 1
+            let written = parse(text)
+            var node = -1
+            for n in written.nodes(0) {
+                if written.kinds[n] == Kind.FUN_DECL {
+                    node = n
+                    break
+                }
+            }
+            if node < 0 or not declare(file, tree, fname, at) {
+                continue
+            }
+            let names = namesOf(file)
+            if not names.declared.containsKey(fname) {
+                names.declared[fname] = Declared(made, file)
+            }
+            let f = funSignature(file, written, node, fname, FuncKind.Free, -1)
+            if f < 0 {
+                continue
+            }
+            program.generated.add(written)
+            genAt[f] = tree.starts[at]
+            genEnd[f] = tree.ends[at]
+            names.items[fname] = Item(FUNC, f)
+        }
+    }
+}

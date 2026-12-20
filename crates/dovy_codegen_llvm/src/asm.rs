@@ -389,11 +389,8 @@ fn joined(
         return None;
     }
     let file = object::File::parse(first_bytes).ok()?;
-    let globals: std::collections::HashSet<&str> = file
-        .symbols()
-        .filter(|s| s.is_global() && s.is_definition())
-        .filter_map(|s| s.name().ok())
-        .collect();
+    let globals: std::collections::HashSet<&str> =
+        file.symbols().filter(|s| s.is_global() && s.is_definition()).filter_map(|s| s.name().ok()).collect();
     if !info.codes.iter().all(|c| globals.contains(c.symbol.as_str())) {
         return None;
     }
@@ -403,7 +400,8 @@ fn joined(
     std::fs::write(&source, table).ok()?;
     run(Command::new(clang).args(["-target", target, "-c"]).arg(&source).arg("-o").arg(&object)).ok()?;
     let linker = std::env::var("DOVY_LINKER").unwrap_or_else(|_| "cc".to_string());
-    let status = Command::new(linker).args(["-nostdlib", "-r"]).arg(first).arg(&object).arg("-o").arg(&out).output().ok()?;
+    let status =
+        Command::new(linker).args(["-nostdlib", "-r"]).arg(first).arg(&object).arg("-o").arg(&out).output().ok()?;
     if !status.status.success() {
         return None;
     }

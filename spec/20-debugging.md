@@ -179,6 +179,21 @@ The `metrics` package is Dovy's equivalent of the Prometheus client library and 
 - **Formats:** the Prometheus text format, OpenMetrics with exemplars that carry the trace id of the request that produced a sample ([`trace`](24-conveniences.md#248-observability)), and the protobuf format; a scrape endpoint on the application's server or on its own port; the Pushgateway for batch jobs; OTLP metrics through the `otel` package.
 - **Dashboards:** the package ships a Grafana dashboard for the runtime metrics and alert rules for the usual cases (memory growth, run-queue saturation, long cycle-collector pauses, blocked carriers).
 
+### Works with Grafana and the usual monitoring tools
+
+Everything a Dovy program measures leaves it in an open, standard format, so Grafana and the tools around it read it with no Dovy-specific plugin:
+
+| What | Format | Read by |
+|---|---|---|
+| Metrics | Prometheus at `/metrics`, OpenMetrics, OTLP metrics | Prometheus, Grafana Mimir, Grafana Cloud, VictoriaMetrics, Datadog, New Relic |
+| Logs | JSON lines on standard output, OTLP logs | Grafana Loki (through Alloy or Promtail), Elasticsearch, any OpenTelemetry collector |
+| Traces | OTLP traces, `traceparent` propagation | Grafana Tempo, Jaeger, Zipkin, Honeycomb |
+| Profiles | OTLP profiles, pprof | Grafana Pyroscope, Parca, `go tool pprof` |
+
+- The shipped Grafana dashboard and alert rules import with one click; metric exemplars carry the trace id, so a slow point on a Grafana chart opens its trace in Tempo, and its logs in Loki.
+- `[observability] otlp = "http://collector:4318"` in configuration sends metrics, logs, traces and profiles to one OpenTelemetry collector or straight to Grafana Cloud; each signal can also be turned on alone.
+- `dovy monitor` is for one program, now, on a developer's screen; Grafana is for the fleet, over time. They read the same numbers.
+
 ### In tests
 
 The same counters and profilers are available to tests: benchmarks with JMH's features, assertions on time, allocations, live memory and lock waits, and tests that record a profile and assert on it ([19.14](19-testing.md#1914-performance-and-profiling-tests)).

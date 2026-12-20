@@ -270,30 +270,32 @@ fun clampAll(xs: inout List&lt;f32&gt;, lo: f32, hi: f32) {
 </details>
 <h2 id="277-gpu-programming">27.7 GPU programming</h2>
 <p>GPU support is first class. Kernels are written in Dovy, read like ordinary Dovy, and are compiled by the same compiler.</p>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Kernel, thread}
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, GpuSlice, Thread}
 
 @Kernel
-fun saxpy(a: f32, x: GpuSlice&lt;f32&gt;, y: inout GpuSlice&lt;f32&gt;) {
+fun saxpy(thread: Thread, a: f32, x: GpuSlice&lt;f32&gt;, y: GpuSlice&lt;f32&gt;) {
     let i = thread.global.x
     if i &lt; x.count { y[i] = a * x[i] + y[i] }
 }
 
 fun main(): Result&lt;Unit&gt; {
-    let dev = Device.best()?                         // CUDA, ROCm, Metal, Vulkan or WebGPU
+    let dev = Device.best()?                         // CUDA when the machine has it, else the CPU
     let x = dev.upload(xs)?
-    var y = dev.upload(ys)?
-    saxpy.launch(on = dev, threads = xs.count)(2.0, x, &amp;y)?
+    let y = dev.upload(ys)?
+    launchSaxpy(2.0, x.slice, y.slice, on = dev, threads = xs.count)?
     print(y.download()?.take(4))
-    Ok(())
+    Ok(Unit)
 }</code></pre></div>
 <ul>
+<li><strong>A kernel and its launcher.</strong> The first parameter of a <code>@Kernel</code> function is the <code>gpu.Thread</code> it runs as: its <code>global</code>, <code>local</code> and <code>block</code> positions and the <code>blockSize</code> and <code>gridSize</code> of the launch, each a <code>Dim3</code>. The others are plain values: numbers, <code>@Layout(C)</code> value types and <code>GpuSlice&lt;T&gt;</code>, a view of device memory that a kernel reads and writes through. Next to the kernel the compiler declares <code>launchSaxpy(a, x, y, on: Device, threads: Int, block: Int = 0): Result&lt;Unit, GpuError&gt;</code>, of the kernel's visibility, which runs <code>threads</code> threads in blocks of <code>block</code> (256 when 0). On <code>Device.cpu()</code> it calls the kernel once per thread; a kernel that fails (an index out of range, an overflow) gives an <code>Err</code> naming the first thread that failed, on every backend. A kernel cannot be generic, returns nothing and takes no <code>inout</code>, <code>lazy</code>, variadic or default parameter.</li>
 <li><strong>One kernel language, every vendor.</strong> A <code>@Kernel</code> function is compiled through MLIR (<a href="21-implementation.html#how-the-mlir-path-works">21.8</a>), and LLVM's GPU code generators where they are the last step, to PTX for CUDA, to AMDGPU code for ROCm and to SPIR-V for Vulkan. For Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and to WGSL at build time. The kernel is embedded in the binary for every enabled backend, and <code>Device.best()</code> chooses at run time.</li>
-<li><strong>What a kernel may use.</strong> Value types, <code>Simd</code>, <code>Array</code>, <code>math</code> functions, <code>GpuSlice</code> and shared memory through <code>gpu.shared&lt;T&gt;(n)</code>. Allocation, class references, fibers and I/O are compile errors inside a kernel, so a kernel can never hide a slow path.</li>
+<li><strong>What a kernel may use.</strong> Numbers, value types of C layout, <code>GpuSlice</code>, the functions it calls, loops and branches; later <code>Simd</code>, <code>Array</code>, <code>math</code> functions and shared memory through <code>gpu.shared&lt;T&gt;(n)</code>. Strings, lists, class references, allocation, fibers, recursion, function values and I/O are compile errors inside a kernel or any function it calls, told where they are used, so a kernel can never hide a slow path. Metal has no <code>f64</code>, so a kernel that uses it has no Metal form and runs on CUDA and the CPU.</li>
 <li><strong>Control.</strong> <code>thread</code>, <code>block</code> and <code>grid</code> indices, <code>gpu.sync()</code>, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, and streams for overlapping copies and kernels.</li>
 <li><strong>Launch graphs.</strong> <code>dev.capture { step(batch) }</code> records the kernels, copies and collectives of a block once and returns a <code>LaunchGraph</code> that <code>graph.replay(...)</code> runs again with one call, through CUDA graphs, Metal indirect command buffers or Vulkan secondary command buffers, and as a recorded sequence elsewhere. A replay may change the contents of buffers but not their shapes; a block whose shapes change is captured once per shape.</li>
 <li><strong>Libraries.</strong> The <code>gpu</code> package binds the vendor libraries of 27.6 and NCCL for multi-GPU collectives. Any other GPU library is bound through the C interop of <a href="15-interop.html">chapter 15</a>, and its device buffers are usable as <code>GpuSlice</code> directly.</li>
 <li><strong>Debugging and profiling.</strong> Kernels carry debug information; <code>dovy profile</code> shows kernel times next to CPU time and exports to the vendor profilers.</li>
 </ul>
+<details class="deep"><summary>More details</summary>
 <div class="table"><table>
 <tr><th>Backend</th><th>Platforms</th><th>Status</th></tr>
 <tr><td>CUDA</td><td>Linux and Windows, x64 and arm64</td><td>Tier 1</td></tr>
@@ -302,6 +304,8 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>WebGPU</td><td><code>wasm32-web</code></td><td>Tier 1</td></tr>
 <tr><td>ROCm</td><td>Linux x64</td><td>Tier 2</td></tr>
 </table></div>
+<p>Today the build compiles each kernel to PTX (for <code>sm_70</code> and later) through LLVM's NVPTX code generator, and to Metal Shading Language, and embeds both in the binary; <code>Device.cuda()</code> loads the CUDA driver at run time and launches the PTX, and <code>Device.cpu()</code> runs the launcher's loop. <code>DOVY_EMIT_KERNELS=dir</code> writes each kernel's LLVM IR, PTX and Metal source to <code>dir</code>. The Metal launch, the MLIR path, ROCm, Vulkan and WebGPU, and the controls above beyond <code>Thread</code> are not built yet.</p>
+</details>
 <h3 id="backend-specific-operations">Backend-specific operations</h3>
 <p>Portable code is the default: a tensor operation or a <code>@Kernel</code> runs on every backend. When one platform has something faster or something no other has, code can use it directly, and the rest of the program stays portable.</p>
 <ul>

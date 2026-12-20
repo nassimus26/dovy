@@ -1487,7 +1487,7 @@ pub class Collected(c: Collector) {
             while k < c.pkgs.imports.count {
                 let i = c.pkgs.imports[k]
                 k += 1
-                if i.file != file or i.public or c.pkgs.used.contains(k - 1) {
+                if i.file != file or i.public or c.pkgs.used.contains(k - 1) or i.bind == GPU_ALIAS {
                     continue
                 }
                 // Calls of these name a `@Differentiable` function and were

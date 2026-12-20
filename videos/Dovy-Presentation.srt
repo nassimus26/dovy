@@ -292,7 +292,27 @@ for serverless functions, such as AWS
 Lambda.
 
 51
-00:05:53,984 --> 00:06:08,075
+00:05:54,330 --> 00:05:59,500
+See inside a running program. Dovy monitor
+attaches to any Dovy program,
+
+52
+00:05:59,500 --> 00:06:07,800
+with no restart and no agent, and shows its memory, fibers
+and slowest code, live, in the terminal or in the browser.
+
+53
+00:06:07,830 --> 00:06:11,900
+Every program publishes its metrics
+in the Prometheus format.
+
+54
+00:06:11,900 --> 00:06:17,000
+And your tests check time, allocations and memory,
+so a slowdown fails the build.
+
+55
+00:06:18,484 --> 00:06:32,575
 The exact same language, compiled or
 scripted: no second language to learn. Any
 Dovy program can load the rules and
@@ -300,8 +320,8 @@ extensions its users write, checked before
 they run, sandboxed, and limited in time
 and memory.
 
-52
-00:06:09,325 --> 00:06:26,395
+56
+00:06:33,825 --> 00:06:50,895
 On the shared hosting that runs PHP, Dovy
 pages sit next to your HTML. The usual
 ways sites get hacked simply do not work:
@@ -309,59 +329,59 @@ the engine cannot corrupt memory, uploaded
 files never run, and pages cannot run
 commands. dovy.cc runs this way.
 
-53
-00:06:27,645 --> 00:06:36,499
+57
+00:06:52,145 --> 00:07:00,999
 Dovy's cryptography is already
 post-quantum: ML-KEM and ML-DSA, and TLS
 prefers the post-quantum hybrid by
 default.
 
-54
-00:06:37,399 --> 00:06:43,457
+58
+00:07:01,899 --> 00:07:07,957
 Cartocrypt uses Dovy for its cryptographic
 inventory, risk analysis, and dashboard
 backend.
 
-55
-00:06:44,149 --> 00:06:50,416
+59
+00:07:08,649 --> 00:07:14,916
 Its machine learning, built on Dovy's AI,
 groups systems set up alike and flags the
 one that differs.
 
-56
-00:06:51,274 --> 00:06:56,684
+60
+00:07:15,774 --> 00:07:21,184
 Even the database is written in Dovy.
 Embedded Dovy-DB stores the scan history.
 
-57
-00:06:57,216 --> 00:06:59,433
+61
+00:07:21,716 --> 00:07:23,933
 AI can write the next thousand lines.
 
-58
-00:06:59,813 --> 00:07:01,795
+62
+00:07:24,313 --> 00:07:26,295
 Your team still owns every one of them.
 
-59
-00:07:02,533 --> 00:07:13,948
+63
+00:07:27,033 --> 00:07:38,448
 Extensive documentation: a large set of
 hands-on tutorials, in-depth guides, a
 complete specification, and docs for your
 AI assistant. Every example is tested.
 
-60
-00:07:15,198 --> 00:07:23,387
+64
+00:07:39,698 --> 00:07:47,887
 Dovy is open source and open to
 contributions. Ask, share, and build with
 us: join the community on dovy.cc.
 
-61
-00:07:24,454 --> 00:07:26,480
+65
+00:07:48,954 --> 00:07:50,980
 Readable code. Native speed.
 
-62
-00:07:26,687 --> 00:07:27,891
+66
+00:07:51,187 --> 00:07:52,391
 Large ecosystem.
 
-63
-00:07:28,680 --> 00:07:29,660
+67
+00:07:53,180 --> 00:07:54,160
 Try Dovy.
