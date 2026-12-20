@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Derivatives and gradients, explained from zero · Dovy-AI documentation</title>
-<meta name="description" content="Derivatives, gradients, gradient descent, the chain rule and automatic differentiation explained with no prior mathematics, with live charts, and what Dovy does differently from PyTorch.">
+<title>What is differentiation? · Dovy-AI documentation</title>
+<meta name="description" content="Differentiation is the mathematical operation that measures how much a function&#39;s output changes when its input changes a little; its result is the derivative. Explained with no prior mathematics and live charts, then why AI needs it.">
 <link rel="canonical" href="https://dovy.cc/dovy-ai/gradients-explained.html">
 <link rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">
 <meta name="keywords" content="Dovy, native cross-platform language, write once run everywhere, Dovy-AI documentation, derivative explained, gradient descent, chain rule, backpropagation, automatic differentiation">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Dovy">
-<meta property="og:title" content="Derivatives and gradients, explained from zero · Dovy-AI documentation">
-<meta property="og:description" content="Derivatives, gradients, gradient descent, the chain rule and automatic differentiation explained with no prior mathematics, with live charts, and what Dovy does differently from PyTorch.">
+<meta property="og:title" content="What is differentiation? · Dovy-AI documentation">
+<meta property="og:description" content="Differentiation is the mathematical operation that measures how much a function&#39;s output changes when its input changes a little; its result is the derivative. Explained with no prior mathematics and live charts, then why AI needs it.">
 <meta property="og:url" content="https://dovy.cc/dovy-ai/gradients-explained.html">
 <meta property="og:image" content="https://dovy.cc/img/dovy-app-icon-gradient-512.png">
 <meta property="og:image:type" content="image/png">
@@ -25,7 +25,7 @@
   "@context": "https://schema.org",
   "@graph": [{
   "@type": "TechArticle",
-  "headline": "Derivatives and gradients, explained from zero",
+  "headline": "What is differentiation?",
   "description": "@Differentiable asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program. There is no tape recorded at run time and no graph built by tracing.",
   "url": "https://dovy.cc/dovy-ai/gradients-explained.html",
   "inLanguage": "en",
@@ -34,7 +34,7 @@
   "about": {"@type": "SoftwareApplication", "name": "Dovy-AI", "url": "https://dovy.cc/dovy-ai/index.html"}
   }, {
   "@type": "BreadcrumbList",
-  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-AI documentation", "item": "https://dovy.cc/dovy-ai/index.html"}, {"@type": "ListItem", "position": 3, "name": "Derivatives explained", "item": "https://dovy.cc/dovy-ai/gradients-explained.html"}]
+  "itemListElement": [{"@type": "ListItem", "position": 1, "name": "Dovy", "item": "https://dovy.cc/"}, {"@type": "ListItem", "position": 2, "name": "Dovy-AI documentation", "item": "https://dovy.cc/dovy-ai/index.html"}, {"@type": "ListItem", "position": 3, "name": "What is differentiation?", "item": "https://dovy.cc/dovy-ai/gradients-explained.html"}]
   }]
 }
 </script>
@@ -44,7 +44,7 @@
   document.documentElement.dataset.theme = localStorage.getItem("dovy-theme") || "dark";
 </script>
 <link rel="stylesheet" href="../style.css">
-<link rel="stylesheet" href="gradients-explained.css?v=2">
+<link rel="stylesheet" href="gradients-explained.css?v=3">
 </head>
 <body>
 <!-- Generated from the Markdown in docs/ by crates/dovy_cli/tests/tutorials.rs. Do not edit. -->
@@ -77,11 +77,11 @@
 <ul>
 <li><a href="overview.html">Overview</a></li>
 <li><a href="getting-started.html">Getting started</a></li>
-<li><a href="gradients-explained.html" aria-current="page">Derivatives explained</a></li>
 </ul>
 <p class="side-group">Concepts</p>
 <ul>
 <li><a href="tensors.html">Tensors</a></li>
+<li><a href="gradients-explained.html" aria-current="page">What is differentiation?</a></li>
 <li><a href="automatic-differentiation.html">Automatic differentiation</a></li>
 <li><a href="layers-and-models.html">Layers and models</a></li>
 </ul>
@@ -111,11 +111,19 @@
 <main class="doc ge">
 <header class="hero-card">
 <p class="crumb"><a href="../ecosystem.html">Ecosystem</a> / <a href="../dovy-ai.html">Dovy-AI</a> / <a href="index.html">Documentation</a></p>
-<h1>Derivatives and gradients, explained from zero</h1>
-<p class="hero-lead">Training an AI model comes down to one question, asked billions of times: <em>if I nudge this number, does the error go up or down, and by how much?</em> The answer is called a derivative. This page explains it with no prior mathematics, then shows how a computer finds derivatives and what Dovy does differently. Move the sliders: every chart is live.</p>
+<h1>What is differentiation?</h1>
+<p class="hero-lead"><strong>Differentiation is the mathematical operation that measures how much the output of a function changes when its input changes by a tiny amount.</strong> Its result is called the <strong>derivative</strong>. Training an AI model is built on it: for each of the model's numbers, differentiation answers <em>“if I nudge this number, does the error go up or down, and by how much?”</em></p>
 </header>
 
-<h2 id="a-derivative-is-a-rate-of-change">1. A derivative is a rate of change</h2>
+<h2 id="in-short">Differentiation in four lines</h2>
+<div class="ge-card ge-short">
+<p><strong>A function</strong> turns an input into an output: f(x) = x² turns 3 into 9.</p>
+<p><strong>Differentiation</strong> is the operation that asks: <em>when x changes a little, how fast does the output change?</em></p>
+<p><strong>The derivative</strong> is the answer, itself a function: for x², it is 2x. At x = 3 the output changes 6 times as fast as x.</p>
+<p><strong>Automatic differentiation</strong> is a computer doing this operation on a whole program, exactly, so nobody has to work the derivatives out by hand. That is what Dovy's compiler does (next page).</p>
+</div>
+<p>The rest of this page explains each of these ideas step by step, with live charts, and then why AI needs them.</p>
+<h2 id="a-derivative-is-a-rate-of-change">1. What it measures: a rate of change</h2>
 <p>A function takes a number and gives a number. Take <span class="m">f(x) = x²</span>: give it 3, it gives 9.</p>
 <div class="table"><table><thead><tr><th>x</th><th>1</th><th>2</th><th>3</th><th>4</th><th>5</th></tr></thead><tbody><tr><td>f(x) = x²</td><td>1</td><td>4</td><td>9</td><td>16</td><td>25</td></tr><tr><td>how much it grew</td><td></td><td>+3</td><td>+5</td><td>+7</td><td>+9</td></tr></tbody></table></div>
 <p>The output grows faster and faster. The <strong>derivative</strong> measures exactly how fast, at one precise point: if x moves by a tiny amount, the output moves by <em>derivative × that amount</em>. For x², the derivative is <span class="m">2x</span>: at x = 3 the output changes 6 times as fast as the input.</p>
@@ -284,11 +292,12 @@ fun main() {
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page is licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a>, like the rest of Dovy-AI's documentation.</p>
 </aside>
-<nav class="pager"><a class="prev" href="getting-started.html"><small>Previous</small>Getting started</a><a class="next" href="tensors.html"><small>Next</small>Tensors</a></nav>
+<nav class="pager"><a class="prev" href="tensors.html"><small>Previous</small>Tensors</a><a class="next" href="automatic-differentiation.html"><small>Next</small>Automatic differentiation</a></nav>
 </main>
 <nav class="onpage" aria-label="On this page">
 <p>On this page</p>
 <ul>
+<li><a href="#in-short">In four lines</a></li>
 <li><a href="#a-derivative-is-a-rate-of-change">A rate of change</a></li>
 <li><a href="#the-words">The words</a></li>
 <li><a href="#how-a-derivative-is-computed">How it is worked out</a></li>

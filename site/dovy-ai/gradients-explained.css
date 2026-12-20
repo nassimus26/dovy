@@ -46,3 +46,5 @@
 .ge-pipe .gs b, .ge-pipe .gr2 b { background: #3b82f6; color: #fff; border-radius: 6px; padding: 5px 0; }
 .ge-pipe .gr2 { text-align: left; } .ge-pipe .gr2 b { display: inline-block; width: 40px; text-align: center; margin-right: 6px; padding: 2px 0; }
 .ge-pipe .gr2::after { content: ""; }
+.ge-short p { margin: 6px 0; }
+.ge-short p { margin: 6px 0; }

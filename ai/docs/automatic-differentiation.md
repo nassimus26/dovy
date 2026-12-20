@@ -2,7 +2,7 @@
 
 `@Differentiable` asks the compiler to write a function's reverse-mode derivative, as Dovy code generated at compile time and optimized with the rest of the program. There is no tape recorded at run time and no graph built by tracing.
 
-> New to derivatives, gradients or backpropagation? [Derivatives and gradients, explained from zero](gradients-explained.html) explains them with no prior mathematics and live charts, then what Dovy does differently from PyTorch.
+> New to derivatives? [What is differentiation?](gradients-explained.html) explains differentiation, derivatives, gradients and backpropagation with no prior mathematics and live charts, then what Dovy does differently from PyTorch.
 
 ## In plain words
 
