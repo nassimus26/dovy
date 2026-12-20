@@ -1026,8 +1026,15 @@ fn write_unit(path: &Path, out: &Path, build: bool) -> Result<(), String> {
     )?;
     // What `dovy db diff` would write (24.6).
     if !unit.migrations.is_empty() {
-        let diff = match dovy_hir::schema_diff(&parses, &unit.migrations) {
-            Ok(lines) => lines.iter().map(|l| format!("{l}\n")).collect(),
+        let diff = match dovy_hir::schema_diff(&parses, &unit.migrations, "") {
+            Ok((up, down)) => {
+                let mut text: String = up.iter().map(|l| format!("{l}\n")).collect();
+                if !down.is_empty() {
+                    text.push_str("-- down\n");
+                    text.extend(down.iter().map(|l| format!("{l}\n")));
+                }
+                text
+            }
             Err(e) => format!("error: {e}\n"),
         };
         write("schema-diff.txt", &diff)?;

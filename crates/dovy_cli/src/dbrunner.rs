@@ -169,12 +169,20 @@ pub fn run(root: &Path, url: &str, args: &[String]) -> Result<(), String> {
         &code_migrations(root, dialect),
     );
     let dir = root.join("target").join("db").join("runner");
-    let src = dir.join("src");
-    let _ = std::fs::remove_dir_all(&src);
-    std::fs::create_dir_all(&src).map_err(|e| format!("cannot create {}: {e}", src.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    // Programs started together (several instances deploying at once)
+    // share the runner: one writes and builds it holding the lock, the
+    // others wait and find it built. It is built beside and renamed into
+    // place, so a runner already running is never written over.
+    let lock_path = root.join("target").join("db").join("runner.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&lock_path)
+        .map_err(|e| format!("cannot open {}: {e}", lock_path.display()))?;
+    lock.lock().map_err(|e| format!("cannot lock {}: {e}", lock_path.display()))?;
     let mut stamp = String::new();
     for (path, text) in &files {
-        std::fs::write(dir.join(path), text).map_err(|e| format!("cannot write {path}: {e}"))?;
         stamp.push_str(path);
         stamp.push_str(text);
     }
@@ -183,10 +191,17 @@ pub fn run(root: &Path, url: &str, args: &[String]) -> Result<(), String> {
     let key_file = dir.join("built");
     let fresh = exe.exists() && std::fs::read_to_string(&key_file).is_ok_and(|k| k == key);
     if !fresh {
+        let src = dir.join("src");
+        let _ = std::fs::remove_dir_all(&src);
+        std::fs::create_dir_all(&src).map_err(|e| format!("cannot create {}: {e}", src.display()))?;
+        for (path, text) in &files {
+            std::fs::write(dir.join(path), text).map_err(|e| format!("cannot write {path}: {e}"))?;
+        }
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        let built = dir.join(if cfg!(windows) { "runner.new.exe" } else { "runner.new" });
         let out = Command::new(me)
             .args(["build", "-o"])
-            .arg(&exe)
+            .arg(&built)
             .current_dir(&dir)
             .output()
             .map_err(|e| format!("cannot build the migrations' runner: {e}"))?;
@@ -196,8 +211,10 @@ pub fn run(root: &Path, url: &str, args: &[String]) -> Result<(), String> {
                 String::from_utf8_lossy(&out.stderr)
             ));
         }
+        std::fs::rename(&built, &exe).map_err(|e| format!("cannot replace {}: {e}", exe.display()))?;
         let _ = std::fs::write(&key_file, &key);
     }
+    let _ = lock.unlock();
     let status = Command::new(&exe)
         .args(args)
         .env("DOVY_DB_URL", &url)

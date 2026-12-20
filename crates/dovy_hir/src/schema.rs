@@ -28,6 +28,10 @@ pub struct Table {
 #[derive(Clone, Debug, Default)]
 pub struct Schema {
     pub tables: Vec<Table>,
+    /// The indexes the migrations make (`create index`), each as its table
+    /// and first column, lowercase: `dovy db diff` adds those relations
+    /// need and these lack.
+    pub indexes: Vec<(String, String)>,
 }
 
 impl Schema {
@@ -193,6 +197,15 @@ pub fn build(migrations: &[(String, String)]) -> Result<Schema, String> {
                     }
                     s.tables.retain(|t| t.name != name);
                     s.tables.push(Table { name, columns, from: file.clone() });
+                }
+                (Some("create"), Some("index" | "unique")) => {
+                    // `create [unique] index [if not exists] NAME on T (c, ...)`
+                    if let Some(on) = st.iter().position(|t| matches!(t, Tok::Word(x) if x == "on"))
+                        && let Some(table) = word(st.get(on + 1))
+                        && let Some(column) = word(st.get(on + 3))
+                    {
+                        s.indexes.push((table.to_ascii_lowercase(), column.to_ascii_lowercase()));
+                    }
                 }
                 (Some("drop"), Some("table")) => {
                     if w(2) == Some("if") {

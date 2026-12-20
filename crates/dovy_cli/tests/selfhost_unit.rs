@@ -2779,11 +2779,59 @@ fn dovyc_manages_migrations_as_dovy_does() {
         |who: &str| std::fs::read_to_string(base.join(who).join("migrations/0003_tags_and_owners.sql")).unwrap();
     assert_eq!(written("rust"), written("dovy"));
     assert!(written("dovy").contains("create table todo_tags (todoId integer not null, tagId integer not null);\n"));
+    assert!(written("dovy").contains("create index ix_todo_tags_todoid on todo_tags (todoId);\n"));
+    assert!(written("dovy").contains("-- down\ndrop table tags;\n"));
     assert_eq!(same(&["db", "diff"]).1, "the migrations match the mapped types\n");
-    put("src/main.dovy", TODOS);
     for who in ["rust", "dovy"] {
         std::fs::remove_file(base.join(who).join("migrations/0003_tags_and_owners.sql")).unwrap();
     }
+    // In a dialect's types.
+    let (code, _, err) = same(&["db", "diff", "for postgres", "--dialect", "postgres"]);
+    assert_eq!(code, Some(0), "{err}");
+    let written = |who: &str| std::fs::read_to_string(base.join(who).join("migrations/0003_for_postgres.sql")).unwrap();
+    assert_eq!(written("rust"), written("dovy"));
+    assert!(written("dovy").contains("create table tags (id bigint primary key, label text not null);\n"));
+    for who in ["rust", "dovy"] {
+        std::fs::remove_file(base.join(who).join("migrations/0003_for_postgres.sql")).unwrap();
+    }
+    let (code, _, err) = same(&["db", "diff", "--dialect", "oracle"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("`oracle` is not a dialect"), "{err}");
+    put("src/main.dovy", TODOS);
+
+    // The development ledger: validate, undo, repair and baseline.
+    assert_eq!(same(&["db", "migrate"]).0, Some(0));
+    assert_eq!(same(&["db", "validate"]), (Some(0), "the development ledger matches the migrations\n".into(), String::new()));
+    let (code, _, err) = same(&["db", "undo"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("has no `-- down` section"), "{err}");
+    put("migrations/0002_add_done.sql", "alter table todos add column done boolean;\n-- down\nalter table todos drop column done;\n");
+    let (code, out, _) = same(&["db", "undo"]);
+    assert_eq!((code, out.as_str()), (Some(0), "undid migrations/0002_add_done.sql (development ledger: run it with --url to change a database)\n"));
+    let (code, _, _) = same(&["db", "migrate"]);
+    assert_eq!(code, Some(0));
+    put("migrations/0001_create_todos.sql", "create table todos (id integer primary key, title text not null, done boolean);\n");
+    let (code, _, err) = same(&["db", "validate"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("does not match the migrations"), "{err}");
+    let (code, out, _) = same(&["db", "repair"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("took the new checksum of migrations/0001_create_todos.sql"), "{out}");
+    assert_eq!(same(&["db", "repair"]).1, "nothing to repair\n");
+    put("migrations/0001_create_todos.sql", first);
+    same(&["db", "repair"]);
+    for who in ["rust", "dovy"] {
+        std::fs::remove_file(base.join(who).join("target/db/applied")).unwrap();
+    }
+    let (code, out, _) = same(&["db", "baseline", "1"]);
+    assert_eq!(code, Some(0));
+    assert!(out.starts_with("baselined at 1: 1 migration(s) taken as applied"), "{out}");
+    let (_, out, _) = same(&["db", "status"]);
+    assert!(out.contains(" pending  migrations/0002_add_done.sql\n"), "{out}");
+    for who in ["rust", "dovy"] {
+        std::fs::remove_file(base.join(who).join("target/db/applied")).unwrap();
+    }
+    put("migrations/0002_add_done.sql", "alter table todos add column done boolean;\n");
 
     // What is refused: a name with no letter, migrations that build no
     // schema.

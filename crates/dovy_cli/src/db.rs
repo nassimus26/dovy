@@ -70,6 +70,10 @@ pub enum DbAction {
         /// The migration's name.
         #[arg(default_value = "update schema")]
         name: String,
+        /// The SQL to write: postgres, mysql, sqlite or dovydb; `[sql]
+        /// dialect` of `dovy.toml` by default, else portable SQL.
+        #[arg(long)]
+        dialect: Option<String>,
     },
     /// The publications another database offers this program (24.6).
     Contracts {
@@ -184,7 +188,7 @@ pub fn run(action: &DbAction) -> Result<(), String> {
             None => undo(&root, *count),
         },
         DbAction::Queries => queries(&root),
-        DbAction::Diff { name } => diff(&root, name),
+        DbAction::Diff { name, dialect } => diff(&root, name, dialect.as_deref()),
         DbAction::Contracts { action: ContractsAction::Pull { name, url, password_env } } => {
             let text = contracts(name, url, password_env.as_deref())?;
             let dir = root.join("contracts").join(name);
@@ -300,6 +304,11 @@ fn contracts(name: &str, url: &str, password_env: Option<&str>) -> Result<(Strin
 }
 
 fn new(root: &Path, name: &str) -> Result<(), String> {
+    created(root, name).map(|_| ())
+}
+
+/// Create the next migration file; its path.
+fn created(root: &Path, name: &str) -> Result<PathBuf, String> {
     let clean: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
@@ -320,7 +329,7 @@ fn new(root: &Path, name: &str) -> Result<(), String> {
     let file = dir.join(format!("{next:04}_{clean}.sql"));
     std::fs::write(&file, format!("-- {name}\n")).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     println!("created migrations/{}", file.file_name().unwrap().to_string_lossy());
-    Ok(())
+    Ok(file)
 }
 
 /// The schema the migrations build, or the first error in them.
@@ -546,26 +555,61 @@ fn status(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn diff(root: &Path, name: &str) -> Result<(), String> {
+/// The dialect `dovy db diff` writes: `--dialect`, else `[sql] dialect` of
+/// `dovy.toml`, else portable SQL ("").
+fn diff_dialect(root: &Path, given: Option<&str>) -> Result<String, String> {
+    let d = match given {
+        Some(d) => d.to_string(),
+        None => std::fs::read_to_string(root.join("dovy.toml"))
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get("sql")?.get("dialect")?.as_str().map(str::to_string))
+            .unwrap_or_default(),
+    };
+    let d = d.to_ascii_lowercase();
+    let d = match d.as_str() {
+        "postgresql" => "postgres".to_string(),
+        "mariadb" => "mysql".to_string(),
+        _ => d,
+    };
+    if !["", "postgres", "mysql", "sqlite", "dovydb"].contains(&d.as_str()) {
+        return Err(format!("`{d}` is not a dialect `dovy db diff` writes: postgres, mysql, sqlite or dovydb"));
+    }
+    Ok(d)
+}
+
+fn diff(root: &Path, name: &str, dialect: Option<&str>) -> Result<(), String> {
+    let dialect = diff_dialect(root, dialect)?;
     let unit = crate::project::load(Some(root), crate::targets::current(), &std::env::temp_dir(), &Default::default())?;
     let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
-    let statements = dovy_hir::schema_diff(&parses, &unit.migrations)
+    let (up, down) = dovy_hir::schema_diff(&parses, &unit.migrations, &dialect)
         .map_err(|e| format!("the migrations do not build a schema: {e}"))?;
-    if statements.is_empty() {
+    if up.is_empty() {
         println!("the migrations match the mapped types");
         return Ok(());
     }
-    new(root, name)?;
-    let latest = crate::project::migrations(root)?.pop().map(|(n, _)| n).unwrap_or_default();
-    let file = root.join(&latest);
+    let file = created(root, name)?;
     let mut text = std::fs::read_to_string(&file).unwrap_or_default();
-    for s in &statements {
+    for s in &up {
         text.push_str(s);
         text.push('\n');
     }
+    if !down.is_empty() {
+        text.push_str("-- down\n");
+        for s in &down {
+            text.push_str(s);
+            text.push('\n');
+        }
+    }
     std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-    for s in &statements {
+    for s in &up {
         println!("  {s}");
+    }
+    if !down.is_empty() {
+        println!("  -- down");
+        for s in &down {
+            println!("  {s}");
+        }
     }
     Ok(())
 }

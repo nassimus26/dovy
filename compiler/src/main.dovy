@@ -429,11 +429,17 @@ fun commandOf(args: List<String>): Int {
         // The project's files, without the prelude added last.
         var files = unit.files
         files.removeLast()
-        match schemaDiff(files, unit.layout.migrations) {
-            Ok(lines) -> {
+        match schemaDiff(files, unit.layout.migrations, "") {
+            Ok(d) -> {
                 var out = StringBuilder()
-                for l in lines {
+                for l in d.up {
                     out.append("$l\n")
+                }
+                if not d.down.isEmpty {
+                    out.append("-- down\n")
+                    for l in d.down {
+                        out.append("$l\n")
+                    }
                 }
                 show(out.build())
             }

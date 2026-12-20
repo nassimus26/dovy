@@ -119,7 +119,9 @@ pub class Migrator(
             return Ok(())
         }
         let d = driver()
-        d.execute("create table if not exists dovy_migrations (name text primary key, version text, description text, kind text, checksum text, installed_on text, execution_ms bigint, success boolean)", [])?
+        // MySQL keys no `text` column: the name is a `varchar` there.
+        let key = if dialect().name() == "mysql" then "varchar(255)" else "text"
+        d.execute("create table if not exists dovy_migrations (name $key primary key, version text, description text, kind text, checksum text, installed_on text, execution_ms bigint, success boolean)", [])?
         let r = d.query("select * from dovy_migrations limit 1", [])?
         let have = r.columns.map { it.lower() }
         for (column, type) in [("version", "text"), ("description", "text"), ("kind", "text"), ("checksum", "text"), ("installed_on", "text"), ("execution_ms", "bigint"), ("success", "boolean")] {
