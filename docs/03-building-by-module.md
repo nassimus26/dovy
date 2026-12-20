@@ -17,6 +17,7 @@ This holds at two levels: when you build this repository, and when your own proj
 | `hosting` | `hosting/` | Shared hosting ([chapter 31.11](../spec/31-scripting.md)): `hosting/serve`, the `dovy-serve` program behind `dovy serve`, which serves a folder of `.dovy` pages over HTTP, FastCGI or CGI | `dovy` |
 | `kafka` | `packages/kafka*` | The Kafka client | `dovy` |
 | `keystores` | `packages/keystore-*` | Key stores (Java key stores) | `dovy` |
+| `ml-native` | `packages/xgboost`, `packages/lightgbm`, `packages/onnxruntime` | XGBoost, LightGBM and ONNX Runtime through their C APIs, and `ml` layers exported to ONNX: models run with no Python | `dovy` |
 
 `core` is the only module everything needs. The others are ordinary Dovy packages, grouped in the repository's [`dovy.toml`](../dovy.toml) as a [workspace](../spec/12-modules-and-packages.md) with one group per module. The `dovy` tool contains none of them: it carries the standard library's sources and the runtime, nothing else. A directory that does not exist yet, such as `ui/` before Phase 5, is a module with no packages, and building it does nothing.
 
@@ -28,7 +29,7 @@ This holds at two levels: when you build this repository, and when your own proj
 | `db` | `db-drivers`, and the Kafka client of `packages` (only `db/replicate-stream`, so only programs that use it link librdkafka); its tests also use `stream` |
 | `ai` | `db` |
 
-Building or testing the `db` group needs librdkafka (`sudo apt install librdkafka-dev`, `brew install librdkafka`).
+Building or testing the `db` group needs librdkafka (`sudo apt install librdkafka-dev`, `brew install librdkafka`). The `ml-native` group needs the three libraries it binds (`brew install xgboost lightgbm onnxruntime`; on Linux, the distribution's packages or the shared libraries of the official releases in `/usr/local/lib`).
 
 ## 2. Building
 
