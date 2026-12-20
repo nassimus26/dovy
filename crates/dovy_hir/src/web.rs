@@ -410,6 +410,7 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
             || t.contains("@Published")
             || t.contains("@Mapper")
             || t.contains("@ScriptApi")
+            || t.contains("@PluginInterface")
     };
     if !files.iter().any(wanted) {
         return (None, errors, inherited);
@@ -436,7 +437,7 @@ pub(crate) fn with_generated(files: &[dovy_syntax::Parse]) -> (Option<Vec<dovy_s
                 + &repos.classes
                 + &replicated
                 + &mappers
-                + &crate::scriptapi::script_api_functions(p);
+                + &crate::scriptapi::script_generated(p);
             errors.extend(found.into_iter().map(|(r, m)| (file, r, m)));
             if extra.is_empty() {
                 return p.clone();

@@ -163,6 +163,11 @@ pub value Script(
     // The engine that runs it: `Engine.Compact` or `Engine.Full`.
     pub get engine: Engine = if full != null then Engine.Full else Engine.Compact
 
+    // The function `name`, its signature checked against `F`, a function
+    // type such as `(Deal) -> Unit`: `Err` when the script has no such
+    // function or its parameters or result differ (31.4).
+    pub fun function<F>(name: String): Result<TypedFunction, ScriptError> = typedFunction(self, name, F.name)
+
     // Calls the script's function `name`.
     pub fun call(
         name: String,
@@ -275,6 +280,15 @@ pub value ScriptHost(
         }
         return HostConfig(all, types, allow, limits, root)
     }
+
+    // Loads the script at `path` as an implementation of `I`, written
+    // `any Trait` for a `@PluginInterface` trait: `Err` when a method of the
+    // trait has no function of its name and signature in the script. A
+    // failure of the script inside a method fails the method (31.4).
+    pub fun loadAs<I>(path: String): Result<I, ScriptError> = scriptAs<I>(load(path))
+
+    // `loadAs` for a script given as text.
+    pub fun compileAs<I>(name: String, source: String): Result<I, ScriptError> = scriptAs<I>(compile(name, source))
 
     // Loads and checks the script at `path`.
     pub fun load(path: String): Result<Script, ScriptError> {

@@ -113,6 +113,17 @@ An `Err` of a method reaches the script as an `Err` holding its text. Enums whos
 
 The checker refuses a call to a function the API does not have (with the nearest name as a hint), a wrong number of arguments, and a script written for another version of the API (`// script: crm 1`). Arguments and results are checked against the declared types when they cross. `api.declarations()` gives the API as Dovy declarations, to publish for script writers.
 
+### Typed calls and scripts as plugins
+
+`script.function<F>(name)` takes a function with the signature the host expects, checked when it is taken, and calls it with the host's own values: `call1(deal)` gives the type the call is expected to give, so no `ScriptValue` is built by hand.
+
+```kotlin dovy
+let big = rules.function<(Deal) -> Bool>("isBig")?     // Err(ScriptError) if the script declares otherwise
+let answer: Result<Bool, ScriptFailure> = big.call1(deal)
+```
+
+A trait marked `@PluginInterface` can be implemented by a script: `host.loadAs<any Exporter>("exporters/markdown.dovy")` gives an `Exporter` whose methods call the script's functions of the same names, after checking that the script has each with the right signature. A method with a body in the trait is a default the script need not write. A failure of the script inside a method fails that method.
+
 ### The sandbox and the limits
 
 | A script may use | Granted by |

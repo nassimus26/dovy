@@ -212,7 +212,8 @@ fn instantiations(dir: &Path) -> Result<Vec<String>, String> {
     let Ok(text) = std::fs::read_to_string(&path) else { return Ok(Vec::new()) };
     let doc: toml::Table = text.parse().map_err(|e| format!("{}: {e}", path.display()))?;
     let Some(list) = doc.get("go").and_then(|g| g.get("instantiate")) else { return Ok(Vec::new()) };
-    let bad = || format!("{}: [go] instantiate must be a list of strings, like `[\"slices.Max[[]int]\"]`", path.display());
+    let bad =
+        || format!("{}: [go] instantiate must be a list of strings, like `[\"slices.Max[[]int]\"]`", path.display());
     let list = list.as_array().ok_or_else(bad)?;
     list.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(bad)).collect()
 }
@@ -282,7 +283,9 @@ pub fn go_command() -> Result<PathBuf, String> {
 /// Go's names for the target's system and architecture.
 fn go_target(triple: &str) -> Result<(&'static str, &'static str), String> {
     if triple.contains("musl") {
-        return Err(format!("Go code cannot run in a program for `{triple}`: Go's C archive starts by reading argc and argv, which musl does not pass to initializers (chapter 15.11); build for the glibc target instead"));
+        return Err(format!(
+            "Go code cannot run in a program for `{triple}`: Go's C archive starts by reading argc and argv, which musl does not pass to initializers (chapter 15.11); build for the glibc target instead"
+        ));
     }
     let os = if triple.contains("apple-darwin") {
         "darwin"
@@ -532,7 +535,8 @@ pub fn add_bindings(unit: &mut Unit) -> Result<(), String> {
         }
     }
     let sums = root.as_deref().map(sums_of).unwrap_or_default();
-    let vendor_state = vendor.as_ref().and_then(|v| std::fs::read_to_string(v.join("modules.txt")).ok()).map(|t| hash(&t));
+    let vendor_state =
+        vendor.as_ref().and_then(|v| std::fs::read_to_string(v.join("modules.txt")).ok()).map(|t| hash(&t));
     let mut wanted: Vec<(String, String)> = targets
         .iter()
         .map(|t| {
