@@ -56,6 +56,7 @@ extend Window {
             let r = themeNow().radius
             ops.add(Op.RoundStroke(Rect(b.x - 3, b.y - 3, b.w + 6, b.h + 6), r + 3, pal.ring, 2))
         }
+        self.paintInspected(&ops)
         return ops
     }
 

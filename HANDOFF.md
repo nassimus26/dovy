@@ -1469,8 +1469,14 @@ that compares their dumps.
    still measures logical prefixes), the paragraph direction from
    `Window.rtl` rather than the first strong letter, other complex
    scripts (Indic needs reordering GSUB).
+   Row 6 72%: the inspector (ui/core/src/inspector.dovy; `Window.inspect`,
+   `inspectAt`, `highlight`, `inspectJson`, `inspecting`, `onInspect`,
+   `inspectedNode` on the class; pick mode runs first in
+   `dispatchInside`). Left: the IDE side (plugins showing previews and
+   the tree; a `dovy preview`/`dovy inspect` command would be the bridge),
+   live reload, the performance targets.
    Next in the peer's order: rest of the renderer (GPU needs hardware),
-   shells, row 6, then the web row.
+   shells, then the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

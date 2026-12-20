@@ -31,6 +31,9 @@ extend Window {
     }
 
     internal fun dispatchInside(event: InputEvent) {
+        if self.inspectorInput(event) {
+            return
+        }
         match event {
             PointerDown(x, y)  -> {
                 let t = self.targetAt(x, y)
