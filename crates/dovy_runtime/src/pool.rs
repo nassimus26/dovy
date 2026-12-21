@@ -280,8 +280,42 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
         alloc_class(size.div_ceil(STEP).max(1))
     } else {
         crate::fiber::charge(size);
-        sys::alloc(size)
+        big_alloc(size)
     }
+}
+
+/// How far past a multiple of 64 a large block starts: a list's head is
+/// 32 bytes long, so its elements start on a cache line and vector loops
+/// over them never read across two.
+const BIG_PHASE: usize = 32;
+
+/// A block of more than `LARGEST` bytes from `malloc`, at an address
+/// `BIG_PHASE` past a multiple of 64, the address `malloc` gave stored in
+/// the word before it; null if no memory could be had.
+fn big_alloc(size: usize) -> *mut u8 {
+    let raw = sys::alloc(size + 64 + BIG_PHASE);
+    if raw.is_null() {
+        return raw;
+    }
+    let at = raw as usize + core::mem::size_of::<usize>();
+    let p = (at + 63 - BIG_PHASE).next_multiple_of(64) + BIG_PHASE - 64;
+    let p = if p < at { p + 64 } else { p };
+    // SAFETY: `p` is at least a word past `raw` and at most 64 +
+    // `BIG_PHASE` bytes past it, inside the block.
+    unsafe {
+        let p = raw.add(p - raw as usize);
+        p.cast::<*mut u8>().sub(1).write(raw);
+        p
+    }
+}
+
+/// What `malloc` gave for a block of `big_alloc`.
+///
+/// # Safety
+/// `p` came from `big_alloc` and is not freed.
+unsafe fn big_raw(p: *mut u8) -> *mut u8 {
+    // SAFETY: guaranteed by the caller.
+    unsafe { p.cast::<*mut u8>().sub(1).read() }
 }
 
 /// Give back a block of the size class `class`, which `alloc_class` or
@@ -340,8 +374,8 @@ pub(crate) unsafe fn dealloc(p: *mut u8) {
 #[inline]
 pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
     let Some(class) = class_of(p) else {
-        // SAFETY: a block not carved from a chunk came from `malloc`.
-        unsafe { sys::dealloc(p) };
+        // SAFETY: a block not carved from a chunk came from `big_alloc`.
+        unsafe { sys::dealloc(big_raw(p)) };
         return;
     };
     // SAFETY: `p` is a free block of `class`, at least a word long.
@@ -366,8 +400,11 @@ pub(crate) unsafe fn dealloc_in(pool: *mut Pool, p: *mut u8) {
 pub(crate) unsafe fn room(p: *mut u8) -> usize {
     match class_of(p) {
         Some(class) => class * STEP,
-        // SAFETY: a block not carved from a chunk came from `malloc`.
-        None => unsafe { sys::usable_size(p) },
+        // SAFETY: a block not carved from a chunk came from `big_alloc`.
+        None => unsafe {
+            let raw = big_raw(p);
+            sys::usable_size(raw) - (p as usize - raw as usize)
+        },
     }
 }
 
@@ -378,8 +415,22 @@ pub(crate) unsafe fn room(p: *mut u8) -> usize {
 /// `p` came from `alloc`, and nothing else uses it.
 pub(crate) unsafe fn realloc(p: *mut u8, size: usize) -> *mut u8 {
     let Some(class) = class_of(p) else {
-        // SAFETY: a block not carved from a chunk came from `malloc`.
-        return unsafe { sys::realloc(p, size) };
+        // A block of `big_alloc` moves to another one, which keeps its
+        // place on a cache line, where `realloc` would not.
+        // SAFETY: a block not carved from a chunk came from `big_alloc`.
+        let old = unsafe { room(p) };
+        if size <= old {
+            return p;
+        }
+        let new = alloc(size);
+        if !new.is_null() {
+            // SAFETY: both blocks hold at least `old` bytes, and differ.
+            unsafe {
+                core::ptr::copy_nonoverlapping(p, new, old);
+                dealloc(p);
+            }
+        }
+        return new;
     };
     let old = class * STEP;
     if size <= old {
