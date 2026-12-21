@@ -1740,18 +1740,59 @@ that compares their dumps.
    (`attach` is the NSView path), `Renderer.suspend/resume` (nothing
    committed in the background, in-flight frames finished) and `trim`
    (memory warning: frame buffers and picture textures freed, atlas kept);
-   tests in metal_test.dovy. Not possible yet: Dovy has no `ios` target
-   (`@When(os)` knows linux/macos/windows/wasi/web), so no Simulator test;
-   when it lands, add "ios" to `onApple` in objc.dovy. The iOS shell will
-   need: a UIView subclass whose layerClass is CAMetalLayer (an
-   Objective-C class made at run time with objc_allocateClassPair, or a
-   small static shim), `Surface.fromLayer` with the screen's scale; a
-   CADisplayLink driving frames (preferredFrameRateRange up to 120 for
-   ProMotion, CADisableMinimumFrameDurationOnPhone in Info.plist);
-   UIApplication lifecycle hooks: didEnterBackground -> suspend,
-   willEnterForeground -> resume, didReceiveMemoryWarning -> trim; touch
-   events, safe area and the keyboard (UIKeyInput); the app bundle and
-   signing from the build.
+   tests in metal_test.dovy, which also pass in the iOS Simulator
+   (`ui/metal/sim-test.sh`; the Simulator's Metal asserts on binary
+   archives, so `openArchive` skips them when SIMULATOR_UDID is set).
+
+   iOS (21 Dec). Targets `ios-arm64` (aarch64-apple-ios) and
+   `ios-arm64-sim` (aarch64-apple-ios-sim), `os == "ios"` in `@When`
+   (both compilers' lists). Linking uses Xcode's clang (`xcrun --sdk
+   iphoneos|iphonesimulator -f clang`, `-isysroot` the SDK, triple
+   `arm64-apple-ios16.0[-simulator]`), no lld. The runtimes for these
+   targets need Rust's iOS std, which Homebrew's rust (first on PATH, it
+   builds the CLI) lacks: build the CLI with
+   `DOVY_RUNTIME_TARGETS=aarch64-apple-ios-sim,aarch64-apple-ios
+   DOVY_RUNTIME_CARGO=~/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo
+   cargo build -p dovy_cli --bin dovy` (rustup has the iOS targets
+   installed; build.rs sets RUSTC next to that cargo). Test:
+   `crates/dovy_cli/tests/ios.rs` builds hello world for the Simulator,
+   checks the Mach-O platform and runs it with `xcrun simctl spawn` on a
+   booted simulator (boots one with DOVY_TEST_SIMULATOR=1).
+   The iOS shell (`ui/shell-ios`, package uishellios): `run(title, ready)
+   { content }` builds the window, then calls UIApplicationMain inside
+   `current.with(window)`: ContextKey is the one shared type that may hold
+   a non-shared object, and UIKit's calls (C functions registered as
+   methods of classes made at run time: DovyAppDelegate,
+   DovySceneDelegate, DovyView with +layerClass CAMetalLayer) run as the
+   fiber that called UIApplicationMain, so `current.get()` finds the
+   window. Do not pump the run loop yourself from inside a callback:
+   CADisplayLink does not fire there. Two traps found: the display link
+   must be added in CoreFoundation's own kCFRunLoopCommonModes (dlsym'd;
+   an NSString with the same text never fires, modes are compared by
+   address), and the screen's scale comes from UIScreen (the view says 1
+   before it is in a window). Frames on CADisplayLink (30-120 Hz,
+   CADisableMinimumFrameDurationOnPhone), Metal on the view's layer via
+   `Surface.fromLayer`, CPU rasterizer as layer contents on failure;
+   touches (single touch: down/move/up), safe area from safeAreaInsets
+   (core lays the root inside it), keyboard: becomeFirstResponder while
+   an editable element is focused, UIKeyInput insertText/deleteBackward,
+   the keyboard's height from UIKeyboardWillChangeFrameNotification into
+   `Device.keyboard`; scene background -> suspend (display link paused),
+   foreground -> resume, applicationDidReceiveMemoryWarning -> trim.
+   `DOVY_UI_TRACE=1` traces it. `bundle.sh [project] [target]` builds and
+   makes the .app (Info.plist with the scene manifest, ad-hoc codesign;
+   CODESIGN_IDENTITY for devices, no provisioning yet). `sim-check.sh`
+   runs `ui/examples/hello-ios` in the Simulator with DOVY_UI_TEST=1 and
+   the Metal validation layer: Metal's frame vs the reference (153 px
+   differ, at most 1 level, 1206x2622 at 3x), a tap reaching the button,
+   the keyboard up for the field and text typed through UIKit's
+   insertText: reaching it, then Settings launched and the app relaunched
+   (1 suspend, resumed). The tap goes through `AppWindow.tap`, the path
+   touchesBegan: takes after reading the UITouch: a script cannot make a
+   real UITouch. Not tested: memory warnings (no simctl command; the
+   Simulator's menu item works by hand), a real device. Left: device
+   signing and provisioning, UIAccessibility, multi-touch gestures,
+   marked text (IME) through UITextInput, rotation checked by a test.
    Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.
