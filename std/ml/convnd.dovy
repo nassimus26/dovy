@@ -242,7 +242,7 @@ fun padSource(q: Int, size: Int, left: Int, mode: PaddingMode): Int {
 // For each element of `shape` padded by `lefts` and `rights` on its
 // spatial dimensions, the index of its source in the unpadded tensor, or
 // -1 for a zero; and the padded shape.
-fun padMap(shape: List<Int>, lefts: List<Int>, rights: List<Int>, mode: PaddingMode): (List<Int>, List<Int>) {
+internal fun padMap(shape: List<Int>, lefts: List<Int>, rights: List<Int>, mode: PaddingMode): (List<Int>, List<Int>) {
     var padded: List<Int> = [shape[0], shape[1]]
     for d in 0..<(shape.count - 2) {
         padded.add(shape[d + 2] + lefts[d] + rights[d])

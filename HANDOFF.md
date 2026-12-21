@@ -2486,7 +2486,11 @@ that compares their dumps.
    the transposed ones and by `Conv1d/2d` only when an option is set;
    `run/ml_conv_options`). Left: per-dimension kernel tuples, and a fast
    path for groups and dilation.
-   Next: 6 pooling and resizing, 7 fused attention,
+   6 pooling and resizing done (`std/ml/pooling.dovy`: per-dimension
+   window lists in `f64`; `MaxPool2d`/`AvgPool2d` keep their fast path and
+   go to it only for the new options; `run/ml_pooling`). Left: fractional
+   max pooling, `area`/`nearest-exact`, `antialias`.
+   Next: 7 fused attention,
    8 RNN and packed sequences, 9 EmbeddingBag, 10 model tools,
    11 quantization, 12 ml.functional; then 27.7's portable parts.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;

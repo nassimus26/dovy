@@ -14,6 +14,10 @@ The `ml` package gives the building blocks of a model, on the CPU today: layers 
 | `GroupNorm(groups, channels)` | `[batch, channels, ...]` | |
 | `PixelShuffle(factor)` | `[batch, channels, h, w]` | |
 | `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool`, `Flatten` | `[batch, channels, h, w]` | |
+| `MaxPool1d/2d/3d(kernel, stride, padding, dilation, ceilMode)`, `AvgPool1d/2d/3d(kernel, stride, padding, ceilMode, countIncludePad, divisorOverride)` | `[N, C, ...]` | PyTorch's options; `indices` after `forward` holds where each maximum came from within its channel, for `MaxUnpool1d/2d/3d(...).unpool(y, indices)` |
+| `AdaptiveAvgPool1d/2d/3d(outputSize)`, `AdaptiveMaxPool1d/2d/3d`, `LPPool1d/2d(normType, kernel, stride, ceilMode)` | `[N, C, ...]` | `outputSize` is a `List<Int>` for 2d and 3d; 0 keeps the input's size |
+| `Upsample(size, scaleFactor, mode, alignCorners)`, `interpolate(x, ...)` | `[N, C, ...]` | `Interpolation.Nearest`, `Linear`, `Bilinear`, `Bicubic` (PyTorch's `A = -0.75`), `Trilinear` |
+| `PixelUnshuffle(r)`, `ZeroPad2d`, `ConstantPad2d`, `ReflectionPad1d/2d/3d`, `ReplicationPad1d/2d/3d`, `CircularPad2d`, `pad(x, padding, mode, value)` | `[N, C, ...]` | Paddings from the last dimension back, as `F.pad`: `[left, right, top, bottom]` |
 | `LayerNorm(size)` | `[..., size]` | |
 | `Embedding(count, size, seed)` | indices | |
 | `PositionalEmbedding(positions, size, seed)` | `[batch, positions, size]` | |
@@ -38,7 +42,7 @@ Every layer implements the `Layer` trait: `forward`, `backward`, `named` (its pa
 
 ### Coming next: the rest of PyTorch's layers
 
-The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: `Upsample` and `interpolate`, adaptive pooling, a fused `scaledDotProductAttention` with grouped-query attention, rotary positions and a key-value cache, mixture of experts, `RNN` and packed sequences, `EmbeddingBag`, `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
+The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: a fused `scaledDotProductAttention` with grouped-query attention, rotary positions and a key-value cache, mixture of experts, `RNN` and packed sequences, `EmbeddingBag`, `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
 
 ## Running on every device, and using what one device does best
 

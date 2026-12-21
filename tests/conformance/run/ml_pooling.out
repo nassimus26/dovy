@@ -1,0 +1,50 @@
+MaxPool1d(3, stride = 2, padding = 1): true true true true
+MaxPool1d(2, dilation = 2, ceilMode = true): true true true true
+MaxPool2d(3, stride = 2, padding = 1, dilation = 1, ceilMode = true): true true true true
+MaxPool2d(2, stride = 1, dilation = 2): true true true true
+MaxPool3d(2): true true true true
+MaxPool3d(3, stride = 2, padding = 1): true true true true
+AvgPool1d(3, stride = 2, padding = 1): true true true true
+AvgPool1d(3, stride = 2, padding = 1, ceilMode = true, countIncludePad = false): true true true true
+AvgPool2d(3, stride = 2, padding = 1): true true true true
+AvgPool2d(2, padding = 1, ceilMode = true, countIncludePad = false): true true true true
+AvgPool2d(3, stride = 2, divisorOverride = 4): true true true true
+AvgPool3d(2): true true true true
+AvgPool3d(3, stride = 2, padding = 1, countIncludePad = false): true true true true
+AdaptiveAvgPool1d(4): true true true true
+AdaptiveAvgPool2d([3, 2]): true true true true
+AdaptiveAvgPool2d([1, 1]): true true true true
+AdaptiveAvgPool3d([2, 3, 2]): true true true true
+AdaptiveMaxPool1d(3): true true true true
+AdaptiveMaxPool2d([2, 3]): true true true true
+AdaptiveMaxPool3d([2, 2, 3]): true true true true
+LPPool1d(f32(2), 3, stride = 2): true true true true
+LPPool2d(f32(4), 2, ceilMode = true): true true true true
+Upsample(scaleFactor = f32(2)): true true true true
+Upsample(size = [5], mode = Interpolation.Nearest): true true true true
+Upsample(size = [7], mode = Interpolation.Linear): true true true true
+Upsample(scaleFactor = f32(3), mode = Interpolation.Linear, alignCorners = true): true true true true
+Upsample(scaleFactor = f32(1.5), mode = Interpolation.Bilinear): true true true true
+Upsample(size = [5, 3], mode = Interpolation.Bilinear, alignCorners = true): true true true true
+Upsample(size = [6, 5], mode = Interpolation.Bicubic): true true true true
+Upsample(scaleFactor = f32(2), mode = Interpolation.Bicubic, alignCorners = true): true true true true
+Upsample(size = [3, 4, 5], mode = Interpolation.Trilinear): true true true true
+Upsample(size = [2, 3], mode = Interpolation.Bilinear): true true true true
+PixelUnshuffle(2): true true true true
+ZeroPad2d([1, 2, 0, 1]): true true true true
+ConstantPad2d([2, 0, 1, 1], f32(1.5)): true true true true
+ReflectionPad1d([2, 3]): true true true true
+ReflectionPad2d([1, 2, 2, 1]): true true true true
+ReflectionPad3d([1, 1, 1, 0, 0, 1]): true true true true
+ReplicationPad1d([3, 1]): true true true true
+ReplicationPad2d([1, 0, 2, 3]): true true true true
+ReplicationPad3d([1, 2, 0, 1, 1, 1]): true true true true
+CircularPad2d([2, 1, 1, 2]): true true true true
+MaxPool1d(3, stride = 2, padding = 1): true true true
+MaxPool2d(2): true true true
+MaxPool3d(2, stride = 2): true true true
+interpolate(x, scaleFactor = f32(2), mode = Interpolation.Bilinear, alignCorners = true): true
+interpolate(x, size = [4, 4], mode = Interpolation.Nearest): true
+pad(x, [1, 1]): true
+pad(x, [1, 2, 2, 0], PaddingMode.Reflect): true
+pad(x, [0, 1, 1, 1], value = f32(-1)): true
