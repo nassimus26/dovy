@@ -3284,6 +3284,14 @@ fun gemmRows<T: Add + Sub + Mul + Div, N: Int>(
                     for sl in 0..<slivers {
                         let rows = if mc - sl * MR < MR { mc - sl * MR } else { MR }
                         let at = co + (ic + sl * MR) * n + j * nr
+                        // The next tile of `c` fetched while this one is
+                        // worked out: its rows lie `n` apart, out of reach
+                        // of the cache's own prefetcher.
+                        let next = if sl + 1 < slivers { at + MR * n } else { co + ic * n + (j + 1) * nr }
+                        for r in 0..<MR {
+                            c.__prefetch(next + r * n)
+                            c.__prefetch(next + r * n + nr - 1)
+                        }
                         if rows == MR and cols == nr and columnStep == 1 {
                             microRows<T, N>(a, ao + (ic + sl * MR) * rowStep + pk, rowStep, packed, pb, kn, &c, at, n)
                         } else if rows == MR and cols == nr {

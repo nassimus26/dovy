@@ -1036,6 +1036,9 @@ pub enum RuntimeFn {
     AppendWords,
     ReadBytes,
     Crc32c,
+    /// A hint to fetch the cache line at an address (`List.__prefetch`):
+    /// inline in the LLVM backend, a function that does nothing elsewhere.
+    Prefetch,
     /// Fill a list of `Int` with the places of a list's strings in sorted
     /// order, equal strings in the order they have: `(order, keys)`.
     OrderStrs,
@@ -1334,6 +1337,7 @@ impl RuntimeFn {
             RuntimeFn::AppendWords => "dovy_rt_append_words",
             RuntimeFn::ReadBytes => "dovy_rt_read_bytes",
             RuntimeFn::Crc32c => "dovy_rt_crc32c",
+            RuntimeFn::Prefetch => "dovy_rt_prefetch",
             RuntimeFn::OrderStrs => "dovy_rt_order_strs",
             RuntimeFn::StrCuts => "dovy_rt_str_cuts",
             RuntimeFn::SplitInto => "dovy_rt_split_into",
@@ -1476,6 +1480,7 @@ impl RuntimeFn {
             RuntimeFn::AppendWords => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ReadBytes => (&[Ptr, I64, I64], Some(I64)),
             RuntimeFn::Crc32c => (&[Ptr, I64], Some(I64)),
+            RuntimeFn::Prefetch => (&[Ptr], None),
             RuntimeFn::OrderStrs => (&[Ptr, Ptr], None),
             RuntimeFn::StrCuts => (&[Ptr, Ptr], Some(I64)),
             RuntimeFn::SplitInto => (&[Ptr, Ptr, Ptr], None),

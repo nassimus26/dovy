@@ -1715,6 +1715,7 @@ impl<'p> Machine<'p> {
                 None
             }
             R::HashMix => Some(hash_mix(arg(0)?, arg(1)?)),
+            R::Prefetch => None,
             R::HashStr => {
                 let bytes = self.str_bytes(arg(0)?)?;
                 let k = hash_keys();

@@ -201,6 +201,12 @@ pub value List<T>() : Growable<T>, Buildable<T> {
     /// On a `List<u8>`: its CRC-32C, continuing from `seed`.
     pub fun __crc32c(seed: Int): Int = intrinsic()
 
+    /// A hint that element `index` will be read soon: its cache line is
+    /// fetched into the nearest cache. Nothing is read and nothing can
+    /// fail, whatever `index` is; where the machine has no such hint it
+    /// does nothing.
+    pub fun __prefetch(index: Int): Unit = intrinsic()
+
     /// For a list of `Int` as long as `keys`: the places of the keys in
     /// sorted order, equal keys in the order they have (`sortedBy`, 10.4).
     pub mut fun __orderByStrings(keys: List<String>): Unit = intrinsic()

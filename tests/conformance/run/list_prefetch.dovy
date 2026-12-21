@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `List.__prefetch(i)` (28.3), the cache hint `std/tensor`'s matrix
+// products give for the next tile of their result: it reads nothing and
+// cannot fail, whatever the index, so a list, its elements and the
+// program are the same with it or without it.
+
+fun main() {
+    var xs: List<f32> = []
+    for i in 0..<1000 {
+        xs.add(f32(i))
+    }
+    var sum: f32 = 0
+    for i in 0..<xs.count {
+        xs.__prefetch(i + 64)
+        sum += xs[i]
+    }
+    xs.__prefetch(-5)
+    xs.__prefetch(1000000)
+    let empty: List<Int> = []
+    empty.__prefetch(3)
+    print("$sum ${xs.count} ${xs[999]} ${empty.count}")
+}

@@ -129,6 +129,7 @@ internal const RUNTIME_PARTS: List<String> = [
     "dovy_rt_str_eq core",
     "dovy_rt_str_cmp core",
     "dovy_rt_sort_strs core",
+    "dovy_rt_prefetch core",
     "dovy_rt_crc32c core",
     "dovy_rt_read_bytes core",
     "dovy_rt_append_bytes core",

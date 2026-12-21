@@ -1637,6 +1637,11 @@ unsafe fn crc32c_arm(c: u32, bytes: &[u8]) -> u32 {
 }
 
 /// The CRC-32C of a list of bytes, continuing from `seed` (0 to start).
+/// `List.__prefetch` where the backend does not write the hint inline:
+/// nothing, since a hint changes no result.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_prefetch(_address: *const u8) {}
+
 ///
 /// # Safety
 /// `block` is null (empty) or a list block of `u8`.

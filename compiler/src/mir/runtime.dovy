@@ -58,6 +58,9 @@ pub enum RuntimeFn {
     AppendWords
     ReadBytes
     Crc32c
+    // A hint to fetch the cache line at an address (`List.__prefetch`):
+    // inline in the LLVM backend, a function that does nothing elsewhere.
+    Prefetch
     OrderStrs
     StrCuts
     SplitInto
@@ -208,6 +211,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.AppendWords -> "dovy_rt_append_words"
     RuntimeFn.ReadBytes -> "dovy_rt_read_bytes"
     RuntimeFn.Crc32c -> "dovy_rt_crc32c"
+    RuntimeFn.Prefetch -> "dovy_rt_prefetch"
     RuntimeFn.OrderStrs -> "dovy_rt_order_strs"
     RuntimeFn.StrCuts -> "dovy_rt_str_cuts"
     RuntimeFn.SplitInto -> "dovy_rt_split_into"
@@ -356,6 +360,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_append_words"] = RuntimeFn.AppendWords
     out["dovy_rt_read_bytes"] = RuntimeFn.ReadBytes
     out["dovy_rt_crc32c"] = RuntimeFn.Crc32c
+    out["dovy_rt_prefetch"] = RuntimeFn.Prefetch
     out["dovy_rt_order_strs"] = RuntimeFn.OrderStrs
     out["dovy_rt_str_cuts"] = RuntimeFn.StrCuts
     out["dovy_rt_split_into"] = RuntimeFn.SplitInto
@@ -513,6 +518,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_append_words"] = signature([MTy.Ptr, MTy.Ptr, MTy.I64, MTy.I64], null)
     out["dovy_rt_read_bytes"] = signature([MTy.Ptr, MTy.I64, MTy.I64], MTy.I64)
     out["dovy_rt_crc32c"] = signature([MTy.Ptr, MTy.I64], MTy.I64)
+    out["dovy_rt_prefetch"] = signature([MTy.Ptr], null)
     out["dovy_rt_order_strs"] = signature([MTy.Ptr, MTy.Ptr], null)
     out["dovy_rt_str_cuts"] = signature([MTy.Ptr, MTy.Ptr], MTy.I64)
     out["dovy_rt_split_into"] = signature([MTy.Ptr, MTy.Ptr, MTy.Ptr], null)
