@@ -480,8 +480,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
                 fail("cannot join ${dims} and ${other.shape} along ${a}")
             }
         }
-        let x = toList()
-        let y = other.toList()
+        // Each run along the axis is one copy of memory.
+        let x = contiguous()
+        let y = other.contiguous()
         var outer = 1
         for i in 0..<a {
             outer *= dims[i]
@@ -489,13 +490,14 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let first = if outer == 0 { 0 } else { count / outer }
         let second = if outer == 0 { 0 } else { other.count / outer }
         var out: List<T> = []
-        out.reserve(count + other.count)
+        out.__addUnset(count + other.count, kind.zero)
         for o in 0..<outer {
-            for k in 0..<first {
-                out.add(x[o * first + k])
+            let at = o * (first + second)
+            if first > 0 {
+                out.__setRun(at, x.data, x.start + o * first, first)
             }
-            for k in 0..<second {
-                out.add(y[o * second + k])
+            if second > 0 {
+                out.__setRun(at + first, y.data, y.start + o * second, second)
             }
         }
         var d = dims
@@ -1102,8 +1104,22 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     // `other - self` and `other / self`: a scalar on the left of a
     // tensor operator (`f32(1) - x`, `2.0 / x`).
-    pub fun subtractedFrom(other: T): Tensor<T> = map({ x -> other - x })
-    pub fun dividing(other: T): Tensor<T> = map({ x -> other / x })
+    pub fun subtractedFrom(other: T): Tensor<T> = scalarWith(other, 1)
+    pub fun dividing(other: T): Tensor<T> = scalarWith(other, 3)
+
+    // `k - self` (1) or `k / self` (3), in vectors.
+    fun scalarWith(k: T, op: Int): Tensor<T> {
+        let n = count
+        var out = unset(kind.zero, n)
+        if n > 0 {
+            if isContiguous {
+                combineRun(&out, 0, [k], 0, 0, data, start, 1, n, op)
+            } else {
+                combineRun(&out, 0, [k], 0, 0, gathered(), 0, 1, n, op)
+            }
+        }
+        return Tensor(out, dims, rowMajor(dims), 0, kind)
+    }
 
     // --- Gradients ---
     // What the derivatives the compiler writes (chapter 27.8) need.

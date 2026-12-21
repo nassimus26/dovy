@@ -1106,3 +1106,41 @@ Tests: `dovy_hir --lib` 30 passed; the self-hosted compiler writes the
 same text; dev conformance `autodiff,ml_,learn,tensor` passed; release
 `autodiff,ml_norm,ml_transformer,ml_attention,ml_layers` passed. No
 expected output re-recorded (four lines added to `ml_layers_more`).
+
+## 21 December, late: the reporting lane's new measure; GRU and LSTM
+
+The lane that reported 4 to 5 times measured again on main with
+`--release --cpu native`: its model now takes 6.33 s an update against
+PyTorch's 7.63 s on one task and 14.76 s against 14.60 s on the other
+(30.4 s and 69.8 s before), with 1.56 GB against 3.29 GB and 2.11 GB
+against 4.81 GB. `--cpu native` alone was 2.3 times. Its standalone
+benchmark is now `bench/ai/seq/seq_train` (decoder and GRU, its figures on
+a quiet machine: decoder 165 to 201 ms against PyTorch 124 to 129, GRU 48
+to 57 against 38 to 41).
+
+**GRU and LSTM over a sequence.** Each step made two products (input and
+state), and going back four more (two weight gradients, the input's and
+the state's gradients), each on 24 rows, each packing the weight again,
+each weight gradient added to a full-size parameter: 160 steps of that.
+Now the input's part of every step's gates is one product over the whole
+sequence (`stepRows`, steps one under the other), and so are the two
+weight gradients and the input's gradient; only the state's product stays
+in the loop, one forward and one back. Also found in the profile:
+`f32(1) - x` (`subtractedFrom`) and `k / x` went element by element
+through a closure (4.8% plus most of an 8% `dovy_rt_release`), now through
+the vector kernel that already took a scalar on the left; `concatenated`
+added element by element, now one copy of memory for each run.
+
+| ms a step, four threads, other builds running | before | after |
+|---|---|---|
+| GRU [24, 160, 104] | 42.8 to 46.4 | 29.3 to 31.1 |
+| GRU, one thread | 43.2 to 45.9 | 34.0 to 38.6 |
+| LSTM, two layers, [24, 160, 104] | 260 to 317 | 183 to 235 |
+
+The same losses to every digit printed (0.07885496; 0.002267374). The
+weight gradients are now summed by one product instead of step by step,
+so their last bits can differ; no expected output changed.
+
+Tests: dev conformance `ml_,tensor,learn` passed, release
+`ml_layers` and the recurrent programs passed. The full dev suite on main
+before this change (546 programs, `tls.dovy` included): all passed, 1214 s.
