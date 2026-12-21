@@ -6,6 +6,10 @@ grucell [2, 4] true
 lstmcell [2, 4] true
 silu [2, 4, 3, 3] true
 groupnorm [2, 4, 3, 3] true
+silu wide [2, 4, 5, 7] true
+groupnorm wide [2, 4, 5, 7] true
+groupnorm one [2, 4, 5, 7] true
+groupnorm each [2, 4, 5, 7] true
 pixelshuffle [2, 1, 6, 6] true
 conv1d [2, 2, 4] true
 convT [2, 2, 5, 5] true
