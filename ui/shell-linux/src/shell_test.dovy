@@ -92,6 +92,61 @@ test "what the person sees is what the reference renderer drew" {
     app.close()
 }
 
+// Whether a GPU frame shows the reference rasterizer's pixels: each colour
+// channel within a level, except where two such roundings meet (a shadow
+// under a stroke), within two, on a few pixels.
+fun nearly(a: List<u8>, b: List<u8>): Bool {
+    assert(a.count == b.count)
+    var two = 0
+    var i = 0
+    while i < a.count {
+        if i % 4 != 3 {
+            let d = Int(a[i]) - Int(b[i])
+            let far = if d < 0 then -d else d
+            if far > 2 {
+                return false
+            }
+            if far == 2 {
+                two += 1
+            }
+        }
+        i += 1
+    }
+    return two <= 16
+}
+
+@Serial
+test "with the GPU renderer the screen shows the reference rasterizer's pixels, within a level" {
+    let shown = Clicks()
+    let app = openWindow("gpu", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    assert(app.renderer == "cpu")
+    let g = openGpuFrames(true)
+    if g == null {
+        print("no GPU renderer (build with --features uivulkan, with a Vulkan device): test skipped")
+        app.close()
+        return Ok(())
+    }
+    app.gpu = g
+    assert(app.renderer == "vulkan")
+    app.present(true)
+    assert(nearly(app.screenshot(), app.window.drawn().rgba()))
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    d.close()
+    let before = g.frames
+    assert(until(app) { g.frames > before })
+    assert(nearly(app.screenshot(), app.window.drawn().rgba()))
+    assert(app.renderer == "vulkan")
+    app.close()
+}
+
 @Serial
 test "after a change only the damaged box is sent, and the screen still matches" {
     let shown = Clicks()
@@ -202,15 +257,20 @@ test "on a Wayland compositor the window maps and shows what the renderer drew" 
     // 400 by 300 unless the compositor tiles windows (sway gives the
     // window the whole screen): the size the window was configured to.
     assert(seen.count == drawn.count and seen.count > 0)
-    var differ = 0
-    var i = 0
-    while i < seen.count {
-        if seen[i] != drawn[i] and i % 4 != 3 {
-            differ += 1
+    // On the GPU (DOVY_UI_RENDERER=vulkan) within its rounding.
+    if app.renderer == "vulkan" {
+        assert(nearly(seen, drawn))
+    } else {
+        var differ = 0
+        var i = 0
+        while i < seen.count {
+            if seen[i] != drawn[i] and i % 4 != 3 {
+                differ += 1
+            }
+            i += 1
         }
-        i += 1
+        assert(differ == 0)
     }
-    assert(differ == 0)
     // A change is drawn and given to the compositor again.
     let before = app.presented
     shown.n = 0

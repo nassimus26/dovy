@@ -767,7 +767,7 @@ internal class Wayland(internal var app: AppWindow) {
         if not always and app.drawnFrame == ui.paintCount {
             return
         }
-        let img = ui.drawn(app.scale)
+        let img = app.frameImage(app.scale)
         let b = self.freeBuffer(img.width, img.height) ?? return
         app.drawnFrame = ui.paintCount
         let bytes = img.bgra()
