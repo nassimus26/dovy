@@ -191,12 +191,23 @@ pub class AppWindow(internal var ui: Window) {
         return open
     }
 
-    /// Runs until the window is closed, a frame at most every 8 ms.
+    /// Runs until the window is closed: it sleeps until a message comes
+    /// or a frame is due, and wakes for the caret's blink.
     pub fun run() {
         while self.pump() {
-            sleep(pacer.wait(ui, Instant.now()))
+            self.waitForInput(pacer.idleWait(ui, Instant.now()))
         }
         self.close()
+    }
+
+    // Blocks until a message is in the queue or `d` has passed.
+    internal fun waitForInput(d: Duration) {
+        if d <= Duration(0) {
+            return
+        }
+        unsafe {
+            MsgWaitForMultipleObjects(0, null, 0, u32((d.nanos + 999999) / 1000000), QS_ALLINPUT)
+        }
     }
 
     /// Closes the window.
