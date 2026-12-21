@@ -2762,6 +2762,14 @@ that compares their dumps.
    `gpu.Op` dispatch (`std/gpu/ops.dovy`; `run/gpu_devices`). Next: the
    `@Op`/`variantOf` annotations and the compile error for intrinsics
    outside a variant (both compilers).
+   PAUSED 21 Dec at merge 1adaf25 (origin/main merged in; only roadmap
+   figures conflicted). Its full conformance and selfhost run was stopped
+   for the pause: rerun both before main takes it. The earlier merge
+   b4ce73f passed conformance (run) and the site bless. The
+   `claude/avro-record-encryption` merge with main, plus Avro and
+   crypto.records added to compiler/src/driver/stdlib.dovy (selfhost_unit
+   checks the two lists match), was only in a local worktree: not pushed,
+   since this session may push only its own branch. Redo it there.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
