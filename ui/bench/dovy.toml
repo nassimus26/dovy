@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's frame benchmark: three screens (a list that scrolls, a form,
+# a dashboard with shadows and pictures) drawn at 1080p and 4K by the
+# reference rasterizer and by the Vulkan renderer, with the time of a
+# frame, the CPU time it costs, the submissions to the GPU and the bytes
+# copied each way. `dovy run --release` here; the results go to
+# bench/PERF.md.
+[package]
+name = "uibench"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }
+uivulkan = { path = "../vulkan" }
