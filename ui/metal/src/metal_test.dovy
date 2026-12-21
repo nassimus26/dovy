@@ -7,6 +7,7 @@
 // so and pass.
 
 import ui.{Color, Op, Rect, Image, Icons, Weight}
+import os
 
 // The device, or null with a note when there is none.
 fun gpuOrSkip(): Gpu? {
@@ -33,9 +34,9 @@ test "a Metal device opens and builds the UI pipeline; an empty frame is white" 
     r.close()
     gpu.close()
     // The second device opened builds its pipeline from the archive the
-    // first kept.
+    // first kept (not in the iOS Simulator, which keeps no archive).
     let again = gpuOrSkip() ?? return Ok(())
-    assert(again.fromArchive)
+    assert(again.fromArchive or os.env("SIMULATOR_UDID") != null)
     again.close()
 }
 

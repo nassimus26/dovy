@@ -81,6 +81,10 @@ name     = "uishell"
 source   = "path+ui/shell-linux"
 
 [[package]]
+name     = "uishellios"
+source   = "path+ui/shell-ios"
+
+[[package]]
 name     = "uishellmac"
 source   = "path+ui/shell-macos"
 

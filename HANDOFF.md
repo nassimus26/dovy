@@ -1707,7 +1707,41 @@ that compares their dumps.
      submitFrame(wait acquired, signal done[image], fence), queuePresent
      waits done[image]. Gpu.begin/submit (one-off + vkQueueWaitIdle) only
      for setup and Target.read/clear. Bench has "gpu at 60 Hz" + CPU
-     waits; PERF.md entry. Was: one renderer interface (front: batching,
+     waits; PERF.md entry. 3 (done) damage: GpuFrame.build(ops, w, h,
+     scale, window) compares with the last display list
+     (Window.damageBetween, extracted from drawnFrame; text sizes cached
+     per window in damageTextSizes, which made the comparison ~0.3 ms
+     instead of 2.5 ms), sets `damage` (pixel GpuClip, +-1 margin) or
+     `kept`; skips ops outside except clips; more than half the frame ->
+     whole; after 3 such frames in a row, 8 frames are not compared
+     (`untracked`). Renderer clears only when damage == null, invalidates
+     the frame when the target changes; drawFrame returns early when kept
+     (nothing submitted or presented). Swapchain.queuePresent passes the
+     box with VkPresentRegionsKHR when Gpu.incrementalPresent. Wayland
+     CPU frames send wl_surface.damage_buffer (surface v>=4) with
+     FrameWork.Partial; GPU frames full damage on the wl side (the WSI
+     does its own). Bench passes the window. 4 (done) instances + shapes:
+     GpuFrame.instances (GPU_INSTANCE_FLOATS=16: box x0 y0 x1 y1,
+     colour, rect, params; Metal's layout), batches count instances;
+     Vulkan binding input rate 1, vkCmdDraw(6, count, 0, first), ui.vert
+     makes corners from gl_VertexIndex. Kind 6 = Round/RoundStroke (rect
+     px, params radius, 6, outline width), kind 7 = Shadow (params radius,
+     7, blur px, steps; colour alpha = each layer's). ui.frag roundCover:
+     box overlap away from corners, the reference's own quad chords (n as
+     Path.quadTo counts) only for pixels touching a corner square; pure
+     SDF was off by up to 58 levels (reference flattens to 1/5 px). An
+     outline wider than half the box still goes through lines (kind 3).
+     Tolerance: shapes <= 1 level, shadows <= 2. GPU DEFAULT (done):
+     vk.dovy entry points are `lazy let pX: FnX? = vulkanSymbol(...)`
+     (dlopen libvulkan.so.1, no c-dependency), vulkanPresent(); Gpu.open
+     checks it and driverDenied(name, vendor, device, driver) (built-in
+     deniedDrivers() empty, DOVY_UI_GPU_DENY names/`vvvv:dddd`).
+     shell-linux [features] default = ["uivulkan"]; gpuAsked() unless
+     DOVY_UI_RENDERER=cpu. Suite checked: default (GPU), =cpu,
+     --no-default-features, DOVY_UI_GPU_DENY=llvmpipe, and libvulkan
+     hidden (`unshare -m` + bind /dev/null over libvulkan.so*: 22 pass,
+     one note a window). Tests of the CPU path call onCpu(app). Next:
+     step 5 layers, step 6 persistent buffers + VkPipelineCache. Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
@@ -1750,18 +1784,59 @@ that compares their dumps.
    (`attach` is the NSView path), `Renderer.suspend/resume` (nothing
    committed in the background, in-flight frames finished) and `trim`
    (memory warning: frame buffers and picture textures freed, atlas kept);
-   tests in metal_test.dovy. Not possible yet: Dovy has no `ios` target
-   (`@When(os)` knows linux/macos/windows/wasi/web), so no Simulator test;
-   when it lands, add "ios" to `onApple` in objc.dovy. The iOS shell will
-   need: a UIView subclass whose layerClass is CAMetalLayer (an
-   Objective-C class made at run time with objc_allocateClassPair, or a
-   small static shim), `Surface.fromLayer` with the screen's scale; a
-   CADisplayLink driving frames (preferredFrameRateRange up to 120 for
-   ProMotion, CADisableMinimumFrameDurationOnPhone in Info.plist);
-   UIApplication lifecycle hooks: didEnterBackground -> suspend,
-   willEnterForeground -> resume, didReceiveMemoryWarning -> trim; touch
-   events, safe area and the keyboard (UIKeyInput); the app bundle and
-   signing from the build.
+   tests in metal_test.dovy, which also pass in the iOS Simulator
+   (`ui/metal/sim-test.sh`; the Simulator's Metal asserts on binary
+   archives, so `openArchive` skips them when SIMULATOR_UDID is set).
+
+   iOS (21 Dec). Targets `ios-arm64` (aarch64-apple-ios) and
+   `ios-arm64-sim` (aarch64-apple-ios-sim), `os == "ios"` in `@When`
+   (both compilers' lists). Linking uses Xcode's clang (`xcrun --sdk
+   iphoneos|iphonesimulator -f clang`, `-isysroot` the SDK, triple
+   `arm64-apple-ios16.0[-simulator]`), no lld. The runtimes for these
+   targets need Rust's iOS std, which Homebrew's rust (first on PATH, it
+   builds the CLI) lacks: build the CLI with
+   `DOVY_RUNTIME_TARGETS=aarch64-apple-ios-sim,aarch64-apple-ios
+   DOVY_RUNTIME_CARGO=~/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo
+   cargo build -p dovy_cli --bin dovy` (rustup has the iOS targets
+   installed; build.rs sets RUSTC next to that cargo). Test:
+   `crates/dovy_cli/tests/ios.rs` builds hello world for the Simulator,
+   checks the Mach-O platform and runs it with `xcrun simctl spawn` on a
+   booted simulator (boots one with DOVY_TEST_SIMULATOR=1).
+   The iOS shell (`ui/shell-ios`, package uishellios): `run(title, ready)
+   { content }` builds the window, then calls UIApplicationMain inside
+   `current.with(window)`: ContextKey is the one shared type that may hold
+   a non-shared object, and UIKit's calls (C functions registered as
+   methods of classes made at run time: DovyAppDelegate,
+   DovySceneDelegate, DovyView with +layerClass CAMetalLayer) run as the
+   fiber that called UIApplicationMain, so `current.get()` finds the
+   window. Do not pump the run loop yourself from inside a callback:
+   CADisplayLink does not fire there. Two traps found: the display link
+   must be added in CoreFoundation's own kCFRunLoopCommonModes (dlsym'd;
+   an NSString with the same text never fires, modes are compared by
+   address), and the screen's scale comes from UIScreen (the view says 1
+   before it is in a window). Frames on CADisplayLink (30-120 Hz,
+   CADisableMinimumFrameDurationOnPhone), Metal on the view's layer via
+   `Surface.fromLayer`, CPU rasterizer as layer contents on failure;
+   touches (single touch: down/move/up), safe area from safeAreaInsets
+   (core lays the root inside it), keyboard: becomeFirstResponder while
+   an editable element is focused, UIKeyInput insertText/deleteBackward,
+   the keyboard's height from UIKeyboardWillChangeFrameNotification into
+   `Device.keyboard`; scene background -> suspend (display link paused),
+   foreground -> resume, applicationDidReceiveMemoryWarning -> trim.
+   `DOVY_UI_TRACE=1` traces it. `bundle.sh [project] [target]` builds and
+   makes the .app (Info.plist with the scene manifest, ad-hoc codesign;
+   CODESIGN_IDENTITY for devices, no provisioning yet). `sim-check.sh`
+   runs `ui/examples/hello-ios` in the Simulator with DOVY_UI_TEST=1 and
+   the Metal validation layer: Metal's frame vs the reference (153 px
+   differ, at most 1 level, 1206x2622 at 3x), a tap reaching the button,
+   the keyboard up for the field and text typed through UIKit's
+   insertText: reaching it, then Settings launched and the app relaunched
+   (1 suspend, resumed). The tap goes through `AppWindow.tap`, the path
+   touchesBegan: takes after reading the UITouch: a script cannot make a
+   real UITouch. Not tested: memory warnings (no simctl command; the
+   Simulator's menu item works by hand), a real device. Left: device
+   signing and provisioning, UIAccessibility, multi-touch gestures,
+   marked text (IME) through UITextInput, rotation checked by a test.
    Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.

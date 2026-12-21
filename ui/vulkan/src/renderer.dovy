@@ -10,11 +10,11 @@
 // blended source-over with the colour.
 
 
-import ui.{Op, GlyphAtlas, GpuFrame, GpuBackend, GpuError, drawFrame, GPU_VERTEX_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
+import ui.{Op, Window, GlyphAtlas, GpuFrame, GpuBackend, GpuError, drawFrame, GPU_INSTANCE_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
 
 internal const PICTURES_SIDE: Int = GPU_PICTURES_SIDE
 internal const ATLAS_SIDE: Int = GPU_ATLAS_SIDE
-internal const VERTEX_FLOATS: Int = GPU_VERTEX_FLOATS
+internal const INSTANCE_FLOATS: Int = GPU_INSTANCE_FLOATS
 
 /// What draws display lists into targets on one GPU: the Vulkan back end
 /// of the shared front end (`ui.GpuFrame`, `ui.GpuBackend`).
@@ -37,6 +37,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     // The swapchain the frame being drawn goes to, and its image.
     internal var chain: Swapchain? = null
     internal var chainImage: Int = -1
+    // The target the last frame was drawn into: it keeps that frame, so
+    // the next one draws only what changed.
+    internal var lastTarget: Target? = null
     /// The frame being drawn, kept between frames with its glyph atlas.
     pub let frame: GpuFrame = GpuFrame()
     // The target of the frame being drawn.
@@ -117,12 +120,14 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         let stages = Raw(96)
             .u32At(0, ST_PIPELINE_SHADER_STAGE_CREATE_INFO).u32At(20, SHADER_VERTEX).u64At(24, vert).ptrAt(32, main)
             .u32At(48, ST_PIPELINE_SHADER_STAGE_CREATE_INFO).u32At(68, SHADER_FRAGMENT).u64At(72, frag).ptrAt(80, main)
-        let binding = Raw(12).u32At(0, 0).u32At(4, u32(VERTEX_FLOATS * 4)).u32At(8, 0)
+        // One instance a quad (input rate 1); the vertex shader makes its
+        // six corners.
+        let binding = Raw(12).u32At(0, 0).u32At(4, u32(INSTANCE_FLOATS * 4)).u32At(8, 1)
         let attrs = Raw(64)
-            .u32At(0, 0).u32At(4, 0).u32At(8, FORMAT_R32G32_SFLOAT).u32At(12, 0)
-            .u32At(16, 1).u32At(20, 0).u32At(24, FORMAT_R32G32B32A32_SFLOAT).u32At(28, 8)
-            .u32At(32, 2).u32At(36, 0).u32At(40, FORMAT_R32G32B32A32_SFLOAT).u32At(44, 24)
-            .u32At(48, 3).u32At(52, 0).u32At(56, FORMAT_R32G32B32A32_SFLOAT).u32At(60, 40)
+            .u32At(0, 0).u32At(4, 0).u32At(8, FORMAT_R32G32B32A32_SFLOAT).u32At(12, 0)
+            .u32At(16, 1).u32At(20, 0).u32At(24, FORMAT_R32G32B32A32_SFLOAT).u32At(28, 16)
+            .u32At(32, 2).u32At(36, 0).u32At(40, FORMAT_R32G32B32A32_SFLOAT).u32At(44, 32)
+            .u32At(48, 3).u32At(52, 0).u32At(56, FORMAT_R32G32B32A32_SFLOAT).u32At(60, 48)
         let input = Raw(48).u32At(0, ST_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO).u32At(20, 1).ptrAt(24, binding.at).u32At(32, 4).ptrAt(40, attrs.at)
         // A triangle list.
         let assembly = Raw(32).u32At(0, ST_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO).u32At(20, 3)
@@ -267,15 +272,25 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     /// Draws `ops` on white into `t`, `scale` pixels per dp.
     /// The frame is submitted and drawn while the CPU goes on: reading
     /// the target (`Target.read`) waits for it.
-    pub fun draw(t: Target, ops: List<Op>, scale: f32 = 1): Result<Unit, VulkanError> = self.show(t, null, ops, scale)
+    /// With the `window` that made `ops`, only what changed since the last
+    /// frame drawn into `t` is drawn again.
+    pub fun draw(t: Target, ops: List<Op>, scale: f32 = 1, window: Window? = null): Result<Unit, VulkanError> = self.show(t, null, ops, scale, window)
 
     /// Draws `ops` into `t` and presents it through `to`, in one
     /// submission the CPU does not wait for; with `to` null, only draws.
-    pub fun show(t: Target, to: Swapchain?, ops: List<Op>, scale: f32 = 1): Result<Unit, VulkanError> {
+    /// With the `window` that made `ops`, only what changed is drawn and
+    /// handed to the window system, and a frame where nothing changed is
+    /// neither submitted nor presented.
+    pub fun show(t: Target, to: Swapchain?, ops: List<Op>, scale: f32 = 1, window: Window? = null): Result<Unit, VulkanError> {
+        let last = lastTarget
+        if last == null or not (last === t) {
+            frame.invalidate()
+        }
+        lastTarget = t
         current = t
         chain = to
         chainImage = -1
-        let done = drawFrame(self, frame, ops, t.width, t.height, f64(scale))
+        let done = drawFrame(self, frame, ops, t.width, t.height, f64(scale), window)
         current = null
         chain = null
         return match done {
@@ -286,7 +301,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     // The back end (`ui.GpuBackend`), on the target `draw` gave.
 
-    fun beginFrame(width: Int, height: Int): Result<Unit, GpuError> {
+    fun beginFrame(frame: GpuFrame): Result<Unit, GpuError> {
+        let width = frame.width
+        let height = frame.height
         let t = current ?? return Err(GpuError("no target to draw into"))
         let img = t.color ?? return Err(GpuError("the target has no image"))
         if t.width != width or t.height != height {
@@ -303,6 +320,10 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             chainImage = gpuValue(c.acquireFor(t, sl.acquired))?
         }
         gpuStep(gpu.beginOn(sl.cmd))?
+        // Drawn over the last frame, inside the damage only.
+        if frame.damage != null {
+            return Ok(())
+        }
         // White, as the reference rasterizer starts.
         gpu.transition(img, LAYOUT_TRANSFER_DST)
         let white = Raw(16).f32At(0, 1).f32At(4, 1).f32At(8, 1).f32At(12, 1)
@@ -350,7 +371,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
                 if b.count > 0 and not c.isEmpty {
                     scissor.i32At(0, c.x0).i32At(4, c.y0).u32At(8, u32(c.x1 - c.x0)).u32At(12, u32(c.y1 - c.y0))
                     vkCmdSetScissor(gpu.cmd, 0, 1, scissor.at)
-                    vkCmdDraw(gpu.cmd, u32(b.count), 1, u32(b.first), 0)
+                    vkCmdDraw(gpu.cmd, 6, u32(b.count), 0, u32(b.first))
                 }
             }
             vkCmdEndRenderPass(gpu.cmd)
@@ -370,14 +391,14 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         }
         gpuStep(c.recordCopy(t, chainImage))?
         gpuStep(gpu.submitFrame(sl.acquired, c.done[chainImage], sl.fence))?
-        return gpuStep(c.queuePresent(chainImage))
+        return gpuStep(c.queuePresent(chainImage, frame.damage))
     }
 
     // The vertices and lines into the GPU's buffers, grown when they no
     // longer fit.
     internal fun uploadBuffers(f: GpuFrame): Result<Unit, VulkanError> {
         let sl = slot ?? return Err(VulkanError("no frame begun", -1))
-        let verts = f.verts
+        let verts = f.instances
         let lines = f.lines
         let bytes = max(verts.count * 4, 4)
         let old = sl.vertices

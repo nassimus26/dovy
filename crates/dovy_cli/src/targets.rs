@@ -12,6 +12,8 @@ use std::sync::OnceLock;
 pub const TARGETS: &[(&str, &str)] = &[
     ("macos-arm64", "aarch64-apple-darwin"),
     ("macos-x64", "x86_64-apple-darwin"),
+    ("ios-arm64", "aarch64-apple-ios"),
+    ("ios-arm64-sim", "aarch64-apple-ios-sim"),
     ("linux-x64", "x86_64-unknown-linux-gnu"),
     ("linux-arm64", "aarch64-unknown-linux-gnu"),
     ("windows-x64", "x86_64-pc-windows-msvc"),
@@ -115,3 +117,15 @@ pub fn resolve(name: &str) -> Result<(String, Triple), String> {
 pub fn msvc(triple: &str) -> bool {
     triple.contains("windows-msvc")
 }
+
+/// Whether `triple` is iOS or iPadOS, on a device or in the Simulator:
+/// linked by Xcode's clang against the iPhoneOS or iPhoneSimulator SDK.
+pub fn ios(triple: &str) -> bool {
+    triple.contains("apple-ios")
+}
+
+/// The Xcode SDK of an iOS triple: `iphonesimulator` or `iphoneos`.
+pub fn ios_sdk(triple: &str) -> &'static str {
+    if triple.ends_with("-sim") { "iphonesimulator" } else { "iphoneos" }
+}
+
