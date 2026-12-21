@@ -3219,54 +3219,21 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
             require(bo + (pk + kn - 1) * brs + (lastColumn - 1) * bcs < b.count, "a packed operand is short")
         }
         for j in full..<j1 {
-            let to0 = pk * w + (j - jb) * kn * nr
+            // The panel's columns are read along their runs, step by step
+            // the values of a row of the panel written side by side; past
+            // the last column of `b` they repeat it, for sums that no
+            // tile keeps.
+            let at = pk * w + (j - jb) * kn * nr
             let cols = if n - j * nr < nr { n - j * nr } else { nr }
-            // Four columns at a time, each read along its run (without
-            // checks, checked above) and written down the panel: the
-            // values for a row of the panel go to one cache line.
-            var q = 0
-            while q + 4 <= cols {
-                var from = bo + pk * brs + (j * nr + q) * bcs
-                var to = unsafe { dst.offset((to0 + q) * size) }
-                let s2 = 2 * bcs
-                let s3 = 3 * bcs
-                for _ in 0..<kn {
-                    unsafe {
-                        let v0: Simd<T, 1> = Simd.splat(b.getUnchecked(from))
-                        let v1: Simd<T, 1> = Simd.splat(b.getUnchecked(from.wrappingAdd(bcs)))
-                        let v2: Simd<T, 1> = Simd.splat(b.getUnchecked(from.wrappingAdd(s2)))
-                        let v3: Simd<T, 1> = Simd.splat(b.getUnchecked(from.wrappingAdd(s3)))
-                        v0.storePtr(to.cast<T>())
-                        v1.storePtr(to.offset(size).cast<T>())
-                        v2.storePtr(to.offset(2 * size).cast<T>())
-                        v3.storePtr(to.offset(3 * size).cast<T>())
-                        to = to.offset(nr * size)
-                    }
-                    from = from.wrappingAdd(brs)
-                }
-                q += 4
-            }
-            while q < nr {
-                let column = j * nr + q
-                if column < n {
-                    // Checked above: the run is read without checks.
-                    var from = bo + pk * brs + column * bcs
-                    var to = unsafe { dst.offset((to0 + q) * size) }
-                    for _ in 0..<kn {
-                        unsafe {
-                            let v: Simd<T, 1> = Simd.splat(b.getUnchecked(from))
-                            v.storePtr(to.cast<T>())
-                            to = to.offset(nr * size)
-                        }
-                        from = from.wrappingAdd(brs)
-                    }
+            let from = bo + pk * brs + j * nr * bcs
+            unsafe {
+                if size == 4 {
+                    packRows<T, N, 4>(b, from, bcs, brs, cols, kn, dst.offset(at * size))
+                } else if size == 8 {
+                    packRows<T, N, 8>(b, from, bcs, brs, cols, kn, dst.offset(at * size))
                 } else {
-                    let v: Simd<T, 1> = Simd.splat(zero)
-                    for p in 0..<kn {
-                        unsafe { v.storePtr(dst.offset((to0 + p * nr + q) * size).cast<T>()) }
-                    }
+                    packRows<T, N, 2>(b, from, bcs, brs, cols, kn, dst.offset(at * size))
                 }
-                q += 1
             }
         }
         pk += KC
@@ -3393,10 +3360,11 @@ unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows
 // Rows `0..<R` of `a` from element `ai` (rows `ars` apart, steps `acs`)
 // for `kn` steps, to the address `to`, as `tileA` reads them: step by
 // step, the `R` values of a step side by side, rows past `rows` copies
-// of the last. `S` is the size of a `T`.
+// of the last. `S` is the size of a `T`. A transposed `b` is packed
+// the same way, its rows being the columns of the panels.
 unsafe fun packRows<T, R: Int, S: Int>(a: List<T>, ai: Int, ars: Int, acs: Int, rows: Int, kn: Int, to: Ptr<u8>) {
     let last = if kn > 0 { (rows - 1) * ars + (kn - 1) * acs } else { 0 }
-    require(rows >= 1 and rows <= R and ars >= 0 and acs >= 0 and ai >= 0 and ai + last < a.count, "a block is short")
+    require(rows >= 1 and rows <= R and R <= 32 and ars >= 0 and acs >= 0 and ai >= 0 and ai + last < a.count, "a block is short")
     let d1 = (if rows > 1 { 1 } else { rows - 1 }) * ars
     let d2 = (if rows > 2 { 2 } else { rows - 1 }) * ars
     let d3 = (if rows > 3 { 3 } else { rows - 1 }) * ars
@@ -3420,6 +3388,14 @@ unsafe fun packRows<T, R: Int, S: Int>(a: List<T>, ai: Int, ars: Int, acs: Int, 
     let d21 = (if rows > 21 { 21 } else { rows - 1 }) * ars
     let d22 = (if rows > 22 { 22 } else { rows - 1 }) * ars
     let d23 = (if rows > 23 { 23 } else { rows - 1 }) * ars
+    let d24 = (if rows > 24 { 24 } else { rows - 1 }) * ars
+    let d25 = (if rows > 25 { 25 } else { rows - 1 }) * ars
+    let d26 = (if rows > 26 { 26 } else { rows - 1 }) * ars
+    let d27 = (if rows > 27 { 27 } else { rows - 1 }) * ars
+    let d28 = (if rows > 28 { 28 } else { rows - 1 }) * ars
+    let d29 = (if rows > 29 { 29 } else { rows - 1 }) * ars
+    let d30 = (if rows > 30 { 30 } else { rows - 1 }) * ars
+    let d31 = (if rows > 31 { 31 } else { rows - 1 }) * ars
     var x = ai
     var q = to
     for _ in 0..<kn {
@@ -3432,51 +3408,117 @@ unsafe fun packRows<T, R: Int, S: Int>(a: List<T>, ai: Int, ars: Int, acs: Int, 
             v2.storePtr(q.offset(2 * S).cast<T>())
             let v3: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d3)))
             v3.storePtr(q.offset(3 * S).cast<T>())
-            let v4: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d4)))
-            v4.storePtr(q.offset(4 * S).cast<T>())
-            let v5: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d5)))
-            v5.storePtr(q.offset(5 * S).cast<T>())
+            if R > 4 {
+                let v4: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d4)))
+                v4.storePtr(q.offset(4 * S).cast<T>())
+            }
+            if R > 5 {
+                let v5: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d5)))
+                v5.storePtr(q.offset(5 * S).cast<T>())
+            }
             if R > 6 {
                 let v6: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d6)))
                 v6.storePtr(q.offset(6 * S).cast<T>())
+            }
+            if R > 7 {
                 let v7: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d7)))
                 v7.storePtr(q.offset(7 * S).cast<T>())
+            }
+            if R > 8 {
                 let v8: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d8)))
                 v8.storePtr(q.offset(8 * S).cast<T>())
+            }
+            if R > 9 {
                 let v9: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d9)))
                 v9.storePtr(q.offset(9 * S).cast<T>())
+            }
+            if R > 10 {
                 let v10: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d10)))
                 v10.storePtr(q.offset(10 * S).cast<T>())
+            }
+            if R > 11 {
                 let v11: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d11)))
                 v11.storePtr(q.offset(11 * S).cast<T>())
             }
             if R > 12 {
                 let v12: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d12)))
                 v12.storePtr(q.offset(12 * S).cast<T>())
+            }
+            if R > 13 {
                 let v13: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d13)))
                 v13.storePtr(q.offset(13 * S).cast<T>())
+            }
+            if R > 14 {
                 let v14: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d14)))
                 v14.storePtr(q.offset(14 * S).cast<T>())
+            }
+            if R > 15 {
                 let v15: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d15)))
                 v15.storePtr(q.offset(15 * S).cast<T>())
+            }
+            if R > 16 {
                 let v16: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d16)))
                 v16.storePtr(q.offset(16 * S).cast<T>())
+            }
+            if R > 17 {
                 let v17: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d17)))
                 v17.storePtr(q.offset(17 * S).cast<T>())
             }
             if R > 18 {
                 let v18: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d18)))
                 v18.storePtr(q.offset(18 * S).cast<T>())
+            }
+            if R > 19 {
                 let v19: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d19)))
                 v19.storePtr(q.offset(19 * S).cast<T>())
+            }
+            if R > 20 {
                 let v20: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d20)))
                 v20.storePtr(q.offset(20 * S).cast<T>())
+            }
+            if R > 21 {
                 let v21: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d21)))
                 v21.storePtr(q.offset(21 * S).cast<T>())
+            }
+            if R > 22 {
                 let v22: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d22)))
                 v22.storePtr(q.offset(22 * S).cast<T>())
+            }
+            if R > 23 {
                 let v23: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d23)))
                 v23.storePtr(q.offset(23 * S).cast<T>())
+            }
+            if R > 24 {
+                let v24: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d24)))
+                v24.storePtr(q.offset(24 * S).cast<T>())
+            }
+            if R > 25 {
+                let v25: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d25)))
+                v25.storePtr(q.offset(25 * S).cast<T>())
+            }
+            if R > 26 {
+                let v26: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d26)))
+                v26.storePtr(q.offset(26 * S).cast<T>())
+            }
+            if R > 27 {
+                let v27: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d27)))
+                v27.storePtr(q.offset(27 * S).cast<T>())
+            }
+            if R > 28 {
+                let v28: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d28)))
+                v28.storePtr(q.offset(28 * S).cast<T>())
+            }
+            if R > 29 {
+                let v29: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d29)))
+                v29.storePtr(q.offset(29 * S).cast<T>())
+            }
+            if R > 30 {
+                let v30: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d30)))
+                v30.storePtr(q.offset(30 * S).cast<T>())
+            }
+            if R > 31 {
+                let v31: Simd<T, 1> = Simd.splat(a.getUnchecked(x.wrappingAdd(d31)))
+                v31.storePtr(q.offset(31 * S).cast<T>())
             }
             q = q.offset(R * S)
         }
