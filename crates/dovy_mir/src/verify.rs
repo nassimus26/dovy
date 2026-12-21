@@ -786,7 +786,7 @@ const STATE_LIMIT: usize = 200_000;
 /// explored (memory cells, symbols and facts of each), before the proof
 /// gives up: a function with large states stops long before
 /// `STATE_LIMIT`, instead of holding gigabytes of them.
-const WEIGHT_LIMIT: usize = 1_000_000;
+const WEIGHT_LIMIT: usize = 3_000_000;
 /// A count the frame owns beyond this grows with each iteration of a loop.
 const COUNT_LIMIT: i32 = 32;
 /// The frame owning more distinct references than this makes them in a loop.
