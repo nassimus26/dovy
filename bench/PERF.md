@@ -569,6 +569,45 @@ own per frame, checking the fence), within this machine's swings on most
 rows; to be watched in the next steps. The shell's test now
 checks one submission per frame through the swapchain. Kept.
 
+## 2026-12-21: Dovy-UI on the GPU: pictures kept on the GPU, bulk copies, a pipeline cache
+
+Step 6 of the GPU plan. Pictures stay in the GPU's texture from frame to
+frame: the renderer remembers which picture each place of the texture
+holds (`HeldPicture`, by its fingerprint) and copies only a new picture,
+or one over which another was copied; before, every picture of the frame
+was copied up every frame. The vertices, lines, glyph atlas and pictures
+are written into the mapped buffers with one bulk copy each
+(`copyInto`, through `__bufferHold` and `memcpy`) instead of a loop over
+bytes. And the pipeline goes through a `VkPipelineCache` kept on disk
+(`$XDG_CACHE_HOME/dovy-ui/vulkan-pipelines.bin`, `DOVY_UI_CACHE_DIR`): a
+damaged or foreign cache is dropped and the pipeline made without it.
+
+`ui/bench` (frame time, median / thread CPU / process CPU, ms; KiB copied
+up a frame; before is main, run minutes apart on the same machine):
+
+| Screen | Size | Way | Before | After | KiB up, before / after |
+|---|---|---|---|---|---|
+| list | 1080p | gpu | 3.28 / 3.29 / 13.4 | 3.34 / 3.39 / 14.37 | 161 / 161 |
+| form | 1080p | gpu | 0.35 / 0.3 / 2.59 | 0.34 / 0.32 / 2.62 | 3.7 / 3.7 |
+| dashboard | 1080p | gpu | 20.11 / 3.73 / 69.78 | 15.8 / 0.38 / 61.49 | 4214 / 13.8 |
+| dashboard | 1080p | gpu at 60 Hz | 7.98 / 3.54 / 44.12 | 0.35 / 0.36 / 0.39 | 4265 / 65 |
+| list | 4K | gpu | 10 / 3.75 / 38.86 | 9.95 / 3.68 / 37.82 | 161 / 161 |
+| form | 4K | gpu | 1.29 / 0.39 / 10.98 | 1.03 / 0.35 / 8.64 | 3.7 / 3.7 |
+| dashboard | 4K | gpu | 75.69 / 3.91 / 316.93 | 70.42 / 0.43 / 284.55 | 4214 / 13.8 |
+| dashboard | 4K | gpu at 60 Hz | 77.61 / 3.85 / 300.26 | 74.1 / 0.46 / 292.9 | 4214 / 13.8 |
+
+The dashboard's three pictures were 4.2 MB copied up every frame; now
+13.8 KiB are (its instances), and its interface thread spends 0.4 ms on
+a frame instead of 3.7 to 3.9. At 1080p and 60 Hz the dashboard's frame
+falls from 8 ms to 0.35: the GPU (lavapipe, on the same cores) no longer
+converts the pictures again. The list and the form copy no pictures and
+are unchanged, within this machine's swings. On lavapipe the pipeline
+cache holds only its 32-byte header, so it saves nothing here; it is
+kept for drivers that compile pipelines (it costs one small file read at
+start). Tests: `uivulkan` 10 (pictures kept, the cache kept and a
+damaged one ignored), `ui/core` 202, the Linux shell 22 on the four
+display setups, `validate.sh` with no message. Kept.
+
 ## 2026-12-21: Dovy-UI on the GPU: one instance a quad, rounded rectangles and shadows from their box
 
 Two changes to what the GPU front end (`ui/core` `GpuFrame`) hands the
