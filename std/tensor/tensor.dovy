@@ -1425,11 +1425,11 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let a = expandTo(left)
         let b = other.expandTo(right)
         let r = batch.count
-        // Rows of `a` and columns of `b` that both run along a long `k`
-        // (`g @ x.t`, as weight gradients are): dot products.
-        // So are a few rows by a transposed `b` (`x @ w.t` on one
-        // example), which would otherwise copy `b` whole.
-        let dotted = (dots(m, k, n) or (m < 2 * MR and k >= 32)) and a.steps[r + 1] == 1 and b.steps[r] == 1
+        // A few rows by a transposed `b` (`x @ w.t` on one example) are
+        // dot products, as the tiles would copy `b` whole. Long dot
+        // products with more rows go to the tiles as well: packed, they
+        // run three to five times faster than `dotBlock`.
+        let dotted = m < 2 * MR and k >= 32 and a.steps[r + 1] == 1 and b.steps[r] == 1
         // The tiled product writes every element of `c` in its first
         // block of `k`: with no bias to start from, `c` is not filled
         // first.
@@ -2894,10 +2894,6 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
 // would be mostly zeros, and every tile an edge (16 lanes need 32
 // columns, 8 lanes 16).
 fun packs(m: Int, k: Int, n: Int): Bool = m >= 2 * MR and k >= 8 and n >= 16 and m * n * k >= 65536
-
-// Whether a product is a few long dot products: `k` well past both `m`
-// and `n`.
-fun dots(m: Int, k: Int, n: Int): Bool = k >= 256 and k >= 4 * m and k >= 4 * n
 
 // `k` taken in runs of `DOT_RUN` (a block of rows of `a` stays in the
 // nearest cache while the columns of `b` go over it), and in groups of
@@ -5193,11 +5189,13 @@ fun startProduct<T: Add + Sub + Mul + Div>(zero: T, rows: Int, n: Int, row: List
     let most = count / FILL_SHARED
     let parts = if workers < most { workers } else { most }
     if parts < 2 {
-        var out = repeated(zero, count)
-        if row != null {
-            for i in 0..<rows {
-                copyRun(&out, i * n, row, from, n)
-            }
+        if row == null {
+            return repeated(zero, count)
+        }
+        // Every row is written from `row`: no fill first.
+        var out = unset(zero, count)
+        for i in 0..<rows {
+            copyRun(&out, i * n, row, from, n)
         }
         return out
     }
