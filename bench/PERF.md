@@ -311,3 +311,64 @@ product through `dovy_rt_parallel`.
 
 Tests: dev conformance for tensor, ml_, autodiff, simd, learn,
 parallel_loop, list, map, string; `selfhost_lower`.
+
+## 2026-12-21: peak memory of the AI suite, five runs each
+
+Asked for by the owner so that the public figures quote an average. Main at
+`799c35be`, `bench/ai` with its default settings (the same programs and
+settings as both runs of 17 December and as the baseline above: batch 128,
+32 and 32; nothing differs), PyTorch 2.16.0+cu132, 4-core cloud machine.
+Peak resident memory of the whole process (`ru_maxrss`), MB, every run:
+
+| Model | Runtime | Runs | Mean | Median | Min | Max |
+|---|---|---|---|---|---|---|
+| Perceptron | Dovy | 60.3, 60.6, 60.6, 60.7, 60.4 | 60.5 | 60.6 | 60.3 | 60.7 |
+| Perceptron | PyTorch 1 thread | 779.5, 781.8, 781.6, 781.6, 781.7 | 781.2 | 781.6 | 779.5 | 781.8 |
+| Perceptron | PyTorch 4 threads | 785.1, 785.0, 785.4, 785.1, 785.2 | 785.2 | 785.1 | 785.0 | 785.4 |
+| Image classifier | Dovy | 157.3, 156.4, 156.8, 156.8, 156.6 | 156.8 | 156.8 | 156.4 | 157.3 |
+| Image classifier | PyTorch 1 thread | 785.8, 786.1, 786.1, 786.2, 788.5 | 786.5 | 786.1 | 785.8 | 788.5 |
+| Image classifier | PyTorch 4 threads | 786.5, 791.6, 789.1, 788.3, 788.2 | 788.7 | 788.3 | 786.5 | 791.6 |
+| Transformer | Dovy | 43.1, 43.6, 44.5, 43.4, 43.8 | 43.7 | 43.6 | 43.1 | 44.5 |
+| Transformer | PyTorch 1 thread | 785.3, 796.5, 797.1, 787.5, 787.3 | 790.7 | 787.5 | 785.3 | 797.1 |
+| Transformer | PyTorch 4 threads | 799.0, 799.7, 797.1, 797.5, 795.6 | 797.8 | 797.5 | 795.6 | 799.7 |
+
+PyTorch on 4 threads over Dovy:
+
+| Model | Ratio of means | Ratio of medians |
+|---|---|---|
+| Perceptron | 13.0x | 13.0x |
+| Image classifier | 5.0x | 5.0x |
+| Transformer | 18.3x | 18.3x |
+| Average of the three ratios | 12.1x | 12.1x |
+| Geometric mean | 10.6x | 10.6x |
+| Total memory of the three models | 9.1x | |
+
+So: 13.0x less on the perceptron, 5.0x on the image classifier, 18.2x on
+the transformer; 12.1x on average (9.2x by the total over the three
+models). The image classifier went from 381 MB to 157 MB with the direct
+convolution (no unfolded input).
+
+Why 17 December said 1124, 1136 and 1143 MB for PyTorch, and "up to 28x".
+Two runs were committed that day with the same PyTorch programs (no
+change under `bench/ai/torch` between them): the first, at 19:03
+(`92c5cdc4`), measured 1121 to 1143 MB; the second, at 20:44 (`421468d5`,
+the file now in `bench/results`), measured 781 to 795 MB, as every run
+since has. Batch, steps, threads and allocator were the same. What a
+PyTorch process peaks at here is mostly the library, not the model:
+`import torch` alone peaks at 624 MB in this container (Python alone: 14
+MB), of which about 230 MB are pages of the CUDA libraries that the
+default wheel (`+cu132`) maps even on a machine without a GPU. That part
+depends on the installation and the state of the machine, not on the
+benchmark: the suite's environment is installed afresh in each container,
+and the same run here measured 743 MB right after the page cache was
+emptied and 785 MB once warm; `MALLOC_ARENA_MAX=1` changes nothing, glibc
+huge pages add 19 MB. The 1130 MB of the first run could not be
+reproduced with any setting tried, so it is taken as a property of that
+container's installation; this is an inference, not a measurement. "28x"
+was 1143 / 41 on the transformer of that first run: a best case of the
+highest PyTorch figure. On the figures that reproduce, the best case is
+18x and the average 12x.
+
+Not measured: the CPU-only wheel of PyTorch (its index is outside this
+environment's network), which would lower PyTorch's figure by roughly the
+CUDA libraries' share.
