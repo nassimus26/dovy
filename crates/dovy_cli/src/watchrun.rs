@@ -18,6 +18,10 @@
 //! - The program runs from a copy of its own beside the build's output,
 //!   so that a build never writes the file a running program is (Windows
 //!   refuses that).
+//! - A Dovy-UI program keeps its windows' state across the restarts
+//!   (live reload, 30.8): `DOVY_UI_STATE` names a file beside the build
+//!   that the program saves its state to after each change and reads on
+//!   its first frame; it is emptied when the watch starts.
 //! - Ctrl-C reaches the program and `dovy` alike, through the terminal.
 //!   A `SIGTERM` or `SIGINT` sent to `dovy` alone ends the program first.
 
@@ -167,8 +171,26 @@ fn start(exe: &Path, round: usize, args: &[String]) -> Result<(Child, PathBuf), 
     if std::env::var_os("DOVY_PROFILE").is_none() {
         command.env("DOVY_PROFILE", "dev");
     }
+    // Live reload (30.8): a Dovy-UI window saves its state to this file
+    // after each change and the next build reads it back, so state lives
+    // across restarts of one watch, never from one watch to the next.
+    if std::env::var_os("DOVY_UI_STATE").is_none() {
+        let state = ui_state(exe);
+        if round == 1 {
+            let _ = std::fs::remove_file(&state);
+        }
+        command.env("DOVY_UI_STATE", state);
+    }
     let child = command.args(args).spawn().map_err(|e| format!("cannot run {}: {e}", live.display()))?;
     Ok((child, live))
+}
+
+/// The file a Dovy-UI program built at `exe` keeps its state in between
+/// two builds of one watch.
+pub(crate) fn ui_state(exe: &Path) -> PathBuf {
+    let mut name = exe.file_stem().unwrap_or_default().to_os_string();
+    name.push(".ui-state");
+    exe.with_file_name(name)
 }
 
 /// Ask the program to end, and end it by force when it has not left

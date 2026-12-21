@@ -209,7 +209,11 @@ pub fun state<T>(initial: T): State<T> {
         )
     }
     let st = State<T>(initial, w.tracker, sameFor<T>())
+    st.typeName = T.name
+    st.saveFn = { v -> plainText<T>(v) }
+    st.loadFn = { t -> plainValue<T>(t) }
     w.putSlot(at, st)
+    w.reloadNew(at, st)
     return st
 }
 
