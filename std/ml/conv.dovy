@@ -1428,6 +1428,7 @@ fun convUnits<N: Int>(
         // stays in the first-level cache while every filter block reads
         // it. A chunk after the first adds to the sums the one before
         // stored, which gives the same sums as one pass.
+        let (xh, wh, bh, oh) = unsafe { (hold(buf), hold(wl), hold(biases), hold(out)) }
         var run = 0
         while run < runs {
             let nr = min(3, runs - run)
@@ -1451,8 +1452,9 @@ fun convUnits<N: Int>(
                     let planeOut = (i * filters + f0) * size - first
                     let wo = (blk * channels + c0) * k * k * 8
                     let at = c0 * layout.plane
-                    convTile<N>(
-                        buf,
+                    unsafe { convTile<N>(
+                        xh,
+                        buf.count,
                         i0 + at,
                         i1 + at,
                         i2 + at,
@@ -1460,13 +1462,16 @@ fun convUnits<N: Int>(
                         wd,
                         k,
                         c1 - c0,
-                        wl,
+                        wh,
+                        wl.count,
                         wo,
-                        biases,
+                        bh,
+                        biases.count,
                         f0,
                         c0 == 0,
                         relu and c1 == channels,
-                        &out,
+                        oh,
+                        out.count,
                         planeOut,
                         q0,
                         q1,
@@ -1474,11 +1479,17 @@ fun convUnits<N: Int>(
                         size,
                         nf,
                         nr,
-                    )
+                    ) }
                 }
                 c0 = c1
             }
             run += 3
+        }
+        unsafe {
+            unhold(xh)
+            unhold(wh)
+            unhold(bh)
+            unhold(oh)
         }
     }
 }
@@ -1496,8 +1507,9 @@ fun runAt(run: Int, perRow: Int, width: Int, lanes: Int): Int = (run / perRow) *
 // first `nf` filters and `nr` runs, through `relu` when it is set. A
 // run's lanes past its row go on into the rows after it, which are
 // written after it, so only the last run of a plane is cut short.
-fun convTile<N: Int>(
-    xp: List<f32>,
+unsafe fun convTile<N: Int>(
+    xp: Ptr<f32>,
+    xs: Int,
     x0: Int,
     x1: Int,
     x2: Int,
@@ -1505,13 +1517,16 @@ fun convTile<N: Int>(
     row: Int,
     k: Int,
     channels: Int,
-    wp: List<f32>,
+    wp: Ptr<f32>,
+    ws: Int,
     wo: Int,
-    bias: List<f32>,
+    bias: Ptr<f32>,
+    bs: Int,
     f0: Int,
     fresh: Bool,
     relu: Bool,
-    out: inout List<f32>,
+    out: Ptr<f32>,
+    outs: Int,
     planeOut: Int,
     o0: Int,
     o1: Int,
@@ -1521,16 +1536,18 @@ fun convTile<N: Int>(
     nr: Int,
 ) {
     let span = (channels - 1) * plane + (k - 1) * row + k - 1 + N
-    require(x0 >= 0 and x1 >= x0 and x2 >= x1 and x2 + span <= xp.count, "a run is outside the padded image")
-    require(wo >= 0 and wo + channels * k * k * 8 <= wp.count and f0 + 8 <= bias.count, "a filter block is short")
-    let z0: Simd<f32, N> = Simd.splat(bias[f0 + 0])
-    let z1: Simd<f32, N> = Simd.splat(bias[f0 + 1])
-    let z2: Simd<f32, N> = Simd.splat(bias[f0 + 2])
-    let z3: Simd<f32, N> = Simd.splat(bias[f0 + 3])
-    let z4: Simd<f32, N> = Simd.splat(bias[f0 + 4])
-    let z5: Simd<f32, N> = Simd.splat(bias[f0 + 5])
-    let z6: Simd<f32, N> = Simd.splat(bias[f0 + 6])
-    let z7: Simd<f32, N> = Simd.splat(bias[f0 + 7])
+    require(x0 >= 0 and x1 >= x0 and x2 >= x1 and x2 + span <= xs, "a run is outside the padded image")
+    require(wo >= 0 and wo + channels * k * k * 8 <= ws and f0 >= 0 and f0 + 8 <= bs, "a filter block is short")
+    require(nf >= 1 and nf <= 8 and nr >= 1 and nr <= 3 and o0 >= 0 and o1 >= o0 and o2 >= o1 and o2 < size, "a run is outside its plane")
+    require(planeOut >= 0 and planeOut + nf * size <= outs, "a run is outside the output")
+    let z0: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 0).read() })
+    let z1: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 1).read() })
+    let z2: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 2).read() })
+    let z3: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 3).read() })
+    let z4: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 4).read() })
+    let z5: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 5).read() })
+    let z6: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 6).read() })
+    let z7: Simd<f32, N> = Simd.splat(unsafe { bias.offset(f0 + 7).read() })
     var a00 = z0
     var a01 = z0
     var a02 = z0
@@ -1556,43 +1573,43 @@ fun convTile<N: Int>(
     var a71 = z7
     var a72 = z7
     if not fresh {
-        a00 = if planeOut + o0 + N <= out.count { Simd.load(out, planeOut + o0) } else { takeRun<N>(out, planeOut + o0) }
-        a01 = if planeOut + o1 + N <= out.count { Simd.load(out, planeOut + o1) } else { takeRun<N>(out, planeOut + o1) }
-        a02 = if planeOut + o2 + N <= out.count { Simd.load(out, planeOut + o2) } else { takeRun<N>(out, planeOut + o2) }
+        a00 = unsafe { loadRun<N>(out.offset(planeOut + o0), size - o0) }
+        a01 = unsafe { loadRun<N>(out.offset(planeOut + o1), size - o1) }
+        a02 = unsafe { loadRun<N>(out.offset(planeOut + o2), size - o2) }
         if nf > 1 {
-            a10 = if planeOut + 1 * size + o0 + N <= out.count { Simd.load(out, planeOut + 1 * size + o0) } else { takeRun<N>(out, planeOut + 1 * size + o0) }
-            a11 = if planeOut + 1 * size + o1 + N <= out.count { Simd.load(out, planeOut + 1 * size + o1) } else { takeRun<N>(out, planeOut + 1 * size + o1) }
-            a12 = if planeOut + 1 * size + o2 + N <= out.count { Simd.load(out, planeOut + 1 * size + o2) } else { takeRun<N>(out, planeOut + 1 * size + o2) }
+            a10 = unsafe { loadRun<N>(out.offset(planeOut + 1 * size + o0), size - o0) }
+            a11 = unsafe { loadRun<N>(out.offset(planeOut + 1 * size + o1), size - o1) }
+            a12 = unsafe { loadRun<N>(out.offset(planeOut + 1 * size + o2), size - o2) }
         }
         if nf > 2 {
-            a20 = if planeOut + 2 * size + o0 + N <= out.count { Simd.load(out, planeOut + 2 * size + o0) } else { takeRun<N>(out, planeOut + 2 * size + o0) }
-            a21 = if planeOut + 2 * size + o1 + N <= out.count { Simd.load(out, planeOut + 2 * size + o1) } else { takeRun<N>(out, planeOut + 2 * size + o1) }
-            a22 = if planeOut + 2 * size + o2 + N <= out.count { Simd.load(out, planeOut + 2 * size + o2) } else { takeRun<N>(out, planeOut + 2 * size + o2) }
+            a20 = unsafe { loadRun<N>(out.offset(planeOut + 2 * size + o0), size - o0) }
+            a21 = unsafe { loadRun<N>(out.offset(planeOut + 2 * size + o1), size - o1) }
+            a22 = unsafe { loadRun<N>(out.offset(planeOut + 2 * size + o2), size - o2) }
         }
         if nf > 3 {
-            a30 = if planeOut + 3 * size + o0 + N <= out.count { Simd.load(out, planeOut + 3 * size + o0) } else { takeRun<N>(out, planeOut + 3 * size + o0) }
-            a31 = if planeOut + 3 * size + o1 + N <= out.count { Simd.load(out, planeOut + 3 * size + o1) } else { takeRun<N>(out, planeOut + 3 * size + o1) }
-            a32 = if planeOut + 3 * size + o2 + N <= out.count { Simd.load(out, planeOut + 3 * size + o2) } else { takeRun<N>(out, planeOut + 3 * size + o2) }
+            a30 = unsafe { loadRun<N>(out.offset(planeOut + 3 * size + o0), size - o0) }
+            a31 = unsafe { loadRun<N>(out.offset(planeOut + 3 * size + o1), size - o1) }
+            a32 = unsafe { loadRun<N>(out.offset(planeOut + 3 * size + o2), size - o2) }
         }
         if nf > 4 {
-            a40 = if planeOut + 4 * size + o0 + N <= out.count { Simd.load(out, planeOut + 4 * size + o0) } else { takeRun<N>(out, planeOut + 4 * size + o0) }
-            a41 = if planeOut + 4 * size + o1 + N <= out.count { Simd.load(out, planeOut + 4 * size + o1) } else { takeRun<N>(out, planeOut + 4 * size + o1) }
-            a42 = if planeOut + 4 * size + o2 + N <= out.count { Simd.load(out, planeOut + 4 * size + o2) } else { takeRun<N>(out, planeOut + 4 * size + o2) }
+            a40 = unsafe { loadRun<N>(out.offset(planeOut + 4 * size + o0), size - o0) }
+            a41 = unsafe { loadRun<N>(out.offset(planeOut + 4 * size + o1), size - o1) }
+            a42 = unsafe { loadRun<N>(out.offset(planeOut + 4 * size + o2), size - o2) }
         }
         if nf > 5 {
-            a50 = if planeOut + 5 * size + o0 + N <= out.count { Simd.load(out, planeOut + 5 * size + o0) } else { takeRun<N>(out, planeOut + 5 * size + o0) }
-            a51 = if planeOut + 5 * size + o1 + N <= out.count { Simd.load(out, planeOut + 5 * size + o1) } else { takeRun<N>(out, planeOut + 5 * size + o1) }
-            a52 = if planeOut + 5 * size + o2 + N <= out.count { Simd.load(out, planeOut + 5 * size + o2) } else { takeRun<N>(out, planeOut + 5 * size + o2) }
+            a50 = unsafe { loadRun<N>(out.offset(planeOut + 5 * size + o0), size - o0) }
+            a51 = unsafe { loadRun<N>(out.offset(planeOut + 5 * size + o1), size - o1) }
+            a52 = unsafe { loadRun<N>(out.offset(planeOut + 5 * size + o2), size - o2) }
         }
         if nf > 6 {
-            a60 = if planeOut + 6 * size + o0 + N <= out.count { Simd.load(out, planeOut + 6 * size + o0) } else { takeRun<N>(out, planeOut + 6 * size + o0) }
-            a61 = if planeOut + 6 * size + o1 + N <= out.count { Simd.load(out, planeOut + 6 * size + o1) } else { takeRun<N>(out, planeOut + 6 * size + o1) }
-            a62 = if planeOut + 6 * size + o2 + N <= out.count { Simd.load(out, planeOut + 6 * size + o2) } else { takeRun<N>(out, planeOut + 6 * size + o2) }
+            a60 = unsafe { loadRun<N>(out.offset(planeOut + 6 * size + o0), size - o0) }
+            a61 = unsafe { loadRun<N>(out.offset(planeOut + 6 * size + o1), size - o1) }
+            a62 = unsafe { loadRun<N>(out.offset(planeOut + 6 * size + o2), size - o2) }
         }
         if nf > 7 {
-            a70 = if planeOut + 7 * size + o0 + N <= out.count { Simd.load(out, planeOut + 7 * size + o0) } else { takeRun<N>(out, planeOut + 7 * size + o0) }
-            a71 = if planeOut + 7 * size + o1 + N <= out.count { Simd.load(out, planeOut + 7 * size + o1) } else { takeRun<N>(out, planeOut + 7 * size + o1) }
-            a72 = if planeOut + 7 * size + o2 + N <= out.count { Simd.load(out, planeOut + 7 * size + o2) } else { takeRun<N>(out, planeOut + 7 * size + o2) }
+            a70 = unsafe { loadRun<N>(out.offset(planeOut + 7 * size + o0), size - o0) }
+            a71 = unsafe { loadRun<N>(out.offset(planeOut + 7 * size + o1), size - o1) }
+            a72 = unsafe { loadRun<N>(out.offset(planeOut + 7 * size + o2), size - o2) }
         }
     }
     let fused = FUSED
@@ -1603,17 +1620,17 @@ fun convTile<N: Int>(
         var r2 = row + row
         if fused {
             for _ in 0..<channels {
-                let v0_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0)) }
-                let v1_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0)) }
-                let v2_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0)) }
-                let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi) })
-                let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(1)) })
-                let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(2)) })
-                let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(3)) })
-                let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(4)) })
-                let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(5)) })
-                let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(6)) })
-                let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(7)) })
+                let v0_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0))) }
+                let v1_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0))) }
+                let v2_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0))) }
+                let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi).read() })
+                let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(1)).read() })
+                let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(2)).read() })
+                let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(3)).read() })
+                let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(4)).read() })
+                let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(5)).read() })
+                let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(6)).read() })
+                let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(7)).read() })
                 a00 = v0_0.fma(s0_0, a00)
                 a01 = v1_0.fma(s0_0, a01)
                 a02 = v2_0.fma(s0_0, a02)
@@ -1638,17 +1655,17 @@ fun convTile<N: Int>(
                 a70 = v0_0.fma(s7_0, a70)
                 a71 = v1_0.fma(s7_0, a71)
                 a72 = v2_0.fma(s7_0, a72)
-                let v0_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0.wrappingAdd(1))) }
-                let v1_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0.wrappingAdd(1))) }
-                let v2_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0.wrappingAdd(1))) }
-                let s0_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(8)) })
-                let s1_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(9)) })
-                let s2_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(10)) })
-                let s3_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(11)) })
-                let s4_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(12)) })
-                let s5_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(13)) })
-                let s6_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(14)) })
-                let s7_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(15)) })
+                let v0_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0.wrappingAdd(1)))) }
+                let v1_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0.wrappingAdd(1)))) }
+                let v2_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0.wrappingAdd(1)))) }
+                let s0_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(8)).read() })
+                let s1_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(9)).read() })
+                let s2_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(10)).read() })
+                let s3_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(11)).read() })
+                let s4_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(12)).read() })
+                let s5_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(13)).read() })
+                let s6_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(14)).read() })
+                let s7_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(15)).read() })
                 a00 = v0_1.fma(s0_1, a00)
                 a01 = v1_1.fma(s0_1, a01)
                 a02 = v2_1.fma(s0_1, a02)
@@ -1673,17 +1690,17 @@ fun convTile<N: Int>(
                 a70 = v0_1.fma(s7_1, a70)
                 a71 = v1_1.fma(s7_1, a71)
                 a72 = v2_1.fma(s7_1, a72)
-                let v0_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0.wrappingAdd(2))) }
-                let v1_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0.wrappingAdd(2))) }
-                let v2_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0.wrappingAdd(2))) }
-                let s0_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(16)) })
-                let s1_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(17)) })
-                let s2_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(18)) })
-                let s3_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(19)) })
-                let s4_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(20)) })
-                let s5_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(21)) })
-                let s6_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(22)) })
-                let s7_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(23)) })
+                let v0_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0.wrappingAdd(2)))) }
+                let v1_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0.wrappingAdd(2)))) }
+                let v2_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0.wrappingAdd(2)))) }
+                let s0_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(16)).read() })
+                let s1_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(17)).read() })
+                let s2_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(18)).read() })
+                let s3_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(19)).read() })
+                let s4_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(20)).read() })
+                let s5_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(21)).read() })
+                let s6_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(22)).read() })
+                let s7_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(23)).read() })
                 a00 = v0_2.fma(s0_2, a00)
                 a01 = v1_2.fma(s0_2, a01)
                 a02 = v2_2.fma(s0_2, a02)
@@ -1708,17 +1725,17 @@ fun convTile<N: Int>(
                 a70 = v0_2.fma(s7_2, a70)
                 a71 = v1_2.fma(s7_2, a71)
                 a72 = v2_2.fma(s7_2, a72)
-                let v0_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1)) }
-                let v1_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1)) }
-                let v2_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1)) }
-                let s0_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(24)) })
-                let s1_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(25)) })
-                let s2_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(26)) })
-                let s3_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(27)) })
-                let s4_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(28)) })
-                let s5_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(29)) })
-                let s6_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(30)) })
-                let s7_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(31)) })
+                let v0_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1))) }
+                let v1_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1))) }
+                let v2_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1))) }
+                let s0_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(24)).read() })
+                let s1_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(25)).read() })
+                let s2_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(26)).read() })
+                let s3_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(27)).read() })
+                let s4_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(28)).read() })
+                let s5_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(29)).read() })
+                let s6_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(30)).read() })
+                let s7_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(31)).read() })
                 a00 = v0_3.fma(s0_3, a00)
                 a01 = v1_3.fma(s0_3, a01)
                 a02 = v2_3.fma(s0_3, a02)
@@ -1743,17 +1760,17 @@ fun convTile<N: Int>(
                 a70 = v0_3.fma(s7_3, a70)
                 a71 = v1_3.fma(s7_3, a71)
                 a72 = v2_3.fma(s7_3, a72)
-                let v0_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1.wrappingAdd(1))) }
-                let v1_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1.wrappingAdd(1))) }
-                let v2_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1.wrappingAdd(1))) }
-                let s0_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(32)) })
-                let s1_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(33)) })
-                let s2_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(34)) })
-                let s3_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(35)) })
-                let s4_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(36)) })
-                let s5_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(37)) })
-                let s6_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(38)) })
-                let s7_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(39)) })
+                let v0_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1.wrappingAdd(1)))) }
+                let v1_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1.wrappingAdd(1)))) }
+                let v2_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1.wrappingAdd(1)))) }
+                let s0_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(32)).read() })
+                let s1_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(33)).read() })
+                let s2_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(34)).read() })
+                let s3_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(35)).read() })
+                let s4_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(36)).read() })
+                let s5_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(37)).read() })
+                let s6_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(38)).read() })
+                let s7_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(39)).read() })
                 a00 = v0_4.fma(s0_4, a00)
                 a01 = v1_4.fma(s0_4, a01)
                 a02 = v2_4.fma(s0_4, a02)
@@ -1778,17 +1795,17 @@ fun convTile<N: Int>(
                 a70 = v0_4.fma(s7_4, a70)
                 a71 = v1_4.fma(s7_4, a71)
                 a72 = v2_4.fma(s7_4, a72)
-                let v0_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1.wrappingAdd(2))) }
-                let v1_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1.wrappingAdd(2))) }
-                let v2_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1.wrappingAdd(2))) }
-                let s0_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(40)) })
-                let s1_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(41)) })
-                let s2_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(42)) })
-                let s3_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(43)) })
-                let s4_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(44)) })
-                let s5_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(45)) })
-                let s6_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(46)) })
-                let s7_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(47)) })
+                let v0_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1.wrappingAdd(2)))) }
+                let v1_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1.wrappingAdd(2)))) }
+                let v2_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1.wrappingAdd(2)))) }
+                let s0_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(40)).read() })
+                let s1_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(41)).read() })
+                let s2_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(42)).read() })
+                let s3_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(43)).read() })
+                let s4_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(44)).read() })
+                let s5_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(45)).read() })
+                let s6_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(46)).read() })
+                let s7_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(47)).read() })
                 a00 = v0_5.fma(s0_5, a00)
                 a01 = v1_5.fma(s0_5, a01)
                 a02 = v2_5.fma(s0_5, a02)
@@ -1813,17 +1830,17 @@ fun convTile<N: Int>(
                 a70 = v0_5.fma(s7_5, a70)
                 a71 = v1_5.fma(s7_5, a71)
                 a72 = v2_5.fma(s7_5, a72)
-                let v0_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2)) }
-                let v1_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2)) }
-                let v2_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2)) }
-                let s0_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(48)) })
-                let s1_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(49)) })
-                let s2_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(50)) })
-                let s3_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(51)) })
-                let s4_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(52)) })
-                let s5_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(53)) })
-                let s6_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(54)) })
-                let s7_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(55)) })
+                let v0_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2))) }
+                let v1_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2))) }
+                let v2_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2))) }
+                let s0_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(48)).read() })
+                let s1_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(49)).read() })
+                let s2_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(50)).read() })
+                let s3_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(51)).read() })
+                let s4_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(52)).read() })
+                let s5_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(53)).read() })
+                let s6_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(54)).read() })
+                let s7_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(55)).read() })
                 a00 = v0_6.fma(s0_6, a00)
                 a01 = v1_6.fma(s0_6, a01)
                 a02 = v2_6.fma(s0_6, a02)
@@ -1848,17 +1865,17 @@ fun convTile<N: Int>(
                 a70 = v0_6.fma(s7_6, a70)
                 a71 = v1_6.fma(s7_6, a71)
                 a72 = v2_6.fma(s7_6, a72)
-                let v0_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2.wrappingAdd(1))) }
-                let v1_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2.wrappingAdd(1))) }
-                let v2_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2.wrappingAdd(1))) }
-                let s0_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(56)) })
-                let s1_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(57)) })
-                let s2_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(58)) })
-                let s3_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(59)) })
-                let s4_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(60)) })
-                let s5_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(61)) })
-                let s6_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(62)) })
-                let s7_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(63)) })
+                let v0_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2.wrappingAdd(1)))) }
+                let v1_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2.wrappingAdd(1)))) }
+                let v2_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2.wrappingAdd(1)))) }
+                let s0_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(56)).read() })
+                let s1_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(57)).read() })
+                let s2_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(58)).read() })
+                let s3_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(59)).read() })
+                let s4_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(60)).read() })
+                let s5_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(61)).read() })
+                let s6_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(62)).read() })
+                let s7_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(63)).read() })
                 a00 = v0_7.fma(s0_7, a00)
                 a01 = v1_7.fma(s0_7, a01)
                 a02 = v2_7.fma(s0_7, a02)
@@ -1883,17 +1900,17 @@ fun convTile<N: Int>(
                 a70 = v0_7.fma(s7_7, a70)
                 a71 = v1_7.fma(s7_7, a71)
                 a72 = v2_7.fma(s7_7, a72)
-                let v0_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2.wrappingAdd(2))) }
-                let v1_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2.wrappingAdd(2))) }
-                let v2_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2.wrappingAdd(2))) }
-                let s0_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(64)) })
-                let s1_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(65)) })
-                let s2_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(66)) })
-                let s3_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(67)) })
-                let s4_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(68)) })
-                let s5_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(69)) })
-                let s6_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(70)) })
-                let s7_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(71)) })
+                let v0_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2.wrappingAdd(2)))) }
+                let v1_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2.wrappingAdd(2)))) }
+                let v2_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2.wrappingAdd(2)))) }
+                let s0_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(64)).read() })
+                let s1_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(65)).read() })
+                let s2_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(66)).read() })
+                let s3_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(67)).read() })
+                let s4_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(68)).read() })
+                let s5_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(69)).read() })
+                let s6_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(70)).read() })
+                let s7_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(71)).read() })
                 a00 = v0_8.fma(s0_8, a00)
                 a01 = v1_8.fma(s0_8, a01)
                 a02 = v2_8.fma(s0_8, a02)
@@ -1925,17 +1942,17 @@ fun convTile<N: Int>(
             }
         } else {
             for _ in 0..<channels {
-                let v0_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0)) }
-                let v1_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0)) }
-                let v2_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0)) }
-                let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi) })
-                let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(1)) })
-                let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(2)) })
-                let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(3)) })
-                let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(4)) })
-                let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(5)) })
-                let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(6)) })
-                let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(7)) })
+                let v0_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0))) }
+                let v1_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0))) }
+                let v2_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0))) }
+                let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi).read() })
+                let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(1)).read() })
+                let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(2)).read() })
+                let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(3)).read() })
+                let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(4)).read() })
+                let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(5)).read() })
+                let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(6)).read() })
+                let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(7)).read() })
                 a00 = a00 + v0_0 * s0_0
                 a01 = a01 + v1_0 * s0_0
                 a02 = a02 + v2_0 * s0_0
@@ -1960,17 +1977,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_0 * s7_0
                 a71 = a71 + v1_0 * s7_0
                 a72 = a72 + v2_0 * s7_0
-                let v0_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0.wrappingAdd(1))) }
-                let v1_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0.wrappingAdd(1))) }
-                let v2_1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0.wrappingAdd(1))) }
-                let s0_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(8)) })
-                let s1_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(9)) })
-                let s2_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(10)) })
-                let s3_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(11)) })
-                let s4_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(12)) })
-                let s5_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(13)) })
-                let s6_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(14)) })
-                let s7_1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(15)) })
+                let v0_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0.wrappingAdd(1)))) }
+                let v1_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0.wrappingAdd(1)))) }
+                let v2_1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0.wrappingAdd(1)))) }
+                let s0_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(8)).read() })
+                let s1_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(9)).read() })
+                let s2_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(10)).read() })
+                let s3_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(11)).read() })
+                let s4_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(12)).read() })
+                let s5_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(13)).read() })
+                let s6_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(14)).read() })
+                let s7_1: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(15)).read() })
                 a00 = a00 + v0_1 * s0_1
                 a01 = a01 + v1_1 * s0_1
                 a02 = a02 + v2_1 * s0_1
@@ -1995,17 +2012,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_1 * s7_1
                 a71 = a71 + v1_1 * s7_1
                 a72 = a72 + v2_1 * s7_1
-                let v0_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r0.wrappingAdd(2))) }
-                let v1_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r0.wrappingAdd(2))) }
-                let v2_2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r0.wrappingAdd(2))) }
-                let s0_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(16)) })
-                let s1_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(17)) })
-                let s2_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(18)) })
-                let s3_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(19)) })
-                let s4_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(20)) })
-                let s5_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(21)) })
-                let s6_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(22)) })
-                let s7_2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(23)) })
+                let v0_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r0.wrappingAdd(2)))) }
+                let v1_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r0.wrappingAdd(2)))) }
+                let v2_2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r0.wrappingAdd(2)))) }
+                let s0_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(16)).read() })
+                let s1_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(17)).read() })
+                let s2_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(18)).read() })
+                let s3_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(19)).read() })
+                let s4_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(20)).read() })
+                let s5_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(21)).read() })
+                let s6_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(22)).read() })
+                let s7_2: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(23)).read() })
                 a00 = a00 + v0_2 * s0_2
                 a01 = a01 + v1_2 * s0_2
                 a02 = a02 + v2_2 * s0_2
@@ -2030,17 +2047,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_2 * s7_2
                 a71 = a71 + v1_2 * s7_2
                 a72 = a72 + v2_2 * s7_2
-                let v0_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1)) }
-                let v1_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1)) }
-                let v2_3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1)) }
-                let s0_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(24)) })
-                let s1_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(25)) })
-                let s2_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(26)) })
-                let s3_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(27)) })
-                let s4_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(28)) })
-                let s5_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(29)) })
-                let s6_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(30)) })
-                let s7_3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(31)) })
+                let v0_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1))) }
+                let v1_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1))) }
+                let v2_3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1))) }
+                let s0_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(24)).read() })
+                let s1_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(25)).read() })
+                let s2_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(26)).read() })
+                let s3_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(27)).read() })
+                let s4_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(28)).read() })
+                let s5_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(29)).read() })
+                let s6_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(30)).read() })
+                let s7_3: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(31)).read() })
                 a00 = a00 + v0_3 * s0_3
                 a01 = a01 + v1_3 * s0_3
                 a02 = a02 + v2_3 * s0_3
@@ -2065,17 +2082,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_3 * s7_3
                 a71 = a71 + v1_3 * s7_3
                 a72 = a72 + v2_3 * s7_3
-                let v0_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1.wrappingAdd(1))) }
-                let v1_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1.wrappingAdd(1))) }
-                let v2_4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1.wrappingAdd(1))) }
-                let s0_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(32)) })
-                let s1_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(33)) })
-                let s2_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(34)) })
-                let s3_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(35)) })
-                let s4_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(36)) })
-                let s5_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(37)) })
-                let s6_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(38)) })
-                let s7_4: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(39)) })
+                let v0_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1.wrappingAdd(1)))) }
+                let v1_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1.wrappingAdd(1)))) }
+                let v2_4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1.wrappingAdd(1)))) }
+                let s0_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(32)).read() })
+                let s1_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(33)).read() })
+                let s2_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(34)).read() })
+                let s3_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(35)).read() })
+                let s4_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(36)).read() })
+                let s5_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(37)).read() })
+                let s6_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(38)).read() })
+                let s7_4: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(39)).read() })
                 a00 = a00 + v0_4 * s0_4
                 a01 = a01 + v1_4 * s0_4
                 a02 = a02 + v2_4 * s0_4
@@ -2100,17 +2117,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_4 * s7_4
                 a71 = a71 + v1_4 * s7_4
                 a72 = a72 + v2_4 * s7_4
-                let v0_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r1.wrappingAdd(2))) }
-                let v1_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r1.wrappingAdd(2))) }
-                let v2_5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r1.wrappingAdd(2))) }
-                let s0_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(40)) })
-                let s1_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(41)) })
-                let s2_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(42)) })
-                let s3_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(43)) })
-                let s4_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(44)) })
-                let s5_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(45)) })
-                let s6_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(46)) })
-                let s7_5: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(47)) })
+                let v0_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r1.wrappingAdd(2)))) }
+                let v1_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r1.wrappingAdd(2)))) }
+                let v2_5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r1.wrappingAdd(2)))) }
+                let s0_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(40)).read() })
+                let s1_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(41)).read() })
+                let s2_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(42)).read() })
+                let s3_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(43)).read() })
+                let s4_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(44)).read() })
+                let s5_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(45)).read() })
+                let s6_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(46)).read() })
+                let s7_5: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(47)).read() })
                 a00 = a00 + v0_5 * s0_5
                 a01 = a01 + v1_5 * s0_5
                 a02 = a02 + v2_5 * s0_5
@@ -2135,17 +2152,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_5 * s7_5
                 a71 = a71 + v1_5 * s7_5
                 a72 = a72 + v2_5 * s7_5
-                let v0_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2)) }
-                let v1_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2)) }
-                let v2_6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2)) }
-                let s0_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(48)) })
-                let s1_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(49)) })
-                let s2_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(50)) })
-                let s3_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(51)) })
-                let s4_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(52)) })
-                let s5_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(53)) })
-                let s6_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(54)) })
-                let s7_6: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(55)) })
+                let v0_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2))) }
+                let v1_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2))) }
+                let v2_6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2))) }
+                let s0_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(48)).read() })
+                let s1_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(49)).read() })
+                let s2_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(50)).read() })
+                let s3_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(51)).read() })
+                let s4_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(52)).read() })
+                let s5_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(53)).read() })
+                let s6_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(54)).read() })
+                let s7_6: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(55)).read() })
                 a00 = a00 + v0_6 * s0_6
                 a01 = a01 + v1_6 * s0_6
                 a02 = a02 + v2_6 * s0_6
@@ -2170,17 +2187,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_6 * s7_6
                 a71 = a71 + v1_6 * s7_6
                 a72 = a72 + v2_6 * s7_6
-                let v0_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2.wrappingAdd(1))) }
-                let v1_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2.wrappingAdd(1))) }
-                let v2_7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2.wrappingAdd(1))) }
-                let s0_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(56)) })
-                let s1_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(57)) })
-                let s2_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(58)) })
-                let s3_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(59)) })
-                let s4_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(60)) })
-                let s5_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(61)) })
-                let s6_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(62)) })
-                let s7_7: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(63)) })
+                let v0_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2.wrappingAdd(1)))) }
+                let v1_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2.wrappingAdd(1)))) }
+                let v2_7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2.wrappingAdd(1)))) }
+                let s0_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(56)).read() })
+                let s1_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(57)).read() })
+                let s2_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(58)).read() })
+                let s3_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(59)).read() })
+                let s4_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(60)).read() })
+                let s5_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(61)).read() })
+                let s6_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(62)).read() })
+                let s7_7: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(63)).read() })
                 a00 = a00 + v0_7 * s0_7
                 a01 = a01 + v1_7 * s0_7
                 a02 = a02 + v2_7 * s0_7
@@ -2205,17 +2222,17 @@ fun convTile<N: Int>(
                 a70 = a70 + v0_7 * s7_7
                 a71 = a71 + v1_7 * s7_7
                 a72 = a72 + v2_7 * s7_7
-                let v0_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(r2.wrappingAdd(2))) }
-                let v1_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(r2.wrappingAdd(2))) }
-                let v2_8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(r2.wrappingAdd(2))) }
-                let s0_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(64)) })
-                let s1_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(65)) })
-                let s2_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(66)) })
-                let s3_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(67)) })
-                let s4_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(68)) })
-                let s5_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(69)) })
-                let s6_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(70)) })
-                let s7_8: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(71)) })
+                let v0_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(r2.wrappingAdd(2)))) }
+                let v1_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(r2.wrappingAdd(2)))) }
+                let v2_8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(r2.wrappingAdd(2)))) }
+                let s0_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(64)).read() })
+                let s1_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(65)).read() })
+                let s2_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(66)).read() })
+                let s3_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(67)).read() })
+                let s4_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(68)).read() })
+                let s5_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(69)).read() })
+                let s6_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(70)).read() })
+                let s7_8: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(71)).read() })
                 a00 = a00 + v0_8 * s0_8
                 a01 = a01 + v1_8 * s0_8
                 a02 = a02 + v2_8 * s0_8
@@ -2254,17 +2271,17 @@ fun convTile<N: Int>(
                 var t = ty
                 for _ in 0..<k {
                     if fused {
-                        let v0_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(t)) }
-                        let v1_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(t)) }
-                        let v2_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(t)) }
-                        let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi) })
-                        let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(1)) })
-                        let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(2)) })
-                        let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(3)) })
-                        let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(4)) })
-                        let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(5)) })
-                        let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(6)) })
-                        let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(7)) })
+                        let v0_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(t))) }
+                        let v1_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(t))) }
+                        let v2_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(t))) }
+                        let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi).read() })
+                        let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(1)).read() })
+                        let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(2)).read() })
+                        let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(3)).read() })
+                        let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(4)).read() })
+                        let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(5)).read() })
+                        let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(6)).read() })
+                        let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(7)).read() })
                         a00 = v0_0.fma(s0_0, a00)
                         a01 = v1_0.fma(s0_0, a01)
                         a02 = v2_0.fma(s0_0, a02)
@@ -2290,17 +2307,17 @@ fun convTile<N: Int>(
                         a71 = v1_0.fma(s7_0, a71)
                         a72 = v2_0.fma(s7_0, a72)
                     } else {
-                        let v0_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(t)) }
-                        let v1_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(t)) }
-                        let v2_0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(t)) }
-                        let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi) })
-                        let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(1)) })
-                        let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(2)) })
-                        let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(3)) })
-                        let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(4)) })
-                        let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(5)) })
-                        let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(6)) })
-                        let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(7)) })
+                        let v0_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x0.wrappingAdd(t))) }
+                        let v1_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x1.wrappingAdd(t))) }
+                        let v2_0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(x2.wrappingAdd(t))) }
+                        let s0_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi).read() })
+                        let s1_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(1)).read() })
+                        let s2_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(2)).read() })
+                        let s3_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(3)).read() })
+                        let s4_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(4)).read() })
+                        let s5_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(5)).read() })
+                        let s6_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(6)).read() })
+                        let s7_0: Simd<f32, N> = Simd.splat(unsafe { wp.offset(wi.wrappingAdd(7)).read() })
                         a00 = a00 + v0_0 * s0_0
                         a01 = a01 + v1_0 * s0_0
                         a02 = a02 + v2_0 * s0_0
@@ -2361,177 +2378,81 @@ fun convTile<N: Int>(
         a71 = a71.max(zero)
         a72 = a72.max(zero)
     }
-    if size - o0 >= N {
-        out.store(planeOut + o0, a00)
-    } else {
-        putRun<N>(&out, planeOut + o0, size - o0, a00)
-    }
+    unsafe { storeRun<N>(out.offset(planeOut + o0), size - o0, a00) }
     if nr > 1 {
-        if size - o1 >= N {
-            out.store(planeOut + o1, a01)
-        } else {
-            putRun<N>(&out, planeOut + o1, size - o1, a01)
-        }
+        unsafe { storeRun<N>(out.offset(planeOut + o1), size - o1, a01) }
     }
     if nr > 2 {
-        if size - o2 >= N {
-            out.store(planeOut + o2, a02)
-        } else {
-            putRun<N>(&out, planeOut + o2, size - o2, a02)
-        }
+        unsafe { storeRun<N>(out.offset(planeOut + o2), size - o2, a02) }
     }
     if nf > 1 {
         let p = planeOut + 1 * size
-        if size - o0 >= N {
-            out.store(p + o0, a10)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a10)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a10) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a11)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a11)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a11) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a12)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a12)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a12) }
         }
     }
     if nf > 2 {
         let p = planeOut + 2 * size
-        if size - o0 >= N {
-            out.store(p + o0, a20)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a20)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a20) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a21)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a21)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a21) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a22)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a22)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a22) }
         }
     }
     if nf > 3 {
         let p = planeOut + 3 * size
-        if size - o0 >= N {
-            out.store(p + o0, a30)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a30)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a30) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a31)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a31)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a31) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a32)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a32)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a32) }
         }
     }
     if nf > 4 {
         let p = planeOut + 4 * size
-        if size - o0 >= N {
-            out.store(p + o0, a40)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a40)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a40) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a41)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a41)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a41) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a42)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a42)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a42) }
         }
     }
     if nf > 5 {
         let p = planeOut + 5 * size
-        if size - o0 >= N {
-            out.store(p + o0, a50)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a50)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a50) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a51)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a51)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a51) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a52)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a52)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a52) }
         }
     }
     if nf > 6 {
         let p = planeOut + 6 * size
-        if size - o0 >= N {
-            out.store(p + o0, a60)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a60)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a60) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a61)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a61)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a61) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a62)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a62)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a62) }
         }
     }
     if nf > 7 {
         let p = planeOut + 7 * size
-        if size - o0 >= N {
-            out.store(p + o0, a70)
-        } else {
-            putRun<N>(&out, p + o0, size - o0, a70)
-        }
+        unsafe { storeRun<N>(out.offset(p + o0), size - o0, a70) }
         if nr > 1 {
-            if size - o1 >= N {
-                out.store(p + o1, a71)
-            } else {
-                putRun<N>(&out, p + o1, size - o1, a71)
-            }
+            unsafe { storeRun<N>(out.offset(p + o1), size - o1, a71) }
         }
         if nr > 2 {
-            if size - o2 >= N {
-                out.store(p + o2, a72)
-            } else {
-                putRun<N>(&out, p + o2, size - o2, a72)
-            }
+            unsafe { storeRun<N>(out.offset(p + o2), size - o2, a72) }
         }
     }
 }
@@ -2693,9 +2614,7 @@ fun gradFilters<N: Int>(
     let gs = nf * gplane
     // The 3x3 kernel's sums, in lanes until the end.
     var lanes: List<f32> = []
-    if k == 3 {
-        lanes.__addCopies(f32(0), nf * ckk * N)
-    }
+    lanes.__addCopies(f32(0), if k == 3 { nf * ckk * N } else { N })
     var xbuf: List<f32> = []
     xbuf.__addCopies(f32(0), group * xs)
     // `copyRows` may write zeros up to `N` past the last row.
@@ -2715,6 +2634,7 @@ fun gradFilters<N: Int>(
                 acc[nf * ckk + f] = acc[nf * ckk + f] + laneSum<N>(gbuf, to, gplane / N)
             }
         }
+        let (gh, xh, lh) = unsafe { (hold(gbuf), hold(xbuf), hold(lanes)) }
         var b0 = 0
         while b0 < gplane {
             let len = min(GRAD_BAND, gplane - b0)
@@ -2724,24 +2644,27 @@ fun gradFilters<N: Int>(
                     let f2 = min(f + 1, nf - 1)
                     let f3 = min(f + 2, nf - 1)
                     for c in 0..<channels {
-                        gradTile3<N>(
-                            gbuf,
+                        unsafe { gradTile3<N>(
+                            gh,
+                            gbuf.count,
                             f * gplane + b0,
                             f2 * gplane + b0,
                             f3 * gplane + b0,
                             gs,
-                            xbuf,
+                            xh,
+                            xbuf.count,
                             c * layout.plane + b0,
                             xs,
                             imgs,
                             width,
                             len / N,
-                            &lanes,
+                            lh,
+                            lanes.count,
                             f * ckk + c * 9,
                             f2 * ckk + c * 9,
                             f3 * ckk + c * 9,
                             min(3, nf - f),
-                        )
+                        ) }
                     }
                     f += 3
                 }
@@ -2762,6 +2685,11 @@ fun gradFilters<N: Int>(
                 }
             }
             b0 += len
+        }
+        unsafe {
+            unhold(gh)
+            unhold(xh)
+            unhold(lh)
         }
         j0 += imgs
     }
@@ -2805,19 +2733,22 @@ fun dotLanes<N: Int>(a: List<f32>, ao: Int, b: List<f32>, bo: Int, count: Int): 
 // gradients (`gp` at `g0`, `g1`, `g2`) times the padded input (`xp` from
 // `xo`, rows `row` apart) under each tap, for `imgs` images (`gs` and
 // `xs` apart), added to `acc` at `at0`, `at1`, `at2` for the first `nf`.
-fun gradTile3<N: Int>(
-    gp: List<f32>,
+unsafe fun gradTile3<N: Int>(
+    gp: Ptr<f32>,
+    gn: Int,
     g0: Int,
     g1: Int,
     g2: Int,
     gs: Int,
-    xp: List<f32>,
+    xp: Ptr<f32>,
+    xn: Int,
     xo: Int,
     xs: Int,
     imgs: Int,
     row: Int,
     count: Int,
-    lanes: inout List<f32>,
+    lanes: Ptr<f32>,
+    ln: Int,
     at0: Int,
     at1: Int,
     at2: Int,
@@ -2825,37 +2756,37 @@ fun gradTile3<N: Int>(
 ) {
     let gl = (imgs - 1) * gs + count * N
     require(imgs >= 1 and g0 >= 0 and g1 >= 0 and g2 >= 0, "a gradient band is outside")
-    require(g0 + gl <= gp.count and g1 + gl <= gp.count and g2 + gl <= gp.count, "a gradient band is short")
-    require(xo >= 0 and xo + (imgs - 1) * xs + count * N + 2 * row + 2 <= xp.count, "an input band is short")
+    require(g0 + gl <= gn and g1 + gl <= gn and g2 + gl <= gn, "a gradient band is short")
+    require(xo >= 0 and xo + (imgs - 1) * xs + count * N + 2 * row + 2 <= xn, "an input band is short")
     require(at0 >= 0 and at1 >= 0 and at2 >= 0, "a sum is outside")
-    require((at0 + 9) * N <= lanes.count and (at1 + 9) * N <= lanes.count and (at2 + 9) * N <= lanes.count, "a sum is outside")
-    var p00: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 0) * N) }
-    var p01: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 1) * N) }
-    var p02: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 2) * N) }
-    var p03: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 3) * N) }
-    var p04: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 4) * N) }
-    var p05: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 5) * N) }
-    var p06: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 6) * N) }
-    var p07: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 7) * N) }
-    var p08: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at0 + 8) * N) }
-    var p10: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 0) * N) }
-    var p11: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 1) * N) }
-    var p12: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 2) * N) }
-    var p13: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 3) * N) }
-    var p14: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 4) * N) }
-    var p15: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 5) * N) }
-    var p16: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 6) * N) }
-    var p17: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 7) * N) }
-    var p18: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at1 + 8) * N) }
-    var p20: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 0) * N) }
-    var p21: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 1) * N) }
-    var p22: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 2) * N) }
-    var p23: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 3) * N) }
-    var p24: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 4) * N) }
-    var p25: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 5) * N) }
-    var p26: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 6) * N) }
-    var p27: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 7) * N) }
-    var p28: Simd<f32, N> = unsafe { Simd.loadUnchecked(lanes, (at2 + 8) * N) }
+    require((at0 + 9) * N <= ln and (at1 + 9) * N <= ln and (at2 + 9) * N <= ln, "a sum is outside")
+    var p00: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 0) * N)) }
+    var p01: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 1) * N)) }
+    var p02: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 2) * N)) }
+    var p03: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 3) * N)) }
+    var p04: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 4) * N)) }
+    var p05: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 5) * N)) }
+    var p06: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 6) * N)) }
+    var p07: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 7) * N)) }
+    var p08: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at0 + 8) * N)) }
+    var p10: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 0) * N)) }
+    var p11: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 1) * N)) }
+    var p12: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 2) * N)) }
+    var p13: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 3) * N)) }
+    var p14: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 4) * N)) }
+    var p15: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 5) * N)) }
+    var p16: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 6) * N)) }
+    var p17: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 7) * N)) }
+    var p18: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at1 + 8) * N)) }
+    var p20: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 0) * N)) }
+    var p21: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 1) * N)) }
+    var p22: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 2) * N)) }
+    var p23: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 3) * N)) }
+    var p24: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 4) * N)) }
+    var p25: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 5) * N)) }
+    var p26: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 6) * N)) }
+    var p27: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 7) * N)) }
+    var p28: Simd<f32, N> = unsafe { Simd.loadPtr(lanes.offset((at2 + 8) * N)) }
     let fused = FUSED
     let row2 = row + row
     var gi = 0
@@ -2867,13 +2798,13 @@ fun gradTile3<N: Int>(
         let gc0 = g2.wrappingAdd(gi)
         let xa0 = xo.wrappingAdd(xi)
         for _ in 0..<count {
-            let ga: Simd<f32, N> = unsafe { Simd.loadUnchecked(gp, ga0.wrappingAdd(o)) }
-            let gb: Simd<f32, N> = unsafe { Simd.loadUnchecked(gp, gb0.wrappingAdd(o)) }
-            let gc: Simd<f32, N> = unsafe { Simd.loadUnchecked(gp, gc0.wrappingAdd(o)) }
+            let ga: Simd<f32, N> = unsafe { Simd.loadPtr(gp.offset(ga0.wrappingAdd(o))) }
+            let gb: Simd<f32, N> = unsafe { Simd.loadPtr(gp.offset(gb0.wrappingAdd(o))) }
+            let gc: Simd<f32, N> = unsafe { Simd.loadPtr(gp.offset(gc0.wrappingAdd(o))) }
             let r0 = xa0.wrappingAdd(o)
             let r1 = r0.wrappingAdd(row)
             let r2 = r0.wrappingAdd(row2)
-            let x0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r0) }
+            let x0: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r0)) }
             if fused {
                 p00 = x0.fma(ga, p00)
                 p10 = x0.fma(gb, p10)
@@ -2883,7 +2814,7 @@ fun gradTile3<N: Int>(
                 p10 = p10 + x0 * gb
                 p20 = p20 + x0 * gc
             }
-            let x1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r0.wrappingAdd(1)) }
+            let x1: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r0.wrappingAdd(1))) }
             if fused {
                 p01 = x1.fma(ga, p01)
                 p11 = x1.fma(gb, p11)
@@ -2893,7 +2824,7 @@ fun gradTile3<N: Int>(
                 p11 = p11 + x1 * gb
                 p21 = p21 + x1 * gc
             }
-            let x2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r0.wrappingAdd(2)) }
+            let x2: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r0.wrappingAdd(2))) }
             if fused {
                 p02 = x2.fma(ga, p02)
                 p12 = x2.fma(gb, p12)
@@ -2903,7 +2834,7 @@ fun gradTile3<N: Int>(
                 p12 = p12 + x2 * gb
                 p22 = p22 + x2 * gc
             }
-            let x3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r1) }
+            let x3: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r1)) }
             if fused {
                 p03 = x3.fma(ga, p03)
                 p13 = x3.fma(gb, p13)
@@ -2913,7 +2844,7 @@ fun gradTile3<N: Int>(
                 p13 = p13 + x3 * gb
                 p23 = p23 + x3 * gc
             }
-            let x4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r1.wrappingAdd(1)) }
+            let x4: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r1.wrappingAdd(1))) }
             if fused {
                 p04 = x4.fma(ga, p04)
                 p14 = x4.fma(gb, p14)
@@ -2923,7 +2854,7 @@ fun gradTile3<N: Int>(
                 p14 = p14 + x4 * gb
                 p24 = p24 + x4 * gc
             }
-            let x5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r1.wrappingAdd(2)) }
+            let x5: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r1.wrappingAdd(2))) }
             if fused {
                 p05 = x5.fma(ga, p05)
                 p15 = x5.fma(gb, p15)
@@ -2933,7 +2864,7 @@ fun gradTile3<N: Int>(
                 p15 = p15 + x5 * gb
                 p25 = p25 + x5 * gc
             }
-            let x6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r2) }
+            let x6: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r2)) }
             if fused {
                 p06 = x6.fma(ga, p06)
                 p16 = x6.fma(gb, p16)
@@ -2943,7 +2874,7 @@ fun gradTile3<N: Int>(
                 p16 = p16 + x6 * gb
                 p26 = p26 + x6 * gc
             }
-            let x7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r2.wrappingAdd(1)) }
+            let x7: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r2.wrappingAdd(1))) }
             if fused {
                 p07 = x7.fma(ga, p07)
                 p17 = x7.fma(gb, p17)
@@ -2953,7 +2884,7 @@ fun gradTile3<N: Int>(
                 p17 = p17 + x7 * gb
                 p27 = p27 + x7 * gc
             }
-            let x8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r2.wrappingAdd(2)) }
+            let x8: Simd<f32, N> = unsafe { Simd.loadPtr(xp.offset(r2.wrappingAdd(2))) }
             if fused {
                 p08 = x8.fma(ga, p08)
                 p18 = x8.fma(gb, p18)
@@ -2968,36 +2899,36 @@ fun gradTile3<N: Int>(
         gi = gi.wrappingAdd(gs)
         xi = xi.wrappingAdd(xs)
     }
-    lanes.store((at0 + 0) * N, p00)
-    lanes.store((at0 + 1) * N, p01)
-    lanes.store((at0 + 2) * N, p02)
-    lanes.store((at0 + 3) * N, p03)
-    lanes.store((at0 + 4) * N, p04)
-    lanes.store((at0 + 5) * N, p05)
-    lanes.store((at0 + 6) * N, p06)
-    lanes.store((at0 + 7) * N, p07)
-    lanes.store((at0 + 8) * N, p08)
+    unsafe { p00.storePtr(lanes.offset((at0 + 0) * N)) }
+    unsafe { p01.storePtr(lanes.offset((at0 + 1) * N)) }
+    unsafe { p02.storePtr(lanes.offset((at0 + 2) * N)) }
+    unsafe { p03.storePtr(lanes.offset((at0 + 3) * N)) }
+    unsafe { p04.storePtr(lanes.offset((at0 + 4) * N)) }
+    unsafe { p05.storePtr(lanes.offset((at0 + 5) * N)) }
+    unsafe { p06.storePtr(lanes.offset((at0 + 6) * N)) }
+    unsafe { p07.storePtr(lanes.offset((at0 + 7) * N)) }
+    unsafe { p08.storePtr(lanes.offset((at0 + 8) * N)) }
     if nf > 1 {
-        lanes.store((at1 + 0) * N, p10)
-        lanes.store((at1 + 1) * N, p11)
-        lanes.store((at1 + 2) * N, p12)
-        lanes.store((at1 + 3) * N, p13)
-        lanes.store((at1 + 4) * N, p14)
-        lanes.store((at1 + 5) * N, p15)
-        lanes.store((at1 + 6) * N, p16)
-        lanes.store((at1 + 7) * N, p17)
-        lanes.store((at1 + 8) * N, p18)
+        unsafe { p10.storePtr(lanes.offset((at1 + 0) * N)) }
+        unsafe { p11.storePtr(lanes.offset((at1 + 1) * N)) }
+        unsafe { p12.storePtr(lanes.offset((at1 + 2) * N)) }
+        unsafe { p13.storePtr(lanes.offset((at1 + 3) * N)) }
+        unsafe { p14.storePtr(lanes.offset((at1 + 4) * N)) }
+        unsafe { p15.storePtr(lanes.offset((at1 + 5) * N)) }
+        unsafe { p16.storePtr(lanes.offset((at1 + 6) * N)) }
+        unsafe { p17.storePtr(lanes.offset((at1 + 7) * N)) }
+        unsafe { p18.storePtr(lanes.offset((at1 + 8) * N)) }
     }
     if nf > 2 {
-        lanes.store((at2 + 0) * N, p20)
-        lanes.store((at2 + 1) * N, p21)
-        lanes.store((at2 + 2) * N, p22)
-        lanes.store((at2 + 3) * N, p23)
-        lanes.store((at2 + 4) * N, p24)
-        lanes.store((at2 + 5) * N, p25)
-        lanes.store((at2 + 6) * N, p26)
-        lanes.store((at2 + 7) * N, p27)
-        lanes.store((at2 + 8) * N, p28)
+        unsafe { p20.storePtr(lanes.offset((at2 + 0) * N)) }
+        unsafe { p21.storePtr(lanes.offset((at2 + 1) * N)) }
+        unsafe { p22.storePtr(lanes.offset((at2 + 2) * N)) }
+        unsafe { p23.storePtr(lanes.offset((at2 + 3) * N)) }
+        unsafe { p24.storePtr(lanes.offset((at2 + 4) * N)) }
+        unsafe { p25.storePtr(lanes.offset((at2 + 5) * N)) }
+        unsafe { p26.storePtr(lanes.offset((at2 + 6) * N)) }
+        unsafe { p27.storePtr(lanes.offset((at2 + 7) * N)) }
+        unsafe { p28.storePtr(lanes.offset((at2 + 8) * N)) }
     }
 }
 
