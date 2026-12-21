@@ -37,7 +37,7 @@ The `ml` package gives the building blocks of a model, on the CPU today: layers 
 | `GLU(dim)`, `SwiGLU(dim)`, `GeGLU(dim)` | even along `dim` | The halves `a` and `b`: `a * sigmoid(b)`, `a * silu(b)`, `a * gelu(b)` |
 | `Residual(layer)` | any | Adds its input to the layer's output |
 | `Sequential([...])` | | Chains layers |
-| `GRU(inputs, hidden, layers, seed)`, `LSTM(...)` | `[batch, positions, inputs]` | Batch first, PyTorch's gate order; `GRUCell` and `LSTMCell` for one step |
+| `RNN(inputs, hidden, layers, nonlinearity, bidirectional, seed)`, `GRU(inputs, hidden, layers, seed, bidirectional)`, `LSTM(...)` | `[batch, positions, inputs]` | Batch first, PyTorch's gate order; `RNNCell`, `GRUCell` and `LSTMCell` for one step; states `[layers * directions, batch, hidden]`; `runPacked(packPadded(x, lengths))` runs sequences of different lengths, and the last states are each sequence's own |
 | `TransformerEncoderLayer`, `TransformerDecoderLayer` | `[batch, positions, size]` | As in PyTorch |
 | `ColumnLinear`, `RowLinear`, `ShardedAttention` | | Tensor and sequence parallel versions, for training across GPUs and machines |
 
@@ -45,7 +45,7 @@ Every layer implements the `Layer` trait: `forward`, `backward`, `named` (its pa
 
 ### Coming next: the rest of PyTorch's layers
 
-The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: mixture of experts, `RNN` and packed sequences, `EmbeddingBag`, `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
+The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: mixture of experts, `EmbeddingBag`, `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
 
 ## Running on every device, and using what one device does best
 

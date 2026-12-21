@@ -1,0 +1,15 @@
+RNN(3, 4): true true true true true
+RNN(3, 4, layers = 2, nonlinearity = Nonlinearity.Relu): true true true true true
+RNN(3, 2, bidirectional = true): true true true true true
+RNN(2, 3, layers = 2, bidirectional = true), packed: true true true true true
+GRU(3, 4, bidirectional = true): true true true true true
+GRU(3, 3, layers = 2), packed: true true true true true
+GRU(2, 3, layers = 2, bidirectional = true), packed: true true true true true
+LSTM(3, 4, bidirectional = true): true true true true true
+LSTM(3, 2, layers = 2), packed: true true true true true
+LSTM(2, 3, layers = 2, bidirectional = true), packed: true true true true true
+RNNCell(3, 4): true true true true true
+RNNCell(3, 2, Nonlinearity.Relu): true true true true true
+runPacked: true true true
+padSequence: true
+packSequence, padPacked: true true true
