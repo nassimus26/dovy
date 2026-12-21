@@ -65,3 +65,17 @@ The AI benchmark scene ("Up to 28× less memory", from a 17 December run that ne
 (`bench/PERF.md`, "peak memory of the AI suite, five runs each"). Voice `scenes/make_memory.py`, Arabic lines 97 and 98.
 Replaced spans, cut in with `cutin.py IN OUT A-B CLIP` and subtitles moved with `replacecue.py`: desktop 131.767-142.600
 (now 12.6 s), mobile 52.833-58.000, Arabic desktop 163.833-175.733 (now 15.1 s), Arabic mobile 64.567-71.067 (now 6.7 s).
+
+## Music beds fixed (21 Dec 2026)
+
+The clips cut in on 21 Dec (validation and security in the Arabic videos, the memory scene in all four) had narration
+in their music bed: `clip.py` loops 1.2 s stretches of the video's music, and some stretches were stale. In the English
+videos 307.533 (desktop) and 138.634 (mobile) had been music-only before the validation and security scenes moved the
+narration onto them; in the Arabic videos none of 5.34, 190.47, 229.08, 360.42, 438.75 (desktop) or 163.05, 195.09
+(mobile) was music-only. Heard as "a self-balancing torch" under the memory line. The eight clips were rebuilt over
+the English desktop's stretches 85.886, 96.586, 120.606 and 130.976, which come before every insertion, and cut in at
+the same spans with the same lengths, so the subtitles did not move.
+
+Before any clip is built: measure every bed stretch in the exact source file with demucs (vocals / total RMS about
+0.00 to 0.01), because a stretch's time is valid only for the version it was measured in. After it is cut in:
+transcribe the inserted span of the final video with faster-whisper and check that only the intended lines are heard.
