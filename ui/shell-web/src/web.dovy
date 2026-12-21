@@ -11,7 +11,7 @@
 // tab, over a WebSocket; `prerender` writes a page that shows the first
 // frame and its DOM before any script runs.
 
-import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer, Dropped}
+import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer, Dropped, Insets}
 import http.{Server, Router, WebSocket, WsMessage, HttpError, Response, Listening, base64Encode}
 import json
 import json.{JsonValue}
@@ -431,6 +431,22 @@ pub class WebHost(pub port: Int, internal stats: WebStats, internal listening: L
     }
 }
 
+/// The device facts (30.4) a page's `resize` message reports: its size,
+/// touch or mouse, hover, the safe area the browser gives through CSS's
+/// `env(safe-area-inset-*)` and the height the on-screen keyboard hides
+/// (`visualViewport`), all in CSS pixels, which are dp.
+internal fun deviceOf(v: JsonValue, w: f32, h: f32): Device {
+    let touch = flagOf(v, "touch")
+    let hover = field(v, "hover") == JsonValue.Bool(true) or not touch
+    let safe = Insets(
+        max(numberOf(v, "st"), 0),
+        max(numberOf(v, "sr"), 0),
+        max(numberOf(v, "sb"), 0),
+        max(numberOf(v, "sl"), 0),
+    )
+    return Device(w, h, if touch then PointerKind.Touch else PointerKind.Mouse, hover, safe, max(numberOf(v, "kb"), 0))
+}
+
 // A box of pixels.
 internal value PixelArea(x: Int, y: Int, w: Int, h: Int)
 
@@ -475,8 +491,7 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
                 let dpr = numberOf(v, "dpr")
                 scale = if dpr >= 1 and dpr <= 4 then f32((f64(dpr) * 4).round() / 4) else 1
                 let touch = flagOf(v, "touch")
-                let hover = field(v, "hover") == JsonValue.Bool(true) or not touch
-                ui.setDevice(Device(w, h, if touch then PointerKind.Touch else PointerKind.Mouse, hover))
+                ui.setDevice(deviceOf(v, w, h))
                 ui.send(InputEvent.Resize(w, h))
                 host.reported("${Int(w)}x${Int(h)} ${if touch then "touch" else "mouse"}")
                 sized = true
