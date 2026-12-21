@@ -2997,14 +2997,23 @@ that compares their dumps.
    `compiler/src/hir/diff.dovy`). Now: transformer step 7.5 / 9.1,
    perceptron step 1.05 / 1.41, classifier step 2.4 / 4.6.
    `bench/ai/large` is the public larger transformer through autodiff
-   (width 512, 4 blocks, 256 tokens, batch 8): Dovy 0.95-1.0 s a step
-   and 914 MB against PyTorch 0.58-0.63 s and 1.5 GB; the main thread
-   has 47% of the samples, so the gap is what still runs on one thread.
-   Left, by size of the measured gap: that serial part (broadcast
-   `x op y` and `withScalar`, then reductions, `repeated` fills,
-   `gathered`, `adamRun`, the softmax adjoint emitted as four passes in
-   `diff.rs`); callee pullbacks compute gradients `wrt` excludes (mask,
-   scale); the pullback of a large function takes 13 minutes to build;
+   (width 512, 4 blocks, 256 tokens, batch 8; its release build takes
+   13 minutes): Dovy 0.60 s a step on a quiet machine and 907 MB,
+   against PyTorch 0.54-0.63 s and 1.5 GB (1.15 s in the morning).
+   Broadcast `x op y`, `x op scalar`, Adam's loops and axis sums are on
+   the parallel loop (`spreadInto`, `runsInto` in `tensor.dovy`), and
+   adjoints first written in a branch start as `zerosView()`.
+   Left, by size of the measured gap: on the large benchmark the
+   threads are now balanced (main 30%, others 23%), so what is left is
+   less work: products are 61% (packing 9%), equal-shape `x op y` of
+   the generated adjoints 8.6% (the softmax adjoint is emitted as four
+   passes in `along` of `diff.rs` where `softmaxBackward` does one, but
+   its sums are in another order, so outputs would be reblessed; a
+   LayerNorm written from operations has no fused adjoint); callee
+   pullbacks compute gradients `wrt` excludes (mask, scale); the
+   pullback of a large function takes 13 minutes to build; the
+   self-hosted comparison `the_dovy_compiler_collects_the_signatures_
+   of_the_rust_compiler` fails on `quote_methods` (not this lane's);
    batch inference of the transformer (4.3 against 2.8 ms) and one
    example of the perceptron on 4 threads;
    `Set` (1.96x its C reference) and
