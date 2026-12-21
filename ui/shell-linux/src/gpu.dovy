@@ -1,16 +1,18 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The GPU renderer, opt-in: a shell built with the feature `uivulkan`
-// (`dovy build --features uivulkan`) draws its frames with Vulkan
-// (ui/vulkan) when `DOVY_UI_RENDERER=vulkan`, and with the reference
-// rasterizer otherwise. A frame drawn on the GPU is presented through a
-// Vulkan swapchain of the X11 window or the Wayland surface, never coming
-// back to the CPU; where no swapchain can be made (or with
+// The GPU renderer, on by default: the shell's feature `uivulkan` (in its
+// `default` list) draws frames with Vulkan (ui/vulkan), the Vulkan loader
+// opened at run time; `DOVY_UI_RENDERER=cpu` keeps the reference
+// rasterizer for a run, and `--no-default-features` builds without the GPU
+// renderer. A frame drawn on the GPU is presented through a Vulkan
+// swapchain of the X11 window or the Wayland surface, never coming back to
+// the CPU; where no swapchain can be made (or with
 // `DOVY_UI_PRESENT=readback`) it is read back and shown as the reference
-// rasterizer's frames are. Without a Vulkan device the shell says so and
-// keeps the reference rasterizer, so asking for the GPU never stops a
-// window.
+// rasterizer's frames are. Without Vulkan, on a driver on the deny-list
+// (`uivulkan.deniedDrivers`, `DOVY_UI_GPU_DENY`), or when the GPU fails
+// later, the window says so once and is drawn by the reference
+// rasterizer: the GPU never stops a window.
 
 @When(feature = "uivulkan")
 import uivulkan.{Gpu, Target, Renderer, Swapchain}
@@ -19,8 +21,9 @@ import ui.{Window, Image}
 import ui.{Op, displayList}
 import os
 
-// Whether this run asks for the GPU renderer.
-internal fun gpuAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "") == "vulkan"
+// Whether this run draws with the GPU renderer: unless
+// `DOVY_UI_RENDERER=cpu`.
+internal fun gpuAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "vulkan") != "cpu"
 
 /// Draws a window's frames on the GPU.
 @When(feature = "uivulkan")
@@ -193,7 +196,7 @@ internal fun openGpuFrames(asked: Bool = gpuAsked()): GpuFrames? {
             }
         }
         Err(e) -> {
-            printError("dovy-ui: no Vulkan device (${e.show()}), drawing on the CPU")
+            printError("dovy-ui: the GPU renderer is off (${e.show()}), drawing on the CPU")
             return null
         }
     }
@@ -216,8 +219,8 @@ internal class GpuFrames {
 
 @When(not feature("uivulkan"))
 internal fun openGpuFrames(asked: Bool = gpuAsked()): GpuFrames? {
-    if asked {
-        printError("dovy-ui: DOVY_UI_RENDERER=vulkan, but this build leaves the GPU renderer out (build with --features uivulkan); drawing on the CPU")
+    if asked and os.env("DOVY_UI_RENDERER") == "vulkan" {
+        printError("dovy-ui: DOVY_UI_RENDERER=vulkan, but this build leaves the GPU renderer out (built with --no-default-features); drawing on the CPU")
     }
     return null
 }
