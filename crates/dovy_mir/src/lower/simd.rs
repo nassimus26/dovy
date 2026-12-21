@@ -83,6 +83,12 @@ impl FnLower<'_, '_> {
     }
 
     pub(super) fn simd_intrinsic(&mut self, name: &str, mask: bool) {
+        // A member is a few vector instructions once optimized, but its
+        // lanes are written out one by one (and `min`, `max`, `abs` and
+        // the reductions branch in each), too long for the backend to
+        // inline by itself: a call then moves the vectors through memory
+        // in halves and stalls on every one.
+        self.func.inline = crate::Inline::Always;
         let short = name.rsplit('.').next().unwrap_or(name).to_string();
         let is_method = self.body.locals.iter().any(|l| l.is_self);
         let self_ty = if is_method {

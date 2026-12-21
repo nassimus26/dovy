@@ -1383,7 +1383,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // row, in one pass: the product's sums start from the bias instead of
     // zero, as a linear layer's forward pass needs.
     pub fun matmulAdd(other: Tensor<T>, bias: Tensor<T>): Tensor<T> {
-        if rank != 2 or other.rank != 2 or bias.rank != 1 or bias.count != other.dims[1] or half() {
+        // A batch of contiguous matrices goes as one matrix of all their
+        // rows (`productFrom`), each row starting from the bias as a
+        // matrix's do.
+        if rank < 2 or (rank > 2 and not isContiguous) or other.rank != 2 or bias.rank != 1 or bias.count != other.dims[1] or half() {
             return matmul(other) + bias
         }
         return productFrom(other, bias)
@@ -1408,6 +1411,15 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if other.rank == 1 {
             return matmul(other.reshaped([other.count, 1])).reshaped(segment(dims, 0, rank - 1))
         }
+        // A batch of contiguous matrices by one matrix (a layer on a batch
+        // of sequences): one product of all their rows, shared out by
+        // rows, instead of many small ones each with `other` packed again.
+        if rank > 2 and other.rank == 2 and isContiguous and other.dims[0] == dims[rank - 1] {
+            let k = dims[rank - 1]
+            var shape = segment(dims, 0, rank - 1)
+            shape.add(other.dims[1])
+            return reshaped([count / k, k]).productFrom(other, bias).reshaped(shape)
+        }
         let m = dims[rank - 2]
         let k = dims[rank - 1]
         let n = other.dims[other.rank - 1]
@@ -1428,11 +1440,12 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let a = expandTo(left)
         let b = other.expandTo(right)
         let r = batch.count
-        // Rows of `a` and columns of `b` that both run along a long `k`
-        // (`g @ x.t`, as weight gradients are): dot products.
-        // So are a few rows by a transposed `b` (`x @ w.t` on one
-        // example), which would otherwise copy `b` whole.
-        let dotted = (dots(m, k, n) or (m < 2 * MR and k >= 32)) and a.steps[r + 1] == 1 and b.steps[r] == 1
+        // A few rows by a transposed `b` (`x @ w.t` on one example) are
+        // dot products, as the tiles would copy `b` whole; so are a few
+        // columns (a classifier's last layer), too narrow for the tiles.
+        // Long dot products with more rows and columns go to the tiles:
+        // packed, they run three to five times faster than `dotBlock`.
+        let dotted = (m < 2 * MR or n < 16) and k >= 32 and a.steps[r + 1] == 1 and b.steps[r] == 1
         // The tiled product writes every element of `c` in its first
         // block of `k`: with no bias to start from, `c` is not filled
         // first.
@@ -2409,6 +2422,14 @@ const ELEMENT_RELU_BACK = 17
 const ELEMENT_SOFTMAX = 32
 const ELEMENT_SOFTMAX_SCALED = 33
 const ELEMENT_SOFTMAX_BACK = 34
+// `x op y` for the four arithmetic operators (`apply`'s), 48 to 51, and
+// rows of bytes filled (`startProduct`): with a row copied from `x`
+// (the causal slot set) or zeros, the slot of the row length holding its
+// bytes.
+const ELEMENT_COMBINE = 48
+const ELEMENT_FILL = 64
+// The elements in a group of `x op y`.
+const COMBINE_GROUP = 32768
 // A plan: 0 what, 1-3 the addresses of `out`, `x` and `y` (the second
 // operand), 4 the elements (or rows), 5 per index, 6 the row length, 7
 // the scale (an `f32`), 8 whether causal.
@@ -2456,7 +2477,19 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
         let out = slotPtr(p, 1).cast<f32>()
         let x = slotPtr(p, 2).cast<f32>()
         let y = slotPtr(p, 3).cast<f32>()
-        if op < ELEMENT_RELU {
+        if op == ELEMENT_FILL {
+            let rowBytes = slot(p, 6)
+            let o = slotPtr(p, 1).offset(from * rowBytes)
+            if slot(p, 8) != 0 {
+                for r in 0..<len {
+                    _ = memcpy(o.offset(r * rowBytes), slotPtr(p, 2), u64(rowBytes))
+                }
+            } else {
+                _ = memset(o, 0, u64(len * rowBytes))
+            }
+        } else if op >= ELEMENT_COMBINE {
+            combineAt(op - ELEMENT_COMBINE, out.offset(from), x.offset(from), y.offset(from), len)
+        } else if op < ELEMENT_RELU {
             if WIDE {
                 lanesAt<16>(op, out.offset(from), x.offset(from), y.offset(from), len)
             } else {
@@ -2641,9 +2674,24 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                 if N != 8 and len >= N {
                     total = sums.sum()
                 }
+                // The last elements, fewer than a vector, through the
+                // same lanes: those of the last whole vector of the row
+                // that holds them (each lane gives what it would
+                // anywhere), or one vector each in a row shorter than one.
+                if i < len and n >= N {
+                    let w = if i + N <= n { i } else { n - N }
+                    let v: Simd<f32, N> = Simd.loadPtr(xr.offset(w))
+                    let es = softmaxExp<N>(if scaled { v * k - shift } else { v - shift })
+                    while i < len {
+                        let e = es.get(i - w)
+                        o.offset(i).write(e)
+                        total += e
+                        i += 1
+                    }
+                }
                 while i < len {
-                    let v = if scaled { xr.offset(i).read() * scale } else { xr.offset(i).read() }
-                    let e = f32(expOf(f64(v - best)))
+                    let v: Simd<f32, N> = Simd.splat(xr.offset(i).read())
+                    let e = softmaxExp<N>(if scaled { v * k - shift } else { v - shift }).get(0)
                     o.offset(i).write(e)
                     total += e
                     i += 1
@@ -2671,6 +2719,30 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                     i += 1
                 }
             }
+        }
+    }
+}
+
+// `out[i] = x[i] op y[i]` for the `n` elements at the three addresses
+// (`out` may be `x`), with `apply`'s operators.
+unsafe fun combineAt(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, n: Int) {
+    var i = 0
+    unsafe {
+        while i + 16 <= n {
+            let u: Simd<f32, 16> = Simd.loadPtr(x.offset(i))
+            let v: Simd<f32, 16> = Simd.loadPtr(y.offset(i))
+            let r = match op {
+                0 -> u + v
+                1 -> u - v
+                2 -> u * v
+                else -> u / v
+            }
+            r.storePtr(out.offset(i))
+            i += 16
+        }
+        while i < n {
+            out.offset(i).write(apply(op, x.offset(i).read(), y.offset(i).read()))
+            i += 1
         }
     }
 }
@@ -2789,6 +2861,13 @@ fun totalN<T: Add + Sub + Mul + Div, N: Int>(values: List<T>, zero: T): T {
 
 // `a[i] op b[i]` for every `i`, a vector of lanes at a time.
 fun lanewise<T: Add + Sub + Mul + Div>(a: List<T>, b: List<T>, op: Int, zero: T): List<T> {
+    if __sameType<T, f32>() and a.count >= 2 * COMBINE_GROUP {
+        let x = __as<List<T>, List<f32>>(a)
+        let y = __as<List<T>, List<f32>>(b)
+        var out = unset(f32(0), x.count)
+        elementsInto(ELEMENT_COMBINE + op, &out, x, 0, y, 0, x.count, COMBINE_GROUP)
+        return __as<List<f32>, List<T>>(out)
+    }
     if WIDE and __sameType<T, f32>() {
         return lanewiseN<T, 16>(a, b, op, zero)
     }
@@ -2820,6 +2899,20 @@ fun lanewiseN<T: Add + Sub + Mul + Div, N: Int>(a: List<T>, b: List<T>, op: Int,
 
 // `c[co + i] += b[bo + i]` for `i` below `n`, a vector of lanes at a time.
 fun addInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, b: List<T>, bo: Int, n: Int) {
+    if __sameType<T, f32>() and n >= 2 * COMBINE_GROUP {
+        require(co >= 0 and co + n <= c.count and bo >= 0 and bo + n <= b.count, "a run is outside its lists")
+        // A buffer of its own, written in place.
+        c[co] = c[co]
+        unsafe {
+            let ch = __bufferHold(c) ?? fail("an empty run")
+            let bh = __bufferHold(b) ?? fail("an empty run")
+            let at = ch.offset(co * 4)
+            shareElements(ELEMENT_COMBINE, at, at, bh.offset(bo * 4), n, COMBINE_GROUP, 0, f32(0), false)
+            __bufferRelease(bh)
+            __bufferRelease(ch)
+        }
+        return
+    }
     if WIDE and __sameType<T, f32>() {
         addIntoN<T, 16>(&c, co, b, bo, n)
         return
@@ -2872,10 +2965,57 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
     size: Int,
 ) {
     if not packs(m, k, n) {
-        gemm(a, ao, b, bo, &c, co, m, k, n)
+        gemmRows(a, ao, b, bo, &c, co, m, k, n, size)
         return
     }
     gemmStrided(a, ao, b, bo, Strides(k, 1, n, 1), &c, co, m, k, n, zero, size)
+}
+
+// `gemm` over bands of rows of `c`, as tasks when the product is long
+// enough to share (a narrow `b`, as a classifier's last layer has, is
+// not packed): each band adds its rows from `c`'s, in the same order of
+// `p` whatever the number of bands.
+fun gemmRows<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    ao: Int,
+    b: List<T>,
+    bo: Int,
+    c: inout List<T>,
+    co: Int,
+    m: Int,
+    k: Int,
+    n: Int,
+    size: Int,
+) {
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let byWork = m * n * k / PART_WORK
+    let byRows = m / 16
+    let most = if byWork < byRows { byWork } else { byRows }
+    let parts = if workers < most { workers } else { most }
+    if parts < 2 {
+        gemm(a, ao, b, bo, &c, co, m, k, n)
+        return
+    }
+    // Bands of whole blocks of 4 rows, the kernel's.
+    let per = ((m + parts - 1) / parts + 3) / 4 * 4
+    let start = owned(&c)
+    let base = unsafe { __bufferHold(c) } ?? fail("an empty product has no parts")
+    var tasks = List<Task<Unit>>()
+    var r0 = 0
+    while r0 < m {
+        let r1 = if r0 + per < m { r0 + per } else { m }
+        let first = r0
+        tasks.add(async {
+            var part = segment(start, co + first * n, co + r1 * n)
+            gemm(a, ao + first * k, b, bo, &part, 0, r1 - first, k, n)
+            unsafe { writeRun(base, co + first * n, part, 0, part.count, size) }
+        })
+        r0 = r1
+    }
+    for t in tasks {
+        await t
+    }
+    unsafe { __bufferRelease(base) }
 }
 
 // Whether a product is large enough to pack: a panel narrower than `b`
@@ -2883,17 +3023,13 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
 // columns, 8 lanes 16).
 fun packs(m: Int, k: Int, n: Int): Bool = m >= 2 * MR and k >= 8 and n >= 16 and m * n * k >= 65536
 
-// Whether a product is a few long dot products: `k` well past both `m`
-// and `n`.
-fun dots(m: Int, k: Int, n: Int): Bool = k >= 256 and k >= 4 * m and k >= 4 * n
-
 // `k` taken in runs of `DOT_RUN` (a block of rows of `a` stays in the
 // nearest cache while the columns of `b` go over it), and in groups of
 // `DOT_GROUP`, each summed from zero by a task of its own and added to
 // `c` in order: the result does not depend on how many tasks run.
 const DOT_RUN = 512
 const DOT_GROUP = 4096
-// Rows of `c` per task when `k` has one group.
+// Rows of `c` per task at least when `k` has one group.
 const DOT_ROWS = 16
 
 // `c[co + i * n + j] += a[ao + i * aRow + p] * b[bo + j * bColumn + p]`
@@ -2914,9 +3050,14 @@ fun dotProducts<T: Add + Sub + Mul + Div>(
     zero: T,
 ) {
     let groups = (k + DOT_GROUP - 1) / DOT_GROUP
-    let bands = if groups > 1 { 1 } else { (m + DOT_ROWS - 1) / DOT_ROWS }
-    let rowsPer = if bands > 1 { DOT_ROWS } else { m }
     let workers = Int(unsafe { dovy_rt_worker_count() })
+    // A few bands for each worker, of whole blocks of 4 rows (those of
+    // `dotBlock`), so that every row is summed the same way however many
+    // bands there are.
+    let even = ((m + workers * PARTS_EACH - 1) / (workers * PARTS_EACH) + 3) / 4 * 4
+    let band = if even > DOT_ROWS { even } else { DOT_ROWS }
+    let bands = if groups > 1 { 1 } else { (m + band - 1) / band }
+    let rowsPer = if bands > 1 { band } else { m }
     if workers < 2 or groups * bands < 2 or m * n * k < 2 * TASK_WORK {
         for g in 0..<groups {
             let p0 = g * DOT_GROUP
@@ -3079,24 +3220,26 @@ fun dot4x3<T: Add + Sub + Mul + Div>(
     let a3 = ao + 3 * aRow
     let b1 = bo + bColumn
     let b2 = bo + 2 * bColumn
+    // The rows and columns are whole: checked once here.
+    require(ao >= 0 and bo >= 0 and a3 + k <= a.count and b2 + k <= b.count and aRow >= 0 and bColumn >= 0, "a dot product is outside its lists")
     var p = 0
     while p + LANES <= k {
-        let y0: Simd<T, 8> = Simd.load(b, bo + p)
-        let y1: Simd<T, 8> = Simd.load(b, b1 + p)
-        let y2: Simd<T, 8> = Simd.load(b, b2 + p)
-        let x0: Simd<T, 8> = Simd.load(a, ao + p)
+        let y0: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p)) }
+        let y1: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b1.wrappingAdd(p)) }
+        let y2: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b2.wrappingAdd(p)) }
+        let x0: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p)) }
         s00 = s00 + x0 * y0
         s01 = s01 + x0 * y1
         s02 = s02 + x0 * y2
-        let x1: Simd<T, 8> = Simd.load(a, a1 + p)
+        let x1: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a1.wrappingAdd(p)) }
         s10 = s10 + x1 * y0
         s11 = s11 + x1 * y1
         s12 = s12 + x1 * y2
-        let x2: Simd<T, 8> = Simd.load(a, a2 + p)
+        let x2: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a2.wrappingAdd(p)) }
         s20 = s20 + x2 * y0
         s21 = s21 + x2 * y1
         s22 = s22 + x2 * y2
-        let x3: Simd<T, 8> = Simd.load(a, a3 + p)
+        let x3: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a3.wrappingAdd(p)) }
         s30 = s30 + x3 * y0
         s31 = s31 + x3 * y1
         s32 = s32 + x3 * y2
@@ -3127,13 +3270,15 @@ fun dot1x4<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, b: List<T>, bo: Int, b
     let b1 = bo + bColumn
     let b2 = bo + 2 * bColumn
     let b3 = bo + 3 * bColumn
+    // The row and columns are whole: checked once here.
+    require(ao >= 0 and bo >= 0 and ao + k <= a.count and b3 + k <= b.count and bColumn >= 0, "a dot product is outside its lists")
     var p = 0
     while p + LANES <= k {
-        let x: Simd<T, 8> = Simd.load(a, ao + p)
-        let y0: Simd<T, 8> = Simd.load(b, bo + p)
-        let y1: Simd<T, 8> = Simd.load(b, b1 + p)
-        let y2: Simd<T, 8> = Simd.load(b, b2 + p)
-        let y3: Simd<T, 8> = Simd.load(b, b3 + p)
+        let x: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p)) }
+        let y0: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p)) }
+        let y1: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b1.wrappingAdd(p)) }
+        let y2: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b2.wrappingAdd(p)) }
+        let y3: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b3.wrappingAdd(p)) }
         s0 = s0 + x * y0
         s1 = s1 + x * y1
         s2 = s2 + x * y2
@@ -4079,7 +4224,9 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     let byWork = stacks * each / TASK_WORK
     let most = if stacks < byWork { stacks } else { byWork }
     let parts = if workers < most { workers } else { most }
-    if dotted and (parts < 2 or each >= TASK_WORK) {
+    // Dot products share out a product by themselves only from twice
+    // `TASK_WORK` (`dotProducts`): below that, whole products are shared.
+    if dotted and (parts < 2 or each >= 2 * TASK_WORK) {
         stackDots(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, &c, 0, m, k, n, zero)
         return
     }
@@ -5171,51 +5318,42 @@ fun owned<T>(list: inout List<T>): List<T> {
 
 // `rows` rows of `n` elements, each a copy of the `n` elements of `row`
 // from `from` when it is given, zeros otherwise; an element takes `size`
-// bytes. A large one is filled by tasks at once, each its own rows, so a
-// large product does not start with one thread filling its result.
+// bytes. A large one is filled in groups of rows on the parallel loop,
+// so a large product does not start with one thread filling its result;
+// a small one, or any with one worker, is filled here.
 fun startProduct<T: Add + Sub + Mul + Div>(zero: T, rows: Int, n: Int, row: List<T>?, from: Int, size: Int): List<T> {
     let count = rows * n
-    let workers = Int(unsafe { dovy_rt_worker_count() })
-    let most = count / FILL_SHARED
-    let parts = if workers < most { workers } else { most }
-    if parts < 2 {
-        var out = repeated(zero, count)
-        if row != null {
-            for i in 0..<rows {
-                copyRun(&out, i * n, row, from, n)
-            }
+    let rowBytes = n * size
+    if count * size < 2 * FILL_GROUP or Int(unsafe { dovy_rt_worker_count() }) < 2 {
+        if row == null {
+            return repeated(zero, count)
+        }
+        // Every row is written from `row`: no fill first.
+        var out = unset(zero, count)
+        for i in 0..<rows {
+            copyRun(&out, i * n, row, from, n)
         }
         return out
     }
     var out = unset(zero, count)
-    let base = unsafe { __bufferHold(out) } ?? fail("an empty product has no parts")
-    let per = (rows + parts - 1) / parts
-    var tasks = List<Task<Unit>>()
-    var r0 = 0
-    while r0 < rows {
-        let r1 = if r0 + per < rows { r0 + per } else { rows }
-        let first = r0
-        tasks.add(async {
-            if row != null {
-                for i in first..<r1 {
-                    unsafe { writeRun(base, i * n, row, from, n, size) }
-                }
-            } else {
-                unsafe { _ = memset(base.offset(first * n * size), 0, u64((r1 - first) * n * size)) }
-            }
-        })
-        r0 = r1
+    let per = if rowBytes >= FILL_GROUP { 1 } else { FILL_GROUP / rowBytes }
+    unsafe {
+        let oh = __bufferHold(out) ?? fail("an empty product")
+        if row != null {
+            require(from >= 0 and from + n <= row.count, "a bias is short")
+            let rh = __bufferHold(row) ?? fail("an empty bias")
+            shareElements(ELEMENT_FILL, oh, rh.offset(from * size), oh, rows, per, rowBytes, f32(0), true)
+            __bufferRelease(rh)
+        } else {
+            shareElements(ELEMENT_FILL, oh, oh, oh, rows, per, rowBytes, f32(0), false)
+        }
+        __bufferRelease(oh)
     }
-    for t in tasks {
-        await t
-    }
-    unsafe { __bufferRelease(base) }
     return out
 }
 
-// The fewest elements worth filling by tasks: below this, starting them
-// costs more than one thread filling them all.
-const FILL_SHARED = 262144
+// The bytes in a group of the rows `startProduct` fills.
+const FILL_GROUP = 131072
 
 @Foreign
 unsafe fun memset(dst: Ptr<u8>?, value: i32, n: c.Size): Ptr<u8>?
