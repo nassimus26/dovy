@@ -767,3 +767,102 @@ release conformance for `ml_xor`, `json`, `script`, `http_server`,
 `tensor_matmul`, `cache`, `inject`, `time`, `fs`, `regex`. Found on the
 way: `dovy_mir`'s `every_conformance_program_is_proven` fails on main for
 `string_search` (not from this change).
+
+## 2026-12-21: a larger transformer through autodiff (baseline)
+
+New benchmark `bench/ai/large`: a decoder-only transformer written by
+hand from tensor operations inside `@Differentiable` functions (width
+512, 8 heads, 4 pre-norm blocks, feed-forward of 2048 with exact GELU,
+256 tokens, batch 8, 12.7 million parameters), trained with Adam through
+`valueAndGrad`, and the same model from the same operations in PyTorch.
+Losses match (3.52 to 3.07 against 3.56 to 3.07 in six steps).
+
+| | Step | Processor time per step | Cores busy | Peak memory | Page faults per step |
+|---|---|---|---|---|---|
+| Dovy | 1.14 to 1.17 s | 2.3 s + 0.15 s system | 2.1 | 988 MB | 111,000 |
+| Dovy, one thread | 2.1 to 2.5 s | 2.2 s | 1.0 | 981 MB | 112,000 |
+| PyTorch, 4 threads | 0.58 to 0.63 s | 2.4 s | 3.8 | 1,512 to 1,523 MB | under 14,000 |
+| PyTorch, 1 thread | 1.55 to 1.61 s | 1.5 s | 1.0 | 1,503 to 1,545 MB | under 3,000 |
+
+Dovy holds a third less memory and is twice as slow on four threads.
+Where the time goes (`perf`, all threads): matrix products 58% (level
+with MKL per core: about 125 GFLOP/s); element-wise and broadcast
+operations, exp/GELU/softmax lanes 18%; allocation and page faults 11%;
+adding into gradients 7.5%; copies 2%. The main thread has 48% of the
+samples and 65% of those are outside the parallel kernels: about 0.7 s
+of each 1.15 s step runs on one thread. Serial today: `combine` /
+`lanewise` (every `+ - * /` of two tensors and every `+=` the backward
+pass emits), `withScalar`, `zerosLike`, `accumulate`, the reductions
+(`sum`, `mean`, `sumTo`), `spread`, `contiguous`/`gathered`, `sqrt`,
+`log`, the optimizer's `adamRun`; the adjoint of softmax is emitted as
+four passes instead of the library's `softmaxBackward`.
+
+What the generated backward pass keeps alive, per block, about 130 MB:
+seven activations in the loop records (four of them only for their
+shape), the centered and normalized inputs of both norms, the softmax
+output and the scores before scaling (kept only for a gradient of the
+scale that `wrt` excludes), two `[2048, 2048]` tensors of the
+feed-forward. The gradients of the mask and scale are computed although
+`wrt = 0` asks for the parameters alone. A LayerNorm written from tensor
+operations and `ml.layerNorm` give the same code, so no difference in
+memory between them shows here.
+
+Not expressible in a `@Differentiable` function today (worked around in
+the benchmark): a `List<Int>` or `Bool` parameter, reading `.shape`, a
+top-level `const`, converting an `Int` to a float, a `let` of type `Int`
+(the generated code fails to type-check, reported at the last line of
+the file), `scaledSoftmax(causal = true)`, `valueAndStep` with a list of
+tensors. The release build takes 13 to 18 minutes: the pullback is one
+function of 600,000 lines of IR (2.5 million with the blocks inline),
+and the unused derivative for every argument is generated as well.
+
+Order of work by measured gain: the element-wise, reduction, fill and
+copy paths on the parallel loop; adjoints assigned on their first
+contribution instead of zeros then add; large freed blocks kept (next
+entry); only what `wrt` asks computed and kept; fused adjoints for
+softmax and LayerNorm; the size of the generated pullback.
+
+## 2026-12-21: large freed blocks kept in proportion to the program
+
+The allocator kept freed blocks of 64 KiB to 2 MiB, 8 MiB in all: right
+for the small models, nothing for a model whose activations are 4 to 17
+MiB. It now follows the most memory the program held in big blocks: the
+budget is an eighth of that peak (8 MiB at least), blocks up to an
+eighth of the budget are kept as before, and blocks of 8 MiB and more
+up to a quarter of the budget. Blocks between 2 and 8 MiB of a small
+program are still returned (keeping them raised the image classifier
+from 156 to 167-193 MB).
+
+| `bench/ai/large`, 6 steps | Page faults | System time | Peak memory |
+|---|---|---|---|
+| before | 826,000 | 1.3 to 1.6 s | 985 MB |
+| after | 282,000 | 0.54 to 0.70 s | 985 MB |
+
+Small models unchanged: language model 38-39 MB, image classifier
+152-153 MB, perceptron 59 MB, same fault counts.
+
+## 2026-12-21: loop pullbacks without zeros, list gradients without sums
+
+The generated backward pass treated a loop's body worse than the
+function's own level: every value of an iteration was kept in a list,
+its adjoint started as `zerosLike()` and each contribution made a new
+tensor (`d += g`), and the gradient of a `List<Tensor>` parameter was
+a list of zeros added to (`d[i] = d[i] + g`). In a stack of layers
+written as a `for` that is everything. Now, in both compilers:
+
+- an adjoint inside a loop starts at its first contribution and later
+  ones add in place (`accumulate`);
+- a value the backward pass reads only for its shape has its shape kept
+  per iteration, and a value it never reads is not kept;
+- the adjoint of a list starts as `zerosView()` (no storage) and takes
+  each first gradient as it is (`accumulated`).
+
+`bench/ai/large`, alternated on a quiet machine: step 1.07-1.13 s to
+0.95-1.03 s, peak memory 985 to 914 MB, page faults 282,000 to 252,000,
+loss identical to the last digit (3.0666869). Checks: `dovy_hir` unit
+tests 29 passed, dev conformance `autodiff,ml_,learn,tensor` passed.
+The self-hosted comparison of written members passes for every autodiff
+program; it reports one difference in `quote_methods`, which has no
+`@Differentiable` function (not from this change). The `incremental`
+test of `dovy_hir` ran 17 minutes without ending and was stopped; it
+exercises parsing and checking, not this code.

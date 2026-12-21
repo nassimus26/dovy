@@ -1114,6 +1114,21 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // Zeros of the same shape and element type.
     pub fun zerosLike(): Tensor<T> = Tensor(repeated(kind.zero, count), dims, rowMajor(dims), 0, kind)
 
+    // Zeros of the same shape as a view of one element, so nothing is
+    // stored: what the adjoint of each tensor of a list starts from
+    // (27.8).
+    pub fun zerosView(): Tensor<T> =
+        if count < 2 { zerosLike() } else { Tensor([kind.zero], dims, repeated(0, dims.count), 0, kind) }
+
+    // `self + other`, which is `other` itself when this tensor is the
+    // `zerosView()` of its shape: a first gradient is taken as it is.
+    pub fun accumulated(other: Tensor<T>): Tensor<T> {
+        if data.count == 1 and count > 1 and dims == other.dims and not (data[0] > kind.zero) and not (data[0] < kind.zero) {
+            return other
+        }
+        return self + other
+    }
+
     // Zeros of the same shape with a one at flat position `i`: the seed
     // that picks one output for `jacobian`.
     pub fun basis(i: Int): Tensor<T> {

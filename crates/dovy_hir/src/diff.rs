@@ -458,7 +458,7 @@ impl Writer<'_> {
 
     fn zero(&self, v: &str, tensor: bool) -> String {
         if self.lists.contains(v) {
-            format!("var {} = {v}.map {{ it.zerosLike() }}", Self::adj(v))
+            format!("var {} = {v}.map {{ it.zerosView() }}", Self::adj(v))
         } else if self.meshes.contains(v) {
             format!("var {} = {v}.zerosLike().must()", Self::adj(v))
         } else if tensor {
@@ -1071,6 +1071,60 @@ impl Writer<'_> {
         if let Some(j) = outer_jumps {
             self.jumps = j;
         }
+        // The pullback's loop body: each iteration's adjoints start at
+        // their first contribution where they can, later ones are added
+        // in place, and a value read back only for its shape, or not at
+        // all, is not kept (27.8).
+        let mut frame = frame;
+        let mut body_forward = body_forward;
+        let mut steps: Vec<String> = Vec::new();
+        for (n, (v, _)) in slots.iter().enumerate() {
+            if finals[n].var {
+                let d = Self::adj(finals[n].text());
+                if finals[n].mesh.is_some() {
+                    steps.push(format!("{d} = {d}.add({}).must()", Self::adj(v)));
+                } else {
+                    steps.push(format!("{d} += {}", Self::adj(v)));
+                }
+            }
+        }
+        steps.extend(body_backward.into_iter().rev());
+        let adjoints: Vec<(String, bool)> =
+            frame.values.iter().filter_map(|(name, a)| a.map(|t| (name.clone(), t))).collect();
+        let started = self.first_writes(&adjoints, &mut steps);
+        self.in_place_sums(&adjoints, &mut steps);
+        let mut reads = Vec::new();
+        for (name, adjoint) in std::mem::take(&mut frame.values) {
+            let list = format!("__l{}", name.trim_start_matches("__"));
+            let zero = adjoint.filter(|_| !started.contains(&name));
+            let kept = format!("{list}.add({name})");
+            let line = body_forward.iter().position(|l| *l == kept);
+            let slot = frame.lists.iter().position(|(l, _)| *l == list).filter(|at| *at > 0);
+            let shape = format!("{name}.shape");
+            let named: usize = steps.iter().map(|l| count_words(l, &name)).sum();
+            let shapes: usize = steps.iter().map(|l| count_words(l, &shape)).sum();
+            match (zero, line, slot) {
+                (None, Some(line), Some(slot)) if named == 0 => {
+                    body_forward.remove(line);
+                    frame.lists.remove(slot);
+                }
+                (None, Some(line), Some(slot)) if named == shapes && adjoint == Some(true) => {
+                    let s = format!("__shape{}", name.trim_start_matches("__"));
+                    for l in steps.iter_mut() {
+                        *l = l.replace(&shape, &s);
+                    }
+                    body_forward[line] = format!("{list}.add({shape})");
+                    frame.lists[slot].1 = "List<Int>".into();
+                    reads.push(format!("let {s} = {list}[{}]", format_args!("__j{k}")));
+                }
+                _ => {
+                    reads.push(format!("let {name} = {list}[{}]", format_args!("__j{k}")));
+                    if let Some(t) = zero {
+                        reads.push(self.zero(&name, t));
+                    }
+                }
+            }
+        }
         // The forward loop.
         for (n, (v, _)) in slots.iter().enumerate() {
             self.forward.push(format!("var {v} = {}", inits[n].text()));
@@ -1100,23 +1154,8 @@ impl Writer<'_> {
             if let Some(i) = &index {
                 back.push(format!("let {i} = __li{k}[{j}]"));
             }
-            for (name, adjoint) in &frame.values {
-                back.push(format!("let {name} = __l{}[{j}]", name.trim_start_matches("__")));
-                if let Some(t) = adjoint {
-                    back.push(self.zero(name, *t));
-                }
-            }
-            for (n, (v, _)) in slots.iter().enumerate() {
-                if finals[n].var {
-                    let d = Self::adj(finals[n].text());
-                    if finals[n].mesh.is_some() {
-                        back.push(format!("{d} = {d}.add({}).must()", Self::adj(v)));
-                    } else {
-                        back.push(format!("{d} += {}", Self::adj(v)));
-                    }
-                }
-            }
-            back.extend(body_backward.into_iter().rev());
+            back.extend(reads);
+            back.extend(steps);
             for (v, snap) in &slots {
                 back.push(format!("{} = {}", Self::adj(v), Self::adj(snap)));
             }
@@ -1271,7 +1310,7 @@ impl Writer<'_> {
             self.next += 1;
             let (g, k) = (format!("__lg{}", self.next), format!("__lk{}", self.next));
             self.backward.push(format!(
-                "let {g} = {amount}\nfor {k} in 0..<{g}.count {{\n{d}[{k}] = {d}[{k}] + {g}[{k}]\n}}"
+                "let {g} = {amount}\nfor {k} in 0..<{g}.count {{\n{d}[{k}] = {d}[{k}].accumulated({g}[{k}])\n}}"
             ));
         } else if of.var && of.mesh.is_some() {
             let d = Self::adj(&of.text);
@@ -1390,7 +1429,7 @@ impl Writer<'_> {
     fn element(&mut self, list: &Operand, i: &str, at: TextRange) -> Result<Operand, Fail> {
         let r = self.temp(format!("{}[{i}]", list.text()), true, at)?;
         let (d, dr) = (Self::adj(list.text()), Self::adj(r.text()));
-        self.backward.push(format!("{d}[{i}] = {d}[{i}] + {dr}"));
+        self.backward.push(format!("{d}[{i}] = {d}[{i}].accumulated({dr})"));
         Ok(r)
     }
 
@@ -2864,6 +2903,17 @@ fn assigned(step: &str) -> Option<(String, &str)> {
 /// Whether `text` names `name` as a whole identifier.
 fn mentions(text: &str, name: &str) -> bool {
     word_at(text, name).is_some()
+}
+
+/// How many times `text` names `name` as a whole identifier.
+fn count_words(text: &str, name: &str) -> usize {
+    let mut n = 0;
+    let mut from = 0;
+    while let Some(at) = word_at(&text[from..], name) {
+        n += 1;
+        from += at + name.len();
+    }
+    n
 }
 
 /// The first place `text` names `name` as a whole identifier.
