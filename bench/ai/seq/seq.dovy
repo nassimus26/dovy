@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A sequence-to-sequence model on random tokens: a GRU reads a prompt of
+// 160 tokens, four transformer decoder blocks (width 104, 4 heads) read
+// 96 target tokens and attend to the GRU's states, and a linear layer
+// gives 700 classes. Batch 24, cross-entropy, Adam, as seq.py. Prints
+// the median step time and the last loss.
+
+import tensor.{Tensor, tensor}
+import ml.{Layer, Parameter, Embedding, GRU, TransformerDecoderLayer, Linear, Adam, crossEntropy}
+import os
+import time.{Instant}
+
+const SIZE = 104
+const CLASSES = 700
+
+fun median(xs: List<f64>): f64 {
+    let s = xs.sortedBy { it }
+    return s[s.count / 2]
+}
+
+// `rows * steps` tokens below CLASSES, from a fixed sequence.
+fun tokens(rows: Int, steps: Int, seed: Int): List<Int> {
+    var out: List<Int> = []
+    var state = seed
+    for _ in 0..<rows * steps {
+        state = (state * 1103515245 + 12345) % 2147483648
+        out.add(state / 65536 % CLASSES)
+    }
+    return out
+}
+
+fun main() {
+    let steps = (os.env("AI_STEPS") ?? "6").toInt() ?? 6
+    let batch = (os.env("AI_BATCH") ?? "24").toInt() ?? 24
+    let prompt = (os.env("AI_PROMPT") ?? "160").toInt() ?? 160
+    let length = (os.env("AI_LENGTH") ?? "96").toInt() ?? 96
+    let source = tensor(tokens(batch, prompt, 1).map { f32(it) }, [batch, prompt])
+    let target = tensor(tokens(batch, length, 2).map { f32(it) }, [batch, length])
+    let labels = tokens(batch, length, 3)
+    let sourceEmbedding = Embedding(CLASSES, SIZE, seed = 1)
+    let targetEmbedding = Embedding(CLASSES, SIZE, seed = 2)
+    let encoder = GRU(SIZE, SIZE, seed = 3)
+    let blocks = List.generate(4) { TransformerDecoderLayer(SIZE, 4, feedforward = 4 * SIZE, dropout = f32(0), seed = 10 + it) }
+    let head = Linear(SIZE, CLASSES, seed = 20)
+    var parameters: List<Parameter> = []
+    parameters.addAll(sourceEmbedding.parameters())
+    parameters.addAll(targetEmbedding.parameters())
+    parameters.addAll(encoder.parameters())
+    for b in blocks {
+        parameters.addAll(b.parameters())
+    }
+    parameters.addAll(head.parameters())
+    let optimizer = Adam(parameters, rate = f32(0.001))
+    var times: List<f64> = []
+    var loss = f32(0)
+    for step in 0..<steps {
+        let started = Instant.now()
+        let (se, seBack) = sourceEmbedding.apply(source)
+        let (memory, _, encoderBack) = encoder.runApply(se)
+        let (te, teBack) = targetEmbedding.apply(target)
+        var x = te
+        var backs: List<(Tensor<f32>) -> (Tensor<f32>, Tensor<f32>)> = []
+        for b in blocks {
+            let (y, back) = b.decodeApply(x, memory)
+            x = y
+            backs.add(back)
+        }
+        let (logits, headBack) = head.apply(x.reshaped([batch * length, SIZE]))
+        let l = crossEntropy(logits, labels)
+        var d = headBack(l.grad).reshaped([batch, length, SIZE])
+        var dMemories: List<Tensor<f32>> = []
+        for back in backs.reversed() {
+            let (dx, dm) = back(d)
+            d = dx
+            dMemories.add(dm)
+        }
+        var dMemory = dMemories[0]
+        for i in 1..<dMemories.count {
+            dMemory = dMemory + dMemories[i]
+        }
+        _ = teBack(d)
+        _ = seBack(encoderBack(dMemory, null).0)
+        optimizer.step()
+        times.add(started.elapsed().toSeconds() * 1000.0)
+        loss = l.value
+    }
+    print("step_ms ${median(times.drop(1))}")
+    print("loss ${loss}")
+}

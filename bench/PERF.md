@@ -1050,3 +1050,59 @@ bad_certificate".
 peer still sends until the peer closes (64 reads or one second at most), and
 only then closes. 80 runs of 80 pass under load (40 on four carriers, 40 on
 one); the network conformance programs pass.
+
+## 21 December, night: a report of "4 to 5 times slower", two new benchmarks
+
+The lane porting a multi-task model reported Dovy 4 to 5 times slower than
+PyTorch per update (30 s against 7.6 s, 70 s against 14.6 s; 2.2 to 2.5
+times less memory). Its compiler was from 21 December 01:27, before the
+day's changes, built without `--cpu native` (no 16-lane or shared-loop
+paths), threads at defaults (2.4 of 4 cores busy). Two benchmarks now hold
+that model's shapes, on random data:
+
+- `bench/ai/seq`: a GRU over a prompt of 160 tokens, four transformer
+  decoder blocks (width 104, 4 heads) over 96 tokens attending to the
+  GRU's states, 700 classes, batch 24.
+- `bench/ai/image`: 3x3 convolutions, group normalization, SiLU, a strided
+  convolution and a transposed one, batch 8 of 3x64x64, width 32.
+
+Measured while other builds were running (to be redone on a quiet machine):
+
+| ms a step, one thread | Dovy | PyTorch |
+|---|---|---|
+| seq | 366 | 293 |
+| image, before | 194 to 257 | 82 to 97 |
+| image, after | 120 to 137 | |
+
+`seq` on four threads: 194 ms. Its profile on one thread: the product's
+tile 40%, softmax 8%, packing 7%: nothing but the products stands out, so
+the 4 to 5 times is not in the layers on today's compiler.
+
+**Group normalization and SiLU in one pass.** `GroupNorm` was fifteen
+whole-tensor operations forward and twelve backward, `SiLU` five and nine
+(two `tanh`); together a third of the image model's step (`spreadAt` 12%,
+`combineAt` 9%, lanes 5%). `GroupNorm` now goes through layer
+normalization's row kernels (`layerNormRows`, `layerNormBackRows`), which
+take `period` sets of weights (row `r` uses set `r % period`: the groups)
+and, backward, sum the weight's and the bias's gradients per run of
+`positions` elements (a channel). `SiLU` is two lane functions
+(`Tensor.silu`, `siluBackward`). Same loss on the image model (1.035351
+after 12 steps, and now the same on one and four threads; before, 1.0353512
+on four). Gradients checked against central differences in
+`ml_layers_more` (rows of whole vectors, one group, one group per channel).
+
+**Called functions skip the gradients `wrt` excludes.** In a `wrt`
+variant, a call to a `@Differentiable` function of the same file whose
+pullback is read for only some gradients calls that function's own variant
+(`g__vjp_<positions>`), and lines of a loop's or a branch's pullback that
+only feed an adjoint nobody reads are dropped. On the larger transformer
+the loss's variant calls `selfAttention__vjp_0_1_2_3_4`: the gradients of
+the mask and of the scale are no longer computed or summed. Peak memory
+882 MB to 821 MB, the same loss (3.0666866). Functions imported from
+another file are not narrowed (the import mapping knows only the exact
+`__vjp` names). New conformance program `autodiff_wrt_calls`.
+
+Tests: `dovy_hir --lib` 30 passed; the self-hosted compiler writes the
+same text; dev conformance `autodiff,ml_,learn,tensor` passed; release
+`autodiff,ml_norm,ml_transformer,ml_attention,ml_layers` passed. No
+expected output re-recorded (four lines added to `ml_layers_more`).
