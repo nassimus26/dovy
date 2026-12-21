@@ -634,3 +634,40 @@ unchanged.
 Tests: dev conformance `tensor`, `ml_`, `autodiff`, `simd`, `learn`,
 `parallel_loop`; release `ml_norm`, `ml_transformer`, `ml_xor`,
 `ml_conv`, `tensor_matmul`, `ml_attention`.
+
+## 2026-12-21: library packages compiled on demand (build time)
+
+Measured first: a release build of the transformer of the AI suite took
+about two minutes (229 s of processor time on four cores), a debug build
+4.8 s. The program was 102 MB of LLVM IR in 3,963 functions: every
+function of every imported package was compiled, used or not (the
+recurrent, convolution and normalization layers, JSON, time zones), and
+with them every kernel they instantiate. Only the prelude was compiled
+on demand.
+
+Now the standard library's packages are too, in both compilers: a
+function of a `std.` package is lowered when something reaches it. The
+program's own packages and its dependencies are still lowered whole,
+since their functions may be found by name (a script's host).
+
+| Release build | Processor time before | after | Wall time after (loaded machine) | Binary before | after |
+|---|---|---|---|---|---|
+| Transformer | 229 s | 103 s | 52 s | 13.0 MB | 8.4 MB |
+| Perceptron | not measured | 89 s | 45 s | 13.0 MB | 7.8 MB |
+
+Same loss, same step time. What is left of the build is mostly the
+product kernels: 45 MB of the IR was `tile`, `tileA` and `packRows`
+instantiated for every element type, lane count and row count, chosen by
+run-time tests of the element size and by a build constant, and the
+`f64` kernels are named by the parallel loop's non-generic part function.
+Skipping a branch whose condition the compiler knows (`__sameType`, a
+`const`) was tried in the Rust compiler and worked, but it changes
+function bodies that the verifier and the self-hosted compiler check, so
+it is left for a change made in both at once, together with choosing the
+kernels by type in `std/tensor`.
+
+Tests: the whole dev conformance suite (544 programs), `selfhost_lower`,
+release conformance for `ml_xor`, `json`, `script`, `http_server`,
+`tensor_matmul`, `cache`, `inject`, `time`, `fs`, `regex`. Found on the
+way: `dovy_mir`'s `every_conformance_program_is_proven` fails on main for
+`string_search` (not from this change).
