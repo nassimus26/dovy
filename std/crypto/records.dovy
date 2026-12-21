@@ -1,0 +1,128 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Encryption of records by the programs that write and read them: what
+// a message broker, a log or a cache stores is ciphertext, and only the
+// holders of the key read it. A Kafka broker encrypts connections (TLS)
+// and nothing else, so a record that must stay secret from the broker,
+// its disks and its backups is sealed before it is sent and opened
+// after it is received.
+//
+// Each record is sealed under a key of its own, derived with HKDF from
+// the cipher's key and a random 16-byte salt, so one key serves any
+// number of records. A sealed record is:
+//
+//     0xD1, the algorithm (1 AES-256-GCM, 2 ChaCha20-Poly1305),
+//     the key id's length and the key id, the salt (16 bytes),
+//     the ciphertext with its tag (16 bytes)
+//
+// 35 bytes and the key id more than the plaintext. Everything before the
+// ciphertext is authenticated with it, and so is the caller's `context`
+// (a topic's name, say), which is not stored: a record moved to another
+// context does not open.
+//
+// Keys are named, so they can be rotated: `rotatedTo` seals under a new
+// key and still opens what the earlier ones sealed.
+
+import crypto.{Aead, AeadKey, CryptoError, CryptoErrorKind, hkdfExtract, hkdfExpand, random}
+
+const RECORD_MAGIC: Int = 0xD1
+const RECORD_SALT: Int = 16
+
+pub value RecordCipher(@Hidden internal keys: Map<String, Bytes>, pub current: String, pub algorithm: Aead) {
+    // A cipher that seals under `key`, 32 bytes from `crypto.random(32)`
+    // or a key service, named `id` (at most 255 bytes).
+    pub static fun of(id: String, key: Bytes, algorithm: Aead = Aead.Aes256Gcm): Result<RecordCipher, CryptoError> {
+        checkKey(id, key, algorithm)?
+        return Ok(RecordCipher([id: key], id, algorithm))
+    }
+
+    // This cipher, also opening what `key` sealed.
+    pub fun withKey(id: String, key: Bytes): Result<RecordCipher, CryptoError> {
+        checkKey(id, key, algorithm)?
+        var all = keys
+        all.set(id, key)
+        return Ok(RecordCipher(all, current, algorithm))
+    }
+
+    // This cipher sealing under a new key, and still opening what the
+    // earlier keys sealed.
+    pub fun rotatedTo(id: String, key: Bytes): Result<RecordCipher, CryptoError> {
+        checkKey(id, key, algorithm)?
+        var all = keys
+        all.set(id, key)
+        return Ok(RecordCipher(all, id, algorithm))
+    }
+
+    // `plaintext` sealed under the current key.
+    pub fun seal(plaintext: Bytes, context: Bytes = Bytes.empty()): Bytes {
+        let out = ByteBuffer()
+        out.add(u8(RECORD_MAGIC))
+        out.add(u8(algorithmCode(algorithm)))
+        let id = current.bytes()
+        out.add(u8(id.count))
+        out.addBytes(id)
+        let salt = random(RECORD_SALT)
+        out.addBytes(salt)
+        let header = out.toBytes()
+        let master = keys[current] ?? fail("a record cipher without its current key")
+        let key = recordKey(master, salt, algorithm) ?? fail("a record key could not be derived")
+        out.addBytes(key.sealWith(Bytes.zeros(algorithm.nonceLength), plaintext, header.add(context)))
+        return out.toBytes()
+    }
+
+    // The plaintext of a sealed record, if this cipher has its key and
+    // the record and `context` are those that were sealed.
+    pub fun open(sealed: Bytes, context: Bytes = Bytes.empty()): Result<Bytes, CryptoError> {
+        let id = RecordCipher.keyId(sealed) ?? return Err(CryptoError(CryptoErrorKind.Invalid, "not a sealed record"))
+        let start = 3 + id.byteCount + RECORD_SALT
+        let used = match Int(sealed[1]) {
+            1 -> Aead.Aes256Gcm
+            2 -> Aead.ChaCha20Poly1305
+            else -> return Err(CryptoError(CryptoErrorKind.Unsupported, "the algorithm ${sealed[1]} of a sealed record"))
+        }
+        let master = keys[id] ?? return Err(CryptoError(CryptoErrorKind.Invalid, "no key `$id` to open the record"))
+        let salt = sealed.slice(start - RECORD_SALT, start)
+        let key = recordKey(master, salt, used) ?? return Err(CryptoError(CryptoErrorKind.Invalid, "a record key could not be derived"))
+        return key.open(Bytes.zeros(used.nonceLength), sealed.slice(start, sealed.count), sealed.slice(0, start).add(context))
+    }
+
+    // The id of the key a sealed record names, or null if `sealed` is
+    // not one: which key to fetch, or whether a record is sealed at all.
+    pub static fun keyId(sealed: Bytes): String? {
+        if sealed.count < 3 or Int(sealed[0]) != RECORD_MAGIC {
+            return null
+        }
+        let n = Int(sealed[2])
+        if sealed.count < 3 + n + RECORD_SALT + 16 {
+            return null
+        }
+        return sealed.slice(3, 3 + n).decodeUtf8()
+    }
+}
+
+fun algorithmCode(algorithm: Aead): Int = match algorithm {
+    Aead.Aes256Gcm -> 1
+    Aead.ChaCha20Poly1305 -> 2
+    Aead.Aes128Gcm -> 0
+}
+
+fun checkKey(id: String, key: Bytes, algorithm: Aead): Result<Unit, CryptoError> {
+    if algorithmCode(algorithm) == 0 {
+        return Err(CryptoError(CryptoErrorKind.Unsupported, "records are sealed with AES-256-GCM or ChaCha20-Poly1305"))
+    }
+    if key.count != 32 {
+        return Err(CryptoError(CryptoErrorKind.Invalid, "a record key of ${key.count} bytes; it must be 32"))
+    }
+    if id.byteCount > 255 {
+        return Err(CryptoError(CryptoErrorKind.Invalid, "a key id of ${id.byteCount} bytes; at most 255"))
+    }
+    return Ok(())
+}
+
+// The key of one record: HKDF of the cipher's key with the record's salt.
+fun recordKey(master: Bytes, salt: Bytes, algorithm: Aead): AeadKey? {
+    let prk = hkdfExtract(salt, master)
+    let bytes = hkdfExpand(prk, "dovy record v1".bytes(), 32).ok() ?? return null
+    return AeadKey.from(algorithm, bytes).ok()
+}
