@@ -2933,6 +2933,10 @@ const TASK_WORK = 1048576
 // bytes: it stays in the second cache, from which a panel's rows come
 // fast enough, and packing it would cost more than it saves.
 const DIRECT_B = 262144
+// Rows of `a` too few to pay for packing such a `b`, and the bytes of a
+// `b` that stays in the first cache, never packed.
+const DIRECT_ROWS = 256
+const DIRECT_L1 = 32768
 // A `c` of at least this many bytes is out of the caches: each tile
 // fetches the next one's rows ahead.
 const FETCH_C = 1048576
@@ -2963,43 +2967,43 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
     size: Int,
     parts: Int,
 ) {
-    // A vector is one register: 16 `f32` or 8 `f64` with 32 registers
-    // (a tile of 12 rows by two vectors), 8 `f32` or 4 `f64` with 16 (6
-    // rows). A `c` one vector wide or less takes tiles of twice the rows.
+    // A tile is 12 rows of two registers (16 `f32` or 8 `f64` each) with
+    // 32 registers, 6 rows with 16; a `c` one register wide or less takes
+    // tiles of one register and twice the rows.
     unsafe {
         if WIDE {
             if size == 4 {
                 if n <= 16 {
-                    gemmBlocks<T, 16, 24, 1>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                    gemmBlocks<T, 16, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
                 } else {
-                    gemmBlocks<T, 16, 12, 2>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                    gemmBlocks<T, 32, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
                 }
             } else if n <= 8 {
-                gemmBlocks<T, 8, 24, 1>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 8, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
             } else {
-                gemmBlocks<T, 8, 12, 2>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 16, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
             }
         } else if size == 4 {
             if n <= 8 {
-                gemmBlocks<T, 8, 12, 1>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 8, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
             } else {
-                gemmBlocks<T, 8, 6, 2>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 16, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
             }
         } else if n <= 4 {
-            gemmBlocks<T, 4, 12, 1>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+            gemmBlocks<T, 4, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
         } else {
-            gemmBlocks<T, 4, 6, 2>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+            gemmBlocks<T, 8, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
         }
     }
 }
 
-// `gemmAt` with tiles of `R` rows by `W` vectors of `N` lanes. `b` is
-// read where it is when it is small and its rows are runs; otherwise it
-// is packed into panels of `W * N` columns, zeros past its last column,
+// `gemmAt` with tiles of `R` rows by `N` lanes. `b` is read where it
+// is when it is small and its rows are runs; otherwise it is packed
+// into panels of `N` columns, zeros past its last column,
 // once for all the tasks, which share the product out by rows; when `c`
 // has too few rows for that, by columns, each task packing its own
 // panels.
-unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
+unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     a: List<T>,
     ao: Int,
     b: List<T>,
@@ -3015,41 +3019,47 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
     size: Int,
     parts: Int,
 ) {
-    let nr = W * N
+    let nr = N
     let panels = (n + nr - 1) / nr
     let tiles = (m + R - 1) / R
     let fetch = m * ldc * size >= FETCH_C
-    let direct = s.bColumn == 1 and k * n * size <= DIRECT_B and bo + (k - 1) * s.bRow + panels * nr <= b.count
+    let bytes = k * n * size
+    // Packing pays when its cost is shared by many rows, or when `b` is
+    // too large for the caches.
+    let direct = s.bColumn == 1 and s.bRow >= 0 and bo >= 0 and (bytes <= DIRECT_L1 or (bytes <= DIRECT_B and m <= DIRECT_ROWS)) and bo + (k - 1) * s.bRow + panels * nr <= b.count
     let byWork = m * n * k / TASK_WORK
     let most = if parts < byWork { parts } else { byWork }
     let byRows = tiles >= 2 * most or panels < 2
     let shared = if byRows { (if most < tiles { most } else { tiles }) } else { (if most < panels { most } else { panels }) }
+    let held = unsafe { __bufferHold(b) } ?? fail("an empty operand")
+    let bAt = unsafe { held.offset(bo * size) }
     if shared < 2 {
         unsafe {
             if direct {
-                blocks<T, N, R, W>(a, ao, s.aRow, s.aColumn, b, bo, s.bRow, false, 0, 0, m, 0, panels, c, ldc, n, k, load, fetch, zero, size)
+                blocks<T, N, R>(a, ao, s.aRow, s.aColumn, bAt, s.bRow, false, 0, 0, m, 0, panels, c, ldc, n, k, load, fetch, zero, size)
             } else {
-                let packed = unset(zero, k * panels * nr + 64 / size)
-                let po = alignedStart(packed, size)
-                let dst = __bufferHold(packed) ?? fail("an empty panel")
-                packPanels<T, N, W>(b, bo, s.bRow, s.bColumn, k, n, 0, panels, 0, panels, dst.offset(po * size), zero, size)
-                blocks<T, N, R, W>(a, ao, s.aRow, s.aColumn, packed, po, nr, true, 0, 0, m, 0, panels, c, ldc, n, k, load, fetch, zero, size)
-                __bufferRelease(dst)
+                let buffer = PACKS.take(k * panels * nr * size + 64) ?? unset(u8(0), k * panels * nr * size + 64)
+                let base = __bufferHold(buffer) ?? fail("an empty panel")
+                let at = base.offset((64 - base.address % 64) % 64)
+                packPanels<T, N>(b, bo, s.bRow, s.bColumn, k, n, 0, panels, 0, panels, at, zero, size)
+                blocks<T, N, R>(a, ao, s.aRow, s.aColumn, at, nr, true, 0, 0, m, 0, panels, c, ldc, n, k, load, fetch, zero, size)
+                __bufferRelease(base)
+                PACKS.give(buffer)
             }
+            __bufferRelease(held)
         }
         return
     }
     var tasks = List<Task<Unit>>()
     if byRows {
         // Rows in whole tiles, as evenly as they go, all reading one `b`.
-        let packed = if direct { b } else { unset(zero, k * panels * nr + 64 / size) }
-        let po = if direct { bo } else { alignedStart(packed, size) }
-        let dst = unsafe { __bufferHold(packed) } ?? fail("an empty panel")
+        let buffer = if direct { [u8(0)] } else { PACKS.take(k * panels * nr * size + 64) ?? unset(u8(0), k * panels * nr * size + 64) }
+        let base = unsafe { __bufferHold(buffer) } ?? fail("an empty panel")
+        let at = if direct { bAt } else { unsafe { base.offset((64 - base.address % 64) % 64) } }
         if not direct {
             let packers = if k * n >= PACK_SHARED { (if shared < panels { shared } else { panels }) } else { 1 }
-            let at = unsafe { dst.offset(po * size) }
             if packers < 2 {
-                unsafe { packPanels<T, N, W>(b, bo, s.bRow, s.bColumn, k, n, 0, panels, 0, panels, at, zero, size) }
+                unsafe { packPanels<T, N>(b, bo, s.bRow, s.bColumn, k, n, 0, panels, 0, panels, at, zero, size) }
             } else {
                 let per = (panels + packers - 1) / packers
                 var j0 = 0
@@ -3057,7 +3067,7 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
                     let j1 = if j0 + per < panels { j0 + per } else { panels }
                     let first = j0
                     tasks.add(async {
-                        unsafe { packPanels<T, N, W>(b, bo, s.bRow, s.bColumn, k, n, 0, panels, first, j1, at, zero, size) }
+                        unsafe { packPanels<T, N>(b, bo, s.bRow, s.bColumn, k, n, 0, panels, first, j1, at, zero, size) }
                     })
                     j0 = j1
                 }
@@ -3074,14 +3084,20 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
             let i1 = if i0 + per < m { i0 + per } else { m }
             let first = i0
             tasks.add(async {
-                unsafe { blocks<T, N, R, W>(a, ao, s.aRow, s.aColumn, packed, po, brs, not direct, 0, first, i1, 0, panels, c, ldc, n, k, load, fetch, zero, size) }
+                unsafe { blocks<T, N, R>(a, ao, s.aRow, s.aColumn, at, brs, not direct, 0, first, i1, 0, panels, c, ldc, n, k, load, fetch, zero, size) }
             })
             i0 = i1
         }
         for t in tasks {
             await t
         }
-        unsafe { __bufferRelease(dst) }
+        unsafe {
+            __bufferRelease(base)
+            __bufferRelease(held)
+        }
+        if not direct {
+            PACKS.give(buffer)
+        }
         return
     }
     // Columns in whole panels, each task packing its own.
@@ -3093,14 +3109,16 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
         tasks.add(async {
             unsafe {
                 if direct {
-                    blocks<T, N, R, W>(a, ao, s.aRow, s.aColumn, b, bo, s.bRow, false, 0, 0, m, first, j1, c, ldc, n, k, load, fetch, zero, size)
+                    blocks<T, N, R>(a, ao, s.aRow, s.aColumn, bAt, s.bRow, false, 0, 0, m, first, j1, c, ldc, n, k, load, fetch, zero, size)
                 } else {
-                    let packed = unset(zero, k * (j1 - first) * nr + 64 / size)
-                    let po = alignedStart(packed, size)
-                    let dst = __bufferHold(packed) ?? fail("an empty panel")
-                    packPanels<T, N, W>(b, bo, s.bRow, s.bColumn, k, n, first, j1, first, j1, dst.offset(po * size), zero, size)
-                    blocks<T, N, R, W>(a, ao, s.aRow, s.aColumn, packed, po, nr, true, first, 0, m, first, j1, c, ldc, n, k, load, fetch, zero, size)
-                    __bufferRelease(dst)
+                    let need = k * (j1 - first) * nr * size + 64
+                    let buffer = PACKS.take(need) ?? unset(u8(0), need)
+                    let base = __bufferHold(buffer) ?? fail("an empty panel")
+                    let at = base.offset((64 - base.address % 64) % 64)
+                    packPanels<T, N>(b, bo, s.bRow, s.bColumn, k, n, first, j1, first, j1, at, zero, size)
+                    blocks<T, N, R>(a, ao, s.aRow, s.aColumn, at, nr, true, first, 0, m, first, j1, c, ldc, n, k, load, fetch, zero, size)
+                    __bufferRelease(base)
+                    PACKS.give(buffer)
                 }
             }
         })
@@ -3109,25 +3127,50 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
     for t in tasks {
         await t
     }
+    unsafe { __bufferRelease(held) }
 }
 
-// The offset in `list` of its first element on a 64-byte boundary, where
-// a vector load never straddles two cache lines.
-fun alignedStart<T>(list: List<T>, size: Int): Int {
-    unsafe {
-        let p = __bufferHold(list) ?? fail("an empty buffer")
-        let at = p.address
-        __bufferRelease(p)
-        return ((64 - at % 64) % 64) / size
+// Buffers for packed operands, kept between products: a large buffer
+// allocated anew for each product would come from the system each time
+// and be faulted in page by page.
+shared class PackBuffers() {
+    var kept: List<List<u8>> = []
+
+    // A kept buffer of at least `bytes` bytes, or null.
+    internal fun take(bytes: Int): List<u8>? {
+        var i = 0
+        while i < kept.count {
+            if kept[i].count >= bytes {
+                let found = kept[i]
+                kept[i] = kept[kept.count - 1]
+                _ = kept.removeLast()
+                return found
+            }
+            i += 1
+        }
+        return null
+    }
+
+    // `buffer`, kept for later products unless enough are kept or it is
+    // larger than is worth keeping.
+    internal fun give(buffer: List<u8>) {
+        if kept.count < PACKS_KEPT and buffer.count <= PACK_KEPT_BYTES {
+            kept.add(buffer)
+        }
     }
 }
 
+lazy let PACKS: PackBuffers = PackBuffers()
+// Buffers kept at most, and the largest kept.
+const PACKS_KEPT = 16
+const PACK_KEPT_BYTES = 67108864
+
 // Panels `j0..<j1` of `b` (`k` by `n` from `bo`, rows `brs` and columns
 // `bcs` apart) packed at `dst`, laid out for the panels `jb..<je`: the
-// block of `k` from `pk` (`kn` rows) at element `pk * (je - jb) * W * N`,
-// its panel `j` `(j - jb) * kn * W * N` further, one row of the panel
+// block of `k` from `pk` (`kn` rows) at element `pk * (je - jb) * N`,
+// its panel `j` `(j - jb) * kn * N` further, one row of the panel
 // after another, zeros past the last column of `b`.
-unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int, W: Int>(
+unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
     b: List<T>,
     bo: Int,
     brs: Int,
@@ -3142,7 +3185,7 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int, W: Int>(
     zero: T,
     size: Int,
 ) {
-    let nr = W * N
+    let nr = N
     let w = (je - jb) * nr
     // Whole panels of a `b` whose rows are runs: `full` of them.
     let full = if bcs == 1 { (if j1 * nr <= n { j1 } else { n / nr }) } else { j0 }
@@ -3159,12 +3202,8 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int, W: Int>(
             for j in j0..<full {
                 let to = (pk * w + (j - jb) * kn * nr + p * nr) * size
                 unsafe {
-                    let v0: Simd<T, N> = Simd.loadUnchecked(b, from.wrappingAdd(j * nr))
-                    v0.storePtr(dst.offset(to).cast<T>())
-                    if W == 2 {
-                        let v1: Simd<T, N> = Simd.loadUnchecked(b, from.wrappingAdd(j * nr + N))
-                        v1.storePtr(dst.offset(to + N * size).cast<T>())
-                    }
+                    let v: Simd<T, N> = Simd.loadUnchecked(b, from.wrappingAdd(j * nr))
+                    v.storePtr(dst.offset(to).cast<T>())
                 }
             }
         }
@@ -3231,18 +3270,17 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int, W: Int>(
 
 // Rows `i0..<i1` of `c` (at the address `c`, rows `ldc` elements apart)
 // by panels `j0..<j1`, plus `a` times `b`: tile by tile, in blocks of `k`
-// and of rows (`KC`, `MC_TILES`). Panel `j` of `b` for the block from
-// `pk` (`kn` rows, `brs` apart) starts at `bo + pk * brs + j * W * N`
-// when `b` is read where it is, and at `bo + pk * w + (j - jb) * kn * W *
-// N` when `packed` (`w` the width of the panels `jb..` packed, rows `W *
-// N` apart). A tile past the edge of `c` goes through a full one.
-unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
+// and of rows (`KC`, `MC_TILES`). `b` is the address of its first
+// element; counted in elements from there, panel `j` for the block from
+// `pk` (`kn` rows, `brs` apart) starts at `pk * brs + j * N` when `b` is
+// read where it is, and at `pk * w + (j - jb) * kn * N` when `packed`
+// (`w` the width of the panels `jb..` packed, rows `N` apart). A tile past the last column of `c` goes through a full one.
+unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     a: List<T>,
     ao: Int,
     ars: Int,
     acs: Int,
-    b: List<T>,
-    bo: Int,
+    b: Ptr<u8>,
     brs: Int,
     packed: Bool,
     jb: Int,
@@ -3259,7 +3297,7 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
     zero: T,
     size: Int,
 ) {
-    let nr = W * N
+    let nr = N
     let w = (j1 - jb) * nr
     let rowBytes = ldc * size
     let edge = unset(zero, R * nr)
@@ -3276,20 +3314,20 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
                 let ie = if i1 - ic < MC_TILES * R { i1 } else { ic + MC_TILES * R }
                 for j in j0..<j1 {
                     let cols = if n - j * nr < nr { n - j * nr } else { nr }
-                    let po = if packed { bo + pk * w + (j - jb) * kn * nr } else { bo + pk * brs + j * nr }
+                    let po = b.offset((if packed { pk * w + (j - jb) * kn * nr } else { pk * brs + j * nr }) * size)
                     var i = ic
                     while i < ie {
                         let rows = if ie - i < R { ie - i } else { R }
                         let at = c.offset((i * ldc + j * nr) * size)
                         let next = if i + R < ie { at.offset(R * rowBytes) } else { c.offset((ic * ldc + (j + 1) * nr) * size) }
                         let ai = ao + i * ars + pk * acs
-                        if rows == R and cols == nr {
-                            tile<T, N, R, W>(a, ai, ars, acs, R, b, po, brs, kn, at, rowBytes, ld, next, fetch, zero, size)
+                        if cols == nr {
+                            tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, at, rowBytes, ld, next, fetch, zero, size)
                         } else {
                             if ld {
                                 copyTile(at, rowBytes, ep, nr * size, rows, cols, zero, size)
                             }
-                            tile<T, N, R, W>(a, ai, ars, acs, rows, b, po, brs, kn, ep, nr * size, ld, next, false, zero, size)
+                            tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, next, false, zero, size)
                             copyTile(ep, nr * size, at, rowBytes, rows, cols, zero, size)
                         }
                         i += R
@@ -3303,41 +3341,23 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
     }
 }
 
-unsafe fun tile<T: Add + Sub + Mul + Div, N: Int, R: Int, W: Int>(
-    a: List<T>,
-    ao: Int,
-    ars: Int,
-    acs: Int,
-    rows: Int,
-    b: List<T>,
-    bo: Int,
-    brs: Int,
-    kn: Int,
-    c: Ptr<u8>,
-    ldc: Int,
-    load: Bool,
-    next: Ptr<u8>,
-    fetch: Bool,
-    zero: T,
-    size: Int,
-) {
-    unsafe {
-        if W == 2 {
-            tile2<T, N, R>(a, ao, ars, acs, rows, b, bo, brs, kn, c, ldc, load, next, fetch, zero, size)
-        } else {
-            tile1<T, N, R>(a, ao, ars, acs, rows, b, bo, brs, kn, c, ldc, load, next, fetch, zero, size)
-        }
-    }
-}
-
 // `rows` rows of `cols` elements from the address `from` (rows `fromRow`
-// bytes apart) to `to` (rows `toRow` bytes apart).
+// bytes apart) to `to` (rows `toRow` bytes apart), eight at a time.
 unsafe fun copyTile<T>(from: Ptr<u8>, fromRow: Int, to: Ptr<u8>, toRow: Int, rows: Int, cols: Int, zero: T, size: Int) {
     for r in 0..<rows {
-        for q in 0..<cols {
-            unsafe {
-                let v: Simd<T, 1> = Simd.loadPtr(from.offset(r * fromRow + q * size).cast<T>())
-                v.storePtr(to.offset(r * toRow + q * size).cast<T>())
+        unsafe {
+            let src = from.offset(r * fromRow)
+            let dst = to.offset(r * toRow)
+            var q = 0
+            while q + 8 <= cols {
+                let v: Simd<T, 8> = Simd.loadPtr(src.offset(q * size).cast<T>())
+                v.storePtr(dst.offset(q * size).cast<T>())
+                q += 8
+            }
+            while q < cols {
+                let v: Simd<T, 1> = Simd.loadPtr(src.offset(q * size).cast<T>())
+                v.storePtr(dst.offset(q * size).cast<T>())
+                q += 1
             }
         }
     }
@@ -3496,23 +3516,24 @@ unsafe fun stackGemms<T: Add + Sub + Mul + Div>(
     }
 }
 
-// The `R` by `2 * N` tile of `c` at the address `c` (rows `ldc` bytes
-// apart), plus rows `0..<rows` of `a` times the panel of `b`, summed in
-// registers over `kn` steps: element `(r, p)` of `a` is at
-// `ao + r * ars + p * acs` (a row-major `a` read where it is, `acs` 1,
-// or a transposed one, `ars` 1), and the `2 * N` values of `b` for `p`
-// are at `bo + p * brs`. The tile starts from `c` when `load`, from
-// zero otherwise; each element adds its products in the order of `p`.
-// `R` is 12 where the processor has 32 vector registers (24 sums), 6
-// where it has 16.
-unsafe fun tile2<T: Add + Sub + Mul + Div, N: Int, R: Int>(
+// The `rows` by `N` tile of `c` at the address `c` (rows `ldc` bytes
+// apart), plus rows of `a` times the panel of `b`, summed in registers
+// over `kn` steps: element `(r, p)` of `a` is at `ao + r * ars + p * acs`
+// (a row-major `a` read where it is, `acs` 1, or a transposed one, `ars`
+// 1), and the `N` values of `b` for `p` at the address `b` plus `p * brs`
+// bytes. The tile starts from `c` when `load`, from zero otherwise; each
+// element adds its products in the order of `p`. `R` rows are summed,
+// those past `rows` reading the last row again, their sums dropped. A
+// tile is 12 rows of two registers where the processor has 32 vector
+// registers, 6 where it has 16 (24 and 12 rows of one register for a
+// narrow `c`): 24 or 12 sums in flight.
+unsafe fun tile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     a: List<T>,
     ao: Int,
     ars: Int,
     acs: Int,
     rows: Int,
-    b: List<T>,
-    bo: Int,
+    b: Ptr<u8>,
     brs: Int,
     kn: Int,
     c: Ptr<u8>,
@@ -3523,323 +3544,10 @@ unsafe fun tile2<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     zero: T,
     size: Int,
 ) {
-    // Checked once here, so the loop below reads without checks: rows
-    // past `rows` read the last row again (their sums are dropped).
+    // Checked once here, so the loop below reads `a` without checks.
     let last = if kn > 0 { (rows - 1) * ars + (kn - 1) * acs } else { 0 }
     require(rows >= 1 and rows <= R and ars >= 0 and acs >= 0 and brs >= 0 and kn >= 0, "a tile is out of shape")
-    require(ao >= 0 and ao + last < a.count and bo >= 0 and bo + (if kn > 0 { (kn - 1) * brs } else { 0 }) + 2 * N <= b.count, "a block is short")
-    let d1 = (if rows > 1 { 1 } else { rows - 1 }) * ars
-    let d2 = (if rows > 2 { 2 } else { rows - 1 }) * ars
-    let d3 = (if rows > 3 { 3 } else { rows - 1 }) * ars
-    let d4 = (if rows > 4 { 4 } else { rows - 1 }) * ars
-    let d5 = (if rows > 5 { 5 } else { rows - 1 }) * ars
-    let d6 = (if rows > 6 { 6 } else { rows - 1 }) * ars
-    let d7 = (if rows > 7 { 7 } else { rows - 1 }) * ars
-    let d8 = (if rows > 8 { 8 } else { rows - 1 }) * ars
-    let d9 = (if rows > 9 { 9 } else { rows - 1 }) * ars
-    let d10 = (if rows > 10 { 10 } else { rows - 1 }) * ars
-    let d11 = (if rows > 11 { 11 } else { rows - 1 }) * ars
-    let half = N * size
-    let l0: Ptr<T> = unsafe { c.offset(0 * ldc).cast<T>() }
-    let h0: Ptr<T> = unsafe { c.offset(0 * ldc + half).cast<T>() }
-    let l1: Ptr<T> = unsafe { c.offset(1 * ldc).cast<T>() }
-    let h1: Ptr<T> = unsafe { c.offset(1 * ldc + half).cast<T>() }
-    let l2: Ptr<T> = unsafe { c.offset(2 * ldc).cast<T>() }
-    let h2: Ptr<T> = unsafe { c.offset(2 * ldc + half).cast<T>() }
-    let l3: Ptr<T> = unsafe { c.offset(3 * ldc).cast<T>() }
-    let h3: Ptr<T> = unsafe { c.offset(3 * ldc + half).cast<T>() }
-    let l4: Ptr<T> = unsafe { c.offset(4 * ldc).cast<T>() }
-    let h4: Ptr<T> = unsafe { c.offset(4 * ldc + half).cast<T>() }
-    let l5: Ptr<T> = unsafe { c.offset(5 * ldc).cast<T>() }
-    let h5: Ptr<T> = unsafe { c.offset(5 * ldc + half).cast<T>() }
-    let l6: Ptr<T> = unsafe { c.offset(6 * ldc).cast<T>() }
-    let h6: Ptr<T> = unsafe { c.offset(6 * ldc + half).cast<T>() }
-    let l7: Ptr<T> = unsafe { c.offset(7 * ldc).cast<T>() }
-    let h7: Ptr<T> = unsafe { c.offset(7 * ldc + half).cast<T>() }
-    let l8: Ptr<T> = unsafe { c.offset(8 * ldc).cast<T>() }
-    let h8: Ptr<T> = unsafe { c.offset(8 * ldc + half).cast<T>() }
-    let l9: Ptr<T> = unsafe { c.offset(9 * ldc).cast<T>() }
-    let h9: Ptr<T> = unsafe { c.offset(9 * ldc + half).cast<T>() }
-    let l10: Ptr<T> = unsafe { c.offset(10 * ldc).cast<T>() }
-    let h10: Ptr<T> = unsafe { c.offset(10 * ldc + half).cast<T>() }
-    let l11: Ptr<T> = unsafe { c.offset(11 * ldc).cast<T>() }
-    let h11: Ptr<T> = unsafe { c.offset(11 * ldc + half).cast<T>() }
-    // The next tile's rows, fetched while this one is summed, so
-    // that its loads below do not wait on memory.
-    if fetch {
-        unsafe {
-            let q0 = next.offset(0 * ldc)
-            q0.prefetch()
-            q0.offset(half).prefetch()
-            q0.offset(2 * half - 1).prefetch()
-            let q1 = next.offset(1 * ldc)
-            q1.prefetch()
-            q1.offset(half).prefetch()
-            q1.offset(2 * half - 1).prefetch()
-            let q2 = next.offset(2 * ldc)
-            q2.prefetch()
-            q2.offset(half).prefetch()
-            q2.offset(2 * half - 1).prefetch()
-            let q3 = next.offset(3 * ldc)
-            q3.prefetch()
-            q3.offset(half).prefetch()
-            q3.offset(2 * half - 1).prefetch()
-            let q4 = next.offset(4 * ldc)
-            q4.prefetch()
-            q4.offset(half).prefetch()
-            q4.offset(2 * half - 1).prefetch()
-            let q5 = next.offset(5 * ldc)
-            q5.prefetch()
-            q5.offset(half).prefetch()
-            q5.offset(2 * half - 1).prefetch()
-            if R > 6 {
-                let q6 = next.offset(6 * ldc)
-                q6.prefetch()
-                q6.offset(half).prefetch()
-                q6.offset(2 * half - 1).prefetch()
-                let q7 = next.offset(7 * ldc)
-                q7.prefetch()
-                q7.offset(half).prefetch()
-                q7.offset(2 * half - 1).prefetch()
-                let q8 = next.offset(8 * ldc)
-                q8.prefetch()
-                q8.offset(half).prefetch()
-                q8.offset(2 * half - 1).prefetch()
-                let q9 = next.offset(9 * ldc)
-                q9.prefetch()
-                q9.offset(half).prefetch()
-                q9.offset(2 * half - 1).prefetch()
-                let q10 = next.offset(10 * ldc)
-                q10.prefetch()
-                q10.offset(half).prefetch()
-                q10.offset(2 * half - 1).prefetch()
-                let q11 = next.offset(11 * ldc)
-                q11.prefetch()
-                q11.offset(half).prefetch()
-                q11.offset(2 * half - 1).prefetch()
-            }
-        }
-    }
-    var c00: Simd<T, N> = Simd.splat(zero)
-    var c01: Simd<T, N> = Simd.splat(zero)
-    var c10: Simd<T, N> = Simd.splat(zero)
-    var c11: Simd<T, N> = Simd.splat(zero)
-    var c20: Simd<T, N> = Simd.splat(zero)
-    var c21: Simd<T, N> = Simd.splat(zero)
-    var c30: Simd<T, N> = Simd.splat(zero)
-    var c31: Simd<T, N> = Simd.splat(zero)
-    var c40: Simd<T, N> = Simd.splat(zero)
-    var c41: Simd<T, N> = Simd.splat(zero)
-    var c50: Simd<T, N> = Simd.splat(zero)
-    var c51: Simd<T, N> = Simd.splat(zero)
-    var c60: Simd<T, N> = Simd.splat(zero)
-    var c61: Simd<T, N> = Simd.splat(zero)
-    var c70: Simd<T, N> = Simd.splat(zero)
-    var c71: Simd<T, N> = Simd.splat(zero)
-    var c80: Simd<T, N> = Simd.splat(zero)
-    var c81: Simd<T, N> = Simd.splat(zero)
-    var c90: Simd<T, N> = Simd.splat(zero)
-    var c91: Simd<T, N> = Simd.splat(zero)
-    var c100: Simd<T, N> = Simd.splat(zero)
-    var c101: Simd<T, N> = Simd.splat(zero)
-    var c110: Simd<T, N> = Simd.splat(zero)
-    var c111: Simd<T, N> = Simd.splat(zero)
-    if load {
-        unsafe {
-            c00 = Simd.loadPtr(l0)
-            c01 = Simd.loadPtr(h0)
-            c10 = Simd.loadPtr(l1)
-            c11 = Simd.loadPtr(h1)
-            c20 = Simd.loadPtr(l2)
-            c21 = Simd.loadPtr(h2)
-            c30 = Simd.loadPtr(l3)
-            c31 = Simd.loadPtr(h3)
-            c40 = Simd.loadPtr(l4)
-            c41 = Simd.loadPtr(h4)
-            c50 = Simd.loadPtr(l5)
-            c51 = Simd.loadPtr(h5)
-            if R > 6 {
-                c60 = Simd.loadPtr(l6)
-                c61 = Simd.loadPtr(h6)
-                c70 = Simd.loadPtr(l7)
-                c71 = Simd.loadPtr(h7)
-                c80 = Simd.loadPtr(l8)
-                c81 = Simd.loadPtr(h8)
-                c90 = Simd.loadPtr(l9)
-                c91 = Simd.loadPtr(h9)
-                c100 = Simd.loadPtr(l10)
-                c101 = Simd.loadPtr(h10)
-                c110 = Simd.loadPtr(l11)
-                c111 = Simd.loadPtr(h11)
-            }
-        }
-    }
-    // Read once: a constant is a call, which would poll for preemption
-    // in the loop.
-    let fused = FMA
-    var x = ao
-    var pb = bo
-    for _ in 0..<kn {
-        unsafe {
-            let b0: Simd<T, N> = Simd.loadUnchecked(b, pb)
-            let b1: Simd<T, N> = Simd.loadUnchecked(b, pb.wrappingAdd(N))
-            let s0: Simd<T, N> = Simd.splat(a.getUnchecked(x))
-            if fused {
-                c00 = b0.fma(s0, c00)
-                c01 = b1.fma(s0, c01)
-            } else {
-                c00 = c00 + b0 * s0
-                c01 = c01 + b1 * s0
-            }
-            let s1: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d1)))
-            if fused {
-                c10 = b0.fma(s1, c10)
-                c11 = b1.fma(s1, c11)
-            } else {
-                c10 = c10 + b0 * s1
-                c11 = c11 + b1 * s1
-            }
-            let s2: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d2)))
-            if fused {
-                c20 = b0.fma(s2, c20)
-                c21 = b1.fma(s2, c21)
-            } else {
-                c20 = c20 + b0 * s2
-                c21 = c21 + b1 * s2
-            }
-            let s3: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d3)))
-            if fused {
-                c30 = b0.fma(s3, c30)
-                c31 = b1.fma(s3, c31)
-            } else {
-                c30 = c30 + b0 * s3
-                c31 = c31 + b1 * s3
-            }
-            let s4: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d4)))
-            if fused {
-                c40 = b0.fma(s4, c40)
-                c41 = b1.fma(s4, c41)
-            } else {
-                c40 = c40 + b0 * s4
-                c41 = c41 + b1 * s4
-            }
-            let s5: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d5)))
-            if fused {
-                c50 = b0.fma(s5, c50)
-                c51 = b1.fma(s5, c51)
-            } else {
-                c50 = c50 + b0 * s5
-                c51 = c51 + b1 * s5
-            }
-            if R > 6 {
-                let s6: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d6)))
-                if fused {
-                    c60 = b0.fma(s6, c60)
-                    c61 = b1.fma(s6, c61)
-                } else {
-                    c60 = c60 + b0 * s6
-                    c61 = c61 + b1 * s6
-                }
-                let s7: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d7)))
-                if fused {
-                    c70 = b0.fma(s7, c70)
-                    c71 = b1.fma(s7, c71)
-                } else {
-                    c70 = c70 + b0 * s7
-                    c71 = c71 + b1 * s7
-                }
-                let s8: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d8)))
-                if fused {
-                    c80 = b0.fma(s8, c80)
-                    c81 = b1.fma(s8, c81)
-                } else {
-                    c80 = c80 + b0 * s8
-                    c81 = c81 + b1 * s8
-                }
-                let s9: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d9)))
-                if fused {
-                    c90 = b0.fma(s9, c90)
-                    c91 = b1.fma(s9, c91)
-                } else {
-                    c90 = c90 + b0 * s9
-                    c91 = c91 + b1 * s9
-                }
-                let s10: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d10)))
-                if fused {
-                    c100 = b0.fma(s10, c100)
-                    c101 = b1.fma(s10, c101)
-                } else {
-                    c100 = c100 + b0 * s10
-                    c101 = c101 + b1 * s10
-                }
-                let s11: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d11)))
-                if fused {
-                    c110 = b0.fma(s11, c110)
-                    c111 = b1.fma(s11, c111)
-                } else {
-                    c110 = c110 + b0 * s11
-                    c111 = c111 + b1 * s11
-                }
-            }
-            x = x.wrappingAdd(acs)
-            pb = pb.wrappingAdd(brs)
-        }
-    }
-    unsafe {
-        c00.storePtr(l0)
-        c01.storePtr(h0)
-        c10.storePtr(l1)
-        c11.storePtr(h1)
-        c20.storePtr(l2)
-        c21.storePtr(h2)
-        c30.storePtr(l3)
-        c31.storePtr(h3)
-        c40.storePtr(l4)
-        c41.storePtr(h4)
-        c50.storePtr(l5)
-        c51.storePtr(h5)
-        if R > 6 {
-            c60.storePtr(l6)
-            c61.storePtr(h6)
-            c70.storePtr(l7)
-            c71.storePtr(h7)
-            c80.storePtr(l8)
-            c81.storePtr(h8)
-            c90.storePtr(l9)
-            c91.storePtr(h9)
-            c100.storePtr(l10)
-            c101.storePtr(h10)
-            c110.storePtr(l11)
-            c111.storePtr(h11)
-        }
-    }
-}
-
-// `tile2` one vector wide, for a narrow `c`: up to 24 rows, so a tile
-// still keeps 24 sums in flight.
-unsafe fun tile1<T: Add + Sub + Mul + Div, N: Int, R: Int>(
-    a: List<T>,
-    ao: Int,
-    ars: Int,
-    acs: Int,
-    rows: Int,
-    b: List<T>,
-    bo: Int,
-    brs: Int,
-    kn: Int,
-    c: Ptr<u8>,
-    ldc: Int,
-    load: Bool,
-    next: Ptr<u8>,
-    fetch: Bool,
-    zero: T,
-    size: Int,
-) {
-    // Checked once here, so the loop below reads without checks: rows
-    // past `rows` read the last row again (their sums are dropped).
-    let last = if kn > 0 { (rows - 1) * ars + (kn - 1) * acs } else { 0 }
-    require(rows >= 1 and rows <= R and ars >= 0 and acs >= 0 and brs >= 0 and kn >= 0, "a tile is out of shape")
-    require(ao >= 0 and ao + last < a.count and bo >= 0 and bo + (if kn > 0 { (kn - 1) * brs } else { 0 }) + 1 * N <= b.count, "a block is short")
+    require(ao >= 0 and ao + last < a.count, "a block is short")
     let d1 = (if rows > 1 { 1 } else { rows - 1 }) * ars
     let d2 = (if rows > 2 { 2 } else { rows - 1 }) * ars
     let d3 = (if rows > 3 { 3 } else { rows - 1 }) * ars
@@ -3863,162 +3571,264 @@ unsafe fun tile1<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     let d21 = (if rows > 21 { 21 } else { rows - 1 }) * ars
     let d22 = (if rows > 22 { 22 } else { rows - 1 }) * ars
     let d23 = (if rows > 23 { 23 } else { rows - 1 }) * ars
-    let half = N * size
-    let l0: Ptr<T> = unsafe { c.offset(0 * ldc).cast<T>() }
-    let l1: Ptr<T> = unsafe { c.offset(1 * ldc).cast<T>() }
-    let l2: Ptr<T> = unsafe { c.offset(2 * ldc).cast<T>() }
-    let l3: Ptr<T> = unsafe { c.offset(3 * ldc).cast<T>() }
-    let l4: Ptr<T> = unsafe { c.offset(4 * ldc).cast<T>() }
-    let l5: Ptr<T> = unsafe { c.offset(5 * ldc).cast<T>() }
-    let l6: Ptr<T> = unsafe { c.offset(6 * ldc).cast<T>() }
-    let l7: Ptr<T> = unsafe { c.offset(7 * ldc).cast<T>() }
-    let l8: Ptr<T> = unsafe { c.offset(8 * ldc).cast<T>() }
-    let l9: Ptr<T> = unsafe { c.offset(9 * ldc).cast<T>() }
-    let l10: Ptr<T> = unsafe { c.offset(10 * ldc).cast<T>() }
-    let l11: Ptr<T> = unsafe { c.offset(11 * ldc).cast<T>() }
-    let l12: Ptr<T> = unsafe { c.offset(12 * ldc).cast<T>() }
-    let l13: Ptr<T> = unsafe { c.offset(13 * ldc).cast<T>() }
-    let l14: Ptr<T> = unsafe { c.offset(14 * ldc).cast<T>() }
-    let l15: Ptr<T> = unsafe { c.offset(15 * ldc).cast<T>() }
-    let l16: Ptr<T> = unsafe { c.offset(16 * ldc).cast<T>() }
-    let l17: Ptr<T> = unsafe { c.offset(17 * ldc).cast<T>() }
-    let l18: Ptr<T> = unsafe { c.offset(18 * ldc).cast<T>() }
-    let l19: Ptr<T> = unsafe { c.offset(19 * ldc).cast<T>() }
-    let l20: Ptr<T> = unsafe { c.offset(20 * ldc).cast<T>() }
-    let l21: Ptr<T> = unsafe { c.offset(21 * ldc).cast<T>() }
-    let l22: Ptr<T> = unsafe { c.offset(22 * ldc).cast<T>() }
-    let l23: Ptr<T> = unsafe { c.offset(23 * ldc).cast<T>() }
-    // The next tile's rows, fetched while this one is summed, so
-    // that its loads below do not wait on memory.
+    let width = N * size
+    // The next tile's rows, fetched while this one is summed, so that
+    // its loads below do not wait on memory.
     if fetch {
         unsafe {
             let q0 = next.offset(0 * ldc)
             q0.prefetch()
-            q0.offset(1 * half - 1).prefetch()
+            if width > 64 {
+                q0.offset(64).prefetch()
+            }
+            q0.offset(width - 1).prefetch()
             let q1 = next.offset(1 * ldc)
             q1.prefetch()
-            q1.offset(1 * half - 1).prefetch()
+            if width > 64 {
+                q1.offset(64).prefetch()
+            }
+            q1.offset(width - 1).prefetch()
             let q2 = next.offset(2 * ldc)
             q2.prefetch()
-            q2.offset(1 * half - 1).prefetch()
+            if width > 64 {
+                q2.offset(64).prefetch()
+            }
+            q2.offset(width - 1).prefetch()
             let q3 = next.offset(3 * ldc)
             q3.prefetch()
-            q3.offset(1 * half - 1).prefetch()
+            if width > 64 {
+                q3.offset(64).prefetch()
+            }
+            q3.offset(width - 1).prefetch()
             let q4 = next.offset(4 * ldc)
             q4.prefetch()
-            q4.offset(1 * half - 1).prefetch()
+            if width > 64 {
+                q4.offset(64).prefetch()
+            }
+            q4.offset(width - 1).prefetch()
             let q5 = next.offset(5 * ldc)
             q5.prefetch()
-            q5.offset(1 * half - 1).prefetch()
-            let q6 = next.offset(6 * ldc)
-            q6.prefetch()
-            q6.offset(1 * half - 1).prefetch()
-            let q7 = next.offset(7 * ldc)
-            q7.prefetch()
-            q7.offset(1 * half - 1).prefetch()
-            let q8 = next.offset(8 * ldc)
-            q8.prefetch()
-            q8.offset(1 * half - 1).prefetch()
-            let q9 = next.offset(9 * ldc)
-            q9.prefetch()
-            q9.offset(1 * half - 1).prefetch()
-            let q10 = next.offset(10 * ldc)
-            q10.prefetch()
-            q10.offset(1 * half - 1).prefetch()
-            let q11 = next.offset(11 * ldc)
-            q11.prefetch()
-            q11.offset(1 * half - 1).prefetch()
+            if width > 64 {
+                q5.offset(64).prefetch()
+            }
+            q5.offset(width - 1).prefetch()
+            if R > 6 {
+                let q6 = next.offset(6 * ldc)
+                q6.prefetch()
+                if width > 64 {
+                    q6.offset(64).prefetch()
+                }
+                q6.offset(width - 1).prefetch()
+                let q7 = next.offset(7 * ldc)
+                q7.prefetch()
+                if width > 64 {
+                    q7.offset(64).prefetch()
+                }
+                q7.offset(width - 1).prefetch()
+                let q8 = next.offset(8 * ldc)
+                q8.prefetch()
+                if width > 64 {
+                    q8.offset(64).prefetch()
+                }
+                q8.offset(width - 1).prefetch()
+                let q9 = next.offset(9 * ldc)
+                q9.prefetch()
+                if width > 64 {
+                    q9.offset(64).prefetch()
+                }
+                q9.offset(width - 1).prefetch()
+                let q10 = next.offset(10 * ldc)
+                q10.prefetch()
+                if width > 64 {
+                    q10.offset(64).prefetch()
+                }
+                q10.offset(width - 1).prefetch()
+                let q11 = next.offset(11 * ldc)
+                q11.prefetch()
+                if width > 64 {
+                    q11.offset(64).prefetch()
+                }
+                q11.offset(width - 1).prefetch()
+            }
             if R > 12 {
                 let q12 = next.offset(12 * ldc)
                 q12.prefetch()
-                q12.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q12.offset(64).prefetch()
+                }
+                q12.offset(width - 1).prefetch()
                 let q13 = next.offset(13 * ldc)
                 q13.prefetch()
-                q13.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q13.offset(64).prefetch()
+                }
+                q13.offset(width - 1).prefetch()
                 let q14 = next.offset(14 * ldc)
                 q14.prefetch()
-                q14.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q14.offset(64).prefetch()
+                }
+                q14.offset(width - 1).prefetch()
                 let q15 = next.offset(15 * ldc)
                 q15.prefetch()
-                q15.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q15.offset(64).prefetch()
+                }
+                q15.offset(width - 1).prefetch()
                 let q16 = next.offset(16 * ldc)
                 q16.prefetch()
-                q16.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q16.offset(64).prefetch()
+                }
+                q16.offset(width - 1).prefetch()
                 let q17 = next.offset(17 * ldc)
                 q17.prefetch()
-                q17.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q17.offset(64).prefetch()
+                }
+                q17.offset(width - 1).prefetch()
+            }
+            if R > 18 {
                 let q18 = next.offset(18 * ldc)
                 q18.prefetch()
-                q18.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q18.offset(64).prefetch()
+                }
+                q18.offset(width - 1).prefetch()
                 let q19 = next.offset(19 * ldc)
                 q19.prefetch()
-                q19.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q19.offset(64).prefetch()
+                }
+                q19.offset(width - 1).prefetch()
                 let q20 = next.offset(20 * ldc)
                 q20.prefetch()
-                q20.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q20.offset(64).prefetch()
+                }
+                q20.offset(width - 1).prefetch()
                 let q21 = next.offset(21 * ldc)
                 q21.prefetch()
-                q21.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q21.offset(64).prefetch()
+                }
+                q21.offset(width - 1).prefetch()
                 let q22 = next.offset(22 * ldc)
                 q22.prefetch()
-                q22.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q22.offset(64).prefetch()
+                }
+                q22.offset(width - 1).prefetch()
                 let q23 = next.offset(23 * ldc)
                 q23.prefetch()
-                q23.offset(1 * half - 1).prefetch()
+                if width > 64 {
+                    q23.offset(64).prefetch()
+                }
+                q23.offset(width - 1).prefetch()
             }
         }
     }
-    var c00: Simd<T, N> = Simd.splat(zero)
+    var c0: Simd<T, N> = Simd.splat(zero)
+    var c1: Simd<T, N> = Simd.splat(zero)
+    var c2: Simd<T, N> = Simd.splat(zero)
+    var c3: Simd<T, N> = Simd.splat(zero)
+    var c4: Simd<T, N> = Simd.splat(zero)
+    var c5: Simd<T, N> = Simd.splat(zero)
+    var c6: Simd<T, N> = Simd.splat(zero)
+    var c7: Simd<T, N> = Simd.splat(zero)
+    var c8: Simd<T, N> = Simd.splat(zero)
+    var c9: Simd<T, N> = Simd.splat(zero)
     var c10: Simd<T, N> = Simd.splat(zero)
+    var c11: Simd<T, N> = Simd.splat(zero)
+    var c12: Simd<T, N> = Simd.splat(zero)
+    var c13: Simd<T, N> = Simd.splat(zero)
+    var c14: Simd<T, N> = Simd.splat(zero)
+    var c15: Simd<T, N> = Simd.splat(zero)
+    var c16: Simd<T, N> = Simd.splat(zero)
+    var c17: Simd<T, N> = Simd.splat(zero)
+    var c18: Simd<T, N> = Simd.splat(zero)
+    var c19: Simd<T, N> = Simd.splat(zero)
     var c20: Simd<T, N> = Simd.splat(zero)
-    var c30: Simd<T, N> = Simd.splat(zero)
-    var c40: Simd<T, N> = Simd.splat(zero)
-    var c50: Simd<T, N> = Simd.splat(zero)
-    var c60: Simd<T, N> = Simd.splat(zero)
-    var c70: Simd<T, N> = Simd.splat(zero)
-    var c80: Simd<T, N> = Simd.splat(zero)
-    var c90: Simd<T, N> = Simd.splat(zero)
-    var c100: Simd<T, N> = Simd.splat(zero)
-    var c110: Simd<T, N> = Simd.splat(zero)
-    var c120: Simd<T, N> = Simd.splat(zero)
-    var c130: Simd<T, N> = Simd.splat(zero)
-    var c140: Simd<T, N> = Simd.splat(zero)
-    var c150: Simd<T, N> = Simd.splat(zero)
-    var c160: Simd<T, N> = Simd.splat(zero)
-    var c170: Simd<T, N> = Simd.splat(zero)
-    var c180: Simd<T, N> = Simd.splat(zero)
-    var c190: Simd<T, N> = Simd.splat(zero)
-    var c200: Simd<T, N> = Simd.splat(zero)
-    var c210: Simd<T, N> = Simd.splat(zero)
-    var c220: Simd<T, N> = Simd.splat(zero)
-    var c230: Simd<T, N> = Simd.splat(zero)
+    var c21: Simd<T, N> = Simd.splat(zero)
+    var c22: Simd<T, N> = Simd.splat(zero)
+    var c23: Simd<T, N> = Simd.splat(zero)
     if load {
         unsafe {
-            c00 = Simd.loadPtr(l0)
-            c10 = Simd.loadPtr(l1)
-            c20 = Simd.loadPtr(l2)
-            c30 = Simd.loadPtr(l3)
-            c40 = Simd.loadPtr(l4)
-            c50 = Simd.loadPtr(l5)
-            c60 = Simd.loadPtr(l6)
-            c70 = Simd.loadPtr(l7)
-            c80 = Simd.loadPtr(l8)
-            c90 = Simd.loadPtr(l9)
-            c100 = Simd.loadPtr(l10)
-            c110 = Simd.loadPtr(l11)
+            c0 = Simd.loadPtr(c.cast<T>())
+            if rows > 1 {
+                c1 = Simd.loadPtr(c.offset(1 * ldc).cast<T>())
+            }
+            if rows > 2 {
+                c2 = Simd.loadPtr(c.offset(2 * ldc).cast<T>())
+            }
+            if rows > 3 {
+                c3 = Simd.loadPtr(c.offset(3 * ldc).cast<T>())
+            }
+            if rows > 4 {
+                c4 = Simd.loadPtr(c.offset(4 * ldc).cast<T>())
+            }
+            if rows > 5 {
+                c5 = Simd.loadPtr(c.offset(5 * ldc).cast<T>())
+            }
+            if R > 6 {
+                if rows > 6 {
+                    c6 = Simd.loadPtr(c.offset(6 * ldc).cast<T>())
+                }
+                if rows > 7 {
+                    c7 = Simd.loadPtr(c.offset(7 * ldc).cast<T>())
+                }
+                if rows > 8 {
+                    c8 = Simd.loadPtr(c.offset(8 * ldc).cast<T>())
+                }
+                if rows > 9 {
+                    c9 = Simd.loadPtr(c.offset(9 * ldc).cast<T>())
+                }
+                if rows > 10 {
+                    c10 = Simd.loadPtr(c.offset(10 * ldc).cast<T>())
+                }
+                if rows > 11 {
+                    c11 = Simd.loadPtr(c.offset(11 * ldc).cast<T>())
+                }
+            }
             if R > 12 {
-                c120 = Simd.loadPtr(l12)
-                c130 = Simd.loadPtr(l13)
-                c140 = Simd.loadPtr(l14)
-                c150 = Simd.loadPtr(l15)
-                c160 = Simd.loadPtr(l16)
-                c170 = Simd.loadPtr(l17)
-                c180 = Simd.loadPtr(l18)
-                c190 = Simd.loadPtr(l19)
-                c200 = Simd.loadPtr(l20)
-                c210 = Simd.loadPtr(l21)
-                c220 = Simd.loadPtr(l22)
-                c230 = Simd.loadPtr(l23)
+                if rows > 12 {
+                    c12 = Simd.loadPtr(c.offset(12 * ldc).cast<T>())
+                }
+                if rows > 13 {
+                    c13 = Simd.loadPtr(c.offset(13 * ldc).cast<T>())
+                }
+                if rows > 14 {
+                    c14 = Simd.loadPtr(c.offset(14 * ldc).cast<T>())
+                }
+                if rows > 15 {
+                    c15 = Simd.loadPtr(c.offset(15 * ldc).cast<T>())
+                }
+                if rows > 16 {
+                    c16 = Simd.loadPtr(c.offset(16 * ldc).cast<T>())
+                }
+                if rows > 17 {
+                    c17 = Simd.loadPtr(c.offset(17 * ldc).cast<T>())
+                }
+            }
+            if R > 18 {
+                if rows > 18 {
+                    c18 = Simd.loadPtr(c.offset(18 * ldc).cast<T>())
+                }
+                if rows > 19 {
+                    c19 = Simd.loadPtr(c.offset(19 * ldc).cast<T>())
+                }
+                if rows > 20 {
+                    c20 = Simd.loadPtr(c.offset(20 * ldc).cast<T>())
+                }
+                if rows > 21 {
+                    c21 = Simd.loadPtr(c.offset(21 * ldc).cast<T>())
+                }
+                if rows > 22 {
+                    c22 = Simd.loadPtr(c.offset(22 * ldc).cast<T>())
+                }
+                if rows > 23 {
+                    c23 = Simd.loadPtr(c.offset(23 * ldc).cast<T>())
+                }
             }
         }
     }
@@ -4026,186 +3836,144 @@ unsafe fun tile1<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     // in the loop.
     let fused = FMA
     var x = ao
-    var pb = bo
+    var pb = b
     for _ in 0..<kn {
         unsafe {
-            let b0: Simd<T, N> = Simd.loadUnchecked(b, pb)
+            let v: Simd<T, N> = Simd.loadPtr(pb.cast<T>())
             let s0: Simd<T, N> = Simd.splat(a.getUnchecked(x))
-            if fused {
-                c00 = b0.fma(s0, c00)
-            } else {
-                c00 = c00 + b0 * s0
-            }
+            c0 = if fused { v.fma(s0, c0) } else { c0 + v * s0 }
             let s1: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d1)))
-            if fused {
-                c10 = b0.fma(s1, c10)
-            } else {
-                c10 = c10 + b0 * s1
-            }
+            c1 = if fused { v.fma(s1, c1) } else { c1 + v * s1 }
             let s2: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d2)))
-            if fused {
-                c20 = b0.fma(s2, c20)
-            } else {
-                c20 = c20 + b0 * s2
-            }
+            c2 = if fused { v.fma(s2, c2) } else { c2 + v * s2 }
             let s3: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d3)))
-            if fused {
-                c30 = b0.fma(s3, c30)
-            } else {
-                c30 = c30 + b0 * s3
-            }
+            c3 = if fused { v.fma(s3, c3) } else { c3 + v * s3 }
             let s4: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d4)))
-            if fused {
-                c40 = b0.fma(s4, c40)
-            } else {
-                c40 = c40 + b0 * s4
-            }
+            c4 = if fused { v.fma(s4, c4) } else { c4 + v * s4 }
             let s5: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d5)))
-            if fused {
-                c50 = b0.fma(s5, c50)
-            } else {
-                c50 = c50 + b0 * s5
-            }
-            let s6: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d6)))
-            if fused {
-                c60 = b0.fma(s6, c60)
-            } else {
-                c60 = c60 + b0 * s6
-            }
-            let s7: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d7)))
-            if fused {
-                c70 = b0.fma(s7, c70)
-            } else {
-                c70 = c70 + b0 * s7
-            }
-            let s8: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d8)))
-            if fused {
-                c80 = b0.fma(s8, c80)
-            } else {
-                c80 = c80 + b0 * s8
-            }
-            let s9: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d9)))
-            if fused {
-                c90 = b0.fma(s9, c90)
-            } else {
-                c90 = c90 + b0 * s9
-            }
-            let s10: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d10)))
-            if fused {
-                c100 = b0.fma(s10, c100)
-            } else {
-                c100 = c100 + b0 * s10
-            }
-            let s11: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d11)))
-            if fused {
-                c110 = b0.fma(s11, c110)
-            } else {
-                c110 = c110 + b0 * s11
+            c5 = if fused { v.fma(s5, c5) } else { c5 + v * s5 }
+            if R > 6 {
+                let s6: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d6)))
+                c6 = if fused { v.fma(s6, c6) } else { c6 + v * s6 }
+                let s7: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d7)))
+                c7 = if fused { v.fma(s7, c7) } else { c7 + v * s7 }
+                let s8: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d8)))
+                c8 = if fused { v.fma(s8, c8) } else { c8 + v * s8 }
+                let s9: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d9)))
+                c9 = if fused { v.fma(s9, c9) } else { c9 + v * s9 }
+                let s10: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d10)))
+                c10 = if fused { v.fma(s10, c10) } else { c10 + v * s10 }
+                let s11: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d11)))
+                c11 = if fused { v.fma(s11, c11) } else { c11 + v * s11 }
             }
             if R > 12 {
                 let s12: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d12)))
-                if fused {
-                    c120 = b0.fma(s12, c120)
-                } else {
-                    c120 = c120 + b0 * s12
-                }
+                c12 = if fused { v.fma(s12, c12) } else { c12 + v * s12 }
                 let s13: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d13)))
-                if fused {
-                    c130 = b0.fma(s13, c130)
-                } else {
-                    c130 = c130 + b0 * s13
-                }
+                c13 = if fused { v.fma(s13, c13) } else { c13 + v * s13 }
                 let s14: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d14)))
-                if fused {
-                    c140 = b0.fma(s14, c140)
-                } else {
-                    c140 = c140 + b0 * s14
-                }
+                c14 = if fused { v.fma(s14, c14) } else { c14 + v * s14 }
                 let s15: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d15)))
-                if fused {
-                    c150 = b0.fma(s15, c150)
-                } else {
-                    c150 = c150 + b0 * s15
-                }
+                c15 = if fused { v.fma(s15, c15) } else { c15 + v * s15 }
                 let s16: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d16)))
-                if fused {
-                    c160 = b0.fma(s16, c160)
-                } else {
-                    c160 = c160 + b0 * s16
-                }
+                c16 = if fused { v.fma(s16, c16) } else { c16 + v * s16 }
                 let s17: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d17)))
-                if fused {
-                    c170 = b0.fma(s17, c170)
-                } else {
-                    c170 = c170 + b0 * s17
-                }
+                c17 = if fused { v.fma(s17, c17) } else { c17 + v * s17 }
+            }
+            if R > 18 {
                 let s18: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d18)))
-                if fused {
-                    c180 = b0.fma(s18, c180)
-                } else {
-                    c180 = c180 + b0 * s18
-                }
+                c18 = if fused { v.fma(s18, c18) } else { c18 + v * s18 }
                 let s19: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d19)))
-                if fused {
-                    c190 = b0.fma(s19, c190)
-                } else {
-                    c190 = c190 + b0 * s19
-                }
+                c19 = if fused { v.fma(s19, c19) } else { c19 + v * s19 }
                 let s20: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d20)))
-                if fused {
-                    c200 = b0.fma(s20, c200)
-                } else {
-                    c200 = c200 + b0 * s20
-                }
+                c20 = if fused { v.fma(s20, c20) } else { c20 + v * s20 }
                 let s21: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d21)))
-                if fused {
-                    c210 = b0.fma(s21, c210)
-                } else {
-                    c210 = c210 + b0 * s21
-                }
+                c21 = if fused { v.fma(s21, c21) } else { c21 + v * s21 }
                 let s22: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d22)))
-                if fused {
-                    c220 = b0.fma(s22, c220)
-                } else {
-                    c220 = c220 + b0 * s22
-                }
+                c22 = if fused { v.fma(s22, c22) } else { c22 + v * s22 }
                 let s23: Simd<T, N> = Simd.splat(a.getUnchecked(x.wrappingAdd(d23)))
-                if fused {
-                    c230 = b0.fma(s23, c230)
-                } else {
-                    c230 = c230 + b0 * s23
-                }
+                c23 = if fused { v.fma(s23, c23) } else { c23 + v * s23 }
             }
             x = x.wrappingAdd(acs)
-            pb = pb.wrappingAdd(brs)
+            pb = pb.offset(brs)
         }
     }
     unsafe {
-        c00.storePtr(l0)
-        c10.storePtr(l1)
-        c20.storePtr(l2)
-        c30.storePtr(l3)
-        c40.storePtr(l4)
-        c50.storePtr(l5)
-        c60.storePtr(l6)
-        c70.storePtr(l7)
-        c80.storePtr(l8)
-        c90.storePtr(l9)
-        c100.storePtr(l10)
-        c110.storePtr(l11)
+        c0.storePtr(c.cast<T>())
+        if rows > 1 {
+            c1.storePtr(c.offset(1 * ldc).cast<T>())
+        }
+        if rows > 2 {
+            c2.storePtr(c.offset(2 * ldc).cast<T>())
+        }
+        if rows > 3 {
+            c3.storePtr(c.offset(3 * ldc).cast<T>())
+        }
+        if rows > 4 {
+            c4.storePtr(c.offset(4 * ldc).cast<T>())
+        }
+        if rows > 5 {
+            c5.storePtr(c.offset(5 * ldc).cast<T>())
+        }
+        if R > 6 {
+            if rows > 6 {
+                c6.storePtr(c.offset(6 * ldc).cast<T>())
+            }
+            if rows > 7 {
+                c7.storePtr(c.offset(7 * ldc).cast<T>())
+            }
+            if rows > 8 {
+                c8.storePtr(c.offset(8 * ldc).cast<T>())
+            }
+            if rows > 9 {
+                c9.storePtr(c.offset(9 * ldc).cast<T>())
+            }
+            if rows > 10 {
+                c10.storePtr(c.offset(10 * ldc).cast<T>())
+            }
+            if rows > 11 {
+                c11.storePtr(c.offset(11 * ldc).cast<T>())
+            }
+        }
         if R > 12 {
-            c120.storePtr(l12)
-            c130.storePtr(l13)
-            c140.storePtr(l14)
-            c150.storePtr(l15)
-            c160.storePtr(l16)
-            c170.storePtr(l17)
-            c180.storePtr(l18)
-            c190.storePtr(l19)
-            c200.storePtr(l20)
-            c210.storePtr(l21)
-            c220.storePtr(l22)
-            c230.storePtr(l23)
+            if rows > 12 {
+                c12.storePtr(c.offset(12 * ldc).cast<T>())
+            }
+            if rows > 13 {
+                c13.storePtr(c.offset(13 * ldc).cast<T>())
+            }
+            if rows > 14 {
+                c14.storePtr(c.offset(14 * ldc).cast<T>())
+            }
+            if rows > 15 {
+                c15.storePtr(c.offset(15 * ldc).cast<T>())
+            }
+            if rows > 16 {
+                c16.storePtr(c.offset(16 * ldc).cast<T>())
+            }
+            if rows > 17 {
+                c17.storePtr(c.offset(17 * ldc).cast<T>())
+            }
+        }
+        if R > 18 {
+            if rows > 18 {
+                c18.storePtr(c.offset(18 * ldc).cast<T>())
+            }
+            if rows > 19 {
+                c19.storePtr(c.offset(19 * ldc).cast<T>())
+            }
+            if rows > 20 {
+                c20.storePtr(c.offset(20 * ldc).cast<T>())
+            }
+            if rows > 21 {
+                c21.storePtr(c.offset(21 * ldc).cast<T>())
+            }
+            if rows > 22 {
+                c22.storePtr(c.offset(22 * ldc).cast<T>())
+            }
+            if rows > 23 {
+                c23.storePtr(c.offset(23 * ldc).cast<T>())
+            }
         }
     }
 }
