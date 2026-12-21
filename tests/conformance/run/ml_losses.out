@@ -1,0 +1,34 @@
+l1: true true
+l1 sum: true true
+smoothL1: true true
+smoothL1 beta: true true
+smoothL1 beta 0: true true
+kl: true true
+kl batchmean: true true
+kl logTarget: true true
+bce logits: true true
+bce logits weights: true true
+hingeEmbedding: true true
+hingeEmbedding margin: true true
+poissonNll: true true
+poissonNll rates full: true true
+gaussianNll: true true
+gaussianNll per row: true true
+focal: true true
+focal no alpha: true true
+dice: true true
+nll: true true
+nll weight ignore: true true
+nll sum ignore 3: true true
+crossEntropy: true true
+crossEntropy smoothing: true true
+crossEntropy weight ignore smoothing: true true
+multiLabelSoftMargin: true true
+multiLabelSoftMargin weight sum: true true
+marginRanking: true true
+cosineEmbedding: true true
+tripletMargin: true true
+tripletMargin p1 swap: true true
+ctc: true true
+ctc sum: true true
+ctc zeroInfinity: true true

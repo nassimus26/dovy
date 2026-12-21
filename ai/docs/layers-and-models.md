@@ -33,7 +33,7 @@ Every layer implements the `Layer` trait: `forward`, `backward`, `named` (its pa
 
 ### Coming next: the rest of PyTorch's layers
 
-The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: `Conv3d`, dilated, grouped and depthwise convolutions, `Upsample` and `interpolate`, adaptive pooling, `BatchNorm1d`, `InstanceNorm`, `RMSNorm`, the remaining activations (`LeakyReLU`, `ELU`, `Mish`, `Softplus`, `Softmax`, `SwiGLU` and others), a fused `scaledDotProductAttention` with grouped-query attention, rotary positions and a key-value cache, mixture of experts, `RNN` and packed sequences, `EmbeddingBag`, the remaining losses (`l1`, `smoothL1`, `nll`, `kl`, `ctc`, the margin losses, focal and dice), `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
+The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: `Conv3d`, dilated, grouped and depthwise convolutions, `Upsample` and `interpolate`, adaptive pooling, `BatchNorm1d`, `InstanceNorm`, `RMSNorm`, a fused `scaledDotProductAttention` with grouped-query attention, rotary positions and a key-value cache, mixture of experts, `RNN` and packed sequences, `EmbeddingBag`, `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
 
 ## Running on every device, and using what one device does best
 
@@ -47,7 +47,20 @@ Every layer runs on the CPU, CUDA, ROCm, Metal, Vulkan and WebGPU from the same 
 
 ## Losses
 
-`mse`, `crossEntropy` (on logits, with class indices) and `binaryCrossEntropy` (from logits, stable for large ones) return a `Loss` with its `value` and `grad`, the gradient of the prediction, which `model.backward(loss.grad)` sends back through the model. The `@Differentiable` forms are `mseLoss` and `crossEntropyLoss` ([Automatic differentiation](automatic-differentiation.md)).
+`mse`, `crossEntropy` (on logits, with class indices) and `binaryCrossEntropy` (from logits, stable for large ones) return a `Loss` with its `value` and `grad`, the gradient of the prediction, which `model.backward(loss.grad)` sends back through the model.
+
+The other losses of `torch.nn` keep PyTorch's names, arguments and defaults, and take a `reduction` (`Reduction.Mean`, `Sum` or `BatchMean`):
+
+| Loss | Input | Notes |
+|---|---|---|
+| `l1`, `smoothL1(beta)`, `huber(delta)` | any, with a target of the same shape | |
+| `crossEntropy(logits, labels, weight, ignoreIndex, labelSmoothing)` | `[N, C]` logits | Class weights divide the mean by the weights of the rows kept |
+| `nll(logProbs, labels, weight, ignoreIndex)` | `[N, C]` log probabilities | After `logSoftmax` |
+| `kl(logProbs, target, reduction, logTarget)` | any | PyTorch's default `Mean` divides by the element count; `BatchMean` gives the divergence |
+| `binaryCrossEntropyWithLogits(logits, target, weight, reduction, posWeight)` | any | `posWeight` has one element per class (the last dimension) |
+| `multiLabelSoftMargin`, `hingeEmbedding`, `poissonNll`, `focal`, `dice` | any | `focal` is RetinaNet's, `dice` one minus the soft Dice coefficient |
+| `marginRanking`, `cosineEmbedding`, `tripletMargin`, `gaussianNll` | two or three inputs | Return a `MultiLoss`, with one gradient per input in `grads` |
+| `ctc(logProbs, targets, inputLengths, blank)` | `[T, N, C]` log probabilities | `targets` is a list of label lists; the gradient is PyTorch's | The `@Differentiable` forms are `mseLoss` and `crossEntropyLoss` ([Automatic differentiation](automatic-differentiation.md)).
 
 ## Optimizers
 

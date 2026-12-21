@@ -2452,14 +2452,30 @@ that compares their dumps.
    `run/tensor_shared_parts`): 2048x512x2048 at 200 GMAC/s on 4 cores vs
    130 (PyTorch 238). Left for G21: one thread runs at ~50 GMAC/s against
    PyTorch's 86. The 6x32 kernel alone reaches ~80 on data in cache (C
-   with the same loop: 90), so the loss is in feeding it: `c` tiles
-   loaded from memory at every call (there is no prefetch intrinsic: a
-   `List.__prefetch` in both compilers would be the fix), and a power-of-
-   two row stride of `c`. Also serial: `Tensor.accumulate`, LayerNorm and
+   with the same loop: 90), so the loss is in feeding it. Second part
+   done: `List.__prefetch(i)` in both compilers (`llvm.prefetch`;
+   `run/list_prefetch`), and `gemmRows` fetches the next `c` tile: one
+   thread 45 -> 56 GMAC/s. Still left: a power-of-two row stride of `c`,
+   packing and edges (the C copy of the loop reaches 70). Also serial: `Tensor.accumulate`, LayerNorm and
    the copies in `Conv2d`'s parts (`writeRun` is private to `std/tensor`).
    Measure on a quiet machine only: the suites double every time.
    Tools: `bench/ai/memory/run.py`; one product: a scratch program timing
    `x @ w.t`, `g.t @ x`, `g @ w` at 2048x512x2048.
+   14.10 families (Layer library row): 1 activations done
+   (`std/ml/activations.dovy`, `run/ml_activations`: 27 layers against
+   PyTorch outputs and gradients, PReLU's checkpoint name), 2 losses done
+   (`std/ml/losses.dovy`, `run/ml_losses`: 34 cases; `Reduction`,
+   `MultiLoss` for several inputs; `crossEntropy` gained `weight`,
+   `ignoreIndex`, `labelSmoothing`). Each new std file is listed in
+   `crates/dovy_cli/src/stdlib.rs` and `compiler/src/driver/stdlib.dovy`.
+   Private top-level names clash across the files of a package: check
+   `grep "fun NAME" std/ml` first. Expected values come from a scratch
+   Python script over `/opt/torchenv` that writes the whole test file.
+   Next: 3 optimizers (AdamW, RMSprop, Adagrad, Adadelta, Adamax, NAdam,
+   RAdam, Lion, LAMB, LBFGS) and rate schedules, then 4 normalization,
+   5 convolution options, 6 pooling and resizing, 7 fused attention,
+   8 RNN and packed sequences, 9 EmbeddingBag, 10 model tools,
+   11 quantization, 12 ml.functional; then 27.7's portable parts.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,

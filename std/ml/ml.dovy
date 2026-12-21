@@ -589,8 +589,20 @@ pub fun huber(prediction: Tensor<f32>, target: Tensor<f32>, delta: f32 = f32(1))
 }
 
 // Cross-entropy of the softmax of `logits` (`[batch, classes]`) against
-// the right class of each row.
-pub fun crossEntropy(logits: Tensor<f32>, labels: List<Int>): Loss {
+// the right class of each row. As PyTorch's `CrossEntropyLoss`, `weight`
+// (one per class) scales each row by its label's weight and the mean
+// divides by their sum, rows labelled `ignoreIndex` count for nothing,
+// and `labelSmoothing` mixes the uniform distribution into the target.
+pub fun crossEntropy(
+    logits: Tensor<f32>,
+    labels: List<Int>,
+    weight: Tensor<f32>? = null,
+    ignoreIndex: Int = -100,
+    labelSmoothing: f32 = f32(0),
+): Loss {
+    if weight != null or labelSmoothing != f32(0) or labels.contains(ignoreIndex) {
+        return smoothedCrossEntropy(logits, labels, weight, ignoreIndex, labelSmoothing)
+    }
     let rows = logits.shape[0]
     let classes = logits.shape[1]
     if labels.count != rows {
