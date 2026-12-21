@@ -233,13 +233,32 @@
     }
   });
 
+  // The safe area (notches, rounded corners) as CSS gives it, read from
+  // an element padded by env(safe-area-inset-*).
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;inset:0;" +
+    "padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)";
+  document.body.appendChild(probe);
+  function insets() {
+    const s = getComputedStyle(probe);
+    return { st: parseFloat(s.paddingTop) || 0, sr: parseFloat(s.paddingRight) || 0,
+      sb: parseFloat(s.paddingBottom) || 0, sl: parseFloat(s.paddingLeft) || 0 };
+  }
+  // The on-screen keyboard: what it hides of the layout viewport, under touch.
+  function keyboard(touch) {
+    const v = window.visualViewport;
+    if (!touch || !v) return 0;
+    return Math.max(0, Math.round(window.innerHeight - v.height - v.offsetTop));
+  }
   function resize() {
-    send({
+    const touch = matchMedia("(pointer: coarse)").matches;
+    send(Object.assign({
       t: "resize", w: root.clientWidth, h: root.clientHeight, dpr: window.devicePixelRatio || 1,
-      touch: matchMedia("(pointer: coarse)").matches, hover: matchMedia("(hover: hover)").matches,
-    });
+      touch, hover: matchMedia("(hover: hover)").matches, kb: keyboard(touch),
+    }, insets()));
   }
   new ResizeObserver(resize).observe(root);
+  if (window.visualViewport) window.visualViewport.addEventListener("resize", resize);
 
   function connect() {
     const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + root.dataset.socket;
