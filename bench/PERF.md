@@ -518,3 +518,24 @@ What it says, for the steps that follow:
 
 Rerun: `cd ui/bench && FRAMES=20 dovy run --release` (needs a Vulkan
 driver: `apt-get install mesa-vulkan-drivers libvulkan-dev`).
+
+## 2026-12-21: ConcurrentMap on flat bins
+
+`ConcurrentMap` was 16 persistent hash tries: a `get` cost 463 ns against
+42 ns for a plain `Map`, a `set` 1790 ns. It is now one table of bins
+that doubles as the map grows; a bin is a small list that is never
+changed once published (a writer swaps in a copy), readers take no lock
+and writers lock one of 16 stripes; a table is moved stripe by stripe
+under the same locks, so no update is lost. In the runtime, entering an
+epoch needs no fence while the program has a single thread.
+
+`bench/collections` concurrent-map program (500,001 keys set, then
+2,000,000 uncontended `get`): 1.19 to 1.64 s before, 0.27 to 0.48 s
+after, three runs each on a loaded machine (about 3.5 times faster).
+
+Tests: dev and release conformance `sync`, `cache`, `cluster`,
+`collection`, `task`, `channel`; the new `sync_concurrent_map_growth`
+(four readers and eight writers through several growths) 80 times in a
+release build, 20 of them on two carriers, with no difference. Found on
+the way: `sync_lockfree` printed a line that depended on which fiber ran
+last (8 of 60 runs on main); the test now sets that key before printing.
