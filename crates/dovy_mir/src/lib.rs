@@ -1093,6 +1093,9 @@ pub enum RuntimeFn {
     /// The last step of a hash: mix in the process's other keys, so that
     /// which keys collide cannot be worked out ahead of a run.
     HashFinish,
+    /// A hint to fetch the cache line at an address ahead of its reads
+    /// (`Ptr.prefetch`); optimized code does it inline.
+    Prefetch,
     /// Weak references to class instances (chapter 10.5).
     WeakRetain,
     WeakRelease,
@@ -1352,6 +1355,7 @@ impl RuntimeFn {
             RuntimeFn::ReleaseDyn => "dovy_rt_release_dyn",
             RuntimeFn::ListReserve => "dovy_rt_list_reserve",
             RuntimeFn::HashMix => "dovy_rt_hash_mix",
+            RuntimeFn::Prefetch => "dovy_rt_prefetch",
             RuntimeFn::HashStr => "dovy_rt_hash_str",
             RuntimeFn::HashF64 => "dovy_rt_hash_f64",
             RuntimeFn::HashSeed => "dovy_rt_hash_seed",
@@ -1488,6 +1492,7 @@ impl RuntimeFn {
             RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn => (&[Ptr, Ptr], None),
             RuntimeFn::ListReserve => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
             RuntimeFn::HashMix => (&[I64, I64], Some(I64)),
+            RuntimeFn::Prefetch => (&[Ptr], None),
             RuntimeFn::HashStr => (&[Ptr], Some(I64)),
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
             RuntimeFn::HashSeed => (&[], Some(I64)),

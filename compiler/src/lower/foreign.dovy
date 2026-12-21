@@ -823,6 +823,8 @@ extend FnLower {
             let site = l.noSite()
             let bytes = compute(MTy.I64, Rvalue.Bin(BinOp.Mul, Num.Int(64, true), count, intOp(size, MTy.I64), site))
             result = Val.Op(compute(MTy.Ptr, Rvalue.Bin(BinOp.Add, Num.Int(64, false), ptr, bytes, site)))
+        } else if short == "prefetch" {
+            push(Stmt.Call(null, Callee.Runtime(runtimeSymbol(RuntimeFn.Prefetch)), [ptr]))
         } else {
             fail("lowering: no intrinsic `$short` on `Ptr`")
         }

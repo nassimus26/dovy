@@ -740,6 +740,10 @@ impl FnLower<'_, '_> {
                 let unsigned = Num::Int { bits: 64, signed: false };
                 Val::Op(self.compute(MTy::Ptr, Rvalue::Bin(BinOp::Add, unsigned, ptr, bytes, site)))
             }
+            "prefetch" => {
+                self.push(Stmt::Call { dest: None, callee: Callee::Runtime(RuntimeFn::Prefetch), args: vec![ptr] });
+                Val::None
+            }
             other => panic!("no intrinsic `{other}` on `Ptr`"),
         };
         if let Some(r) = self.func.ret_local {

@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `Simd.loadPtr`, `storePtr` and `Ptr.prefetch` (chapter 10.8): whole
+// vectors read and written through a raw pointer to a list's elements,
+// at any element, aligned or not.
+
+// Generic code steps a `Ptr<u8>` by bytes (`size` per element): a
+// `Ptr<T>` is stepped only where `T: CLayout`.
+fun addThrough<T: Add + Sub + Mul + Div>(xs: List<T>, at: Int, k: T, size: Int): List<T> {
+    var out = xs
+    // Taken while `out` holds its buffer alone, so writes show in it.
+    out[0] = out[0]
+    unsafe {
+        let base = __bufferHold(out) ?? fail("empty")
+        let p = base.offset(at * size).cast<T>()
+        p.prefetch()
+        let v: Simd<T, 4> = Simd.loadPtr(p)
+        (v + Simd.splat(k)).storePtr(p)
+        __bufferRelease(base)
+    }
+    return out
+}
+
+fun main() {
+    let xs: List<f32> = [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    print(addThrough(xs, 0, f32(10), 4))
+    print(addThrough(xs, 3, f32(0.5), 4))
+    print(xs)
+    let ys: List<f64> = [1, 2, 3, 4, 5]
+    print(addThrough(ys, 1, 100.0, 8))
+    let ns: List<Int> = [1, 2, 3, 4, 5, 6]
+    print(addThrough(ns, 2, 7, 8))
+    let hs: List<f16> = [f16(1), f16(2), f16(3), f16(4), f16(5)]
+    print(addThrough(hs, 1, f16(0.25), 2))
+    unsafe {
+        let p = (__bufferHold(ys) ?? fail("empty")).cast<f64>()
+        p.offset(3).prefetch()
+        let w: Simd<f64, 2> = Simd.loadPtr(p.offset(3))
+        print(w.sum())
+        __bufferRelease(p.cast<u8>())
+    }
+}

@@ -171,6 +171,22 @@ impl FnLower<'_, '_> {
                 self.load_whole(out, lanes, list, start);
                 Val::Mem(out)
             }
+            "loadPtr" => {
+                // Through a raw pointer: nothing is checked (10.8).
+                let p = Operand::Copy(self.param_place(0));
+                let l = self.ptr_local(p);
+                let first = Place { base: crate::Base::Deref(l), offset: 0, ty: lanes.mty };
+                let out = self.temp(self.func.ret.unwrap());
+                self.load_from(out, lanes, first);
+                Val::Mem(out)
+            }
+            "storePtr" => {
+                let (me, p) = (self.param_place(0), Operand::Copy(self.param_place(1)));
+                let l = self.ptr_local(p);
+                let first = Place { base: crate::Base::Deref(l), offset: 0, ty: lanes.mty };
+                self.store_to(first, me, lanes);
+                Val::None
+            }
             "gather" => {
                 let list = Operand::Copy(self.param_place(0));
                 let indices = self.param_place(1);
@@ -548,32 +564,40 @@ impl FnLower<'_, '_> {
     /// Elements `start..start + N` of `list` from the lanes of `v`, all of
     /// them inside the list, which is unique.
     fn store_whole(&mut self, list: Operand, start: Operand, v: Place, lanes: Lanes) {
-        let vec = self.vec_of(lanes);
         if let Some(first) = self.elem_place(list, start, lanes.elem) {
-            if let Some(vec) = vec {
-                self.assign(Place { ty: vec, ..first }, Rvalue::Use(Operand::Copy(v.field(0, vec))));
-                return;
-            }
-            for i in 0..lanes.n {
-                let p = Place { offset: first.offset + i * lanes.size, ..first };
-                self.store(p, at(lanes.at(v, i)));
-            }
+            self.store_to(first, v, lanes);
+        }
+    }
+
+    /// The lanes of `v` to the `N` elements from `first` on.
+    fn store_to(&mut self, first: Place, v: Place, lanes: Lanes) {
+        if let Some(vec) = self.vec_of(lanes) {
+            self.assign(Place { ty: vec, ..first }, Rvalue::Use(Operand::Copy(v.field(0, vec))));
+            return;
+        }
+        for i in 0..lanes.n {
+            let p = Place { offset: first.offset + i * lanes.size, ..first };
+            self.store(p, at(lanes.at(v, i)));
         }
     }
 
     /// Lanes `0..N` of `out` from elements `start..start + N` of `list`,
     /// which the caller checked are all inside it.
     fn load_whole(&mut self, out: Place, lanes: Lanes, list: Operand, start: Operand) {
-        let v = self.vec_of(lanes);
         if let Some(first) = self.elem_place(list, start, lanes.elem) {
-            if let Some(v) = v {
-                self.assign(out.field(0, v), Rvalue::Use(Operand::Copy(Place { ty: v, ..first })));
-                return;
-            }
-            for i in 0..lanes.n {
-                let p = Place { offset: first.offset + i * lanes.size, ..first };
-                self.store(lanes.at(out, i), at(p));
-            }
+            self.load_from(out, lanes, first);
+        }
+    }
+
+    /// Lanes `0..N` of `out` from the `N` elements from `first` on.
+    fn load_from(&mut self, out: Place, lanes: Lanes, first: Place) {
+        if let Some(v) = self.vec_of(lanes) {
+            self.assign(out.field(0, v), Rvalue::Use(Operand::Copy(Place { ty: v, ..first })));
+            return;
+        }
+        for i in 0..lanes.n {
+            let p = Place { offset: first.offset + i * lanes.size, ..first };
+            self.store(lanes.at(out, i), at(p));
         }
     }
 
