@@ -866,3 +866,43 @@ program; it reports one difference in `quote_methods`, which has no
 `@Differentiable` function (not from this change). The `incremental`
 test of `dovy_hir` ran 17 minutes without ending and was stopped; it
 exercises parsing and checking, not this code.
+
+## 2026-12-21: inference kernels, element-wise sums on the parallel loop
+
+Four changes from the inference work, merged with the two entries above
+and measured together. `Simd` members (`min`, `max`, `abs`, `sum`...)
+were real calls passing a 512-bit value through memory: they are now
+always inlined, in both compilers (`relu` of 64x256: 7.4 to 1.7 µs).
+Causal softmax tails use the vector `exp`; batches of small products
+are shared whole; a contiguous batch times one matrix is one flat
+product; narrow products (fewer than 16 columns by a transposed
+operand) take the shared dot path with bounds checked once; a product
+that starts from a bias is not zero-filled first; fills, `x op y` of
+equal shapes and `accumulate` from 64 Ki `f32` elements run on the
+parallel loop.
+
+Quiet machine, 4 threads, ms, two alternated runs each, before (main at
+438d8bd6) and after; PyTorch 4 threads from the earlier table:
+
+| | Before | After | PyTorch |
+|---|---|---|---|
+| transformer, step | 8.8 to 9.5 | 7.4 to 7.7 | 9.14 |
+| transformer, batch of 32 | 8.2 to 8.8 | 3.9 to 4.6 | 2.80 |
+| transformer, one | 0.65 to 0.67 | 0.41 to 0.42 | 0.455 |
+| perceptron, step | 1.32 to 1.55 | 1.04 to 1.09 | 1.41 |
+| perceptron, batch of 2048 | 5.2 to 5.5 | 2.99 to 3.01 | 2.87 |
+| perceptron, one | 0.046 | 0.032 to 0.033 | 0.023 |
+| classifier, step | 2.6 to 3.1 | 2.3 to 2.5 | 4.64 |
+| classifier, batch | 17.7 | 11.5 to 12.2 | 31.8 |
+
+Peak memory unchanged or lower (60, 155-159, 39 MB). The larger
+transformer does not move with these (0.95 to 1.08 s both): its
+serial part is elsewhere (next entry). Still behind PyTorch: batch
+inference of the transformer (1.5 times) and one example of the
+perceptron on 4 threads (0.0205 with one thread, ahead).
+
+Checks on the combined tree: dev conformance
+`tensor,ml_,autodiff,simd,learn,parallel_loop,list,json` passed;
+release conformance `ml_norm,ml_transformer,ml_xor,ml_conv,
+tensor_matmul,ml_attention,autodiff` passed; `selfhost_lower` 4
+passed.
