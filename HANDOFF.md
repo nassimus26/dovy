@@ -1601,7 +1601,14 @@ that compares their dumps.
    (XDG_RUNTIME_DIR set). Weston's clipboard module copies every
    selection and re-offers only text/plain;charset=utf-8, so tests wait
    for an offer of their own type.
-   Next: IntelliJ previews, then the open 5.5 rows and the web row.
+   IntelliJ previews (21 Dec): editors/intellij/.../preview/
+   DovyPreviews.kt (tool window "Dovy Previews", action
+   Dovy.ShowPreviews in Tools and the editor menu, light project service
+   running `dovy test --previews` in a Task.Backgroundable, redraw on
+   save); unit test DovyPreviewsTest. NOT compiled here: Gradle could
+   not resolve plugins (Maven Central answered 429). Build it on the Mac
+   before the next plugin release.
+   Next: the open 5.5 rows and the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

@@ -6,7 +6,7 @@
 // `node` and `playwright` are there), driven like a person and like a
 // screen reader.
 
-import ui.{Column, Button, TextField, Switch, Text, state, View, Window, Screen, byText, ContextMenu, MenuItem}
+import ui.{Column, Button, TextField, Switch, Text, state, View, Window, Screen, byText, ContextMenu, MenuItem, Insets, PointerKind}
 import os
 import json
 
@@ -36,6 +36,17 @@ fun counterWindow(): Window {
 }
 
 fun nodeOf(nodes: List<DomNode>, tag: String): DomNode = nodes.find { it.tag == tag } ?? fail("no <$tag>")
+
+test "the page reports the safe area and the on-screen keyboard with its size" {
+    let v = json.parse("""{"t":"resize","w":390,"h":844,"touch":true,"hover":false,"st":47,"sr":0,"sb":34,"sl":0,"kb":291}""").ok() ?? fail("bad JSON")
+    let d = deviceOf(v, 390, 844)
+    assert(d.pointer == PointerKind.Touch and not d.hover)
+    assert(d.safeArea == Insets(47, 0, 34, 0))
+    assert(d.keyboard == 291)
+    // An older page, or a desktop browser: none of either.
+    let plain = deviceOf(json.parse("""{"t":"resize","w":800,"h":600}""").ok() ?? fail("bad JSON"), 800, 600)
+    assert(plain.safeArea == Insets() and plain.keyboard == 0 and plain.pointer == PointerKind.Mouse)
+}
 
 test "the semantic DOM layer has one element per element a person reads or uses" {
     let w = counterWindow()
