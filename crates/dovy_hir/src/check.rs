@@ -1680,6 +1680,7 @@ impl<'a> BodyCk<'a> {
             || (Some(tr.trait_) == self.cx.hir.show_trait && self.showable(ty))
             || (Some(tr.trait_) == self.cx.hir.ord_trait && self.has_order(ty))
             || self.cx.hir.primitive_operator(ty, tr).is_some()
+            || (Some(tr.trait_) == self.cx.hir.c_layout_trait && crate::foreign::crosses(self.cx, ty))
     }
 
     fn show_trait(&self, tr: &TraitRef) -> String {

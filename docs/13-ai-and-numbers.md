@@ -68,6 +68,28 @@ Tensor[2, 3]([[3, 9, 1], [7, 2, 8]])
 Tensor[2, 2, 2]([[[0, 1], [2, 3]], [[4, 5], [6, 7]]])
 ```
 
+**Fused element-wise functions.** `x * w + bias` on tensors makes a new tensor for each operation. Mark a function `@Fused` and its body runs as one loop over the elements, with no tensor in between. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`), and its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. A build that finds MLIR's tools (`mlir-opt` and `mlir-translate`, in `DOVY_MLIR`, on `PATH` or beside clang) compiles the loop through MLIR into a kernel linked with the program. Other builds and the interpreter run the same operations as a loop written in Dovy. Both call the C library's functions on each element, so the results are the same bytes. Chains of arithmetic run about four times faster this way. `tanh` and `exp` are slower than the tensor methods for now, which compute them on vector polynomials.
+
+```kotlin dovy
+import tensor.{Tensor, vector}
+
+@Fused
+fun gate(x: Tensor<f64>, w: Tensor<f64>, bias: f64): Tensor<f64> {
+    let z = x * w + bias
+    return z.relu() + z.neg().exp() / 4
+}
+
+fun main() {
+    let x = vector([1.0, -2.0, 0.5])
+    let w = vector([2.0, 0.25, -1.0])
+    print(gate(x, w, 0.5).toList())
+}
+```
+
+```text
+[2.5205212496559746, 0.25, 0.25]
+```
+
 ## Neural networks: the ml package
 
 `ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `ConvTranspose2d`, `PixelShuffle`, pooling, `BatchNorm2d`, `LayerNorm`, `GroupNorm`, `Embedding`, `MultiHeadAttention` with masks and cross-attention, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `GRU` and `LSTM` with their cells, positional embeddings, `Residual`, `Dropout`, activations), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy`), optimizers (`SGD` with momentum, `Adam`), mixed precision with a loss scaler, and data loaders over files.
@@ -204,7 +226,7 @@ true
 | `jacobian(f)` | Every partial derivative of a function of one parameter |
 | `valueAndStep(loss, optimizer)` | A whole training step: each gradient goes to the optimizer as soon as it is ready, so they are never all held at once |
 
-**What it differentiates.** Branches, `var`s, `for` and `while` loops with `break` and `continue` (a branch may hold a loop, declare `var`s and `break` from inside further `if`s), and tensor operations: broadcasting, matrix products, reductions, `softmax`, activations (`relu`, `tanh`, `gelu`, and `geluExact` through `erf`), the elementary functions of each element (`exp`, `log`, `log1p`, `sqrt`, `sin`, `cos`, `asinh`, `abs`), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through `abs`, `clamp(low, high)`, `atLeast(k)`, `atMost(k)`, `maximum(other)`, `minimum(other)` and `select(mask, a, b)` (`torch.where`; `where` is a keyword), with the subgradients PyTorch uses; a mask such as `x.above(0.0)` is a constant. On scalars, `x.erf()`, `x.abs()`, `x.exp()`, `x.asinh()`, `x.log1p()` and the other elementary functions work as methods, and `min`, `max` and `clamp` as functions. A scalar may stand on either side of a tensor operator (`f32(1) - x`), and a tensor made from constants (`zeros<f32>([b, n])`) may be built inside the function. `ml.huber` and `ml.huberLoss` give the Huber loss, and `ml.GELU(exact = true)` the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package `ml`'s layers and losses (`linear`, `gelu`, `layerNorm`, `attention`, `crossEntropyLoss`...) are `@Differentiable` too, so a model built from them needs no backward pass of its own.
+**What it differentiates.** Branches, `var`s, `for` and `while` loops with `break` and `continue` (a branch may hold a loop, declare `var`s and `break` from inside further `if`s), and tensor operations: broadcasting, matrix products (batched ones too, as in attention over heads), reductions, `softmax`, activations (`relu`, `tanh`, `gelu`, and `geluExact` through `erf`), the elementary functions of each element (`exp`, `log`, `log1p`, `sqrt`, `sin`, `cos`, `asinh`, `abs`), reshapes, slices, indexing and scatter-style writes (as embedding tables need). Piecewise functions go through `abs`, `clamp(low, high)`, `atLeast(k)`, `atMost(k)`, `maximum(other)`, `minimum(other)` and `select(mask, a, b)` (`torch.where`; `where` is a keyword), with the subgradients PyTorch uses; a mask such as `x.above(0.0)` is a constant. On scalars, `x.erf()`, `x.abs()`, `x.exp()`, `x.asinh()`, `x.log1p()` and the other elementary functions work as methods, and `min`, `max` and `clamp` as functions. A scalar may stand on either side of a tensor operator (`f32(1) - x`), and a tensor made from constants (`zeros<f32>([b, n])`) may be built inside the function. `ml.huber` and `ml.huberLoss` give the Huber loss, and `ml.GELU(exact = true)` the erf form of GELU, PyTorch's default. It also goes through tensors sharded over a cluster, with the collectives differentiated as their transposes. Package `ml`'s layers and losses (`linear`, `gelu`, `layerNorm`, `attention`, `crossEntropyLoss`...) are `@Differentiable` too, so a model built from them needs no backward pass of its own.
 
 **Writing a derivative by hand.** `@Derivative(of = f)` on a function that returns `f`'s value and its pullback supplies the derivative, as `ml.conv2d` does.
 

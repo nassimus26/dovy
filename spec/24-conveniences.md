@@ -39,7 +39,15 @@ value SignUp(
 | `@Pattern(r"...")` | Strings | The whole string matches; the pattern is checked at compile time |
 | `@Email`, `@Url` | Strings | A syntactically valid address |
 | `@Past`, `@Future` | Dates and times | Relative to the clock in context |
+| `@PastOrPresent`, `@FutureOrPresent` | Dates and times | Like `@Past` and `@Future`, now included |
+| `@Positive`, `@NonNegative`, `@Negative` | Numbers, `Decimal`, `Duration` | Above zero, zero or above, below zero |
+| `@Digits(integer = i, fraction = f)` | Integers, `Decimal` | At most `i` digits before the point and `f` after it |
+| `@NotEmpty` | Strings, collections, maps | At least one character, element or entry |
+| `@Distinct` | Lists | No two elements equal |
+| `@OneOf("eur", "usd")` | Strings, numbers | One of the constants listed; for a closed set, an enum is better |
+| `@Uuid`, `@IpAddress`, `@Hostname` | Strings | A syntactically valid identifier or address |
 
+- Every constraint also takes `message =` and `groups =` (below).
 - A constraint on a field of type `T?` applies only when the value is not null. A nullable field is how a value is made optional.
 - `check(cond, "message", field = "name")` in an `init` block states a rule that involves several fields.
 - **Two ways to build, one set of rules.** A direct constructor call treats a broken constraint as a bug: it fails like `require`. `SignUp.checked(...)`, generated for every type with constraints, takes the same arguments and returns `Result<SignUp, ValidationErrors>` with every violation, not only the first.
@@ -51,7 +59,182 @@ value SignUp(
 - **Time-relative constraints are checked when the value is made or written, not kept.** `@Past` and `@Future` compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call `x.validate()`, which every constrained type has and which returns `Result<Unit, ValidationErrors>`.
 - A rule that a whole program relies on deserves a type: `value Email(@Email raw: String)` is validated once, and every function that takes an `Email` can trust it.
 
-- Status: the constraints `@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email` and `@Url` are declared in the prelude, and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read. `@Range` takes `Int` bounds, also for floating-point fields. Not yet: constraints checked by the constructor and by assignment, `T.checked(...)`, `check(..., field = )` in `init`, copy-in, copy-out for `inout`, the compile-time checks of constant arguments and of `@Pattern`'s expression, `@Past` and `@Future`, and bounds on `Decimal` and `Duration`.
+
+### Inside lists, maps and nested values
+
+```kotlin dovy
+value Order(
+    @NotEmpty @Length(max = 100) lines: List<OrderLine>,
+    @Length(max = 10) notify: List<@Email String>,
+    prices: Map<@Length(3..3) String, @Positive Decimal>,
+)
+
+value OrderLine(@NotBlank sku: String, @Range(1..999) quantity: Int)
+```
+
+- A constraint written on a type argument applies to each element, key or value: `List<@Email String>`, `Set<@Uuid String>`, `Map<@NotBlank String, @Range(1..10) Int>`. On `List<@Email String?>` it applies to the elements that are not null. Only constraints may be written on a type argument ([13.3](13-annotations-and-comptime.md#133-declaring-an-annotation), target `TypeArgument`).
+- **Nested values are always checked.** A field whose type has constraints is validated with the value that holds it, at any depth: in lists, maps, nullable fields and enum variants. There is no `@Valid` to forget, as there is in Jakarta Validation. Since a constrained value stays valid for its whole life (above), an `Order` cannot hold an invalid `OrderLine`.
+- Each violation names its place: `lines[2].quantity`, `notify[0]`, `prices["eur"]` for a value and `prices.keys["eu"]` for a key.
+
+### Your own constraints
+
+**Composed from others**, as Jakarta's composed constraints:
+
+```kotlin dovy
+annotation Username = [Length(3..30), Pattern(r"[a-z0-9_]+")]
+
+@ReportAs("must be 3 to 30 lowercase letters, digits or _")
+annotation Handle = [Length(3..30), Pattern(r"[a-z0-9_]+")]
+
+value Account(@Username name: String, @Handle handle: String)
+```
+
+- `@Username` is the same as writing each constraint it lists (13.6, *composed annotations*), and each reports its own violation. With `@ReportAs`, a composed constraint reports one violation with its own message.
+
+**With a rule of its own.** A constraint is an annotation that implements `Constraint<T>` from the `validation` package:
+
+```kotlin dovy
+annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint<Int> {
+    comptime fun apply(target: Decl) {
+        if n <= 0 { target.error("@MultipleOf needs a positive number") }
+    }
+    fun isValid(value: Int): Bool = value % n == 0
+    fun message(): String = "must be a multiple of $n"
+}
+
+value Pack(@MultipleOf(6) bottles: Int, sizes: List<@MultipleOf(250) Int>)
+```
+
+- The compiler calls `isValid` wherever it checks the built-in constraints: in the constructor, on assignment, in `checked`, in decoders and when a function is called (below). `message` has a default, `"is not valid"`.
+- `T` decides where the constraint may be written: `@MultipleOf` on a `String` field is a compile error at the annotation. A constraint that accepts several types implements `Constraint` once for each (`Constraint<String>`, `Constraint<Bytes>`), as Jakarta registers one validator per type.
+- **`isValid` is pure.** The compiler refuses I/O, the clock and mutable state in it, because it runs every time the value is made or changed. A rule that needs a database or another service is a `Check` (below).
+- `apply` (13.9) can check the annotation's own arguments at compile time, so `@MultipleOf(0)` never builds.
+- The built-in constraints are written the same way: `@Email` is an annotation implementing `Constraint<String>` in the prelude. Nothing is reserved.
+
+**On a whole type.** A constraint written `on Type` receives the whole value, and reports against one of its fields:
+
+```kotlin dovy
+trait HasPeriod { fun start(): Date; fun end(): Date }
+
+annotation ValidPeriod on Type : Constraint<HasPeriod> {
+    fun isValid(value: HasPeriod): Bool = value.start() <= value.end()
+    fun message(): String = "must not be before the start"
+    fun field(): String = "end"
+}
+
+@ValidPeriod value Booking(start: Date, end: Date) : HasPeriod { ... }
+@ValidPeriod value Contract(start: Date, end: Date, holder: String) : HasPeriod { ... }
+```
+
+- A rule for one type stays an `init` block with `check` (above). A constraint on a type is for a rule shared by several types: it names a trait, so it can only be written on a type that implements that trait, and it reads fields through the trait, not through names in strings.
+
+### Groups
+
+One type sometimes serves several actions, such as a form used both to create and to update. Groups choose which constraints apply to an action:
+
+```kotlin dovy
+object OnCreate : Group
+object OnUpdate : Group
+
+value UserForm(
+    @Range(min = 1, groups = [OnUpdate]) id: Long?,
+    @NotBlank name: String,
+    @Length(min = 12, groups = [OnCreate]) password: String?,
+)
+
+form.validate(OnCreate)                          // Default and OnCreate
+UserForm.checked(id, name, password, groups = [OnUpdate])
+
+@Post("/users") fun create(@Validated(OnCreate) body: UserForm): User { ... }
+```
+
+- A group is an object implementing `Group`, so a misspelled group is a compile error. A constraint without `groups` is in `Default`. `validate(G)` checks `Default` and `G`; `validate(only = [G])` checks only `G`.
+- **Group constraints are not kept by the value.** The constructor and assignment check only `Default`, since a value does not know which action it is for. Other groups are checked where an action names them: `validate`, `checked`, a decoder's `groups =`, and `@Validated(G)` on an HTTP parameter or a function parameter.
+- **Sequences.** `validate(sequence = [Basic, Costly])` checks the groups in order and stops after the first one with violations, as Jakarta's `@GroupSequence` does, so a costly constraint never runs on a value already refused.
+- When two actions differ by more than a field or two, two types (`CreateUser`, `UpdateUser`) are clearer than groups.
+
+### Function parameters and results
+
+Constraints can be written on the parameters and the result of any function, as Spring's method validation does for beans:
+
+```kotlin dovy
+pub fun transfer(
+    @Length(max = 34) to: String,
+    @Positive amount: Decimal,
+    @Length(max = 140) note: String = "",
+): @NotEmpty List<Receipt> { ... }
+```
+
+- **Parameters are checked when the function is called**, before its body runs, with every violation at once. A broken one fails like `require`, naming the function and the parameter (`transfer: amount: must be greater than 0`): the caller broke a precondition.
+- If the function returns `Result<T, E>` and `E` can be made from `ValidationErrors` (`From<ValidationErrors>`), the violations become an `Err` instead of a failure.
+- **The result is checked when the function returns**, in every build. The optimizer removes a check it can prove always holds, and a check on a parameter whose type already carries the constraint (an `Email`) costs nothing. A constant argument is checked at compile time.
+- **No proxies.** The check is part of the function, so a method that calls another method of its own object is checked too. In Spring a call from the same bean bypasses method validation.
+- **Traits.** Constraints on a trait method's parameters apply to every implementation. An implementation cannot add constraints to its parameters, since a caller through the trait could not know them, but it can add constraints to its result. Jakarta Validation has the same rule.
+
+### Rules that need the outside world
+
+Some rules depend on more than the value: a user name must not be taken, a product must exist. They are checks, not constraints:
+
+```kotlin dovy
+@Component
+class UsernameFree(users: UserRepository) : Check<SignUp> {
+    override fun check(value: SignUp, errors: inout ValidationErrors) {
+        if users.existsByUsername(value.username) { errors.add("username", "is already taken", code = "username.taken") }
+    }
+}
+```
+
+- A `Check<T>` may read a database, call a service or read the clock. It **never runs in the constructor, on assignment or in a decoder**, so making a value never does I/O.
+- Checks run where they are asked for: an HTTP controller runs every `Check<T>` component of the parameter's type (found by injection, 24.4) after the constraints passed, and adds their violations to the same 400 response. Elsewhere, `validation.validate(x, checks = [usernameFree])` runs them.
+- Checks run only on a value whose constraints passed, so a check never sees a blank user name. Several checks of one value run at once, each on its own fiber, under the request's deadline.
+
+### Messages, translations and errors
+
+- **`ValidationErrors`** is a list of `Violation`s, each with its `path`, a `code` (`length.min`, `email`, `username.taken`), the `message`, the constraint's `args` and the `rejected` value as text. `rejected` is left out for `@Hidden` and `@Secret` fields, so a password never reaches a log or a response.
+- **Messages.** Each built-in constraint has an English message. `message = "between {min} and {max} characters"` replaces it; the braces name the constraint's arguments and are filled when the message is reported, in the reader's language. `messageKey = "signup.username"` takes it from the program's catalogue instead.
+- **Translations.** A message is looked up by its code in the `i18n` catalogue for the locale in context (chapter 17). The `validation` package ships catalogues for the common languages, and a program's own catalogue overrides them.
+- **HTTP.** A request that fails validation gets a 400 response in the Problem Details format (RFC 9457), with an `errors` list of path, code and message, translated for the request's `Accept-Language`.
+- **Forms.** `errors.byField()` and `errors.of("email")` give what a form shows under each field; the UI's forms (chapter 30) use them.
+- `validate(x, failFast = true)` stops at the first violation, for a hot path that only needs a yes or no.
+
+### The rules outside the program
+
+- `validation.rules<T>()` describes a type's constraints at compile time. From it, the build writes JSON Schema and the OpenAPI document of each `@Controller` (24.5): `minLength`, `maxLength`, `pattern`, `minimum`, `format: email`, and `x-dovy-constraint` with the message for a constraint of your own.
+- The same rules run in the browser: a type shared by a server and a WebAssembly front end (23.5) checks the same constraints on both sides, so the form and the server never disagree.
+
+### In the language, and in a package
+
+- The constraint annotations, `Constraint<T>`, `Check<T>`, groups and `ValidationErrors` are in the prelude and the `validation` package of the standard library. Decoders, configuration, HTTP and forms all rely on them, and a type's constraints must mean the same in every package.
+- Rules tied to countries, or to data that changes, are in the registry package **`validators`**, written with `Constraint<T>` like any constraint of your own and updated on their own schedule: `@Phone(region = "FR")` from libphonenumber's metadata, `@Iban`, `@Bic`, `@PostalCode("DE")`, `@VatId`, `@CardNumber`, `@Isbn` and national identifiers. `dovy add validators` brings them in.
+
+### Coming from Spring and Jakarta Validation
+
+| Jakarta Validation, Hibernate Validator, Spring | Dovy |
+|---|---|
+| `@NotNull` | A non-nullable type |
+| `@Size(min, max)` | `@Length` |
+| `@Min`, `@Max`, `@DecimalMin`, `@DecimalMax` | `@Range`, also for `Decimal` and `Duration` |
+| `@Positive`, `@PositiveOrZero`, `@Negative` | `@Positive`, `@NonNegative`, `@Negative` |
+| `@NotEmpty`, `@NotBlank`, `@Pattern`, `@Email`, `@Digits` | The same names; the pattern is checked at compile time |
+| `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | The same names |
+| Hibernate's `@URL`, `@UUID`, `@Length`, `@Range` | `@Url`, `@Uuid`, `@Length`, `@Range` |
+| Hibernate's `@CreditCardNumber`, `@ISBN`, `@EAN` | `@CardNumber`, `@Isbn` and the others in `validators` |
+| `@AssertTrue` on a getter | `check(...)` in `init` |
+| `@Valid` to cascade | Always on; nothing to write |
+| Container elements, `List<@Email String>` | The same |
+| `@Constraint` with a `ConstraintValidator` | An annotation implementing `Constraint<T>` |
+| Composed constraints, `@ReportAsSingleViolation` | `annotation X = [...]`, `@ReportAs` |
+| Class-level constraints | A constraint `on Type` over a trait, or `init` |
+| Groups, `@GroupSequence`, `@ConvertGroup` | Group objects, `sequence = [...]`; `@Validated(G)` on a nested field |
+| `@Validated` on a bean, method validation | Constraints on any function's parameters and result, with no proxy, calls from the same object included |
+| A `ConstraintValidator` with injected beans | A `Check<T>` component |
+| `ValidationMessages.properties`, `MessageInterpolator` | Message codes in the `i18n` catalogue, `{arg}` placeholders |
+| `BindingResult`, `MethodArgumentNotValidException` | `ValidationErrors`; a 400 Problem Details response |
+| `Validator.validate(obj, groups)` | `x.validate()`, `validation.validate(x, groups, checks)` |
+
+What Dovy adds: constant arguments are checked at compile time; a value is valid for its whole life, not only when a validator is called; and nothing is looked up by reflection at run time.
+
+- Status: the constraints `@Range`, `@Length`, `@NotBlank`, `@Pattern`, `@Email` and `@Url` are declared in the prelude, and the `validation` package checks them: `validation.validate(x)` returns `Result<Unit, ValidationErrors>` with every violation and its path, looking inside nested values, classes, nullable values and lists, and `validation.violations(x)` lists them. The decoders of `json`, `toml`, `yaml`, `csv` and `xml` validate what they read. `@Range` takes `Int` bounds, also for floating-point fields. Not yet: constraints checked by the constructor and by assignment, `T.checked(...)`, `check(..., field = )` in `init`, copy-in, copy-out for `inout`, the compile-time checks of constant arguments and of `@Pattern`'s expression, `@Past` and `@Future`, bounds on `Decimal` and `Duration`, and what was designed on 21 December: the constraints added to the table that day, constraints on type arguments, `Constraint<T>`, composed constraints and `@ReportAs`, constraints on types, groups and sequences, constraints on function parameters and results, `Check<T>`, message codes, `{arg}` messages and translations, Problem Details responses, `rules<T>()` with JSON Schema and OpenAPI, and the `validators` package (roadmap 7.4).
 
 ## 24.2 Serialization
 

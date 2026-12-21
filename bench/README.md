@@ -103,7 +103,9 @@ xychart-beta horizontal
 
 ## Dovy-AI against PyTorch and scikit-learn
 
-The [AI suite](ai/README.md) trains a multilayer perceptron, a convolutional image classifier and a small transformer language model written with Dovy's `ml` package beside their PyTorch 2.16.0 originals and JAX 0.12.1 ports (with optax), on the same data, on the same 4-core cloud machine (17 December 2026, evening run; full report in [`results/`](results/2026-12-17-ai-cpu-linux-x64.md)). After training, each program also runs inference: one example at a time, and the whole held-out batch at once.
+The [AI suite](ai/README.md) trains a multilayer perceptron, a convolutional image classifier and a small transformer language model written with Dovy's `ml` package beside their PyTorch 2.16.0 originals and JAX 0.12.1 ports (with optax), on the same data, on the same 4-core cloud machine (20 December 2026; full report in [`results/`](results/2026-12-20-ai-cpu-linux-x64.md); the 17 December run is [there too](results/2026-12-17-ai-cpu-linux-x64.md)). The Dovy programs start from PyTorch's default initialization: the perceptron and the image classifier reach PyTorch's accuracy, and the transformer, loaded with PyTorch's initial weights, gives PyTorch's losses to six digits and its accuracy. After training, each program also runs inference: one example at a time, and the whole held-out batch at once.
+
+The points below were written for the 17 December run; on 20 December the figures moved little (PyTorch on every core takes 0.31 to 0.45 times Dovy's training step, 0.68 to 0.90 times on one thread).
 
 - **Memory: Dovy wins.** Its peak memory is 43 to 400 MB, against 770 to 800 MB for PyTorch (2 to 18 times more) and 320 to 470 MB for JAX (1.2 to 9 times more). Each Dovy model is one executable of a few megabytes, with no Python runtime to load.
 - **Time to the first step: Dovy wins against JAX.** JAX compiles each step before running it, so its first step takes 0.4 to 1.2 s, 28 to 80 times Dovy's. PyTorch's first step is close to Dovy's: 1.5 times Dovy's on the perceptron, 0.6 to 0.7 times on the other two.

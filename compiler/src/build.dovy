@@ -34,7 +34,7 @@
 // (driver/msvc.dovy).
 
 import codegen.{buildObject, buildParts, buildQuick, findClang, bytesKey, cacheKey, cpuFeatures, dotFeatures, emitIr, emitPart, mixedFunctions, openCache, prune, releaseParts, BuildOptions, ObjectCache, SplitPart, CACHE_LIMIT_BYTES}
-import driver.{BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
+import driver.{fusedObjects, BillOptions, goPackageOfLibrary, msvcLinker, loadUnit, unitLayout, pythonLinkLibs, shipPython, buildPythonExtension, buildJavaJar, updateProject, fetchProject, targetTriple, targetName, toolchainFor, workspaceMembers, workspaceRootOf, readLockOf, settleWorkspace, BuildUnit, Fetching}
 import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked}
@@ -587,6 +587,10 @@ internal fun buildUnit(request: BuildRequest, unit: BuildUnit, tests: TestBuild?
     var crypto = false
     // The libraries of `[c-dependencies]` and the shims of `import c`.
     var libs: List<String> = []
+    // The kernels of `@Fused` functions (27.6).
+    for o in fusedObjects(unit)? {
+        libs.add(o)
+    }
     for l in unit.cLibs.link {
         libs.add(l)
     }

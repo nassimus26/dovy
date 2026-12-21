@@ -1517,15 +1517,17 @@ impl Writer<'_> {
         Ok(r)
     }
 
-    /// `a @ b` of two matrices: `dA = dR @ Bᵀ`, `dB = Aᵀ @ dR`.
+    /// `a @ b`: `dA = dR @ Bᵀ`, `dB = Aᵀ @ dR` over the last two axes,
+    /// each summed back over the batch axes its operand was broadcast
+    /// along (`matmulAdjointLeft`, `matmulAdjointRight`).
     fn matmul(&mut self, a: &Operand, b: &Operand, at: TextRange) -> Result<Operand, Fail> {
         if !a.tensor || !b.tensor {
             return Err((at, "`@` multiplies two tensors".into()));
         }
         let r = self.temp(format!("{} @ {}", a.text(), b.text()), true, at)?;
         let dr = Self::adj(&r.text);
-        self.add(a, format!("{dr} @ {}.t", b.text()));
-        self.add(b, format!("{}.t @ {dr}", a.text()));
+        self.add(a, format!("{dr}.matmulAdjointLeft({}, {}.shape)", b.text(), a.text()));
+        self.add(b, format!("{dr}.matmulAdjointRight({}, {}.shape)", a.text(), b.text()));
         Ok(r)
     }
 

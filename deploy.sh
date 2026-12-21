@@ -76,6 +76,7 @@ stage="$root/target/site"
 rm -rf "$stage"
 mkdir -p "$stage/img" "$stage/data"
 cp -R site/. "$stage/"
+python3 tools/site/search_index.py "$stage" >/dev/null || echo "warning: search index not written" >&2
 for f in dovy-logo-light.svg dovy-logo-dark.svg dovy-app-icon.svg dovy-favicon.svg \
          dovy-favicon-32.png dovy-app-icon-gradient-512.png; do
     cp "assets/logo/$f" "$stage/img/"

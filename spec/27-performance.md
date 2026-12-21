@@ -134,6 +134,7 @@ fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
 
 - **One type for CPU and GPU.** A tensor lives on a device: `Tensor.zeros([1024, 1024], on = gpu)`. Operations run where their operands are; moving data is explicit with `x.to(device)`.
 - **Fusion.** Chains of element-wise operations and reductions are fused into one loop on the CPU and one kernel on the GPU, with no temporaries. The fusion is done at compile time where the expression is visible, by the MLIR backend ([21.8](21-implementation.md#how-the-mlir-path-works)). For a graph built dynamically, a small planner at run time composes precompiled kernels on the CPU, so the shipped program generates no machine code; on a GPU, the fused kernel is compiled by the vendor's driver, as GPU code always is ([23.1](23-targets-and-execution.md#where-compilation-at-run-time-does-appear)).
+  - **Status.** A function marked `@Fused` is fused on the CPU. Its parameters are tensors of one shape and scalars of their element type (`f32` or `f64`). Its body is `let`s and one result made of `+`, `-`, `*`, `/`, number literals and the methods `exp`, `log`, `log1p`, `tanh`, `sqrt`, `sin`, `cos`, `abs`, `relu` and `neg`. The compiler reads it as a `dovy.tensor` graph and lowers it to one `linalg.generic`, which `mlir-opt`, `mlir-translate` and clang compile into an object linked with the program. The function calls that kernel on the tensors' buffers, after making views contiguous. A tensor of another shape is a failure. Without MLIR's tools, when building for another machine, and in the interpreter, the function runs the same operations as a loop written in Dovy. Both call the C library's functions on each element, so they give the same bytes. Not yet: fusion found without `@Fused`, the planner for graphs built at run time, horizontal fusion, reductions in a fused loop, and vector math inside kernels.
 - **Horizontal fusion.** Independent operations of the same kind in one step, such as the small heads of a multi-task model or the per-layer updates of an optimizer, are batched into one kernel when their shapes allow it, so many small operations cost one launch.
 - **Ragged tensors.** `RaggedTensor<T>` ([14.7](14-numerics-and-ai.md#147-native-tensors)) is fused like a dense tensor, and attention over it skips the padding a dense batch would carry.
 - **Vendor libraries for the heavy operations.** Matrix products, convolutions and attention call the best library for the device: an optimized BLAS on the CPU, cuBLAS and cuDNN on NVIDIA, rocBLAS and MIOpen on AMD, Metal Performance Shaders on Apple, and oneDNN where it is faster. They run at the library's own speed: buffers are passed directly, with no copies and no wrapper runtime.
@@ -144,26 +145,27 @@ fun clampAll(xs: inout List<f32>, lo: f32, hi: f32) {
 GPU support is first class. Kernels are written in Dovy, read like ordinary Dovy, and are compiled by the same compiler.
 
 ```kotlin dovy
-import gpu.{Device, GpuSlice, Kernel, thread}
+import gpu.{Device, GpuSlice, Thread}
 
 @Kernel
-fun saxpy(a: f32, x: GpuSlice<f32>, y: inout GpuSlice<f32>) {
+fun saxpy(thread: Thread, a: f32, x: GpuSlice<f32>, y: GpuSlice<f32>) {
     let i = thread.global.x
     if i < x.count { y[i] = a * x[i] + y[i] }
 }
 
 fun main(): Result<Unit> {
-    let dev = Device.best()?                         // CUDA, ROCm, Metal, Vulkan or WebGPU
+    let dev = Device.best()?                         // CUDA when the machine has it, else the CPU
     let x = dev.upload(xs)?
-    var y = dev.upload(ys)?
-    saxpy.launch(on = dev, threads = xs.count)(2.0, x, &y)?
+    let y = dev.upload(ys)?
+    launchSaxpy(2.0, x.slice, y.slice, on = dev, threads = xs.count)?
     print(y.download()?.take(4))
-    Ok(())
+    Ok(Unit)
 }
 ```
 
+- **A kernel and its launcher.** The first parameter of a `@Kernel` function is the `gpu.Thread` it runs as: its `global`, `local` and `block` positions and the `blockSize` and `gridSize` of the launch, each a `Dim3`. The others are plain values: numbers, `@Layout(C)` value types and `GpuSlice<T>`, a view of device memory that a kernel reads and writes through. Next to the kernel the compiler declares `launchSaxpy(a, x, y, on: Device, threads: Int, block: Int = 0): Result<Unit, GpuError>`, of the kernel's visibility, which runs `threads` threads in blocks of `block` (256 when 0). On `Device.cpu()` it calls the kernel once per thread; a kernel that fails (an index out of range, an overflow) gives an `Err` naming the first thread that failed, on every backend. A kernel cannot be generic, returns nothing and takes no `inout`, `lazy`, variadic or default parameter.
 - **One kernel language, every vendor.** A `@Kernel` function is compiled through MLIR ([21.8](21-implementation.md#how-the-mlir-path-works)), and LLVM's GPU code generators where they are the last step, to PTX for CUDA, to AMDGPU code for ROCm and to SPIR-V for Vulkan. For Metal and WebGPU, the SPIR-V is translated to Metal Shading Language and to WGSL at build time. The kernel is embedded in the binary for every enabled backend, and `Device.best()` chooses at run time.
-- **What a kernel may use.** Value types, `Simd`, `Array`, `math` functions, `GpuSlice` and shared memory through `gpu.shared<T>(n)`. Allocation, class references, fibers and I/O are compile errors inside a kernel, so a kernel can never hide a slow path.
+- **What a kernel may use.** Numbers, value types of C layout, `GpuSlice`, the functions it calls, loops and branches; later `Simd`, `Array`, `math` functions and shared memory through `gpu.shared<T>(n)`. Strings, lists, class references, allocation, fibers, recursion, function values and I/O are compile errors inside a kernel or any function it calls, told where they are used, so a kernel can never hide a slow path. Metal has no `f64`, so a kernel that uses it has no Metal form and runs on CUDA and the CPU.
 - **Control.** `thread`, `block` and `grid` indices, `gpu.sync()`, atomics, warp and subgroup operations, tensor-core matrix operations where the device has them, and streams for overlapping copies and kernels.
 - **Launch graphs.** `dev.capture { step(batch) }` records the kernels, copies and collectives of a block once and returns a `LaunchGraph` that `graph.replay(...)` runs again with one call, through CUDA graphs, Metal indirect command buffers or Vulkan secondary command buffers, and as a recorded sequence elsewhere. A replay may change the contents of buffers but not their shapes; a block whose shapes change is captured once per shape.
 - **Libraries.** The `gpu` package binds the vendor libraries of 27.6 and NCCL for multi-GPU collectives. Any other GPU library is bound through the C interop of [chapter 15](15-interop.md), and its device buffers are usable as `GpuSlice` directly.
@@ -176,6 +178,50 @@ fun main(): Result<Unit> {
 | Vulkan compute | Linux and Windows | Tier 1 |
 | WebGPU | `wasm32-web` | Tier 1 |
 | ROCm | Linux x64 | Tier 2 |
+
+Today the build compiles each kernel to PTX (for `sm_70` and later) through LLVM's NVPTX code generator, and to Metal Shading Language, and embeds both in the binary; `Device.cuda()` loads the CUDA driver at run time and launches the PTX, and `Device.cpu()` runs the launcher's loop. `DOVY_EMIT_KERNELS=dir` writes each kernel's LLVM IR, PTX and Metal source to `dir`. The Metal launch, the MLIR path, ROCm, Vulkan and WebGPU, and the controls above beyond `Thread` are not built yet.
+
+### Backend-specific operations
+
+Portable code is the default: a tensor operation or a `@Kernel` runs on every backend. When one platform has something faster or something no other has, code can use it directly, and the rest of the program stays portable.
+
+- **Per-backend packages.** `gpu.cuda`, `gpu.rocm`, `gpu.metal`, `gpu.vulkan` and `gpu.webgpu` each expose what only that backend has. CUDA: cuBLASLt with epilogues (bias, GELU, FP8 scaling), cuDNN's fused graphs, CUTLASS-style tensor-core operations (`mma`, `wgmma`), the tensor memory accelerator (`tma.load`), thread-block clusters and distributed shared memory, NCCL, NVSHMEM, CUDA graphs, streams with priorities, unified and pinned memory, MIG and MPS queries. ROCm: rocBLAS, hipBLASLt, MIOpen, rocWMMA matrix cores, RCCL. Metal: Metal Performance Shaders and MPSGraph, `simdgroup_matrix` operations, unified memory without copies, and the Neural Engine through Core ML for inference. Vulkan: cooperative matrices, subgroup operations, push constants. WebGPU: subgroups and `f16` where the browser has them.
+- **Asking what a device has.** `dev.backend` (`Cuda`, `Rocm`, `Metal`, `Vulkan`, `WebGpu`, `Cpu`), `dev.cuda?.computeCapability` (`sm_90`), `dev.has(Feature.TensorCores)`, `Feature.Fp8`, `Feature.Bf16`, `Feature.Tma`, `Feature.UnifiedMemory`, `Feature.SubgroupMatrix`. `dev.cuda` is null on any other device, so the compiler makes code check before it uses CUDA-only calls.
+- **Variants of one kernel.** A `@Kernel` may have variants for a backend or a capability; the launch picks the most specific one the device supports, and the portable one otherwise:
+
+```kotlin
+@Kernel
+fun matmul(a: GpuSlice<bf16>, b: GpuSlice<bf16>, c: inout GpuSlice<f32>, n: Int) { /* portable tiles */ }
+
+@Kernel(variantOf = matmul, on = Cuda, minCapability = sm_90)
+fun matmulHopper(a: GpuSlice<bf16>, b: GpuSlice<bf16>, c: inout GpuSlice<f32>, n: Int) {
+    let tile = cuda.tma.load(a, ...)            // CUDA-only calls are allowed here
+    cuda.wgmma(tile, ...)
+}
+
+@Kernel(variantOf = matmul, on = Metal)
+fun matmulApple(a: GpuSlice<bf16>, b: GpuSlice<bf16>, c: inout GpuSlice<f32>, n: Int) {
+    metal.simdgroupMatrixMultiply(...)
+}
+```
+
+  Inside a variant, that backend's intrinsics are in scope; outside one, using them is a compile error, so portable code can never call a CUDA instruction by accident. Every variant is tested against the portable kernel's results.
+- **Custom tensor operations with dispatch.** `@Op` declares a tensor operation once, with its shape rule and its derivative, and registers implementations per backend (a `@Kernel`, a vendor library call, or plain tensor code as the fallback). Layers call the operation; the dispatcher picks the implementation for the tensors' device. This is how `ml` reaches FlashAttention-style fused attention on CUDA, MPSGraph on Apple and the portable kernel elsewhere, and how a user adds their own fused operation, as `torch.library` and custom CUDA extensions do in PyTorch, with no C++ and no separate build:
+
+```kotlin
+@Op
+fun fusedRmsNorm(x: Tensor<bf16>, weight: Tensor<bf16>, eps: f32): Tensor<bf16>
+    = rmsNormReference(x, weight, eps)          // fallback, and the reference in tests
+
+@Op.impl(fusedRmsNorm, on = Cuda) fun rmsNormCuda(...) = rmsNormKernel.launch(...)
+@Op.impl(fusedRmsNorm, on = Metal) fun rmsNormMetal(...) = metal.mpsGraph { ... }
+@Op.grad(fusedRmsNorm) fun rmsNormBack(...) = ...
+```
+
+- **Existing vendor code.** A `.cubin`, `.ptx`, `.hsaco` or `.metallib` loads with `gpu.cuda.Module.load(path)` (and its ROCm and Metal counterparts) and its kernels launch like Dovy ones; CUDA C++ or Metal Shading Language sources compile at build time with the vendor compiler through `[gpu] sources` in `dovy.toml`. Libraries such as FlashAttention, xFormers or Triton-generated kernels are usable this way until Dovy kernels match them.
+- **Builds and tests.** A program built for a target without a backend leaves that backend's variants out. `dovy test --device cuda,metal,cpu` runs the same tests on each device present and compares every variant with the portable result; CI marks the tests of a missing device as skipped, never passed.
+
+**Status.** Planned, roadmap step 5.4, *Backend-specific operations*.
 
 ## 27.8 Automatic differentiation
 
@@ -213,7 +259,7 @@ b -= rate * db
 
 - **Functions:** `@Differentiable` functions of `f32`, `f64` or `Tensor` parameters (`Int` parameters are constants), or of value types whose fields are those or such value types, returning `f32`, `f64` or a `Tensor`. The gradient of a value parameter is a value of its type; in the body, a value parameter is read through its fields or passed whole (or one of its value fields, or `T(...)` with every field by position) to another such function (`run/autodiff_values.dovy`). Forward mode takes a tangent of the value's type, `jacobian` by a value gives a value whose fields are the jacobians by each field (a tensor result needs every field to be a tensor), and `valueAndStep` gives the optimizer the value's tensors in the order of its fields (`run/autodiff_values_forward.dovy`). A `List<Tensor<f64>>` or `List<Tensor<f32>>` parameter has a list of the same length as its gradient; in the body it is looped over (`for w in ws`), read by index (`ws[i]`) or passed whole to another such function (`run/autodiff_lists.dovy`).
 - **Bodies:** `let`s, `var`s and their assignments, nested `for` and `while` loops, `if` expressions and statements, with loops, `var`s, mesh operations and further `if`s inside their branches, and `break` and `continue` anywhere in a loop's `if` statements (`run/autodiff_branch_loops.dovy`, `run/autodiff_mesh_branches.dovy`). A branch holding a loop, or making tensors on a mesh from a `Mesh`, is compiled as a loop that runs once or not at all; a `continue` inside a branch skips the rest of its iteration through a flag of the iteration's own.
-- **Operations:** the elementary functions of `math.diff` (`exp`, `log`, `sqrt`, `tanh`, `erf`, `abs`, `sin`, `cos`), the same functions and `asinh` and `log1p` called as methods of a scalar (`x.erf()`), `min`, `max` and `clamp` of scalars, matrix products, reductions, `softmax`, `max`, `min`, activations (`relu`, `tanh`, `gelu`, `geluExact`), `exp`, `log`, `log1p`, `sqrt`, `sin`, `cos`, `asinh`, `erf` and `abs` of tensors, element by element, the selecting operations (`clamp(low, high)`, `atLeast(k)`, `atMost(k)`, `maximum(other)`, `minimum(other)`, `masked(mask)`, `unmasked(mask)` and `select(mask, a, b)`, with PyTorch's subgradients: 1 on a clamp's bounds, 0 for `abs` at 0, a tie of `maximum` or `minimum` to the receiver), masks (`above`, `below`, `greater`, `less`, `sign`, `step`, `inside`) as constants, a scalar on either side of a tensor operator (`f32(1) - x`), tensors made from constants inside the function (`zeros<f32>([b, n])`), reshapes, transposes, slices, indexing and scatter-style writes, and calls to other `@Differentiable` functions (imported ones too).
+- **Operations:** the elementary functions of `math.diff` (`exp`, `log`, `sqrt`, `tanh`, `erf`, `abs`, `sin`, `cos`), the same functions and `asinh` and `log1p` called as methods of a scalar (`x.erf()`), `min`, `max` and `clamp` of scalars, matrix products (batched too: over the last two axes, each adjoint summed back over the batch axes its operand was broadcast along, vectors on either side as `@` takes them; `run/autodiff_batched_matmul`), reductions, `softmax`, `max`, `min`, activations (`relu`, `tanh`, `gelu`, `geluExact`), `exp`, `log`, `log1p`, `sqrt`, `sin`, `cos`, `asinh`, `erf` and `abs` of tensors, element by element, the selecting operations (`clamp(low, high)`, `atLeast(k)`, `atMost(k)`, `maximum(other)`, `minimum(other)`, `masked(mask)`, `unmasked(mask)` and `select(mask, a, b)`, with PyTorch's subgradients: 1 on a clamp's bounds, 0 for `abs` at 0, a tie of `maximum` or `minimum` to the receiver), masks (`above`, `below`, `greater`, `less`, `sign`, `step`, `inside`) as constants, a scalar on either side of a tensor operator (`f32(1) - x`), tensors made from constants inside the function (`zeros<f32>([b, n])`), reshapes, transposes, slices, indexing and scatter-style writes, and calls to other `@Differentiable` functions (imported ones too).
 - **Clusters:** `ShardedTensor` and `PerDevice` parameters, the mesh's operations and the collectives, with gradients equal to the same computation on plain tensors.
 - **API:** `grad`, `valueAndGrad`, `vjp`, `jvp`, `jacobian`, `wrt` to choose the gradients, `valueAndStep` for a training step, and `@Derivative(of = f)` for a hand-written derivative. Package `ml`'s layers and losses are differentiable functions.
 - **Memory (done):** the pullback keeps only what derivatives read; unused gradients are not computed; the optimizer runs inside the backward pass; `@Checkpoint` and `@MemoryBudget` recompute instead of storing; sums into gradients happen in place; the pullbacks of `relu`, `tanh` and `sqrt` are fused kernels.

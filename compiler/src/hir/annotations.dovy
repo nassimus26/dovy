@@ -11,7 +11,7 @@ import syntax.{Tree, Kind}
 
 // What an annotation is written on.
 // Annotations of the prelude that are not compiled yet.
-const LATER_ANNOTATIONS: List<String> = ["Experimental", "Convention", "Plugin", "FastMath", "MultiVersion", "Kernel"]
+const LATER_ANNOTATIONS: List<String> = ["Experimental", "Convention", "Plugin", "FastMath", "MultiVersion"]
 
 pub const ON_FUNC: Int = 0
 pub const ON_ADT: Int = 1
@@ -207,7 +207,7 @@ extend Collector {
                 if on != ON_ADT {
                     problem(file, tree, node, "`@$name` is written on a `value` or `enum` declaration")
                 }
-            } else if name == "Differentiable" or name == "Derivative" or name == "Checkpoint" or name == "MemoryBudget" {
+            } else if name == "Differentiable" or name == "Derivative" or name == "Checkpoint" or name == "MemoryBudget" or name == "Fused" {
                 // Read by the derivatives (diff.dovy).
                 if target != "Function" {
                     problem(file, tree, node, "`@$name` is written on a function")

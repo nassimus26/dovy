@@ -1,0 +1,21 @@
+error: a @Fused function returns a `Tensor<f32>` or a `Tensor<f64>`
+  --> fused.dovy:10:5
+   |
+10 | fun counts(x: Tensor<f32>): Int = x.count
+   |     ^^^^^^
+error: a parameter of a @Fused function is a `Tensor<f32>` or an `f32`
+  --> fused.dovy:13:29
+   |
+13 | fun indexed(x: Tensor<f32>, n: Int): Tensor<f32> = x
+   |                             ^^^^^^
+error: `.sum()` is not computed element by element in a @Fused function (exp, log, log1p, tanh, sqrt, sin, cos, abs, relu, neg are)
+  --> fused.dovy:16:47
+   |
+16 | fun summed(x: Tensor<f32>): Tensor<f32> = x - x.sum()
+   |                                               ^^^^^^^
+error: a @Fused function computes element by element: `let`s and one result, made of parameters, number literals, `+`, `-`, `*`, `/`, a leading `-`, and the methods exp, log, log1p, tanh, sqrt, sin, cos, abs, relu and neg
+  --> fused.dovy:20:5
+   |
+20 |     var y = x
+   |     ^^^^^^^^^
+error: could not compile `fused`: 4 errors

@@ -205,6 +205,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // Checked without building the row-major steps: every tensor
     // operation asks, so it must not allocate.
     pub get isContiguous: Bool = isRowMajor(dims, steps)
+    // The buffer the elements are read from and where this tensor starts
+    // in it: what a compiled kernel reads (27.6), on contiguous tensors.
+    pub get storage: List<T> = data
+    pub get storageStart: Int = start
 
     // The element at `index`, one number per dimension.
     pub fun at(index: List<Int>): T = data[offset(index)]
@@ -867,30 +871,38 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // `self * gelu'(input)`: the adjoint of `gelu`.
     pub fun geluBackward(input: Tensor<T>): Tensor<T> {
         if __sameType<T, f32>() and dims == input.dims {
-            let g = __as<List<T>, List<f32>>(contiguous().data)
-            let c = input.contiguous()
-            let x = __as<List<T>, List<f32>>(c.data)
-            let n = count
-            var out = lanesShared(3, x, c.start, n)
-            let s = contiguous().start
-            var i = 0
-            while i + LANES <= n {
-                let u: Simd<f32, 8> = Simd.load(out, i)
-                let v: Simd<f32, 8> = Simd.load(g, s + i)
-                out.store(i, u * v)
-                i += LANES
-            }
-            while i < n {
-                out[i] = out[i] * g[s + i]
-                i += 1
-            }
-            return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
+            return slopeTimes32(3, input)
         }
         let k = kind
         return zip(input, { g, x -> g * k.fromFloat(geluSlopeScalar(k.toFloat(x))) })
     }
 
-    // `exp` (0), `tanh` (1) or `gelu` (2) of an `f32` tensor, in lanes.
+    // This `f32` tensor times the slope `fn` of `lanesShared` at `input`,
+    // of the same shape.
+    fun slopeTimes32(fn: Int, input: Tensor<T>): Tensor<T> {
+        let gc = contiguous()
+        let g = __as<List<T>, List<f32>>(gc.data)
+        let s = gc.start
+        let c = input.contiguous()
+        let x = __as<List<T>, List<f32>>(c.data)
+        let n = count
+        var out = lanesShared(fn, x, c.start, n)
+        var i = 0
+        while i + LANES <= n {
+            let u: Simd<f32, 8> = Simd.load(out, i)
+            let v: Simd<f32, 8> = Simd.load(g, s + i)
+            out.store(i, u * v)
+            i += LANES
+        }
+        while i < n {
+            out[i] = out[i] * g[s + i]
+            i += 1
+        }
+        return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
+    }
+
+    // `exp` (0), `tanh` (1), `gelu` (2) or exact `gelu` (4) of an `f32`
+    // tensor, in lanes.
     fun lanes32(fn: Int): Tensor<T> {
         let c = contiguous()
         let x = __as<List<T>, List<f32>>(c.data)
@@ -927,12 +939,18 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // GELU in its exact form, PyTorch's default: `x / 2 * (1 +
     // erf(x / sqrt(2)))`. `gelu()` is the tanh approximation.
     pub fun geluExact(): Tensor<T> {
+        if __sameType<T, f32>() {
+            return lanes32(4)
+        }
         let k = kind
         return map({ x -> k.fromFloat(geluExactScalar(k.toFloat(x))) })
     }
 
     // `self * geluExact'(input)`: the adjoint of `geluExact`.
     pub fun geluExactBackward(input: Tensor<T>): Tensor<T> {
+        if __sameType<T, f32>() and dims == input.dims {
+            return slopeTimes32(5, input)
+        }
         let k = kind
         return zip(input, { g, x -> g * k.fromFloat(geluExactSlope(k.toFloat(x))) })
     }
@@ -1275,6 +1293,48 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // two vectors, or stacks of matrices whose leading dimensions
     // broadcast.
     pub fun matmul(other: Tensor<T>): Tensor<T> = productFrom(other, null)
+
+    // The adjoint of `a` in `r = a @ b`, this tensor being `r`'s adjoint:
+    // `dr @ bᵀ` over the last two axes, summed back over the batch axes
+    // `a` was broadcast along; vectors taken as a row (`a`) or a column
+    // (`b`), as `@` takes them.
+    pub fun matmulAdjointLeft(b: Tensor<T>, shape: List<Int>): Tensor<T> {
+        let bt = if b.rank == 1 { b.reshaped([1, b.count]) } else { b.transposed(-2, -1) }
+        let p = productAdjoint(b.rank == 1, shape.count == 1).matmul(bt)
+        let q = if shape.count == 1 { p.droppedAxis(p.rank - 2) } else { p }
+        return q.sumTo(shape)
+    }
+
+    // The adjoint of `b` in `r = a @ b`, this tensor being `r`'s adjoint:
+    // `aᵀ @ dr` over the last two axes, summed back over the batch axes
+    // `b` was broadcast along.
+    pub fun matmulAdjointRight(a: Tensor<T>, shape: List<Int>): Tensor<T> {
+        let at = if a.rank == 1 { a.reshaped([a.count, 1]) } else { a.transposed(-2, -1) }
+        let p = at.matmul(productAdjoint(shape.count == 1, a.rank == 1))
+        let q = if shape.count == 1 { p.droppedAxis(p.rank - 1) } else { p }
+        return q.sumTo(shape)
+    }
+
+    // `r`'s adjoint with the axes `@` dropped for vectors put back: a last
+    // axis of 1 for a vector on the right, one before it for a vector on
+    // the left.
+    fun productAdjoint(rightVector: Bool, leftVector: Bool): Tensor<T> {
+        var shape = dims
+        if rightVector {
+            shape.add(1)
+        }
+        if leftVector {
+            shape.insert(shape.count - 1, 1)
+        }
+        return if shape == dims { self } else { contiguous().reshaped(shape) }
+    }
+
+    // The tensor without axis `i`, of length 1.
+    fun droppedAxis(i: Int): Tensor<T> {
+        var shape = dims
+        _ = shape.removeAt(i)
+        return contiguous().reshaped(shape)
+    }
 
     // `self @ other + bias` for matrices, `bias` a vector added to every
     // row, in one pass: the product's sums start from the bias instead of
@@ -2030,6 +2090,35 @@ fun geluSlopeLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
     return half * (one + t) + half * x * (one - t * t) * du
 }
 
+// `erf` in lanes: Abramowitz and Stegun's 7.1.26, within 1.5e-7 of the
+// exact value, odd in `x`.
+fun erfLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
+    let one: Simd<f32, 8> = Simd.splat(f32(1))
+    let a = x.abs()
+    let t = one / (one + a * Simd.splat(f32(0.3275911)))
+    var p: Simd<f32, 8> = Simd.splat(f32(1.061405429))
+    p = p * t + Simd.splat(f32(-1.453152027))
+    p = p * t + Simd.splat(f32(1.421413741))
+    p = p * t + Simd.splat(f32(-0.284496736))
+    p = p * t + Simd.splat(f32(0.254829592))
+    let y = one - p * t * expLanes(Simd.splat(f32(0)) - a * a, powers)
+    return x.lt(Simd.splat(f32(0))).select(y * Simd.splat(f32(-1)), y)
+}
+
+// Exact GELU in lanes: `x / 2 * (1 + erf(x / sqrt(2)))`.
+fun geluExactLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
+    let half: Simd<f32, 8> = Simd.splat(f32(0.5))
+    return half * x * (Simd.splat(f32(1)) + erfLanes(x * Simd.splat(f32(0.7071067811865476)), powers))
+}
+
+// d/dx of exact GELU: `Phi(x) + x * phi(x)`.
+fun geluExactSlopeLanes(x: Simd<f32, 8>, powers: List<f32>): Simd<f32, 8> {
+    let half: Simd<f32, 8> = Simd.splat(f32(0.5))
+    let c: Simd<f32, 8> = Simd.splat(f32(0.3989422804014327))
+    let phi = c * expLanes(Simd.splat(f32(-0.5)) * x * x, powers)
+    return half * (Simd.splat(f32(1)) + erfLanes(x * Simd.splat(f32(0.7071067811865476)), powers)) + x * phi
+}
+
 fun geluScalar(v: f64): f64 = 0.5 * v * (1.0 + tanhOf(0.7978845608028654 * (v + 0.044715 * v * v * v)))
 
 fun erfOf(x: f64): f64 = x.erf()
@@ -2086,7 +2175,8 @@ fun tanhRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
     }
 }
 
-// `exp` (0), `tanh` (1), `gelu` (2) or `gelu'` (3) of the `n` elements of
+// `exp` (0), `tanh` (1), `gelu` (2), `gelu'` (3), exact `gelu` (4) or its
+// slope (5) of the `n` elements of
 // `x` from `from`. Each element takes tens of operations, so a long run is
 // shared out in parts of at least `LANES_SHARED` elements, which tasks
 // work out at once; the parts are then copied together.
@@ -2130,7 +2220,43 @@ fun lanesRun(fn: Int, out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
         0 -> expRun(&out, x, from, n)
         1 -> tanhRun(&out, x, from, n)
         2 -> geluRun(&out, x, from, n)
-        else -> geluSlopeRun(&out, x, from, n)
+        3 -> geluSlopeRun(&out, x, from, n)
+        4 -> geluExactRun(&out, x, from, n)
+        else -> geluExactSlopeRun(&out, x, from, n)
+    }
+}
+
+fun geluExactRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
+    let powers = POWERS_OF_TWO
+    var i = 0
+    while i + LANES <= n {
+        let v: Simd<f32, 8> = Simd.load(x, from + i)
+        out.store(i, geluExactLanes(v, powers))
+        i += LANES
+    }
+    if i < n {
+        let v: Simd<f32, 8> = Simd.loadPartial(x, from + i)
+        let r = geluExactLanes(v, powers)
+        for j in 0..<n - i {
+            out[i + j] = r.get(j)
+        }
+    }
+}
+
+fun geluExactSlopeRun(out: inout List<f32>, x: List<f32>, from: Int, n: Int) {
+    let powers = POWERS_OF_TWO
+    var i = 0
+    while i + LANES <= n {
+        let v: Simd<f32, 8> = Simd.load(x, from + i)
+        out.store(i, geluExactSlopeLanes(v, powers))
+        i += LANES
+    }
+    if i < n {
+        let v: Simd<f32, 8> = Simd.loadPartial(x, from + i)
+        let r = geluExactSlopeLanes(v, powers)
+        for j in 0..<n - i {
+            out[i + j] = r.get(j)
+        }
     }
 }
 

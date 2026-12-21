@@ -95,6 +95,12 @@ pub trait Closeable {
     fun close()
 }
 
+/// A type whose memory is the same in C and in Dovy (chapter 25.8):
+/// numbers, `Bool`, `Char`, pointers and `@Layout(C)` values, which have
+/// it without saying so. As a bound, `T: CLayout`, it lets generic code
+/// read and write a `Ptr<T>`, as `gpu.GpuSlice<T>` does.
+pub trait CLayout {}
+
 /// A growable array (chapter 28.3). A list is a value: copies share their
 /// elements until one of them changes, so passing or storing a list costs
 /// nothing. The members whose body is `intrinsic()` are built into the
@@ -6432,6 +6438,11 @@ pub annotation Cold on Function
 /// Warn about every check, count and allocation the optimizer leaves in
 /// its loops: the lint `perf-hot-loop` (chapter 27.4).
 pub annotation Hot on Function
+
+/// A function that runs on a GPU (chapter 27.7): its first parameter is
+/// the `gpu.Thread` it runs as, and the compiler declares
+/// `launchName(..., on, threads, block)` next to it.
+pub annotation Kernel on Function
 
 /// Compile with the release backend even in dev builds (chapter 21.8).
 pub annotation Optimize on Function

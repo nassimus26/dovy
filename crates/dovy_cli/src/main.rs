@@ -24,9 +24,11 @@ mod docexamples;
 mod fingerprint;
 mod fix;
 mod fmt;
+mod fused;
 mod gobridge;
 mod java;
 mod jupyter;
+mod kernels;
 mod link;
 mod lockfile;
 mod lsp;
@@ -1227,6 +1229,31 @@ fn check_and_lower(
             eprintln!("error: could not compile `{}`: 1 error", unit.name);
             return Err(Failure::Reported);
         }
+        // `@Kernel` functions (chapter 27.7), compiled for GPUs and put in
+        // the program.
+        let mut program = program;
+        let refused = kernels::embed(&mut program);
+        if !refused.is_empty() {
+            for r in &refused {
+                let file = (r.loc.file as usize).min(sources.len() - 1);
+                let text = sources[file].text;
+                let start = offset_of(text, r.loc.line as usize, r.loc.col as usize);
+                eprint!(
+                    "{}",
+                    diag::render(&diag::Diagnostic {
+                        source: &sources[file],
+                        range: dovy_syntax::TextRange::new((start as u32).into(), (start as u32).into()),
+                        message: &r.message,
+                        help: Some(
+                            "a kernel uses numbers, value types, `GpuSlice`, `math` and branches (chapter 27.7)"
+                        ),
+                    })
+                );
+            }
+            let errors = refused.len();
+            eprintln!("error: could not compile `{}`: {errors} error{}", unit.name, if errors == 1 { "" } else { "s" });
+            return Err(Failure::Reported);
+        }
         // `@NoAlloc` and `@NoFail` (chapter 11.6), proved on the lowered
         // program.
         let breaches = dovy_mir::effects::check(&program);
@@ -1848,6 +1875,8 @@ fn release_paths(unit: &mut project::Unit) {
 /// interpreter when the program uses it (chapter 15.3).
 fn link_libs(unit: &project::Unit) -> Result<Vec<String>, Failure> {
     let mut libs = unit.c_libs.link.clone();
+    // The kernels of `@Fused` functions (27.6).
+    libs.splice(0..0, fused::objects(unit)?);
     // An extension module is loaded by Python, which has the interpreter.
     if python::used(unit) && unit.python_module.is_none() {
         match &unit.python_home {

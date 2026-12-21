@@ -2344,6 +2344,31 @@ that compares their dumps.
    row in parts (mlir-18-tools from apt matches clang 18), then the
    PyTorch benchmark row. Release object cache and progressive JPEG are
    dropped for now.
+   G28 done (`run/autodiff_trig`). MLIR row, part 1 (30%): `@Fused`
+   functions (tensors of one shape and scalars, element by element) are
+   read as a graph by `crates/dovy_hir/src/fused.rs` =
+   `compiler/src/hir/fused.dovy`, which writes the `dovy.tensor` text and
+   one `linalg.generic` per function and rewrites the body to call
+   `@Foreign("dovy_fused_<name>_<fnv32>_kernel")` when `..._ready()` is 1,
+   else a loop in Dovy (same bytes; the interpreter answers 0 to
+   `_ready`). Bodies are replaced by `= __fK(...)` padded to their length
+   so diagnostics keep their offsets. `crates/dovy_cli/src/fused.rs` =
+   `compiler/src/driver/fused.dovy` runs mlir-opt, mlir-translate and
+   clang (found through `DOVY_MLIR`, the toolchain or beside clang; a C
+   stub answering 0 otherwise, when cross-compiling or with
+   `DOVY_NO_MLIR`). LLVM 18's math-to-libm refuses the whole math
+   dialect, so kernels call libm by `func.call` and use `llvm.intr.fabs`
+   and `sqrt`. Measured: axpy-like bodies 4.4x faster than plain tensor
+   ops, but `tanh` 6x slower (libm per element against Dovy's vector
+   polynomials). Next parts: vector math in kernels, fusion without the
+   annotation, the `dovy.kernel` dialect, linear algebra through MLIR.
+   PyTorch benchmark: torch installs from PyPI into a venv
+   (download.pytorch.org is refused by the proxy). With PyTorch's default
+   initialization in the Dovy programs, the MLP and CNN reach PyTorch's
+   accuracy; the transformer loaded with PyTorch's own initial weights
+   gives PyTorch's losses to 6 digits for 20 steps and its final 0.873,
+   and over seeds both span about 0.80 to 0.87 (PyTorch's seed 1 is a
+   lucky draw).
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
@@ -2466,7 +2491,36 @@ that compares their dumps.
    the JIT of `dovy repl`, 18.7: code loaded into a live process, in both
    compilers); Hugging Face pipelines tested against a model with PyTorch
    (download.pytorch.org and the Hub are not reachable from this
-   container). Next in this lane: the `gpu` row.
+   container).
+   `gpu` row, first slice (30%): `@Kernel` in both compilers
+   (`crates/dovy_hir/src/kernel.rs`, `compiler/src/hir/kernels.dovy`,
+   which write the same launcher text byte for byte: change both
+   together); the first parameter is `gpu.Thread`, and next to the
+   kernel come `launchName(..., on, threads, block = 0)` and the stubs
+   `__kernelPtx_name`/`__kernelMsl_name`, whose `@@dovy-kernel:...@@`
+   text `crates/dovy_cli/src/kernels.rs` replaces after lowering with
+   what the new crate `crates/dovy_codegen_gpu` writes (MIR flattened,
+   PTX through LLVM's NVPTX via `llc`/`clang`, Metal source directly;
+   `DOVY_EMIT_KERNELS=dir` dumps them). A kernel's file sees `gpu` as
+   `__gpu` (an implicit import, never reported unused). `std/gpu/gpu.dovy`:
+   devices, buffers, `GpuSlice`, `Args`, the CUDA driver through dlopen.
+   Prelude: `CLayout` (generic `Ptr<T>` access) and `annotation Kernel`.
+   Tests: `gpu_kernels` in the run and errors suites, in
+   `selfhost_lower`'s `WITH_IMPORTS`, and `crates/dovy_cli/tests/gpu.rs`
+   (ptxas, Metal as C++ against `tests/gpu/metal/metal_stdlib`, the GPU
+   form run on the CPU by `tests/gpu/harness.c` against the fallback, a
+   refused kernel; each check skipped without its tool). `ptxas` here
+   came from the pip wheel `nvidia-cuda-nvcc-cu12`
+   (`site-packages/nvidia/cuda_nvcc/bin/ptxas` copied to
+   /usr/local/bin). Decision row of 2026-12-20 in spec/decisions.md: PTX
+   through LLVM, not MLIR, since MLIR is the ml-gaps lane's.
+   Left in the row: the PTX/Metal code generation in dovyc (dovyc only
+   declares the launchers; its builds keep the placeholders), the Metal
+   launch (`Device.run` says it is not bound), several dimensions,
+   shared memory, `gpu.sync()`, atomics and `math` in kernels, Dovy's own
+   matrix-product, attention and normalization kernels, then cuBLAS,
+   cuDNN and Metal Performance Shaders bindings; moving the kernels onto
+   the MLIR path once the ml-gaps lane's backend can take them.
 
 ## Deploying dovy.cc
 

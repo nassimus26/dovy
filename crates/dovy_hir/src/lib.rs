@@ -23,6 +23,7 @@ mod consume;
 mod derive;
 mod diff;
 mod docquery;
+pub mod fused;
 mod docrepo;
 pub mod effects;
 pub mod embed;
@@ -35,6 +36,7 @@ pub mod incremental;
 mod inherit;
 mod init_cycles;
 pub mod inject;
+pub mod kernel;
 pub mod libm;
 pub mod manifest;
 mod mapper;
@@ -264,6 +266,10 @@ pub struct Hir {
     pub eq_trait: Option<TraitId>,
     pub hash_trait: Option<TraitId>,
     pub show_trait: Option<TraitId>,
+    /// The prelude's `CLayout`, which the types that cross to C have.
+    pub c_layout_trait: Option<TraitId>,
+    /// The functions marked `@Kernel` (chapter 27.7), in declaration order.
+    pub kernels: Vec<FuncId>,
     pub ord_trait: Option<TraitId>,
     /// The prelude's `TypeKind`, what `T.kind` gives (chapter 13.5).
     pub type_kind: Option<AdtId>,
@@ -1879,7 +1885,11 @@ pub fn expanded(files: &[Parse]) -> String {
     all.push(dovy_syntax::parse(PRELUDE));
     let (augmented, _, _) = crate::web::with_generated(&all);
     let all: Vec<Parse> = augmented.unwrap_or(all);
-    match crate::diff::with_derivatives(&all) {
+    let all = match crate::diff::with_derivatives(&all) {
+        Some((out, _)) => out,
+        None => all,
+    };
+    match crate::fused::with_kernels(&all) {
         Some((out, _)) => out[0].syntax().text().to_string(),
         None => all[0].syntax().text().to_string(),
     }

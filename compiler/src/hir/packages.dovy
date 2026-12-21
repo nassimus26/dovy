@@ -523,6 +523,9 @@ extend Collector {
                     readImport(file, tree, decl)
                 }
             }
+            // A file with kernels sees `gpu` as `__gpu`, which the
+            // functions generated next to them name (`kernels.dovy`).
+            self.importGpuForKernels(file, tree)
             file += 1
         }
     }
@@ -591,7 +594,7 @@ extend Collector {
         return false
     }
 
-    fun pushImport(file: Int, kind: Int, pkg: Int, name: String, bind: String, public: Bool, tree: Tree, node: Int) {
+    internal fun pushImport(file: Int, kind: Int, pkg: Int, name: String, bind: String, public: Bool, tree: Tree, node: Int) {
         pkgs.imports.add(Import(file, kind, pkg, name, bind, public, tree.starts[node], tree.ends[node]))
     }
 

@@ -21,7 +21,7 @@ use crate::{
 
 /// Built-in annotations whose meaning arrives in a later step: reported
 /// as not compiled yet rather than as unknown.
-const LATER: &[&str] = &["Experimental", "Convention", "Plugin", "FastMath", "MultiVersion", "Kernel"];
+const LATER: &[&str] = &["Experimental", "Convention", "Plugin", "FastMath", "MultiVersion"];
 
 /// A declaration with annotations, read once every name is known.
 pub(crate) struct Pending {
@@ -219,9 +219,10 @@ fn read_use(cx: &mut Cx, file: usize, node: &SyntaxNode, owner: Annotated, targe
             }
             return None;
         }
-        // Read by `diff::with_derivatives`, which writes the derivatives.
+        // Read by `diff::with_derivatives`, which writes the derivatives, and
+        // by `fused::with_kernels`.
         None if names.len() == 1
-            && matches!(name.as_str(), "Differentiable" | "Derivative" | "Checkpoint" | "MemoryBudget") =>
+            && matches!(name.as_str(), "Differentiable" | "Derivative" | "Checkpoint" | "MemoryBudget" | "Fused") =>
         {
             if !matches!(target, Target::Function) {
                 cx.error(file, range, format!("`@{name}` is written on a function"), None);
