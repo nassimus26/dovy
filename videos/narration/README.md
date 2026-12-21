@@ -57,3 +57,11 @@ The desktop videos also say a plain program is a file of about one megabyte, aft
 (English 5:34.9 and Arabic 6:31.2 before the scenes, `splice.py`, voice `size-a.wav` and Arabic line 96).
 Arabic lines: `../arabic/scenes-2026-12-21.ar.json`, voiced by Hamed. Measured on 21 Dec: a minimal web service
 uses about 5.5 MB of memory on Linux, as the video says.
+
+## Memory scene redrawn (21 Dec 2026)
+
+The AI benchmark scene ("Up to 28× less memory", from a 17 December run that never reproduced) is replaced by
+`scenes/memory.swift`: 12× less memory than PyTorch on average, up to 18×, from five runs of each model
+(`bench/PERF.md`, "peak memory of the AI suite, five runs each"). Voice `scenes/make_memory.py`, Arabic lines 97 and 98.
+Replaced spans, cut in with `cutin.py IN OUT A-B CLIP` and subtitles moved with `replacecue.py`: desktop 131.767-142.600
+(now 12.6 s), mobile 52.833-58.000, Arabic desktop 163.833-175.733 (now 15.1 s), Arabic mobile 64.567-71.067 (now 6.7 s).

@@ -66,9 +66,9 @@ Train across a cluster. Nodes can fail or
 join mid-run.
 
 16
-00:00:53,298 --> 00:00:57,210
-Up to twenty-eight times less memory than
-PyTorch, and no warm-up.
+00:00:53,330 --> 00:00:57,340
+Twelve times less memory than PyTorch
+on average, and no warm-up.
 
 17
 00:00:58,140 --> 00:01:01,410

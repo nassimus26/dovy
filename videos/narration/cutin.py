@@ -1,14 +1,17 @@
-"""cutin.py IN OUT AT CLIP [CLIP...]: cuts the clips into IN at AT seconds (a scene boundary), one after another,
+"""cutin.py IN OUT AT[-END] CLIP [CLIP...]: cuts the clips into IN at AT seconds (a scene boundary), one after another,
+replacing IN from AT to END when END is given,
 with one re-encode (libx264 crf 20, stillimage), as the monitoring scene was cut in."""
 import subprocess, sys
-src, out, at, clips = sys.argv[1], sys.argv[2], float(sys.argv[3]), sys.argv[4:]
+src, out, span, clips = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+at, end = (float(x) for x in span.split("-")) if "-" in span else (float(span), float(span))
 FPS = 30
 fa = round(at * FPS)
+fe = round(end * FPS)
 inp = ["-i", src]
 for c in clips: inp += ["-i", c]
 f = ["[0:v]split=2[va][vb]", "[0:a]asplit=2[aa][ab]",
      f"[va]trim=end_frame={fa},setpts=PTS-STARTPTS[v0]", f"[aa]atrim=end={fa / FPS},asetpts=PTS-STARTPTS[a0]",
-     f"[vb]trim=start_frame={fa},setpts=PTS-STARTPTS[vz]", f"[ab]atrim=start={fa / FPS},asetpts=PTS-STARTPTS[az]"]
+     f"[vb]trim=start_frame={fe},setpts=PTS-STARTPTS[vz]", f"[ab]atrim=start={fe / FPS},asetpts=PTS-STARTPTS[az]"]
 parts = "[v0][a0]"
 for k in range(len(clips)):
     f.append(f"[{k+1}:v]fps={FPS},setpts=PTS-STARTPTS[c{k}v]")
