@@ -12,6 +12,8 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 ui = { path = "../core" }
+# The GPU renderer, opt-in: `--features uivulkan`, then DOVY_UI_RENDERER=vulkan.
+uivulkan = { path = "../vulkan", optional = true }
 
 [c-dependencies]
 x11 = { system = "x11", install = { apt = "libx11-dev", dnf = "libX11-devel" } }

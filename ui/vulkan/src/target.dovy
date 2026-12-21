@@ -54,6 +54,7 @@ pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
         gpu.submit()?
         region.release()
         let n = width * height * 4
+        gpu.bytesDown += n
         var px = List<u8>()
         px.reserve(n)
         unsafe {

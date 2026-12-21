@@ -9,9 +9,17 @@
 // shadows, polygons, icons) as the very lines the reference rasterizer
 // fills (`Image.shapeLines`), whose coverage the fragment shader finds
 // as it does, kept in 1/255 and blended source-over with the colour;
-// clips as scissor boxes on whole pixels, nested by intersection.
+// text as quads of the glyph atlas, which holds the reference
+// rasterizer's own glyph masks (`textQuads`); pictures packed into one
+// texture each frame and scaled in its integer arithmetic; clips as
+// scissor boxes on whole pixels, nested by intersection.
 
-import ui.{Op, Rect, Color, Image}
+
+import ui.{Op, Rect, Color, Image, GlyphAtlas, Weight, textQuads}
+
+// The side of the pictures' texture, and of the glyph atlas.
+internal const PICTURES_SIDE: Int = 2048
+internal const ATLAS_SIDE: Int = 1024
 
 // One vertex: position (2), colour (4), shape box (4), shape parameters
 // (4), as 32-bit floats.
@@ -38,6 +46,21 @@ pub class Renderer(pub gpu: Gpu) {
     internal var descriptorPool: u64 = 0
     internal var set: u64 = 0
     internal var lines: List<f32> = []
+    internal var sampler: u64 = 0
+    /// The glyphs drawn so far, as the GPU holds them.
+    pub let atlas: GlyphAtlas = GlyphAtlas(ATLAS_SIDE, ATLAS_SIDE)
+    internal var atlasImage: GpuImage? = null
+    internal var atlasStaging: GpuBuffer? = null
+    internal var atlasGeneration: Int = -1
+    internal var atlasCount: Int = -1
+    internal var picturesImage: GpuImage? = null
+    internal var picturesStaging: GpuBuffer? = null
+    // The frame's pictures and where each goes in their texture.
+    internal var pictures: List<Image> = []
+    internal var pictureAt: List<Int> = []
+    internal var shelfX: Int = 0
+    internal var shelfY: Int = 0
+    internal var shelfH: Int = 0
     // The frame being built.
     internal var verts: List<f32> = []
     internal var batches: List<Batch> = []
@@ -83,12 +106,16 @@ pub class Renderer(pub gpu: Gpu) {
         vert = self.module(embedBytes("../shaders/ui.vert.spv"))?
         frag = self.module(embedBytes("../shaders/ui.frag.spv"))?
         // The shapes' lines, a storage buffer the fragment shader reads.
-        let bindings = Raw(24).u32At(0, 0).u32At(4, DESCRIPTOR_STORAGE_BUFFER).u32At(8, 1).u32At(12, SHADER_FRAGMENT)
-        let setInfo = Raw(32).u32At(0, ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO).u32At(20, 1).ptrAt(24, bindings.at)
+        // The glyph atlas and the pictures, read texel by texel.
+        let bindings = Raw(72)
+            .u32At(0, 0).u32At(4, DESCRIPTOR_STORAGE_BUFFER).u32At(8, 1).u32At(12, SHADER_FRAGMENT)
+            .u32At(24, 1).u32At(28, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).u32At(32, 1).u32At(36, SHADER_FRAGMENT)
+            .u32At(48, 2).u32At(52, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).u32At(56, 1).u32At(60, SHADER_FRAGMENT)
+        let setInfo = Raw(32).u32At(0, ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO).u32At(20, 3).ptrAt(24, bindings.at)
         check("vkCreateDescriptorSetLayout", unsafe { vkCreateDescriptorSetLayout(d, setInfo.at, null, out.at) })?
         setLayout = out.readU64(0)
-        let sizes = Raw(8).u32At(0, DESCRIPTOR_STORAGE_BUFFER).u32At(4, 1)
-        let poolInfo = Raw(40).u32At(0, ST_DESCRIPTOR_POOL_CREATE_INFO).u32At(20, 1).u32At(24, 1).ptrAt(32, sizes.at)
+        let sizes = Raw(16).u32At(0, DESCRIPTOR_STORAGE_BUFFER).u32At(4, 1).u32At(8, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).u32At(12, 2)
+        let poolInfo = Raw(40).u32At(0, ST_DESCRIPTOR_POOL_CREATE_INFO).u32At(20, 1).u32At(24, 2).ptrAt(32, sizes.at)
         check("vkCreateDescriptorPool", unsafe { vkCreateDescriptorPool(d, poolInfo.at, null, out.at) })?
         descriptorPool = out.readU64(0)
         let layouts = Raw(8).u64At(0, setLayout)
@@ -137,9 +164,99 @@ pub class Renderer(pub gpu: Gpu) {
             .i32At(136, -1)
         check("vkCreateGraphicsPipelines", unsafe { vkCreateGraphicsPipelines(d, 0, 1, info.at, null, out.at) })?
         pipeline = out.readU64(0)
+        self.textures()?
         for raw in [bindings, setInfo, sizes, poolInfo, layouts, allocInfo, attachment, ref, subpass, passInfo, push, layoutInfo, stages, binding, attrs, input, assembly, viewport, raster, multisample, blend, blendState, dynamics, dynamic, info, out] {
             raw.release()
         }
+        return Ok(())
+    }
+
+    // The sampler, the glyph atlas and the pictures' texture, ready to be
+    // read, and the descriptors that name them.
+    internal fun textures(): Result<Unit, VulkanError> {
+        let d = gpu.device
+        let out = Raw(8)
+        let samplerInfo = Raw(80).u32At(0, ST_SAMPLER_CREATE_INFO).u32At(32, 2).u32At(36, 2).u32At(40, 2)
+        check("vkCreateSampler", unsafe { vkCreateSampler(d, samplerInfo.at, null, out.at) })?
+        sampler = out.readU64(0)
+        let a = gpu.image(ATLAS_SIDE, ATLAS_SIDE, FORMAT_R8_UNORM, USAGE_SAMPLED | USAGE_TRANSFER_DST)?
+        let p = gpu.image(PICTURES_SIDE, PICTURES_SIDE, FORMAT_R8G8B8A8_UNORM, USAGE_SAMPLED | USAGE_TRANSFER_DST)?
+        atlasImage = a
+        picturesImage = p
+        gpu.begin()?
+        gpu.transition(a, LAYOUT_SHADER_READ_ONLY)
+        gpu.transition(p, LAYOUT_SHADER_READ_ONLY)
+        gpu.submit()?
+        let infos = Raw(48)
+            .u64At(0, sampler).u64At(8, a.view).u32At(16, LAYOUT_SHADER_READ_ONLY)
+            .u64At(24, sampler).u64At(32, p.view).u32At(40, LAYOUT_SHADER_READ_ONLY)
+        let writes = Raw(128)
+            .u32At(0, ST_WRITE_DESCRIPTOR_SET).u64At(16, set).u32At(24, 1).u32At(32, 1).u32At(36, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).ptrAt(40, infos.at)
+            .u32At(64, ST_WRITE_DESCRIPTOR_SET).u64At(80, set).u32At(88, 2).u32At(96, 1).u32At(100, DESCRIPTOR_COMBINED_IMAGE_SAMPLER).ptrAt(104, unsafe { infos.at.offset(24) })
+        unsafe {
+            vkUpdateDescriptorSets(d, 2, writes.at, 0, null)
+        }
+        for raw in [out, samplerInfo, infos, writes] {
+            raw.release()
+        }
+        return Ok(())
+    }
+
+    // Copies what changed of the glyph atlas, and the frame's pictures, to
+    // their textures; recorded before the render pass.
+    internal fun uploadTextures(): Result<Unit, VulkanError> {
+        let a = atlasImage ?? return Err(VulkanError("no atlas", -1))
+        if atlas.generation != atlasGeneration or atlas.count != atlasCount {
+            atlasGeneration = atlas.generation
+            atlasCount = atlas.count
+            if atlasStaging == null {
+                atlasStaging = gpu.buffer(ATLAS_SIDE * ATLAS_SIDE, BUFFER_TRANSFER_SRC)?
+            }
+            let st = atlasStaging ?? return Err(VulkanError("no staging buffer", -1))
+            let px = atlas.pixels
+            gpu.bytesUp += px.count
+            unsafe {
+                for i in 0..<px.count {
+                    st.mapped.offset(i).write(px[i])
+                }
+            }
+            gpu.transition(a, LAYOUT_TRANSFER_DST)
+            let region = gpu.wholeImage(a)
+            unsafe {
+                vkCmdCopyBufferToImage(gpu.cmd, st.buffer, a.image, LAYOUT_TRANSFER_DST, 1, region.at)
+            }
+            region.release()
+            gpu.transition(a, LAYOUT_SHADER_READ_ONLY)
+        }
+        if pictures.isEmpty {
+            return Ok(())
+        }
+        let p = picturesImage ?? return Err(VulkanError("no pictures texture", -1))
+        if picturesStaging == null {
+            picturesStaging = gpu.buffer(PICTURES_SIDE * PICTURES_SIDE * 4, BUFFER_TRANSFER_SRC)?
+        }
+        let st = picturesStaging ?? return Err(VulkanError("no staging buffer", -1))
+        gpu.transition(p, LAYOUT_TRANSFER_DST)
+        var offset = 0
+        for k in 0..<pictures.count {
+            let img = pictures[k]
+            let px = img.rgba()
+            gpu.bytesUp += px.count
+            unsafe {
+                for i in 0..<px.count {
+                    st.mapped.offset(offset + i).write(px[i])
+                }
+            }
+            let at = pictureAt[k]
+            let region = Raw(56).u64At(0, u64(offset)).u32At(16, ASPECT_COLOR).u32At(28, 1)
+                .i32At(32, at % 4096).i32At(36, at / 4096).u32At(44, u32(img.width)).u32At(48, u32(img.height)).u32At(52, 1)
+            unsafe {
+                vkCmdCopyBufferToImage(gpu.cmd, st.buffer, p.image, LAYOUT_TRANSFER_DST, 1, region.at)
+            }
+            region.release()
+            offset += px.count
+        }
+        gpu.transition(p, LAYOUT_SHADER_READ_ONLY)
         return Ok(())
     }
 
@@ -165,6 +282,7 @@ pub class Renderer(pub gpu: Gpu) {
         let fb = self.framebuffer(t)?
         self.upload()?
         gpu.begin()?
+        self.uploadTextures()?
         // White, as the reference rasterizer starts.
         gpu.transition(img, LAYOUT_TRANSFER_DST)
         let white = Raw(16).f32At(0, 1).f32At(4, 1).f32At(8, 1).f32At(12, 1)
@@ -226,6 +344,7 @@ pub class Renderer(pub gpu: Gpu) {
             vertices = gpu.buffer(max(bytes * 2, 65536), BUFFER_VERTEX)?
         }
         let vb = vertices ?? return Err(VulkanError("no vertex buffer", -1))
+        gpu.bytesUp += verts.count * 4 + lines.count * 4
         unsafe {
             let p = vb.mapped.cast<f32>()
             for i in 0..<verts.count {
@@ -270,6 +389,11 @@ pub class Renderer(pub gpu: Gpu) {
     internal fun frame(ops: List<Op>, width: Int, height: Int, s: f64) {
         verts = []
         lines = []
+        pictures = []
+        pictureAt = []
+        shelfX = 0
+        shelfY = 0
+        shelfH = 0
         batches = []
         clips = []
         scale = s
@@ -284,6 +408,9 @@ pub class Renderer(pub gpu: Gpu) {
                 Polygon(_, c)                -> self.shape(op, c)
                 Icon(_, _, c)                -> self.shape(op, c)
                 Shadow(r, radius, blur, c)   -> self.shadow(r, radius, blur, c)
+                Glyphs(x, y, t, size, c)     -> self.text(x, y, t, size, Weight.Regular, c)
+                Text(x, y, t, size, w, c)    -> self.text(x, y, t, size, w, c)
+                Picture(r, img)              -> self.picture(r, img)
                 Clip(r)                      -> self.clip(r)
                 Unclip                       -> {
                     if not clips.isEmpty {
@@ -291,7 +418,6 @@ pub class Renderer(pub gpu: Gpu) {
                         self.newBatch()
                     }
                 }
-                else                         -> {}
             }
         }
     }
@@ -388,6 +514,50 @@ pub class Renderer(pub gpu: Gpu) {
         )
     }
 
+    // A run of text: a quad of the atlas per glyph. When the atlas fills
+    // up and starts again during a frame, the frame's earlier glyphs read
+    // what replaced them: at 1024 by 1024 texels that takes thousands of
+    // distinct glyphs in one frame (not handled yet).
+    internal fun text(x: f32, y: f32, t: String, size: f32, weight: Weight, c: Color) {
+        for q in textQuads(atlas, x, y, t, size, weight, f32(scale)) {
+            let s = q.atlas
+            self.quad(f32(q.x), f32(q.y), f32(q.x + s.w), f32(q.y + s.h), c, [f32(q.x), f32(q.y), f32(s.x), f32(s.y), 0, 4, 0, 0])
+        }
+    }
+
+    // A picture scaled into `r`: packed into the frame's texture on
+    // shelves; one that does not fit is left out.
+    internal fun picture(r: Rect, img: Image) {
+        if img.width == 0 or img.height == 0 or img.width > PICTURES_SIDE {
+            return
+        }
+        if shelfX + img.width > PICTURES_SIDE {
+            shelfY += shelfH
+            shelfX = 0
+            shelfH = 0
+        }
+        if shelfY + img.height > PICTURES_SIDE {
+            return
+        }
+        let at = shelfY * 4096 + shelfX
+        pictures.add(img)
+        pictureAt.add(at)
+        shelfX += img.width
+        shelfH = max(shelfH, img.height)
+        let x0 = self.edge(r.x)
+        let y0 = self.edge(r.y)
+        let x1 = self.edge(r.x + r.w)
+        let y1 = self.edge(r.y + r.h)
+        self.quad(
+            f32(x0),
+            f32(y0),
+            f32(x1),
+            f32(y1),
+            Color(0, 0, 0, 255),
+            [f32(x0), f32(y0), f32(x1 - x0), f32(y1 - y0), f32(at), 5, f32(img.width), f32(img.height)],
+        )
+    }
+
     // The reference rasterizer's shadow: rounded rectangles growing
     // outward, each fainter.
     internal fun shadow(r: Rect, radius: f32, blur: f32, c: Color) {
@@ -420,6 +590,21 @@ pub class Renderer(pub gpu: Gpu) {
                 vkDestroyBuffer(d, lb.buffer, null)
                 vkFreeMemory(d, lb.memory, null)
             }
+            for b in [atlasStaging, picturesStaging] {
+                if b != null {
+                    vkUnmapMemory(d, b.memory)
+                    vkDestroyBuffer(d, b.buffer, null)
+                    vkFreeMemory(d, b.memory, null)
+                }
+            }
+            for img in [atlasImage, picturesImage] {
+                if img != null {
+                    vkDestroyImageView(d, img.view, null)
+                    vkDestroyImage(d, img.image, null)
+                    vkFreeMemory(d, img.memory, null)
+                }
+            }
+            vkDestroySampler(d, sampler, null)
             vkDestroyDescriptorPool(d, descriptorPool, null)
             vkDestroyDescriptorSetLayout(d, setLayout, null)
             vkDestroyPipeline(d, pipeline, null)
