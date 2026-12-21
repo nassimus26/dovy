@@ -394,3 +394,32 @@ allocator instead of returned to the system.
 
 Tests: dev conformance `ml_`, `autodiff_tensor`, `parallel_loop`; release
 `ml_norm`, `ml_transformer`, `ml_xor`.
+
+## 2026-12-21: freed large blocks kept for reuse
+
+A training step makes and frees arrays of the same sizes over and over,
+and the C library returned their memory to the system each time: the
+transformer took 1350 page faults per step (300,000 in a run of 200
+steps), about half of its system time. The runtime's allocator now keeps
+freed blocks of 64 KiB to 2 MiB, 8 MiB at most in all, in 64 slots that
+any thread fills and takes from; the block kept longest makes way.
+
+| Whole run | Page faults before | after | System time before | after | Peak memory before | after |
+|---|---|---|---|---|---|---|
+| Transformer | 299,000 | 16,600 | 1.0 to 1.4 s | 0.4 s | 43 MB | 43 MB |
+| Image classifier | 50,900 | 50,700 | 0.2 s | 0.2 s | 156 MB | 156 MB |
+| Perceptron | 32,600 | 33,300 | 0.1 s | 0.1 s | 60 MB | 63 MB |
+
+Step times were taken while another build loaded the machine, so they
+are only indicative: transformer median of five 23.8 ms against 26.5 ms
+at that load, perceptron 1.74 against 2.13 ms; to be measured again on a
+quiet machine with the next entry.
+
+Tried and dropped: the same through glibc's own limits (`mallopt`, no
+`mmap` under 32 MiB and no trim under 64 MiB) removed as many faults but
+raised the perceptron's peak from 60 to 77 MB, because buffers freed by
+other threads stay in those threads' arenas; a budget of 32 MiB for the
+kept blocks raised the three peaks by 7 to 35 MB.
+
+Tests: dev conformance `tensor`, `ml_`, `autodiff`, `list`, `bytes`,
+`string`, `map`, `task`, `parallel`, `json`.

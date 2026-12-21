@@ -383,7 +383,8 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
         alloc_class(size.div_ceil(STEP).max(1))
     } else {
         crate::fiber::charge(size);
-        let p = big_alloc(size);
+        let kept = if size >= KEEP_FROM { kept_take(size) } else { core::ptr::null_mut() };
+        let p = if kept.is_null() { big_alloc(size) } else { kept };
         if !p.is_null() {
             counters::count(C::LargeAllocs);
             // SAFETY: a live block from `big_alloc`.
@@ -514,9 +515,110 @@ unsafe fn free_large(p: *mut u8) {
     // SAFETY: guaranteed by the caller; the block came from `big_alloc`.
     unsafe {
         let raw = big_raw(p);
-        counters::add(C::LargeFreeBytes, sys::usable_size(raw) as u64);
-        sys::dealloc(raw);
+        let usable = sys::usable_size(raw);
+        counters::add(C::LargeFreeBytes, usable as u64);
+        let room = usable - (p as usize - raw as usize);
+        let out = if (KEEP_FROM..=KEEP_UP_TO).contains(&room) { kept_put(p, room) } else { p };
+        if !out.is_null() {
+            sys::dealloc(big_raw(out));
+        }
     }
+}
+
+/// Freed large blocks kept for the next request of about their size. The
+/// C library returns the memory of a large block to the system when it is
+/// freed, so a program that makes and frees arrays of the same sizes over
+/// and over (a training step) would take a page fault for each of their
+/// pages every time. Any thread takes what any thread put; a block is
+/// kept only if it holds `KEEP_FROM` to `KEEP_UP_TO` bytes, and at most
+/// `KEPT_MOST` in all, the block kept longest making way for a new one.
+const KEEP_FROM: usize = 64 << 10;
+const KEEP_UP_TO: usize = 2 << 20;
+const KEPT_MOST: usize = 8 << 20;
+const KEEP_SLOTS: usize = 64;
+
+struct Kept {
+    blocks: [(*mut u8, usize); KEEP_SLOTS],
+    bytes: usize,
+    /// The slot that makes way next.
+    turn: usize,
+}
+
+static KEPT_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static mut KEPT: Kept = Kept { blocks: [(core::ptr::null_mut(), 0); KEEP_SLOTS], bytes: 0, turn: 0 };
+
+/// Runs `f` on the kept blocks, alone.
+fn kept<R>(f: impl FnOnce(&mut Kept) -> R) -> R {
+    while KEPT_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
+        core::hint::spin_loop();
+    }
+    // SAFETY: the lock makes this the only reference.
+    let r = f(unsafe { &mut *(&raw mut KEPT) });
+    KEPT_LOCK.store(false, Ordering::Release);
+    r
+}
+
+/// A kept block with room for `size` bytes and not much more (an eighth),
+/// the tightest there is; null if none.
+fn kept_take(size: usize) -> *mut u8 {
+    let most = size + size / 8;
+    kept(|k| {
+        if k.bytes < size {
+            return core::ptr::null_mut();
+        }
+        let mut best = KEEP_SLOTS;
+        for (i, &(p, room)) in k.blocks.iter().enumerate() {
+            if !p.is_null() && room >= size && room <= most && (best == KEEP_SLOTS || room < k.blocks[best].1) {
+                best = i;
+            }
+        }
+        if best == KEEP_SLOTS {
+            return core::ptr::null_mut();
+        }
+        let (p, room) = k.blocks[best];
+        k.blocks[best] = (core::ptr::null_mut(), 0);
+        k.bytes -= room;
+        p
+    })
+}
+
+/// Keeps the freed block `p` of `room` bytes; what the caller must free
+/// instead: null, or the blocks that made way for it, one at a time
+/// (this returns one; the others it frees itself).
+fn kept_put(p: *mut u8, room: usize) -> *mut u8 {
+    let mut gone = [core::ptr::null_mut::<u8>(); KEEP_SLOTS];
+    let mut n = 0;
+    kept(|k| {
+        // An empty slot, or the turn's; then blocks make way, in turn,
+        // until the total fits.
+        let mut at = k.blocks.iter().position(|b| b.0.is_null()).unwrap_or(KEEP_SLOTS);
+        if at == KEEP_SLOTS {
+            at = k.turn;
+            k.turn = (k.turn + 1) % KEEP_SLOTS;
+            gone[n] = k.blocks[at].0;
+            n += 1;
+            k.bytes -= k.blocks[at].1;
+        }
+        k.blocks[at] = (p, room);
+        k.bytes += room;
+        let mut looked = 0;
+        while k.bytes > KEPT_MOST && looked < KEEP_SLOTS {
+            let i = k.turn;
+            k.turn = (k.turn + 1) % KEEP_SLOTS;
+            looked += 1;
+            if i != at && !k.blocks[i].0.is_null() {
+                gone[n] = k.blocks[i].0;
+                n += 1;
+                k.bytes -= k.blocks[i].1;
+                k.blocks[i] = (core::ptr::null_mut(), 0);
+            }
+        }
+    });
+    for &g in &gone[1..n.max(1)] {
+        // SAFETY: a block that left the kept ones, used by nothing.
+        unsafe { sys::dealloc(big_raw(g)) };
+    }
+    gone[0]
 }
 
 /// How many bytes the block `p` holds, which is at least what was asked
