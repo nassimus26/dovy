@@ -3093,6 +3093,15 @@ fun phaseImage(buf: inout List<f32>, at: Int, p: PhaseLayout, x: List<f32>, xo: 
     }
 }
 
+// The first row of phase `r` (of stride `s`) under the input padded by
+// `pad`, and how many of its rows are under the input's `size`.
+fun phaseFirst(r: Int, pad: Int, s: Int): Int = if pad > r { (pad - r + s - 1) / s } else { 0 }
+
+fun phaseCount(r: Int, pad: Int, s: Int, size: Int): Int {
+    let last = size - 1 + pad - r
+    return if last < 0 { 0 } else { max(0, last / s - phaseFirst(r, pad, s) + 1) }
+}
+
 // The taps of phase `(ry, rx)` of a strided convolution's input
 // gradient: `ry + s * j < k` for `j < tapsAlong(ry, k, s)`.
 fun tapsAlong(r: Int, k: Int, s: Int): Int = (k - r + s - 1) / s
@@ -3358,15 +3367,27 @@ fun spreadUnits<N: Int>(job: TapJob, groups: Int, u0: Int, u1: Int, out: inout L
     let q = most - 1
     let layout = padLayout(filters, job.ih, job.iw, q, N, most)
     let gw = layout.width
+    // The rows and columns of the phases that sum some of the output
+    // gradient; those past them have only the bias.
     let a = job.ih + q
     let b = job.iw + q
-    let ab = a * b
+    // Each phase computes only the rows and columns the input has, from
+    // the first one (`top`, `left`), `pa x pb` of them.
+    var top: List<Int> = []
+    var left: List<Int> = []
+    var pa = 1
+    var pb = 1
+    for r in 0..<s {
+        top.add(phaseFirst(r, job.pad, s))
+        left.add(phaseFirst(r, job.pad, s))
+        pa = max(pa, phaseCount(r, job.pad, s, h))
+        pb = max(pb, phaseCount(r, job.pad, s, w))
+    }
+    let ab = pa * pb
     let blocks = (channels + 7) / 8
-    let perRow = (b + N - 1) / N
-    let runs = a * perRow
+    let perRow = (pb + N - 1) / N
+    let runs = pa * perRow
     let phases = s * s
-    var buf: List<f32> = []
-    buf.__addCopies(f32(0), filters * layout.plane)
     let index = laneIndex(N)
     let biases = blockBiases(job.bias, blocks)
     // Each phase's taps, their first offset and where its filters start.
@@ -3384,13 +3405,20 @@ fun spreadUnits<N: Int>(job: TapJob, groups: Int, u0: Int, u1: Int, out: inout L
             firstWeight.add(weights)
             for j in 0..<jy {
                 for t in 0..<jx {
-                    offs.add((q - j) * gw + q - t)
+                    offs.add((q - j + top[ry]) * gw + q - t + left[rx])
                 }
             }
             weights += blocks * 8 * filters * jy * jx
         }
     }
-    let reach = q * gw + q
+    var reach = 0
+    for o in offs {
+        reach = max(reach, o)
+    }
+    // Rows past the padded gradient are read for the phases' rows past
+    // what the input has, whose sums are not kept.
+    var buf: List<f32> = []
+    buf.__addCopies(f32(0), max(filters * layout.plane, (pa - 1) * gw + (perRow - 1) * N + (filters - 1) * layout.plane + reach + N))
     let chunk = max(1, 8192 / (most * most * 3 * N))
     let wl = segmentF32(job.wp, 0, job.wp.count)
     // Each block's phases, `[block][phase][8][a * b]`, and lanes past
@@ -3402,7 +3430,7 @@ fun spreadUnits<N: Int>(job: TapJob, groups: Int, u0: Int, u1: Int, out: inout L
     for x in 0..<w {
         let xx = x + job.pad
         if xx / s < b {
-            columns.add((xx % s) * 8 * ab + xx / s)
+            columns.add((xx % s) * 8 * ab + xx / s - left[xx % s])
         }
     }
     let seen = columns.count
@@ -3444,9 +3472,9 @@ fun spreadUnits<N: Int>(job: TapJob, groups: Int, u0: Int, u1: Int, out: inout L
             let i0 = runAt(r0, perRow, gw, N)
             let i1 = runAt(r1, perRow, gw, N)
             let i2 = runAt(r2, perRow, gw, N)
-            let q0 = runAt(r0, perRow, b, N)
-            let q1 = runAt(r1, perRow, b, N)
-            let q2 = runAt(r2, perRow, b, N)
+            let q0 = runAt(r0, perRow, pb, N)
+            let q1 = runAt(r1, perRow, pb, N)
+            let q2 = runAt(r2, perRow, pb, N)
             var c0 = 0
             while c0 < filters {
                 let c1 = min(filters, c0 + chunk)
@@ -3517,17 +3545,19 @@ fun spreadUnits<N: Int>(job: TapJob, groups: Int, u0: Int, u1: Int, out: inout L
                     let row = dst + y * w
                     var x = 0
                     if ay < a {
-                        let base = from + (yy % s) * s * 8 * ab + ay * b
+                        let ry = yy % s
+                        let base = from + ry * s * 8 * ab + (ay - top[ry]) * pb
                         if s == 2 {
                             // Eight pairs of columns as eight 64-bit
                             // lanes: the first of each from the phase of
                             // column `x`, the second from the other.
                             require(base + 8 * ab + (seen + job.pad) / 2 + 16 <= dbuf.count, "a row is outside the phases")
+                            require((job.pad / 2 - left[even]) >= 0 and (job.pad / 2 + even - left[odd]) >= 0, "a column is before the phases")
                             while x + 16 <= seen {
                                 let b0x = (x + job.pad) / 2
                                 unsafe {
-                                    let e: Simd<f32, 8> = Simd.loadPtr(dh.offset(base + even * 8 * ab + b0x))
-                                    let o: Simd<f32, 8> = Simd.loadPtr(dh.offset(base + odd * 8 * ab + b0x + even))
+                                    let e: Simd<f32, 8> = Simd.loadPtr(dh.offset(base + even * 8 * ab + b0x - left[even]))
+                                    let o: Simd<f32, 8> = Simd.loadPtr(dh.offset(base + odd * 8 * ab + b0x + even - left[odd]))
                                     let pairs = e.bits<u32>().convert<u64>() | o.bits<u32>().convert<u64>().shl(32)
                                     pairs.storePtr(oh.offset(row + x).cast<u64>())
                                 }
