@@ -3022,9 +3022,9 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
             let scale = p.offset(56).cast<f32>().read()
             let causal = slot(p, 8) != 0
             if WIDE {
-                softmaxAt<16>(op, out, x, y, from, len, n, scale, causal, Simd.of([f32(0), f32(1), f32(2), f32(3), f32(4), f32(5), f32(6), f32(7), f32(8), f32(9), f32(10), f32(11), f32(12), f32(13), f32(14), f32(15)]))
+                softmaxAt<16>(op, out, x, y, from, len, n, scale, causal)
             } else {
-                softmaxAt<8>(op, out, x, y, from, len, n, scale, causal, Simd.of([f32(0), f32(1), f32(2), f32(3), f32(4), f32(5), f32(6), f32(7)]))
+                softmaxAt<8>(op, out, x, y, from, len, n, scale, causal)
             }
         }
     }
@@ -3141,8 +3141,7 @@ unsafe fun cheapAt(op: Int, out: Ptr<f32>, a: Ptr<f32>, b: Ptr<f32>, n: Int) {
 // `p * (g - sum(g * p)) * scale` with `p` at `x` and `g` at `y`
 // (`ELEMENT_SOFTMAX_BACK`), into `out`. The operations, and their order,
 // are those of the softmax in one row whatever the rows around it.
-// `lane` holds each lane's number.
-unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool, lane: Simd<f32, N>) {
+unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool) {
     let k: Simd<f32, N> = Simd.splat(scale)
     let scaled = op == ELEMENT_SOFTMAX_SCALED
     for row in from..<from + rows {
@@ -3181,36 +3180,24 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                 }
             } else {
                 let len = if scaled and causal { row % n + 1 } else { n }
-                let whole = len - len % N
-                // The last elements, fewer than a vector, go as one vector
-                // when it stays in the row (`n` is a multiple of `N` in
-                // attention's scores), its lanes past `len` read as -inf:
-                // none of the maximum, zero after `exp`, and the zeros a
-                // causal row ends with. Otherwise one by one, below.
-                let masked = whole < len and whole + N <= n
-                let none: Simd<f32, N> = Simd.splat(f32(-1) / f32(0))
-                var m = none
+                var best = if scaled { xr.read() * scale } else { xr.read() }
                 var i = 0
-                while i < whole {
-                    let v: Simd<f32, N> = Simd.loadPtr(xr.offset(i))
-                    m = whereLess(v, m, m, v)
-                    i += N
-                }
-                var last = none
-                if masked {
-                    let v: Simd<f32, N> = Simd.loadPtr(xr.offset(whole))
-                    last = whereBelow(lane, Simd.splat(f32(len - whole)), v, none)
-                    m = whereLess(last, m, m, last)
-                }
-                var best = if scaled { (m * k).reduceMax() } else { m.reduceMax() }
-                if not masked {
-                    while i < len {
-                        let v = if scaled { xr.offset(i).read() * scale } else { xr.offset(i).read() }
-                        if v > best {
-                            best = v
-                        }
-                        i += 1
+                if len >= N {
+                    var m: Simd<f32, N> = Simd.loadPtr(xr)
+                    i = N
+                    while i + N <= len {
+                        let v: Simd<f32, N> = Simd.loadPtr(xr.offset(i))
+                        m = whereLess(v, m, m, v)
+                        i += N
                     }
+                    best = if scaled { (m * k).reduceMax() } else { m.reduceMax() }
+                }
+                while i < len {
+                    let v = if scaled { xr.offset(i).read() * scale } else { xr.offset(i).read() }
+                    if v > best {
+                        best = v
+                    }
+                    i += 1
                 }
                 let shift: Simd<f32, N> = Simd.splat(best)
                 // On 8 lanes each vector's sum is added as it comes, as
@@ -3220,7 +3207,7 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                 var total = f32(0)
                 var sums: Simd<f32, N> = Simd.splat(f32(0))
                 i = 0
-                while i < whole {
+                while i + N <= len {
                     let v: Simd<f32, N> = Simd.loadPtr(xr.offset(i))
                     let e = softmaxExp<N>(if scaled { v * k - shift } else { v - shift })
                     e.storePtr(o.offset(i))
@@ -3231,26 +3218,15 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                     }
                     i += N
                 }
-                if masked {
-                    let e = softmaxExp<N>(if scaled { last * k - shift } else { last - shift })
-                    e.storePtr(o.offset(i))
-                    if N == 8 {
-                        total += e.sum()
-                    } else {
-                        sums = sums + e
-                    }
-                    i += N
-                }
-                if N != 8 and i > 0 {
+                if N != 8 and len >= N {
                     total = sums.sum()
                 }
-                // The last elements of a row not a multiple of `N` long,
-                // through the same lanes: those of the last whole vector
-                // of the row that holds them (each lane gives what it
-                // would anywhere), or one vector each in a row shorter
-                // than one.
+                // The last elements, fewer than a vector, through the
+                // same lanes: those of the last whole vector of the row
+                // that holds them (each lane gives what it would
+                // anywhere), or one vector each in a row shorter than one.
                 if i < len and n >= N {
-                    let w = n - N
+                    let w = if i + N <= n { i } else { n - N }
                     let v: Simd<f32, N> = Simd.loadPtr(xr.offset(w))
                     let es = softmaxExp<N>(if scaled { v * k - shift } else { v - shift })
                     while i < len {
@@ -3268,9 +3244,8 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                     i += 1
                 }
                 let inverse: Simd<f32, N> = Simd.splat(f32(1) / total)
-                let covered = if masked { whole + N } else { whole }
                 i = 0
-                while i < covered {
+                while i + N <= len {
                     let v: Simd<f32, N> = Simd.loadPtr(o.offset(i))
                     (v * inverse).storePtr(o.offset(i))
                     i += N
@@ -3281,9 +3256,9 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                     i += 1
                 }
                 // The keys a causal row does not see: no weight.
-                let zero: Simd<f32, N> = Simd.splat(f32(0))
+                let none: Simd<f32, N> = Simd.splat(f32(0))
                 while i + N <= n {
-                    zero.storePtr(o.offset(i))
+                    none.storePtr(o.offset(i))
                     i += N
                 }
                 while i < n {
