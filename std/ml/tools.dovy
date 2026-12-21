@@ -1,0 +1,499 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Model tools of 14.10 under PyTorch's names: `Identity`, `Bilinear`,
+// `ModuleList` and `ModuleDict`, freezing parameters (`freeze`,
+// `unfreeze`, `trainable`), hooks that watch a layer's inputs, outputs
+// and gradients (`Hooked`), weight averaging (`AveragedModel` for an
+// exponential moving average or stochastic weight averaging, with the
+// `SWALR` schedule), and pruning (`l1Unstructured`, `lnStructured`,
+// `globalUnstructured`, `randomUnstructured`).
+
+import tensor.{Tensor, tensor}
+import math.{Random}
+
+// --- Layers ---
+
+// Its input, unchanged (PyTorch's `Identity`).
+pub class Identity() : Layer {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = x
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (x, { g -> g })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `y = x1^T W x2 + b` for `x1` `[batch, in1]` and `x2` `[batch, in2]`,
+// `W` `[outputs, in1, in2]` (PyTorch's `Bilinear`). It takes two inputs:
+// call `forward2` or `apply2`.
+pub class Bilinear(in1: Int, in2: Int, outputs: Int, useBias: Bool = true, seed: Int = 0) : Layer {
+    pub let weight: Parameter = Parameter(uniformTable([outputs, in1, in2], 1.0 / f64(in1).sqrt(), seed * 2 + 1))
+    pub let bias: Parameter = Parameter(uniformTable([outputs], 1.0 / f64(in1).sqrt(), seed * 2 + 2))
+    var last: ((Tensor<f32>) -> (Tensor<f32>, Tensor<f32>))? = null
+
+    pub fun forward2(x1: Tensor<f32>, x2: Tensor<f32>): Tensor<f32> {
+        let (y, back) = apply2(x1, x2)
+        last = back
+        return y
+    }
+
+    // The gradients of both inputs, after `forward2`.
+    pub fun backward2(grad: Tensor<f32>): (Tensor<f32>, Tensor<f32>) = (last ?? fail("Bilinear.backward2 before forward2"))(grad)
+
+    // The output and its pullback, to the gradients of `x1` and `x2`.
+    pub fun apply2(x1: Tensor<f32>, x2: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> (Tensor<f32>, Tensor<f32>)) {
+        if x1.rank != 2 or x2.rank != 2 or x1.shape[1] != in1 or x2.shape[1] != in2 or x1.shape[0] != x2.shape[0] {
+            fail("Bilinear takes [batch, ${in1}] and [batch, ${in2}], not ${x1.shape} and ${x2.shape}")
+        }
+        let n = x1.shape[0]
+        // [in1, outputs * in2]
+        let wp = weight.value.transposed(0, 1).contiguous().reshaped([in1, outputs * in2])
+        let z = (x1 @ wp).reshaped([n, outputs, in2])
+        let x2r = x2.reshaped([n, 1, in2])
+        var y = (z * x2r).sum(2)
+        if useBias {
+            y = y + bias.value
+        }
+        return (y, { dy ->
+            let dyr = dy.reshaped([n, outputs, 1])
+            let dz = dyr * x2r
+            let dx2 = (z * dyr).sum(1)
+            let flat = dz.contiguous().reshaped([n, outputs * in2])
+            weight.accumulate((x1.transposed(0, 1) @ flat).reshaped([in1, outputs, in2]).transposed(0, 1).contiguous())
+            if useBias {
+                bias.accumulate(dy.sum(0))
+            }
+            (flat @ wp.transposed(0, 1), dx2)
+        })
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = fail("Bilinear takes two inputs: call `forward2(x1, x2)`")
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = fail("Bilinear runs back through `backward2`")
+
+    pub fun named(): List<(String, Parameter)> = if useBias { [("weight", weight), ("bias", bias)] } else { [("weight", weight)] }
+}
+
+fun uniformTable(shape: List<Int>, bound: f64, seed: Int): Tensor<f32> {
+    let r = Random(seed = seed)
+    var n = 1
+    for d in shape {
+        n *= d
+    }
+    var out: List<f32> = []
+    for _ in 0..<n {
+        out.add(f32(r.double() * 2.0 * bound - bound))
+    }
+    return tensor(out, shape)
+}
+
+// Layers held together, named `0.weight`, `1.bias`... as PyTorch's
+// `ModuleList`; it has no `forward` of its own: call its layers.
+pub class ModuleList(pub var layers: List<any Layer> = []) : Layer {
+    pub get count: Int = layers.count
+
+    pub fun get(i: Int): any Layer = layers[i]
+
+    pub fun add(layer: any Layer) {
+        layers.add(layer)
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = fail("ModuleList has no forward: call its layers")
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = fail("ModuleList has no backward: call its layers")
+
+    pub fun named(): List<(String, Parameter)> = prefixed(layers.indexed().map { ("${it.0}", it.1) }, false)
+
+    pub override fun buffers(): List<(String, Parameter)> = prefixed(layers.indexed().map { ("${it.0}", it.1) }, true)
+
+    pub override fun train(on: Bool) {
+        for layer in layers {
+            layer.train(on)
+        }
+    }
+
+    pub override fun autocast(precision: Precision) {
+        for layer in layers {
+            layer.autocast(precision)
+        }
+    }
+}
+
+// Layers by name, named `encoder.weight`... in the order added, as
+// PyTorch's `ModuleDict`.
+pub class ModuleDict(pub var layers: Map<String, any Layer> = [:]) : Layer {
+    pub fun get(name: String): (any Layer)? = layers[name]
+
+    pub fun set(name: String, layer: any Layer) {
+        layers[name] = layer
+    }
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> = fail("ModuleDict has no forward: call its layers")
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = fail("ModuleDict has no backward: call its layers")
+
+    pub fun named(): List<(String, Parameter)> = prefixed(entries(), false)
+
+    pub override fun buffers(): List<(String, Parameter)> = prefixed(entries(), true)
+
+    fun entries(): List<(String, any Layer)> {
+        var out: List<(String, any Layer)> = []
+        for (k, v) in layers {
+            out.add((k, v))
+        }
+        return out
+    }
+
+    pub override fun train(on: Bool) {
+        for (_, layer) in layers {
+            layer.train(on)
+        }
+    }
+
+    pub override fun autocast(precision: Precision) {
+        for (_, layer) in layers {
+            layer.autocast(precision)
+        }
+    }
+}
+
+fun prefixed(parts: List<(String, any Layer)>, buffers: Bool): List<(String, Parameter)> {
+    var out: List<(String, Parameter)> = []
+    for (prefix, layer) in parts {
+        for (name, p) in (if buffers { layer.buffers() } else { layer.named() }) {
+            out.add(("${prefix}.${name}", p))
+        }
+    }
+    return out
+}
+
+// --- Freezing ---
+
+// Stops `layer`'s parameters from gathering gradients (PyTorch's
+// `requires_grad_(False)`): their gradients stay zero, so an optimizer
+// leaves them as they are when it has no weight decay; build it over
+// `trainable(model)` to leave them out altogether.
+pub fun freeze(layer: any Layer) {
+    for (_, p) in layer.named() {
+        p.requiresGrad = false
+    }
+}
+
+pub fun unfreeze(layer: any Layer) {
+    for (_, p) in layer.named() {
+        p.requiresGrad = true
+    }
+}
+
+// The parameters of `layer` that gather gradients, for an optimizer.
+pub fun trainable(layer: any Layer): List<Parameter> = layer.parameters().filter { it.requiresGrad }
+
+// --- Hooks ---
+
+// `layer` with functions that watch it, as PyTorch's forward pre-hooks,
+// forward hooks and backward hooks: `before` sees each input, `after`
+// each input and output, `onGradient` each output's gradient. They watch
+// only; the layer computes as it would without them.
+pub class Hooked(
+    pub inner: any Layer,
+    before: ((Tensor<f32>) -> Unit)? = null,
+    after: ((Tensor<f32>, Tensor<f32>) -> Unit)? = null,
+    onGradient: ((Tensor<f32>) -> Unit)? = null,
+) : Layer {
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        let beforeHook = before
+        if beforeHook != null {
+            (beforeHook)(x)
+        }
+        let y = inner.forward(x)
+        let afterHook = after
+        if afterHook != null {
+            (afterHook)(x, y)
+        }
+        return y
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+        let onGradientHook = onGradient
+        if onGradientHook != null {
+            (onGradientHook)(grad)
+        }
+        return inner.backward(grad)
+    }
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let beforeHook = before
+        if beforeHook != null {
+            (beforeHook)(x)
+        }
+        let (y, back) = inner.apply(x)
+        let afterHook = after
+        if afterHook != null {
+            (afterHook)(x, y)
+        }
+        return (y, { g ->
+            let onGradientHook = onGradient
+            if onGradientHook != null {
+                (onGradientHook)(g)
+            }
+            back(g)
+        })
+    }
+
+    pub override fun backwardParameters(grad: Tensor<f32>) {
+        let onGradientHook = onGradient
+        if onGradientHook != null {
+            (onGradientHook)(grad)
+        }
+        inner.backwardParameters(grad)
+    }
+
+    pub fun named(): List<(String, Parameter)> = inner.named()
+
+    pub override fun buffers(): List<(String, Parameter)> = inner.buffers()
+
+    pub override fun train(on: Bool) {
+        inner.train(on)
+    }
+
+    pub override fun autocast(precision: Precision) {
+        inner.autocast(precision)
+    }
+}
+
+// --- Weight averaging ---
+
+// A running average of `parameters` (PyTorch's `AveragedModel`): with
+// `decay`, an exponential moving average, `avg = decay * avg + (1 -
+// decay) * p`; without, the mean of every `update` (stochastic weight
+// averaging). The first `update` copies the parameters.
+pub class AveragedModel(pub parameters: List<Parameter>, pub decay: f32? = null) {
+    pub var averages: List<Tensor<f32>> = []
+    pub var updates: Int = 0
+
+    pub fun update() {
+        if updates == 0 {
+            averages = parameters.map { it.value.contiguous() }
+        } else {
+            let d = decay
+            var next: List<Tensor<f32>> = []
+            for (i, p) in parameters.indexed() {
+                let a = averages[i]
+                if d != null {
+                    next.add(a * d + p.value * (f32(1) - d))
+                } else {
+                    next.add(a + (p.value - a) * (f32(1) / f32(updates + 1)))
+                }
+            }
+            averages = next
+        }
+        updates += 1
+    }
+
+    // Puts the averages into `targets` (the same model's parameters, or
+    // another copy's), as evaluating the averaged model does.
+    pub fun copyTo(targets: List<Parameter>) {
+        if targets.count != averages.count {
+            fail("AveragedModel: ${targets.count} parameters for ${averages.count} averages")
+        }
+        for (i, p) in targets.indexed() {
+            p.value = averages[i]
+        }
+    }
+}
+
+// The rate of stochastic weight averaging (PyTorch's `SWALR`): over
+// `annealEpochs` steps it moves from the optimizer's rate to `swaLr`,
+// then stays there.
+pub class SWALR(pub optimizer: any Rated, pub swaLr: f32, pub annealEpochs: Int = 10, pub anneal: Anneal = Anneal.Cos) : Schedule {
+    var count: Int = 0
+
+    // The first call gives the rate at step 0, as PyTorch's constructor
+    // does.
+    pub fun step(): f32 {
+        var s = count
+        count += 1
+        if annealEpochs == 0 {
+            s = max(1, s)
+        }
+        let width = f64(max(1, annealEpochs))
+        let prevT = clamp(f64(s - 1) / width, 0.0, 1.0)
+        let prevAlpha = annealOf(prevT)
+        let lr = f64(optimizer.currentRate())
+        let swa = f64(swaLr)
+        let start = if prevAlpha == 1.0 { swa } else { (lr - prevAlpha * swa) / (1.0 - prevAlpha) }
+        let alpha = annealOf(clamp(f64(s) / width, 0.0, 1.0))
+        let rate = f32(swa * alpha + start * (1.0 - alpha))
+        optimizer.setRate(rate)
+        return rate
+    }
+
+    fun annealOf(t: f64): f64 = match anneal {
+        Cos -> (1.0 - (3.141592653589793 * t).cos()) / 2.0
+        Linear -> t
+    }
+}
+
+// --- Pruning ---
+
+// A parameter with some of its elements held at zero (PyTorch's pruning
+// `weight_mask`): `mask` is 1 where an element stays. `apply` zeros the
+// pruned elements, and their gradients; call it after each optimizer
+// step.
+pub class Pruning(pub parameter: Parameter, pub var mask: Tensor<f32>) {
+    pub fun apply() {
+        parameter.value = parameter.value * mask
+        if parameter.grad.shape == mask.shape {
+            parameter.grad = parameter.grad * mask
+        }
+    }
+
+    // The share of elements pruned.
+    pub get sparsity: f64 {
+        var zero = 0
+        for v in mask.toList() {
+            if v == f32(0) {
+                zero += 1
+            }
+        }
+        return f64(zero) / f64(mask.count)
+    }
+}
+
+// How many of `n` elements `amount` prunes: a share up to 1 (rounded as
+// Python's `round`), else a count.
+fun prunedCount(amount: f64, n: Int): Int {
+    if amount < 0.0 {
+        fail("pruning: a negative amount, $amount")
+    }
+    let k = if amount <= 1.0 { roundHalfEven(amount * f64(n)) } else { Int(amount) }
+    if k > n {
+        fail("pruning: $k elements of $n")
+    }
+    return k
+}
+
+// Python's `round`: halves to the even neighbour.
+fun roundHalfEven(x: f64): Int {
+    let f = x.floor()
+    let d = x - f
+    let i = Int(f)
+    if d > 0.5 {
+        return i + 1
+    }
+    if d < 0.5 {
+        return i
+    }
+    return if i % 2 == 0 { i } else { i + 1 }
+}
+
+// Keeps the existing mask's zeros and prunes `k` more of the elements
+// with the smallest `scores` among those still kept.
+fun maskSmallest(scores: List<f64>, kept: List<f32>, k: Int): List<f32> {
+    var order: List<Int> = []
+    for i in 0..<scores.count {
+        if kept[i] != f32(0) {
+            order.add(i)
+        }
+    }
+    order.sortBy { scores[it] }
+    var out = kept
+    for j in 0..<min(k, order.count) {
+        out[order[j]] = f32(0)
+    }
+    return out
+}
+
+fun onesOf(n: Int): List<f32> {
+    var out: List<f32> = []
+    out.__addCopies(f32(1), n)
+    return out
+}
+
+// Prunes the `amount` (a share below 1, or a count) elements of `p` with
+// the smallest magnitude (PyTorch's `prune.l1_unstructured`), on top of
+// `previous`'s mask.
+pub fun l1Unstructured(p: Parameter, amount: f64, previous: Pruning? = null): Pruning {
+    let values = p.value.contiguous().toList()
+    let kept = previous?.mask?.toList() ?? onesOf(values.count)
+    var alive = 0
+    for v in kept {
+        if v != f32(0) {
+            alive += 1
+        }
+    }
+    let k = prunedCount(amount, alive)
+    let scores = values.map { f64(it).abs() }
+    let mask = tensor(maskSmallest(scores, kept, k), p.value.shape)
+    let out = Pruning(p, mask)
+    out.apply()
+    return out
+}
+
+// Prunes `amount` elements of `p` at random, from `seed`.
+pub fun randomUnstructured(p: Parameter, amount: f64, seed: Int = 0): Pruning {
+    let n = p.value.count
+    let k = prunedCount(amount, n)
+    let r = Random(seed = seed)
+    var scores: List<f64> = []
+    for _ in 0..<n {
+        scores.add(r.double())
+    }
+    let out = Pruning(p, tensor(maskSmallest(scores, onesOf(n), k), p.value.shape))
+    out.apply()
+    return out
+}
+
+// Prunes whole slices of `p` along `dim` (filters for `dim = 0`), the
+// `amount` with the smallest `norm`-norm (PyTorch's
+// `prune.ln_structured`).
+pub fun lnStructured(p: Parameter, amount: f64, norm: f64, dim: Int): Pruning {
+    let shape = p.value.shape
+    let d = if dim < 0 { shape.count + dim } else { dim }
+    let slices = shape[d]
+    var inner = 1
+    for i in (d + 1)..<shape.count {
+        inner *= shape[i]
+    }
+    let values = p.value.contiguous().toList()
+    var sums: List<f64> = List.generate(slices) { _ -> 0.0 }
+    for (i, v) in values.indexed() {
+        let s = (i / inner) % slices
+        sums[s] += f64(v).abs().pow(norm)
+    }
+    let k = prunedCount(amount, slices)
+    let keptSlices = maskSmallest(sums, onesOf(slices), k)
+    var mask: List<f32> = []
+    for i in 0..<values.count {
+        mask.add(keptSlices[(i / inner) % slices])
+    }
+    let out = Pruning(p, tensor(mask, shape))
+    out.apply()
+    return out
+}
+
+// Prunes the `amount` elements with the smallest magnitude across all of
+// `parameters` together (PyTorch's `prune.global_unstructured` with
+// `L1Unstructured`).
+pub fun globalUnstructured(parameters: List<Parameter>, amount: f64): List<Pruning> {
+    var scores: List<f64> = []
+    for p in parameters {
+        for v in p.value.contiguous().toList() {
+            scores.add(f64(v).abs())
+        }
+    }
+    let k = prunedCount(amount, scores.count)
+    let mask = maskSmallest(scores, onesOf(scores.count), k)
+    var out: List<Pruning> = []
+    var at = 0
+    for p in parameters {
+        let n = p.value.count
+        let pr = Pruning(p, tensor(mask.slice(at, at + n), p.value.shape))
+        pr.apply()
+        out.add(pr)
+        at += n
+    }
+    return out
+}

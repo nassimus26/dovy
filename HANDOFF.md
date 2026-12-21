@@ -2503,7 +2503,9 @@ that compares their dumps.
    `oneHot`, `RowGradient`, `SparseAdam`; `Embedding` gained `maxNorm`,
    `scaleGradByFreq`, `sparse`; `run/ml_embeddings`). Left: sparse
    gradients for SGD and Adagrad.
-   Next: 10 model tools,
+   10 model tools done (`std/ml/tools.dovy`; `Parameter.requiresGrad`;
+   `run/ml_model_tools`). Left: `model.to(device)`, hooks that replace.
+   Next:
    11 quantization, 12 ml.functional; then 27.7's portable parts.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).

@@ -38,6 +38,10 @@ The `ml` package gives the building blocks of a model, on the CPU today: layers 
 | `GLU(dim)`, `SwiGLU(dim)`, `GeGLU(dim)` | even along `dim` | The halves `a` and `b`: `a * sigmoid(b)`, `a * silu(b)`, `a * gelu(b)` |
 | `Residual(layer)` | any | Adds its input to the layer's output |
 | `Sequential([...])` | | Chains layers |
+| `ModuleList([...])`, `ModuleDict(["name": layer])`, `Identity()`, `Bilinear(in1, in2, outputs, useBias)` | | Containers named `0.weight` and `name.weight`, as PyTorch's; `Bilinear` takes two inputs (`forward2`, `apply2`) |
+| `freeze(layer)`, `unfreeze`, `trainable(model)`, `Hooked(layer, before, after, onGradient)` | | Frozen parameters gather no gradient; build the optimizer over `trainable(model)`; hooks watch without changing |
+| `AveragedModel(parameters, decay)`, `SWALR(optimizer, swaLr, annealEpochs, anneal)` | | Moving average with `decay`, stochastic weight averaging without; `copyTo` puts the averages in a model |
+| `l1Unstructured(p, amount)`, `lnStructured(p, amount, norm, dim)`, `globalUnstructured(ps, amount)`, `randomUnstructured` | | Each gives a `Pruning` whose `apply()` zeros the pruned weights again after an optimizer step |
 | `RNN(inputs, hidden, layers, nonlinearity, bidirectional, seed)`, `GRU(inputs, hidden, layers, seed, bidirectional)`, `LSTM(...)` | `[batch, positions, inputs]` | Batch first, PyTorch's gate order; `RNNCell`, `GRUCell` and `LSTMCell` for one step; states `[layers * directions, batch, hidden]`; `runPacked(packPadded(x, lengths))` runs sequences of different lengths, and the last states are each sequence's own |
 | `TransformerEncoderLayer`, `TransformerDecoderLayer` | `[batch, positions, size]` | As in PyTorch |
 | `ColumnLinear`, `RowLinear`, `ShardedAttention` | | Tensor and sequence parallel versions, for training across GPUs and machines |

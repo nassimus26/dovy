@@ -19,10 +19,15 @@ import json.{JsonValue, JsonMember}
 // A trained value and the gradient gathered for it.
 pub class Parameter(pub var value: Tensor<f32>) {
     pub var grad: Tensor<f32> = zerosLike(value)
+    // False once frozen (`freeze`): the gradient is not gathered.
+    pub var requiresGrad: Bool = true
 
     // Adds `g` to the gradient, in place (27.8): a training step makes
     // no new tensor for its gradients.
     pub fun accumulate(g: Tensor<f32>) {
+        if not requiresGrad {
+            return
+        }
         grad.accumulate(g)
     }
 
