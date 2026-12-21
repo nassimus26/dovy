@@ -119,7 +119,7 @@
 <div class="table"><table>
 <tr><th>Layer</th><th>Input shape</th><th>Notes</th></tr>
 <tr><td><code>Linear(inputs, outputs, seed)</code></td><td><code>[..., inputs]</code></td><td>Weight <code>[outputs, inputs]</code> as in PyTorch, He initialisation</td></tr>
-<tr><td><code>Conv2d(channels, filters, kernel, stride, padding, seed)</code></td><td><code>[batch, channels, height, width]</code></td><td>im2col onto the matrix product</td></tr>
+<tr><td><code>Conv2d(channels, filters, kernel, stride, padding, seed)</code></td><td><code>[batch, channels, height, width]</code></td><td>im2col onto the matrix product; keeps its input, not the unfolded input, and unfolds parts of the batch in both passes, several on the cores at once, holding at most <code>unfoldLimit</code> unfolded values (256 MB by default; smaller trades speed for memory)</td></tr>
 <tr><td><code>Conv1d(channels, filters, kernel, stride, padding, seed)</code></td><td><code>[batch, channels, length]</code></td><td></td></tr>
 <tr><td><code>ConvTranspose2d(channels, filters, kernel, stride, padding, seed)</code></td><td><code>[batch, channels, height, width]</code></td><td>Upsampling convolution</td></tr>
 <tr><td><code>BatchNorm2d(channels)</code></td><td><code>[batch, channels, h, w]</code></td><td>Running statistics kept as buffers; <code>SyncBatchNorm2d</code> shares them across data-parallel replicas</td></tr>
