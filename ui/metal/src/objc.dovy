@@ -190,8 +190,8 @@ pub class MetalError(pub what: String) {
 // Metal's API is the same on macOS, iOS and iPadOS, and this package uses
 // only what all three have: shared and private storage (never managed),
 // a CAMetalLayer configured the same from an NSView or a UIView's own
-// layer, memoryless textures for transient targets. When Dovy gains its
-// iOS target, `onApple` takes it too.
+// layer, memoryless textures for transient targets. On iOS the framework
+// paths are the same; in the Simulator its dyld finds them in the runtime.
 
 // Whether this machine's calling convention is the one the messages above
 // are typed for (64-bit Arm; an Intel Mac passes large structures on the
@@ -202,10 +202,10 @@ internal fun armCalls(): Bool = true
 @When(arch != "arm64")
 internal fun armCalls(): Bool = false
 
-@When(os = "macos")
+@When(os == "macos" or os == "ios")
 internal fun onApple(): Bool = true
 
-@When(os != "macos")
+@When(os != "macos" and os != "ios")
 internal fun onApple(): Bool = false
 
 /// The runtime, Metal, QuartzCore and CoreGraphics, or why not.

@@ -116,7 +116,9 @@ pub class Gpu(pub rt: Objc) {
     // The binary archive at `path` when one is there and loads, else a new
     // empty one (or null when the system has none).
     internal fun openArchive(path: String): Id {
-        if rt.cls("MTLBinaryArchiveDescriptor") == null {
+        // The iOS Simulator's Metal has no GPU architecture to key an
+        // archive by (MTLLoader asserts): it compiles every run.
+        if rt.cls("MTLBinaryArchiveDescriptor") == null or os.env("SIMULATOR_UDID") != null {
             return null
         }
         let err = Raw(8)
