@@ -126,6 +126,14 @@ fun main() {
     let line: Tensor<f32> = randn([2, 3, 7], seed = 11)
     check("conv1d", Conv1d(3, 2, 3, stride = 2, padding = 1, seed = 12), line)
     check("convT", ConvTranspose2d(4, 2, 3, stride = 2, padding = 1, seed = 13), img)
+    // Transposed convolutions on rows long enough for whole vectors: the
+    // 4x4 kernel of stride 2 that doubles an image, a 3x3 one, stride 1,
+    // and a kernel smaller than its stride.
+    let wideIn: Tensor<f32> = randn([2, 3, 9, 10], seed = 15)
+    check("convT k4 s2", ConvTranspose2d(3, 5, 4, stride = 2, padding = 1, seed = 16), wideIn)
+    check("convT k3 s2", ConvTranspose2d(3, 4, 3, stride = 2, padding = 1, seed = 17), wideIn)
+    check("convT k3 s1", ConvTranspose2d(3, 9, 3, stride = 1, padding = 1, seed = 18), wideIn)
+    check("convT k2 s3", ConvTranspose2d(3, 2, 2, stride = 3, padding = 0, seed = 19), wideIn)
     print(PixelShuffle(2).forward(tensor([0.0, 1.0, 2.0, 3.0, 10.0, 11.0, 12.0, 13.0, 20.0, 21.0, 22.0, 23.0, 30.0, 31.0, 32.0, 33.0], [1, 4, 2, 2])).toList())
     let e = Embedding(5, 3, padding = 0)
     print(e.weight.value.slice(0, 0, 1).toList())
