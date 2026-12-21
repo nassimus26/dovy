@@ -734,6 +734,14 @@ pub class Image(pub width: Int, pub height: Int) {
     }
 
     /// An image read from a PNG file of 8-bit RGB or RGBA, or null.
+    /// An image of `pixels`, four bytes each, red, green, blue and alpha,
+    /// row by row: what a GPU renderer read back.
+    pub static fun fromRgba(width: Int, height: Int, pixels: List<u8>): Image {
+        let img = Image(width, height)
+        img.px = pixels
+        return img
+    }
+
     pub static fun fromPng(file: Bytes): Image? {
         if file.count < 8 or file[0] != u8(137) or file[1] != u8(80) {
             return null

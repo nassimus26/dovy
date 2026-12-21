@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An offscreen render target: an RGBA image the GPU draws into, and a
+// buffer its pixels are copied to for the CPU (a shell's frame, or a
+// test's comparison with the reference rasterizer).
+
+import ui.{Image, Color}
+
+/// What the GPU draws a frame into, and reads it back from.
+pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
+    internal var color: GpuImage? = null
+    internal var readback: GpuBuffer? = null
+
+    /// A target of `width` by `height` pixels on `gpu`.
+    pub static fun open(gpu: Gpu, width: Int, height: Int): Result<Target, VulkanError> {
+        let t = Target(gpu, width, height)
+        t.color = gpu.image(width, height, FORMAT_R8G8B8A8_UNORM, USAGE_COLOR_ATTACHMENT | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST)?
+        t.readback = gpu.buffer(width * height * 4, BUFFER_TRANSFER_DST)?
+        return Ok(t)
+    }
+
+    /// Fills the whole target with `c`.
+    pub fun clear(c: Color): Result<Unit, VulkanError> {
+        let img = color ?? return Err(VulkanError("no target", -1))
+        gpu.begin()?
+        gpu.transition(img, LAYOUT_TRANSFER_DST)
+        let value = Raw(16)
+            .f32At(0, f32(Int(c.r)) / 255)
+            .f32At(4, f32(Int(c.g)) / 255)
+            .f32At(8, f32(Int(c.b)) / 255)
+            .f32At(12, f32(Int(c.a)) / 255)
+        let range = Raw(20).u32At(0, ASPECT_COLOR).u32At(8, 1).u32At(16, 1)
+        unsafe {
+            vkCmdClearColorImage(gpu.cmd, img.image, LAYOUT_TRANSFER_DST, value.at, 1, range.at)
+        }
+        gpu.submit()?
+        value.release()
+        range.release()
+        return Ok(())
+    }
+
+    /// The target's pixels, copied back from the GPU.
+    pub fun read(): Result<Image, VulkanError> {
+        let img = color ?? return Err(VulkanError("no target", -1))
+        let buf = readback ?? return Err(VulkanError("no target", -1))
+        gpu.begin()?
+        gpu.transition(img, LAYOUT_TRANSFER_SRC)
+        let region = gpu.wholeImage(img)
+        unsafe {
+            vkCmdCopyImageToBuffer(gpu.cmd, img.image, LAYOUT_TRANSFER_SRC, buf.buffer, 1, region.at)
+        }
+        gpu.submit()?
+        region.release()
+        let n = width * height * 4
+        var px = List<u8>()
+        px.reserve(n)
+        unsafe {
+            for i in 0..<n {
+                px.add(buf.mapped.offset(i).read())
+            }
+        }
+        return Ok(Image.fromRgba(width, height, px))
+    }
+
+    /// Lets go of the target's image and buffer.
+    pub fun close() {
+        let d = gpu.device
+        unsafe {
+            vkDeviceWaitIdle(d)
+            let img = color
+            if img != null {
+                vkDestroyImageView(d, img.view, null)
+                vkDestroyImage(d, img.image, null)
+                vkFreeMemory(d, img.memory, null)
+            }
+            let buf = readback
+            if buf != null {
+                vkUnmapMemory(d, buf.memory)
+                vkDestroyBuffer(d, buf.buffer, null)
+                vkFreeMemory(d, buf.memory, null)
+            }
+        }
+        color = null
+        readback = null
+    }
+}
