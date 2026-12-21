@@ -1,0 +1,17 @@
+# Copyright (c) 2026 Nassim MOUALEK
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+# Dovy-UI's macOS shell (roadmap 5.5, chapter 30.6): an AppKit window
+# showing what `ui/core` draws, its frames drawn by Metal (ui/metal) on a
+# CAMetalLayer when `DOVY_UI_RENDERER=metal`, else by the reference
+# rasterizer into a CGImage layer. AppKit and Metal are loaded at run time
+# through the Objective-C runtime, so the build links no framework. 64-bit
+# Arm Macs; the window must be opened from `main`, on the main thread.
+[package]
+name = "uishellmac"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+ui = { path = "../core" }
+uimetal = { path = "../metal" }
