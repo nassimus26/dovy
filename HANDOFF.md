@@ -1741,7 +1741,22 @@ that compares their dumps.
      --no-default-features, DOVY_UI_GPU_DENY=llvmpipe, and libvulkan
      hidden (`unshare -m` + bind /dev/null over libvulkan.so*: 22 pass,
      one note a window). Tests of the CPU path call onCpu(app). Next:
-     step 5 layers, step 6 persistent buffers + VkPipelineCache. Was: one renderer interface (front: batching,
+     step 5 layers, step 6 persistent buffers + VkPipelineCache.
+     PAUSED 21 Dec (owner's order) in step 6, work in progress on branch
+     claude/friendly-wozniak-5xw0d6 (not main): bulk memcpy copies
+     (copyInto, __bufferHold), pictures kept in the texture between
+     frames (Renderer.held, HeldPicture; Image.fingerprint now pub), a
+     VkPipelineCache on disk (pipelineCacheDir/Path, DOVY_UI_CACHE_DIR;
+     lavapipe saves only the 32-byte header). Tests pass (uivulkan 10,
+     ui/core 202, shell 22 on 4 setups, validate.sh); left: the bench run
+     and PERF.md entry, docs, merge. Then step 5 (layers).
+     Self-host tests failing ON MAIN too (not from any lane's merge, as of
+     21 Dec): selfhost signatures (quote_methods.dovy: dovyc drops the
+     closing quote of `"tagged"`), selfhost_llvm (autodiff_branch_calls IR
+     declaration order; ml_loader object size), selfhost_test (bench
+     bytes/run 3856 vs 3904), selfhost_unit (rtparts.dovy out of date: run
+     python3 compiler/tools/components.py; ui/shell-linux signatures: the
+     @When(feature) GpuFrames methods differ between the compilers). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
