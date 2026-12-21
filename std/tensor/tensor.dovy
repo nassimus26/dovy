@@ -2406,19 +2406,44 @@ fun geluSlopeLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
 }
 
 // `erf` in lanes: Abramowitz and Stegun's 7.1.26, within 1.5e-7 of the
-// exact value, odd in `x`.
+// exact value, odd in `x`. From |x| = 3.92 on the formula gives 1 in
+// `f32`, so |x| is taken at most 4: then `exp(-x^2)` is a normal number
+// and needs none of `expLanes`'s checks (`expNear`). NaN gives a number
+// here (1 or -1); `x` times it, in GELU, is NaN again.
 @Inline
 fun erfLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     let one: Simd<f32, N> = Simd.splat(f32(1))
-    let a = lanesAbs(x)
+    let size: Simd<i32, N> = Simd.splat(i32(2147483647))
+    let bits = x.bits<i32>()
+    let a = lanesMin(bits.bitAnd(size).bits<f32>(), Simd.splat(f32(4)))
     let t = one / (one + a * Simd.splat(f32(0.3275911)))
     var p: Simd<f32, N> = Simd.splat(f32(1.061405429))
     p = p * t + Simd.splat(f32(-1.453152027))
     p = p * t + Simd.splat(f32(1.421413741))
     p = p * t + Simd.splat(f32(-0.284496736))
     p = p * t + Simd.splat(f32(0.254829592))
-    let y = one - p * t * expLanes<N>(Simd.splat(f32(0)) - a * a)
-    return whereLess(x, Simd.splat(f32(0)), y * Simd.splat(f32(-1)), y)
+    let y = one - p * t * expNear<N>(Simd.splat(f32(0)) - a * a)
+    // `y` is positive: the sign of `x` put on it.
+    return y.bits<i32>().bitOr(bits.bitAnd(size.bitNot())).bits<f32>()
+}
+
+// `expLanes` of lanes known to be in -87..88, numbers: the same
+// operations, without the checks for the lanes outside.
+@Inline
+fun expNear<N: Int>(xc: Simd<f32, N>): Simd<f32, N> {
+    let magic: Simd<f32, N> = Simd.splat(f32(12582912))
+    let t = xc * Simd.splat(f32(1.44269504088896341)) + magic
+    let n = t - magic
+    let r = xc - n * Simd.splat(f32(0.693359375)) + n * Simd.splat(f32(2.12194440e-4))
+    var p: Simd<f32, N> = Simd.splat(f32(1.9875691500e-4))
+    p = p * r + Simd.splat(f32(1.3981999507e-3))
+    p = p * r + Simd.splat(f32(8.3334519073e-3))
+    p = p * r + Simd.splat(f32(4.1665795894e-2))
+    p = p * r + Simd.splat(f32(1.6666665459e-1))
+    p = p * r + Simd.splat(f32(5.0000001201e-1))
+    let y = p * r * r + r + Simd.splat(f32(1))
+    let scale: Simd<f32, N> = t.bits<i32>().wrappingSub(Simd.splat(i32(1262485504 - 127))).shl(23).bits<f32>()
+    return y * scale
 }
 
 // Exact GELU in lanes: `x / 2 * (1 + erf(x / sqrt(2)))`.
@@ -2524,7 +2549,19 @@ fun softmaxExp<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     if N == 8 {
         return expCalled(x)
     }
-    return expLanes<N>(x)
+    return expAtMostZero<N>(x)
+}
+
+// `expLanes` of lanes at most 0 or NaN, as a softmax's are once its
+// maximum is taken away: the same values, without the checks for the
+// lanes past the largest finite result.
+@Inline
+fun expAtMostZero<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
+    let zero: Simd<f32, N> = Simd.splat(f32(0))
+    let small: Simd<f32, N> = Simd.splat(f32(-87.3365447505531))
+    let x0 = whereNumber(x, x, zero)
+    let out = expNear<N>(lanesMax(x0, small))
+    return whereNumber(x, whereBelow(x0, small, zero, out), x)
 }
 
 @NoInline
@@ -2985,9 +3022,9 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
             let scale = p.offset(56).cast<f32>().read()
             let causal = slot(p, 8) != 0
             if WIDE {
-                softmaxAt<16>(op, out, x, y, from, len, n, scale, causal)
+                softmaxAt<16>(op, out, x, y, from, len, n, scale, causal, Simd.of([f32(0), f32(1), f32(2), f32(3), f32(4), f32(5), f32(6), f32(7), f32(8), f32(9), f32(10), f32(11), f32(12), f32(13), f32(14), f32(15)]))
             } else {
-                softmaxAt<8>(op, out, x, y, from, len, n, scale, causal)
+                softmaxAt<8>(op, out, x, y, from, len, n, scale, causal, Simd.of([f32(0), f32(1), f32(2), f32(3), f32(4), f32(5), f32(6), f32(7)]))
             }
         }
     }
@@ -2999,12 +3036,28 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
 // what it would anywhere.
 unsafe fun lanesAt<N: Int>(fn: Int, out: Ptr<f32>, x: Ptr<f32>, g: Ptr<f32>, n: Int) {
     let times = fn >= 8
-    let f = if times { fn - 8 } else { fn }
+    // One loop for each function, with the function inlined in it:
+    // chosen for each vector, it was a call each time, its vector passed
+    // through memory.
+    unsafe {
+        match if times { fn - 8 } else { fn } {
+            0 -> lanesRun<N, 0>(times, out, x, g, n)
+            1 -> lanesRun<N, 1>(times, out, x, g, n)
+            2 -> lanesRun<N, 2>(times, out, x, g, n)
+            3 -> lanesRun<N, 3>(times, out, x, g, n)
+            4 -> lanesRun<N, 4>(times, out, x, g, n)
+            else -> lanesRun<N, 5>(times, out, x, g, n)
+        }
+    }
+}
+
+// `lanesAt` for the lane function `F`.
+unsafe fun lanesRun<N: Int, F: Int>(times: Bool, out: Ptr<f32>, x: Ptr<f32>, g: Ptr<f32>, n: Int) {
     var i = 0
     unsafe {
         while i + N <= n {
             let v: Simd<f32, N> = Simd.loadPtr(x.offset(i))
-            let r = laneFunction<N>(f, v)
+            let r = laneOf<N, F>(v)
             if times {
                 let w: Simd<f32, N> = Simd.loadPtr(g.offset(i))
                 (r * w).storePtr(out.offset(i))
@@ -3015,7 +3068,7 @@ unsafe fun lanesAt<N: Int>(fn: Int, out: Ptr<f32>, x: Ptr<f32>, g: Ptr<f32>, n: 
         }
         while i < n {
             let v: Simd<f32, N> = Simd.splat(x.offset(i).read())
-            let r = laneFunction<N>(f, v).get(0)
+            let r = laneOf<N, F>(v).get(0)
             out.offset(i).write(if times { r * g.offset(i).read() } else { r })
             i += 1
         }
@@ -3024,13 +3077,24 @@ unsafe fun lanesAt<N: Int>(fn: Int, out: Ptr<f32>, x: Ptr<f32>, g: Ptr<f32>, n: 
 
 // `exp` (0), `tanh` (1), `gelu` (2), `gelu'` (3), exact `gelu` (4) or its
 // slope (5) of each lane.
-fun laneFunction<N: Int>(fn: Int, v: Simd<f32, N>): Simd<f32, N> = match fn {
-    0 -> expLanes<N>(v)
-    1 -> tanhLanes<N>(v)
-    2 -> geluLanes<N>(v)
-    3 -> geluSlopeLanes<N>(v)
-    4 -> geluExactLanes<N>(v)
-    else -> geluExactSlopeLanes<N>(v)
+@Inline
+fun laneOf<N: Int, F: Int>(v: Simd<f32, N>): Simd<f32, N> {
+    if F == 0 {
+        return expLanes<N>(v)
+    }
+    if F == 1 {
+        return tanhLanes<N>(v)
+    }
+    if F == 2 {
+        return geluLanes<N>(v)
+    }
+    if F == 3 {
+        return geluSlopeLanes<N>(v)
+    }
+    if F == 4 {
+        return geluExactLanes<N>(v)
+    }
+    return geluExactSlopeLanes<N>(v)
 }
 
 // `relu` of the `n` elements at `a` (`ELEMENT_RELU`), or those elements
@@ -3077,7 +3141,8 @@ unsafe fun cheapAt(op: Int, out: Ptr<f32>, a: Ptr<f32>, b: Ptr<f32>, n: Int) {
 // `p * (g - sum(g * p)) * scale` with `p` at `x` and `g` at `y`
 // (`ELEMENT_SOFTMAX_BACK`), into `out`. The operations, and their order,
 // are those of the softmax in one row whatever the rows around it.
-unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool) {
+// `lane` holds each lane's number.
+unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, from: Int, rows: Int, n: Int, scale: f32, causal: Bool, lane: Simd<f32, N>) {
     let k: Simd<f32, N> = Simd.splat(scale)
     let scaled = op == ELEMENT_SOFTMAX_SCALED
     for row in from..<from + rows {
@@ -3116,24 +3181,36 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                 }
             } else {
                 let len = if scaled and causal { row % n + 1 } else { n }
-                var best = if scaled { xr.read() * scale } else { xr.read() }
+                let whole = len - len % N
+                // The last elements, fewer than a vector, go as one vector
+                // when it stays in the row (`n` is a multiple of `N` in
+                // attention's scores), its lanes past `len` read as -inf:
+                // none of the maximum, zero after `exp`, and the zeros a
+                // causal row ends with. Otherwise one by one, below.
+                let masked = whole < len and whole + N <= n
+                let none: Simd<f32, N> = Simd.splat(f32(-1) / f32(0))
+                var m = none
                 var i = 0
-                if len >= N {
-                    var m: Simd<f32, N> = Simd.loadPtr(xr)
-                    i = N
-                    while i + N <= len {
-                        let v: Simd<f32, N> = Simd.loadPtr(xr.offset(i))
-                        m = whereLess(v, m, m, v)
-                        i += N
-                    }
-                    best = if scaled { (m * k).reduceMax() } else { m.reduceMax() }
+                while i < whole {
+                    let v: Simd<f32, N> = Simd.loadPtr(xr.offset(i))
+                    m = whereLess(v, m, m, v)
+                    i += N
                 }
-                while i < len {
-                    let v = if scaled { xr.offset(i).read() * scale } else { xr.offset(i).read() }
-                    if v > best {
-                        best = v
+                var last = none
+                if masked {
+                    let v: Simd<f32, N> = Simd.loadPtr(xr.offset(whole))
+                    last = whereBelow(lane, Simd.splat(f32(len - whole)), v, none)
+                    m = whereLess(last, m, m, last)
+                }
+                var best = if scaled { (m * k).reduceMax() } else { m.reduceMax() }
+                if not masked {
+                    while i < len {
+                        let v = if scaled { xr.offset(i).read() * scale } else { xr.offset(i).read() }
+                        if v > best {
+                            best = v
+                        }
+                        i += 1
                     }
-                    i += 1
                 }
                 let shift: Simd<f32, N> = Simd.splat(best)
                 // On 8 lanes each vector's sum is added as it comes, as
@@ -3143,7 +3220,7 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                 var total = f32(0)
                 var sums: Simd<f32, N> = Simd.splat(f32(0))
                 i = 0
-                while i + N <= len {
+                while i < whole {
                     let v: Simd<f32, N> = Simd.loadPtr(xr.offset(i))
                     let e = softmaxExp<N>(if scaled { v * k - shift } else { v - shift })
                     e.storePtr(o.offset(i))
@@ -3154,15 +3231,26 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                     }
                     i += N
                 }
-                if N != 8 and len >= N {
+                if masked {
+                    let e = softmaxExp<N>(if scaled { last * k - shift } else { last - shift })
+                    e.storePtr(o.offset(i))
+                    if N == 8 {
+                        total += e.sum()
+                    } else {
+                        sums = sums + e
+                    }
+                    i += N
+                }
+                if N != 8 and i > 0 {
                     total = sums.sum()
                 }
-                // The last elements, fewer than a vector, through the
-                // same lanes: those of the last whole vector of the row
-                // that holds them (each lane gives what it would
-                // anywhere), or one vector each in a row shorter than one.
+                // The last elements of a row not a multiple of `N` long,
+                // through the same lanes: those of the last whole vector
+                // of the row that holds them (each lane gives what it
+                // would anywhere), or one vector each in a row shorter
+                // than one.
                 if i < len and n >= N {
-                    let w = if i + N <= n { i } else { n - N }
+                    let w = n - N
                     let v: Simd<f32, N> = Simd.loadPtr(xr.offset(w))
                     let es = softmaxExp<N>(if scaled { v * k - shift } else { v - shift })
                     while i < len {
@@ -3180,8 +3268,9 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                     i += 1
                 }
                 let inverse: Simd<f32, N> = Simd.splat(f32(1) / total)
+                let covered = if masked { whole + N } else { whole }
                 i = 0
-                while i + N <= len {
+                while i < covered {
                     let v: Simd<f32, N> = Simd.loadPtr(o.offset(i))
                     (v * inverse).storePtr(o.offset(i))
                     i += N
@@ -3192,9 +3281,9 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                     i += 1
                 }
                 // The keys a causal row does not see: no weight.
-                let none: Simd<f32, N> = Simd.splat(f32(0))
+                let zero: Simd<f32, N> = Simd.splat(f32(0))
                 while i + N <= n {
-                    none.storePtr(o.offset(i))
+                    zero.storePtr(o.offset(i))
                     i += N
                 }
                 while i < n {
