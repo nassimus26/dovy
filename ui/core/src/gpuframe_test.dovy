@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The GPU renderers' shared front end: what a back end is handed for a
+// display list, and the order it is called in.
+
+// A back end that writes down what it is asked.
+class Recorder(pub var calls: List<String> = [], pub var uploads: Int = 0) : GpuBackend {
+    fun beginFrame(width: Int, height: Int): Result<Unit, GpuError> {
+        calls.add("begin $width x $height")
+        return Ok(())
+    }
+    fun upload(frame: GpuFrame): Result<Unit, GpuError> {
+        calls.add("upload ${frame.verts.count / GPU_VERTEX_FLOATS}")
+        if frame.atlasChanged {
+            uploads += 1
+            frame.atlasUploaded()
+        }
+        return Ok(())
+    }
+    fun drawBatches(frame: GpuFrame): Result<Unit, GpuError> {
+        calls.add("draw ${frame.batches.count}")
+        return Ok(())
+    }
+    fun present(): Result<Unit, GpuError> {
+        calls.add("present")
+        return Ok(())
+    }
+}
+
+class Failing() : GpuBackend {
+    fun beginFrame(width: Int, height: Int): Result<Unit, GpuError> = Ok(())
+    fun upload(frame: GpuFrame): Result<Unit, GpuError> = Err(GpuError("out of memory"))
+    fun drawBatches(frame: GpuFrame): Result<Unit, GpuError> = fail("not reached")
+    fun present(): Result<Unit, GpuError> = fail("not reached")
+}
+
+test "a back end is called to begin, upload, draw the batches and present, in that order" {
+    let r = Recorder()
+    let f = GpuFrame()
+    let ops = [
+        Op.Fill(Rect(0, 0, 100, 50), Color(255, 255, 255, 255)),
+        Op.Clip(Rect(10, 10, 30, 20)),
+        Op.Fill(Rect(0, 0, 100, 50), Color(200, 0, 0, 255)),
+        Op.Unclip,
+        Op.Text(4, 4, "Hi", 14, Weight.Regular, Color(0, 0, 0, 255)),
+    ]
+    drawFrame(r, f, ops, 200, 100, 2)?
+    assert(r.calls[0] == "begin 200 x 100")
+    assert(r.calls[1].startsWith("upload "))
+    assert(r.calls[2] == "draw 3")
+    assert(r.calls[3] == "present")
+    // Boxes on whole pixels at density 2, the clip's batch on its pixels.
+    assert(f.verts[0] == 0 and f.verts[1] == 0)
+    assert(f.batches[1].clip == GpuClip(20, 20, 80, 60))
+    assert(f.batches[1].count == 6)
+    assert(f.batches[2].clip == GpuClip(0, 0, 200, 100))
+    // The atlas is uploaded when glyphs come into it, not again after.
+    assert(r.uploads == 1)
+    drawFrame(r, f, ops, 200, 100, 2)?
+    assert(r.uploads == 1)
+    drawFrame(r, f, [Op.Text(4, 4, "New", 14, Weight.Regular, Color(0, 0, 0, 255))], 200, 100, 2)?
+    assert(r.uploads == 2)
+}
+
+test "a back end that fails stops the frame with its error" {
+    let f = GpuFrame()
+    let got = drawFrame(Failing(), f, [Op.Fill(Rect(0, 0, 10, 10), Color(0, 0, 0, 255))], 10, 10, 1)
+    match got {
+        Ok(_) -> fail("expected an error")
+        Err(e) -> {
+            assert(e.message == "out of memory")
+        }
+    }
+}
+
+test "pictures are packed on shelves in their texture, with their place in the vertices" {
+    let f = GpuFrame()
+    let a = Image(300, 200)
+    let b = Image(GPU_PICTURES_SIDE - 100, 50)
+    f.build([Op.Picture(Rect(0, 0, 30, 20), a), Op.Picture(Rect(0, 0, 30, 20), b)], 100, 100, 1)
+    assert(f.pictures.count == 2)
+    assert(f.pictureAt[0] == 0)
+    // The second does not fit beside the first: the next shelf.
+    assert(f.pictureAt[1] == 200 * 4096)
+}
