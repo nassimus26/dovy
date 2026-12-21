@@ -1888,6 +1888,10 @@ pub fn generated(files: &[Parse]) -> String {
     for (adt, text) in &cx.hir.generated {
         let _ = writeln!(out, "-- {} {}", adt.0, cx.hir.adts[adt.0 as usize].name);
         out.push_str(text);
+        // A quoted member's text ends without a line break.
+        if !text.ends_with('\n') {
+            out.push('\n');
+        }
     }
     out
 }

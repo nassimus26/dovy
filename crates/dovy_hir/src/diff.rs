@@ -2218,7 +2218,13 @@ impl Writer<'_> {
             let along = &values[0];
             let r = self.temp(format!("{ta}.softmax({along})"), true, at)?;
             let (dr, tr) = (Self::adj(&r.text), r.text.clone());
-            self.add(a, format!("{tr} * ({dr} - ({dr} * {tr}).sum({along}, true))"));
+            if along == "-1" {
+                // Along the last axis, one fused pass over the rows.
+                let amount = format!("{tr}.softmaxBackward({dr}, {}(1.0))", self.elem);
+                self.add(a, amount);
+            } else {
+                self.add(a, format!("{tr} * ({dr} - ({dr} * {tr}).sum({along}, true))"));
+            }
             return Ok(r);
         }
         let (axis, keep) = (&values[0], &values[1]);
