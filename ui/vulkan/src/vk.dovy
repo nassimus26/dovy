@@ -228,7 +228,79 @@ internal unsafe fun memcpy(to: Ptr<u8>?, from: Ptr<u8>?, n: c.Size): Ptr<u8>?
 @Foreign
 internal unsafe fun strdup(s: c.Str): Ptr<u8>?
 
+// Window-system integration (VK_KHR_surface, VK_KHR_xlib_surface,
+// VK_KHR_wayland_surface, VK_KHR_swapchain), exported by the loader.
+
+@Foreign
+internal unsafe fun vkEnumerateInstanceExtensionProperties(layer: Ptr<u8>?, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkEnumerateDeviceExtensionProperties(gpu: u64, layer: Ptr<u8>?, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkCreateXlibSurfaceKHR(instance: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkCreateWaylandSurfaceKHR(instance: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroySurfaceKHR(instance: u64, surface: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkGetPhysicalDeviceSurfaceSupportKHR(gpu: u64, family: u32, surface: u64, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu: u64, surface: u64, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkGetPhysicalDeviceSurfaceFormatsKHR(gpu: u64, surface: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkGetPhysicalDeviceSurfacePresentModesKHR(gpu: u64, surface: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkCreateSwapchainKHR(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroySwapchainKHR(device: u64, swapchain: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkGetSwapchainImagesKHR(device: u64, swapchain: u64, count: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkAcquireNextImageKHR(device: u64, swapchain: u64, timeout: u64, semaphore: u64, fence: u64, index: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkQueuePresentKHR(queue: u64, info: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkCreateFence(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroyFence(device: u64, fence: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkWaitForFences(device: u64, count: u32, fences: Ptr<u8>?, all: u32, timeout: u64): c.Int
+
+@Foreign
+internal unsafe fun vkResetFences(device: u64, count: u32, fences: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkCmdBlitImage(cmd: u64, src: u64, srcLayout: u32, dst: u64, dstLayout: u32, count: u32, regions: Ptr<u8>?, filter: u32)
+
 // Structure types (`VkStructureType`).
+internal const ST_FENCE_CREATE_INFO: u32 = 8
+internal const ST_XLIB_SURFACE_CREATE_INFO: u32 = 1000004000
+internal const ST_WAYLAND_SURFACE_CREATE_INFO: u32 = 1000006000
+internal const ST_SWAPCHAIN_CREATE_INFO: u32 = 1000001000
+internal const ST_PRESENT_INFO: u32 = 1000001001
+internal const LAYOUT_PRESENT_SRC: u32 = 1000001002
+internal const FORMAT_B8G8R8A8_UNORM: u32 = 44
+internal const SUBOPTIMAL: Int = 1000001003
+internal const OUT_OF_DATE: Int = -1000001004
+internal const PRESENT_IMMEDIATE: u32 = 0
+internal const PRESENT_MAILBOX: u32 = 1
+internal const PRESENT_FIFO: u32 = 2
 internal const ST_APPLICATION_INFO: u32 = 0
 internal const ST_INSTANCE_CREATE_INFO: u32 = 1
 internal const ST_DEVICE_QUEUE_CREATE_INFO: u32 = 2

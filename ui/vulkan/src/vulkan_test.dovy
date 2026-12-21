@@ -21,6 +21,8 @@ fun gpuOrSkip(): Gpu? {
 test "a Vulkan device opens and an offscreen target is cleared and read back" {
     let gpu = gpuOrSkip() ?? return Ok(())
     assert(gpu.name != "")
+    // Presenting to windows needs the surface extension under it.
+    assert(not gpu.swapchains or gpu.surfaces.contains("VK_KHR_surface"))
     let t = Target.open(gpu, 64, 32).ok() ?? fail("no target")
     t.clear(Color(10, 120, 250, 255)).ok() ?? fail("clear failed")
     let img = t.read().ok() ?? fail("read failed")
