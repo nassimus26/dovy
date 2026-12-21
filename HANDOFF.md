@@ -2505,6 +2505,8 @@ that compares their dumps.
    gradients for SGD and Adagrad.
    10 model tools done (`std/ml/tools.dovy`; `Parameter.requiresGrad`;
    `run/ml_model_tools`). Left: `model.to(device)`, hooks that replace.
+   11 quantization done (`std/ml/quant.dovy`; `run/ml_quantization`).
+   Left: FP8 on FP8 units, reading GPTQ/AWQ files directly.
    Next:
    11 quantization, 12 ml.functional; then 27.7's portable parts.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
