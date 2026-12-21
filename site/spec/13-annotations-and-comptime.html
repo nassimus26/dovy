@@ -190,7 +190,7 @@ annotation Id on Field
 annotation Route(method: String, path: String) on Function</code></pre></div>
 <ul>
 <li>An annotation is declared like a value type, with the <code>annotation</code> keyword. Its parameters are its data.</li>
-<li><code>on</code> lists where it may be used: <code>Type</code>, <code>Function</code>, <code>Field</code>, <code>Parameter</code>, <code>Variant</code>, <code>Property</code>, <code>Constant</code>, <code>Import</code>. Several targets are separated by commas. Without <code>on</code>, it may be used anywhere.</li>
+<li><code>on</code> lists where it may be used: <code>Type</code>, <code>Function</code>, <code>Field</code>, <code>Parameter</code>, <code>Variant</code>, <code>Property</code>, <code>Constant</code>, <code>Import</code>, and <code>TypeArgument</code> for validation constraints written on a type argument or a result type (<code>List&lt;@Email String&gt;</code>, 24.1). Several targets are separated by commas. Without <code>on</code>, it may be used anywhere.</li>
 <li>An annotation with nothing else is <strong>metadata</strong>: it does nothing by itself and can be read by compile-time code.</li>
 <li>Annotations have visibility and are imported like any other declaration. Their names are their own, read only after <code>@</code>, so an annotation may share a name with a type, a function or a constant: the prelude has both <code>@Range</code> (24.2) and <code>Range&lt;T&gt;</code> (7.8). <code>import pkg.{Name}</code> imports both when the package has both.</li>
 </ul>

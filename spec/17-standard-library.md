@@ -40,7 +40,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
 | `term` | Colours, tables, progress bars, prompts, terminal size |
-| `validation` | Constraints and `ValidationErrors`; [chapter 24](24-conveniences.md#241-validation) |
+| `validation` | Constraints, `Constraint<T>` for your own, `Check<T>` for rules that need a database or a service, groups and `ValidationErrors` with codes and translated messages; [chapter 24](24-conveniences.md#241-validation) |
 | `config` | Typed configuration from files, environment and arguments; [chapter 24](24-conveniences.md#243-configuration) |
 | `web` | `@Controller` classes served through `http.Router`, typed HTTP clients; [chapter 24](24-conveniences.md#245-http-endpoints-and-clients) |
 | `inject` | `@Component`, `@Provides`, `wire`; [chapter 24](24-conveniences.md#244-dependency-injection) |
