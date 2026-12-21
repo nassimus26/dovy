@@ -392,6 +392,31 @@ extend Window {
         repaints += 1
     }
 
+    // Where field `e` draws the caret before character `index`, as the
+    // painter below places it (shown characters: a password's dots).
+    internal fun caretRectOf(e: u32, index: Int): Rect {
+        let p = fields.get(arena.props[Int(e)])
+        let cs = synced(p)
+        let b = boundsOf(e)
+        let shown = shownChars(p, cs)
+        let i = clamp(index, 0, shown.count)
+        if p.multiline {
+            let lines = fieldLines(p, shown, b.w - 24)
+            var li = 0
+            for (n, (start, _)) in lines.indexed() {
+                if start <= i {
+                    li = n
+                }
+            }
+            let (start, text) = lines[li]
+            let x = b.x + 12 + caretStops(text, 14)[clamp(i - start, 0, text.charCount())].round()
+            let y = b.y + 10 + f32(li - p.scrollLine) * 17.5
+            return Rect(x, y, 2, 17.5)
+        }
+        let x = b.x + 12 - p.scrollX + caretStops(joinChars(shown, 0, shown.count), 14)[i].round()
+        return Rect(x, b.y + ((b.h - 17.5) / 2).floor(), 2, 17.5)
+    }
+
     // Keeps the caret of a one-line field inside its box.
     internal fun scrollToCaret(p: FieldProps, shown: List<Char>, inner: f32) {
         let x = caretStops(joinChars(shown, 0, shown.count), 14)[p.caret]

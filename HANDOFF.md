@@ -1741,7 +1741,22 @@ that compares their dumps.
      --no-default-features, DOVY_UI_GPU_DENY=llvmpipe, and libvulkan
      hidden (`unshare -m` + bind /dev/null over libvulkan.so*: 22 pass,
      one note a window). Tests of the CPU path call onCpu(app). Next:
-     step 5 layers, step 6 persistent buffers + VkPipelineCache. Was: one renderer interface (front: batching,
+     step 5 layers, step 6 persistent buffers + VkPipelineCache.
+     PAUSED 21 Dec (owner's order) in step 6, work in progress on branch
+     claude/friendly-wozniak-5xw0d6 (not main): bulk memcpy copies
+     (copyInto, __bufferHold), pictures kept in the texture between
+     frames (Renderer.held, HeldPicture; Image.fingerprint now pub), a
+     VkPipelineCache on disk (pipelineCacheDir/Path, DOVY_UI_CACHE_DIR;
+     lavapipe saves only the 32-byte header). Tests pass (uivulkan 10,
+     ui/core 202, shell 22 on 4 setups, validate.sh); left: the bench run
+     and PERF.md entry, docs, merge. Then step 5 (layers).
+     Self-host tests failing ON MAIN too (not from any lane's merge, as of
+     21 Dec): selfhost signatures (quote_methods.dovy: dovyc drops the
+     closing quote of `"tagged"`), selfhost_llvm (autodiff_branch_calls IR
+     declaration order; ml_loader object size), selfhost_test (bench
+     bytes/run 3856 vs 3904), selfhost_unit (rtparts.dovy out of date: run
+     python3 compiler/tools/components.py; ui/shell-linux signatures: the
+     @When(feature) GpuFrames methods differ between the compilers). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
@@ -1834,9 +1849,46 @@ that compares their dumps.
    (1 suspend, resumed). The tap goes through `AppWindow.tap`, the path
    touchesBegan: takes after reading the UITouch: a script cannot make a
    real UITouch. Not tested: memory warnings (no simctl command; the
-   Simulator's menu item works by hand), a real device. Left: device
-   signing and provisioning, UIAccessibility, multi-touch gestures,
-   marked text (IME) through UITextInput, rotation checked by a test.
+   Simulator's menu item works by hand), a real device.
+   Text input (21 Dec, `textinput.dovy`): DovyView adopts UITextInput.
+   UIKit sees the focused field as a document of UTF-16 units, the
+   field's text with the composition (marked text) at the caret;
+   `TextModel` converts to the field's character indices (a character
+   beyond the BMP is two units). setMarkedText:selectedRange: sends
+   `InputEvent.Compose`, unmarkText and replaceRange:withText: send
+   `TextInput`; positions and ranges are DovyTextPosition/DovyTextRange
+   (UITextPosition/UITextRange subclasses made at run time, offsets in
+   class_addIvar ivars, autoreleased); caretRectForPosition: and
+   firstRectForRange: use the new core `Handle.caretRect(index)`; the
+   tokenizer is UITextInputStringTokenizer; a change UIKit did not make
+   (a tap moving the caret) is told to its inputDelegate each beat.
+   VoiceOver (21 Dec, `accessibility.dovy`): the view is an accessibility
+   container (isAccessibilityElement NO, accessibilityElements) whose
+   elements are DovyAccessibilityElement objects, one per handle key, made
+   from the same Handle tree, roles, labels, text, checked state, values
+   and bounds the AT-SPI bridge reads (`readable` and `spokenWith`, unit
+   tested on macOS); accessibilityActivate clicks (or focuses a field),
+   increment/decrement press the arrows on a slider; the array is rebuilt
+   only when `paintCount` moved, and a change of its shape posts
+   UIAccessibilityLayoutChangedNotification. The macOS shell has no
+   NSAccessibility bridge yet; it can share `readable`/`spokenWith`.
+   Gestures (21 Dec): core has `InputEvent.Pinch/Pan/LongPress`,
+   `GesturePhase` and `Modifier.onPinch/onPan/onLongPress`
+   (`ui/core/src/gestures.dovy`, tests in `gestures_test.dovy`): a pinch
+   or pan goes to the element where it began until it ends; a long press
+   runs the element's own or opens the context menu, and the release
+   clicks nothing. The iOS shell puts UIKit's pinch, pan and long-press
+   recognisers on the view (recognising together, cancelsTouchesInView
+   NO), multipleTouchEnabled YES, and the pointer follows the first
+   finger only. sim-check also checks composition (marked text shown,
+   committed), a dictation-style replaceRange, the caret rectangle, the
+   elements VoiceOver reads and a double tap through them, and the three
+   recognisers with their actions called by a stand-in recogniser
+   (DovyFakeGesture: a script cannot put two fingers on the Simulator).
+   Left: device signing and provisioning, rotation checked by a test,
+   selectionRectsForRange (empty: no selection handles yet), the macOS
+   NSAccessibility bridge, trackpad pinch on macOS. The iOS runtimes
+   vanish from the CLI when it is rebuilt without DOVY_RUNTIME_TARGETS.
    Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.

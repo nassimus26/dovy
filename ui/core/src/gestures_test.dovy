@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Pinch, pan and long press (30.6).
+
+@View
+fun Photo(zoom: State<f32>, offset: State<f32>, held: State<String>) {
+    Column {
+        Box(
+            modifier = Modifier.size(200.dp, 200.dp) + Modifier.label("photo")
+                + Modifier.onPinch { p -> zoom.value = p.scale }
+                + Modifier.onPan { p -> offset.value = p.dx }
+                + Modifier.onLongPress { x, y -> held.value = "held at ${Int(x)},${Int(y)}" },
+        ) {
+            Text("zoom ${zoom.value}")
+        }
+        Button("Clicks") { held.value = "clicked" }
+    }
+}
+
+test "a pinch and a pan go to the element they began on until they end" {
+    var zoom: State<f32>? = null
+    var offset: State<f32>? = null
+    var held: State<String>? = null
+    let screen = render(width = 400, height = 400) {
+        let z = state(f32(1))
+        let o = state(f32(0))
+        let h = state("")
+        zoom = z
+        offset = o
+        held = h
+        Photo(z, o, h)
+    }
+    let w = screen.window
+    w.dispatch(InputEvent.Pinch(100, 100, 1, GesturePhase.Began))
+    // Ended outside the element: still its pinch.
+    w.dispatch(InputEvent.Pinch(380, 380, 2.5, GesturePhase.Changed))
+    assert zoom?.value == 2.5
+    w.dispatch(InputEvent.Pinch(380, 380, 3, GesturePhase.Ended))
+    assert zoom?.value == 3
+    // A pinch begun elsewhere reaches nothing.
+    w.dispatch(InputEvent.Pinch(380, 380, 1, GesturePhase.Began))
+    w.dispatch(InputEvent.Pinch(380, 380, 5, GesturePhase.Changed))
+    assert zoom?.value == 3
+    w.dispatch(InputEvent.Pan(50, 50, 0, 0, GesturePhase.Began))
+    w.dispatch(InputEvent.Pan(90, 50, 40, 0, GesturePhase.Changed))
+    assert offset?.value == 40
+    assert screen.find(byText("zoom 3")).all().count == 1
+}
+
+test "a long press runs the element's own, and the touch's release clicks nothing" {
+    var held: State<String>? = null
+    let screen = render(width = 400, height = 400) {
+        let h = state("")
+        held = h
+        Photo(state(f32(1)), state(f32(0)), h)
+    }
+    let w = screen.window
+    w.dispatch(InputEvent.PointerDown(20, 30))
+    w.dispatch(InputEvent.LongPress(20, 30))
+    w.dispatch(InputEvent.PointerUp(20, 30))
+    assert held?.value == "held at 20,30"
+    let b = screen.find(byText("Clicks")).first()?.bounds ?? fail("no button")
+    let (x, y) = (b.x + b.w / 2, b.y + b.h / 2)
+    w.dispatch(InputEvent.PointerDown(x, y))
+    w.dispatch(InputEvent.LongPress(x, y))
+    w.dispatch(InputEvent.PointerUp(x, y))
+    assert held?.value == "held at 20,30"
+    w.dispatch(InputEvent.PointerDown(x, y))
+    w.dispatch(InputEvent.PointerUp(x, y))
+    assert held?.value == "clicked"
+}
