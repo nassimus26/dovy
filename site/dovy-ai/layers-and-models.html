@@ -172,10 +172,14 @@
 <tr><th>Optimizer</th><th>Notes</th></tr>
 <tr><td><code>SGD(parameters, rate, momentum)</code></td><td></td></tr>
 <tr><td><code>Adam(parameters, rate)</code></td><td><code>weightDecay</code> gives AdamW</td></tr>
+<tr><td><code>AdamW</code>, <code>Adamax</code>, <code>NAdam</code>, <code>RAdam</code>, <code>RMSprop</code>, <code>Adagrad</code>, <code>Adadelta</code></td><td>PyTorch's arguments and defaults in camel case (<code>betas</code> are <code>beta1</code>, <code>beta2</code>; <code>lr</code> is <code>rate</code>)</td></tr>
+<tr><td><code>Lion(parameters, rate, beta1, beta2, weightDecay)</code>, <code>LAMB(...)</code></td><td>As their papers give them</td></tr>
+<tr><td><code>LBFGS(parameters, rate, maxIter, ...)</code></td><td><code>step { loss }</code> takes a closure that fills the gradients and gives the loss; no line search yet</td></tr>
 <tr><td><code>clipGradients(parameters, maxNorm)</code></td><td>Clips by global norm</td></tr>
 <tr><td><code>cosineRate(step, steps, peak, warmup, floor)</code></td><td>Cosine schedule with warm-up; assign it to the optimizer's <code>rate</code> each step</td></tr>
 </table></div>
-<p><code>step()</code> updates the parameters in place and clears their gradients.</p>
+<p><code>step()</code> updates the parameters in place and clears their gradients. Every optimizer gives its state with <code>stateTensors()</code> and takes it back with <code>restoreState</code>, so a run resumes with the same next step.</p>
+<p>Rate schedules take the optimizer and set its <code>rate</code> at each <code>step()</code>, which also gives the new rate: <code>StepLR(opt, stepSize, gamma)</code>, <code>MultiStepLR(opt, milestones)</code>, <code>ExponentialLR</code>, <code>CosineAnnealingLR(opt, tMax, etaMin)</code>, <code>CosineAnnealingWarmRestarts(opt, t0, tMult)</code>, <code>LinearLR</code>, <code>ConstantLR</code>, <code>PolynomialLR</code>, <code>LambdaLR(opt) { epoch -&gt; ... }</code>, <code>CyclicLR(opt, baseLr, maxLr)</code> and <code>OneCycleLR(opt, maxLr, totalSteps)</code> are <code>Schedule</code>s; <code>ReduceLROnPlateau(opt).step(metric)</code> lowers the rate when the metric stops improving.</p>
 <h2 id="checkpoints">Checkpoints</h2>
 <p><code>save(model, path)</code> and <code>load(model, path)</code> write and read safetensors files under PyTorch's parameter names (<code>0.weight</code>, <code>2.bias</code>, running statistics of <code>BatchNorm2d</code> included). <code>loadTensors</code> reads <code>F32</code>, <code>F16</code>, <code>BF16</code> and <code>F64</code> tensors as <code>f32</code>, and <code>saveTensors</code> writes a list of named tensors. <code>loadTorch(model, path)</code> reads a checkpoint saved by PyTorch, mapping names that do not line up one to one; see <a href="from-pytorch-and-python.html">From PyTorch and Python</a>.</p>
 <h2 id="multi-task-models">Multi-task models</h2>

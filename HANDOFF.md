@@ -2471,8 +2471,16 @@ that compares their dumps.
    Private top-level names clash across the files of a package: check
    `grep "fun NAME" std/ml` first. Expected values come from a scratch
    Python script over `/opt/torchenv` that writes the whole test file.
-   Next: 3 optimizers (AdamW, RMSprop, Adagrad, Adadelta, Adamax, NAdam,
-   RAdam, Lion, LAMB, LBFGS) and rate schedules, then 4 normalization,
+   3 optimizers and schedules done (`std/ml/optim.dovy`, `run/ml_optim`:
+   AdamW to LBFGS, Lion, LAMB, each resuming from `stateTensors`; the
+   `Schedule`s over a `Rated` optimizer, CyclicLR, OneCycleLR without
+   momentum cycling, ReduceLROnPlateau). Left in the spec rows: LBFGS
+   line search, parameter groups, fused update, 8-bit state, chained
+   schedules (they need a shared starting rate, PyTorch's `initial_lr`).
+   Updates loop over `f64` lists, copying each tensor once a step.
+   Also fixed on the way: autodiff found `@Derivative` targets by bare
+   name across all files (a program's `softplus` took `ml.softplus`'s).
+   Next: 4 normalization,
    5 convolution options, 6 pooling and resizing, 7 fused attention,
    8 RNN and packed sequences, 9 EmbeddingBag, 10 model tools,
    11 quantization, 12 ml.functional; then 27.7's portable parts.

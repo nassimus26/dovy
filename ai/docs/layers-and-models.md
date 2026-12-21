@@ -68,10 +68,15 @@ The other losses of `torch.nn` keep PyTorch's names, arguments and defaults, and
 |---|---|
 | `SGD(parameters, rate, momentum)` | |
 | `Adam(parameters, rate)` | `weightDecay` gives AdamW |
+| `AdamW`, `Adamax`, `NAdam`, `RAdam`, `RMSprop`, `Adagrad`, `Adadelta` | PyTorch's arguments and defaults in camel case (`betas` are `beta1`, `beta2`; `lr` is `rate`) |
+| `Lion(parameters, rate, beta1, beta2, weightDecay)`, `LAMB(...)` | As their papers give them |
+| `LBFGS(parameters, rate, maxIter, ...)` | `step { loss }` takes a closure that fills the gradients and gives the loss; no line search yet |
 | `clipGradients(parameters, maxNorm)` | Clips by global norm |
 | `cosineRate(step, steps, peak, warmup, floor)` | Cosine schedule with warm-up; assign it to the optimizer's `rate` each step |
 
-`step()` updates the parameters in place and clears their gradients.
+`step()` updates the parameters in place and clears their gradients. Every optimizer gives its state with `stateTensors()` and takes it back with `restoreState`, so a run resumes with the same next step.
+
+Rate schedules take the optimizer and set its `rate` at each `step()`, which also gives the new rate: `StepLR(opt, stepSize, gamma)`, `MultiStepLR(opt, milestones)`, `ExponentialLR`, `CosineAnnealingLR(opt, tMax, etaMin)`, `CosineAnnealingWarmRestarts(opt, t0, tMult)`, `LinearLR`, `ConstantLR`, `PolynomialLR`, `LambdaLR(opt) { epoch -> ... }`, `CyclicLR(opt, baseLr, maxLr)` and `OneCycleLR(opt, maxLr, totalSteps)` are `Schedule`s; `ReduceLROnPlateau(opt).step(metric)` lowers the rate when the metric stops improving.
 
 ## Checkpoints
 
