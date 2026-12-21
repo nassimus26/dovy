@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Matrix products one shape at a time (bench/PERF.md): the best time of
+// `a @ b` and `a @ b.t` in billions of multiply-adds per second, as
+// matmul.py does with PyTorch. DOVY_THREADS=1 gives the one-thread figure.
+
+import tensor.{Tensor, randn}
+import time.{Instant}
+
+fun timeIt(m: Int, k: Int, n: Int, mode: Int) {
+    let a: Tensor<f32> = randn([m, k], seed = 1)
+    let b: Tensor<f32> = if mode == 1 { randn([n, k], seed = 2) } else { randn([k, n], seed = 2) }
+    let reps0 = 2000000000 / (m * k * n)
+    let reps = if reps0 < 3 { 3 } else if reps0 > 2000 { 2000 } else { reps0 }
+    var best = 1.0e9
+    var sink = f32(0)
+    for _ in 0..<reps {
+        let started = Instant.now()
+        let c = if mode == 1 { a @ b.t } else { a @ b }
+        let t = started.elapsed().toSeconds()
+        if t < best { best = t }
+        sink = sink + c.toList()[0]
+    }
+    let label = if mode == 1 { "a@b.t" } else { "a@b" }
+    print("${m}x${k}x${n} ${label} ${f64(m * k * n) / best / 1.0e9} GMAC/s ${best * 1000.0} ms")
+}
+
+fun main() {
+    let shapes = [[2048, 512, 2048], [1024, 64, 256], [1024, 256, 64], [128, 784, 256], [128, 256, 128], [2048, 512, 512], [256, 256, 256], [64, 64, 64], [4096, 72, 16], [512, 512, 512], [1000, 1000, 1000]]
+    for s in shapes {
+        timeIt(s[0], s[1], s[2], 0)
+        timeIt(s[0], s[1], s[2], 1)
+    }
+}
