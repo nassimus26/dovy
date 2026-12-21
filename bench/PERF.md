@@ -343,8 +343,8 @@ PyTorch on 4 threads over Dovy:
 | Geometric mean | 10.6x | 10.6x |
 | Total memory of the three models | 9.1x | |
 
-So: 13.0x less on the perceptron, 5.0x on the image classifier, 18.2x on
-the transformer; 12.1x on average (9.2x by the total over the three
+So: 13.0x less on the perceptron, 5.0x on the image classifier, 18.3x on
+the transformer; 12.1x on average (9.1x by the total over the three
 models). The image classifier went from 381 MB to 157 MB with the direct
 convolution (no unfolded input).
 
@@ -372,3 +372,25 @@ highest PyTorch figure. On the figures that reproduce, the best case is
 Not measured: the CPU-only wheel of PyTorch (its index is outside this
 environment's network), which would lower PyTorch's figure by roughly the
 CUDA libraries' share.
+
+## 2026-12-21: LayerNorm's rows on the parallel loop; where the transformer's step stands
+
+`LayerNorm.forward` and its backward pass run their rows in groups of
+16384 elements on `dovy_rt_parallel`, through pointers; the shares of the
+gradients of the weight and bias are summed in group order, so the result
+does not depend on the number of carriers. Transformer step, three
+alternating runs each: 15.6 to 16.8 ms before, 14.8 to 16.7 ms after (the
+layer is 2% of the step; the baseline was 26.2 ms, PyTorch 15.1 ms on one
+thread and 9.9 ms on four).
+
+Profile of the whole program after this change (`perf`, all threads): 49%
+of the samples are carriers spinning with nothing to do, 17% the product
+tiles, 4% page faults on fresh big blocks, 4% GELU, 3% softmax, 2%
+filling new lists. The products are shared; most of the rest still runs
+on one thread while three wait. The same work spread evenly would put
+the step near 8 ms. Next: the product's parts and the element-wise
+kernels on the parallel loop, and big blocks kept for reuse by the
+allocator instead of returned to the system.
+
+Tests: dev conformance `ml_`, `autodiff_tensor`, `parallel_loop`; release
+`ml_norm`, `ml_transformer`, `ml_xor`.

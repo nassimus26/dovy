@@ -511,10 +511,29 @@ pub class LayerNorm(size: Int, pub epsilon: f32 = f32(1e-5)) : Layer {
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
 }
 
+@Foreign
+unsafe fun dovy_rt_parallel(body: @Convention(C) (Ptr<Unit>?, Int) -> Unit, arg: Ptr<Unit>?, count: Int)
+
+@Foreign
+unsafe fun malloc(n: c.Size): Ptr<u8>?
+
+@Foreign
+unsafe fun free(p: Ptr<u8>?)
+
+// The elements a group of rows holds, about: the rows of a tensor are
+// worked on in groups of this size, each group one index of a parallel
+// loop (11.1). The groups do not depend on how many carriers there are,
+// so neither do sums taken group by group.
+const GROUP = 16384
+
+// The rows in a group, for rows of `n` elements.
+fun groupRows(n: Int): Int = if n >= GROUP { 1 } else { (GROUP + n - 1) / n }
+
 // Layer normalization of `rows` rows of `n` elements of `x` from `from`:
 // `normal` gets each row minus its mean, over its standard deviation
 // (the root of the mean square plus `epsilon`), `inverse` one over that
-// deviation for each row, and `out` gets `normal * w + b`.
+// deviation for each row, and `out` gets `normal * w + b`. Groups of
+// rows run on every carrier that has nothing else to run.
 fun layerNormRows(
     x: List<f32>,
     from: Int,
@@ -529,58 +548,133 @@ fun layerNormRows(
     inverse: inout List<f32>,
     out: inout List<f32>,
 ) {
+    if rows <= 0 or n <= 0 {
+        return
+    }
+    require(from >= 0 and from + rows * n <= x.count and wo >= 0 and wo + n <= w.count and bo >= 0 and bo + n <= b.count, "layer normalization reads past its input")
+    require(normal.count >= rows * n and out.count >= rows * n and inverse.count >= rows, "layer normalization writes past its result")
+    let per = groupRows(n)
+    let groups = (rows + per - 1) / per
+    unsafe {
+        let xh = __bufferHold(x) ?? fail("an empty input")
+        let wh = __bufferHold(w) ?? fail("an empty weight")
+        let bh = __bufferHold(b) ?? fail("an empty bias")
+        let nh = __bufferHold(normal) ?? fail("an empty result")
+        let ih = __bufferHold(inverse) ?? fail("an empty result")
+        let oh = __bufferHold(out) ?? fail("an empty result")
+        let xp = xh.offset(from * 4).cast<f32>()
+        let wp = wh.offset(wo * 4).cast<f32>()
+        let bp = bh.offset(bo * 4).cast<f32>()
+        if groups < 2 {
+            layerNormGroup(xp, rows, n, wp, bp, epsilon, nh.cast<f32>(), ih.cast<f32>(), oh.cast<f32>())
+        } else {
+            let block = malloc(u64(80)) ?? fail("out of memory")
+            block.cast<Ptr<f32>>().write(xp)
+            block.offset(8).cast<Ptr<f32>>().write(wp)
+            block.offset(16).cast<Ptr<f32>>().write(bp)
+            block.offset(24).cast<Ptr<f32>>().write(nh.cast<f32>())
+            block.offset(32).cast<Ptr<f32>>().write(ih.cast<f32>())
+            block.offset(40).cast<Ptr<f32>>().write(oh.cast<f32>())
+            block.offset(48).cast<i64>().write(rows)
+            block.offset(56).cast<i64>().write(n)
+            block.offset(64).cast<i64>().write(per)
+            block.offset(72).cast<f32>().write(epsilon)
+            dovy_rt_parallel(layerNormPart, block.cast<Unit>(), groups)
+            free(block)
+        }
+        __bufferRelease(xh)
+        __bufferRelease(wh)
+        __bufferRelease(bh)
+        __bufferRelease(nh)
+        __bufferRelease(ih)
+        __bufferRelease(oh)
+    }
+}
+
+// Group `group` of the rows `layerNormRows` describes in the block at `arg`.
+fun layerNormPart(arg: Ptr<Unit>?, group: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let a = arg.cast<u8>()
+        let rows = a.offset(48).cast<i64>().read()
+        let n = a.offset(56).cast<i64>().read()
+        let per = a.offset(64).cast<i64>().read()
+        let r0 = group * per
+        let count = if rows - r0 < per { rows - r0 } else { per }
+        layerNormGroup(
+            a.cast<Ptr<f32>>().read().offset(r0 * n),
+            count,
+            n,
+            a.offset(8).cast<Ptr<f32>>().read(),
+            a.offset(16).cast<Ptr<f32>>().read(),
+            a.offset(72).cast<f32>().read(),
+            a.offset(24).cast<Ptr<f32>>().read().offset(r0 * n),
+            a.offset(32).cast<Ptr<f32>>().read().offset(r0),
+            a.offset(40).cast<Ptr<f32>>().read().offset(r0 * n),
+        )
+    }
+}
+
+// `rows` rows of `n` elements at `x`, normalized into `normal` and `out`
+// as `layerNormRows` says, through their addresses.
+unsafe fun layerNormGroup(x: Ptr<f32>, rows: Int, n: Int, w: Ptr<f32>, b: Ptr<f32>, epsilon: f32, normal: Ptr<f32>, inverse: Ptr<f32>, out: Ptr<f32>) {
     let count = f32(n)
-    for r in 0..<rows {
-        let at = from + r * n
-        let o = r * n
-        var sums: Simd<f32, 16> = Simd.splat(f32(0))
-        var i = 0
-        while i + 16 <= n {
-            let v: Simd<f32, 16> = Simd.load(x, at + i)
-            sums = sums + v
-            i += 16
-        }
-        var total = sums.sum()
-        while i < n {
-            total += x[at + i]
-            i += 1
-        }
-        let mean = total / count
-        let means: Simd<f32, 16> = Simd.splat(mean)
-        var squares: Simd<f32, 16> = Simd.splat(f32(0))
-        i = 0
-        while i + 16 <= n {
-            let v: Simd<f32, 16> = Simd.load(x, at + i)
-            let c = v - means
-            squares = squares + c * c
-            normal.store(o + i, c)
-            i += 16
-        }
-        var square = squares.sum()
-        while i < n {
-            let c = x[at + i] - mean
-            square += c * c
-            normal[o + i] = c
-            i += 1
-        }
-        let inv = f32(1) / (square / count + epsilon).sqrt()
-        inverse[r] = inv
-        let invs: Simd<f32, 16> = Simd.splat(inv)
-        i = 0
-        while i + 16 <= n {
-            let c: Simd<f32, 16> = Simd.load(normal, o + i)
-            let z = c * invs
-            normal.store(o + i, z)
-            let ws: Simd<f32, 16> = Simd.load(w, wo + i)
-            let bs: Simd<f32, 16> = Simd.load(b, bo + i)
-            out.store(o + i, z * ws + bs)
-            i += 16
-        }
-        while i < n {
-            let z = normal[o + i] * inv
-            normal[o + i] = z
-            out[o + i] = z * w[wo + i] + b[bo + i]
-            i += 1
+    unsafe {
+        for r in 0..<rows {
+            let xr = x.offset(r * n)
+            let zr = normal.offset(r * n)
+            let dst = out.offset(r * n)
+            var sums: Simd<f32, 16> = Simd.splat(f32(0))
+            var i = 0
+            while i + 16 <= n {
+                let v: Simd<f32, 16> = Simd.loadPtr(xr.offset(i))
+                sums = sums + v
+                i += 16
+            }
+            var total = sums.sum()
+            while i < n {
+                total += xr.offset(i).read()
+                i += 1
+            }
+            let mean = total / count
+            let means: Simd<f32, 16> = Simd.splat(mean)
+            var squares: Simd<f32, 16> = Simd.splat(f32(0))
+            i = 0
+            while i + 16 <= n {
+                let v: Simd<f32, 16> = Simd.loadPtr(xr.offset(i))
+                let c = v - means
+                squares = squares + c * c
+                c.storePtr(zr.offset(i))
+                i += 16
+            }
+            var square = squares.sum()
+            while i < n {
+                let c = xr.offset(i).read() - mean
+                square += c * c
+                zr.offset(i).write(c)
+                i += 1
+            }
+            let inv = f32(1) / (square / count + epsilon).sqrt()
+            inverse.offset(r).write(inv)
+            let invs: Simd<f32, 16> = Simd.splat(inv)
+            i = 0
+            while i + 16 <= n {
+                let c: Simd<f32, 16> = Simd.loadPtr(zr.offset(i))
+                let z = c * invs
+                z.storePtr(zr.offset(i))
+                let ws: Simd<f32, 16> = Simd.loadPtr(w.offset(i))
+                let bs: Simd<f32, 16> = Simd.loadPtr(b.offset(i))
+                (z * ws + bs).storePtr(dst.offset(i))
+                i += 16
+            }
+            while i < n {
+                let z = zr.offset(i).read() * inv
+                zr.offset(i).write(z)
+                dst.offset(i).write(z * w.offset(i).read() + b.offset(i).read())
+                i += 1
+            }
         }
     }
 }
@@ -589,7 +683,8 @@ fun layerNormRows(
 // output, `out` gets the gradient of its input,
 // `(n * d - sum(d) - normal * sum(d * normal)) * inverse / n` with
 // `d = g * w`; `gw` grows by the sum over rows of `g * normal` and `gb`
-// by the sum of `g`.
+// by the sum of `g`. Each group of rows sums its own share of `gw` and
+// `gb`, and the shares are added in the groups' order.
 fun layerNormBackRows(
     g: List<f32>,
     go: Int,
@@ -605,53 +700,148 @@ fun layerNormBackRows(
     gb: inout List<f32>,
     out: inout List<f32>,
 ) {
-    let count = f32(n)
-    for r in 0..<rows {
-        let ga = go + r * n
-        let na = no + r * n
-        let o = r * n
-        var sumsD: Simd<f32, 16> = Simd.splat(f32(0))
-        var sumsDX: Simd<f32, 16> = Simd.splat(f32(0))
+    if rows <= 0 or n <= 0 {
+        return
+    }
+    require(go >= 0 and go + rows * n <= g.count and no >= 0 and no + rows * n <= normal.count and io >= 0 and io + rows <= inverse.count, "layer normalization reads past its gradient")
+    require(wo >= 0 and wo + n <= w.count and gw.count >= n and gb.count >= n and out.count >= rows * n, "layer normalization writes past its result")
+    let per = groupRows(n)
+    let groups = (rows + per - 1) / per
+    // Each group's sums of `g * normal` and of `g`: `2 * n` numbers.
+    var shares: List<f32> = []
+    shares.__addCopies(f32(0), groups * 2 * n)
+    unsafe {
+        let gh = __bufferHold(g) ?? fail("an empty gradient")
+        let nh = __bufferHold(normal) ?? fail("an empty input")
+        let ih = __bufferHold(inverse) ?? fail("an empty input")
+        let wh = __bufferHold(w) ?? fail("an empty weight")
+        let sh = __bufferHold(shares) ?? fail("an empty result")
+        let oh = __bufferHold(out) ?? fail("an empty result")
+        let block = malloc(u64(72)) ?? fail("out of memory")
+        block.cast<Ptr<f32>>().write(gh.offset(go * 4).cast<f32>())
+        block.offset(8).cast<Ptr<f32>>().write(nh.offset(no * 4).cast<f32>())
+        block.offset(16).cast<Ptr<f32>>().write(ih.offset(io * 4).cast<f32>())
+        block.offset(24).cast<Ptr<f32>>().write(wh.offset(wo * 4).cast<f32>())
+        block.offset(32).cast<Ptr<f32>>().write(sh.cast<f32>())
+        block.offset(40).cast<Ptr<f32>>().write(oh.cast<f32>())
+        block.offset(48).cast<i64>().write(rows)
+        block.offset(56).cast<i64>().write(n)
+        block.offset(64).cast<i64>().write(per)
+        if groups < 2 {
+            layerNormBackPart(block.cast<Unit>(), 0)
+        } else {
+            dovy_rt_parallel(layerNormBackPart, block.cast<Unit>(), groups)
+        }
+        free(block)
+        __bufferRelease(gh)
+        __bufferRelease(nh)
+        __bufferRelease(ih)
+        __bufferRelease(wh)
+        __bufferRelease(sh)
+        __bufferRelease(oh)
+    }
+    for group in 0..<groups {
+        let at = group * 2 * n
         var i = 0
         while i + 16 <= n {
-            let gs: Simd<f32, 16> = Simd.load(g, ga + i)
-            let z: Simd<f32, 16> = Simd.load(normal, na + i)
-            let ws: Simd<f32, 16> = Simd.load(w, wo + i)
-            let d = gs * ws
-            sumsD = sumsD + d
-            sumsDX = sumsDX + d * z
-            let w0: Simd<f32, 16> = Simd.load(gw, i)
-            gw.store(i, w0 + gs * z)
-            let b0: Simd<f32, 16> = Simd.load(gb, i)
-            gb.store(i, b0 + gs)
-            i += 16
-        }
-        var sumD = sumsD.sum()
-        var sumDX = sumsDX.sum()
-        while i < n {
-            let d = g[ga + i] * w[wo + i]
-            sumD += d
-            sumDX += d * normal[na + i]
-            gw[i] = gw[i] + g[ga + i] * normal[na + i]
-            gb[i] = gb[i] + g[ga + i]
-            i += 1
-        }
-        let scale = inverse[io + r] / count
-        let scales: Simd<f32, 16> = Simd.splat(scale)
-        let counts: Simd<f32, 16> = Simd.splat(count)
-        let ds: Simd<f32, 16> = Simd.splat(sumD)
-        let dxs: Simd<f32, 16> = Simd.splat(sumDX)
-        i = 0
-        while i + 16 <= n {
-            let gs: Simd<f32, 16> = Simd.load(g, ga + i)
-            let z: Simd<f32, 16> = Simd.load(normal, na + i)
-            let ws: Simd<f32, 16> = Simd.load(w, wo + i)
-            out.store(o + i, (gs * ws * counts - ds - z * dxs) * scales)
+            let a: Simd<f32, 16> = Simd.load(gw, i)
+            let da: Simd<f32, 16> = Simd.load(shares, at + i)
+            gw.store(i, a + da)
+            let c: Simd<f32, 16> = Simd.load(gb, i)
+            let dc: Simd<f32, 16> = Simd.load(shares, at + n + i)
+            gb.store(i, c + dc)
             i += 16
         }
         while i < n {
-            out[o + i] = (g[ga + i] * w[wo + i] * count - sumD - normal[na + i] * sumDX) * scale
+            gw[i] = gw[i] + shares[at + i]
+            gb[i] = gb[i] + shares[at + n + i]
             i += 1
+        }
+    }
+}
+
+// Group `group` of the rows `layerNormBackRows` describes in the block
+// at `arg`.
+fun layerNormBackPart(arg: Ptr<Unit>?, group: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let a = arg.cast<u8>()
+        let rows = a.offset(48).cast<i64>().read()
+        let n = a.offset(56).cast<i64>().read()
+        let per = a.offset(64).cast<i64>().read()
+        let r0 = group * per
+        let count = if rows - r0 < per { rows - r0 } else { per }
+        let share = a.offset(32).cast<Ptr<f32>>().read().offset(group * 2 * n)
+        layerNormBackGroup(
+            a.cast<Ptr<f32>>().read().offset(r0 * n),
+            a.offset(8).cast<Ptr<f32>>().read().offset(r0 * n),
+            a.offset(16).cast<Ptr<f32>>().read().offset(r0),
+            count,
+            n,
+            a.offset(24).cast<Ptr<f32>>().read(),
+            share,
+            share.offset(n),
+            a.offset(40).cast<Ptr<f32>>().read().offset(r0 * n),
+        )
+    }
+}
+
+// `rows` rows of the backward pass, through their addresses; `gw` and
+// `gb` are this group's own sums.
+unsafe fun layerNormBackGroup(g: Ptr<f32>, normal: Ptr<f32>, inverse: Ptr<f32>, rows: Int, n: Int, w: Ptr<f32>, gw: Ptr<f32>, gb: Ptr<f32>, out: Ptr<f32>) {
+    let count = f32(n)
+    unsafe {
+        for r in 0..<rows {
+            let gr = g.offset(r * n)
+            let zr = normal.offset(r * n)
+            let dst = out.offset(r * n)
+            var sumsD: Simd<f32, 16> = Simd.splat(f32(0))
+            var sumsDX: Simd<f32, 16> = Simd.splat(f32(0))
+            var i = 0
+            while i + 16 <= n {
+                let gs: Simd<f32, 16> = Simd.loadPtr(gr.offset(i))
+                let z: Simd<f32, 16> = Simd.loadPtr(zr.offset(i))
+                let ws: Simd<f32, 16> = Simd.loadPtr(w.offset(i))
+                let d = gs * ws
+                sumsD = sumsD + d
+                sumsDX = sumsDX + d * z
+                let w0: Simd<f32, 16> = Simd.loadPtr(gw.offset(i))
+                (w0 + gs * z).storePtr(gw.offset(i))
+                let b0: Simd<f32, 16> = Simd.loadPtr(gb.offset(i))
+                (b0 + gs).storePtr(gb.offset(i))
+                i += 16
+            }
+            var sumD = sumsD.sum()
+            var sumDX = sumsDX.sum()
+            while i < n {
+                let gv = gr.offset(i).read()
+                let zv = zr.offset(i).read()
+                let d = gv * w.offset(i).read()
+                sumD += d
+                sumDX += d * zv
+                gw.offset(i).write(gw.offset(i).read() + gv * zv)
+                gb.offset(i).write(gb.offset(i).read() + gv)
+                i += 1
+            }
+            let scale = inverse.offset(r).read() / count
+            let scales: Simd<f32, 16> = Simd.splat(scale)
+            let counts: Simd<f32, 16> = Simd.splat(count)
+            let ds: Simd<f32, 16> = Simd.splat(sumD)
+            let dxs: Simd<f32, 16> = Simd.splat(sumDX)
+            i = 0
+            while i + 16 <= n {
+                let gs: Simd<f32, 16> = Simd.loadPtr(gr.offset(i))
+                let z: Simd<f32, 16> = Simd.loadPtr(zr.offset(i))
+                let ws: Simd<f32, 16> = Simd.loadPtr(w.offset(i))
+                ((gs * ws * counts - ds - z * dxs) * scales).storePtr(dst.offset(i))
+                i += 16
+            }
+            while i < n {
+                dst.offset(i).write((gr.offset(i).read() * w.offset(i).read() * count - sumD - zr.offset(i).read() * sumDX) * scale)
+                i += 1
+            }
         }
     }
 }
