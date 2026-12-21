@@ -2407,6 +2407,14 @@ const ELEMENT_RELU_BACK = 17
 const ELEMENT_SOFTMAX = 32
 const ELEMENT_SOFTMAX_SCALED = 33
 const ELEMENT_SOFTMAX_BACK = 34
+// `x op y` for the four arithmetic operators (`apply`'s), 48 to 51, and
+// rows of bytes filled (`startProduct`): with a row copied from `x`
+// (the causal slot set) or zeros, the slot of the row length holding its
+// bytes.
+const ELEMENT_COMBINE = 48
+const ELEMENT_FILL = 64
+// The elements in a group of `x op y`.
+const COMBINE_GROUP = 32768
 // A plan: 0 what, 1-3 the addresses of `out`, `x` and `y` (the second
 // operand), 4 the elements (or rows), 5 per index, 6 the row length, 7
 // the scale (an `f32`), 8 whether causal.
@@ -2454,7 +2462,19 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
         let out = slotPtr(p, 1).cast<f32>()
         let x = slotPtr(p, 2).cast<f32>()
         let y = slotPtr(p, 3).cast<f32>()
-        if op < ELEMENT_RELU {
+        if op == ELEMENT_FILL {
+            let rowBytes = slot(p, 6)
+            let o = slotPtr(p, 1).offset(from * rowBytes)
+            if slot(p, 8) != 0 {
+                for r in 0..<len {
+                    _ = memcpy(o.offset(r * rowBytes), slotPtr(p, 2), u64(rowBytes))
+                }
+            } else {
+                _ = memset(o, 0, u64(len * rowBytes))
+            }
+        } else if op >= ELEMENT_COMBINE {
+            combineAt(op - ELEMENT_COMBINE, out.offset(from), x.offset(from), y.offset(from), len)
+        } else if op < ELEMENT_RELU {
             if WIDE {
                 lanesAt<16>(op, out.offset(from), x.offset(from), y.offset(from), len)
             } else {
@@ -2688,6 +2708,30 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
     }
 }
 
+// `out[i] = x[i] op y[i]` for the `n` elements at the three addresses
+// (`out` may be `x`), with `apply`'s operators.
+unsafe fun combineAt(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, n: Int) {
+    var i = 0
+    unsafe {
+        while i + 16 <= n {
+            let u: Simd<f32, 16> = Simd.loadPtr(x.offset(i))
+            let v: Simd<f32, 16> = Simd.loadPtr(y.offset(i))
+            let r = match op {
+                0 -> u + v
+                1 -> u - v
+                2 -> u * v
+                else -> u / v
+            }
+            r.storePtr(out.offset(i))
+            i += 16
+        }
+        while i < n {
+            out.offset(i).write(apply(op, x.offset(i).read(), y.offset(i).read()))
+            i += 1
+        }
+    }
+}
+
 // The rows in a group of softmax rows of `n` elements.
 fun softmaxGroup(n: Int): Int = if n >= ROWS_GROUP { 1 } else { (ROWS_GROUP + n - 1) / n }
 
@@ -2802,6 +2846,13 @@ fun totalN<T: Add + Sub + Mul + Div, N: Int>(values: List<T>, zero: T): T {
 
 // `a[i] op b[i]` for every `i`, a vector of lanes at a time.
 fun lanewise<T: Add + Sub + Mul + Div>(a: List<T>, b: List<T>, op: Int, zero: T): List<T> {
+    if __sameType<T, f32>() and a.count >= 2 * COMBINE_GROUP {
+        let x = __as<List<T>, List<f32>>(a)
+        let y = __as<List<T>, List<f32>>(b)
+        var out = unset(f32(0), x.count)
+        elementsInto(ELEMENT_COMBINE + op, &out, x, 0, y, 0, x.count, COMBINE_GROUP)
+        return __as<List<f32>, List<T>>(out)
+    }
     if WIDE and __sameType<T, f32>() {
         return lanewiseN<T, 16>(a, b, op, zero)
     }
@@ -2833,6 +2884,20 @@ fun lanewiseN<T: Add + Sub + Mul + Div, N: Int>(a: List<T>, b: List<T>, op: Int,
 
 // `c[co + i] += b[bo + i]` for `i` below `n`, a vector of lanes at a time.
 fun addInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, b: List<T>, bo: Int, n: Int) {
+    if __sameType<T, f32>() and n >= 2 * COMBINE_GROUP {
+        require(co >= 0 and co + n <= c.count and bo >= 0 and bo + n <= b.count, "a run is outside its lists")
+        // A buffer of its own, written in place.
+        c[co] = c[co]
+        unsafe {
+            let ch = __bufferHold(c) ?? fail("an empty run")
+            let bh = __bufferHold(b) ?? fail("an empty run")
+            let at = ch.offset(co * 4)
+            shareElements(ELEMENT_COMBINE, at, at, bh.offset(bo * 4), n, COMBINE_GROUP, 0, f32(0), false)
+            __bufferRelease(bh)
+            __bufferRelease(ch)
+        }
+        return
+    }
     if WIDE and __sameType<T, f32>() {
         addIntoN<T, 16>(&c, co, b, bo, n)
         return
@@ -5238,14 +5303,13 @@ fun owned<T>(list: inout List<T>): List<T> {
 
 // `rows` rows of `n` elements, each a copy of the `n` elements of `row`
 // from `from` when it is given, zeros otherwise; an element takes `size`
-// bytes. A large one is filled by tasks at once, each its own rows, so a
-// large product does not start with one thread filling its result.
+// bytes. A large one is filled in groups of rows on the parallel loop,
+// so a large product does not start with one thread filling its result;
+// a small one, or any with one worker, is filled here.
 fun startProduct<T: Add + Sub + Mul + Div>(zero: T, rows: Int, n: Int, row: List<T>?, from: Int, size: Int): List<T> {
     let count = rows * n
-    let workers = Int(unsafe { dovy_rt_worker_count() })
-    let most = count / FILL_SHARED
-    let parts = if workers < most { workers } else { most }
-    if parts < 2 {
+    let rowBytes = n * size
+    if count * size < 2 * FILL_GROUP or Int(unsafe { dovy_rt_worker_count() }) < 2 {
         if row == null {
             return repeated(zero, count)
         }
@@ -5257,34 +5321,24 @@ fun startProduct<T: Add + Sub + Mul + Div>(zero: T, rows: Int, n: Int, row: List
         return out
     }
     var out = unset(zero, count)
-    let base = unsafe { __bufferHold(out) } ?? fail("an empty product has no parts")
-    let per = (rows + parts - 1) / parts
-    var tasks = List<Task<Unit>>()
-    var r0 = 0
-    while r0 < rows {
-        let r1 = if r0 + per < rows { r0 + per } else { rows }
-        let first = r0
-        tasks.add(async {
-            if row != null {
-                for i in first..<r1 {
-                    unsafe { writeRun(base, i * n, row, from, n, size) }
-                }
-            } else {
-                unsafe { _ = memset(base.offset(first * n * size), 0, u64((r1 - first) * n * size)) }
-            }
-        })
-        r0 = r1
+    let per = if rowBytes >= FILL_GROUP { 1 } else { FILL_GROUP / rowBytes }
+    unsafe {
+        let oh = __bufferHold(out) ?? fail("an empty product")
+        if row != null {
+            require(from >= 0 and from + n <= row.count, "a bias is short")
+            let rh = __bufferHold(row) ?? fail("an empty bias")
+            shareElements(ELEMENT_FILL, oh, rh.offset(from * size), oh, rows, per, rowBytes, f32(0), true)
+            __bufferRelease(rh)
+        } else {
+            shareElements(ELEMENT_FILL, oh, oh, oh, rows, per, rowBytes, f32(0), false)
+        }
+        __bufferRelease(oh)
     }
-    for t in tasks {
-        await t
-    }
-    unsafe { __bufferRelease(base) }
     return out
 }
 
-// The fewest elements worth filling by tasks: below this, starting them
-// costs more than one thread filling them all.
-const FILL_SHARED = 262144
+// The bytes in a group of the rows `startProduct` fills.
+const FILL_GROUP = 131072
 
 @Foreign
 unsafe fun memset(dst: Ptr<u8>?, value: i32, n: c.Size): Ptr<u8>?
