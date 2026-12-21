@@ -1431,6 +1431,23 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return productFrom(other, bias)
     }
 
+    // `(self @ other).transposed(1, 2).reshaped([b, m, h * n])` for a
+    // `[b, h, m, k]` by a `[b, h, k, n]`: attention's heads merged back
+    // into the features, each product written where its rows go in the
+    // result instead of in a tensor of its own copied after.
+    pub fun matmulHeads(other: Tensor<T>): Tensor<T> {
+        if rank != 4 or other.rank != 4 or dims[0] != other.dims[0] or dims[1] != other.dims[1] or dims[3] != other.dims[2] {
+            fail("matmulHeads takes [b, h, m, k] and [b, h, k, n], not ${dims} and ${other.dims}")
+        }
+        let (b, h, m, k, n) = (dims[0], dims[1], dims[2], dims[3], other.dims[3])
+        if half() or not packs(m, k, n) {
+            return matmul(other).transposed(1, 2).reshaped([b, m, h * n])
+        }
+        var c = unset(kind.zero, b * h * m * n)
+        stacksShared(data, start, steps, other.data, other.start, other.steps, [b, h], b * h, &c, m, k, n, h, h * n, false, false, null, 0, kind.zero, bytesOf(kind.name))
+        return Tensor(c, [b, m, h * n], rowMajor([b, m, h * n]), 0, kind)
+    }
+
     fun productFrom(other: Tensor<T>, bias: Tensor<T>?): Tensor<T> {
         if half() {
             return narrowed(toF32().matmul(other.toF32()))
@@ -1500,7 +1517,7 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             // Many small products (attention's, one per example and head)
             // are shared out by whole products: each too small to share
             // out by rows.
-            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, dotted, not fresh and not biased, if biased { row?.data } else { null }, row?.start ?? 0, kind.zero, bytesOf(kind.name))
+            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, 1, n, dotted, not fresh and not biased, if biased { row?.data } else { null }, row?.start ?? 0, kind.zero, bytesOf(kind.name))
             return Tensor(c, shape, rowMajor(shape), 0, kind)
         }
         let ac = a.contiguous()
@@ -4099,9 +4116,9 @@ const PART_STACKS = 3
 // what the sums start from, 18 whether tiles fetch ahead, 19 rows,
 // panels or products per part, 20-21 the address of the parts' scratch
 // space and its bytes per part, 22 the panels of `b`, 23-25 for batches:
-// the address of each product's offsets in `a` and `b` and whether its
-// `b` is read where it is, the products, and the bytes between products
-// in `c`, 26-27 the address of the row the sums of each row of `c` start
+// the address of each product's offsets in `a` and `b`, whether its
+// `b` is read where it is and its offset in bytes in `c`, the products,
+// and the bytes of a product of `m * n` (unused), 26-27 the address of the row the sums of each row of `c` start
 // from (a bias) and whether there is one.
 const PLAN_SLOTS = 28
 
@@ -4227,14 +4244,13 @@ unsafe fun gemmPartOf<T: Add + Sub + Mul + Div, N: Int, R: Int>(p: Ptr<u8>, i: I
             // packed in this part's scratch space, after the blocks'.
             let table = slotPtr(p, 23)
             let stacks = slot(p, 24)
-            let step = slot(p, 25)
             let packAt = scratch.offset((blockScratch(nr, R, size, k) + 63) / 64 * 64)
             let until = if from + per < stacks { from + per } else { stacks }
             for st in from..<until {
-                let sao = table.offset(st * 24).cast<i64>().read()
-                let sbo = table.offset(st * 24 + 8).cast<i64>().read()
-                let sdirect = table.offset(st * 24 + 16).cast<i64>().read() != 0
-                let cs = c.offset(st * step)
+                let sao = table.offset(st * 32).cast<i64>().read()
+                let sbo = table.offset(st * 32 + 8).cast<i64>().read()
+                let sdirect = table.offset(st * 32 + 16).cast<i64>().read() != 0
+                let cs = c.offset(table.offset(st * 32 + 24).cast<i64>().read())
                 if sdirect {
                     blocks<T, N, R>(a, sao, ars, acs, bs.offset(sbo * size), bRow, false, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
                 } else {
@@ -4260,6 +4276,8 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     m: Int,
     k: Int,
     n: Int,
+    heads: Int,
+    ldc: Int,
     load: Bool,
     row: Ptr<u8>?,
     zero: T,
@@ -4286,12 +4304,13 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         let bh = __bufferHold(b) ?? fail("an empty operand")
         let held = __bufferHold(buffer) ?? fail("an empty panel")
         let base = held.offset((64 - held.address % 64) % 64)
-        let plan = malloc(u64(PLAN_SLOTS * 8 + stacks * 24)) ?? fail("out of memory")
+        let plan = malloc(u64(PLAN_SLOTS * 8 + stacks * 32)) ?? fail("out of memory")
         let table = plan.offset(PLAN_SLOTS * 8)
         for st in 0..<stacks {
-            table.offset(st * 24).cast<i64>().write(aStarts[st])
-            table.offset(st * 24 + 8).cast<i64>().write(bStarts[st])
-            table.offset(st * 24 + 16).cast<i64>().write(if directB(s, bStarts[st], b.count, bytes, m, k, panels * nr) { 1 } else { 0 })
+            table.offset(st * 32).cast<i64>().write(aStarts[st])
+            table.offset(st * 32 + 8).cast<i64>().write(bStarts[st])
+            table.offset(st * 32 + 16).cast<i64>().write(if directB(s, bStarts[st], b.count, bytes, m, k, panels * nr) { 1 } else { 0 })
+            table.offset(st * 32 + 24).cast<i64>().write(stackAt(st, m, n, heads, ldc) * size)
         }
         setSlot(plan, 0, kind)
         setSlot(plan, 1, PART_STACKS)
@@ -4306,7 +4325,7 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         setPtr(plan, 10, bh)
         setSlot(plan, 11, 0)
         setPtr(plan, 12, c)
-        setSlot(plan, 13, n)
+        setSlot(plan, 13, ldc)
         setSlot(plan, 14, m)
         setSlot(plan, 15, k)
         setSlot(plan, 16, n)
@@ -4342,6 +4361,8 @@ unsafe fun stacksAt<T: Add + Sub + Mul + Div>(
     m: Int,
     k: Int,
     n: Int,
+    heads: Int,
+    ldc: Int,
     load: Bool,
     row: Ptr<u8>?,
     zero: T,
@@ -4352,25 +4373,25 @@ unsafe fun stacksAt<T: Add + Sub + Mul + Div>(
         if WIDE {
             if size == 4 {
                 if n <= 16 {
-                    stackBlocks<T, 16, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
+                    stackBlocks<T, 16, 24>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
                 } else {
-                    stackBlocks<T, 32, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
+                    stackBlocks<T, 32, 12>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
                 }
             } else if n <= 8 {
-                stackBlocks<T, 8, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
+                stackBlocks<T, 8, 24>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
             } else {
-                stackBlocks<T, 16, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
+                stackBlocks<T, 16, 12>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
             }
         } else if size == 4 {
             if n <= 8 {
-                stackBlocks<T, 8, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
+                stackBlocks<T, 8, 12>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
             } else {
-                stackBlocks<T, 16, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
+                stackBlocks<T, 16, 6>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
             }
         } else if n <= 4 {
-            stackBlocks<T, 4, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
+            stackBlocks<T, 4, 12>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
         } else {
-            stackBlocks<T, 8, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
+            stackBlocks<T, 8, 6>(a, aStarts, b, bStarts, s, c, m, k, n, heads, ldc, load, row, zero, size, per)
         }
     }
 }
@@ -4781,6 +4802,8 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     m: Int,
     k: Int,
     n: Int,
+    heads: Int,
+    ldc: Int,
     dotted: Bool,
     load: Bool,
     row: List<T>?,
@@ -4840,7 +4863,7 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     let fewest = if wanted < byPart { wanted } else { byPart }
     let shared = if stacks < fewest { stacks } else { fewest }
     if workers < 2 or shared < 2 or (each >= TASK_WORK and stacks < 2 * workers) {
-        unsafe { stackGemms(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, base, m, k, n, load, start, zero, size, workers) }
+        unsafe { stackGemms(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, base, m, k, n, heads, ldc, load, start, zero, size, workers) }
     } else {
         let r = batch.count
         var aStarts: List<Int> = []
@@ -4851,13 +4874,19 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
             bStarts.add(bo)
         }
         let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
-        unsafe { stacksAt(a, aStarts, b, bStarts, strides, base, m, k, n, load, start, zero, size, (stacks + shared - 1) / shared) }
+        unsafe { stacksAt(a, aStarts, b, bStarts, strides, base, m, k, n, heads, ldc, load, start, zero, size, (stacks + shared - 1) / shared) }
     }
     if held != null {
         unsafe { __bufferRelease(held) }
     }
     unsafe { __bufferRelease(base) }
 }
+
+// The element where product `s` of a batch starts in `c`: products one
+// after the other (`heads` 1, rows `ldc = n` apart), or each group of
+// `heads` products side by side in rows of `ldc = heads * n` (attention's
+// heads merged back into the features).
+fun stackAt(s: Int, m: Int, n: Int, heads: Int, ldc: Int): Int = s / heads * m * ldc + s % heads * n
 
 // Where product `s` of a batch (`a @ b` broadcast over `batch`) starts
 // in `a` and in `b`.
@@ -4920,6 +4949,8 @@ unsafe fun stackGemms<T: Add + Sub + Mul + Div>(
     m: Int,
     k: Int,
     n: Int,
+    heads: Int,
+    ldc: Int,
     load: Bool,
     row: Ptr<u8>?,
     zero: T,
@@ -4930,7 +4961,7 @@ unsafe fun stackGemms<T: Add + Sub + Mul + Div>(
     for s in from..<until {
         let (ao, bo) = stackStarts(s, batch, aStart, aSteps, bStart, bSteps)
         let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
-        unsafe { gemmAt(a, ao, b, bo, strides, c.offset(s * m * n * size), n, m, k, n, load, row, zero, size, parts) }
+        unsafe { gemmAt(a, ao, b, bo, strides, c.offset(stackAt(s, m, n, heads, ldc) * size), ldc, m, k, n, load, row, zero, size, parts) }
     }
 }
 
