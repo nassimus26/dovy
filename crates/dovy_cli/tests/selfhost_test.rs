@@ -733,7 +733,7 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
         assert!(tables.contains(expected), "`{expected}` is not in the tables:\n{tables}");
     }
     let shape = bench_shape(&tables);
-    assert!(shape.contains("100 squares 200 10 3712") && shape.contains("1000 squares 50 15 26120"), "{shape}");
+    assert!(shape.contains("100 squares 200 10 3856") && shape.contains("1000 squares 50 15 26728"), "{shape}");
     sides.bench("bench", &["making"]);
 
     // `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9).

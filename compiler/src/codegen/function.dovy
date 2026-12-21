@@ -1062,6 +1062,13 @@ class FnGen(m: Module, func: Function, index: Int, sp: Int, var dbg: Int, cPlan:
                 else             -> {}
             }
         }
+        if symbol == "dovy_rt_prefetch" {
+            // Inline: a read prefetch into every level of cache.
+            let name = "@llvm.prefetch.p0"
+            m.declare(name, "declare void $name(ptr, i32, i32, i32)")
+            emit("call void $name(ptr ${vals[0].text}, i32 0, i32 3, i32 1)")
+            return
+        }
         let sr = sig.ret
         let r: String? = if sr != null then ty(sr) else null
         m.runtime(symbol, ps, r, false)
