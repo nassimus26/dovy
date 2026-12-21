@@ -1426,10 +1426,11 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let b = other.expandTo(right)
         let r = batch.count
         // A few rows by a transposed `b` (`x @ w.t` on one example) are
-        // dot products, as the tiles would copy `b` whole. Long dot
-        // products with more rows go to the tiles as well: packed, they
-        // run three to five times faster than `dotBlock`.
-        let dotted = m < 2 * MR and k >= 32 and a.steps[r + 1] == 1 and b.steps[r] == 1
+        // dot products, as the tiles would copy `b` whole; so are a few
+        // columns (a classifier's last layer), too narrow for the tiles.
+        // Long dot products with more rows and columns go to the tiles:
+        // packed, they run three to five times faster than `dotBlock`.
+        let dotted = (m < 2 * MR or n < 16) and k >= 32 and a.steps[r + 1] == 1 and b.steps[r] == 1
         // The tiled product writes every element of `c` in its first
         // block of `k`: with no bias to start from, `c` is not filled
         // first.
@@ -2884,10 +2885,57 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
     size: Int,
 ) {
     if not packs(m, k, n) {
-        gemm(a, ao, b, bo, &c, co, m, k, n)
+        gemmRows(a, ao, b, bo, &c, co, m, k, n, size)
         return
     }
     gemmStrided(a, ao, b, bo, Strides(k, 1, n, 1), &c, co, m, k, n, zero, size)
+}
+
+// `gemm` over bands of rows of `c`, as tasks when the product is long
+// enough to share (a narrow `b`, as a classifier's last layer has, is
+// not packed): each band adds its rows from `c`'s, in the same order of
+// `p` whatever the number of bands.
+fun gemmRows<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    ao: Int,
+    b: List<T>,
+    bo: Int,
+    c: inout List<T>,
+    co: Int,
+    m: Int,
+    k: Int,
+    n: Int,
+    size: Int,
+) {
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let byWork = m * n * k / PART_WORK
+    let byRows = m / 16
+    let most = if byWork < byRows { byWork } else { byRows }
+    let parts = if workers < most { workers } else { most }
+    if parts < 2 {
+        gemm(a, ao, b, bo, &c, co, m, k, n)
+        return
+    }
+    // Bands of whole blocks of 4 rows, the kernel's.
+    let per = ((m + parts - 1) / parts + 3) / 4 * 4
+    let start = owned(&c)
+    let base = unsafe { __bufferHold(c) } ?? fail("an empty product has no parts")
+    var tasks = List<Task<Unit>>()
+    var r0 = 0
+    while r0 < m {
+        let r1 = if r0 + per < m { r0 + per } else { m }
+        let first = r0
+        tasks.add(async {
+            var part = segment(start, co + first * n, co + r1 * n)
+            gemm(a, ao + first * k, b, bo, &part, 0, r1 - first, k, n)
+            unsafe { writeRun(base, co + first * n, part, 0, part.count, size) }
+        })
+        r0 = r1
+    }
+    for t in tasks {
+        await t
+    }
+    unsafe { __bufferRelease(base) }
 }
 
 // Whether a product is large enough to pack: a panel narrower than `b`
@@ -2901,7 +2949,7 @@ fun packs(m: Int, k: Int, n: Int): Bool = m >= 2 * MR and k >= 8 and n >= 16 and
 // `c` in order: the result does not depend on how many tasks run.
 const DOT_RUN = 512
 const DOT_GROUP = 4096
-// Rows of `c` per task when `k` has one group.
+// Rows of `c` per task at least when `k` has one group.
 const DOT_ROWS = 16
 
 // `c[co + i * n + j] += a[ao + i * aRow + p] * b[bo + j * bColumn + p]`
@@ -2922,9 +2970,14 @@ fun dotProducts<T: Add + Sub + Mul + Div>(
     zero: T,
 ) {
     let groups = (k + DOT_GROUP - 1) / DOT_GROUP
-    let bands = if groups > 1 { 1 } else { (m + DOT_ROWS - 1) / DOT_ROWS }
-    let rowsPer = if bands > 1 { DOT_ROWS } else { m }
     let workers = Int(unsafe { dovy_rt_worker_count() })
+    // A few bands for each worker, of whole blocks of 4 rows (those of
+    // `dotBlock`), so that every row is summed the same way however many
+    // bands there are.
+    let even = ((m + workers * PARTS_EACH - 1) / (workers * PARTS_EACH) + 3) / 4 * 4
+    let band = if even > DOT_ROWS { even } else { DOT_ROWS }
+    let bands = if groups > 1 { 1 } else { (m + band - 1) / band }
+    let rowsPer = if bands > 1 { band } else { m }
     if workers < 2 or groups * bands < 2 or m * n * k < 2 * TASK_WORK {
         for g in 0..<groups {
             let p0 = g * DOT_GROUP
@@ -3087,24 +3140,26 @@ fun dot4x3<T: Add + Sub + Mul + Div>(
     let a3 = ao + 3 * aRow
     let b1 = bo + bColumn
     let b2 = bo + 2 * bColumn
+    // The rows and columns are whole: checked once here.
+    require(ao >= 0 and bo >= 0 and a3 + k <= a.count and b2 + k <= b.count and aRow >= 0 and bColumn >= 0, "a dot product is outside its lists")
     var p = 0
     while p + LANES <= k {
-        let y0: Simd<T, 8> = Simd.load(b, bo + p)
-        let y1: Simd<T, 8> = Simd.load(b, b1 + p)
-        let y2: Simd<T, 8> = Simd.load(b, b2 + p)
-        let x0: Simd<T, 8> = Simd.load(a, ao + p)
+        let y0: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p)) }
+        let y1: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b1.wrappingAdd(p)) }
+        let y2: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b2.wrappingAdd(p)) }
+        let x0: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p)) }
         s00 = s00 + x0 * y0
         s01 = s01 + x0 * y1
         s02 = s02 + x0 * y2
-        let x1: Simd<T, 8> = Simd.load(a, a1 + p)
+        let x1: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a1.wrappingAdd(p)) }
         s10 = s10 + x1 * y0
         s11 = s11 + x1 * y1
         s12 = s12 + x1 * y2
-        let x2: Simd<T, 8> = Simd.load(a, a2 + p)
+        let x2: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a2.wrappingAdd(p)) }
         s20 = s20 + x2 * y0
         s21 = s21 + x2 * y1
         s22 = s22 + x2 * y2
-        let x3: Simd<T, 8> = Simd.load(a, a3 + p)
+        let x3: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a3.wrappingAdd(p)) }
         s30 = s30 + x3 * y0
         s31 = s31 + x3 * y1
         s32 = s32 + x3 * y2
@@ -3135,13 +3190,15 @@ fun dot1x4<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, b: List<T>, bo: Int, b
     let b1 = bo + bColumn
     let b2 = bo + 2 * bColumn
     let b3 = bo + 3 * bColumn
+    // The row and columns are whole: checked once here.
+    require(ao >= 0 and bo >= 0 and ao + k <= a.count and b3 + k <= b.count and bColumn >= 0, "a dot product is outside its lists")
     var p = 0
     while p + LANES <= k {
-        let x: Simd<T, 8> = Simd.load(a, ao + p)
-        let y0: Simd<T, 8> = Simd.load(b, bo + p)
-        let y1: Simd<T, 8> = Simd.load(b, b1 + p)
-        let y2: Simd<T, 8> = Simd.load(b, b2 + p)
-        let y3: Simd<T, 8> = Simd.load(b, b3 + p)
+        let x: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p)) }
+        let y0: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p)) }
+        let y1: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b1.wrappingAdd(p)) }
+        let y2: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b2.wrappingAdd(p)) }
+        let y3: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b3.wrappingAdd(p)) }
         s0 = s0 + x * y0
         s1 = s1 + x * y1
         s2 = s2 + x * y2
