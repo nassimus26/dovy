@@ -849,3 +849,12 @@ pub fun softly(body: () -> Unit) {
     let heading = if all.count == 1 { "1 check failed" } else { "${all.count} checks failed" }
     fail("$heading:\n${lines.join("\n")}")
 }
+
+/// What `assertCompiles`, `assertCompileError` and `assertCompileWarning`
+/// become (13.9): the compiler compiled their code while it checked the
+/// test, and gives whether it went as asked and, if not, why.
+pub fun __compileAssertion(ok: Bool, message: String) {
+    if not ok {
+        __assertionFailed(message)
+    }
+}

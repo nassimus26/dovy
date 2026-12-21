@@ -1221,6 +1221,18 @@ pub class Collected(c: Collector) {
     // The package of `file`, by its number.
     pub fun pkgOf(file: Int): Int = c.pkgs.pkgOf(file)
 
+    // Whether `file` is the runner `dovy test` generates.
+    pub fun isRunner(file: Int): Bool = c.layout.runner >= 0 and file == c.layout.runner
+
+    // The files of the annotations' `apply` blocks (13.6, 13.9).
+    pub fun applyFiles(): List<Int> {
+        var out: List<Int> = []
+        for a in c.applies {
+            out.add(a.file)
+        }
+        return out
+    }
+
     // The package `adt` is declared in.
     pub fun adtPkg(adt: Int): Int = c.pkgs.pkgOf(fileOfAdt(adt))
 

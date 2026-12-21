@@ -2657,7 +2657,7 @@ that compares their dumps.
    function) builds the field-by-field comparer (`__recurse`) as a
    closure the subject carries; subjects made by checks compare by text.
    `softly` uses a `ContextKey`. Test `run/assert_that`.
-   Your own annotations (13.9, Phase 7 row, 30% on 21 Dec), both compilers:
+   Your own annotations (13.9, Phase 7 row, 40% on 21 Dec), both compilers:
    the reflection of 13.5 left undone (`T.methods`, `T.constructor`,
    `T.traits`, `T.supertype`, `x.set`, `x.call`; Rust `Meta::{Trait,
    Method, Param}` in `check/reflect.rs`, dovyc `META_TRAIT/METHOD/PARAM`
@@ -2678,10 +2678,20 @@ that compares their dumps.
    `dovy expand FILE` (`expansion` in lib.rs / quote.dovy; compared in
    `selfhost_test`). Tests: `run/reflect_members`, `run/annotation_checks`,
    `run/quote_methods`, `errors/reflection_members`,
-   `errors/annotation_checks`, `errors/quote_errors`. Next in the row:
-   `addNestedType` (nested types in a generated `extend` are not compiled
-   yet), `DeclVisitor`, `emitResource`, `finish`/`after`, the assert
-   helpers, generated code in the language servers, `@Builder` on the API.
+   `errors/annotation_checks`, `errors/quote_errors`.
+   `assertCompiles`/`assertCompileError`/`assertCompileWarning` (40% now)
+   are checker builtins (`check/compiles.rs`, `check/compiles.dovy`): the
+   snippet plus every top-level declaration of the test's package (no
+   tests, imports or `main`; files found through `cx.sources` and the
+   applies) is checked as one program with `check_view` / `collected` +
+   `Checker`, and the call becomes the prelude's
+   `__compileAssertion(ok, message)`. Tested by the `compiles` project of
+   `selfhost_test` (both compilers, same report).
+   Next in the row: `addNestedType` (a type must exist at declaration
+   time, as `builder_decl` does, so it needs an early syntactic pass),
+   `DeclVisitor`/`SyntaxVisitor` (object expressions do not parse yet),
+   `emitResource`, `finish`/`after`, `assertExpands`, generated code in
+   the language servers, `@Builder` on the API.
 
 ## Deploying dovy.cc
 

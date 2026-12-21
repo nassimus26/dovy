@@ -6,6 +6,7 @@
 
 mod assigned;
 mod autoshard;
+mod compiles;
 mod dynamic;
 mod infer;
 mod lanes;
@@ -460,8 +461,11 @@ fn edit_distance(a: &str, b: &str) -> usize {
 const BUILTINS: [&str; 4] = ["print", "require", "fail", "waitUntil"];
 /// The functions [`Checker::builtin_call`] knows besides the conversions:
 /// any other name it is given is unknown.
-const BUILTIN_CALLS: [&str; 11] = [
+const BUILTIN_CALLS: [&str; 14] = [
     "compileError",
+    "assertCompiles",
+    "assertCompileError",
+    "assertCompileWarning",
     "print",
     "__identity",
     "__tag",
@@ -8573,6 +8577,9 @@ impl<'a> BodyCk<'a> {
                 def.ret,
                 range,
             );
+        }
+        if matches!(name, "assertCompiles" | "assertCompileError" | "assertCompileWarning") {
+            return self.compile_assertion(name, args, range);
         }
         if args.iter().any(|a| a.name().is_some() || a.is_spread()) {
             if !BUILTIN_CALLS.contains(&name) && !CONVERSIONS.contains(&name) {

@@ -380,6 +380,30 @@ softly {
 - A project adds its own checks as extensions: `extend Subject<Invoice> { pub fun isPaid(): Subject<Invoice> { if not actual.paid { failWith("expected $actual to be paid") }; return self } }`.
 - Not yet: subjects for time, files, tensors and JSON, comparing two different types field by field, per-field comparators, `@Softly`, and `fails<E>()` by error type.
 
+## Testing your own annotations
+
+An annotation is tested by compiling code that uses it, in a test block ([spec 13.9](../spec/13-annotations-and-comptime.md#testing-an-annotation)). The compiler compiles the snippet while it checks the test, with the declarations of the test's package in scope, so the annotation's checks and the code it generates run as they would in a program:
+
+```kotlin
+test "a nullable @Id is refused" {
+    assertCompileError("""
+        @Entity("users") value User(@Id id: Int?, name: String)
+    """, contains = "cannot be nullable", at = "id")
+}
+
+test "an entity gets its table name" {
+    assertCompiles("""
+        @Entity("users") value User(@Id id: Int, name: String)
+        fun use(u: User): String = u.tableName()
+    """)
+}
+```
+
+- `assertCompiles(source)` fails with every error the snippet has; `assertCompileError(source, contains, at)` and `assertCompileWarning(source, contains, at)` pass when one error or warning contains `contains` and, when `at` is given, points at that text of the snippet.
+- The snippet is a string the compiler knows. It sees the package's declarations, its private ones included, but not its imports of other packages yet.
+- `dovy expand file.dovy` prints a file with the members its annotations generated, as `extend` blocks marked with the annotation.
+- Not yet: `assertExpands` with a stored snapshot.
+
 ## Performance tests and benchmarks
 
 Benchmarks and performance checks are tests like the others, with no harness to set up ([spec 19.14](../spec/19-testing.md#1914-performance-and-profiling-tests)). Their numbers come from the runtime's own counters, so allocation counts are exact and the same in every build. `measure`, `consume` and the assertions come from the `perf` package:

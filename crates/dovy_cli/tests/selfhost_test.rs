@@ -424,6 +424,64 @@ fn bench_shape(text: &str) -> String {
     out
 }
 
+/// A project testing its annotation with `assertCompiles`,
+/// `assertCompileError` and `assertCompileWarning` (13.9).
+const COMPILES: &[(&str, &str)] = &[
+    ("dovy.toml", "[package]\nname = \"cp\"\nversion = \"0.1.0\"\n"),
+    (
+        "src/main.dovy",
+        r#"annotation Id on Field
+
+annotation Entity(table: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        for f in target.fields {
+            if f.type.isNullable and f.annotation<Id>() != null {
+                f.error("the @Id field `${f.name}` cannot be nullable")
+            }
+        }
+        target.addMethod(quote {
+            fun tableName(): String = $table
+        })
+    }
+}
+
+fun main() {
+    print("entities")
+}
+"#,
+    ),
+    (
+        "src/main_test.dovy",
+        r#"test "a nullable @Id is refused" {
+    assertCompileError("""
+        @Entity("users") value User(@Id id: Int?, name: String)
+    """, contains = "cannot be nullable", at = "id")
+}
+
+test "an entity gets its table name" {
+    assertCompiles("""
+        @Entity("users") value User(@Id id: Int, name: String)
+        fun use(u: User): String = u.tableName()
+    """)
+}
+
+test "a wide tuple is warned about" {
+    assertCompileWarning("fun f(): (Int, Int, Int, Int) = (1, 2, 3, 4)", contains = "hard to read")
+}
+
+test "a wrong expectation fails" {
+    assertCompileError("""
+        @Entity("users") value User(@Id id: Int, name: String)
+    """, contains = "cannot be nullable")
+}
+
+test "a compile error is shown" {
+    assertCompiles("fun f(): Int = \"no\"")
+}
+"#,
+    ),
+];
+
 /// A project with tests and benchmarks (19.11, 19.14).
 const BENCH: &[(&str, &str)] = &[
     ("dovy.toml", "[package]\nname = \"bp\"\nversion = \"0.1.0\"\n"),
@@ -677,6 +735,23 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     let shape = bench_shape(&tables);
     assert!(shape.contains("100 squares 200 10 3712") && shape.contains("1000 squares 50 15 26120"), "{shape}");
     sides.bench("bench", &["making"]);
+
+    // `assertCompiles`, `assertCompileError`, `assertCompileWarning` (13.9).
+    for side in [&sides.rust, &sides.dovy] {
+        for (name, text) in COMPILES {
+            let at = side.join("compiles").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+    }
+    let report = sides.same("compiles", &[]);
+    for expected in [
+        "3 passed, 2 failed;",
+        "expected a compile error containing `cannot be nullable`, but the code compiled without one",
+        "expected `Int`, found `String` (at `\"no\"`)",
+    ] {
+        assert!(report.contains(expected), "`{expected}` is not in the report:\n{report}");
+    }
 
     // `expand` (13.9): the file, then the members its annotations generated.
     for side in [&sides.rust, &sides.dovy] {
