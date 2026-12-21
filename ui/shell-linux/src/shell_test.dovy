@@ -13,6 +13,7 @@
 import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
 import os
 import fs
+import time.{Instant}
 
 class Clicks(pub var n: Int = 0) {}
 
@@ -438,6 +439,36 @@ test "a still window puts no frame on the screen" {
     assert(app.runFor(1s))
     assert(app.presented == before)
     assert(not app.window.moving)
+    app.close()
+}
+
+@Serial
+test "a still window sleeps on its display connection and wakes as soon as input comes" {
+    let shown = Clicks()
+    let app = openWindow("sleeping", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    assert(app.runFor(200ms))
+    // A still window wakes about every 50 ms, not every 4 ms.
+    let before = app.wakes
+    assert(app.runFor(1s))
+    let wakes = app.wakes - before
+    print("wakes in a second: $wakes")
+    assert(wakes <= 40)
+    // A click wakes it at once, though it was ready to wait a second.
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    let start = Instant.now()
+    app.waitForInput(1s)
+    let waited = Instant.now() - start
+    print("woke after $waited")
+    assert(waited < 500ms)
+    assert(until(app) { shown.n == 1 })
+    d.close()
     app.close()
 }
 

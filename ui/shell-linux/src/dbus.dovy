@@ -46,6 +46,9 @@ internal unsafe fun dbus_connection_flush(conn: Ptr<u8>?)
 internal unsafe fun dbus_connection_read_write(conn: Ptr<u8>?, timeout: c.Int): u32
 
 @Foreign
+internal unsafe fun dbus_connection_get_unix_fd(conn: Ptr<u8>?, fd: Ptr<i32>?): u32
+
+@Foreign
 internal unsafe fun dbus_connection_pop_message(conn: Ptr<u8>?): Ptr<u8>?
 
 @Foreign

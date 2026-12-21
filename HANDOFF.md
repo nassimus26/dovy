@@ -1635,8 +1635,16 @@ that compares their dumps.
    (environmentVariableCollection) and for `dovy run` tasks and debug.
    IntelliJ: inspector/DovyInspector.kt tool window polling the file,
    env added to RUN configurations; NOT compiled (Gradle blocked here).
-   Next: the GPU renderer row (58%), state/redraw counts in the
-   inspector; the web row's real gap is Phase 7's WebAssembly targets.
+   Waiting instead of polling (21 Dec): FramePacer.idleWait (next slot
+   while moving, else idleStep 50 ms); shell-linux waitForInput polls
+   the X/Wayland fd + AT-SPI bus fd (XPending first); Windows
+   MsgWaitForMultipleObjects (built, not run: Wine aborts here).
+   AppWindow.wakes counts loop wakes. reload_test's two tests that
+   change the global `version` are @Serial now (they raced).
+   Next: the GPU rasterizers (Vulkan could be tried with lavapipe,
+   mesa-vulkan-drivers + glslang-tools) and layers, state/redraw counts
+   in the inspector; the web row's real gap is Phase 7's WebAssembly
+   targets.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

@@ -64,6 +64,7 @@ fun Reloaded() {
     }
 }
 
+@Serial
 test "a rebuilt program takes back each state by its identity, with a component added above them" {
     version.set()
     let before = render(width = 300, height = 400) { Reloaded() }
@@ -89,6 +90,7 @@ test "a rebuilt program takes back each state by its identity, with a component 
     version.set()
 }
 
+@Serial
 test "a state whose type changed starts again, and the reload says so" {
     version.set()
     let before = render(width = 300, height = 200) { Kind() }
