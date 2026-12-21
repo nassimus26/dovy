@@ -92,7 +92,7 @@ fun main() {
 
 ## Neural networks: the ml package
 
-`ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `ConvTranspose2d`, `PixelShuffle`, pooling, `BatchNorm2d`, `LayerNorm`, `GroupNorm`, `Embedding`, `MultiHeadAttention` with masks and cross-attention, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `GRU` and `LSTM` with their cells, positional embeddings, `Residual`, `Dropout`, activations), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy`), optimizers (`SGD` with momentum, `Adam`), mixed precision with a loss scaler, and data loaders over files.
+`ml` has layers (`Linear`, `Conv1d`, `Conv2d`, `ConvTranspose2d`, `PixelShuffle`, pooling, `BatchNorm2d`, `LayerNorm`, `GroupNorm`, `Embedding`, `MultiHeadAttention` with masks and cross-attention, `TransformerEncoderLayer` and `TransformerDecoderLayer`, `GRU` and `LSTM` with their cells, positional embeddings, `Residual`, `Dropout`, and the activations of `torch.nn` under their PyTorch names and arguments: `LeakyReLU(negativeSlope)`, `PReLU`, `ELU`, `SELU`, `Mish`, `Softplus`, `Hardswish`, `Softmax(dim)`, `LogSoftmax(dim)`, `GLU(dim)`, `SwiGLU`, `GeGLU` and the rest, each also a function, `leakyRelu(x)`, `logSoftmax(x, dim)`), initializers (`xavierUniform`, `kaimingNormal`, `orthogonal` and others), losses (`mse`, `crossEntropy`), optimizers (`SGD` with momentum, `Adam`), mixed precision with a loss scaler, and data loaders over files.
 
 ```kotlin dovy
 import tensor.{Tensor, tensor}

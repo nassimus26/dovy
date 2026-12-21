@@ -132,6 +132,9 @@
 <tr><td><code>MultiHeadAttention(size, heads, causal, seed)</code></td><td><code>[batch, positions, size]</code></td><td>Batch first, separate query, key and value projections; causal by default</td></tr>
 <tr><td><code>Dropout(rate, seed)</code></td><td>any</td><td>Off after <code>train(false)</code></td></tr>
 <tr><td><code>ReLU</code>, <code>Tanh</code>, <code>GELU</code>, <code>SiLU</code>, <code>Sigmoid</code></td><td>any</td><td></td></tr>
+<tr><td><code>LeakyReLU(negativeSlope)</code>, <code>PReLU(numParameters, init)</code>, <code>ELU(alpha)</code>, <code>SELU</code>, <code>CELU(alpha)</code>, <code>ReLU6</code>, <code>Hardtanh(minVal, maxVal)</code>, <code>Hardswish</code>, <code>Hardsigmoid</code>, <code>Mish</code>, <code>Softplus(beta, threshold)</code>, <code>Softsign</code>, <code>Tanhshrink</code>, <code>LogSigmoid</code></td><td>any</td><td>PyTorch's arguments and defaults; <code>PReLU</code> learns one slope, or one per channel (axis 1) under the name <code>weight</code></td></tr>
+<tr><td><code>Softmax(dim)</code>, <code>LogSoftmax(dim)</code>, <code>Softmin(dim)</code></td><td>any</td><td><code>LogSoftmax</code> subtracts the largest element first, so it stays finite where <code>softmax(x).log()</code> would not</td></tr>
+<tr><td><code>GLU(dim)</code>, <code>SwiGLU(dim)</code>, <code>GeGLU(dim)</code></td><td>even along <code>dim</code></td><td>The halves <code>a</code> and <code>b</code>: <code>a * sigmoid(b)</code>, <code>a * silu(b)</code>, <code>a * gelu(b)</code></td></tr>
 <tr><td><code>Residual(layer)</code></td><td>any</td><td>Adds its input to the layer's output</td></tr>
 <tr><td><code>Sequential([...])</code></td><td>Chains layers</td></tr>
 <tr><td><code>GRU(inputs, hidden, layers, seed)</code>, <code>LSTM(...)</code></td><td><code>[batch, positions, inputs]</code></td><td>Batch first, PyTorch's gate order; <code>GRUCell</code> and <code>LSTMCell</code> for one step</td></tr>

@@ -1,0 +1,29 @@
+LeakyReLU(): true true
+LeakyReLU(f32(0.2)): true true
+ELU(): true true
+ELU(f32(0.5)): true true
+SELU(): true true
+CELU(f32(2)): true true
+ReLU6(): true true
+Hardtanh(f32(-2), f32(1.5)): true true
+Hardswish(): true true
+Hardsigmoid(): true true
+Mish(): true true
+Softplus(): true true
+Softplus(f32(2), f32(3)): true true
+Softsign(): true true
+Tanhshrink(): true true
+LogSigmoid(): true true
+Softmax(): true true
+Softmax(1): true true
+LogSoftmax(): true true
+LogSoftmax(0): true true
+Softmin(1): true true
+GLU(): true true
+GLU(1): true true
+SwiGLU(): true true
+GeGLU(): true true
+PReLU(): true true true
+PReLU(3, f32(0.1)): true true true
+loaded [0.5, -1, 2]
+[-1, 2, -4]

@@ -20,6 +20,9 @@ The `ml` package gives the building blocks of a model, on the CPU today: layers 
 | `MultiHeadAttention(size, heads, causal, seed)` | `[batch, positions, size]` | Batch first, separate query, key and value projections; causal by default |
 | `Dropout(rate, seed)` | any | Off after `train(false)` |
 | `ReLU`, `Tanh`, `GELU`, `SiLU`, `Sigmoid` | any | |
+| `LeakyReLU(negativeSlope)`, `PReLU(numParameters, init)`, `ELU(alpha)`, `SELU`, `CELU(alpha)`, `ReLU6`, `Hardtanh(minVal, maxVal)`, `Hardswish`, `Hardsigmoid`, `Mish`, `Softplus(beta, threshold)`, `Softsign`, `Tanhshrink`, `LogSigmoid` | any | PyTorch's arguments and defaults; `PReLU` learns one slope, or one per channel (axis 1) under the name `weight` |
+| `Softmax(dim)`, `LogSoftmax(dim)`, `Softmin(dim)` | any | `LogSoftmax` subtracts the largest element first, so it stays finite where `softmax(x).log()` would not |
+| `GLU(dim)`, `SwiGLU(dim)`, `GeGLU(dim)` | even along `dim` | The halves `a` and `b`: `a * sigmoid(b)`, `a * silu(b)`, `a * gelu(b)` |
 | `Residual(layer)` | any | Adds its input to the layer's output |
 | `Sequential([...])` | | Chains layers |
 | `GRU(inputs, hidden, layers, seed)`, `LSTM(...)` | `[batch, positions, inputs]` | Batch first, PyTorch's gate order; `GRUCell` and `LSTMCell` for one step |

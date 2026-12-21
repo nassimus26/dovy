@@ -55,6 +55,7 @@ true
 | `x.sum(dim, keepdim)`, `mean`, `max`, `argmax`, `softmax` | `x.sum(axis, keep)`, `mean`, `max`, `argmax`, `softmax` |
 | `numpy.load`, `numpy.save`, `np.memmap` rows | `loadNpy`, `saveNpy`, `openNpy(path).rows` |
 | `nn.Linear`, `Embedding`, `LayerNorm`, `Dropout`, `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `AdaptiveAvgPool2d(1)`, `Flatten`, `MultiheadAttention`, `ReLU`, `Tanh`, `GELU(approximate="tanh")`, `Sigmoid`, `Sequential` | `ml.Linear`, `Embedding`, `LayerNorm`, `Dropout`, `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool`, `Flatten`, `MultiHeadAttention`, `ReLU`, `Tanh`, `GELU`, `Sigmoid`, `Sequential` |
+| `nn.LeakyReLU`, `PReLU`, `ELU`, `SELU`, `CELU`, `ReLU6`, `Hardtanh`, `Hardswish`, `Hardsigmoid`, `Mish`, `Softplus`, `Softsign`, `Tanhshrink`, `LogSigmoid`, `Softmax(dim)`, `LogSoftmax(dim)`, `Softmin(dim)`, `GLU(dim)`; `F.leaky_relu`, `F.log_softmax`, `F.glu`... | `ml.LeakyReLU`, `PReLU`, ... under the same names and arguments (`negative_slope` is `negativeSlope`); `ml.leakyRelu`, `logSoftmax`, `glu`...; a SwiGLU or GeGLU written with `chunk(2)` is `SwiGLU(dim)`, `GeGLU(dim)` |
 | `F.mse_loss`, `F.cross_entropy`, `F.binary_cross_entropy_with_logits` | `ml.mse`, `crossEntropy`, `binaryCrossEntropy` |
 | `optim.SGD(momentum)`, `Adam`, `AdamW`, `clip_grad_norm_`, `CosineAnnealingLR` with warm-up | `ml.SGD`, `Adam`, `Adam(weightDecay = ...)`, `clipGradients`, `cosineRate` |
 | `loss.backward()`, `opt.step()`, `opt.zero_grad()` | `model.backward(loss.grad)`, `opt.step()` (which clears the gradients) |

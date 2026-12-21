@@ -1,0 +1,616 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The activations of `torch.nn` (14.10), under PyTorch's names, arguments
+// and defaults: element by element (`LeakyReLU`, `PReLU`, `ELU`, `SELU`,
+// `CELU`, `ReLU6`, `Hardtanh`, `Hardswish`, `Hardsigmoid`, `Mish`,
+// `Softplus`, `Softsign`, `Tanhshrink`, `LogSigmoid`), along an axis
+// (`Softmax`, `LogSoftmax`, `Softmin`) and gated (`GLU`, `SwiGLU`,
+// `GeGLU`). Each layer has its backward pass; the functions of the same
+// names (`leakyRelu`, `elu`...) give the forward value alone. Gradients
+// at a kink take PyTorch's side: the slope for positive inputs only.
+
+import tensor.{Tensor, zeros, full, ones}
+
+// --- Element by element ---
+
+// A layer computing `f` of each element, with `slope(x, y)` the
+// derivative at input `x` whose value is `y`.
+fun pointwiseBack(grad: Tensor<f32>, x: Tensor<f32>, slope: (f32) -> f32): Tensor<f32> =
+    grad.zip(x, { g, v -> g * slope(v) })
+
+// `x` where positive, `negativeSlope * x` elsewhere.
+pub fun leakyRelu(x: Tensor<f32>, negativeSlope: f32 = f32(0.01)): Tensor<f32> =
+    x.map({ v -> if v > f32(0) { v } else { v * negativeSlope } })
+
+pub class LeakyReLU(pub negativeSlope: f32 = f32(0.01)) : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return leakyRelu(x, negativeSlope)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = back(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (leakyRelu(x, negativeSlope), { g -> back(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    fun back(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let s = negativeSlope
+        return pointwiseBack(grad, x, { v -> if v > f32(0) { f32(1) } else { s } })
+    }
+}
+
+// `x` where positive, `weight * x` elsewhere, with a learned `weight`:
+// one for every channel (axis 1, or 0 for a vector) when `numParameters`
+// is the number of channels, else one for all.
+pub class PReLU(numParameters: Int = 1, init: f32 = f32(0.25)) : Layer {
+    pub let weight: Parameter = Parameter(full([numParameters], init))
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return valueAt(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = back(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (valueAt(x), { g -> back(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = [("weight", weight)]
+
+    // The weight with the shape that broadcasts it over `x`'s channels.
+    fun spread(x: Tensor<f32>): Tensor<f32> {
+        let n = weight.value.count
+        if n == 1 {
+            return weight.value.reshaped([])
+        }
+        let axis = if x.rank >= 2 { 1 } else { 0 }
+        if x.shape[axis] != n {
+            fail("PReLU has ${n} parameters and the input ${x.shape[axis]} channels: ${x.shape}")
+        }
+        var shape: List<Int> = []
+        for i in 0..<x.rank {
+            shape.add(if i == axis { n } else { 1 })
+        }
+        return weight.value.reshaped(shape)
+    }
+
+    fun valueAt(x: Tensor<f32>): Tensor<f32> {
+        let negative = x.atMost(f32(0))
+        return x - negative + negative * spread(x)
+    }
+
+    fun back(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let positive = x.step()
+        let negative = x.atMost(f32(0))
+        var dw = grad * negative
+        let n = weight.value.count
+        if n == 1 {
+            dw = dw.sum().reshaped([1])
+        } else {
+            let axis = if x.rank >= 2 { 1 } else { 0 }
+            var i = x.rank - 1
+            while i >= 0 {
+                if i != axis {
+                    dw = dw.sum(i)
+                }
+                i -= 1
+            }
+        }
+        weight.accumulate(dw)
+        return grad * positive + grad * (f32(1) - positive) * spread(x)
+    }
+}
+
+// `x` where positive, `alpha (exp(x) - 1)` elsewhere.
+pub fun elu(x: Tensor<f32>, alpha: f32 = f32(1)): Tensor<f32> =
+    x.map({ v -> if v > f32(0) { v } else { alpha * v.expm1() } })
+
+pub class ELU(pub alpha: f32 = f32(1)) : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return elu(x, alpha)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = back(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (elu(x, alpha), { g -> back(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    fun back(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let a = alpha
+        return pointwiseBack(grad, x, { v -> if v > f32(0) { f32(1) } else { a * v.exp() } })
+    }
+}
+
+const SELU_ALPHA: f32 = 1.6732632423543772
+const SELU_SCALE: f32 = 1.0507009873554805
+
+// `scale * elu(x, alpha)` with the constants that keep activations
+// normalized (Klambauer et al.).
+pub fun selu(x: Tensor<f32>): Tensor<f32> =
+    x.map({ v -> SELU_SCALE * (if v > f32(0) { v } else { SELU_ALPHA * v.expm1() }) })
+
+pub class SELU() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return selu(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = seluBack(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (selu(x), { g -> seluBack(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+fun seluBack(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> =
+    pointwiseBack(
+        grad,
+        x,
+        { v -> SELU_SCALE * (if v > f32(0) { f32(1) } else { SELU_ALPHA * v.exp() }) },
+    )
+
+// `x` where positive, `alpha (exp(x / alpha) - 1)` elsewhere.
+pub fun celu(x: Tensor<f32>, alpha: f32 = f32(1)): Tensor<f32> =
+    x.map({ v -> if v > f32(0) { v } else { alpha * (v / alpha).expm1() } })
+
+pub class CELU(pub alpha: f32 = f32(1)) : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return celu(x, alpha)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = back(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (celu(x, alpha), { g -> back(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    fun back(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let a = alpha
+        return pointwiseBack(grad, x, { v -> if v > f32(0) { f32(1) } else { (v / a).exp() } })
+    }
+}
+
+// `x` clamped to `minVal..maxVal`.
+pub fun hardtanh(x: Tensor<f32>, minVal: f32 = f32(-1), maxVal: f32 = f32(1)): Tensor<f32> =
+    x.map({ v -> clamp(v, minVal, maxVal) })
+
+pub class Hardtanh(pub minVal: f32 = f32(-1), pub maxVal: f32 = f32(1)) : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return hardtanh(x, minVal, maxVal)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = clampBack(grad, input, minVal, maxVal)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let (low, high) = (minVal, maxVal)
+        return (hardtanh(x, low, high), { g -> clampBack(g, x, low, high) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+fun clampBack(grad: Tensor<f32>, x: Tensor<f32>, low: f32, high: f32): Tensor<f32> =
+    pointwiseBack(grad, x, { v -> if v > low and v < high { f32(1) } else { f32(0) } })
+
+// `x` clamped to `0..6`.
+pub fun relu6(x: Tensor<f32>): Tensor<f32> = hardtanh(x, f32(0), f32(6))
+
+pub class ReLU6() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return relu6(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = clampBack(grad, input, f32(0), f32(6))
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (relu6(x), { g -> clampBack(g, x, f32(0), f32(6)) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `relu6(x + 3) / 6`.
+pub fun hardsigmoid(x: Tensor<f32>): Tensor<f32> =
+    x.map({ v -> clamp(v + f32(3), f32(0), f32(6)) / f32(6) })
+
+pub class Hardsigmoid() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return hardsigmoid(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = hardsigmoidBack(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (hardsigmoid(x), { g -> hardsigmoidBack(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+fun hardsigmoidBack(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> =
+    pointwiseBack(
+        grad,
+        x,
+        { v -> if v > f32(-3) and v < f32(3) { f32(1) / f32(6) } else { f32(0) } },
+    )
+
+// `x * relu6(x + 3) / 6`.
+pub fun hardswish(x: Tensor<f32>): Tensor<f32> =
+    x.map({ v -> v * clamp(v + f32(3), f32(0), f32(6)) / f32(6) })
+
+pub class Hardswish() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return hardswish(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = hardswishBack(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (hardswish(x), { g -> hardswishBack(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+fun hardswishBack(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> = pointwiseBack(grad, x, { v ->
+    match {
+        v < f32(-3) -> f32(0)
+        v > f32(3)  -> f32(1)
+        else        -> (v * f32(2) + f32(3)) / f32(6)
+    }
+})
+
+// `log(1 + exp(beta x)) / beta`, and `x` itself where `beta x` passes
+// `threshold`, as PyTorch computes it.
+pub fun softplus(x: Tensor<f32>, beta: f32 = f32(1), threshold: f32 = f32(20)): Tensor<f32> =
+    x.map({ v -> softplusOf(v, beta, threshold) })
+
+fun softplusOf(v: f32, beta: f32, threshold: f32): f32 {
+    let z = v * beta
+    if z > threshold {
+        return v
+    }
+    // `log1p(exp(z))` without overflow: `max(z, 0) + log1p(exp(-|z|))`.
+    let a = if z < f32(0) { -z } else { z }
+    return (max(z, f32(0)) + (-a).exp().log1p()) / beta
+}
+
+// The logistic function of one number.
+fun logisticOf(v: f32): f32 = f32(0.5) + f32(0.5) * (v * f32(0.5)).tanh()
+
+pub class Softplus(pub beta: f32 = f32(1), pub threshold: f32 = f32(20)) : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return softplus(x, beta, threshold)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = back(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (softplus(x, beta, threshold), { g -> back(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+
+    fun back(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
+        let (b, t) = (beta, threshold)
+        return pointwiseBack(grad, x, { v -> if v * b > t { f32(1) } else { logisticOf(v * b) } })
+    }
+}
+
+// `x * tanh(softplus(x))`.
+pub fun mish(x: Tensor<f32>): Tensor<f32> =
+    x.map({ v -> v * softplusOf(v, f32(1), f32(20)).tanh() })
+
+pub class Mish() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return mish(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = mishBack(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (mish(x), { g -> mishBack(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+fun mishBack(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> = pointwiseBack(grad, x, { v ->
+    let t = softplusOf(v, f32(1), f32(20)).tanh()
+    t + v * logisticOf(v) * (f32(1) - t * t)
+})
+
+// `x / (1 + |x|)`.
+pub fun softsign(x: Tensor<f32>): Tensor<f32> =
+    x.map({ v -> v / (f32(1) + (if v < f32(0) { -v } else { v })) })
+
+pub class Softsign() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return softsign(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = softsignBack(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (softsign(x), { g -> softsignBack(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+fun softsignBack(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> = pointwiseBack(grad, x, { v ->
+    let d = f32(1) + (if v < f32(0) { -v } else { v })
+    f32(1) / (d * d)
+})
+
+// `x - tanh(x)`.
+pub fun tanhshrink(x: Tensor<f32>): Tensor<f32> = x.map({ v -> v - v.tanh() })
+
+pub class Tanhshrink() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return tanhshrink(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = tanhshrinkBack(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (tanhshrink(x), { g -> tanhshrinkBack(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+fun tanhshrinkBack(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> = pointwiseBack(grad, x, { v ->
+    let t = v.tanh()
+    t * t
+})
+
+// `log(sigmoid(x))`, as `min(x, 0) - log(1 + exp(-|x|))`.
+pub fun logSigmoid(x: Tensor<f32>): Tensor<f32> = x.map({ v ->
+    let a = if v < f32(0) { -v } else { v }
+    min(v, f32(0)) - (-a).exp().log1p()
+})
+
+pub class LogSigmoid() : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return logSigmoid(x)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = logSigmoidBack(grad, input)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) =
+        (logSigmoid(x), { g -> logSigmoidBack(g, x) })
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+fun logSigmoidBack(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> =
+    pointwiseBack(grad, x, { v -> logisticOf(-v) })
+
+// --- Along an axis ---
+
+// `softmax` of `y`'s adjoint `grad` along `dim`: `y (grad - sum(grad y))`.
+fun softmaxBack(grad: Tensor<f32>, y: Tensor<f32>, dim: Int): Tensor<f32> =
+    y * (grad - (grad * y).sum(dim, keep = true))
+
+// `exp(x) / sum(exp(x))` along `dim`.
+pub class Softmax(pub dim: Int = -1) : Layer {
+    var output: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        output = x.softmax(dim)
+        return output
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = softmaxBack(grad, output, dim)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let (y, d) = (x.softmax(dim), dim)
+        return (y, { g -> softmaxBack(g, y, d) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `softmax(-x)` along `dim`.
+pub fun softmin(x: Tensor<f32>, dim: Int = -1): Tensor<f32> = (-x).softmax(dim)
+
+pub class Softmin(pub dim: Int = -1) : Layer {
+    var output: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        output = softmin(x, dim)
+        return output
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = -softmaxBack(grad, output, dim)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let (y, d) = (softmin(x, dim), dim)
+        return (y, { g -> -softmaxBack(g, y, d) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `x - log(sum(exp(x)))` along `dim`, after subtracting the largest
+// element, so it is exact where `softmax(x).log()` would give `-inf`.
+pub fun logSoftmax(x: Tensor<f32>, dim: Int = -1): Tensor<f32> {
+    let shifted = x - x.max(dim, keep = true)
+    return shifted - shifted.exp().sum(dim, keep = true).log()
+}
+
+fun logSoftmaxBack(grad: Tensor<f32>, y: Tensor<f32>, dim: Int): Tensor<f32> =
+    grad - y.exp() * grad.sum(dim, keep = true)
+
+pub class LogSoftmax(pub dim: Int = -1) : Layer {
+    var output: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        output = logSoftmax(x, dim)
+        return output
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = logSoftmaxBack(grad, output, dim)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let (y, d) = (logSoftmax(x, dim), dim)
+        return (y, { g -> logSoftmaxBack(g, y, d) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// --- Gated ---
+
+// What multiplies the first half of the input in a gated unit.
+pub enum Gate {
+    // `sigmoid(b)`: `GLU`.
+    Sigmoid
+    // `silu(b)`: `SwiGLU`.
+    Silu
+    // Exact `gelu(b)`: `GeGLU`.
+    Gelu
+}
+
+// The input split in halves `a` and `b` along `dim`, and `a * gate(b)`.
+pub fun gated(x: Tensor<f32>, gate: Gate, dim: Int = -1): Tensor<f32> {
+    let (a, b) = halves(x, dim)
+    return a * gateOf(b, gate)
+}
+
+// `a * sigmoid(b)` for the halves `a` and `b` of `x` along `dim`.
+pub fun glu(x: Tensor<f32>, dim: Int = -1): Tensor<f32> = gated(x, Gate.Sigmoid, dim)
+
+fun halves(x: Tensor<f32>, dim: Int): (Tensor<f32>, Tensor<f32>) {
+    let axis = if dim < 0 { dim + x.rank } else { dim }
+    let n = x.shape[axis]
+    if n % 2 != 0 {
+        fail("a gated unit halves its input along ${dim}, which has ${n} elements: ${x.shape}")
+    }
+    return (x.slice(axis, 0, n / 2), x.slice(axis, n / 2, n))
+}
+
+fun gateOf(b: Tensor<f32>, gate: Gate): Tensor<f32> = match gate {
+    Sigmoid -> b.map(logisticOf)
+    Silu    -> b.map({ v -> v * logisticOf(v) })
+    Gelu    -> b.geluExact()
+}
+
+// The slope of the gate at `b`.
+fun gateSlope(b: Tensor<f32>, gate: Gate): Tensor<f32> = match gate {
+    Sigmoid -> b.map({ v ->
+        let s = logisticOf(v)
+        s * (f32(1) - s)
+    })
+    Silu    -> b.map({ v ->
+        let s = logisticOf(v)
+        s * (f32(1) + v * (f32(1) - s))
+    })
+    Gelu    -> ones<f32>(b.shape).geluExactBackward(b)
+}
+
+fun gatedBack(grad: Tensor<f32>, x: Tensor<f32>, gate: Gate, dim: Int): Tensor<f32> {
+    let (a, b) = halves(x, dim)
+    let axis = if dim < 0 { dim + x.rank } else { dim }
+    let da = grad * gateOf(b, gate)
+    let db = grad * a * gateSlope(b, gate)
+    return da.concatenated(db, axis)
+}
+
+// `nn.GLU(dim)`: the halves `a` and `b` of the input along `dim`, and
+// `a * sigmoid(b)`.
+pub class GLU(pub dim: Int = -1) : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return gated(x, Gate.Sigmoid, dim)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = gatedBack(grad, input, Gate.Sigmoid, dim)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let d = dim
+        return (gated(x, Gate.Sigmoid, d), { g -> gatedBack(g, x, Gate.Sigmoid, d) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `a * silu(b)` for the halves of the input along `dim`: the gate of
+// LLaMA's feed-forward layers.
+pub class SwiGLU(pub dim: Int = -1) : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return gated(x, Gate.Silu, dim)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = gatedBack(grad, input, Gate.Silu, dim)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let d = dim
+        return (gated(x, Gate.Silu, d), { g -> gatedBack(g, x, Gate.Silu, d) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
+
+// `a * gelu(b)` (exact GELU) for the halves of the input along `dim`.
+pub class GeGLU(pub dim: Int = -1) : Layer {
+    var input: Tensor<f32> = zeros([0])
+
+    pub fun forward(x: Tensor<f32>): Tensor<f32> {
+        input = x
+        return gated(x, Gate.Gelu, dim)
+    }
+
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = gatedBack(grad, input, Gate.Gelu, dim)
+
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let d = dim
+        return (gated(x, Gate.Gelu, d), { g -> gatedBack(g, x, Gate.Gelu, d) })
+    }
+
+    pub fun named(): List<(String, Parameter)> = []
+}
