@@ -4,7 +4,7 @@
 // The GPU renderers' shared front end (30.3): a display list turned into
 // what any GPU draws, the same for Vulkan, Metal and WebGPU, and the small
 // interface a back end implements (`GpuBackend`). Each operation becomes
-// two triangles over the pixels it may touch, with what the fragment
+// one instance of a quad over the pixels it may touch, with what the fragment
 // shader needs to find each pixel's coverage, by the reference
 // rasterizer's rules: boxes on whole pixels with their edges rounded to
 // the nearest one; shapes (rounded rectangles, outlines, shadows,
@@ -14,16 +14,17 @@
 // into one texture and scaled in its integer arithmetic; clips as scissor
 // boxes on whole pixels, nested by intersection.
 //
-// A vertex is 14 32-bit floats: position (2), colour (4), shape box (4),
-// shape parameters (4). The second shape parameter is the kind: 0 a box
+// An instance is 16 32-bit floats, as Metal's (`ui/metal`): its pixel box
+// (x0, y0, x1, y1), colour (4), shape box (4), shape parameters (4); a
+// back end draws it as two triangles (six vertices made from the box). The second shape parameter is the kind: 0 a box
 // (covered), 3 a shape whose lines start at the first parameter (count in
 // the third), 4 a glyph (box = its pixel origin and atlas slot), 5 a
 // picture (box = its pixels; parameters = place in the texture as
 // y * 4096 + x, 5, its width, its height). `ui/vulkan/shaders/ui.frag`
 // is the reference shader.
 
-/// The floats of one vertex.
-pub const GPU_VERTEX_FLOATS: Int = 14
+/// The floats of one instance.
+pub const GPU_INSTANCE_FLOATS: Int = 16
 /// The side of the pictures' texture, and of the glyph atlas.
 pub const GPU_PICTURES_SIDE: Int = 2048
 pub const GPU_ATLAS_SIDE: Int = 1024
@@ -38,8 +39,8 @@ pub value GpuClip(pub x0: Int, pub y0: Int, pub x1: Int, pub y1: Int) {
     pub get isEmpty: Bool = x1 <= x0 or y1 <= y0
 }
 
-/// A run of triangles drawn with one scissor box: `count` vertices from
-/// vertex `first`.
+/// A run of instances drawn with one scissor box: `count` instances from
+/// instance `first`.
 pub class GpuBatch(pub first: Int, pub var count: Int, pub clip: GpuClip) {}
 
 /// Why a GPU back end could not draw.
@@ -56,7 +57,8 @@ pub class GpuFrame {
     pub var width: Int = 0
     pub var height: Int = 0
     pub var scale: f64 = 1
-    pub var verts: List<f32> = []
+    /// The instances, `GPU_INSTANCE_FLOATS` floats each.
+    pub var instances: List<f32> = []
     pub var lines: List<f32> = []
     pub var batches: List<GpuBatch> = []
     /// The frame's pictures, and where each goes in their texture
@@ -171,7 +173,7 @@ pub class GpuFrame {
         self.width = width
         self.height = height
         self.scale = scale
-        verts = []
+        instances = []
         lines = []
         pictures = []
         pictureAt = []
@@ -199,8 +201,15 @@ pub class GpuFrame {
             match op {
                 Fill(r, c)                   -> self.fill(r, c)
                 Stroke(r, c, w)              -> self.stroke(r, c, w)
-                Round(_, _, c)               -> self.shape(op, c)
-                RoundStroke(_, _, c, _)      -> self.shape(op, c)
+                Round(r, radius, c)          -> self.round(r, radius, 0, c)
+                RoundStroke(r, radius, c, w) -> {
+                    // An outline wider than half the box: its lines.
+                    if 2 * w >= min(r.w, r.h) {
+                        self.shape(op, c)
+                    } else {
+                        self.round(r, radius, w, c)
+                    }
+                }
                 Polygon(_, c)                -> self.shape(op, c)
                 Icon(_, _, c)                -> self.shape(op, c)
                 Shadow(r, radius, blur, c)   -> self.shadow(r, radius, blur, c)
@@ -227,7 +236,7 @@ pub class GpuFrame {
     fun window(): GpuClip = if clips.isEmpty then full else clips[clips.count - 1]
 
     fun newBatch() {
-        batches.add(GpuBatch(verts.count / GPU_VERTEX_FLOATS, 0, self.window()))
+        batches.add(GpuBatch(instances.count / GPU_INSTANCE_FLOATS, 0, self.window()))
     }
 
     fun clip(r: Rect) {
@@ -235,26 +244,23 @@ pub class GpuFrame {
         self.newBatch()
     }
 
-    // Two triangles over (x0, y0)-(x1, y1), each vertex with the shape.
+    // One instance over (x0, y0)-(x1, y1).
     fun quad(x0: f32, y0: f32, x1: f32, y1: f32, c: Color, shape: List<f32>) {
         if x1 <= x0 or y1 <= y0 {
             return
         }
-        let corners = [x0, y0, x1, y0, x1, y1, x0, y0, x1, y1, x0, y1]
-        let col = [f32(Int(c.r)) / 255, f32(Int(c.g)) / 255, f32(Int(c.b)) / 255, f32(Int(c.a)) / 255]
-        var k = 0
-        while k < 12 {
-            verts.add(corners[k])
-            verts.add(corners[k + 1])
-            for v in col {
-                verts.add(v)
-            }
-            for v in shape {
-                verts.add(v)
-            }
-            k += 2
+        instances.add(x0)
+        instances.add(y0)
+        instances.add(x1)
+        instances.add(y1)
+        instances.add(f32(Int(c.r)) / 255)
+        instances.add(f32(Int(c.g)) / 255)
+        instances.add(f32(Int(c.b)) / 255)
+        instances.add(f32(Int(c.a)) / 255)
+        for v in shape {
+            instances.add(v)
         }
-        batches[batches.count - 1].count += 6
+        batches[batches.count - 1].count += 1
     }
 
     fun box(x0: Int, y0: Int, x1: Int, y1: Int, c: Color) {
@@ -354,19 +360,40 @@ pub class GpuFrame {
         )
     }
 
-    // The reference rasterizer's shadow: rounded rectangles growing
-    // outward, each fainter.
+    // A rounded rectangle, filled or (`width` > 0) its outline, by its
+    // distance formula: one instance over the pixels it reaches.
+    fun round(r: Rect, radius: f32, width: f32, c: Color) {
+        let x = self.px(r.x)
+        let y = self.px(r.y)
+        let w = self.px(r.w)
+        let h = self.px(r.h)
+        if w <= 0 or h <= 0 {
+            return
+        }
+        self.quad(
+            max(0, x.floor()), max(0, y.floor()), (x + w).ceil(), (y + h).ceil(), c,
+            [x, y, w, h, self.px(radius), 6, self.px(width), 0],
+        )
+    }
+
+    // The reference rasterizer's shadow: `steps` rounded rectangles
+    // growing outward, each fainter, in one instance over the largest.
     fun shadow(r: Rect, radius: f32, blur: f32, c: Color) {
         let steps = max(1, min(8, Int((f64(self.px(blur)) / 2).ceil())))
         let each = Int(c.a) / steps
-        if each == 0 {
+        if each == 0 or r.w <= 0 or r.h <= 0 {
             return
         }
-        for i in 0..<steps {
-            let grow = f32(steps - i) * blur / f32(steps)
-            let color = Color(c.r, c.g, c.b, u8(each))
-            self.shape(Op.Round(Rect(r.x - grow / 2, r.y - grow / 4, r.w + grow, r.h + grow), radius + grow / 2, color), color)
-        }
+        let x = self.px(r.x)
+        let y = self.px(r.y)
+        let w = self.px(r.w)
+        let h = self.px(r.h)
+        let g = self.px(blur)
+        self.quad(
+            max(0, (x - g / 2).floor()), max(0, (y - g / 4).floor()), (x + w + g / 2).ceil(), (y + h + g * 3 / 4).ceil(),
+            Color(c.r, c.g, c.b, u8(each)),
+            [x, y, w, h, self.px(radius), 7, g, f32(steps)],
+        )
     }
 }
 

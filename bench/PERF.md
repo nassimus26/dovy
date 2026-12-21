@@ -569,6 +569,54 @@ own per frame, checking the fence), within this machine's swings on most
 rows; to be watched in the next steps. The shell's test now
 checks one submission per frame through the swapchain. Kept.
 
+## 2026-12-21: Dovy-UI on the GPU: one instance a quad, rounded rectangles and shadows from their box
+
+Two changes to what the GPU front end (`ui/core` `GpuFrame`) hands the
+back end. Every quad is now one instance of 16 floats (its pixel box,
+colour, shape box and parameters, as Metal's) instead of six vertices of
+14: the vertex shader makes the corners. And rounded rectangles, their
+outlines and shadows are no longer the reference rasterizer's lines
+uploaded per shape (made on the CPU every frame, and summed by every
+pixel of the shape's box): an instance carries the box and radius, and
+the fragment shader finds the coverage, from the pixel's overlap with the
+box along straight edges, and only for the pixels reaching into a corner
+from the reference rasterizer's own curves, cut into the same lines
+(`roundCover` in `ui.frag`). A shadow's layers are one instance, blended
+in one. Pure distance formulas were tried first: the reference rasterizer
+cuts each quarter circle into lines within a fifth of a pixel, so an exact
+circle differed from it by up to 58 levels at small radii; made from the
+same lines, rounded rectangles and outlines stay within one level of the
+reference rasterizer (most are exact) and shadows within two (their layers
+blended in one, not rounded one by one).
+
+`ui/bench` (frame time, median / thread CPU / process CPU, ms; KiB copied
+up a frame; before is the build of the entry below):
+
+| Screen | Size | Way | Before | After | KiB up, before / after |
+|---|---|---|---|---|---|
+| list | 1080p | gpu | 4.24 / 3.61 / 14.59 | 2.89 / 2.86 / 10.82 | 863 / 161 |
+| list | 1080p | gpu at 60 Hz | 4.15 / 3.83 / 3.83 | 2.78 / 2.91 / 2.9 | 889 / 166 |
+| form | 1080p | gpu | 0.51 / 0.25 / 2.66 | 0.42 / 0.3 / 2.73 | 20 / 3.7 |
+| dashboard | 1080p | gpu | 47.07 / 3.32 / 183.75 | 19.51 / 4.05 / 73.03 | 4295 / 4214 |
+| dashboard | 1080p | gpu at 60 Hz | 51.37 / 3.49 / 200.69 | 21.03 / 3.94 / 73.96 | 4346 / 4265 |
+| list | 4K | gpu | 11.33 / 3.9 / 41.3 | 10.24 / 3.01 / 37.15 | 868 / 161 |
+| list | 4K | gpu at 60 Hz | 3.56 / 3.58 / 4.62 | 3.01 / 3 / 3 | 895 / 166 |
+| form | 4K | gpu | 1.44 / 0.25 / 9.79 | 1.08 / 0.3 / 8.54 | 21 / 3.7 |
+| dashboard | 4K | gpu | 301.51 / 3.05 / 1174.01 | 72.63 / 3.21 / 287.46 | 4317 / 4214 |
+| dashboard | 4K | gpu at 60 Hz | 304.42 / 3.24 / 1207.45 | 71.64 / 3.67 / 294.17 | 4317 / 4214 |
+
+The bytes copied up fall to a fifth (the dashboard's are its pictures,
+copied every frame: for step 6), the dashboard, all cards and shadows,
+costs the GPU a quarter of what it did (72.6 ms a frame at 4K on lavapipe
+against 301.5, and 2,035 for the reference rasterizer), and the list's
+frame costs the interface thread 2.9 ms instead of 3.6 to 3.8. The
+dashboard's interface thread is 0.4 to 0.7 ms higher, within this
+machine's swings on that row in earlier runs. Tests: `uivulkan` 7 (the
+shapes test now with outlines, square corners and a small radius, shadows
+on their own to two levels), `ui/core` 202, the Linux shell 22 on the four
+display setups with `--features uivulkan`, `validate.sh` with no message.
+Kept.
+
 ## 2026-12-21: Dovy-UI on the GPU: only what changed is drawn again
 
 With its window, the GPU front end (`ui/core` `GpuFrame`) now compares the

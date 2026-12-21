@@ -11,7 +11,7 @@ class Recorder(pub var calls: List<String> = [], pub var uploads: Int = 0) : Gpu
         return Ok(())
     }
     fun upload(frame: GpuFrame): Result<Unit, GpuError> {
-        calls.add("upload ${frame.verts.count / GPU_VERTEX_FLOATS}")
+        calls.add("upload ${frame.instances.count / GPU_INSTANCE_FLOATS}")
         if frame.atlasChanged {
             uploads += 1
             frame.atlasUploaded()
@@ -51,9 +51,9 @@ test "a back end is called to begin, upload, draw the batches and present, in th
     assert(r.calls[2] == "draw 3")
     assert(r.calls[3] == "present")
     // Boxes on whole pixels at density 2, the clip's batch on its pixels.
-    assert(f.verts[0] == 0 and f.verts[1] == 0)
+    assert(f.instances[0] == 0 and f.instances[1] == 0)
     assert(f.batches[1].clip == GpuClip(20, 20, 80, 60))
-    assert(f.batches[1].count == 6)
+    assert(f.batches[1].count == 1)
     assert(f.batches[2].clip == GpuClip(0, 0, 200, 100))
     // The atlas is uploaded when glyphs come into it, not again after.
     assert(r.uploads == 1)
@@ -93,11 +93,11 @@ test "with its window, a frame draws again only the box that changed, and nothin
     let a = [Op.Fill(Rect(0, 0, 400, 300), white), Op.Fill(Rect(10, 10, 20, 20), red), Op.Fill(Rect(300, 200, 40, 40), red)]
     f.build(a, 800, 600, 2, win)
     assert(f.damage == null)
-    let whole = f.verts.count
+    let whole = f.instances.count
     // The same list again: kept, nothing to draw.
     f.build(a, 800, 600, 2, win)
     assert(f.kept)
-    assert(f.verts.isEmpty)
+    assert(f.instances.isEmpty)
     // One box moves: the damage is around where it was and is, in pixels
     // with a pixel of margin, and the other box is left out.
     let b = [Op.Fill(Rect(0, 0, 400, 300), white), Op.Fill(Rect(12, 10, 20, 20), red), Op.Fill(Rect(300, 200, 40, 40), red)]
@@ -105,7 +105,7 @@ test "with its window, a frame draws again only the box that changed, and nothin
     assert(not f.kept)
     let d = f.damage ?? fail("expected damage")
     assert(d == GpuClip(17, 17, 67, 63))
-    assert(f.verts.count < whole)
+    assert(f.instances.count < whole)
     for batch in f.batches {
         assert(batch.clip.x0 >= d.x0 and batch.clip.x1 <= d.x1 and batch.clip.y0 >= d.y0 and batch.clip.y1 <= d.y1)
     }
