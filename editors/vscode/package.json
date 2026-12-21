@@ -109,6 +109,11 @@
         "command": "dovy.showOriginalSource",
         "title": "Show Original Source",
         "category": "Dovy"
+      },
+      {
+        "command": "dovy.showPreviews",
+        "title": "Show UI Previews",
+        "category": "Dovy"
       }
     ],
     "menus": {
@@ -128,7 +133,8 @@
         { "command": "dovy.runFile", "when": "editorLangId == dovy" },
         { "command": "dovy.debugFile", "when": "editorLangId == dovy" },
         { "command": "dovy.showGeneratedCode", "when": "editorLangId == dovy" },
-        { "command": "dovy.showOriginalSource", "when": "editorLangId == dovy" }
+        { "command": "dovy.showOriginalSource", "when": "editorLangId == dovy" },
+        { "command": "dovy.showPreviews", "when": "editorLangId == dovy" }
       ]
     },
     "breakpoints": [

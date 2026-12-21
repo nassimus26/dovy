@@ -13,6 +13,7 @@ import {
   ServerOptions,
   TransportKind,
 } from "vscode-languageclient/node";
+import { DovyPreviews, PreviewImage } from "./previews";
 import { DovyTests, TestSummary } from "./testing";
 
 let client: LanguageClient | undefined;
@@ -26,6 +27,8 @@ export interface DovyApi {
   serverError(): string | undefined;
   /** Runs every test in the workspace through the Test Explorer. */
   runTests(): Promise<TestSummary>;
+  /** Shows the `@Preview` functions of the active file's project. */
+  showPreviews(uri?: vscode.Uri): Promise<PreviewImage[]>;
 }
 
 let lastError: string | undefined;
@@ -56,6 +59,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
 
   const tests = new DovyTests(dovyPath, extraEnv);
   context.subscriptions.push(tests);
+  const previews = new DovyPreviews(dovyPath, extraEnv, output);
+  context.subscriptions.push(
+    previews,
+    vscode.commands.registerCommand("dovy.showPreviews", (uri?: vscode.Uri) => previews.show(uri)),
+  );
   void tests.discover();
 
   await startServer(context);
@@ -63,6 +71,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DovyAp
     serverRunning: () => client?.isRunning() ?? false,
     serverError: () => lastError,
     runTests: () => tests.runAll(),
+    showPreviews: (uri?: vscode.Uri) => previews.show(uri),
   };
 }
 

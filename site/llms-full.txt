@@ -4017,7 +4017,7 @@ urls.parMap { url ->
 ```
 
 - A `shared class` may be used from any number of fibers.
-- Its fields must be of shareable types.
+- Its fields must be of shareable types. A field may have a type parameter's type: an instance is then shareable only when its fields are with the types it is given. `Store<Int>` may be read from any fiber, while `Store<Node>` of a plain `Node` hands that `Node` to every fiber, so it can be used in the fiber that made it but not kept in a `lazy let`, captured by a task or sent on a channel (`errors/shared_generic.dovy`). The prelude's own shared classes, such as `ContextKey`, keep a plain value to the fiber that gave it and hold any type.
 - Immutable fields are read without locking.
 - A method or property that reads or writes a `var` field holds the object's lock for the duration of the call. The lock is re-entrant. A fiber waiting for it parks; it does not block an OS thread.
 - A `shared class` with no `var` fields needs no lock at all and is the cheapest way to share read-only data.
@@ -5177,7 +5177,7 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
 | `term` | Colours, tables, progress bars, prompts, terminal size |
-| `validation` | Constraints and `ValidationErrors`; [chapter 24](https://dovy.cc/spec/24-conveniences.md#241-validation) |
+| `validation` | Constraints, `Constraint<T>` for your own, `Check<T>` for rules that need a database or a service, groups and `ValidationErrors` with codes and translated messages; [chapter 24](https://dovy.cc/spec/24-conveniences.md#241-validation) |
 | `config` | Typed configuration from files, environment and arguments; [chapter 24](https://dovy.cc/spec/24-conveniences.md#243-configuration) |
 | `web` | `@Controller` classes served through `http.Router`, typed HTTP clients; [chapter 24](https://dovy.cc/spec/24-conveniences.md#245-http-endpoints-and-clients) |
 | `inject` | `@Component`, `@Provides`, `wire`; [chapter 24](https://dovy.cc/spec/24-conveniences.md#244-dependency-injection) |

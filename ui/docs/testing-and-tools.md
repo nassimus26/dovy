@@ -68,11 +68,11 @@ What Dovy-UI takes from Flutter's test APIs (`WidgetTester`, finders, matchers, 
 
 ## Live reload
 
-A development build reloads changed component functions into the running application and keeps its state, through the compiler's per-function machine-code reuse.
+`dovy run --watch` builds the program again after each change and starts the new build in place of the old one. A Dovy-UI window keeps its state across that restart: each `state(...)` holding a number, a `Bool` or a `String` is saved under its identity (the path of call sites and keys of 30.2) after every change, and the new build takes the values back on its first frame, so adding a line or a component above a state does not move it. A state whose type changed starts again, and the window says which one, on standard error and in `window.resetOnReload`. `window.saveState()` and `window.restoreState(text)` do the same by hand, in tests for instance. The design's final form reloads only the changed functions into the running program, through the compiler's per-function machine-code reuse; until then the program restarts with its state.
 
 ## Previews
 
-A function marked `@Preview` renders in the IDE plugins at chosen size classes, themes, text sizes and locales, side by side.
+A function marked `@Preview` shows a component at a size, in a theme, under touch, at a text size or right to left: `@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)`. `dovy test --previews DIR` draws every preview of the project as a PNG file in `DIR`, with the reference rasterizer, and runs no other test. In VS Code, the command **Dovy: Show UI Previews** shows them side by side beside the editor and draws them again each time a Dovy file of the project is saved; the IntelliJ plugin comes next.
 
 ## Inspector
 

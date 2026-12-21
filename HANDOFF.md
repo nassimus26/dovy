@@ -1573,8 +1573,24 @@ that compares their dumps.
    system DejaVuSans.ttf). DejaVu's marks are drawn pre-raised, so
    anchor offsets are small; test positions by pixels, not sign of dy.
    Not done: right-aligning RTL text in fields, Indic reordering.
-   Next in the peer's order: live reload and IDE previews, then Wayland
-   drops (optional).
+   Live reload and previews (21 Dec): ui/core reload.dovy
+   (`Window.saveState`/`restoreState`, `keepForReload` after each frame
+   reads/writes the file in `DOVY_UI_STATE`; keys are
+   `scopeIdentity:slotIndex` or `:k<key>`; only Int/i64/i32/f64/f32/Bool/
+   String states, through closures set in `state<T>()` because `T.name`
+   and reflective calls don't work inside a generic class's methods).
+   `dovy run --watch` sets DOVY_UI_STATE to `<exe stem>.ui-state` beside
+   the build (watchrun.rs and compiler/src/run.dovy, emptied on round 1).
+   `dovy test --previews DIR` (Rust CLI only; dovyc has no such flag yet)
+   adds a generated `<previews>` test calling `ui.writePreviews(DIR)`
+   (no import inside package ui) and runs only it; test
+   crates/dovy_cli/tests/ui_previews.rs; ui/examples/tasks has two
+   @Preview functions. VS Code: editors/vscode/src/previews.ts, command
+   `dovy.showPreviews` (webview, redraw on save; tsc and esbuild pass,
+   the in-VS Code test was not extended since VS Code can't be fetched
+   here). Not done: reloading changed functions in place (the spec's
+   machine-code reuse), IntelliJ previews, inspector tree in the IDEs.
+   Next: Wayland drops (optional), IntelliJ previews.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
