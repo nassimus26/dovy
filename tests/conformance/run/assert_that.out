@@ -1,0 +1,22 @@
+expected the values to be equal field by field, but 2 fields differ:
+  customer.address.city: expected "Paris" but was "Lyon"
+  lines[0].price: expected 10 but was 12
+only lines: equal
+3 checks failed:
+1) expected: 2
+    but was: 1
+2) expected "abc" to start with "x"
+3) expected an empty list but was [1]
+[the count] expected 5 to be less than 3
+expected the values to be equal field by field, but 2 fields differ:
+  b: expected no such key but was 2
+  c: expected 3 but was no such key
+expected exactly: [1, 3, 2]
+ but was: [1, 2, 3]
+ first difference at index 1
+expected in any order: [1, 2, 4]
+ but was: [1, 2, 3]
+ missing: [4]
+ unexpected: [3]
+element 1, -2, does not satisfy the check: expected a positive number but was -2
+done

@@ -4,7 +4,8 @@
 // `test` blocks (chapter 19), as `dovy test` checks them (testing.rs and
 // `test_decl` of collect.rs): each block is the function `__test_K`,
 // returning `Result<Unit>` so that its body may use `?`, with `K`
-// counting the blocks in file order.
+// counting the blocks in file order. `bench` blocks (19.11) are numbered
+// and compiled the same way; `dovy bench` runs them.
 
 import syntax.{Tree, Kind}
 import types.{TraitRef, UNIT}
@@ -28,6 +29,8 @@ pub class TestDecl(pub file: Int, pub name: String, pub start: Int, pub end: Int
     pub var tags: List<String> = []
     // `test "name" for row in rows { ... }`.
     pub var table: Bool = false
+    // A `bench` block (19.11), which only `dovy bench` runs.
+    pub var bench: Bool = false
     pub var problems: List<Problem> = []
 }
 
@@ -47,7 +50,7 @@ pub fun testsIn(files: List<Tree>): List<TestDecl> {
     while file < files.count {
         let tree = files[file]
         for decl in tree.nodes(0) {
-            if tree.kinds[decl] == Kind.TEST_DECL {
+            if tree.kinds[decl] == Kind.TEST_DECL or tree.kinds[decl] == Kind.BENCH_DECL {
                 out.add(readTest(file, tree, decl))
             }
         }
@@ -60,7 +63,8 @@ pub fun testsIn(files: List<Tree>): List<TestDecl> {
 pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
     let lit = tree.child(decl, Kind.STRING_LIT)
     let name = if lit >= 0 then trimQuotes(tree.textOf(lit)) else ""
-    let kw = tree.token(decl, Kind.TEST_KW)
+    let bench = tree.kinds[decl] == Kind.BENCH_DECL
+    let kw = tree.token(decl, if bench then Kind.BENCH_KW else Kind.TEST_KW)
     let start = if kw >= 0 then tree.starts[kw] else tree.starts[decl]
     var end = if lit >= 0 then tree.ends[lit] else tree.ends[decl]
     if end < start {
@@ -68,6 +72,7 @@ pub fun readTest(file: Int, tree: Tree, decl: Int): TestDecl {
     }
     let t = TestDecl(file, name, start, end)
     t.table = tree.token(decl, Kind.FOR_KW) >= 0
+    t.bench = bench
     for a in tree.nodes(decl) {
         if tree.kinds[a] != Kind.ANNOTATION {
             continue

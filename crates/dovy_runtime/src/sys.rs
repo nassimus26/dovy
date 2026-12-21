@@ -1611,3 +1611,208 @@ mod pool_slot {
 }
 
 pub use pool_slot::set as pool_slot_set;
+
+/// What the system says of this process (chapter 20.10): times in
+/// nanoseconds, sizes in bytes; 0 where the system does not say.
+#[derive(Default)]
+pub struct ProcessStats {
+    pub user_nanos: i64,
+    pub system_nanos: i64,
+    pub resident_bytes: i64,
+    pub virtual_bytes: i64,
+    pub peak_resident_bytes: i64,
+    pub open_files: i64,
+    pub threads: i64,
+    pub minor_faults: i64,
+    pub major_faults: i64,
+    pub voluntary_switches: i64,
+    pub involuntary_switches: i64,
+}
+
+pub use process_stats::get as process_stats;
+
+#[cfg(unix)]
+mod process_stats {
+    use super::ProcessStats;
+    use core::ffi::{c_char, c_int, c_long, c_void};
+
+    #[repr(C)]
+    struct Timeval {
+        sec: i64,
+        usec: c_long,
+    }
+
+    /// `struct rusage`: two times, then fourteen longs, on every unix the
+    /// runtime supports.
+    #[repr(C)]
+    struct Rusage {
+        utime: Timeval,
+        stime: Timeval,
+        maxrss: c_long,
+        ixrss: c_long,
+        idrss: c_long,
+        isrss: c_long,
+        minflt: c_long,
+        majflt: c_long,
+        nswap: c_long,
+        inblock: c_long,
+        oublock: c_long,
+        msgsnd: c_long,
+        msgrcv: c_long,
+        nsignals: c_long,
+        nvcsw: c_long,
+        nivcsw: c_long,
+    }
+
+    unsafe extern "C" {
+        fn getrusage(who: c_int, usage: *mut Rusage) -> c_int;
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "opendir$INODE64")]
+        fn opendir(name: *const c_char) -> *mut c_void;
+        #[cfg_attr(all(target_os = "macos", target_arch = "x86_64"), link_name = "readdir$INODE64")]
+        fn readdir(dir: *mut c_void) -> *const u8;
+        fn closedir(dir: *mut c_void) -> c_int;
+    }
+
+    /// The entries of a directory, `.` and `..` included; 0 if it cannot
+    /// be read.
+    fn entries(path: &[u8]) -> i64 {
+        // SAFETY: `path` ends with a NUL; the directory is closed once read.
+        unsafe {
+            let d = opendir(path.as_ptr().cast());
+            if d.is_null() {
+                return 0;
+            }
+            let mut n = 0;
+            while !readdir(d).is_null() {
+                n += 1;
+            }
+            closedir(d);
+            n
+        }
+    }
+
+    pub fn get() -> ProcessStats {
+        let mut s = ProcessStats::default();
+        // SAFETY: an all-zero `rusage` is valid, and `getrusage` fills it.
+        let mut u: Rusage = unsafe { core::mem::zeroed() };
+        // SAFETY: `RUSAGE_SELF` is 0 everywhere; `u` is writable.
+        if unsafe { getrusage(0, &mut u) } == 0 {
+            s.user_nanos = u.utime.sec * 1_000_000_000 + u.utime.usec as i64 * 1000;
+            s.system_nanos = u.stime.sec * 1_000_000_000 + u.stime.usec as i64 * 1000;
+            // Kilobytes on Linux and the BSDs, bytes on Apple's systems.
+            let unit = if cfg!(any(target_os = "macos", target_os = "ios")) { 1 } else { 1024 };
+            s.peak_resident_bytes = u.maxrss as i64 * unit;
+            s.minor_faults = u.minflt as i64;
+            s.major_faults = u.majflt as i64;
+            s.voluntary_switches = u.nvcsw as i64;
+            s.involuntary_switches = u.nivcsw as i64;
+        }
+        // The directory of open descriptors, less `.`, `..` and the one
+        // reading it.
+        let dir: &[u8] = if cfg!(target_os = "linux") { b"/proc/self/fd\0" } else { b"/dev/fd\0" };
+        s.open_files = (entries(dir) - 3).max(0);
+        #[cfg(target_os = "linux")]
+        linux(&mut s);
+        s
+    }
+
+    /// Resident and virtual memory and threads, from `/proc`.
+    #[cfg(target_os = "linux")]
+    fn linux(s: &mut ProcessStats) {
+        let mut buf = [0u8; 4096];
+        let n = read_file(b"/proc/self/statm\0", &mut buf);
+        let mut words = buf[..n].split(|b| *b == b' ').map(number);
+        unsafe extern "C" {
+            fn sysconf(name: c_int) -> c_long;
+        }
+        // SAFETY: always safe to call; `_SC_PAGESIZE` is 30 on Linux.
+        let page = (unsafe { sysconf(30) } as i64).max(4096);
+        s.virtual_bytes = words.next().unwrap_or(0) * page;
+        s.resident_bytes = words.next().unwrap_or(0) * page;
+        let n = read_file(b"/proc/self/status\0", &mut buf);
+        for line in buf[..n].split(|b| *b == b'\n') {
+            if let Some(rest) = line.strip_prefix(b"Threads:") {
+                s.threads = number(rest);
+            }
+        }
+    }
+
+    /// The digits in `w`, as a number.
+    #[cfg(target_os = "linux")]
+    fn number(w: &[u8]) -> i64 {
+        w.iter().filter(|b| b.is_ascii_digit()).fold(0i64, |v, b| v.wrapping_mul(10).wrapping_add(i64::from(b - b'0')))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_file(path: &[u8], buf: &mut [u8]) -> usize {
+        unsafe extern "C" {
+            fn open(path: *const c_char, flags: c_int, ...) -> c_int;
+            fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
+            fn close(fd: c_int) -> c_int;
+        }
+        // SAFETY: `path` ends with a NUL; `buf` is writable for its length.
+        unsafe {
+            let fd = open(path.as_ptr().cast(), 0);
+            if fd < 0 {
+                return 0;
+            }
+            let n = read(fd, buf.as_mut_ptr().cast(), buf.len());
+            close(fd);
+            n.max(0) as usize
+        }
+    }
+}
+
+#[cfg(windows)]
+mod process_stats {
+    use super::ProcessStats;
+    use core::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn GetProcessTimes(p: *mut c_void, created: *mut u64, exited: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn K32GetProcessMemoryInfo(p: *mut c_void, counters: *mut MemoryCounters, cb: u32) -> i32;
+        fn GetProcessHandleCount(p: *mut c_void, count: *mut u32) -> i32;
+    }
+
+    pub fn get() -> ProcessStats {
+        let mut s = ProcessStats::default();
+        // SAFETY: the pseudo-handle of this process, and writable outputs.
+        unsafe {
+            let me = GetCurrentProcess();
+            let (mut created, mut exited, mut kernel, mut user) = (0u64, 0u64, 0u64, 0u64);
+            if GetProcessTimes(me, &mut created, &mut exited, &mut kernel, &mut user) != 0 {
+                // In units of 100 ns.
+                s.user_nanos = user as i64 * 100;
+                s.system_nanos = kernel as i64 * 100;
+            }
+            let mut m = MemoryCounters { cb: core::mem::size_of::<MemoryCounters>() as u32, ..Default::default() };
+            if K32GetProcessMemoryInfo(me, &mut m, m.cb) != 0 {
+                s.resident_bytes = m.working_set_size as i64;
+                s.peak_resident_bytes = m.peak_working_set_size as i64;
+                s.virtual_bytes = m.pagefile_usage as i64;
+                s.minor_faults = i64::from(m.page_fault_count);
+            }
+            let mut handles = 0u32;
+            if GetProcessHandleCount(me, &mut handles) != 0 {
+                s.open_files = i64::from(handles);
+            }
+        }
+        s
+    }
+}

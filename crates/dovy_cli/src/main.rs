@@ -154,6 +154,9 @@ enum Command {
     Fmt(fmt::FmtArgs),
     /// Run the project's tests (chapter 19).
     Test(test::TestArgs),
+    /// Run the project's `bench` blocks in a release build, one at a time,
+    /// and report each `measure` (chapter 19.11, 19.14).
+    Bench(test::BenchArgs),
     /// Write documentation; `--openapi` writes the OpenAPI document of the
     /// project's controllers (chapter 24.5).
     Doc(doc::DocArgs),
@@ -303,6 +306,14 @@ enum Command {
     /// of a file.
     #[command(hide = true)]
     Generated { file: PathBuf },
+    /// Print a file as the compiler sees it once its annotations ran: the
+    /// members they generated, as `extend` blocks marked with the
+    /// annotation (13.9).
+    Expand { file: PathBuf },
+    /// Explain what the compiler does to a file's code: `wrappers` lists
+    /// every wrapped function with the annotations around it, outermost
+    /// first (13.6).
+    Explain { what: String, file: PathBuf },
     /// Print a file with the classes and derivatives the compiler writes
     /// into it before checking.
     #[command(hide = true)]
@@ -555,6 +566,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
         Command::Test(args) => test::run(&args, cli.offline),
+        Command::Bench(args) => test::bench(&args, cli.offline),
         Command::Doc(args) => doc::run(&args, cli.offline),
         Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
         Command::Lsp { stdio: _ } => {
@@ -631,6 +643,8 @@ fn command(cli: Cli) -> ExitCode {
             })
             .map_err(Failure::from)
         }
+        Command::Expand { file } => expand(&file),
+        Command::Explain { what, file } => explain(&what, &file),
         Command::Expanded { file } => {
             let text = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()));
             text.map(|text| {
@@ -1093,6 +1107,50 @@ fn offset_of(text: &str, line: usize, col: usize) -> usize {
     let start: usize = text.split_inclusive('\n').take(line.saturating_sub(1)).map(str::len).sum();
     let rest = &text[start.min(text.len())..];
     start + rest.char_indices().nth(col.saturating_sub(1)).map_or(rest.len(), |(i, _)| i)
+}
+
+/// The file in its project, checked: the unit, its HIR and the file's
+/// index in the unit.
+fn checked_file(file: &Path) -> Result<(project::Unit, dovy_hir::Hir, usize), Failure> {
+    let unit = project::load(Some(file), targets::current(), &std::env::temp_dir(), &deps_options())?;
+    let parses: Vec<_> = unit.files.iter().map(|f| f.parse()).collect();
+    let packages: Vec<&str> = unit.files.iter().map(|f| f.package.as_str()).collect();
+    let (hir, _) = dovy_hir::check_view(&parses, &packages, &unit.file_scope, &unit.scopes, None, unit.library);
+    let wanted = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let at = unit
+        .files
+        .iter()
+        .position(|f| std::fs::canonicalize(&f.path).unwrap_or_else(|_| f.path.clone()) == wanted)
+        .unwrap_or(0);
+    if at >= unit.files.len() {
+        return Err(Failure::from(format!("{} has no code", file.display())));
+    }
+    Ok((unit, hir, at))
+}
+
+/// `dovy explain wrappers FILE` (13.6).
+fn explain(what: &str, file: &Path) -> Result<ExitCode, Failure> {
+    if what != "wrappers" {
+        return Err(Failure::from(format!("`dovy explain` explains `wrappers`, not `{what}`")));
+    }
+    let (unit, hir, at) = checked_file(file)?;
+    print!("{}", dovy_hir::wrapper_list(&hir, at, &unit.files[at].text));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `dovy expand`: the file in its project, checked, with the members its
+/// annotations generated.
+fn expand(file: &Path) -> Result<ExitCode, Failure> {
+    let (unit, hir, at) = checked_file(file)?;
+    let f = &unit.files[at];
+    let mine: Vec<_> = hir
+        .quoted
+        .iter()
+        .filter(|(adt, ..)| hir.funcs[hir.adts[adt.0 as usize].ctor.0 as usize].span.file == at)
+        .cloned()
+        .collect();
+    print!("{}", dovy_hir::expansion(&f.text, &mine, &hir.adts));
+    Ok(ExitCode::SUCCESS)
 }
 
 fn check_and_lower(

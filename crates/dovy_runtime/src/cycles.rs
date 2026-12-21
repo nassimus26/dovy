@@ -221,6 +221,7 @@ pub(crate) fn collect() {
             return;
         }
         state().collecting = true;
+        let since = crate::sys::now();
         let mut roots = core::mem::replace(&mut state().roots, Blocks::new());
         let mut candidates = Blocks::new();
         let mut stack = Blocks::new();
@@ -247,11 +248,13 @@ pub(crate) fn collect() {
         for i in 0..candidates.len {
             collect_white(candidates.get(i), &mut white, &mut stack);
         }
+        let freed = white.len as u64;
         free_white(&white, &mut stack);
         for i in 0..candidates.len {
             crate::dovy_rt_weak_release(candidates.get(i));
         }
         state().collecting = false;
+        crate::counters::cycle_run(candidates.len as u64, freed, crate::sys::now().saturating_sub(since));
     }
     // Releases while freeing may have found new candidates.
     if state().roots.len >= THRESHOLD {

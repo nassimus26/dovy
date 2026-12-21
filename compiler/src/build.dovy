@@ -39,7 +39,7 @@ import fs
 import check.{clusterManifest, Session}
 import lower.{checkUnitProgram, Checked}
 import configfiles.{checkProject, projectFiles, Severity, listedSubscribers, unlistedSubscriber}
-import hir.{publishedTo}
+import hir.{publishedTo, collectedProject, expansion, wrapperList, Quoted}
 import syntax
 import driver.{render, renderWarning, colored, importForExamples, Diagnostic}
 import hir.Problem
@@ -1103,7 +1103,7 @@ fun unitFingerprint(cache: ObjectCache, request: BuildRequest, unit: BuildUnit, 
     if tests != null {
         parts.add("tests ${tests.runner} ${tests.cover}")
     }
-    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy"] {
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"] {
         parts.add(fs.readText(fs.join(request.prelude, name)).ok() ?? "")
     }
     for m in unit.migrationTexts {
@@ -1242,6 +1242,94 @@ internal fun checkProgram(request: BuildRequest, unit: BuildUnit, lower: Bool = 
     }
     let warnings = warned.build()
     return Ok(Unit)
+}
+
+// `dovyc explain wrappers FILE`, as `dovy explain wrappers` (13.6).
+internal fun explainCommand(args: List<String>): Int {
+    if args.count < 2 or args[1] != "wrappers" {
+        printError("error: `dovy explain` explains `wrappers`, not `${if args.count >= 2 then args[1] else ""}`")
+        return 1
+    }
+    var rest = ["expand"]
+    var i = 2
+    while i < args.count {
+        rest.add(args[i])
+        i += 1
+    }
+    return expandCommand(rest, true)
+}
+
+// `dovyc expand FILE`, as `dovy expand`: the file in its project, with
+// the members its annotations generated (13.9); with `wrappers`, the
+// wrapped functions instead.
+internal fun expandCommand(args: List<String>, wrappers: Bool = false): Int {
+    var build = ["build"]
+    var path = ""
+    var i = 1
+    while i < args.count {
+        let a = args[i]
+        build.add(a)
+        if ["--std", "--prelude", "--runtime", "--target"].contains(a) and i + 1 < args.count {
+            i += 1
+            build.add(args[i])
+        } else if not a.startsWith("-") {
+            path = a
+        }
+        i += 1
+    }
+    if path == "" {
+        printError("error: usage: dovyc expand FILE")
+        return 2
+    }
+    let request = match buildRequest(build) {
+        Ok(r)  -> r
+        Err(e) -> {
+            printError("error: ${e.replace("usage: dovyc build PATH -o OUT", "usage: dovyc expand FILE")}")
+            return 2
+        }
+    }
+    let how = fetching(request.offline, request.target)
+    how.singleOut = os.tempDir()
+    let unit = match loadUnit(request.path, request.std, false, how) {
+        Ok(u)  -> u
+        Err(e) -> {
+            printError("error: $e")
+            return 1
+        }
+    }
+    var texts: List<String> = []
+    for f in unit.files {
+        texts.add(f.text)
+    }
+    let saved = savedUnit(request.prelude, unitLayout(unit), texts, unit.migrationTexts)
+    let cx = collectedProject(saved.files, saved.layout)
+    let wanted = if path.startsWith("./") then path.__slice(2, path.byteCount) else path
+    var at = 0
+    var k = 0
+    while k < unit.files.count {
+        let p = unit.files[k].path
+        if p == wanted or p.endsWith("/$wanted") {
+            at = k
+            break
+        }
+        k += 1
+    }
+    if at >= unit.files.count {
+        printError("error: $path has no code")
+        return 1
+    }
+    if wrappers {
+        let _ = fs.stdout().write(wrapperList(cx.program, at))
+        return 0
+    }
+    var mine: List<Quoted> = []
+    for q in cx.program.quoted {
+        if q.file == at {
+            mine.add(q)
+        }
+    }
+    let _ = fs.stdout().write(expansion(unit.files[at].text, mine, cx.program))
+    return 0
 }
 
 // `dovyc check [PATH]`, as `dovy check`: the program is loaded, checked

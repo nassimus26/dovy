@@ -164,3 +164,22 @@ Found on the way, and next on the compiler's list: on 16 lanes
 `Simd.min`, `max`, `abs` and `Mask.select` are lowered lane by lane and
 stay calls (4 to 6 times slower until worked around with whole-vector
 arithmetic in `std/tensor`). They should be lowered as whole vectors.
+
+## 2026-12-21: paused at the owner's request
+
+On main: LayerNorm and crossEntropy in one pass, the runtime's parallel
+loop, short-run copies of transposed tensors, element-wise kernels on 16
+lanes. Not on main, each on a branch, none of it through its full tests:
+
+| Branch | What it holds | State |
+|---|---|---|
+| `claude/peaceful-lovelace-nbwtw0` | `Simd.loadPtr`, `storePtr` and `Ptr.prefetch` in both compilers; matrix products rebuilt on pointers (written in place by every task, wider tiles, packed rows of `a`, a transposed `b` packed four columns at a time, aligned blocks) | Five commits and one WIP commit; the selfhost tests of the intrinsics and the before/after table by shape were not run. The last experiment in the WIP commit measured worse and should be dropped first. |
+| `claude/peaceful-lovelace-nbwtw0-layernorm` | LayerNorm's row groups on the parallel loop through pointers (about twice as fast on four cores as on one, same results whatever the carrier count) | Passes the `ml_` conformance programs in dev builds; waits for the intrinsics above to reach main. |
+| `claude/peaceful-lovelace-nbwtw0-json` | `json.decode` reading the type straight from the text, `json.encode` into one byte buffer (the benchmark was 3.6 times the C reference) | One commit; its tests and timings were in progress. |
+| `claude/peaceful-lovelace-nbwtw0-cmap` | `ConcurrentMap` on many small flat bins instead of 16 hash tries (`get` was 463 ns against 42 ns for `Map`, `set` 1790 ns) | WIP commit, untested. |
+
+The convolution path is with its own session. Next when resumed: finish
+and measure the matrix products (60% of the transformer's step), merge
+the intrinsics, move the remaining element-wise kernels and the optimizer
+onto the parallel loop, lower `Simd.min`/`max`/`abs`/`select` as whole
+vectors in both compilers, then rerun the whole AI suite against PyTorch.

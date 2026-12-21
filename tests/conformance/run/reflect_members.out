@@ -1,0 +1,6 @@
+Square( side: f64 color: String = .. ) methods: label/0 -> String grow [command grow]/1 -> f64 describe/2 -> String static unit/0 -> Square implements Named extends Shape
+Point( x: Int y: Int ) methods: sum/0 -> Int mut shift/1 -> Unit
+label() = a red square
+a blue square
+Point(x=12, y=12)
+the square!

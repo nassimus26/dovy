@@ -1,0 +1,42 @@
+error: `only` takes a list of method names or `*` patterns
+  --> type_wraps.dovy:18:16
+   |
+18 | @Logged(only = "find")
+   |                ^^^^^^
+   |
+help: write `only = ["find*", "save"]`
+error: `except` takes a list of method names or `*` patterns
+  --> type_wraps.dovy:23:18
+   |
+23 | @Logged(except = [1])
+   |                  ^^^
+   |
+help: write `except = ["find*", "save"]`
+error: `members` is `Members.Pub` or `Members.All`
+  --> type_wraps.dovy:28:19
+   |
+28 | @Logged(members = 3)
+   |                   ^
+error: `@Unwrapped` is written on a method
+  --> type_wraps.dovy:33:1
+   |
+33 | @Unwrapped(Logged)
+   | ^^^^^^^^^^^^^^^^^^
+error: there is no annotation `Nope`
+  --> type_wraps.dovy:39:16
+   |
+39 |     @Unwrapped(Nope)
+   |                ^^^^
+error: `@Unwrapped` names the annotations to leave out: `@Unwrapped(Timed)`
+  --> type_wraps.dovy:41:5
+   |
+41 |     @Unwrapped
+   |     ^^^^^^^^^^
+error: `@Marker` is not used on a type
+  --> type_wraps.dovy:45:1
+   |
+45 | @Marker
+   | ^^^^^^^
+   |
+help: it is declared for a function
+error: could not compile `type_wraps`: 7 errors

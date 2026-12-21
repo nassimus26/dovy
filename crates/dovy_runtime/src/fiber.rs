@@ -833,6 +833,8 @@ pub struct Worker {
     /// new task, and of the others, in nanoseconds, decaying ([`spin`]).
     burst_found: u64,
     burst_missed: u64,
+    /// What this carrier counted (chapter 20.10), written only by it.
+    counters: [AtomicU64; crate::counters::N],
     /// Running a part of a parallel loop for another carrier's fiber
     /// ([`dovy_rt_parallel`]): no preemption meanwhile.
     in_job: bool,
@@ -1026,6 +1028,7 @@ static mut LIBRARY: bool = false;
 pub fn init_library() {
     if INIT.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         crate::start_counting();
+        crate::counters::init();
         crate::hash_init();
         crate::cycles::dovy_rt_use_cycles();
         make_workers();
@@ -1178,6 +1181,7 @@ unsafe fn new_worker(w: *mut Worker) {
             spin_nanos: SPIN_NANOS,
             burst_found: BURST_CREDIT,
             burst_missed: 0,
+            counters: crate::counters::new(),
             in_job: false,
         });
         (*w).base.worker = w;
@@ -2471,6 +2475,7 @@ fn park_locked() {
             if !(*w).ready_head.is_null()
                 || (!(*w).pinned && steal(w) && {
                     stats::count(Stat::Steal);
+                    crate::counters::count(crate::counters::C::Steals);
                     true
                 })
             {
@@ -2554,6 +2559,7 @@ unsafe fn switch_to(w: *mut Worker, me: *mut Fiber, next: *mut Fiber) {
         }
         (*w).preempt = false;
         stats::count(Stat::Switch);
+        crate::counters::count(crate::counters::C::Switches);
         if (*next).fresh {
             first_run(next);
         }
@@ -3013,6 +3019,7 @@ pub extern "C" fn dovy_rt_preempt_poll() {
             refresh_preempt();
             let me = (*w).current;
             if (*w).ready_len > 0 {
+                crate::counters::count(crate::counters::C::Preemptions);
                 make_ready(me);
                 park_locked();
                 return;
@@ -3031,6 +3038,7 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
     unsafe {
         after_switch(worker());
         ((*f).entry)((*f).arg);
+        crate::counters::count(crate::counters::C::FibersFinished);
         drop_task_failure();
         let context = core::mem::replace(&mut (*f).context, null_mut());
         crate::dovy_rt_release(context);
@@ -3089,6 +3097,7 @@ extern "C" fn fiber_main(f: *mut Fiber) -> ! {
 /// Start a fiber running `entry(arg)` on the next worker.
 #[unsafe(no_mangle)]
 pub extern "C" fn dovy_rt_fiber_start(entry: extern "C" fn(*mut u8), arg: *mut u8, owned: usize) -> *mut Fiber {
+    crate::counters::count(crate::counters::C::FibersStarted);
     // A task, which its owner waits for when it drops it.
     crate::dovy_rt_effect_new();
     let f = crate::raw_alloc(core::mem::size_of::<Fiber>()).cast::<Fiber>();
@@ -4251,13 +4260,28 @@ pub unsafe extern "C" fn dovy_rt_monitor_enter(obj: *mut u8) {
         } else if spin_take(m, me) {
             (*m).depth = 1;
         } else {
-            let locked = outside_pool(worker());
-            if locked {
-                lock();
-            }
-            acquire(m, me, 1, locked);
+            enter_waiting(m, me);
         }
     }
+}
+
+/// `dovy_rt_monitor_enter` when the lock is taken: wait for it, counted
+/// (chapter 20.10). Apart, so that the fast path stays small.
+///
+/// # Safety
+/// As for `acquire`.
+#[cold]
+#[inline(never)]
+unsafe fn enter_waiting(m: *mut Monitor, me: *mut Fiber) {
+    let since = sys::now();
+    let locked = outside_pool(worker());
+    if locked {
+        lock();
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe { acquire(m, me, 1, locked) };
+    crate::counters::count(crate::counters::C::LockWaits);
+    crate::counters::add(crate::counters::C::LockWaitNanos, sys::now().saturating_sub(since));
 }
 
 /// # Safety
@@ -4310,6 +4334,7 @@ pub unsafe extern "C" fn monitor_wait(obj: usize, key: u64, again: bool) -> *mut
     if !c.is_null() {
         return c;
     }
+    crate::counters::count(crate::counters::C::ConditionWaits);
     let me = current();
     let locked = outside_pool(worker());
     if locked {
@@ -4700,6 +4725,109 @@ pub(crate) fn memory_of_current() -> (u64, u64) {
     unsafe { ((*f).taken, if (*f).stack.is_null() { 0 } else { STACK_SIZE as u64 }) }
 }
 
+/// This thread's counters, null on a thread that is no carrier.
+#[inline]
+pub(crate) fn counters() -> *const [AtomicU64; crate::counters::N] {
+    let w = worker();
+    if w.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: this thread's worker, which lives as long as the program.
+    unsafe { &raw const (*w).counters }
+}
+
+/// Call `f` on every worker, those of the pool and those outside it,
+/// with `LOCK` held.
+fn each_worker(mut f: impl FnMut(*mut Worker)) {
+    if INIT.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    lock();
+    // SAFETY: `LOCK` is held; the workers live as long as the program.
+    unsafe {
+        if !WORKERS.is_null() {
+            for i in 0..COUNT {
+                f(WORKERS.add(i));
+            }
+        }
+        let mut p = PINNED;
+        while !p.is_null() {
+            f(p);
+            p = (*p).next_pinned;
+        }
+    }
+    unlock();
+}
+
+/// Call `f` on the pool of every worker.
+pub(crate) fn each_pool(mut f: impl FnMut(*const crate::pool::Pool)) {
+    // SAFETY: a live worker.
+    each_worker(|w| f(unsafe { &raw const (*w).pool }));
+}
+
+/// Call `f` on the counters of every worker.
+pub(crate) fn each_counters(mut f: impl FnMut(&[AtomicU64; crate::counters::N])) {
+    // SAFETY: a live worker.
+    each_worker(|w| f(unsafe { &(*w).counters }));
+}
+
+/// The scheduler's state now, for `runtime.stats()`.
+pub(crate) struct SchedulerNow {
+    pub carriers: usize,
+    pub ready: usize,
+    pub sleeping: usize,
+    pub io_threads: usize,
+    pub blocking: usize,
+    pub fd_waiting: usize,
+    pub stack_bytes: u64,
+    /// The ready fibers of each carrier of the pool, the first 64.
+    pub queues: [usize; 64],
+}
+
+pub(crate) fn scheduler_now() -> SchedulerNow {
+    let mut s = SchedulerNow {
+        carriers: 0,
+        ready: 0,
+        sleeping: 0,
+        io_threads: 0,
+        blocking: 0,
+        fd_waiting: 0,
+        stack_bytes: 0,
+        queues: [0; 64],
+    };
+    let mut started = 0u64;
+    let mut finished = 0u64;
+    each_counters(|c| {
+        started += c[crate::counters::C::FibersStarted as usize].load(Ordering::Relaxed);
+        finished += c[crate::counters::C::FibersFinished as usize].load(Ordering::Relaxed);
+    });
+    if INIT.load(Ordering::Acquire) == 0 {
+        return s;
+    }
+    lock();
+    // SAFETY: `LOCK` is held, under which these change; a queue's length
+    // is read without its own lock, as a hint.
+    unsafe {
+        s.carriers = STARTED.min(COUNT);
+        for i in 0..COUNT {
+            let n = core::ptr::read_volatile(&raw const (*WORKERS.add(i)).ready_len);
+            s.ready += n;
+            if i < s.queues.len() {
+                s.queues[i] = n;
+            }
+        }
+        s.sleeping = SLEEPING;
+        s.io_threads = IO_THREADS;
+        s.blocking = IO_PENDING;
+        s.fd_waiting = FD_WAITING;
+    }
+    unlock();
+    // SAFETY: a racy read of a count, as a hint.
+    let kept = unsafe { core::ptr::read_volatile(&raw const KEPT_COUNT) } as u64;
+    s.stack_bytes = (started.saturating_sub(finished) + kept) * STACK_SIZE as u64;
+    s
+}
+
 /// Add `site` to the current fiber's error return trace, which an `Err`
 /// made (`start`) begins again (chapter 9.3).
 pub(crate) fn err_site(site: *const u8, start: bool) {
@@ -4745,6 +4873,13 @@ pub fn fs_status() -> i64 {
 }
 
 pub fn offload(run: fn(*mut u8), arg: *mut u8) {
+    let since = sys::now();
+    offload_now(run, arg);
+    crate::counters::count(crate::counters::C::BlockingCalls);
+    crate::counters::add(crate::counters::C::BlockingNanos, sys::now().saturating_sub(since));
+}
+
+fn offload_now(run: fn(*mut u8), arg: *mut u8) {
     let me = current();
     let mut job = Job { run, arg, fiber: me, next: null_mut() };
     lock();
@@ -5005,6 +5140,7 @@ pub fn wait_fd(handle: i64, write: bool) -> FdReady {
         }
     };
     unlock();
+    crate::counters::count(crate::counters::C::ReactorWakeups);
     result
 }
 
