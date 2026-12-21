@@ -1670,6 +1670,25 @@ that compares their dumps.
    Extension members of another package must be imported by name
    (`import ui.{displayList}`). Next for Vulkan: a swapchain
    (VK_KHR_wayland_surface / xlib_surface) instead of readback.
+   Metal rasterizer + macOS shell (21 Dec, ui/metal package uimetal,
+   ui/shell-macos package uishellmac, ui/examples/hello-mac): Metal,
+   AppKit, QuartzCore, CoreGraphics and libobjc are dlopen'ed; every
+   message is objc_msgSend cast to a @Convention(C) type (objc.dovy;
+   structs <= 4 doubles pass as f64 args/@Layout(C) returns, bigger ones
+   by pointer: arm64 only, Intel Macs get CPU). No offline Metal compiler
+   here (`xcodebuild -downloadComponent MetalToolchain` not run), so
+   shaders/ui.metal compiles at start and the pipeline goes into an
+   MTLBinaryArchive in ~/Library/Caches/dovy-ui. frame.dovy is the API-free
+   half (instances, lines, batches, pictures) to move behind the shared
+   renderer interface when that lands. 2 frames in flight on an
+   MTLSharedEvent, CPU waits only on frame n-2. Tests: `cd ui/metal &&
+   MTL_DEBUG_LAYER=1 dovy test` (7 pass; text/pictures/clips exact, shapes
+   <=1 level). Tests run off the main thread (sometimes on it), so the
+   window is checked by `ui/shell-macos/check.sh` (opens hello-mac with
+   Metal + validation, compares its frame). Not done: input methods,
+   menus, clipboard, a11y on macOS; real-input test; Retina run (only
+   checked on a 1x display); SDF shapes (kept the reference's lines to
+   match it).
    Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.
