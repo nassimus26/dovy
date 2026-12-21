@@ -311,7 +311,9 @@ pub class Image(pub width: Int, pub height: Int) {
     // compared by from one frame to the next.
     internal var digest: Int? = null
 
-    internal fun fingerprint(): Int {
+    /// A digest of the image's pixels, kept until they change: what tells
+    /// a GPU renderer a picture it holds is still the same.
+    pub fun fingerprint(): Int {
         let known = digest
         if known != null {
             return known

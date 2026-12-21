@@ -10,7 +10,9 @@
 // blended source-over with the colour.
 
 
-import ui.{Op, Window, GlyphAtlas, GpuFrame, GpuBackend, GpuError, drawFrame, GPU_INSTANCE_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
+import os
+import fs
+import ui.{Op, Window, Image, GlyphAtlas, GpuFrame, GpuBackend, GpuError, drawFrame, GPU_INSTANCE_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
 
 internal const PICTURES_SIDE: Int = GPU_PICTURES_SIDE
 internal const ATLAS_SIDE: Int = GPU_ATLAS_SIDE
@@ -22,6 +24,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     internal var pass: u64 = 0
     internal var layout: u64 = 0
     internal var pipeline: u64 = 0
+    // The pipeline cache, kept on disk between runs (`pipelineCachePath`).
+    internal var pipelineCache: u64 = 0
     internal var vert: u64 = 0
     internal var frag: u64 = 0
     internal var setLayout: u64 = 0
@@ -29,6 +33,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     internal var sampler: u64 = 0
     internal var atlasImage: GpuImage? = null
     internal var picturesImage: GpuImage? = null
+    // The pictures the pictures' texture holds, where, and their digests.
+    internal var held: List<HeldPicture> = []
     // Two frames in flight: the CPU records one while the GPU draws the
     // other, and waits only for the frame before last.
     internal var slots: List<FrameSlot> = []
@@ -153,7 +159,8 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             .u64At(104, layout)
             .u64At(112, pass)
             .i32At(136, -1)
-        check("vkCreateGraphicsPipelines", unsafe { vkCreateGraphicsPipelines(d, 0, 1, info.at, null, out.at) })?
+        pipelineCache = self.openPipelineCache()
+        check("vkCreateGraphicsPipelines", unsafe { vkCreateGraphicsPipelines(d, pipelineCache, 1, info.at, null, out.at) })?
         pipeline = out.readU64(0)
         self.textures()?
         for raw in [bindings, setInfo, sizes, poolInfo, layouts, allocInfo, attachment, ref, subpass, passInfo, push, layoutInfo, stages, binding, attrs, input, assembly, viewport, raster, multisample, blend, blendState, dynamics, dynamic, info, out] {
@@ -209,11 +216,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             let st = sl.atlasStaging ?? return Err(VulkanError("no staging buffer", -1))
             let px = f.atlas.pixels
             gpu.bytesUp += px.count
-            unsafe {
-                for i in 0..<px.count {
-                    st.mapped.offset(i).write(px[i])
-                }
-            }
+            copyInto(st.mapped, 0, px, 1)
             gpu.transition(a, LAYOUT_TRANSFER_DST)
             let region = gpu.wholeImage(a)
             unsafe {
@@ -230,18 +233,24 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             sl.picturesStaging = gpu.buffer(PICTURES_SIDE * PICTURES_SIDE * 4, BUFFER_TRANSFER_SRC)?
         }
         let st = sl.picturesStaging ?? return Err(VulkanError("no staging buffer", -1))
-        gpu.transition(p, LAYOUT_TRANSFER_DST)
         var offset = 0
+        var copying = false
         for k in 0..<f.pictures.count {
             let img = f.pictures[k]
+            let at = f.pictureAt[k]
+            // The texture keeps its pictures from frame to frame: one
+            // already there, unchanged, is not copied again.
+            if self.holds(at, img) {
+                continue
+            }
+            if not copying {
+                gpu.transition(p, LAYOUT_TRANSFER_DST)
+                copying = true
+            }
+            self.hold(at, img)
             let px = img.rgba()
             gpu.bytesUp += px.count
-            unsafe {
-                for i in 0..<px.count {
-                    st.mapped.offset(offset + i).write(px[i])
-                }
-            }
-            let at = f.pictureAt[k]
+            copyInto(st.mapped, offset, px, 1)
             let region = Raw(56).u64At(0, u64(offset)).u32At(16, ASPECT_COLOR).u32At(28, 1)
                 .i32At(32, at % 4096).i32At(36, at / 4096).u32At(44, u32(img.width)).u32At(48, u32(img.height)).u32At(52, 1)
             unsafe {
@@ -250,8 +259,33 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             region.release()
             offset += px.count
         }
-        gpu.transition(p, LAYOUT_SHADER_READ_ONLY)
+        if copying {
+            gpu.transition(p, LAYOUT_SHADER_READ_ONLY)
+        }
         return Ok(())
+    }
+
+    // Whether the pictures' texture holds `img`, as it is, at `at`.
+    internal fun holds(at: Int, img: Image): Bool {
+        for h in held {
+            if h.at == at and h.image === img {
+                return h.digest == img.fingerprint()
+            }
+        }
+        return false
+    }
+
+    // Notes that `img` is copied to `at`: what it covers no longer holds
+    // the pictures there before.
+    internal fun hold(at: Int, img: Image) {
+        let x = at % 4096
+        let y = at / 4096
+        held = held.filter { h ->
+            let hx = h.at % 4096
+            let hy = h.at / 4096
+            hx >= x + img.width or hx + h.width <= x or hy >= y + img.height or hy + h.height <= y
+        }
+        held.add(HeldPicture(at, img, img.fingerprint(), img.width, img.height))
     }
 
     // The target's framebuffer, made on first use.
@@ -415,12 +449,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         }
         let vb = sl.vertices ?? return Err(VulkanError("no vertex buffer", -1))
         gpu.bytesUp += verts.count * 4 + lines.count * 4
-        unsafe {
-            let p = vb.mapped.cast<f32>()
-            for i in 0..<verts.count {
-                p.offset(i).write(verts[i])
-            }
-        }
+        copyInto(vb.mapped, 0, verts, 4)
         // The lines, and the descriptor pointing at their buffer when it
         // was made again.
         let lineBytes = max(lines.count * 4, 16)
@@ -446,13 +475,72 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             write.release()
         }
         let lb = sl.lineBuffer ?? return Err(VulkanError("no line buffer", -1))
-        unsafe {
-            let p = lb.mapped.cast<f32>()
-            for i in 0..<lines.count {
-                p.offset(i).write(lines[i])
+        copyInto(lb.mapped, 0, lines, 4)
+        return Ok(())
+    }
+
+    // A pipeline cache started from what an earlier run left on disk: the
+    // driver compiles the shaders once, not at every start. A file the
+    // driver does not recognise (another driver, another version) it
+    // leaves aside. 0 when no cache can be made: pipelines are then made
+    // without one.
+    internal fun openPipelineCache(): u64 {
+        let saved: List<u8> = match fs.readBytes(pipelineCachePath()) {
+            Ok(b) -> b.toList()
+            Err(_) -> []
+        }
+        let out = Raw(8)
+        for data in [saved, []] {
+            let info = Raw(40).u32At(0, ST_PIPELINE_CACHE_CREATE_INFO)
+            let held = unsafe { __bufferHold(data) }
+            if not data.isEmpty {
+                info.u64At(24, u64(data.count)).ptrAt(32, held)
+            }
+            let r = unsafe { vkCreatePipelineCache(gpu.device, info.at, null, out.at) }
+            unsafe { __bufferRelease(held) }
+            info.release()
+            if r == 0 {
+                let c = out.readU64(0)
+                out.release()
+                pipelinesCached = not data.isEmpty
+                return c
+            }
+            if data.isEmpty {
+                break
             }
         }
-        return Ok(())
+        out.release()
+        return 0
+    }
+
+    /// Whether the pipeline was made from a cache an earlier run saved.
+    pub var pipelinesCached: Bool = false
+
+    // Writes the pipeline cache to disk for the next run; a cache that
+    // cannot be written is only lost.
+    internal fun savePipelineCache() {
+        if pipelineCache == 0 {
+            return
+        }
+        let size = Raw(8)
+        if unsafe { vkGetPipelineCacheData(gpu.device, pipelineCache, size.at, null) } == 0 {
+            let n = Int(size.readU64(0))
+            if n > 0 {
+                let data = Raw(n)
+                if unsafe { vkGetPipelineCacheData(gpu.device, pipelineCache, size.at, data.at) } == 0 {
+                    var bytes: List<u8> = []
+                    for i in 0..<Int(size.readU64(0)) {
+                        bytes.add(unsafe { data.at.offset(i).read() })
+                    }
+                    let _ = fs.createDir(pipelineCacheDir(), parents = true)
+                    let _ = fs.writeBytes(pipelineCachePath(), Bytes(bytes))
+                }
+                data.release()
+            }
+        }
+        size.release()
+        unsafe { vkDestroyPipelineCache(gpu.device, pipelineCache, null) }
+        pipelineCache = 0
     }
 
     /// Lets go of the pipeline and its buffers.
@@ -482,6 +570,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             vkDestroyDescriptorPool(d, descriptorPool, null)
             vkDestroyDescriptorSetLayout(d, setLayout, null)
             vkDestroyPipeline(d, pipeline, null)
+        }
+        self.savePipelineCache()
+        unsafe {
             vkDestroyPipelineLayout(d, layout, null)
             vkDestroyShaderModule(d, vert, null)
             vkDestroyShaderModule(d, frag, null)
@@ -515,3 +606,34 @@ fun gpuValue<T>(r: Result<T, VulkanError>): Result<T, GpuError> = match r {
     Ok(v) -> Ok(v)
     Err(e) -> Err(GpuError(e.show()))
 }
+
+// A picture in the pictures' texture: at `at` (y * 4096 + x), with the
+// digest of its pixels when copied.
+internal class HeldPicture(internal at: Int, internal image: Image, internal digest: Int, internal width: Int, internal height: Int) {}
+
+// Copies `values`, `size` bytes each, to `to` + `offset` bytes, at once.
+internal fun copyInto<T>(to: Ptr<u8>, offset: Int, values: List<T>, size: Int) {
+    if values.isEmpty {
+        return
+    }
+    unsafe {
+        let from = __bufferHold(values)
+        memcpy(to.offset(offset), from, u64(values.count * size))
+        __bufferRelease(from)
+    }
+}
+
+/// The directory of Dovy-UI's caches: `DOVY_UI_CACHE_DIR`, else
+/// `$XDG_CACHE_HOME/dovy-ui`, else `~/.cache/dovy-ui`.
+pub fun pipelineCacheDir(): String {
+    let set = os.env("DOVY_UI_CACHE_DIR") ?? ""
+    if not set.isEmpty {
+        return set
+    }
+    let xdg = os.env("XDG_CACHE_HOME") ?? ""
+    return if xdg.isEmpty then "${os.env("HOME") ?? "/tmp"}/.cache/dovy-ui" else "$xdg/dovy-ui"
+}
+
+/// Where the Vulkan pipeline cache is kept, in `pipelineCacheDir()`.
+pub fun pipelineCachePath(): String = "${pipelineCacheDir()}/vulkan-pipelines.bin"
+
