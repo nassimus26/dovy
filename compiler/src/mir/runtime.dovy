@@ -81,6 +81,7 @@ pub enum RuntimeFn {
     HashF64
     HashSeed
     HashFinish
+    Prefetch
     WeakRetain
     WeakRelease
     WeakLoad
@@ -231,6 +232,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.HashF64 -> "dovy_rt_hash_f64"
     RuntimeFn.HashSeed -> "dovy_rt_hash_seed"
     RuntimeFn.HashFinish -> "dovy_rt_hash_finish"
+    RuntimeFn.Prefetch -> "dovy_rt_prefetch"
     RuntimeFn.WeakRetain -> "dovy_rt_weak_retain"
     RuntimeFn.WeakRelease -> "dovy_rt_weak_release"
     RuntimeFn.WeakLoad -> "dovy_rt_weak_load"
@@ -379,6 +381,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_hash_f64"] = RuntimeFn.HashF64
     out["dovy_rt_hash_seed"] = RuntimeFn.HashSeed
     out["dovy_rt_hash_finish"] = RuntimeFn.HashFinish
+    out["dovy_rt_prefetch"] = RuntimeFn.Prefetch
     out["dovy_rt_weak_retain"] = RuntimeFn.WeakRetain
     out["dovy_rt_weak_release"] = RuntimeFn.WeakRelease
     out["dovy_rt_weak_load"] = RuntimeFn.WeakLoad
@@ -536,6 +539,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_hash_f64"] = signature([MTy.F64], MTy.I64)
     out["dovy_rt_hash_seed"] = signature(none, MTy.I64)
     out["dovy_rt_hash_finish"] = signature([MTy.I64], MTy.I64)
+    out["dovy_rt_prefetch"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_retain"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_release"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_load"] = signature([MTy.Ptr], MTy.Ptr)

@@ -284,7 +284,7 @@ fn runtime(rt: RuntimeFn, effect: Effect) -> Option<&'static str> {
             | F32ToF16 | F32ToBf16 | F64ToF16 | F64ToBf16 | StrEq | StrCmp | StrCount | StrFind | StrAsciiState
             | SortStrs | CompareBytes | AppendWords | Crc32c | OrderStrs | StrCuts | SplitInto | Rehash
             | StrToFloat | CopyBytes | RemF64 | RemF32 | Retain | Release | ReleaseInto | ReleaseExact | RetainStr
-            | ReleaseStr | RetainDyn | ReleaseDyn | HashMix | HashStr | HashF64 | HashSeed | HashFinish
+            | ReleaseStr | RetainDyn | ReleaseDyn | HashMix | HashStr | HashF64 | HashSeed | HashFinish | Prefetch
             | WeakRelease | WeakLoad | CatchEnter | CatchLeave | MonitorEnter | MonitorExit | MonitorEnterPair
             | MonitorExitPair | Rethrow | CheckCancelled | IsTimeout | Now | WallNow | CpuNow | ArgCount
             | SetExitStatus | PrintError | ErrStart | ErrPass | FsStatus | ContextGet | FiberScopeGet | IsA | Poll

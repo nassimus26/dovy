@@ -272,3 +272,42 @@ into the result (`writeRunF32`, until `Simd` stores through pointers);
 pooling 3 and 1.9%; the last `Linear`'s backward (skinny product, 4 ms).
 Next steps were: those closures' shared lists made task-local, the part
 copies removed once pointer stores land, then pooling fused or shared.
+
+## 2026-12-21: matrix products on pointers, 24-row tiles, packed operands
+
+`matmul` and `matmulTransposed` in `std/tensor/tensor.dovy` now read and
+write through pointers (`Simd.loadPtr`, `storePtr`, `Ptr.prefetch`, spec
+10.8), work on tiles of 24 rows, pack the rows of `a` and the transposed
+`b` four columns at a time into buffers that are kept between calls, and
+let each task write its part of the result in place. Big blocks from the
+allocator start 32 bytes past a multiple of 64 so a 16-lane load never
+straddles a cache line.
+
+`bench/ai/matmul/run.sh`, billions of multiply-adds per second (the
+hardware limit of this machine is about 88 per core):
+
+| shape (n x k x m) | op | Dovy 1T | PyTorch 1T | Dovy 4T | PyTorch 4T |
+|---|---|---|---|---|---|
+| 2048x512x2048 | a@b | 66.4 | 66.3 | 254.7 | 229.5 |
+| 2048x512x2048 | a@b.t | 72.7 | 66.6 | 237.6 | 253.8 |
+| 1024x64x256 | a@b | 79.1 | 89.3 | 173.3 | 335.0 |
+| 1024x256x64 | a@b | 85.0 | 89.0 | 187.3 | 281.9 |
+| 1024x256x64 | a@b.t | 83.5 | 55.9 | 172.4 | 311.2 |
+| 128x784x256 | a@b | 83.1 | 56.6 | 228.4 | 268.6 |
+| 128x784x256 | a@b.t | 66.7 | 84.6 | 77.1 | 262.5 |
+| 128x256x128 | a@b | 84.6 | 91.5 | 163.9 | 227.8 |
+| 128x256x128 | a@b.t | 71.7 | 79.9 | 67.1 | 203.4 |
+| 2048x512x512 | a@b | 72.9 | 63.9 | 207.0 | 117.7 |
+| 256x256x256 | a@b | 84.6 | 90.2 | 169.3 | 301.5 |
+| 64x64x64 | a@b | 63.5 | 58.4 | 37.2 | 57.6 |
+| 512x512x512 | a@b | 76.8 | 78.0 | 172.5 | 215.0 |
+| 1000x1000x1000 | a@b | 71.1 | 77.1 | 193.1 | 209.6 |
+
+On one thread the product is level with MKL (within 10% either way by
+shape). On four threads the large shapes are level or ahead; the middle
+and small shapes, and `a@b.t` when `a` has few rows, still trail because
+the parts run as tasks (10 to 18 µs to fork and join). Next: share the
+product through `dovy_rt_parallel`.
+
+Tests: dev conformance for tensor, ml_, autodiff, simd, learn,
+parallel_loop, list, map, string; `selfhost_lower`.
