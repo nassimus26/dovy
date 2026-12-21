@@ -47,7 +47,7 @@ pub class Conv2d(
         let geometry =
             ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
         if directFits(kernel, stride, padding, precision) {
-            return directForward(x, weight.value, bias.value.toList(), padding)
+            return directForward(x, weight.value, bias.value.toList(), padding, false)
         }
         let size = geometry.rows * geometry.cols
         let w = weight.value.reshaped([filters, -1])
@@ -81,6 +81,31 @@ pub class Conv2d(
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, input, shape, true)
 
+    // `forward` then a ReLU, in one pass when the convolution runs
+    // directly: `Sequential` fuses the pair.
+    internal fun forwardRelu(x: Tensor<f32>): Tensor<f32> {
+        if x.rank == 4 and x.shape[1] == channels and directFits(kernel, stride, padding, precision) {
+            shape = x.shape
+            input = x
+            _ = outputSize(shape[2]) + outputSize(shape[3])
+            return directForward(x, weight.value, bias.value.toList(), padding, true)
+        }
+        return forward(x).relu()
+    }
+
+    // `backward` (or, without `withInput`, `backwardParameters`) of the
+    // gradient of a ReLU after this layer whose output was `output`: the
+    // gradient is read through it, without a pass of its own.
+    internal fun backwardRelu(grad: Tensor<f32>, output: Tensor<f32>, withInput: Bool): Tensor<f32> {
+        if directFits(kernel, stride, padding, precision) and grad.shape == output.shape {
+            let (dw, db, dx) = directBackward(grad, input, weight.value, padding, withInput, output)
+            weight.accumulate(dw)
+            bias.accumulate(db)
+            return dx
+        }
+        return backThrough(reluBack(grad, output), input, shape, withInput)
+    }
+
     pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
         let y = forward(x)
         let (kept, was) = (input, shape)
@@ -101,7 +126,7 @@ pub class Conv2d(
         let geometry =
             ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
         if directFits(kernel, stride, padding, precision) {
-            let (dw, db, dx) = directBackward(grad, x, weight.value, padding, withInput)
+            let (dw, db, dx) = directBackward(grad, x, weight.value, padding, withInput, null)
             weight.accumulate(dw)
             bias.accumulate(db)
             return dx
@@ -961,9 +986,9 @@ pub fun conv2dVjp(
     let rows = (shape[2] + 2 * padding - kernel) / stride + 1
     let cols = (shape[3] + 2 * padding - kernel) / stride + 1
     if directFits(kernel, stride, padding, Precision.F32) and rows > 0 and cols > 0 {
-        let out = directForward(x, weight, bias.toList(), padding)
+        let out = directForward(x, weight, bias.toList(), padding, false)
         return (out, { g ->
-            let (dw, db, dx) = directBackward(g, x, weight, padding, true)
+            let (dw, db, dx) = directBackward(g, x, weight, padding, true, null)
             (dx, dw, db)
         })
     }
@@ -1089,18 +1114,63 @@ fun padLayout(channels: Int, h: Int, w: Int, pad: Int, lanes: Int, k: Int): PadL
 
 // Image `i` of `x` (`[n, channels, h, w]` from `xo`) into `buf`, laid
 // out as `p`; `buf` holds zeros wherever the image does not go.
-fun padImage<N: Int>(buf: inout List<f32>, p: PadLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int, index: List<i32>) {
-    padImageAt<N>(&buf, 0, p, x, xo, i, h, w, index)
+fun padImage<N: Int>(buf: inout List<f32>, p: PadLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int, index: List<i32>, gate: Gate) {
+    padImageAt<N>(&buf, 0, p, x, xo, i, h, w, index, gate)
+}
+
+// `copyRows` through a gate: each element where `m` at its index plus
+// `shift` is not positive becomes a zero.
+fun copyRowsGated<N: Int>(dst: inout List<f32>, to: Int, width: Int, src: List<f32>, from: Int, step: Int, len: Int, rows: Int, index: List<i32>, m: List<f32>, shift: Int) {
+    if rows <= 0 or len <= 0 {
+        return
+    }
+    let tail = len % N
+    let full = len - tail
+    let lane: Simd<i32, N> = Simd.load(index, 0)
+    let keep = lane.wrappingSub(Simd.splat(i32(tail))) >> 31
+    let nothing: Simd<i32, N> = Simd.splat(i32(0))
+    let reach = if tail > 0 { full + N } else { full }
+    require(to >= 0 and to + (rows - 1) * width + reach <= dst.count, "rows outside the copy")
+    require(from >= 0 and from + (rows - 1) * step + len <= src.count, "rows outside the source")
+    require(from + shift >= 0 and from + shift + (rows - 1) * step + len <= m.count, "rows outside the gate")
+    for r in 0..<rows {
+        let d = to + r * width
+        let o = from + r * step
+        let mo = o + shift
+        var q = 0
+        while q < full {
+            let v: Simd<f32, N> = unsafe { Simd.loadUnchecked(src, o.wrappingAdd(q)) }
+            let y: Simd<f32, N> = unsafe { Simd.loadUnchecked(m, mo.wrappingAdd(q)) }
+            let open = nothing.wrappingSub(y.bits<i32>()) >> 31
+            dst.store(d + q, (v.bits<i32>() & open).bits<f32>())
+            q += N
+        }
+        if tail > 0 {
+            let v: Simd<f32, N> = if o + q + N <= src.count { unsafe { Simd.loadUnchecked(src, o.wrappingAdd(q)) } } else { Simd.loadPartial(src, o + q) }
+            let y: Simd<f32, N> = if mo + q + N <= m.count { unsafe { Simd.loadUnchecked(m, mo.wrappingAdd(q)) } } else { Simd.loadPartial(m, mo + q) }
+            let open = nothing.wrappingSub(y.bits<i32>()) >> 31
+            dst.store(d + q, (v.bits<i32>() & open & keep).bits<f32>())
+        }
+    }
 }
 
 // `padImage` into `buf` from its element `at`.
-fun padImageAt<N: Int>(buf: inout List<f32>, at: Int, p: PadLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int, index: List<i32>) {
+fun padImageAt<N: Int>(buf: inout List<f32>, at: Int, p: PadLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int, index: List<i32>, gate: Gate) {
     for c in 0..<p.channels {
         let from = xo + (i * p.channels + c) * h * w
         let to = at + c * p.plane + p.pad * p.width + p.pad
-        copyRows<N>(&buf, to, p.width, x, from, w, w, h, index)
+        copyRows<N>(&buf, to, p.width, x, from, w, w, h, index, gate)
     }
 }
+
+// What lets a copied element through: everything when not `on`, else
+// only the elements whose counterpart in `values` (at the element's
+// index plus `shift`) is positive, the others becoming zeros. A
+// convolution followed by a ReLU reads its output gradient through the
+// ReLU's output so.
+value Gate(on: Bool, values: List<f32>, shift: Int)
+
+fun openGate(): Gate = Gate(false, [], 0)
 
 // `0, 1, 2, ...`: the lanes' indices, for `copyRows`.
 fun laneIndex(n: Int): List<i32> = List.generate(n) { i -> i32(i) }
@@ -1110,7 +1180,11 @@ fun laneIndex(n: Int): List<i32> = List.generate(n) { i -> i32(i) }
 // The last vector of a row writes zeros past its end, up to `N - 1` of
 // them: into padding, or into the next row, which is written after it.
 // `index` is `laneIndex(N)`.
-fun copyRows<N: Int>(dst: inout List<f32>, to: Int, width: Int, src: List<f32>, from: Int, step: Int, len: Int, rows: Int, index: List<i32>) {
+fun copyRows<N: Int>(dst: inout List<f32>, to: Int, width: Int, src: List<f32>, from: Int, step: Int, len: Int, rows: Int, index: List<i32>, gate: Gate) {
+    if gate.on {
+        copyRowsGated<N>(&dst, to, width, src, from, step, len, rows, index, gate.values, gate.shift)
+        return
+    }
     if rows <= 0 or len <= 0 {
         return
     }
@@ -1164,14 +1238,42 @@ fun packFilters(w: List<f32>, filters: Int, channels: Int, k: Int, flipped: Bool
 // padded by `pad` with the packed filters `wp` (`packFilters`) for
 // `filters` outputs, plus `bias` (one per filter, or empty):
 // `[n, filters, h + 2 * pad - k + 1, ...]`, in row-major order.
-fun directConv(x: List<f32>, xo: Int, n: Int, channels: Int, h: Int, w: Int, wp: List<f32>, filters: Int, k: Int, pad: Int, bias: List<f32>): List<f32> {
+fun directConv(
+    x: List<f32>,
+    xo: Int,
+    n: Int,
+    channels: Int,
+    h: Int,
+    w: Int,
+    wp: List<f32>,
+    filters: Int,
+    k: Int,
+    pad: Int,
+    bias: List<f32>,
+    gate: Gate,
+    relu: Bool,
+): List<f32> {
     if WIDE_LANES {
-        return directConvLanes<16>(x, xo, n, channels, h, w, wp, filters, k, pad, bias)
+        return directConvLanes<16>(x, xo, n, channels, h, w, wp, filters, k, pad, bias, gate, relu)
     }
-    return directConvLanes<8>(x, xo, n, channels, h, w, wp, filters, k, pad, bias)
+    return directConvLanes<8>(x, xo, n, channels, h, w, wp, filters, k, pad, bias, gate, relu)
 }
 
-fun directConvLanes<N: Int>(x: List<f32>, xo: Int, n: Int, channels: Int, h: Int, w: Int, wp: List<f32>, filters: Int, k: Int, pad: Int, bias: List<f32>): List<f32> {
+fun directConvLanes<N: Int>(
+    x: List<f32>,
+    xo: Int,
+    n: Int,
+    channels: Int,
+    h: Int,
+    w: Int,
+    wp: List<f32>,
+    filters: Int,
+    k: Int,
+    pad: Int,
+    bias: List<f32>,
+    gate: Gate,
+    relu: Bool,
+): List<f32> {
     let rows = h + 2 * pad - k + 1
     let cols = w + 2 * pad - k + 1
     let size = rows * cols
@@ -1188,7 +1290,7 @@ fun directConvLanes<N: Int>(x: List<f32>, xo: Int, n: Int, channels: Int, h: Int
     var out: List<f32> = []
     out.__addUnset(total, f32(0))
     if tasks < 2 {
-        convUnits<N>(x, xo, n, channels, h, w, wp, filters, k, pad, bias, groups, 0, units, &out, 0)
+        convUnits<N>(x, xo, n, channels, h, w, wp, filters, k, pad, bias, gate, relu, groups, 0, units, &out, 0)
         return out
     }
     let base = unsafe { __bufferHold(out) } ?? fail("an empty convolution")
@@ -1204,7 +1306,7 @@ fun directConvLanes<N: Int>(x: List<f32>, xo: Int, n: Int, channels: Int, h: Int
             let last = unitStart(u1, groups, blocks, filters, size)
             var part: List<f32> = []
             part.__addUnset(last - first, f32(0))
-            convUnits<N>(x, xo, n, channels, h, w, wp, filters, k, pad, bias, groups, u0, u1, &part, first)
+            convUnits<N>(x, xo, n, channels, h, w, wp, filters, k, pad, bias, gate, relu, groups, u0, u1, &part, first)
             unsafe { writeRunF32(base, first, part, last - first) }
         })
     }
@@ -1249,6 +1351,8 @@ fun convUnits<N: Int>(
     k: Int,
     pad: Int,
     bias: List<f32>,
+    gate: Gate,
+    relu: Bool,
     groups: Int,
     u0: Int,
     u1: Int,
@@ -1284,7 +1388,7 @@ fun convUnits<N: Int>(
     for u in u0..<u1 {
         let i = u / groups
         if i != image {
-            padImage<N>(&buf, layout, x, xo, i, h, w, index)
+            padImage<N>(&buf, layout, x, xo, i, h, w, index, gate)
             image = i
         }
         let g = u % groups
@@ -1331,6 +1435,7 @@ fun convUnits<N: Int>(
                         biases,
                         f0,
                         c0 == 0,
+                        relu and c1 == channels,
                         &out,
                         planeOut,
                         q0,
@@ -1358,9 +1463,9 @@ fun runAt(run: Int, perRow: Int, width: Int, lanes: Int): Int = (run / perRow) *
 // first taps at `x0...` in channel 0, channels `plane` apart, rows `row`
 // apart) times the packed weight (`wp` from `wo`, 8 a tap). The sums go
 // to `out` at `planeOut` plus `o0...` (filters `size` apart), for the
-// first `nf` filters and `nr` runs. A run's lanes past its row go on into
-// the rows after it, which are written after it, so only the last run of
-// a plane is cut short.
+// first `nf` filters and `nr` runs, through `relu` when it is set. A
+// run's lanes past its row go on into the rows after it, which are
+// written after it, so only the last run of a plane is cut short.
 fun convTile<N: Int>(
     xp: List<f32>,
     x0: Int,
@@ -1375,6 +1480,7 @@ fun convTile<N: Int>(
     bias: List<f32>,
     f0: Int,
     fresh: Bool,
+    relu: Bool,
     out: inout List<f32>,
     planeOut: Int,
     o0: Int,
@@ -2198,6 +2304,33 @@ fun convTile<N: Int>(
             cx = cx.wrappingAdd(plane)
         }
     }
+    if relu {
+        let zero: Simd<f32, N> = Simd.splat(f32(0))
+        a00 = a00.max(zero)
+        a01 = a01.max(zero)
+        a02 = a02.max(zero)
+        a10 = a10.max(zero)
+        a11 = a11.max(zero)
+        a12 = a12.max(zero)
+        a20 = a20.max(zero)
+        a21 = a21.max(zero)
+        a22 = a22.max(zero)
+        a30 = a30.max(zero)
+        a31 = a31.max(zero)
+        a32 = a32.max(zero)
+        a40 = a40.max(zero)
+        a41 = a41.max(zero)
+        a42 = a42.max(zero)
+        a50 = a50.max(zero)
+        a51 = a51.max(zero)
+        a52 = a52.max(zero)
+        a60 = a60.max(zero)
+        a61 = a61.max(zero)
+        a62 = a62.max(zero)
+        a70 = a70.max(zero)
+        a71 = a71.max(zero)
+        a72 = a72.max(zero)
+    }
     if size - o0 >= N {
         out.store(planeOut + o0, a00)
     } else {
@@ -2394,14 +2527,27 @@ fun putRun<N: Int>(out: inout List<f32>, at: Int, room: Int, v: Simd<f32, N>) {
 // (from `go`). The filters are shared over the cores in threes; each
 // task reads every image, so every sum runs in the same order whatever
 // the number of workers.
-fun directGrads(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: Int, channels: Int, h: Int, w: Int, filters: Int, k: Int, pad: Int): (List<f32>, List<f32>) {
+fun directGrads(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: Int, channels: Int, h: Int, w: Int, filters: Int, k: Int, pad: Int, gate: Gate): (List<f32>, List<f32>) {
     if WIDE_LANES {
-        return directGradsLanes<16>(x, xo, g, go, n, channels, h, w, filters, k, pad)
+        return directGradsLanes<16>(x, xo, g, go, n, channels, h, w, filters, k, pad, gate)
     }
-    return directGradsLanes<8>(x, xo, g, go, n, channels, h, w, filters, k, pad)
+    return directGradsLanes<8>(x, xo, g, go, n, channels, h, w, filters, k, pad, gate)
 }
 
-fun directGradsLanes<N: Int>(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: Int, channels: Int, h: Int, w: Int, filters: Int, k: Int, pad: Int): (List<f32>, List<f32>) {
+fun directGradsLanes<N: Int>(
+    x: List<f32>,
+    xo: Int,
+    g: List<f32>,
+    go: Int,
+    n: Int,
+    channels: Int,
+    h: Int,
+    w: Int,
+    filters: Int,
+    k: Int,
+    pad: Int,
+    gate: Gate,
+): (List<f32>, List<f32>) {
     let rows = h + 2 * pad - k + 1
     let cols = w + 2 * pad - k + 1
     let ckk = channels * k * k
@@ -2421,14 +2567,14 @@ fun directGradsLanes<N: Int>(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: In
             for c in 0..<chunks {
                 let i0 = n * c / chunks
                 let i1 = n * (c + 1) / chunks
-                running.add(async { gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, 0, filters, i0, i1) })
+                running.add(async { gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, gate, 0, filters, i0, i1) })
             }
             for t in running {
                 parts.add(await t)
             }
         } else {
             for c in 0..<chunks {
-                parts.add(gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, 0, filters, n * c / chunks, n * (c + 1) / chunks))
+                parts.add(gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, gate, 0, filters, n * c / chunks, n * (c + 1) / chunks))
             }
         }
         var total = parts[0]
@@ -2440,14 +2586,14 @@ fun directGradsLanes<N: Int>(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: In
     let pairs = (filters + 2) / 3
     let tasks = if shared { min(workers, pairs) } else { 1 }
     if tasks < 2 {
-        let both = gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, 0, filters, 0, n)
+        let both = gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, gate, 0, filters, 0, n)
         return (segmentF32(both, 0, filters * ckk), segmentF32(both, filters * ckk, bank))
     }
     var running = List<Task<List<f32>>>()
     for t in 0..<tasks {
         let f0 = min(filters, 3 * (pairs * t / tasks))
         let f1 = min(filters, 3 * (pairs * (t + 1) / tasks))
-        running.add(async { gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, f0, f1, 0, n) })
+        running.add(async { gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, gate, f0, f1, 0, n) })
     }
     var dw: List<f32> = []
     dw.reserve(filters * ckk)
@@ -2491,6 +2637,7 @@ fun gradFilters<N: Int>(
     filters: Int,
     k: Int,
     pad: Int,
+    gate: Gate,
     f0: Int,
     f1: Int,
     i0: Int,
@@ -2530,11 +2677,11 @@ fun gradFilters<N: Int>(
         let imgs = min(group, i1 - j0)
         for j in 0..<imgs {
             let i = j0 + j
-            padImageAt<N>(&xbuf, j * xs, layout, x, xo, i, h, w, index)
+            padImageAt<N>(&xbuf, j * xs, layout, x, xo, i, h, w, index, openGate())
             for f in 0..<nf {
                 let from = go + (i * filters + f0 + f) * rows * cols
                 let to = j * gs + f * gplane
-                copyRows<N>(&gbuf, to, width, g, from, cols, cols, rows, index)
+                copyRows<N>(&gbuf, to, width, g, from, cols, cols, rows, index, gate)
                 acc[nf * ckk + f] = acc[nf * ckk + f] + laneSum<N>(gbuf, to, gplane / N)
             }
         }
@@ -2834,19 +2981,19 @@ fun directFits(kernel: Int, stride: Int, padding: Int, precision: Precision): Bo
 }
 
 // A stride-1 convolution's output, `[n, filters, rows, cols]`.
-fun directForward(x: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, padding: Int): Tensor<f32> {
+fun directForward(x: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, padding: Int, relu: Bool): Tensor<f32> {
     let s = x.shape
     let filters = weight.shape[0]
     let k = weight.shape[2]
     let xc = x.contiguous()
     let wp = packFilters(weight.contiguous().toList(), filters, s[1], k, false)
-    let out = directConv(xc.storage, xc.storageStart, s[0], s[1], s[2], s[3], wp, filters, k, padding, bias)
+    let out = directConv(xc.storage, xc.storageStart, s[0], s[1], s[2], s[3], wp, filters, k, padding, bias, openGate(), relu)
     return tensor(out, [s[0], filters, s[2] + 2 * padding - k + 1, s[3] + 2 * padding - k + 1])
 }
 
 // A stride-1 convolution's gradients: the filters' (as `weight`), the
 // bias's and, when `withInput`, the input's (an empty tensor otherwise).
-fun directBackward(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, padding: Int, withInput: Bool): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+fun directBackward(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, padding: Int, withInput: Bool, mask: Tensor<f32>?): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
     let s = x.shape
     let filters = weight.shape[0]
     let k = weight.shape[2]
@@ -2854,6 +3001,14 @@ fun directBackward(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, paddi
     let gc = grad.contiguous()
     let rows = gc.shape[2]
     let cols = gc.shape[3]
+    // The output gradient through the ReLU after the convolution, when
+    // there is one: its output, positive where the ReLU let through.
+    var gate = openGate()
+    if mask != null {
+        let m = mask.contiguous()
+        gate = Gate(true, m.storage, m.storageStart - gc.storageStart)
+    }
+    let gt = gate
     // The input's gradient on tasks of its own while the filters' are
     // summed: the two share the cores out between them.
     var dx: List<f32> = []
@@ -2862,9 +3017,9 @@ fun directBackward(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, paddi
         let wp = packFilters(weight.contiguous().toList(), filters, s[1], k, true)
         let (gs, go) = (gc.storage, gc.storageStart)
         let (n, c) = (s[0], s[1])
-        pending = async { directConv(gs, go, n, filters, rows, cols, wp, c, k, k - 1 - padding, []) }
+        pending = async { directConv(gs, go, n, filters, rows, cols, wp, c, k, k - 1 - padding, [], gt, false) }
     }
-    let (dw, db) = directGrads(xc.storage, xc.storageStart, gc.storage, gc.storageStart, s[0], s[1], s[2], s[3], filters, k, padding)
+    let (dw, db) = directGrads(xc.storage, xc.storageStart, gc.storage, gc.storageStart, s[0], s[1], s[2], s[3], filters, k, padding, gt)
     let dweight = tensor(dw, weight.shape)
     let dbias = tensor(db, [filters])
     let task = pending ?? return (dweight, dbias, zeros([0]))

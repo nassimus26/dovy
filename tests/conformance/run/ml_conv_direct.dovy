@@ -6,10 +6,12 @@
 // the textbook loops: outputs, the input's, filters' and bias's
 // gradients, for kernels of 1 to 5, every padding up to the kernel,
 // odd sizes, filters and channels not multiples of four, single images
-// and batches large enough to be shared over the cores.
+// and batches large enough to be shared over the cores. `Sequential`
+// runs a `Conv2d` followed by a `ReLU` as one layer: the same numbers as
+// the layers one by one.
 
 import tensor.{Tensor, randn, tensor}
-import ml.{Conv2d, conv2dVjp}
+import ml.{Conv2d, ReLU, MaxPool2d, Sequential, Layer, conv2dVjp}
 
 // The output of a convolution by the definition.
 fun reference(x: Tensor<f32>, w: Tensor<f32>, b: Tensor<f32>, stride: Int, pad: Int): Tensor<f32> {
@@ -147,7 +149,63 @@ fun check(n: Int, c: Int, f: Int, h: Int, w: Int, k: Int, stride: Int, pad: Int)
     )
 }
 
+// The same model twice: `Sequential` (which fuses each convolution with
+// the ReLU after it) against its layers called one by one.
+fun fused(stride: Int) {
+    let make = { -> [
+        Conv2d(3, 8, 3, padding = 1, seed = 1) as any Layer, ReLU() as any Layer,
+        Conv2d(8, 6, 3, stride = stride, padding = 1, seed = 2) as any Layer, ReLU() as any Layer, MaxPool2d(2) as any Layer,
+    ] }
+    let a = make()
+    let b = make()
+    let model = Sequential(a)
+    let x: Tensor<f32> = randn([3, 3, 12, 10], seed = 4)
+    let y = model.forward(x)
+    var h = x
+    for l in b {
+        h = l.forward(h)
+    }
+    let g: Tensor<f32> = randn(y.shape, seed = 6)
+    let dx = model.backward(g)
+    var d = g
+    var i = b.count - 1
+    while i >= 0 {
+        d = b[i].backward(d)
+        i -= 1
+    }
+    var same = y.toList() == h.toList() and dx.toList() == d.toList()
+    for (p, q) in model.parameters().zip(Sequential(b).parameters()) {
+        same = same and p.grad.toList() == q.grad.toList()
+    }
+    // The first layer's parameters only.
+    for p in model.parameters() {
+        p.zeroGrad()
+    }
+    for p in Sequential(b).parameters() {
+        p.zeroGrad()
+    }
+    _ = model.forward(x)
+    model.backwardParameters(g)
+    h = x
+    for l in b {
+        h = l.forward(h)
+    }
+    d = g
+    i = b.count - 1
+    while i > 0 {
+        d = b[i].backward(d)
+        i -= 1
+    }
+    b[0].backwardParameters(d)
+    for (p, q) in model.parameters().zip(Sequential(b).parameters()) {
+        same = same and p.grad.toList() == q.grad.toList()
+    }
+    print("Sequential, Conv2d + ReLU, stride ${stride}: ${y.shape} same as one by one ${same}")
+}
+
 fun main() {
+    fused(1)
+    fused(2)
     for k in 1..5 {
         for pad in 0..<k {
             check(2, 3, 5, 7 + k, 6 + 2 * k, k, 1, pad)
