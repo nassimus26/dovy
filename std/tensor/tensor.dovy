@@ -1382,13 +1382,8 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         shape.add(m)
         shape.add(n)
         let stacks = product(batch)
-        var c = repeated(kind.zero, stacks * m * n)
-        if bias != null {
-            let row = bias.contiguous()
-            for i in 0..<m {
-                copyRun(&c, i * n, row.data, row.start, n)
-            }
-        }
+        let row = if bias != null { bias.contiguous() } else { null }
+        var c = startProduct(kind.zero, stacks * m, n, row?.data, row?.start ?? 0, bytesOf(kind.name))
         let a = expandTo(left)
         let b = other.expandTo(right)
         let r = batch.count
@@ -1403,13 +1398,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             // Many small products (attention's, one per example and head)
             // are shared out by whole products: each too small to share
             // out by rows.
-            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, dotted, kind.zero)
+            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, dotted, kind.zero, bytesOf(kind.name))
             return Tensor(c, shape, rowMajor(shape), 0, kind)
         }
         let ac = a.contiguous()
         let bc = b.contiguous()
         for s in 0..<stacks {
-            gemmShared(ac.data, ac.start + s * m * k, bc.data, bc.start + s * k * n, &c, s * m * n, m, k, n, kind.zero)
+            gemmShared(ac.data, ac.start + s * m * k, bc.data, bc.start + s * k * n, &c, s * m * n, m, k, n, kind.zero, bytesOf(kind.name))
         }
         return Tensor(c, shape, rowMajor(shape), 0, kind)
     }
@@ -2191,25 +2186,26 @@ fun lanesShared(fn: Int, x: List<f32>, from: Int, n: Int): List<f32> {
     }
     // Whole lanes in every part but the last.
     let per = (n / parts + LANES - 1) / LANES * LANES
-    var tasks = List<Task<List<f32>>>()
+    // Each task writes its part into `out` itself.
+    var out = unset(f32(0), n)
+    let base = unsafe { __bufferHold(out) } ?? fail("an empty run has no parts")
+    var tasks = List<Task<Unit>>()
     var i0 = 0
     while i0 < n {
         let len = if n - i0 < per { n - i0 } else { per }
         let at = from + i0
+        let to = i0
         tasks.add(async {
             var part = unset(f32(0), len)
             lanesRun(fn, &part, x, at, len)
-            part
+            unsafe { writeRun(base, to, part, 0, len, 4) }
         })
         i0 += len
     }
-    var out = unset(f32(0), n)
-    var o = 0
     for t in tasks {
-        let part = await t
-        copyRun(&out, o, part, 0, part.count)
-        o += part.count
+        await t
     }
+    unsafe { __bufferRelease(base) }
     return out
 }
 
@@ -2599,12 +2595,13 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
     k: Int,
     n: Int,
     zero: T,
+    size: Int,
 ) {
     if not packs(m, k, n) {
         gemm(a, ao, b, bo, &c, co, m, k, n)
         return
     }
-    gemmStrided(a, ao, b, bo, Strides(k, 1, n, 1), &c, co, m, k, n, zero)
+    gemmStrided(a, ao, b, bo, Strides(k, 1, n, 1), &c, co, m, k, n, zero, size)
 }
 
 // Whether a product is large enough to pack: a panel narrower than `b`
@@ -2903,24 +2900,30 @@ fun gemmStrided<T: Add + Sub + Mul + Div>(
     k: Int,
     n: Int,
     zero: T,
+    size: Int,
 ) {
     if WIDE and n >= 32 {
-        gemmPacked<T, 16>(a, ao, b, bo, strides, &c, co, m, k, n, zero)
+        gemmPacked<T, 16>(a, ao, b, bo, strides, &c, co, m, k, n, zero, size)
     } else {
-        gemmPacked<T, 8>(a, ao, b, bo, strides, &c, co, m, k, n, zero)
+        gemmPacked<T, 8>(a, ao, b, bo, strides, &c, co, m, k, n, zero, size)
     }
 }
 
 // Rows of the kernel's tile and the room each takes in a packed sliver
-// (8, so a sliver's values for one `p` are one load), and the blocks of `k` and of rows that stay
-// in the nearest caches: a panel of `b` (`KC` by `2 * N`) in the first,
-// a block of `a` (`MC` by `KC`) in the second.
+// (8, so a sliver's values for one `p` are one load), and the blocks
+// that stay in the caches: a panel of `b` (`KC` by `2 * N`, 32 KB of
+// `f32`) in the first, with room left for the rows of `a` that go over
+// it; a block of `a` (`MC` by `KC`) and a block of `NCP` panels of `b`
+// in the second, so every row of `a` goes over the same block of `b`
+// before the next one is read. Blocks change only where `c` is loaded and
+// stored between runs of `k`, never the order of the sums.
 const MR = 6
 // The fewest multiply-adds worth a task of their own.
 const TASK_WORK = 1048576
 const SLIVER = 8
-const KC = 384
-const MC = 48
+const KC = 256
+const MC = 96
+const NCP = 32
 
 // The `stacks` products of a batch (`a @ b` broadcast over `batch`) into
 // `c`. Many small products (attention's, one per example and head) are
@@ -2940,6 +2943,7 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     n: Int,
     dotted: Bool,
     zero: T,
+    size: Int,
 ) {
     let workers = Int(unsafe { dovy_rt_worker_count() })
     let each = m * n * k
@@ -2947,29 +2951,30 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     let most = if stacks < byWork { stacks } else { byWork }
     let parts = if workers < most { workers } else { most }
     if parts < 2 or each >= TASK_WORK {
-        stackProducts(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, &c, 0, m, k, n, dotted, zero)
+        stackProducts(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, &c, 0, m, k, n, dotted, zero, size)
         return
     }
     let per = (stacks + parts - 1) / parts
-    var tasks = List<Task<List<T>>>()
+    // Each task copies its products' part of `c`, adds them to it and
+    // writes it back itself.
+    let start = owned(&c)
+    let base = unsafe { __bufferHold(c) } ?? fail("an empty product has no parts")
+    var tasks = List<Task<Unit>>()
     var s0 = 0
     while s0 < stacks {
         let s1 = if s0 + per < stacks { s0 + per } else { stacks }
         let first = s0
-        let start = segment(c, s0 * m * n, s1 * m * n)
         tasks.add(async {
-            var part = start
-            stackProducts(a, aStart, aSteps, b, bStart, bSteps, batch, first, s1, &part, first * m * n, m, k, n, dotted, zero)
-            part
+            var part = segment(start, first * m * n, s1 * m * n)
+            stackProducts(a, aStart, aSteps, b, bStart, bSteps, batch, first, s1, &part, first * m * n, m, k, n, dotted, zero, size)
+            unsafe { writeRun(base, first * m * n, part, 0, part.count, size) }
         })
         s0 = s1
     }
-    var at = 0
     for t in tasks {
-        let part = await t
-        copyRun(&c, at, part, 0, part.count)
-        at += part.count
+        await t
     }
+    unsafe { __bufferRelease(base) }
 }
 
 // The products `from..<until` of a batch of them (`a @ b` broadcast over
@@ -2992,6 +2997,7 @@ fun stackProducts<T: Add + Sub + Mul + Div>(
     n: Int,
     dotted: Bool,
     zero: T,
+    size: Int,
 ) {
     let r = batch.count
     for s in from..<until {
@@ -3010,7 +3016,7 @@ fun stackProducts<T: Add + Sub + Mul + Div>(
             dotProducts(a, ao, aSteps[r], b, bo, bSteps[r + 1], &c, s * m * n - base, m, k, n, zero)
         } else {
             let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
-            gemmStrided(a, ao, b, bo, strides, &c, s * m * n - base, m, k, n, zero)
+            gemmStrided(a, ao, b, bo, strides, &c, s * m * n - base, m, k, n, zero, size)
         }
     }
 }
@@ -3027,6 +3033,7 @@ fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
     k: Int,
     n: Int,
     zero: T,
+    size: Int,
 ) {
     let workers = Int(unsafe { dovy_rt_worker_count() })
     let slivers = (m + MR - 1) / MR
@@ -3038,7 +3045,7 @@ fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
     let byWork = m * n * k / TASK_WORK
     if slivers < workers and panels >= 2 and byWork >= 2 {
         let most = if panels < byWork { panels } else { byWork }
-        gemmColumns<T, N>(a, ao, b, bo, strides, &c, co, m, k, n, zero, if workers < most { workers } else { most })
+        gemmColumns<T, N>(a, ao, b, bo, strides, &c, co, m, k, n, zero, size, if workers < most { workers } else { most })
         return
     }
     let packed = packB<T, N>(b, bo, strides.bRow, strides.bColumn, k, n, zero)
@@ -3048,28 +3055,29 @@ fun gemmPacked<T: Add + Sub + Mul + Div, N: Int>(
         gemmRows<T, N>(a, ao, strides.aRow, strides.aColumn, packed, &c, co, m, k, n, zero)
         return
     }
-    // Rows in whole slivers, as evenly as they go.
+    // Rows in whole slivers, as evenly as they go. Each task copies its
+    // rows of `c`, adds its product to them and writes them back itself.
     let per = (slivers + parts - 1) / parts * MR
-    var tasks = List<Task<List<T>>>()
+    let start = owned(&c)
+    let base = unsafe { __bufferHold(c) } ?? fail("an empty product has no parts")
+    var tasks = List<Task<Unit>>()
     var r0 = 0
     while r0 < m {
         let r1 = if r0 + per < m { r0 + per } else { m }
         let rows = r1 - r0
         let from = ao + r0 * strides.aRow
-        let start = segment(c, co + r0 * n, co + r1 * n)
+        let to = co + r0 * n
         tasks.add(async {
-            var part = start
+            var part = segment(start, to, to + rows * n)
             gemmRows<T, N>(a, from, strides.aRow, strides.aColumn, packed, &part, 0, rows, k, n, zero)
-            part
+            unsafe { writeRun(base, to, part, 0, part.count, size) }
         })
         r0 = r1
     }
-    var at = co
     for t in tasks {
-        let part = await t
-        copyRun(&c, at, part, 0, part.count)
-        at += part.count
+        await t
     }
+    unsafe { __bufferRelease(base) }
 }
 
 // `gemmPacked` for a few rows of `c` and many columns: `parts` tasks,
@@ -3087,38 +3095,39 @@ fun gemmColumns<T: Add + Sub + Mul + Div, N: Int>(
     k: Int,
     n: Int,
     zero: T,
+    size: Int,
     parts: Int,
 ) {
     let nr = 2 * N
     let panels = (n + nr - 1) / nr
     let per = (panels + parts - 1) / parts * nr
-    var tasks = List<Task<List<T>>>()
+    // Each task gathers its columns of `c`, adds its product to them and
+    // writes them back itself, row by row.
+    let start = owned(&c)
+    let base = unsafe { __bufferHold(c) } ?? fail("an empty product has no parts")
+    var tasks = List<Task<Unit>>()
     var j0 = 0
     while j0 < n {
         let cols = if n - j0 < per { n - j0 } else { per }
-        var gathered = unset(zero, m * cols)
-        for i in 0..<m {
-            copyRun(&gathered, i * cols, c, co + i * n + j0, cols)
-        }
-        let start = gathered
+        let first = j0
         let from = bo + j0 * strides.bColumn
         tasks.add(async {
+            var part = unset(zero, m * cols)
+            for i in 0..<m {
+                copyRun(&part, i * cols, start, co + i * n + first, cols)
+            }
             let packed = packB<T, N>(b, from, strides.bRow, strides.bColumn, k, cols, zero)
-            var part = start
             gemmRows<T, N>(a, ao, strides.aRow, strides.aColumn, packed, &part, 0, m, k, cols, zero)
-            part
+            for i in 0..<m {
+                unsafe { writeRun(base, co + i * n + first, part, i * cols, cols, size) }
+            }
         })
         j0 += cols
     }
-    j0 = 0
     for t in tasks {
-        let part = await t
-        let cols = part.count / m
-        for i in 0..<m {
-            copyRun(&c, co + i * n + j0, part, i * cols, cols)
-        }
-        j0 += cols
+        await t
     }
+    unsafe { __bufferRelease(base) }
 }
 
 // `b` (`k` by `n` from `bo`, rows `rowStep` and columns `columnStep`
@@ -3219,84 +3228,89 @@ fun gemmRows<T: Add + Sub + Mul + Div, N: Int>(
     var pk = 0
     while pk < k {
         let kn = if k - pk < KC { k - pk } else { KC }
-        var ic = 0
-        while ic < m {
-            let mc = if m - ic < MC { m - ic } else { MC }
-            let slivers = (mc + MR - 1) / MR
-            // The block of `a`, 6 rows at a time with their values for each
-            // `p` side by side, zeros past the last row.
-            for sl in 0..<slivers {
-                let to0 = sl * kn * SLIVER
-                let first = ic + sl * MR
-                if columnStep == 1 and first + MR <= m {
-                    // Read where it is by `microRows`.
-                    continue
-                }
-                if rowStep == 1 and first + MR <= m {
-                    // A transposed `a`: the sliver's 6 rows are side by
-                    // side in each column, so each `p` is one short run.
-                    let from = ao + first + pk * columnStep
-                    for p in 0..<kn {
-                        let at = from + p * columnStep
-                        let to = to0 + p * SLIVER
-                        if at + SLIVER <= a.count {
-                            // The 6 rows and 2 past them in one load:
-                            // the sliver's last 2 places are never read.
-                            let v: Simd<T, 8> = Simd.load(a, at)
-                            block.store(to, v)
-                        } else {
-                            for r in 0..<MR {
-                                block[to + r] = a[at + r]
-                            }
-                        }
-                    }
-                    continue
-                }
-                for r in 0..<MR {
-                    let row = ic + sl * MR + r
-                    if row < m {
-                        let from = ao + row * rowStep + pk * columnStep
-                        for p in 0..<kn {
-                            block[to0 + p * SLIVER + r] = a[from + p * columnStep]
-                        }
-                    } else {
-                        for p in 0..<kn {
-                            block[to0 + p * SLIVER + r] = zero
-                        }
-                    }
-                }
-            }
-            for j in 0..<panels {
-                let cols = if n - j * nr < nr { n - j * nr } else { nr }
-                let pb = pk * width + j * kn * nr
+        var jc = 0
+        while jc < panels {
+            let jEnd = if panels - jc < NCP { panels } else { jc + NCP }
+            var ic = 0
+            while ic < m {
+                let mc = if m - ic < MC { m - ic } else { MC }
+                let slivers = (mc + MR - 1) / MR
+                // The block of `a`, 6 rows at a time with their values for each
+                // `p` side by side, zeros past the last row.
                 for sl in 0..<slivers {
-                    let rows = if mc - sl * MR < MR { mc - sl * MR } else { MR }
-                    let at = co + (ic + sl * MR) * n + j * nr
-                    if rows == MR and cols == nr and columnStep == 1 {
-                        microRows<T, N>(a, ao + (ic + sl * MR) * rowStep + pk, rowStep, packed, pb, kn, &c, at, n)
-                    } else if rows == MR and cols == nr {
-                        micro<T, N>(block, sl * kn * SLIVER, packed, pb, kn, &c, at, n)
-                    } else {
-                        // A tile past the edge of `c`: through a full one.
-                        for r in 0..<MR {
-                            for q in 0..<nr {
-                                edge[r * nr + q] = if r < rows and q < cols { c[at + r * n + q] } else { zero }
+                    let to0 = sl * kn * SLIVER
+                    let first = ic + sl * MR
+                    if columnStep == 1 and first + MR <= m {
+                        // Read where it is by `microRows`.
+                        continue
+                    }
+                    if rowStep == 1 and first + MR <= m {
+                        // A transposed `a`: the sliver's 6 rows are side by
+                        // side in each column, so each `p` is one short run.
+                        let from = ao + first + pk * columnStep
+                        for p in 0..<kn {
+                            let at = from + p * columnStep
+                            let to = to0 + p * SLIVER
+                            if at + SLIVER <= a.count {
+                                // The 6 rows and 2 past them in one load:
+                                // the sliver's last 2 places are never read.
+                                let v: Simd<T, 8> = Simd.load(a, at)
+                                block.store(to, v)
+                            } else {
+                                for r in 0..<MR {
+                                    block[to + r] = a[at + r]
+                                }
                             }
                         }
-                        if rows == MR and columnStep == 1 {
-                            microRows<T, N>(a, ao + (ic + sl * MR) * rowStep + pk, rowStep, packed, pb, kn, &edge, 0, nr)
+                        continue
+                    }
+                    for r in 0..<MR {
+                        let row = ic + sl * MR + r
+                        if row < m {
+                            let from = ao + row * rowStep + pk * columnStep
+                            for p in 0..<kn {
+                                block[to0 + p * SLIVER + r] = a[from + p * columnStep]
+                            }
                         } else {
-                            micro<T, N>(block, sl * kn * SLIVER, packed, pb, kn, &edge, 0, nr)
-                        }
-                        for r in 0..<rows {
-                            for q in 0..<cols {
-                                c[at + r * n + q] = edge[r * nr + q]
+                            for p in 0..<kn {
+                                block[to0 + p * SLIVER + r] = zero
                             }
                         }
                     }
                 }
+                for j in jc..<jEnd {
+                    let cols = if n - j * nr < nr { n - j * nr } else { nr }
+                    let pb = pk * width + j * kn * nr
+                    for sl in 0..<slivers {
+                        let rows = if mc - sl * MR < MR { mc - sl * MR } else { MR }
+                        let at = co + (ic + sl * MR) * n + j * nr
+                        if rows == MR and cols == nr and columnStep == 1 {
+                            microRows<T, N>(a, ao + (ic + sl * MR) * rowStep + pk, rowStep, packed, pb, kn, &c, at, n)
+                        } else if rows == MR and cols == nr {
+                            micro<T, N>(block, sl * kn * SLIVER, packed, pb, kn, &c, at, n)
+                        } else {
+                            // A tile past the edge of `c`: through a full one.
+                            for r in 0..<MR {
+                                for q in 0..<nr {
+                                    edge[r * nr + q] = if r < rows and q < cols { c[at + r * n + q] } else { zero }
+                                }
+                            }
+                            if rows == MR and columnStep == 1 {
+                                microRows<T, N>(a, ao + (ic + sl * MR) * rowStep + pk, rowStep, packed, pb, kn, &edge, 0, nr)
+                            } else {
+                                micro<T, N>(block, sl * kn * SLIVER, packed, pb, kn, &edge, 0, nr)
+                            }
+                            for r in 0..<rows {
+                                for q in 0..<cols {
+                                    c[at + r * n + q] = edge[r * nr + q]
+                                }
+                            }
+                        }
+                    }
+                }
+                ic += MC
             }
-            ic += MC
+            jc = jEnd
         }
         pk += KC
     }
@@ -3508,6 +3522,95 @@ fun storeTile<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, at: Int, v: Si
 
 @Foreign
 unsafe fun dovy_rt_worker_count(): i64
+
+@Foreign
+unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+// `list`, with a buffer of its own (copied if it shared one), and that
+// same buffer shared with what is returned: tasks read their parts of
+// it there, and write their results back into it through the address
+// `__bufferHold` gives, each its own run, so the parts are never copied
+// together afterwards on one thread. Nothing else holds the buffer, so
+// nothing else sees it change.
+fun owned<T>(list: inout List<T>): List<T> {
+    if list.count > 0 {
+        list[0] = list[0]
+    }
+    return list
+}
+
+// `rows` rows of `n` elements, each a copy of the `n` elements of `row`
+// from `from` when it is given, zeros otherwise; an element takes `size`
+// bytes. A large one is filled by tasks at once, each its own rows, so a
+// large product does not start with one thread filling its result.
+fun startProduct<T: Add + Sub + Mul + Div>(zero: T, rows: Int, n: Int, row: List<T>?, from: Int, size: Int): List<T> {
+    let count = rows * n
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let most = count / FILL_SHARED
+    let parts = if workers < most { workers } else { most }
+    if parts < 2 {
+        var out = repeated(zero, count)
+        if row != null {
+            for i in 0..<rows {
+                copyRun(&out, i * n, row, from, n)
+            }
+        }
+        return out
+    }
+    var out = unset(zero, count)
+    let base = unsafe { __bufferHold(out) } ?? fail("an empty product has no parts")
+    let per = (rows + parts - 1) / parts
+    var tasks = List<Task<Unit>>()
+    var r0 = 0
+    while r0 < rows {
+        let r1 = if r0 + per < rows { r0 + per } else { rows }
+        let first = r0
+        tasks.add(async {
+            if row != null {
+                for i in first..<r1 {
+                    unsafe { writeRun(base, i * n, row, from, n, size) }
+                }
+            } else {
+                unsafe { _ = memset(base.offset(first * n * size), 0, u64((r1 - first) * n * size)) }
+            }
+        })
+        r0 = r1
+    }
+    for t in tasks {
+        await t
+    }
+    unsafe { __bufferRelease(base) }
+    return out
+}
+
+// The fewest elements worth filling by tasks: below this, starting them
+// costs more than one thread filling them all.
+const FILL_SHARED = 262144
+
+@Foreign
+unsafe fun memset(dst: Ptr<u8>?, value: i32, n: c.Size): Ptr<u8>?
+
+// Elements `from..<from + n` of `part` into the list whose elements
+// start at `base` (from `__bufferHold`), from its element `at`; an
+// element takes `size` bytes.
+unsafe fun writeRun<T>(base: Ptr<u8>, at: Int, part: List<T>, from: Int, n: Int, size: Int) {
+    if n <= 0 {
+        return
+    }
+    unsafe {
+        let src = __bufferHold(part) ?? fail("an empty part")
+        _ = memcpy(base.offset(at * size), src.offset(from * size), u64(n * size))
+        __bufferRelease(src)
+    }
+}
+
+// The bytes of one element of a tensor of the kind named `name`.
+fun bytesOf(name: String): Int = match name {
+    "f32" -> 4
+    "f16" -> 2
+    "bf16" -> 2
+    else -> 8
+}
 
 fun storeLanes<T: Add + Sub + Mul + Div>(c: inout List<T>, at: Int, v: Simd<T, 8>) {
     c.store(at, v)
