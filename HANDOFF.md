@@ -1697,7 +1697,17 @@ that compares their dumps.
      vulkan-validationlayers; ui/vulkan/validate.sh runs uivulkan +
      shell (--features uivulkan) with sync validation, fails on any
      message (found and fixed a RAW hazard: transition lacked
-     COLOR_ATTACHMENT_READ). Was: one renderer interface (front: batching,
+     COLOR_ATTACHMENT_READ). 2 (done) no CPU waits: Renderer.slots
+     (FRAMES_IN_FLIGHT=2 FrameSlot: cmd, fence, acquire semaphore, set,
+     vertices/lines/staging); beginFrame waits the slot's fence
+     (Gpu.waitFence counts real blocks in gpu.waits), submitFrame resets
+     the fence just before vkQueueSubmit (a failed frame leaves it
+     signalled). Renderer.show(t, swapchain, ops, scale): acquireFor on
+     the slot semaphore, recordCopy in the same command buffer,
+     submitFrame(wait acquired, signal done[image], fence), queuePresent
+     waits done[image]. Gpu.begin/submit (one-off + vkQueueWaitIdle) only
+     for setup and Target.read/clear. Bench has "gpu at 60 Hz" + CPU
+     waits; PERF.md entry. Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on

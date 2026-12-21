@@ -286,10 +286,20 @@ internal unsafe fun vkWaitForFences(device: u64, count: u32, fences: Ptr<u8>?, a
 internal unsafe fun vkResetFences(device: u64, count: u32, fences: Ptr<u8>?): c.Int
 
 @Foreign
+internal unsafe fun vkCreateSemaphore(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroySemaphore(device: u64, semaphore: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkGetFenceStatus(device: u64, fence: u64): c.Int
+
+@Foreign
 internal unsafe fun vkCmdBlitImage(cmd: u64, src: u64, srcLayout: u32, dst: u64, dstLayout: u32, count: u32, regions: Ptr<u8>?, filter: u32)
 
 // Structure types (`VkStructureType`).
 internal const ST_FENCE_CREATE_INFO: u32 = 8
+internal const ST_SEMAPHORE_CREATE_INFO: u32 = 9
 internal const ST_XLIB_SURFACE_CREATE_INFO: u32 = 1000004000
 internal const ST_WAYLAND_SURFACE_CREATE_INFO: u32 = 1000006000
 internal const ST_SWAPCHAIN_CREATE_INFO: u32 = 1000001000
@@ -297,6 +307,7 @@ internal const ST_PRESENT_INFO: u32 = 1000001001
 internal const LAYOUT_PRESENT_SRC: u32 = 1000001002
 internal const FORMAT_B8G8R8A8_UNORM: u32 = 44
 internal const SUBOPTIMAL: Int = 1000001003
+internal const NOT_READY: Int = 1
 internal const OUT_OF_DATE: Int = -1000001004
 internal const PRESENT_IMMEDIATE: u32 = 0
 internal const PRESENT_MAILBOX: u32 = 1
