@@ -2044,6 +2044,15 @@ pub(read) value Simd<T, N: Int>() : Add, Add<T, Simd<T, N>>, Sub, Sub<T, Simd<T,
     /// all in the list (10.8).
     pub unsafe static fun loadUnchecked(list: List<T>, start: Int): Simd<T, N> = intrinsic()
 
+    /// `N` elements from the address `p` on, which need not be aligned:
+    /// nothing is checked, the caller proves the `N` elements are there
+    /// (10.8).
+    pub unsafe static fun loadPtr(p: Ptr<T>): Simd<T, N> = intrinsic()
+
+    /// The lanes written to the `N` elements from the address `p` on,
+    /// which need not be aligned: nothing is checked (10.8).
+    pub unsafe fun storePtr(p: Ptr<T>): Unit = intrinsic()
+
     /// The elements of `list` from `start` that exist, up to `N`; the
     /// lanes past its end are zero. Reads nothing beyond the list.
     pub static fun loadPartial(list: List<T>, start: Int): Simd<T, N> = intrinsic()
@@ -5786,6 +5795,10 @@ pub(read) value Ptr<T>() {
     pub unsafe fun offset(count: Int): Ptr<T> = intrinsic()
     /// The same address, read as holding a `U`.
     pub unsafe fun cast<U>(): Ptr<U> = intrinsic()
+    /// A hint that the bytes at the address will be read soon: the cache
+    /// line holding them is fetched ahead where the processor can, and
+    /// nothing happens elsewhere. Never fails, even on an invalid address.
+    pub unsafe fun prefetch(): Unit = intrinsic()
     pub get address: Int = intrinsic()
     pub fun show(): String = "Ptr(0x${__hex(address)})"
 }
