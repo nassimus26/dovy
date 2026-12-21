@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `runtime.stats()` (20.10): the runtime's counters move with what the
+// program does, read as differences between two snapshots.
+
+import runtime
+import fs
+import os
+
+class Node(pub name: String, pub var next: Node? = null)
+
+fun pair(i: Int) {
+    let a = Node("a$i")
+    let b = Node("b$i", a)
+    a.next = b
+}
+
+fun main() {
+    let start = runtime.stats()
+
+    // Blocks allocated and freed: each node is a block of its own.
+    var nodes: List<Node> = []
+    for i in 0..<500 {
+        nodes.add(Node("n$i"))
+    }
+    let held = runtime.stats()
+    print("allocated: ${held.memory.allocatedBlocks - start.memory.allocatedBlocks >= 500}")
+    print("live: ${held.memory.liveBlocks - start.memory.liveBlocks >= 500}")
+    nodes = []
+    let dropped = runtime.stats()
+    print("freed: ${dropped.memory.freedBlocks - held.memory.freedBlocks >= 500}")
+    var classBlocks = 0
+    for c in dropped.memory.classes {
+        classBlocks += c.allocated
+    }
+    print("classes add up: ${classBlocks == dropped.memory.allocatedBlocks}")
+    print("bytes: ${dropped.memory.allocatedBytes >= dropped.memory.allocatedBlocks * 16}")
+
+    // Garbage cycles, enough for the collector to run.
+    for i in 0..<12000 {
+        pair(i)
+    }
+    let cycled = runtime.stats()
+    print("collector ran: ${cycled.cycles.runs > start.cycles.runs}")
+    print("cycles freed: ${cycled.cycles.freed - start.cycles.freed >= 2000}")
+    print("longest pause: ${cycled.cycles.longestPause <= cycled.cycles.time}")
+
+    // Fibers started and finished, and waits on a channel.
+    let channel = Channel<Int>()
+    var tasks: List<Task<Int>> = []
+    for i in 0..<10 {
+        tasks.add(async { i * 2 })
+    }
+    let receiver = async { channel.receive() ?? -1 }
+    channel.send(7)
+    var sum = 0
+    for t in tasks {
+        sum += await t
+    }
+    print("sum: $sum, received: ${await receiver}")
+    let tasked = runtime.stats()
+    print("fibers started: ${tasked.fibers.started - cycled.fibers.started}")
+    print("fibers finished: ${tasked.fibers.finished - cycled.fibers.finished}")
+    print("live fibers: ${tasked.fibers.live}")
+    print("switches: ${tasked.scheduler.switches > cycled.scheduler.switches}")
+
+    // Bytes written to and read from a file.
+    let path = fs.join(os.tempDir(), "dovy-runtime-stats-${__wallNanos()}.txt")
+    fs.writeText(path, "x".repeat(4000)).orFail("cannot write $path")
+    let text = fs.readText(path).orFail("cannot read $path")
+    fs.remove(path).orFail("cannot remove $path")
+    let filed = runtime.stats()
+    print("read ${text.byteCount}: ${filed.io.bytesRead - tasked.io.bytesRead >= 4000}")
+    print("written: ${filed.io.bytesWritten - tasked.io.bytesWritten >= 4000}")
+
+    // The scheduler, the process and the build.
+    print("carriers: ${filed.scheduler.carriers >= 1 and filed.scheduler.runQueues.count == filed.scheduler.carriers}")
+    print("cpu time: ${filed.process.cpuTime.nanos > 0}")
+    print("started: ${filed.process.startWallNanos > 0 and filed.process.startWallNanos <= __wallNanos()}")
+    print("version: ${filed.build.version != ""}")
+    print("target: ${filed.build.target.contains("-")}")
+}

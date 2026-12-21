@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Compile-time reflection of methods, constructors, traits and
+// superclasses, with x.set and x.call (chapter 13.5).
+
+annotation Command(name: String) on Function
+
+trait Named {
+    fun label(): String
+}
+
+open class Shape(pub name: String) {
+    pub fun area(): f64 = 0.0
+}
+
+class Square(pub side: f64, pub var color: String = "red") : Shape("square"), Named {
+    pub fun label(): String = "a $color square"
+    @Command("grow")
+    pub fun grow(by: f64): f64 = side + by
+    pub fun describe(prefix: String, suffix: String = "!"): String = "$prefix$name$suffix"
+    pub static fun unit(): Square = Square(1.0)
+    fun hidden(): Int = 1
+}
+
+value Point(x: Int, y: Int) {
+    pub fun sum(): Int = x + y
+    pub mut fun shift(by: Int) { x += by }
+}
+
+fun describe<T>(): String {
+    var parts: List<String> = []
+    parts.add("${T.name}(")
+    comptime for p in T.constructor {
+        comptime if p.hasDefault {
+            parts.add("${p.name}: ${p.type.name} = ..")
+        } else {
+            parts.add("${p.name}: ${p.type.name}")
+        }
+    }
+    parts.add(") methods:")
+    comptime for m in T.methods {
+        var shown = m.name
+        comptime if m.isStatic { shown = "static $shown" }
+        comptime if m.isMut { shown = "mut $shown" }
+        let command = m.annotation<Command>()?.name
+        if command != null { shown = "$shown [command $command]" }
+        parts.add("$shown/${m.params.count} -> ${m.returnType.name}")
+    }
+    comptime for t in T.traits {
+        parts.add("implements ${t.name}")
+    }
+    comptime if T.hasSupertype {
+        parts.add("extends ${T.supertype.name}")
+    }
+    parts.join(" ")
+}
+
+fun callAll<T>(x: T): List<String> {
+    var out: List<String> = []
+    comptime for m in T.methods {
+        comptime if m.params.count == 0 and not m.isStatic and not m.isMut {
+            out.add("${m.name}() = ${x.call(m)}")
+        }
+    }
+    out
+}
+
+fun recolor<T>(x: T, to: String) {
+    comptime for f in T.fields {
+        comptime if f.name == "color" {
+            x.set(f, to)
+        }
+    }
+}
+
+fun bumped<T>(p: T): T {
+    var copy = p
+    comptime for f in T.fields {
+        comptime if f.type.name == "Int" {
+            copy.set(f, copy.get(f) + 10)
+        }
+    }
+    comptime for m in T.methods {
+        comptime if m.name == "shift" {
+            copy.call(m, 1)
+        }
+    }
+    copy
+}
+
+fun main() {
+    print(describe<Square>())
+    print(describe<Point>())
+    let s = Square(2.0)
+    for line in callAll(s) { print(line) }
+    recolor(s, "blue")
+    print(s.label())
+    print(bumped(Point(1, 2)))
+    print(callNamed(s, "describe"))
+}
+
+fun callNamed<T>(x: T, name: String): String {
+    comptime for m in T.methods {
+        comptime if m.name == "describe" {
+            if name == m.name { return x.call(m, "the ") }
+        }
+    }
+    "none"
+}

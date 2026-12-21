@@ -37,6 +37,8 @@ Everything in this chapter is **Locked**. It lists what ships with the language 
 | `metrics`, `trace`, `otel` | Counters, histograms, spans; `otel` sends them, with `log`'s records, to an OpenTelemetry collector |
 | `os` | Environment, the directory for temporary files (`os.tempDir()`: `TMPDIR`, or `TEMP` on Windows), the working directory (`os.currentDir()`), arguments, the target the program was built for (`os.target()`), the number of processors (`os.cpuCount()`), running programs ([17.12](#1712-running-programs)), signals |
 | `memory` | `Budget`, aligned and huge-page buffers, allocator statistics (17.10) |
+| `runtime` | `runtime.stats()`: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); [20.10](20-debugging.md#2010-runtime-metrics-and-monitoring) |
+| `perf` | What a block costs, for tests and benchmarks: `measure`, `consume`, `costOf`, `assertNoAllocation`, `assertMaxAllocations`, `memoryDelta`; [19.14](19-testing.md#1914-performance-and-profiling-tests) |
 | `test` | Assertions, fixtures, mocks, property testing, benchmarks |
 | `cli` | Argument parsing with `@Derive(Args)` |
 | `term` | Colours, tables, progress bars, prompts, terminal size |

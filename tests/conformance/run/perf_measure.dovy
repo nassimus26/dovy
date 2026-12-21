@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The `perf` package (19.14): what a block costs, counted exactly, and
+// timed.
+
+import perf.{measure, costOf, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
+
+class Point(pub x: Int, pub y: Int)
+
+class Node(pub name: String, pub var next: Node? = null)
+
+fun sum(xs: List<Int>): Int {
+    var s = 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+fun points(n: Int): List<Point> {
+    var out: List<Point> = []
+    out.reserve(n)
+    for i in 0..<n {
+        out.add(Point(i, i))
+    }
+    return out
+}
+
+fun cycle() {
+    let a = Node("a")
+    let b = Node("b", a)
+    a.next = b
+}
+
+fun main() {
+    let xs = [1, 2, 3, 4, 5]
+
+    // Exact counts, the measurement's own reads taken off.
+    print("nothing: ${costOf { 1 + 2 }.allocatedBlocks}")
+    let c = costOf { points(10) }
+    print("ten points: ${c.allocatedBlocks} blocks, ${c.freedBlocks} freed, ${c.liveBlocks} live")
+    print("same again: ${costOf { points(10) }.allocatedBlocks == c.allocatedBlocks}")
+
+    // A path that allocates nothing passes; one that does fails.
+    let total = assertNoAllocation { sum(xs) }
+    print("sum: $total")
+    assertMaxAllocations(11) { points(10) }
+    print("eleven at most: passed")
+
+    // Time and allocations per run.
+    let r = measure(runs = 50, warmup = 5) { consume(points(4)) }
+    print("runs: ${r.runs}, times: ${r.times.count}")
+    print("allocations per run: ${r.allocationsPerRun}")
+    print("ordered: ${r.min <= r.median and r.median <= r.p99 and r.p99 <= r.max}")
+    print("bytes per run: ${r.allocatedBytesPerRun >= r.allocationsPerRun * 16}")
+    let none = measure(runs = 20) { sum(xs) }
+    print("no allocation per run: ${none.allocationsPerRun}")
+
+    // What stays alive after the block, garbage cycles collected.
+    let clean = memoryDelta {
+        for _ in 0..<100 {
+            cycle()
+        }
+    }
+    print("cycles left: ${clean.liveBlocks}, allocated ${clean.allocatedBlocks}")
+    var kept: List<Point> = []
+    let leak = memoryDelta { kept = points(3) }
+    print("kept: ${leak.liveBlocks}, ${kept.count} points")
+}

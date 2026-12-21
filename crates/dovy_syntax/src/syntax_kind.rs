@@ -131,6 +131,9 @@ syntax_kinds! {
         // Patterns
         WILDCARD_PAT, LITERAL_PAT, RANGE_PAT, BIND_PAT, TYPE_PAT, PATH_PAT, CTOR_PAT,
         FIELD_PAT, TUPLE_PAT, LIST_PAT, REST_PAT, OR_PAT, EXPR_PAT,
+        // `quote { ... }`: code an annotation generates (13.9), its tokens
+        // kept as written
+        QUOTE_EXPR,
     }
 }
 

@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// An annotation's `apply(target: TypeDecl)` checks the type it is written
+// on (13.9): `target.error` and `field.error` report at the declaration,
+// with text the compiler knows, the annotation's arguments included. In a
+// check, `if` and `for` over what reflection gives are taken while
+// compiling (13.5).
+
+annotation Id on Field
+
+annotation Entity(table: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        if table == "" {
+            target.error("@Entity on `${target.name}` needs a table name")
+        }
+        for f in target.fields {
+            if f.type.isNullable and f.annotation<Id>() != null {
+                f.error("the @Id field `${f.name}` of the table $table cannot be nullable")
+            }
+        }
+        if target.constructor.count == 0 {
+            target.error("an entity has fields")
+        }
+    }
+}
+
+@Entity("users")
+class User(@Id pub id: Int?, pub name: String)
+
+@Entity("")
+value Order(@Id pub id: Int, pub total: Int)
+
+@Entity("empty")
+class Empty
+
+fun main() {
+    print(Order(1, 2))
+}

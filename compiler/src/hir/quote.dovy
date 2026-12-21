@@ -1,0 +1,1135 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Code an annotation generates beside its target (chapter 13.9):
+// `target.addMethod(quote { ... })` and `target.addStaticMethod(quote
+// { ... })` in an `apply(target: TypeDecl)`. A quote is a template of
+// code whose splices are filled in from the declaration the annotation
+// is written on, read from its syntax, before any body is checked. It
+// follows crates/dovy_hir/src/quote.rs of the compiler written in Rust,
+// and writes the same text.
+
+import syntax.{Tree, Kind, parse}
+
+internal const Q_CODE: Int = 0
+internal const Q_RAW: Int = 1
+internal const Q_STR: Int = 2
+internal const Q_BOOL: Int = 3
+internal const Q_INT: Int = 4
+internal const Q_LIST: Int = 5
+internal const Q_TYPE: Int = 6
+internal const Q_CTOR: Int = 7
+internal const Q_MEMBER: Int = 8
+
+// A value while a template is filled in: code, text put in as it is (a
+// name, a type as written), a string (put in code as a literal), a
+// boolean, a number, a list, the target type, its constructor, or one of
+// its fields, parameters or methods as written.
+internal class QVal(pub kind: Int) {
+    pub var text: String = ""
+    pub var flag: Bool = false
+    pub var num: Int = 0
+    pub var items: List<QVal> = []
+    pub var adt: Int = -1
+    pub var ty: String = ""
+    pub var def: String = ""
+    pub var hasDef: Bool = false
+    pub var isVar: Bool = false
+}
+
+fun qText(kind: Int, text: String): QVal {
+    let v = QVal(kind)
+    v.text = text
+    return v
+}
+
+fun qBool(b: Bool): QVal {
+    let v = QVal(Q_BOOL)
+    v.flag = b
+    return v
+}
+
+fun qInt(n: Int): QVal {
+    let v = QVal(Q_INT)
+    v.num = n
+    return v
+}
+
+fun qList(items: List<QVal>): QVal {
+    let v = QVal(Q_LIST)
+    v.items = items
+    return v
+}
+
+fun qAdt(kind: Int, adt: Int): QVal {
+    let v = QVal(kind)
+    v.adt = adt
+    return v
+}
+
+internal class QuoteFiller(internal c: Collector, internal file: Int, internal ann: String) {
+    internal var names: List<String> = []
+    internal var vals: List<QVal> = []
+    internal var failed: Bool = false
+    internal var failStart: Int = 0
+    internal var failEnd: Int = 0
+    internal var failMessage: String = ""
+
+    internal fun fail(start: Int, end: Int, message: String) {
+        if not failed {
+            failed = true
+            failStart = start
+            failEnd = end
+            failMessage = message
+        }
+    }
+
+    fun failAt(tree: Tree, node: Int, message: String) {
+        fail(tree.starts[node], tree.ends[node], message)
+    }
+
+    // The declaration of `adt` as written, or null.
+    fun decl(adt: Int): AdtSyntax? {
+        for s in c.syntax {
+            if s.id == adt {
+                return s
+            }
+        }
+        return null
+    }
+
+    fun typed(tree: Tree, n: Int): String {
+        let t = typeNode(tree, n)
+        return if t >= 0 then tree.textOf(t).trim() else ""
+    }
+
+    fun field(tree: Tree, n: Int): QVal? {
+        let name = nameOf(tree, n)
+        if name == null {
+            return null
+        }
+        let v = qText(Q_MEMBER, name)
+        v.ty = typed(tree, n)
+        let init = initializer(tree, n)
+        if init >= 0 {
+            v.hasDef = true
+            v.def = tree.textOf(init)
+        }
+        var at = n + 1
+        while at < tree.afters[n] {
+            if tree.isToken(at) and tree.kinds[at] == Kind.VAR_KW {
+                v.isVar = true
+            }
+            at += 1
+        }
+        return v
+    }
+
+    // The fields, the constructor's parameters (`params`) or the methods
+    // of `adt` as written.
+    fun membersOf(adt: Int, what: String): List<QVal> {
+        var out: List<QVal> = []
+        let d = decl(adt)
+        if d == null {
+            return out
+        }
+        let tree = d.tree
+        let header = tree.child(d.node, Kind.HEADER)
+        let body = tree.child(d.node, Kind.BODY)
+        if what == "params" or what == "fields" {
+            if header >= 0 {
+                for n in tree.nodes(header) {
+                    if tree.kinds[n] == Kind.FIELD {
+                        let v = field(tree, n)
+                        if v != null {
+                            out.add(v)
+                        }
+                    }
+                }
+            }
+            if what == "fields" and body >= 0 {
+                for n in tree.nodes(body) {
+                    if tree.kinds[n] == Kind.BODY_FIELD {
+                        let v = field(tree, n)
+                        if v != null {
+                            out.add(v)
+                        }
+                    }
+                }
+            }
+            return out
+        }
+        if body >= 0 {
+            for n in tree.nodes(body) {
+                if tree.kinds[n] != Kind.FUN_DECL {
+                    continue
+                }
+                let name = nameOf(tree, n)
+                if name == null {
+                    continue
+                }
+                let v = qText(Q_MEMBER, name)
+                let ret = tree.child(n, Kind.RET_TYPE)
+                let t = if ret >= 0 then typeNode(tree, ret) else -1
+                v.ty = if t >= 0 then tree.textOf(t) else "Unit"
+                out.add(v)
+            }
+        }
+        return out
+    }
+
+    fun lookup(name: String): QVal? {
+        var i = names.count - 1
+        while i >= 0 {
+            if names[i] == name {
+                return vals[i]
+            }
+            i -= 1
+        }
+        return null
+    }
+
+    fun firstToken(tree: Tree, node: Int): Int {
+        var at = tree.first(node)
+        while at >= 0 {
+            if tree.isToken(at) and not isTrivia(tree.kinds[at]) {
+                return at
+            }
+            at = tree.next(at)
+        }
+        return -1
+    }
+
+    internal fun eval(tree: Tree, e: Int): QVal? {
+        let k = tree.kinds[e]
+        if k == Kind.PATH_EXPR {
+            let name = tree.textOf(e)
+            let v = lookup(name)
+            if v == null {
+                failAt(tree, e, "`$name` is not known while the annotation generates code")
+            }
+            return v
+        }
+        if k == Kind.PAREN_EXPR {
+            let inner = tree.firstNode(e)
+            return if inner >= 0 then eval(tree, inner) else null
+        }
+        if k == Kind.STRING_LIT {
+            let lit = quoteLiteral(tree, e)
+            if lit != null {
+                return lit
+            }
+            let s = fillString(tree, e)
+            return if s == null then null else qText(Q_STR, s)
+        }
+        if k == Kind.LITERAL {
+            return quoteLiteral(tree, e)
+        }
+        if k == Kind.QUOTE_EXPR {
+            let s = fill(tree, e)
+            return if s == null then null else QVal(Q_CODE).withText(quoteDedent(s))
+        }
+        if k == Kind.FIELD_EXPR {
+            let b = tree.firstNode(e)
+            if b < 0 {
+                return null
+            }
+            let base = eval(tree, b)
+            let nr = tree.child(e, Kind.NAME_REF)
+            if base == null or nr < 0 {
+                return null
+            }
+            return member(base, tree.textOf(nr), tree.starts[e], tree.ends[e])
+        }
+        if k == Kind.PREFIX_EXPR and tree.token(e, Kind.NOT_KW) >= 0 {
+            let inner = tree.firstNode(e)
+            let v = if inner >= 0 then eval(tree, inner) else null
+            if v == null or v.kind != Q_BOOL {
+                return null
+            }
+            return qBool(not v.flag)
+        }
+        if k == Kind.BIN_EXPR {
+            let parts = tree.nodes(e)
+            let opAt = firstToken(tree, e)
+            if parts.count < 2 or opAt < 0 {
+                return null
+            }
+            let op = tree.kinds[opAt]
+            let a = eval(tree, parts[0])
+            if a == null {
+                return null
+            }
+            let b = eval(tree, parts[1])
+            if b == null {
+                return null
+            }
+            if op == Kind.AND_KW and a.kind == Q_BOOL and b.kind == Q_BOOL {
+                return qBool(a.flag and b.flag)
+            }
+            if op == Kind.OR_KW and a.kind == Q_BOOL and b.kind == Q_BOOL {
+                return qBool(a.flag or b.flag)
+            }
+            if op == Kind.EQ2 or op == Kind.NEQ {
+                let x = plainText(a)
+                let y = plainText(b)
+                if x == null or y == null {
+                    return null
+                }
+                return qBool(if op == Kind.EQ2 then x == y else x != y)
+            }
+            if op == Kind.PLUS and a.kind == Q_INT and b.kind == Q_INT {
+                return qInt(a.num + b.num)
+            }
+            failAt(tree, e, "this operation is not known while the annotation generates code")
+            return null
+        }
+        if k == Kind.CALL_EXPR {
+            return call(tree, e)
+        }
+        failAt(tree, e, "this expression is not known while the annotation generates code")
+        return null
+    }
+
+    // The text of a string, a name, code, a number or a boolean, for `==`.
+    fun plainText(v: QVal): String? {
+        if v.kind == Q_RAW or v.kind == Q_STR or v.kind == Q_CODE {
+            return v.text
+        }
+        if v.kind == Q_INT {
+            return "${v.num}"
+        }
+        if v.kind == Q_BOOL {
+            return if v.flag then "true" else "false"
+        }
+        return null
+    }
+
+    fun member(base: QVal, name: String, start: Int, end: Int): QVal? {
+        let k = base.kind
+        if k == Q_TYPE {
+            let def = c.program.adts[base.adt]
+            if name == "name" {
+                return qText(Q_RAW, def.name)
+            }
+            if name == "asType" {
+                var args: List<String> = []
+                for g in def.generics {
+                    args.add(c.program.params[g].name)
+                }
+                return qText(Q_RAW, if args.count == 0 then def.name else "${def.name}<${args.join(", ")}>")
+            }
+            if name == "kind" {
+                let kind = match def.kind {
+                    AdtKind.Value -> "Value"
+                    AdtKind.Class -> "Class"
+                    AdtKind.Enum -> "Enum"
+                }
+                return qText(Q_RAW, kind)
+            }
+            if name == "fields" or name == "methods" {
+                return qList(membersOf(base.adt, name))
+            }
+            if name == "constructor" {
+                return qAdt(Q_CTOR, base.adt)
+            }
+        }
+        if k == Q_CTOR and name == "params" {
+            return qList(membersOf(base.adt, "params"))
+        }
+        if k == Q_MEMBER {
+            if name == "name" {
+                return qText(Q_RAW, base.text)
+            }
+            if name == "type" or name == "returnType" {
+                return qText(Q_RAW, base.ty)
+            }
+            if name == "hasDefault" {
+                return qBool(base.hasDef)
+            }
+            if name == "default" {
+                return qText(Q_CODE, base.def)
+            }
+            if name == "isVar" {
+                return qBool(base.isVar)
+            }
+        }
+        if (k == Q_CTOR or k == Q_TYPE) and (name == "count" or name == "isEmpty") {
+            let n = membersOf(base.adt, "params").count
+            return if name == "count" then qInt(n) else qBool(n == 0)
+        }
+        if k == Q_LIST and name == "count" {
+            return qInt(base.items.count)
+        }
+        if k == Q_LIST and name == "isEmpty" {
+            return qBool(base.items.count == 0)
+        }
+        fail(start, end, "`$name` is not known while the annotation generates code")
+        return null
+    }
+
+    // `list.map { x -> ... }`, `list.filter { x -> ... }`, `list.join(sep)`.
+    fun call(tree: Tree, e: Int): QVal? {
+        let callee = tree.firstNode(e)
+        if callee < 0 or tree.kinds[callee] != Kind.FIELD_EXPR {
+            failAt(tree, e, "only `map`, `filter` and `join` are called while the annotation generates code")
+            return null
+        }
+        let nr = tree.child(callee, Kind.NAME_REF)
+        let b = tree.firstNode(callee)
+        if nr < 0 or b < 0 {
+            return null
+        }
+        let name = tree.textOf(nr)
+        let base = eval(tree, b)
+        if base == null {
+            return null
+        }
+        var items: List<QVal> = []
+        if base.kind == Q_LIST {
+            items = base.items
+        } else if base.kind == Q_CTOR {
+            items = membersOf(base.adt, "params")
+        } else {
+            failAt(tree, e, "`$name` is called on a list while the annotation generates code")
+            return null
+        }
+        if name == "join" {
+            var sep = ", "
+            let list = tree.child(e, Kind.ARG_LIST)
+            let arg = if list >= 0 then tree.child(list, Kind.ARG) else -1
+            let x = if arg >= 0 then tree.firstNode(arg) else -1
+            if x >= 0 {
+                let v = eval(tree, x)
+                if v != null and v.kind == Q_STR {
+                    sep = v.text
+                }
+            }
+            var parts: List<String> = []
+            for v in items {
+                parts.add(rawText(v))
+            }
+            return qText(Q_STR, parts.join(sep))
+        }
+        var lambda = -1
+        var at = e + 1
+        while at < tree.afters[e] {
+            if not tree.isToken(at) and tree.kinds[at] == Kind.LAMBDA {
+                lambda = at
+                break
+            }
+            at += 1
+        }
+        if lambda < 0 {
+            return null
+        }
+        var param = "it"
+        let ps = tree.child(lambda, Kind.LAMBDA_PARAMS)
+        if ps >= 0 {
+            let p = tree.child(ps, Kind.LAMBDA_PARAM)
+            if p >= 0 {
+                param = tree.textOf(p).trim()
+            }
+        }
+        var last = -1
+        for n in tree.nodes(lambda) {
+            if tree.kinds[n] != Kind.LAMBDA_PARAMS {
+                last = n
+            }
+        }
+        if last < 0 {
+            return qList([])
+        }
+        if tree.kinds[last] == Kind.EXPR_STMT {
+            last = tree.firstNode(last)
+            if last < 0 {
+                return null
+            }
+        }
+        var out: List<QVal> = []
+        for x in items {
+            names.add(param)
+            vals.add(x)
+            let v = eval(tree, last)
+            names.removeLast()
+            vals.removeLast()
+            if v == null {
+                return null
+            }
+            if name == "map" {
+                out.add(v)
+            } else if name == "filter" {
+                if v.kind == Q_BOOL and v.flag {
+                    out.add(x)
+                }
+            } else {
+                failAt(tree, e, "`$name` is not known while the annotation generates code")
+                return null
+            }
+        }
+        return qList(out)
+    }
+
+    // A value put in code.
+    fun codeText(v: QVal, sep: String): String {
+        let k = v.kind
+        if k == Q_CODE or k == Q_RAW {
+            return v.text
+        }
+        if k == Q_STR {
+            return "\"${literal(v.text)}\""
+        }
+        if k == Q_INT {
+            return "${v.num}"
+        }
+        if k == Q_BOOL {
+            return if v.flag then "true" else "false"
+        }
+        if k == Q_LIST {
+            var parts: List<String> = []
+            for x in v.items {
+                parts.add(codeText(x, sep))
+            }
+            return parts.join(sep)
+        }
+        if k == Q_TYPE or k == Q_CTOR {
+            return c.program.adts[v.adt].name
+        }
+        return v.text
+    }
+
+    // A value put in text.
+    fun rawText(v: QVal): String {
+        let k = v.kind
+        if k == Q_INT {
+            return "${v.num}"
+        }
+        if k == Q_BOOL {
+            return if v.flag then "true" else "false"
+        }
+        if k == Q_LIST {
+            var parts: List<String> = []
+            for x in v.items {
+                parts.add(rawText(x))
+            }
+            return parts.join(", ")
+        }
+        if k == Q_TYPE or k == Q_CTOR {
+            return c.program.adts[v.adt].name
+        }
+        return v.text
+    }
+
+    // The value of the splice whose expression is `text`, written at
+    // `start`..`end`.
+    fun splice(text: String, start: Int, end: Int): QVal? {
+        let t = parse("fun __quoted() = $text\n")
+        var e = -1
+        if t.errors.count == 0 {
+            for d in t.nodes(0) {
+                if t.kinds[d] == Kind.FUN_DECL {
+                    let body = t.child(d, Kind.FUN_BODY)
+                    if body >= 0 {
+                        for n in t.nodes(body) {
+                            e = n
+                        }
+                    }
+                    break
+                }
+            }
+        }
+        if e < 0 {
+            fail(start, end, "`$text` is not an expression")
+            return null
+        }
+        let before = failed
+        let v = eval(t, e)
+        // The expression was parsed again: point at the splice.
+        if not before and failed {
+            failStart = start
+            failEnd = end
+        }
+        return v
+    }
+
+    // The tokens of the node `n`, in order.
+    fun tokensOf(tree: Tree, n: Int): List<Int> {
+        var out: List<Int> = []
+        var at = n + 1
+        while at < tree.afters[n] {
+            if tree.isToken(at) {
+                out.add(at)
+            }
+            at += 1
+        }
+        return out
+    }
+
+    // The text of the tokens from `start` to the one closing `open`, and
+    // the position of that one.
+    fun untilClose(tree: Tree, tokens: List<Int>, start: Int, open: Kind, close: Kind): (String, Int) {
+        var depth = 1
+        var text = StringBuilder()
+        var i = start
+        while i < tokens.count {
+            let k = tree.kinds[tokens[i]]
+            if k == open {
+                depth += 1
+            } else if k == close {
+                depth -= 1
+                if depth == 0 {
+                    break
+                }
+            }
+            text.append(tree.textOf(tokens[i]))
+            i += 1
+        }
+        return (text.build(), i)
+    }
+
+    // A string literal of the template whose splices make text.
+    fun fillString(tree: Tree, s: Int): String? {
+        let tokens = tokensOf(tree, s)
+        var out = StringBuilder()
+        var i = 0
+        while i < tokens.count {
+            let t = tokens[i]
+            let k = tree.kinds[t]
+            if k == Kind.STR_TEXT {
+                out.append(quoteUnescape(tree.textOf(t)))
+            } else if k == Kind.STR_DOLLAR {
+                if i + 1 >= tokens.count {
+                    return null
+                }
+                let v = splice(tree.textOf(tokens[i + 1]), tree.starts[t], tree.ends[t])
+                if v == null {
+                    return null
+                }
+                out.append(rawText(v))
+                i += 1
+            } else if k == Kind.INTERP_OPEN {
+                let (text, next) = untilClose(tree, tokens, i + 1, Kind.INTERP_OPEN, Kind.INTERP_CLOSE)
+                let v = splice(text, tree.starts[t], tree.ends[t])
+                if v == null {
+                    return null
+                }
+                out.append(rawText(v))
+                i = next
+            }
+            i += 1
+        }
+        return out.build()
+    }
+
+    // The template `q`, its splices filled in.
+    fun fill(tree: Tree, q: Int): String? {
+        let tokens = tokensOf(tree, q)
+        var open = -1
+        var close = -1
+        var j = 0
+        while j < tokens.count {
+            let k = tree.kinds[tokens[j]]
+            if k == Kind.L_BRACE and open < 0 {
+                open = j
+            }
+            if k == Kind.R_BRACE {
+                close = j
+            }
+            j += 1
+        }
+        if open < 0 or close < 0 {
+            return null
+        }
+        var out = StringBuilder()
+        var brackets: List<Kind> = []
+        var i = open + 1
+        while i < close {
+            let t = tokens[i]
+            let k = tree.kinds[t]
+            var next = -1
+            var m = i + 1
+            while m < close {
+                if not isTrivia(tree.kinds[tokens[m]]) {
+                    next = m
+                    break
+                }
+                m += 1
+            }
+            let nk = if next >= 0 then tree.kinds[tokens[next]] else Kind.ERROR
+            if k == Kind.DOLLAR and nk == Kind.IDENT {
+                let v = splice(tree.textOf(tokens[next]), tree.starts[t], tree.ends[t])
+                if v == null {
+                    return null
+                }
+                out.append(codeText(v, "\n"))
+                i = next
+            } else if k == Kind.DOLLAR and (nk == Kind.L_BRACE or nk == Kind.L_PAREN) {
+                let o = nk
+                let cl = if nk == Kind.L_BRACE then Kind.R_BRACE else Kind.R_PAREN
+                let (text, end) = untilClose(tree, tokens, next + 1, o, cl)
+                let v = splice(text, tree.starts[t], tree.ends[t])
+                if v == null {
+                    return null
+                }
+                var sep = "\n"
+                if brackets.count > 0 {
+                    let top = brackets[brackets.count - 1]
+                    if top == Kind.L_PAREN or top == Kind.L_BRACK {
+                        sep = ", "
+                    }
+                }
+                out.append(codeText(v, sep))
+                i = end
+            } else if k == Kind.STR_DOLLAR {
+                if i + 1 >= tokens.count {
+                    return null
+                }
+                let v = splice(tree.textOf(tokens[i + 1]), tree.starts[t], tree.ends[t])
+                if v == null {
+                    return null
+                }
+                out.append(literal(rawText(v)))
+                i += 1
+            } else if k == Kind.INTERP_OPEN {
+                let (text, end) = untilClose(tree, tokens, i + 1, Kind.INTERP_OPEN, Kind.INTERP_CLOSE)
+                let v = splice(text, tree.starts[t], tree.ends[t])
+                if v == null {
+                    return null
+                }
+                out.append(literal(rawText(v)))
+                i = end
+            } else {
+                if k == Kind.L_PAREN or k == Kind.L_BRACK or k == Kind.L_BRACE {
+                    brackets.add(k)
+                } else if (k == Kind.R_PAREN or k == Kind.R_BRACK or k == Kind.R_BRACE) and brackets.count > 0 {
+                    brackets.removeLast()
+                }
+                out.append(tree.textOf(t))
+            }
+            i += 1
+        }
+        return out.build()
+    }
+
+    // Declare the generated member `text` of `adt`, unless a member of
+    // its name is written by hand.
+    internal fun add(adt: Int, text: String, isStatic: Bool, start: Int, end: Int) {
+        let t = parse(text)
+        var node = -1
+        for d in t.nodes(0) {
+            if t.kinds[d] == Kind.FUN_DECL {
+                node = d
+                break
+            }
+        }
+        if node < 0 or t.errors.count > 0 {
+            let first = if t.errors.count > 0 then t.errors[0].message else ""
+            fail(start, end, "the generated code does not parse ($first):\n$text")
+            return
+        }
+        let name = nameOf(t, node)
+        if name == null {
+            return
+        }
+        // A member written by hand replaces the generated one (4.8).
+        if c.members[adt][name] != null {
+            return
+        }
+        let d = decl(adt)
+        if d == null {
+            return
+        }
+        c.program.quoted.add(Quoted(adt, d.file, ann, isStatic, text))
+        c.addMember(adt, d.file, name, text, isStatic)
+    }
+}
+
+extend QVal {
+    fun withText(text: String): QVal {
+        self.text = text
+        return self
+    }
+}
+
+// A literal written in code: a string without interpolation, a number, a
+// boolean.
+fun quoteLiteral(tree: Tree, e: Int): QVal? {
+    let k = tree.kinds[e]
+    if k == Kind.STRING_LIT {
+        var text = StringBuilder()
+        var at = e + 1
+        while at < tree.afters[e] {
+            if tree.isToken(at) {
+                let tk = tree.kinds[at]
+                if tk == Kind.INTERP_OPEN or tk == Kind.STR_DOLLAR {
+                    return null
+                }
+                if tk == Kind.STR_TEXT {
+                    text.append(tree.textOf(at))
+                }
+            }
+            at += 1
+        }
+        return qText(Q_STR, quoteUnescape(text.build()))
+    }
+    if k == Kind.LITERAL {
+        let t = tree.textOf(e)
+        if t == "true" {
+            return qBool(true)
+        }
+        if t == "false" {
+            return qBool(false)
+        }
+        let n = t.replace("_", "").toInt(10)
+        return if n == null then null else qInt(n)
+    }
+    return null
+}
+
+fun quoteUnescape(s: String): String {
+    var out = StringBuilder()
+    var escaped = false
+    for c in s.chars() {
+        if escaped {
+            if c == 'n' {
+                out.append("\n")
+            } else if c == 't' {
+                out.append("\t")
+            } else if c == 'r' {
+                out.append("\r")
+            } else if c == '0' {
+                out.append("\u{0}")
+            } else {
+                out.appendChar(c)
+            }
+            escaped = false
+        } else if c == '\\' {
+            escaped = true
+        } else {
+            out.appendChar(c)
+        }
+    }
+    if escaped {
+        out.append("\\")
+    }
+    return out.build()
+}
+
+// A quote's code without the indentation it had in its block, and
+// without blank lines around it.
+fun quoteDedent(text: String): String {
+    let lines = text.split("\n")
+    var first = -1
+    var last = -1
+    var i = 0
+    while i < lines.count {
+        if lines[i].trim() != "" {
+            if first < 0 {
+                first = i
+            }
+            last = i
+        }
+        i += 1
+    }
+    if first < 0 {
+        return ""
+    }
+    if first == last {
+        return lines[first].trim()
+    }
+    var indent = -1
+    i = first
+    while i <= last {
+        let l = lines[i]
+        if l.trim() != "" {
+            let n = l.byteCount - l.trimStart().byteCount
+            if indent < 0 or n < indent {
+                indent = n
+            }
+        }
+        i += 1
+    }
+    var body: List<String> = []
+    i = first
+    while i <= last {
+        let l = lines[i]
+        let cut = if l.byteCount >= indent and l.__slice(0, indent).trim() == "" then l.__slice(indent, l.byteCount) else l.trimStart()
+        body.add(cut.trimEnd())
+        i += 1
+    }
+    return body.join("\n")
+}
+
+// The bytes a character takes in UTF-8.
+fun quoteUtf8Count(c: Char): Int {
+    let n = Int(c)
+    return if n < 0x80 then 1 else if n < 0x800 then 2 else if n < 0x10000 then 3 else 4
+}
+
+extend Collector {
+    // Each `target.addMethod(quote { ... })` and `target.addStaticMethod`
+    // of the `apply` `a` (a check), for the use `u` on the type `adt`.
+    internal fun generateQuoted(a: Apply, adt: Int, u: AnnotationUse, spot: Spot) {
+        let tree = a.tree
+        let f = QuoteFiller(self, a.file, program.annotationDefs[u.ann].name)
+        f.names.add(a.target)
+        f.vals.add(qAdt(Q_TYPE, adt))
+        var i = 0
+        while i < a.paramNames.count and i < u.args.count {
+            f.names.add(a.paramNames[i])
+            f.vals.add(quoteArgument(u.args[i]))
+            i += 1
+        }
+        for s in tree.nodes(a.lambda) {
+            let k = tree.kinds[s]
+            if k == Kind.LOCAL_DECL {
+                let p = tree.child(s, Kind.BIND_PAT)
+                let name = if p >= 0 then nameOf(tree, p) else null
+                let init = initializer(tree, s)
+                let v = if init >= 0 then f.eval(tree, init) else null
+                if name != null and v != null {
+                    f.names.add(name)
+                    f.vals.add(v)
+                }
+            } else if k == Kind.EXPR_STMT or k == Kind.CALL_EXPR {
+                let call = if k == Kind.CALL_EXPR then s else tree.child(s, Kind.CALL_EXPR)
+                if call < 0 {
+                    continue
+                }
+                let callee = tree.firstNode(call)
+                if callee < 0 or tree.kinds[callee] != Kind.FIELD_EXPR {
+                    continue
+                }
+                let nr = tree.child(callee, Kind.NAME_REF)
+                let method = if nr >= 0 then tree.textOf(nr) else ""
+                let on = tree.firstNode(callee)
+                let onText = if on >= 0 then tree.textOf(on) else ""
+                if onText != a.target or (method != "addMethod" and method != "addStaticMethod") {
+                    continue
+                }
+                let list = tree.child(call, Kind.ARG_LIST)
+                let arg = if list >= 0 then tree.child(list, Kind.ARG) else -1
+                let x = if arg >= 0 then tree.firstNode(arg) else -1
+                let code = if x >= 0 then f.eval(tree, x) else null
+                if code != null {
+                    if code.kind == Q_CODE {
+                        f.add(adt, code.text, method == "addStaticMethod", tree.starts[call], tree.ends[call])
+                    } else {
+                        f.fail(tree.starts[call], tree.ends[call], "`addMethod` takes code: `quote { ... }`")
+                    }
+                }
+            }
+            if f.failed {
+                break
+            }
+        }
+        if f.failed {
+            let ann = program.annotationDefs[u.ann].name
+            program.problems.add(Problem(a.file, f.failStart, f.failEnd, f.failMessage, "in `@$ann`, for the declaration it is written on"))
+        }
+    }
+
+    // An annotation's argument: a literal as its value, other code as code.
+    fun quoteArgument(f: Int): QVal {
+        let spot = argExprs[f] ?? constExprs[f]
+        if spot == null {
+            let spotF = funcSpots[f]
+            if spotF == null {
+                return qText(Q_CODE, "")
+            }
+            let init = initializer(spotF.tree, spotF.node)
+            if init < 0 {
+                return qText(Q_CODE, spotF.tree.textOf(spotF.node))
+            }
+            let lit = quoteLiteral(spotF.tree, init)
+            return if lit != null then lit else qText(Q_CODE, spotF.tree.textOf(init))
+        }
+        let lit = quoteLiteral(spot.tree, spot.node)
+        return if lit != null then lit else qText(Q_CODE, spot.tree.textOf(spot.node))
+    }
+}
+
+// The text of a check's block from `start` to `end`, with the statements
+// that generate code blanked out: `target.addMethod(...)` and the like,
+// which `quote` runs before the bodies are checked, and the `let` names
+// only they use. The positions of the rest are kept.
+internal fun withoutGeneration(tree: Tree, block: Int, target: String, start: Int, end: Int): String {
+    var blanks: List<(Int, Int)> = []
+    let stmts = tree.nodes(block)
+    for s in stmts {
+        let call = if tree.kinds[s] == Kind.CALL_EXPR then s else tree.child(s, Kind.CALL_EXPR)
+        let callee = if call >= 0 then tree.firstNode(call) else -1
+        if callee < 0 {
+            continue
+        }
+        let text = tree.textOf(callee)
+        if text == "$target.addMethod" or text == "$target.addStaticMethod" or text == "$target.addNestedType" {
+            blanks.add((tree.starts[s], tree.ends[s]))
+        }
+    }
+    var i = stmts.count - 1
+    while i >= 0 {
+        let s = stmts[i]
+        i -= 1
+        if tree.kinds[s] != Kind.LOCAL_DECL {
+            continue
+        }
+        let p = tree.child(s, Kind.BIND_PAT)
+        let name = if p >= 0 then nameOf(tree, p) else null
+        if name == null {
+            continue
+        }
+        let tail = quoteBlanked(tree.text, blanks, tree.ends[s], end)
+        if not quoteUsesWord(tail, name) {
+            blanks.add((tree.starts[s], tree.ends[s]))
+        }
+    }
+    return quoteBlanked(tree.text, blanks, start, end)
+}
+
+// The text from `start` to `end` with the ranges of `blanks` made spaces,
+// byte for byte, line breaks kept.
+fun quoteBlanked(text: String, blanks: List<(Int, Int)>, start: Int, end: Int): String {
+    var out = StringBuilder()
+    var at = start
+    while at < end {
+        var cut = end
+        var hit = -1
+        var j = 0
+        while j < blanks.count {
+            let (s, e) = blanks[j]
+            if s <= at and at < e {
+                hit = j
+            } else if s > at and s < cut {
+                cut = s
+            }
+            j += 1
+        }
+        if hit >= 0 {
+            let (_, e) = blanks[hit]
+            let stop = if e < end then e else end
+            for c in text.__slice(at, stop).chars() {
+                if c == '\n' {
+                    out.append("\n")
+                } else {
+                    out.append(" ".repeat(quoteUtf8Count(c)))
+                }
+            }
+            at = stop
+        } else {
+            out.append(text.__slice(at, cut))
+            at = cut
+        }
+    }
+    return out.build()
+}
+
+// Whether `text` holds `name` as a whole word.
+fun quoteUsesWord(text: String, name: String): Bool {
+    let bs = text.bytes()
+    var from = 0
+    while true {
+        let i = text.__find(name, from)
+        if i < 0 {
+            return false
+        }
+        let afterAt = i + name.byteCount
+        let before = i > 0 and quoteWordByte(Int(bs[i - 1]))
+        let after = afterAt < bs.count and quoteWordByte(Int(bs[afterAt]))
+        if not before and not after {
+            return true
+        }
+        from = i + 1
+    }
+    return false
+}
+
+// Whether a byte belongs to a name: a letter, a digit, `_`, or part of a
+// character outside ASCII.
+fun quoteWordByte(b: Int): Bool =
+    b >= 0x80 or b == 0x5f or (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5a) or (b >= 0x61 and b <= 0x7a)
+
+// `text` followed by the generated members of `quoted`, grouped by type
+// and annotation in the order generated, as `expansion` of
+// crates/dovy_hir/src/lib.rs (`dovy expand`).
+pub fun expansion(text: String, quoted: List<Quoted>, program: Program): String {
+    var out = StringBuilder()
+    out.append(text)
+    var keys: List<String> = []
+    var adts: List<Int> = []
+    var anns: List<String> = []
+    var groups: List<List<String>> = []
+    for q in quoted {
+        var lines: List<String> = []
+        var i = 0
+        for l in q.text.split("\n") {
+            let line = if i == 0 and q.isStatic then "static $l" else l
+            lines.add(if line == "" then line else "    $line")
+            i += 1
+        }
+        let key = "${q.adt}:${q.ann}"
+        var at = -1
+        var k = 0
+        while k < keys.count {
+            if keys[k] == key {
+                at = k
+            }
+            k += 1
+        }
+        if at < 0 {
+            keys.add(key)
+            adts.add(q.adt)
+            anns.add(q.ann)
+            groups.add([lines.join("\n")])
+        } else {
+            var g = groups[at]
+            g.add(lines.join("\n"))
+            groups[at] = g
+        }
+    }
+    var ended = text.endsWith("\n")
+    var k = 0
+    while k < keys.count {
+        if not ended {
+            out.append("\n")
+        }
+        out.append("\n// Generated by @${anns[k]}\nextend ${program.adts[adts[k]].name} {\n")
+        out.append(groups[k].join("\n\n"))
+        out.append("\n}\n")
+        ended = true
+        k += 1
+    }
+    return out.build()
+}
+
+// `dovy explain wrappers` (13.6), as `wrapper_list` of
+// crates/dovy_hir/src/lib.rs: each wrapped function declared in the file
+// `at`, with the annotations wrapping it, outermost first.
+pub fun wrapperList(program: Program, at: Int): String {
+    var out = StringBuilder()
+    var mine: List<Wrappers> = []
+    for w in program.wrappers {
+        if w.file == at {
+            mine.add(w)
+        }
+    }
+    var order: List<Int> = []
+    for w in mine {
+        order.add(w.func)
+    }
+    for f in order.sorted() {
+        for w in mine {
+            if w.func != f {
+                continue
+            }
+            var shown: List<String> = []
+            var i = 0
+            while i < w.written.count {
+                shown.add(if w.fromType[i] then "${w.written[i]} (from the type)" else w.written[i])
+                i += 1
+            }
+            out.append("${program.funcs[f].name}: ${shown.join(", ")}\n")
+        }
+    }
+    return out.build()
+}

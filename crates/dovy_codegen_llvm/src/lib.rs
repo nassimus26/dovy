@@ -285,7 +285,9 @@ impl<'p> Module<'p> {
     /// or where the thread's pool is at hand a pop from its free list, then
     /// the next block of the class's current page, which calls the runtime
     /// when that page is full. The pool is the runtime's `pool::Pool`: 17
-    /// list heads, then the 17 next blocks of the pages, then their ends.
+    /// list heads, then the 17 next blocks of the pages, then their ends,
+    /// then the blocks handed out and freed per class, which the runtime's
+    /// counters read (chapter 20.10).
     fn pool_alloc(&mut self) -> &'static str {
         if !self.pool_slot {
             return "@\"dovy_rt_alloc_class\"";
@@ -307,6 +309,11 @@ impl<'p> Module<'p> {
                  pop:\n\
                  \x20 %next = load ptr, ptr %head, align 8\n\
                  \x20 store ptr %next, ptr %slot, align 8\n\
+                 \x20 %pi = add i64 %class, 51\n\
+                 \x20 %pc = getelementptr inbounds i64, ptr %h, i64 %pi\n\
+                 \x20 %pn = load i64, ptr %pc, align 8\n\
+                 \x20 %pn1 = add i64 %pn, 1\n\
+                 \x20 store i64 %pn1, ptr %pc, align 8\n\
                  \x20 ret ptr %head\n\
                  page:\n\
                  \x20 %ni = add i64 %class, 17\n\
@@ -321,6 +328,11 @@ impl<'p> Module<'p> {
                  \x20 %bytes = shl i64 %class, 4\n\
                  \x20 %after = getelementptr inbounds i8, ptr %fresh, i64 %bytes\n\
                  \x20 store ptr %after, ptr %np, align 8\n\
+                 \x20 %bi = add i64 %class, 51\n\
+                 \x20 %bc = getelementptr inbounds i64, ptr %h, i64 %bi\n\
+                 \x20 %bn = load i64, ptr %bc, align 8\n\
+                 \x20 %bn1 = add i64 %bn, 1\n\
+                 \x20 store i64 %bn1, ptr %bc, align 8\n\
                  \x20 ret ptr %fresh\n\
                  slow:\n\
                  \x20 %p = call ptr @\"dovy_rt_alloc_class\"(i64 %class)\n\
@@ -482,6 +494,11 @@ impl<'p> Module<'p> {
                      \x20 %head = load ptr, ptr %slot, align 8\n\
                      \x20 store ptr %head, ptr %p, align 8\n\
                      \x20 store ptr %p, ptr %slot, align 8\n\
+                     \x20 %fi = add i64 %class, 68\n\
+                     \x20 %fc = getelementptr inbounds i64, ptr %h, i64 %fi\n\
+                     \x20 %fn = load i64, ptr %fc, align 8\n\
+                     \x20 %fn1 = add i64 %fn, 1\n\
+                     \x20 store i64 %fn1, ptr %fc, align 8\n\
                      \x20 ret void\n\
                      call:\n"
                 )

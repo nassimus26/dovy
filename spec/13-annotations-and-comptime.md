@@ -155,7 +155,8 @@ For `Customer`, this compiles to straight-line code that reads three fields. The
 - **Annotations.** `x.annotation<A>()` is null when the declaration does not have `A`, so `!= null` asks whether it does; `x.annotation<A>()?.param` is the argument it was given, or its default, as a nullable. `T.fields.count` and `T.variants.count` are numbers known while compiling.
 - **Enums.** `T.variants` lists the variants, each with `name`, `hasFields`, `fields` (each with `name` and `type`) and, for a variant without fields, `value`. `x.isVariant(v)` tells whether the enum value `x` is the variant `v`; `x.get(field)` reads a field of that variant, and fails when `x` is another variant; `v.construct { field -> value }` builds the variant from a value per field, unrolled like `comptime for`. These work on recursive enums too (2.6).
 - `compileError("...")` in a branch `comptime if` takes is an error there, reported at the call of the expansion.
-- Status: `T.name`, `T.qualifiedName`, `T.kind`, `T.fields`, `T.variants`, `T.typeArgs`, `T.implementations`, `T.inner`, `T.implements<Trait>()`, `T.construct`, `annotation<A>()` on a type, field or variant, `field.name`, `field.type`, `field.isVar`, `field.hasDefault`, `field.default`, `x.get(field)`, the fields of a variant with `x.isVariant`, `x.get` and `v.construct`, and `compileError` are implemented in free functions. `T.constructor`, `T.methods`, `T.traits`, `T.supertype`, `x.set`, `x.call`, `break` inside `comptime for`, and reflection in methods are not compiled yet.
+- **Methods, constructors, traits and superclasses.** `T.methods` lists the methods and static functions written in the type's body, in order, that are visible at the call (not those the compiler generates, such as `show`); each gives `name`, `params`, `returnType`, `isMut`, `isStatic` and `annotation<A>()`. `T.constructor` (also written `T.constructor.params`) lists the header's parameters, and `method.params` a method's; each gives `name`, `type`, `hasDefault`, `isInout`, `isLazy`, `isVariadic` and `annotation<A>()`. `T.traits` lists the traits the type implements, each with `name`; `T.hasSupertype` tells whether it extends a class, and `T.supertype` is that class, as a type to reflect on. `x.set(field, v)` assigns a field with the checks of `x.field = v`, and `x.call(method, args...)` calls a method with the checks of `x.method(args...)`, a `mut fun` only on what can be changed.
+- Status: everything above is implemented in both compilers, in free functions and in the methods and static functions of a type without type parameters of its own, which have their own: `T.name`, `T.qualifiedName`, `T.kind`, `T.fields`, `T.constructor`, `T.methods`, `T.variants`, `T.traits`, `T.supertype`, `T.typeArgs`, `T.implementations`, `T.inner`, `T.implements<Trait>()`, `T.construct`, `annotation<A>()` on a type, field, variant, method, parameter or trait, `x.get` and `x.set`, `x.call`, the fields of a variant with `x.isVariant`, `x.get` and `v.construct`, and `compileError`. Reflection in an extension or in a method of a generic type (on the type's own parameters), `field.visibility`, `field.annotations` as a list, and `break` inside `comptime for` are not compiled yet.
 
 **Reflection respects visibility.** `T.fields`, `T.methods` and `x.get(field)` list and reach only the members visible where the generic function is instantiated, as ordinary code there would. The one exception is code the type's author attached: an annotation on the type, `@Derive`, `@Data` and `@Builder` see every member, private ones included ([6.2](06-visibility.md#62-rules)), because the author asked for them. So a type opts in to having its private fields serialized, and no generic function elsewhere can read or write a private field by reflection. Test code follows [19.2](19-testing.md#192-test-access-every-member-whatever-its-visibility): it sees every member of the project.
 
@@ -323,7 +324,7 @@ class OrderService(...) { ... }
 | `@DeclareParents` (introductions) | Not by an aspect: a trait, implemented by the type or in an `extend` block |
 | Self-invocation bypassing the proxy | No proxies: a method calling another method of its own object goes through that method's wrappers |
 
-**Status:** wrapping one function is done (above). Wrapping from a type, `only`, `except` and `@Unwrapped`, composed annotations, `call.receiver` and `call.proceedWith`, the wrapper list in the editor and `dovy explain wrappers`, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
+**Status:** wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence, and `dovy explain wrappers <file>`. Wrapping from objects and `extend` blocks, composed annotations, `call.receiver`, `call.proceedWith` and `target.declaringType`, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
 
 ## 13.7 `@Derive`
 
@@ -486,7 +487,40 @@ test "Builder generates build()" {
 | Element visitors (`ElementVisitor`), the Tree API for method bodies | `DeclVisitor`, and `SyntaxVisitor` over a body, read only |
 | Compile-testing (google/compile-testing) | `assertCompiles`, `assertCompileError`, `assertExpands` |
 
-**Status:** declaring annotations, `apply` with checks, registries, `wrap`, `@Derive` and the reflection of 13.5 are done for free functions. The declaration objects in full, `DeclVisitor` and `SyntaxVisitor`, generated members, nested types and package declarations, `emitResource`, `finish` and `after`, the test assertions and `dovy expand` are planned: roadmap Phase 7, *Your own annotations*.
+**Checks on a type, as compiled today.** `comptime fun apply(target: TypeDecl)` on an annotation `on Type` runs for each class or value it is written on. `target` is the type itself as reflection sees it (13.5): `target.name`, `target.kind`, `target.fields`, `target.constructor`, `target.methods`, `target.traits`, `target.supertype`, and each field, parameter and method with its own members (`f.type.isNullable`, `f.annotation<Id>()`, `m.name`). Inside `apply`, `if` and `for` over what reflection gives are taken while compiling, as `comptime if` and `comptime for`, and the annotation's parameters hold the use's arguments. `error(message)` and `warning(message)`, called on the type, a field, a method or a parameter, report at that declaration's name, with text the compiler knows; an error stops the build, a warning does not.
+
+```kotlin
+annotation Entity(table: String) on Type {
+    comptime fun apply(target: TypeDecl) {
+        for f in target.fields {
+            if f.type.isNullable and f.annotation<Id>() != null {
+                f.error("the @Id field `${f.name}` of the table $table cannot be nullable")
+            }
+        }
+    }
+}
+```
+
+**Generated methods, as compiled today.** In the same `apply`, `target.addMethod(quote { ... })` and `target.addStaticMethod(quote { ... })` add a method to the type, seen by every body of the program like one written by hand; a method of the same name written in the type replaces the generated one (4.8). The quote is filled in from the declaration as written, before any body is checked: `$name` and `${expr}` put in a value (a name or a type as written, a string as a literal, code as it is), `$(list)` puts in each element, separated by commas inside brackets and by line breaks elsewhere, and inside a string of the quote `$name` and `${expr}` put in the text itself. The expressions are `target.name`, `target.asType`, `target.kind`, `target.fields`, `target.constructor.params`, `target.methods`, each field's or parameter's `name`, `type`, `hasDefault`, `default` and `isVar`, `map`, `filter`, `join`, `count` and `isEmpty` on lists, `==`, `!=`, `and`, `or`, `not`, a nested `quote { }`, `let` names written before the call and the annotation's parameters. A splice that cannot be filled in, or generated code that does not parse, is an error at the annotation's code.
+
+```kotlin
+annotation Describe(prefix: String = "a") on Type {
+    comptime fun apply(target: TypeDecl) {
+        let names = target.fields.map { f -> f.name }
+        target.addMethod(quote {
+            fun describe(): String = "$prefix ${target.name} with ${names.join(", ")}"
+        })
+        target.addStaticMethod(quote {
+            fun make($(target.constructor.params.map { p -> quote { ${p.name}: ${p.type} } })): ${target.name} =
+                ${target.name}($(target.constructor.params.map { p -> p.name }))
+        })
+    }
+}
+```
+
+**Testing and seeing it, as compiled today.** `assertCompiles(source)`, `assertCompileError(source, contains, at)` and `assertCompileWarning(source, contains, at)` compile the snippet, a string the compiler knows, while the test is checked, with the declarations of the test's package in scope (its imports of other packages not yet). `dovy expand <file>` prints the file followed by the members its annotations generated with `quote`, one `extend` block per type and annotation, marked `// Generated by @Name`.
+
+**Status:** declaring annotations, `apply` with checks on functions and types, registries, `wrap`, `@Derive`, the reflection of 13.5, `quote` with generated methods and static methods, `assertCompiles`, `assertCompileError`, `assertCompileWarning` and `dovy expand` are done in both compilers. Checks on generic and nested types, `DeclVisitor` and `SyntaxVisitor` (which need object expressions), generated nested types and package declarations, `emitResource`, `finish` and `after`, `assertExpands`, wrappers and implemented methods in `dovy expand`, and generated code in the editor are planned: roadmap Phase 7, *Your own annotations*.
 
 ---
 
