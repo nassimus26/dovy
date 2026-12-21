@@ -170,6 +170,7 @@ value SignUp(
 <tr><td><code>@OneOf("eur", "usd")</code></td><td>Strings, numbers</td><td>One of the constants listed; for a closed set, an enum is better</td></tr>
 <tr><td><code>@Uuid</code>, <code>@IpAddress</code>, <code>@Hostname</code></td><td>Strings</td><td>A syntactically valid identifier or address</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li>Every constraint also takes <code>message =</code> and <code>groups =</code> (below).</li>
 <li>A constraint on a field of type <code>T?</code> applies only when the value is not null. A nullable field is how a value is made optional.</li>
@@ -183,6 +184,7 @@ value SignUp(
 <li><strong>Time-relative constraints are checked when the value is made or written, not kept.</strong> <code>@Past</code> and <code>@Future</code> compare with the clock in context at that moment; a booking that was in the future when it was validated stays valid as a value after its date passes. To re-check, call <code>x.validate()</code>, which every constrained type has and which returns <code>Result&lt;Unit, ValidationErrors&gt;</code>.</li>
 <li>A rule that a whole program relies on deserves a type: <code>value Email(@Email raw: String)</code> is validated once, and every function that takes an <code>Email</code> can trust it.</li>
 </ul>
+</details>
 <h3 id="inside-lists-maps-and-nested-values">Inside lists, maps and nested values</h3>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value Order(
     @NotEmpty @Length(max = 100) lines: List&lt;OrderLine&gt;,
@@ -205,7 +207,7 @@ annotation Handle = [Length(3..30), Pattern(r"[a-z0-9_]+")]
 
 value Account(@Username name: String, @Handle handle: String)</code></pre></div>
 <ul>
-<li><code>@Username</code> is the same as writing each constraint it lists (13.6, <em>composed annotations</em>), and each reports its own violation. With <code>@ReportAs</code>, a composed constraint reports one violation with its own message.</li>
+<li><code>@Username</code> is the same as writing each constraint it lists (13.6, *composed annotations*), and each reports its own violation. With <code>@ReportAs</code>, a composed constraint reports one violation with its own message.</li>
 </ul>
 <p><strong>With a rule of its own.</strong> A constraint is an annotation that implements <code>Constraint&lt;T&gt;</code> from the <code>validation</code> package:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">annotation MultipleOf(n: Int) on Field, Parameter, TypeArgument : Constraint&lt;Int&gt; {
@@ -224,6 +226,7 @@ value Pack(@MultipleOf(6) bottles: Int, sizes: List&lt;@MultipleOf(250) Int&gt;)
 <li><code>apply</code> (13.9) can check the annotation's own arguments at compile time, so <code>@MultipleOf(0)</code> never builds.</li>
 <li>The built-in constraints are written the same way: <code>@Email</code> is an annotation implementing <code>Constraint&lt;String&gt;</code> in the prelude. Nothing is reserved.</li>
 </ul>
+<details class="deep"><summary>More details</summary>
 <p><strong>On a whole type.</strong> A constraint written <code>on Type</code> receives the whole value, and reports against one of its fields:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">trait HasPeriod { fun start(): Date; fun end(): Date }
 
@@ -238,6 +241,7 @@ annotation ValidPeriod on Type : Constraint&lt;HasPeriod&gt; {
 <ul>
 <li>A rule for one type stays an <code>init</code> block with <code>check</code> (above). A constraint on a type is for a rule shared by several types: it names a trait, so it can only be written on a type that implements that trait, and it reads fields through the trait, not through names in strings.</li>
 </ul>
+</details>
 <h3 id="groups">Groups</h3>
 <p>One type sometimes serves several actions, such as a form used both to create and to update. Groups choose which constraints apply to an action:</p>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">object OnCreate : Group
@@ -291,6 +295,8 @@ class UsernameFree(users: UserRepository) : Check&lt;SignUp&gt; {
 <li><strong><code>ValidationErrors</code></strong> is a list of <code>Violation</code>s, each with its <code>path</code>, a <code>code</code> (<code>length.min</code>, <code>email</code>, <code>username.taken</code>), the <code>message</code>, the constraint's <code>args</code> and the <code>rejected</code> value as text. <code>rejected</code> is left out for <code>@Hidden</code> and <code>@Secret</code> fields, so a password never reaches a log or a response.</li>
 <li><strong>Messages.</strong> Each built-in constraint has an English message. <code>message = "between {min} and {max} characters"</code> replaces it; the braces name the constraint's arguments and are filled when the message is reported, in the reader's language. <code>messageKey = "signup.username"</code> takes it from the program's catalogue instead.</li>
 <li><strong>Translations.</strong> A message is looked up by its code in the <code>i18n</code> catalogue for the locale in context (chapter 17). The <code>validation</code> package ships catalogues for the common languages, and a program's own catalogue overrides them.</li>
+</ul>
+<ul>
 <li><strong>HTTP.</strong> A request that fails validation gets a 400 response in the Problem Details format (RFC 9457), with an <code>errors</code> list of path, code and message, translated for the request's <code>Accept-Language</code>.</li>
 <li><strong>Forms.</strong> <code>errors.byField()</code> and <code>errors.of("email")</code> give what a form shows under each field; the UI's forms (chapter 30) use them.</li>
 <li><code>validate(x, failFast = true)</code> stops at the first violation, for a hot path that only needs a yes or no.</li>

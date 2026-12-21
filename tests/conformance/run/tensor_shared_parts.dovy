@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Results that tasks work out a part at a time and write into one buffer
+// themselves (27.5): products split by rows, by columns and by stacks,
+// a product's result filled with zeros or bias rows by tasks, and a long
+// element-wise run, each large enough to be shared out on a machine
+// with several cores, in every element type whose size differs. Each is
+// checked against a plain loop: exactly for integers, within rounding
+// for floats. On one core the same results come from one task.
+
+import tensor.{Tensor, tensor, randn}
+
+fun naive(a: List<f64>, b: List<f64>, m: Int, k: Int, n: Int): List<f64> {
+    var out: List<f64> = []
+    for i in 0..<m {
+        for j in 0..<n {
+            var s = 0.0
+            for p in 0..<k {
+                s += a[i * k + p] * b[p * n + j]
+            }
+            out.add(s)
+        }
+    }
+    return out
+}
+
+fun worst(got: List<f64>, want: List<f64>): f64 {
+    var w = 0.0
+    for (x, y) in got.zip(want) {
+        let d = if x > y { x - y } else { y - x }
+        let size = if y < 0.0 { -y } else { y }
+        let scale = if size > 1.0 { size } else { 1.0 }
+        if d / scale > w {
+            w = d / scale
+        }
+    }
+    return w
+}
+
+fun close(got: Tensor<f32>, want: List<f64>): Bool = worst(got.toF64().contiguous().toList(), want) < 1.0e-4
+
+fun check(name: String, m: Int, k: Int, n: Int) {
+    let a: Tensor<f32> = randn([m, k], seed = m + k)
+    let b: Tensor<f32> = randn([k, n], seed = n + 1)
+    let want = naive(a.toF64().toList(), b.toF64().toList(), m, k, n)
+    print("$name ${m}x${k}x${n}: ${close(a @ b, want)}")
+}
+
+fun ints(count: Int, step: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 0..<count {
+        out.add((i * step) % 11 - 5)
+    }
+    return out
+}
+
+fun main() {
+    // By rows: many rows of `c`.
+    check("rows", 192, 64, 192)
+    // By columns: too few rows to share out.
+    check("columns", 6, 512, 1024)
+    // A result with more than 2^19 elements, filled by tasks.
+    check("filled", 1024, 8, 640)
+
+    // Many small products, shared out by whole products.
+    let q: Tensor<f32> = randn([32, 64, 32], seed = 3)
+    let kt: Tensor<f32> = randn([32, 32, 64], seed = 4)
+    let scores = q @ kt
+    var good = true
+    for s in [0, 13, 31] {
+        let want = naive(q.slice(0, s, s + 1).toF64().contiguous().toList(), kt.slice(0, s, s + 1).toF64().contiguous().toList(), 64, 32, 64)
+        good = good and close(scores.slice(0, s, s + 1).reshaped([64, 64]), want)
+    }
+    print("stacks ${scores.shape}: $good")
+
+    // Bias rows, as a linear layer adds them, into a result filled by tasks.
+    let x: Tensor<f32> = randn([1024, 16], seed = 5)
+    let w: Tensor<f32> = randn([600, 16], seed = 6)
+    let bias: Tensor<f32> = randn([600], seed = 7)
+    let wt = w.t.contiguous()
+    var want = naive(x.toF64().toList(), wt.toF64().toList(), 1024, 16, 600)
+    let bl = bias.toF64().toList()
+    for i in 0..<1024 {
+        for j in 0..<600 {
+            want[i * 600 + j] = want[i * 600 + j] + bl[j]
+        }
+    }
+    print("bias: ${close(x.matmulAdd(w.t, bias), want)}")
+
+    // Integers, eight bytes each: exact.
+    let ai = tensor(ints(200 * 64, 7), [200, 64])
+    let bi = tensor(ints(64 * 210, 3), [64, 210])
+    let ci = ai @ bi
+    var exact = true
+    let al = ai.toList()
+    let bl2 = bi.toList()
+    let cl = ci.toList()
+    for (i, j) in [(0, 0), (37, 101), (199, 209), (120, 5)] {
+        var s = 0
+        for p in 0..<64 {
+            s += al[i * 64 + p] * bl2[p * 210 + j]
+        }
+        exact = exact and cl[i * 210 + j] == s
+    }
+    print("Int ${ci.shape}: $exact")
+
+    // Doubles, eight bytes each.
+    let ad: Tensor<f64> = randn([160, 100], seed = 8)
+    let bd: Tensor<f64> = randn([100, 160], seed = 9)
+    print("f64: ${worst((ad @ bd).toList(), naive(ad.toList(), bd.toList(), 160, 100, 160)) < 1.0e-9}")
+
+    // A long element-wise run, written by tasks a part at a time.
+    let long: Tensor<f32> = randn([300, 400], seed = 10)
+    let g = long.geluExact().toList()
+    let xs = long.toList()
+    var gelu = true
+    for i in [0, 1, 65535, 65536, 119999] {
+        let v = f64(xs[i])
+        let exactValue = v * 0.5 * (1.0 + (v / 2.0.sqrt()).erf())
+        let d = f64(g[i]) - exactValue
+        gelu = gelu and d < 1.0e-5 and d > -1.0e-5
+    }
+    print("gelu ${g.count}: $gelu")
+}
