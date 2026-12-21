@@ -165,6 +165,8 @@
 <tr><td><code>metrics</code>, <code>trace</code>, <code>otel</code></td><td>Counters, histograms, spans; <code>otel</code> sends them, with <code>log</code>'s records, to an OpenTelemetry collector</td></tr>
 <tr><td><code>os</code></td><td>Environment, the directory for temporary files (<code>os.tempDir()</code>: <code>TMPDIR</code>, or <code>TEMP</code> on Windows), the working directory (<code>os.currentDir()</code>), arguments, the target the program was built for (<code>os.target()</code>), the number of processors (<code>os.cpuCount()</code>), running programs (<a href="#1712-running-programs">17.12</a>), signals</td></tr>
 <tr><td><code>memory</code></td><td><code>Budget</code>, aligned and huge-page buffers, allocator statistics (17.10)</td></tr>
+<tr><td><code>runtime</code></td><td><code>runtime.stats()</code>: the runtime's counters as one value (memory, cycle collector, fibers, scheduler, locks, I/O, process, build); <a href="20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a></td></tr>
+<tr><td><code>perf</code></td><td>What a block costs, for tests and benchmarks: <code>measure</code>, <code>consume</code>, <code>costOf</code>, <code>assertNoAllocation</code>, <code>assertMaxAllocations</code>, <code>memoryDelta</code>; <a href="19-testing.html#1914-performance-and-profiling-tests">19.14</a></td></tr>
 <tr><td><code>test</code></td><td>Assertions, fixtures, mocks, property testing, benchmarks</td></tr>
 <tr><td><code>cli</code></td><td>Argument parsing with <code>@Derive(Args)</code></td></tr>
 <tr><td><code>term</code></td><td>Colours, tables, progress bars, prompts, terminal size</td></tr>

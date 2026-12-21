@@ -1,0 +1,69 @@
+error: `id` is not a `var` field of `Account`
+  --> reflection_members.dovy:19:9
+   |
+19 |         x.set(f, x.get(f))
+   |         ^^^^^^^^^^^^^^^^^^
+   |
+help: declare it `var id`
+error: `Account` has no superclass
+  --> reflection_members.dovy:23:29
+   |
+23 | fun parent<T>(): String = T.supertype.name
+   |                             ^^^^^^^^^
+   |
+help: ask first with `comptime if T.hasSupertype`
+error: this method belongs to `Account`, and this is a `Point`
+  --> reflection_members.dovy:27:9
+   |
+27 |         other.call(m, "b")
+   |         ^^^^^
+   |
+help: call a method on the type it was listed from
+error: `shift` is a `mut fun`: `p` is a parameter, and parameters cannot be assigned
+  --> reflection_members.dovy:33:9
+   |
+33 |         p.call(m, 1)
+   |         ^^^^^^^^^^^^
+error: `T.methods` exists only while the program is compiled, so it has no value at run time
+  --> reflection_members.dovy:38:14
+   |
+38 |     let ms = T.methods
+   |              ^^^^^^^^^
+   |
+help: use what it tells, such as `.name`, or go over it with `comptime for`
+error: `reset` does not compile for `Account`
+  --> reflection_members.dovy:43:5
+   |
+43 |     reset(Account(1, "a"))
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `parent` does not compile for `Account`
+  --> reflection_members.dovy:44:11
+   |
+44 |     print(parent<Account>())
+   |           ^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `renameOther` does not compile for `Account`
+  --> reflection_members.dovy:45:5
+   |
+45 |     renameOther(Account(1, "a"), Point(1, 2))
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `shifted` does not compile for `Point`
+  --> reflection_members.dovy:46:5
+   |
+46 |     shifted(Point(1, 2))
+   |     ^^^^^^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: `listed` does not compile for `Point`
+  --> reflection_members.dovy:47:11
+   |
+47 |     print(listed<Point>())
+   |           ^^^^^^^^^^^^^^^
+   |
+help: its body, expanded for these types, has the errors reported with it
+error: could not compile `reflection_members`: 10 errors

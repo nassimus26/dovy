@@ -321,8 +321,9 @@ class Walker(internal tree: Tree) {
         while e >= 0 {
             let kind = tree.kinds[e]
             if not tree.tokens[e] {
-                if kind == Kind.STRING_LIT {
-                    // A string is kept exactly, interpolations included.
+                if kind == Kind.STRING_LIT or kind == Kind.QUOTE_EXPR {
+                    // A string is kept exactly, interpolations included, and
+                    // so is a quote, a template of code (13.9).
                     push(Item(Kind.STRING_LIT, tree.textOf(e), kindAbove(e), kindAbove(tree.parents[e])))
                 } else {
                     walk(e, arm)

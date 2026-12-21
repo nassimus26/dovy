@@ -427,7 +427,15 @@ There are no pointcut expressions: an aspect only reaches code that names it, di
 
 - **Logs**: `log.info("…", [field("orderId", 42)])` writes structured records, as text or JSON lines. Levels are set per logger, as `DOVY_LOG=warn,orders=debug` sets them, and a message is only built when its level is on.
 - **Metrics**: `metrics.counter`, `gauge` and `histogram`, `metrics.timed { }`, and `@Timed` on a method; `metrics.render()` writes the Prometheus format.
-- **Runtime metrics** (planned, roadmap 7.3): `metrics.runtime()` publishes what the runtime measures about itself, the way the JVM's metrics reach Prometheus: CPU and resident memory, live and allocated bytes, cycle-collector time, fibers by state, run queues, time in foreign calls and lock waits. `Server(metrics = true)` includes them at `/metrics`, and the package ships a Grafana dashboard for them.
+- **Runtime metrics**: `metrics.runtime()` publishes what the runtime measures about itself, the way the JVM's metrics reach Prometheus: CPU time and resident memory under Prometheus' standard `process_*` names, and under `dovy_*` names allocated, freed and live blocks and bytes by size class, memory budgets, cycle-collector runs and pauses, fibers by state, run queues by carrier, switches, steals, blocking calls, lock waits and bytes read and written. `Server(metrics = true)` includes them and serves `/metrics`; `tools/monitoring/` in the repository holds a Grafana dashboard and Prometheus alert rules for them. The time in foreign calls is not counted yet.
+
+```kotlin dovy preview
+import http.{Server, Router, Response}
+
+let router = Router().get("/hello") { _ -> Response.text("hello") }
+let server = Server(port = 8080, metrics = true).bind()?
+server.serve(router)
+```
 - **Watching a running program** (planned, roadmap 7.3): `dovy monitor <pid>` shows memory, CPU, fibers and the scheduler live, takes heap snapshots and runs the profilers, as VisualVM does for Java, with no agent and no restart. `dovy profile` records CPU, memory, lock and task profiles to flame graphs and pprof ([spec 20.9](../spec/20-debugging.md#209-profiling) and [20.10](../spec/20-debugging.md#2010-runtime-metrics-and-monitoring)).
 - **Traces**: `trace.span("checkout") { s -> s.span("charge") { … } }` nests spans into one trace, continues a trace from its `traceparent` header, and the `otel` package exports to OpenTelemetry.
 

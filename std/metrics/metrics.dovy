@@ -12,6 +12,14 @@
 //
 // Asking the registry twice for the same name and labels gives the same
 // metric, so code can look a metric up where it uses it.
+//
+// `metrics.runtime()` adds the runtime's own counters (20.10) under
+// Prometheus' standard `process_*` names and `dovy_*` names, read at each
+// render; `Server(metrics = true)` does it and serves `/metrics`.
+
+import runtime as rt
+import runtime.{RuntimeStats}
+import memory.{BudgetStats}
 
 // A count that only goes up.
 pub shared class Counter(pub name: String, pub help: String = "", pub labels: List<(String, String)> = []) {
@@ -131,6 +139,17 @@ pub shared class Registry() {
     var histograms: Map<String, Histogram> = Map()
     // The names in the order they were first registered, with their kind.
     var order: List<(String, String)> = []
+    // Whether `render` and `snapshot` add the runtime's counters.
+    var withRuntime = false
+
+    // Adds the runtime's counters to every `render` and `snapshot`, read
+    // from `runtime.stats()` at that moment, after the program's own.
+    pub fun includeRuntime() {
+        withRuntime = true
+    }
+
+    // Whether `includeRuntime` was called.
+    pub get includesRuntime: Bool = withRuntime
 
     // The counter with this name and these labels, made on first use.
     pub fun counter(name: String, help: String = "", labels: List<(String, String)> = []): Counter {
@@ -182,7 +201,9 @@ pub shared class Registry() {
     }
 
     // Every metric in the Prometheus text format, grouped by name in the
-    // order the names were first registered.
+    // order the names were first registered. Reading the runtime's
+    // counters takes a moment under the lock, which only scrapes share.
+    @ParksLocked
     pub fun render(): String {
         let out = StringBuilder()
         var done: Set<String> = Set()
@@ -231,6 +252,9 @@ pub shared class Registry() {
                 }
             }
         }
+        if withRuntime {
+            out.append(renderPoints(runtimePoints(rt.stats())))
+        }
         return out.build()
     }
 
@@ -243,6 +267,7 @@ pub shared class Registry() {
 
     // Every metric as it is now, in the order they were registered, for
     // exporters such as OpenTelemetry's.
+    @ParksLocked
     pub fun snapshot(): List<MetricSnapshot> {
         var out: List<MetricSnapshot> = []
         for (key, kind) in order {
@@ -272,15 +297,19 @@ pub shared class Registry() {
                 }
             }
         }
+        if withRuntime {
+            out.addAll(runtimePoints(rt.stats()))
+        }
         return out
     }
 
-    // Forgets every metric.
+    // Forgets every metric, and the runtime's counters.
     pub fun clear() {
         counters = Map()
         gauges = Map()
         histograms = Map()
         order = []
+        withRuntime = false
     }
 }
 
@@ -361,6 +390,170 @@ pub fun counted<T, E>(name: String, body: () -> Result<T, E>): Result<T, E> {
 // The text of the program's registry in the Prometheus format, for a
 // `/metrics` endpoint.
 pub fun render(): String = registry.render()
+
+// Adds the runtime's own counters to the program's registry: memory,
+// cycle collector, fibers, scheduler, locks, I/O, the process and the
+// build, read at each render (20.10). Calling it again changes nothing.
+pub fun runtime() {
+    registry.includeRuntime()
+}
+
+// The runtime's counters in `stats` as metrics: the figures Prometheus'
+// clients give every process under their standard names, the rest under
+// `dovy_` names. Totals are counters (`_total`), "now" figures gauges;
+// times are in seconds.
+pub fun runtimePoints(stats: RuntimeStats): List<MetricSnapshot> {
+    var out: List<MetricSnapshot> = []
+    let p = stats.process
+    gaugeOf(&out, "process_cpu_seconds_total", "Total user and system CPU time spent in seconds.", p.cpuTime.toSeconds(), counter = true)
+    gaugeOf(&out, "process_resident_memory_bytes", "Resident memory size in bytes.", f64(p.residentBytes))
+    gaugeOf(&out, "process_virtual_memory_bytes", "Virtual memory size in bytes.", f64(p.virtualBytes))
+    gaugeOf(&out, "process_start_time_seconds", "Start time of the process since unix epoch in seconds.", f64(p.startWallNanos) / 1000000000.0)
+    gaugeOf(&out, "process_open_fds", "Number of open file descriptors.", f64(stats.io.openFiles))
+    gaugeOf(&out, "dovy_process_peak_resident_memory_bytes", "The most resident memory the process has had, in bytes.", f64(p.peakResidentBytes))
+    gaugeOf(&out, "dovy_process_threads", "Threads of the process.", f64(p.threads))
+    countOf(&out, "dovy_process_page_faults_total", "Page faults, minor without disk and major with.", p.minorFaults, [("kind", "minor")])
+    countOf(&out, "dovy_process_page_faults_total", "", p.majorFaults, [("kind", "major")])
+    countOf(&out, "dovy_process_context_switches_total", "Context switches of the process's threads, by the thread waiting or by the system.", p.voluntarySwitches, [("kind", "voluntary")])
+    countOf(&out, "dovy_process_context_switches_total", "", p.involuntarySwitches, [("kind", "involuntary")])
+
+    let m = stats.memory
+    countOf(&out, "dovy_memory_allocated_blocks_total", "Heap blocks allocated.", m.allocatedBlocks)
+    countOf(&out, "dovy_memory_allocated_bytes_total", "Bytes of the heap blocks allocated.", m.allocatedBytes)
+    countOf(&out, "dovy_memory_freed_blocks_total", "Heap blocks freed.", m.freedBlocks)
+    countOf(&out, "dovy_memory_freed_bytes_total", "Bytes of the heap blocks freed.", m.freedBytes)
+    gaugeOf(&out, "dovy_memory_live_blocks", "Heap blocks alive.", f64(m.liveBlocks))
+    gaugeOf(&out, "dovy_memory_live_bytes", "Bytes of the heap blocks alive.", f64(m.liveBytes))
+    gaugeOf(&out, "dovy_memory_chunk_bytes", "Bytes the allocator took from the system for small blocks.", f64(m.chunkBytes))
+    var first = true
+    for c in m.classes {
+        let help = if first { "Heap blocks allocated, by block size; 0 for blocks larger than the size classes." } else { "" }
+        countOf(&out, "dovy_memory_class_allocated_blocks_total", help, c.allocated, [("size", "${c.blockSize}")])
+        first = false
+    }
+    first = true
+    for c in m.classes {
+        let help = if first { "Heap blocks freed, by block size." } else { "" }
+        countOf(&out, "dovy_memory_class_freed_blocks_total", help, c.freed, [("size", "${c.blockSize}")])
+        first = false
+    }
+    first = true
+    for b in flatBudgets(stats.budgets) {
+        let help = if first { "Bytes in use under each memory budget." } else { "" }
+        gaugeOf(&out, "dovy_memory_budget_used_bytes", help, f64(b.used), labels = [("budget", b.name)])
+        first = false
+    }
+    first = true
+    for b in flatBudgets(stats.budgets) {
+        let help = if first { "The limit of each memory budget, in bytes." } else { "" }
+        gaugeOf(&out, "dovy_memory_budget_limit_bytes", help, f64(b.limit), labels = [("budget", b.name)])
+        first = false
+    }
+    first = true
+    for b in flatBudgets(stats.budgets) {
+        let help = if first { "Allocations each memory budget refused." } else { "" }
+        countOf(&out, "dovy_memory_budget_refusals_total", help, b.refusals, [("budget", b.name)])
+        first = false
+    }
+
+    let y = stats.cycles
+    countOf(&out, "dovy_cycle_collector_runs_total", "Runs of the cycle collector.", y.runs)
+    countOf(&out, "dovy_cycle_collector_examined_total", "Candidates the cycle collector examined.", y.examined)
+    countOf(&out, "dovy_cycle_collector_freed_total", "Objects the cycle collector freed.", y.freed)
+    gaugeOf(&out, "dovy_cycle_collector_seconds_total", "Time the cycle collector ran, in seconds.", y.time.toSeconds(), counter = true)
+    gaugeOf(&out, "dovy_cycle_collector_longest_pause_seconds", "The longest run of the cycle collector, in seconds.", y.longestPause.toSeconds())
+
+    let f = stats.fibers
+    countOf(&out, "dovy_fibers_started_total", "Fibers started.", f.started)
+    countOf(&out, "dovy_fibers_finished_total", "Fibers finished.", f.finished)
+    // Live fibers by state; their sum is the live fibers. `other` holds the
+    // running ones and those waiting on a channel, lock or task.
+    let io = stats.scheduler.fdWaiting
+    let blocking = stats.scheduler.blockingNow
+    let rest = f.live - f.ready - f.sleeping - io - blocking
+    let other = if rest < 0 { 0 } else { rest }
+    gaugeOf(&out, "dovy_fibers", "Live fibers by state: ready, sleeping, waiting for I/O, in a blocking call, other.", f64(f.ready), labels = [("state", "ready")])
+    gaugeOf(&out, "dovy_fibers", "", f64(f.sleeping), labels = [("state", "sleeping")])
+    gaugeOf(&out, "dovy_fibers", "", f64(io), labels = [("state", "io")])
+    gaugeOf(&out, "dovy_fibers", "", f64(blocking), labels = [("state", "blocking")])
+    gaugeOf(&out, "dovy_fibers", "", f64(other), labels = [("state", "other")])
+    gaugeOf(&out, "dovy_fibers_stack_bytes", "Bytes of fiber stacks, those kept for reuse included.", f64(f.stackBytes))
+
+    let s = stats.scheduler
+    gaugeOf(&out, "dovy_scheduler_carriers", "Carrier threads running fibers.", f64(s.carriers))
+    for i in 0..<s.runQueues.count {
+        let help = if i == 0 { "Fibers waiting in each carrier's run queue." } else { "" }
+        gaugeOf(&out, "dovy_scheduler_run_queue", help, f64(s.runQueues[i]), labels = [("carrier", "$i")])
+    }
+    countOf(&out, "dovy_scheduler_switches_total", "Switches from one fiber to another.", s.switches)
+    countOf(&out, "dovy_scheduler_steals_total", "Fibers a carrier took from another's queue.", s.steals)
+    countOf(&out, "dovy_scheduler_preemptions_total", "Fibers preempted at the end of their time slice.", s.preemptions)
+    countOf(&out, "dovy_scheduler_blocking_calls_total", "Blocking calls run on the I/O threads.", s.blockingCalls)
+    gaugeOf(&out, "dovy_scheduler_blocking_seconds_total", "Time fibers waited for blocking calls, in seconds.", s.blockingTime.toSeconds(), counter = true)
+    gaugeOf(&out, "dovy_scheduler_blocking_now", "Blocking calls running now.", f64(s.blockingNow))
+    gaugeOf(&out, "dovy_scheduler_io_threads", "Threads running blocking calls.", f64(s.ioThreads))
+    gaugeOf(&out, "dovy_scheduler_fd_waiting", "Fibers waiting for a socket or file.", f64(s.fdWaiting))
+
+    let l = stats.locks
+    countOf(&out, "dovy_lock_waits_total", "Waits for the lock of a shared object.", l.waits)
+    gaugeOf(&out, "dovy_lock_wait_seconds_total", "Time spent waiting for the locks of shared objects, in seconds.", l.waitTime.toSeconds(), counter = true)
+    countOf(&out, "dovy_lock_condition_waits_total", "Waits on a condition: channels, sync collections, await.", l.conditionWaits)
+
+    let i = stats.io
+    countOf(&out, "dovy_io_read_bytes_total", "Bytes read from files and sockets.", i.bytesRead)
+    countOf(&out, "dovy_io_written_bytes_total", "Bytes written to files and sockets.", i.bytesWritten)
+    countOf(&out, "dovy_io_reactor_wakeups_total", "Fibers woken when their socket or file was ready.", i.reactorWakeups)
+
+    gaugeOf(&out, "dovy_build_info", "The version of Dovy the program was built with, and its target.", 1.0, labels = [("version", stats.build.version), ("target", stats.build.target)])
+    return out
+}
+
+// Every budget, its children after it.
+fun flatBudgets(budgets: List<BudgetStats>): List<BudgetStats> {
+    var out: List<BudgetStats> = []
+    for b in budgets {
+        out.add(b)
+        out.addAll(flatBudgets(b.children))
+    }
+    return out
+}
+
+fun countOf(out: inout List<MetricSnapshot>, name: String, help: String, n: Int, labels: List<(String, String)> = []) {
+    out.add(MetricSnapshot(MetricKind.Counter, name, help, labels, count = n))
+}
+
+// A gauge, or with `counter` a total that is not a whole number (seconds).
+fun gaugeOf(out: inout List<MetricSnapshot>, name: String, help: String, v: f64, labels: List<(String, String)> = [], counter: Bool = false) {
+    out.add(MetricSnapshot(if counter { MetricKind.Counter } else { MetricKind.Gauge }, name, help, labels, count = Int(v.floor()), value = v))
+}
+
+// Metrics in the Prometheus text format, each name's `# HELP` and
+// `# TYPE` before its first sample; a counter's sample is its `value`
+// when that has a fraction, else its `count`.
+pub fun renderPoints(points: List<MetricSnapshot>): String {
+    let out = StringBuilder()
+    var done: Set<String> = Set()
+    for p in points {
+        if not done.contains(p.name) {
+            done.add(p.name)
+            if not p.help.isEmpty {
+                out.append("# HELP ${p.name} ${escapeHelp(p.help)}\n")
+            }
+            let kind = match p.kind {
+                MetricKind.Counter -> "counter"
+                MetricKind.Gauge -> "gauge"
+                MetricKind.Histogram -> "histogram"
+            }
+            out.append("# TYPE ${p.name} $kind\n")
+        }
+        let sample = match p.kind {
+            MetricKind.Counter -> if p.value != 0.0 { number(p.value) } else { "${p.count}" }
+            _ -> number(p.value)
+        }
+        out.append("${p.name}${labelText(p.labels, "")} $sample\n")
+    }
+    return out.build()
+}
 
 // Records the duration of each call, in seconds, in the histogram named
 // after the function: `name_seconds` (chapter 24.8).

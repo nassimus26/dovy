@@ -517,7 +517,44 @@ log("request ${requestId.get() ?? "none"}")
 
 A context value is visible to the code inside `with` and to every task started there. It replaces thread-local variables, and is how deadlines, request identifiers and transactions travel without being passed through every call.
 
-**Status:** `ContextKey<T>` is in the prelude with `with` and `get` (`run/scopes.dovy`). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside `with`, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The `log` package's `withFields` and the `trace` package's current span are context values. `timeout` sets a `Deadline` in the context, the earlier of its own and the outer one, which `Deadline.current()` reads and remote tasks take to their node ([29.4](29-distributed-execution.md#294-remote-tasks)); keys made with `cluster.travelling` go with them too. Not yet: transactions carried this way.
+A context value is Dovy's answer to Java's `ScopedValue` (JEP 506), the replacement for `ThreadLocal` designed for virtual threads, and it has the same three properties:
+
+- **Bound for a block, never set.** There is no `set` and no `remove`: a value exists from the start of `with` to its end, so it cannot leak into the next request a pooled fiber serves, as a forgotten `ThreadLocal.remove()` does. Code that needs a different value rebinds it for an inner block; the outer value comes back when the block ends.
+- **Inherited by the tasks started inside.** A task started in the block sees the values bound when it was started, for its whole life, without copying (Java's `InheritableThreadLocal` copies a map per thread). Structured tasks (11.3) cannot outlive the block, so a value is never read after its scope in ordinary code.
+- **Cheap to read.** `get` walks the fiber's frame chain only on the first read of a key in a frame; later reads hit a one-entry cache per key, so a value read in a hot loop costs a load and a compare.
+
+```kotlin dovy
+lazy let tenant = ContextKey<TenantId>()
+lazy let locale = ContextKey<Locale>(default = Locale.English)   // `get` never returns null
+
+with(tenant to t, locale to req.locale) {     // several keys bound at once
+    serve(req)
+}
+
+tenant.isBound()               // Bool
+tenant.require()               // the value, or fails naming the key: "tenant is not bound here"
+tenant.get() ?? fallback
+locale.get()                   // Locale: a key with a default is never empty
+
+with(locale to Locale.French) { render(page) }   // rebinding for an inner block
+```
+
+- **Values are shared, so they must be safe to share:** `T` is a value type or `shared` (11.1). A `ContextKey<MutableList<String>>` does not compile; a counter that tasks update together is an `Atomic` or a `shared class`, bound like any value.
+- **`@Requires(key)` on a function** states that it must run where the key is bound. The compiler checks every call: from a function with the same `@Requires`, inside `with(key to ...)`, or it reports the call. `@Requires(Principal.key)` is how a component says it only runs for a signed-in caller (24.12). Unchecked callers (function values, `any Trait`) are checked at run time instead.
+- **Unstructured escapes keep the value.** A task started with `detached` or a callback registered while the value was bound still sees it, which is what deadlines and trace spans need; `ContextKey.clearing { ... }` starts code with no values bound, for a job that must not inherit a request's identity.
+- **Across nodes.** Keys made with `cluster.travelling` go with remote tasks (29.4); others stay on their node and read as unbound there.
+- **Tests** bind values the same way, and `testContext(key to v) { ... }` is `with` under a name that reads well in a test.
+
+| Java | Dovy |
+|---|---|
+| `ThreadLocal<T>` with `set`/`get`/`remove` | `ContextKey<T>` with `with`/`get`; no `set`, so nothing to remove |
+| `InheritableThreadLocal<T>` | Inheritance is the default, without copies |
+| `ScopedValue.where(K, v).run(...)` | `K.with(v) { ... }` |
+| `ScopedValue.where(A, a).where(B, b).run(...)` | `with(A to a, B to b) { ... }` |
+| `isBound()`, `orElse(x)`, `get()` throwing | `isBound()`, `get() ?? x`, `require()` |
+| `StructuredTaskScope` inheritance | Every task started in the block (11.3) |
+
+**Status:** `ContextKey<T>` is in the prelude with `with` and `get` (`run/scopes.dovy`). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside `with`, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The `log` package's `withFields` and the `trace` package's current span are context values. `timeout` sets a `Deadline` in the context, the earlier of its own and the outer one, which `Deadline.current()` reads and remote tasks take to their node ([29.4](29-distributed-execution.md#294-remote-tasks)); keys made with `cluster.travelling` go with them too. Not yet (designed 21 December 2026, roadmap "Context values in full"): binding several keys at once, keys with a default, `isBound` and `require`, the check that `T` is shareable, `@Requires(key)`, the per-key read cache, `ContextKey.clearing`, `testContext`, and transactions carried this way.
 
 ## 11.10 Parallelism
 

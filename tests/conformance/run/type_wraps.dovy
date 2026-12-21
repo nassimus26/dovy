@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A wrapping annotation written on a type wraps its pub methods (13.6):
+// the type's wraps outside, in the order written; `only` and `except`
+// choose methods by name or `*` pattern; `@Unwrapped` opts a method out;
+// an annotation written on the method replaces the type's.
+
+annotation Logged(tag: String = "log") on Function {
+    comptime fun apply(target: FunctionDecl) {
+        target.wrap { call ->
+            print("[$tag] enter ${target.name}")
+            let r = call.proceed()
+            print("[$tag] leave ${target.name}")
+            r
+        }
+    }
+}
+
+annotation Timed on Function {
+    comptime fun apply(target: FunctionDecl) {
+        target.wrap { call ->
+            print("timing ${target.name}")
+            call.proceed()
+        }
+    }
+}
+
+@Logged(tag = "svc", except = ["health"])
+@Timed(only = ["find*"])
+class OrderService(prefix: String) {
+    pub fun findOrder(id: Int): String = "$prefix-$id"
+    pub fun findAll(): Int = 3
+    @Unwrapped(Logged)
+    pub fun quote(n: Int): Int = n * 2
+    @Logged(tag = "own")
+    pub fun cancel(id: Int): Bool = id > 0
+    pub fun health(): Bool = true
+    fun hidden(): Int = 1
+    pub fun useHidden(): Int = hidden()
+}
+
+fun main() {
+    let s = OrderService("o")
+    print(s.findOrder(7))
+    print(s.findAll())
+    print(s.quote(4))
+    print(s.cancel(1))
+    print(s.health())
+    print(s.useHidden())
+}

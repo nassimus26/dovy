@@ -94,6 +94,8 @@ internal lazy let STD_FILES: List<StdFile> = [
     StdFile("json", "json/patch.dovy"),
     StdFile("i18n", "i18n/locale.dovy"),
     StdFile("memory", "memory/budget.dovy"),
+    StdFile("runtime", "runtime/runtime.dovy"),
+    StdFile("perf", "perf/perf.dovy"),
     StdFile("net.dns", "net/dns.dovy"),
     StdFile("net", "net/net.dovy"),
     StdFile("objectstore", "objectstore/objectstore.dovy"),

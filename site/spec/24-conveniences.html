@@ -658,7 +658,7 @@ fun main(): Result&lt;Unit&gt; = Server(port = 8080).serve(wire&lt;TodoApi&gt;()
 <p>Middleware is a wrapping annotation on a controller or a route, or a value passed to <code>Server(middleware = [...])</code>:</p>
 <div class="table"><table>
 <tr><th>Middleware</th><th>Annotation</th></tr>
-<tr><td>Authentication with bearer tokens, JWT, sessions or API keys</td><td><code>@Auth</code>, <code>@Auth(role = "admin")</code></td></tr>
+<tr><td>Authentication with bearer tokens, JWT, sessions or API keys</td><td><code>@Auth</code>, <code>@Auth(role = "admin")</code> (24.12)</td></tr>
 <tr><td>Rate limiting</td><td><code>@RateLimit(100, per = 1min)</code></td></tr>
 <tr><td>Request time limit</td><td><code>@Timeout(5s)</code></td></tr>
 <tr><td>CORS</td><td><code>@Cors(origins = ["https://app.example.com"])</code></td></tr>
@@ -1282,7 +1282,7 @@ fun charge(payment: Payment): Result&lt;Receipt&gt; = gateway.charge(payment, id
 <li><code>Server(metrics = true)</code> serves metrics at <code>/metrics</code> in the Prometheus format, the runtime's own metrics (memory, cycle collector, fibers, scheduler, process) included (<a href="20-debugging.html#2010-runtime-metrics-and-monitoring">20.10</a>). Traces and metrics export through OpenTelemetry.</li>
 </ul>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> the <code>log</code>, <code>metrics</code> and <code>trace</code> packages are written in Dovy under <code>std/</code> (<code>run/observability.dovy</code>): loggers with levels from <code>DOVY_LOG</code>, fields, lazy messages and text or JSON lines; counters, gauges and histograms rendered in the Prometheus format, with <code>timed</code> and <code>counted</code>; spans with fields, children and <code>traceparent</code>, a span opened inside another, in the same fiber or a task started there, being its child; fields added to every record logged inside <code>log.withFields</code>, in that fiber and its tasks; and <code>@Timed</code>, <code>@Counted</code> and <code>@Traced</code> (with <code>fields</code>, never recording a <code>@Hidden</code> parameter) on free functions and methods (<code>run/wrapping.dovy</code>, <code>run/wrapping_methods.dovy</code>). Not yet: the diagnostics endpoint, <code>Server(metrics = true)</code> and OpenTelemetry export.</p>
+<p><strong>Status:</strong> the <code>log</code>, <code>metrics</code> and <code>trace</code> packages are written in Dovy under <code>std/</code> (<code>run/observability.dovy</code>): loggers with levels from <code>DOVY_LOG</code>, fields, lazy messages and text or JSON lines; counters, gauges and histograms rendered in the Prometheus format, with <code>timed</code> and <code>counted</code>; spans with fields, children and <code>traceparent</code>, a span opened inside another, in the same fiber or a task started there, being its child; fields added to every record logged inside <code>log.withFields</code>, in that fiber and its tasks; and <code>@Timed</code>, <code>@Counted</code> and <code>@Traced</code> (with <code>fields</code>, never recording a <code>@Hidden</code> parameter) on free functions and methods (<code>run/wrapping.dovy</code>, <code>run/wrapping_methods.dovy</code>). <code>Server(metrics = true)</code> serves <code>/metrics</code> with the runtime's counters under Prometheus' <code>process_*</code> names and <code>dovy_*</code> names, which <code>metrics.runtime()</code> adds to any registry (<code>run/runtime_metrics.dovy</code>; a Grafana dashboard and alert rules in <code>tools/monitoring/</code>). Not yet: the diagnostics endpoint.</p>
 </details>
 <h2 id="249-events">24.9 Events</h2>
 <div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">value OrderPlaced(orderId: OrderId, total: Money)
@@ -1345,6 +1345,94 @@ let dto = mapper.toDto(order)</code></pre></div>
 <details class="deep status"><summary>Implementation status</summary>
 <p>Status (2026-12-16): implemented in both compilers: <code>@Mapper</code> traits with <code>@Map</code> rules (paths and methods), <code>@Ignore</code>, fields by name, several sources, conversion through the mapper's methods for values, lists, sets and nullables, enums by variant name and to <code>String</code>, <code>@Target</code> updates, <code>@InverseOf</code> and <code>strict</code> with <code>@IgnoreSource</code>, with the errors above (<code>run/mappers.dovy</code>, <code>errors/mappers.dovy</code>). The generated <code>&lt;Trait&gt;Impl</code> is a <code>@Component</code>, so <code>wire</code> provides it wherever the trait is asked for (<code>run/mappers_wire.dovy</code>, 2026-12-17). It takes no constructor parameters: a repository a mapping needs is passed to the method that uses it.</p>
 </details>
+<h2 id="2412-security">24.12 Security</h2>
+<p>Spring Security is the part of Spring that every service ends up using and few people enjoy configuring: a chain of filters assembled at run time, rules written as strings, and a missing rule that fails open. Dovy keeps what it does (who is calling, what they may do, and the web's defences) and moves the decisions to compile time. It is in the standard library, in the <code>security</code> package, next to <code>http</code> and <code>sql</code>, because a controller, a repository and a scheduled job all ask the same question: who is this, and may they?</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import security.{Principal, Role}
+
+@Controller("/orders")
+@Auth                                   // every route needs a signed-in caller
+shared class OrderApi(orders: OrderRepo) {
+    @Get("/{id}")
+    @Allow(owner = "order.customerId")  // the caller owns the order, or is an admin (below)
+    fun find(id: Int): Order? { orders.find(id) }
+
+    @Post("/{id}/refund")
+    @Auth(role = "support")
+    fun refund(id: Int, by: Principal): Receipt {
+        audit("refund", id, by.id)
+        ...
+    }
+
+    @Get("/stats")
+    @Public                             // the one route that opts out, visibly
+    fun stats(): Stats { ... }
+}</code></pre></div>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy"># config/security.toml
+[security]
+authentication = ["session", "bearer"]
+admin_role = "admin"                    # passes every role check
+
+[security.bearer]
+issuer = "https://login.example.com"   # OpenID Connect: keys and rotation from its discovery document
+audience = "orders-api"
+
+[security.session]
+store = "cache"                         # Dovy-Cache, Redis, a database table, or memory
+idle = "30min"</code></pre></div>
+<h3 id="who-is-calling">Who is calling</h3>
+<div class="table"><table>
+<tr><th>Way in</th><th>Configured as</th><th>Gives</th></tr>
+<tr><td>Sessions after a form or API login</td><td><code>"session"</code></td><td>A signed, rotating session cookie (<code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code>), its id changed at login; the session itself in the configured store, so any instance serves it</td></tr>
+<tr><td>Bearer tokens</td><td><code>"bearer"</code></td><td>JWT checked against the issuer's keys (fetched, cached and rotated), <code>exp</code>, <code>nbf</code>, <code>aud</code>, <code>iss</code> and clock skew; opaque tokens through introspection (RFC 7662)</td></tr>
+<tr><td>Signing in with another provider</td><td><code>[security.oidc.google]</code> and so on</td><td>OAuth 2.1 with PKCE and OpenID Connect login: the redirect, the callback, the state and nonce checks, the user's claims mapped to a <code>Principal</code></td></tr>
+<tr><td>API keys</td><td><code>"apikey"</code></td><td>Keys stored as hashes, with a prefix to find them, scopes and an expiry; <code>dovy security key new</code></td></tr>
+<tr><td>Passkeys</td><td><code>"passkey"</code></td><td>WebAuthn registration and sign-in, as the second factor or on its own</td></tr>
+<tr><td>One-time codes</td><td><code>[security.totp]</code></td><td>TOTP (RFC 6238) as a second factor, with recovery codes</td></tr>
+<tr><td>Mutual TLS</td><td><code>"mtls"</code></td><td>The client certificate's subject or SAN as the principal, for services calling services</td></tr>
+<tr><td>HTTP Basic</td><td><code>"basic"</code></td><td>For tools and tests; refused over plain HTTP outside the <code>dev</code> profile</td></tr>
+</table></div>
+<ul>
+<li><strong>The principal is a context value</strong> (11.9). Authentication binds it for the request, so <code>Principal.current()</code> works in any function the handler calls, in the tasks it starts, and in remote tasks, which carry it to their node signed. A handler may also take <code>by: Principal</code> (never null under <code>@Auth</code>) or <code>by: Principal?</code>.</li>
+<li><strong>Your own users.</strong> A <code>@Component</code> that implements <code>UserStore</code> (<code>find(login)</code>, <code>roles(user)</code>) plugs a user table into form login; <code>security.passwords</code> hashes with Argon2id by default (bcrypt and scrypt read for migration, and rehashed on the next sign-in) and checks against a list of breached passwords when the configuration asks.</li>
+<li><strong>Login defences are on by default:</strong> attempts limited per account and per address, a constant-time answer whether or not the account exists, sessions ended on password change, and <code>security.events</code> (signed in, failed, locked, token refused) for auditing and metrics.</li>
+<li><strong>Outgoing calls.</strong> A typed client (24.5) marked <code>@Auth(clientCredentials = "billing")</code> gets and refreshes its own token; <code>@Auth(relay = true)</code> forwards the caller's.</li>
+</ul>
+<h3 id="what-they-may-do">What they may do</h3>
+<ul>
+<li><strong><code>@Auth</code>, <code>@Auth(role = ...)</code>, <code>@Auth(scope = ...)</code>, <code>@Public</code></strong> go on a controller, a route, a <code>@Component</code> method or a whole component, as wrapping annotations (13.6). They are not limited to HTTP: a service method, a scheduled job and a repository method are checked the same way, against the principal in context.</li>
+<li><strong>Fail closed.</strong> In a program that imports <code>security</code>, a route with none of these, directly or from its class, is a compile error that names it, so a new endpoint cannot be public by accident. <code>@Public</code> is the explicit opt-out, and <code>dovy explain security</code> lists every route with its rule.</li>
+<li><strong>Rules are code, not strings.</strong> <code>@Allow(rule)</code> takes a function or a short expression checked by the compiler against the method's parameters and the principal: <code>@Allow(owner = "order.customerId")</code> compares a field of the value the method returns or receives with <code>principal.id</code>; <code>@Allow(::canRefund)</code> calls <code>fun canRefund(p: Principal, id: Int): Bool</code>. A misspelt field or parameter does not compile, where <code>@PreAuthorize("#order.custId == ...")</code> fails at run time.</li>
+<li><strong>Object-level checks in repositories.</strong> <code>@Owned(by = "customerId")</code> on a table type makes every repository query of that type filter by the principal (as <code>@TenantId</code> does for tenants, 24.6), unless the call is inside <code>security.asSystem { ... }</code>, which is logged.</li>
+<li><strong>Roles and permissions.</strong> Roles may imply others (<code>[security.roles] admin = ["support", "billing"]</code>); <code>@Auth(permission = "orders:refund")</code> reads permissions mapped from roles or token scopes.</li>
+<li><strong>Denied is 401 or 403</strong> with a Problem Details body (RFC 9457) that says which, never why in detail; the reason goes to the log and to <code>security.events</code>.</li>
+</ul>
+<h3 id="the-webs-defences">The web's defences</h3>
+<p>On by default for every <code>Server</code> in a program that imports <code>security</code>, each with a setting to change it:</p>
+<div class="table"><table>
+<tr><th>Defence</th><th>Default</th></tr>
+<tr><td>CSRF</td><td>Tokens for cookie-authenticated forms and requests that change state; not needed for bearer or API-key requests</td></tr>
+<tr><td>CORS</td><td>No other origin; <code>@Cors</code> or <code>[security.cors]</code> to allow some</td></tr>
+<tr><td>Security headers</td><td><code>Strict-Transport-Security</code>, <code>Content-Security-Policy</code> with a per-response nonce, <code>X-Content-Type-Options</code>, <code>Referrer-Policy</code>, <code>frame-ancestors 'none'</code></td></tr>
+<tr><td>HTTPS</td><td>HTTP redirected to HTTPS outside <code>dev</code>; cookies <code>Secure</code></td></tr>
+<tr><td>Request limits</td><td>Body size, header size and JSON depth limits, already on in <code>http</code>; rate limits per principal with <code>@RateLimit</code></td></tr>
+</table></div>
+<h3 id="testing">Testing</h3>
+<p><code>test</code> blocks sign in without a provider: <code>asUser("ana", roles = ["support"]) { ... }</code> binds a principal in context; <code>client.asUser(...)</code> does it for HTTP tests. <code>security.test.everyRoute()</code> calls every route without credentials and with each role and fails on one that answers 200 where the rules say 401 or 403.</p>
+<h3 id="in-the-language-and-in-packages">In the language, and in packages</h3>
+<p>The <code>security</code> package is in the standard library: sessions, bearer tokens, OAuth 2.1 and OpenID Connect, API keys, passkeys, TOTP, mutual TLS, the rules, the web defences and the test helpers. LDAP, Active Directory, SAML 2.0 and Kerberos are registry packages (<code>security-ldap</code>, <code>security-saml</code>, <code>security-kerberos</code>) that implement <code>UserStore</code> or an authentication method, because few programs need them and each brings a large protocol. An authorization server, Spring Authorization Server's job of issuing tokens to other applications, is not part of Dovy: use an identity provider.</p>
+<h3 id="coming-from-spring-security">Coming from Spring Security</h3>
+<div class="table"><table>
+<tr><th>Spring Security</th><th>Dovy</th></tr>
+<tr><td><code>SecurityFilterChain</code> bean, <code>authorizeHttpRequests</code></td><td><code>@Auth</code>, <code>@Public</code> and <code>config/security.toml</code>; checked at compile time</td></tr>
+<tr><td><code>@PreAuthorize("hasRole('ADMIN')")</code>, <code>@Secured</code>, <code>@RolesAllowed</code></td><td><code>@Auth(role = "admin")</code></td></tr>
+<tr><td><code>@PreAuthorize("#id == principal.id")</code>, <code>@PostAuthorize</code></td><td><code>@Allow(owner = ...)</code>, <code>@Allow(::rule)</code></td></tr>
+<tr><td><code>SecurityContextHolder</code> (a thread-local)</td><td><code>Principal.current()</code>, a context value that follows tasks</td></tr>
+<tr><td><code>UserDetailsService</code>, <code>PasswordEncoder</code></td><td><code>UserStore</code>, <code>security.passwords</code></td></tr>
+<tr><td><code>oauth2Login</code>, <code>oauth2ResourceServer</code></td><td><code>[security.oidc.*]</code>, <code>"bearer"</code></td></tr>
+<tr><td>Spring Session</td><td><code>[security.session] store</code></td></tr>
+<tr><td><code>@WithMockUser</code></td><td><code>asUser(...)</code></td></tr>
+</table></div>
+<p><strong>Status:</strong> designed on 21 December 2026 (roadmap 7.5). What exists: <code>crypto</code> with bcrypt and the signatures JWT needs, <code>@Auth</code> on controllers as a middleware row of 24.5, and context values. Not yet: the <code>security</code> package itself.</p>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>
@@ -1364,6 +1452,7 @@ let dto = mapper.toDto(order)</code></pre></div>
 <li><a href="#249-events">24.9 Events</a></li>
 <li><a href="#2410-testing-these-features">24.10 Testing these features</a></li>
 <li><a href="#2411-mapping-between-types">24.11 Mapping between types</a></li>
+<li><a href="#2412-security">24.12 Security</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
 </nav>
