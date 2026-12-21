@@ -7,7 +7,11 @@
 # launches it with DOVY_UI_TEST=1 and the Metal validation layer. The app
 # draws through Metal on its CAMetalLayer, compares its frame with the
 # reference rasterizer's, taps the button, taps the field and types into it
-# through UIKit's insertText:, then is sent to the background (Settings is
+# through UIKit's insertText:, composes and commits through
+# setMarkedText:selectedRange: and unmarkText, puts dictation's result in
+# with replaceRange:withText:, asks caretRectForPosition:, reads the
+# elements VoiceOver reads and activates the button through them, checks
+# the pinch, pan and long-press recognisers and sends their actions, then is sent to the background (Settings is
 # launched) and brought back, and exits 0 only when the frame is within two
 # levels, the tap reached the button, the keyboard came up for the field,
 # the text reached it and the renderer was suspended and resumed.
@@ -52,5 +56,8 @@ grep -q 'dovy-ui-test: renderer metal' "$log" || { echo "sim-check.sh: the frame
 grep -Eq 'by at most [012]$' "$log" || { echo "sim-check.sh: Metal's frame is more than two levels off"; exit 1; }
 grep -q 'dovy-ui-test: tap reached the button' "$log" || { echo "sim-check.sh: the tap did not reach the button"; exit 1; }
 grep -q 'dovy-ui-test: keyboard up, typed text reached' "$log" || { echo "sim-check.sh: the keyboard or typed text failed"; exit 1; }
+grep -q 'dovy-ui-test: composition shown, committed; dictation inserted; caret in the field' "$log" || { echo "sim-check.sh: text input with composition failed"; exit 1; }
+grep -q 'dovy-ui-test: VoiceOver reads .* as expected; activate clicked' "$log" || { echo "sim-check.sh: VoiceOver's elements failed"; exit 1; }
+grep -q 'dovy-ui-test: gestures recognisers attached; pinch, pan and long press reached the element' "$log" || { echo "sim-check.sh: gestures failed"; exit 1; }
 grep -q 'dovy-ui-test: passed' "$log" || { echo "sim-check.sh: the lifecycle check failed"; exit 1; }
 echo "sim-check.sh: ok"

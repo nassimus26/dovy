@@ -12,7 +12,7 @@
 
 import check.{B_ADD, B_SUB, B_MUL, B_DIV, B_REM, B_BIT_AND, B_BIT_OR, B_BIT_XOR, B_SHL, B_SHR, B_EQ, B_NE, B_LT, B_LE, B_GT, B_GE}
 import types.{Type}
-import mir.{BinOp, Const, Lane, MTy, Num, Operand, Place, Rvalue, Terminator, TrapKind, UnOp}
+import mir.{BinOp, Const, Inline, Lane, MTy, Num, Operand, Place, Rvalue, Terminator, TrapKind, UnOp}
 import mir.{localPlace, numTy}
 
 // The lanes of a vector or mask type.
@@ -114,6 +114,9 @@ extend FnLower {
                 return
             }
         }
+        // A member is a few vector instructions once optimized, but too
+        // long as written to be inlined by the backend by itself.
+        func.inline = Inline.Always
         let short = lastName(name)
         var selfTy = retTy
         var i = 0

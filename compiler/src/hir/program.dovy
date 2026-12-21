@@ -227,6 +227,10 @@ pub class Program {
         for w in written {
             out.append("-- ${w.adt} ${adts[w.adt].name}\n")
             out.append(w.text)
+            // A quoted member's text ends without a line break.
+            if not w.text.endsWith("\n") {
+                out.append("\n")
+            }
         }
         return out.build()
     }

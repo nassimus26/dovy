@@ -385,6 +385,12 @@ pub(crate) fn alloc(size: usize) -> *mut u8 {
         crate::fiber::charge(size);
         let kept = if size >= KEEP_FROM { kept_take(size) } else { core::ptr::null_mut() };
         let p = if kept.is_null() { big_alloc(size) } else { kept };
+        if !p.is_null() && size >= KEEP_FROM {
+            let live = BIG_LIVE.fetch_add(size, Ordering::Relaxed) + size;
+            if live > BIG_PEAK.load(Ordering::Relaxed) {
+                BIG_PEAK.fetch_max(live, Ordering::Relaxed);
+            }
+        }
         if !p.is_null() {
             counters::count(C::LargeAllocs);
             // SAFETY: a live block from `big_alloc`.
@@ -518,7 +524,12 @@ unsafe fn free_large(p: *mut u8) {
         let usable = sys::usable_size(raw);
         counters::add(C::LargeFreeBytes, usable as u64);
         let room = usable - (p as usize - raw as usize);
-        let out = if (KEEP_FROM..=KEEP_UP_TO).contains(&room) { kept_put(p, room) } else { p };
+        if room >= KEEP_FROM {
+            // A block that grew in place is taken off at its new size:
+            // the count never goes below zero.
+            let _ = BIG_LIVE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_sub(room)));
+        }
+        let out = if kept_size(room) { kept_put(p, room) } else { p };
         if !out.is_null() {
             sys::dealloc(big_raw(out));
         }
@@ -530,11 +541,33 @@ unsafe fn free_large(p: *mut u8) {
 /// freed, so a program that makes and frees arrays of the same sizes over
 /// and over (a training step) would take a page fault for each of their
 /// pages every time. Any thread takes what any thread put; a block is
-/// kept only if it holds `KEEP_FROM` to `KEEP_UP_TO` bytes, and at most
-/// `KEPT_MOST` in all, the block kept longest making way for a new one.
+/// kept only if it holds `KEEP_FROM` bytes or more and half of
+/// `kept_most()` or less, and at most `kept_most()` are kept in all, the
+/// block kept longest making way for a new one.
 const KEEP_FROM: usize = 64 << 10;
-const KEEP_UP_TO: usize = 2 << 20;
-const KEPT_MOST: usize = 8 << 20;
+const KEPT_LEAST: usize = 8 << 20;
+
+/// The bytes of the live blocks of `KEEP_FROM` bytes or more, and the
+/// most there have been.
+static BIG_LIVE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static BIG_PEAK: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// How many bytes are kept at most: 8 MiB, or an eighth of the most the
+/// program has held in large blocks at once when that is more, so that a
+/// program with arrays of tens of megabytes keeps some of those while a
+/// small one keeps little. A block is kept if it is an eighth of that or
+/// less (2 MiB at least), or 8 MiB or more and a quarter of it or less:
+/// between the two, in the programs measured, arrays came in too many
+/// sizes to be found again and keeping them only raised the peak.
+fn kept_most() -> usize {
+    (BIG_PEAK.load(Ordering::Relaxed) / 8).max(KEPT_LEAST)
+}
+
+/// Whether a freed block of `room` bytes is kept.
+fn kept_size(room: usize) -> bool {
+    let most = kept_most();
+    (KEEP_FROM..=(most / 8).max(KEPT_LEAST / 4)).contains(&room) || (room >= KEPT_LEAST && room <= most / 4)
+}
 const KEEP_SLOTS: usize = 64;
 
 struct Kept {
@@ -602,7 +635,8 @@ fn kept_put(p: *mut u8, room: usize) -> *mut u8 {
         k.blocks[at] = (p, room);
         k.bytes += room;
         let mut looked = 0;
-        while k.bytes > KEPT_MOST && looked < KEEP_SLOTS {
+        let most = kept_most();
+        while k.bytes > most && looked < KEEP_SLOTS {
             let i = k.turn;
             k.turn = (k.turn + 1) % KEEP_SLOTS;
             looked += 1;

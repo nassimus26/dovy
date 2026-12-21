@@ -730,3 +730,323 @@ unchanged.
 Tests: dev conformance `tensor`, `ml_`, `autodiff`, `simd`, `learn`,
 `parallel_loop`; release `ml_norm`, `ml_transformer`, `ml_xor`,
 `ml_conv`, `tensor_matmul`, `ml_attention`.
+
+## 2026-12-21: library packages compiled on demand (build time)
+
+Measured first: a release build of the transformer of the AI suite took
+about two minutes (229 s of processor time on four cores), a debug build
+4.8 s. The program was 102 MB of LLVM IR in 3,963 functions: every
+function of every imported package was compiled, used or not (the
+recurrent, convolution and normalization layers, JSON, time zones), and
+with them every kernel they instantiate. Only the prelude was compiled
+on demand.
+
+Now the standard library's packages are too, in both compilers: a
+function of a `std.` package is lowered when something reaches it. The
+program's own packages and its dependencies are still lowered whole,
+since their functions may be found by name (a script's host).
+
+| Release build | Processor time before | after | Wall time after (loaded machine) | Binary before | after |
+|---|---|---|---|---|---|
+| Transformer | 229 s | 103 s | 52 s | 13.0 MB | 8.4 MB |
+| Perceptron | not measured | 89 s | 45 s | 13.0 MB | 7.8 MB |
+
+Same loss, same step time. What is left of the build is mostly the
+product kernels: 45 MB of the IR was `tile`, `tileA` and `packRows`
+instantiated for every element type, lane count and row count, chosen by
+run-time tests of the element size and by a build constant, and the
+`f64` kernels are named by the parallel loop's non-generic part function.
+Skipping a branch whose condition the compiler knows (`__sameType`, a
+`const`) was tried in the Rust compiler and worked, but it changes
+function bodies that the verifier and the self-hosted compiler check, so
+it is left for a change made in both at once, together with choosing the
+kernels by type in `std/tensor`.
+
+Tests: the whole dev conformance suite (544 programs), `selfhost_lower`,
+release conformance for `ml_xor`, `json`, `script`, `http_server`,
+`tensor_matmul`, `cache`, `inject`, `time`, `fs`, `regex`. Found on the
+way: `dovy_mir`'s `every_conformance_program_is_proven` fails on main for
+`string_search` (not from this change).
+
+## 2026-12-21: a larger transformer through autodiff (baseline)
+
+New benchmark `bench/ai/large`: a decoder-only transformer written by
+hand from tensor operations inside `@Differentiable` functions (width
+512, 8 heads, 4 pre-norm blocks, feed-forward of 2048 with exact GELU,
+256 tokens, batch 8, 12.7 million parameters), trained with Adam through
+`valueAndGrad`, and the same model from the same operations in PyTorch.
+Losses match (3.52 to 3.07 against 3.56 to 3.07 in six steps).
+
+| | Step | Processor time per step | Cores busy | Peak memory | Page faults per step |
+|---|---|---|---|---|---|
+| Dovy | 1.14 to 1.17 s | 2.3 s + 0.15 s system | 2.1 | 988 MB | 111,000 |
+| Dovy, one thread | 2.1 to 2.5 s | 2.2 s | 1.0 | 981 MB | 112,000 |
+| PyTorch, 4 threads | 0.58 to 0.63 s | 2.4 s | 3.8 | 1,512 to 1,523 MB | under 14,000 |
+| PyTorch, 1 thread | 1.55 to 1.61 s | 1.5 s | 1.0 | 1,503 to 1,545 MB | under 3,000 |
+
+Dovy holds a third less memory and is twice as slow on four threads.
+Where the time goes (`perf`, all threads): matrix products 58% (level
+with MKL per core: about 125 GFLOP/s); element-wise and broadcast
+operations, exp/GELU/softmax lanes 18%; allocation and page faults 11%;
+adding into gradients 7.5%; copies 2%. The main thread has 48% of the
+samples and 65% of those are outside the parallel kernels: about 0.7 s
+of each 1.15 s step runs on one thread. Serial today: `combine` /
+`lanewise` (every `+ - * /` of two tensors and every `+=` the backward
+pass emits), `withScalar`, `zerosLike`, `accumulate`, the reductions
+(`sum`, `mean`, `sumTo`), `spread`, `contiguous`/`gathered`, `sqrt`,
+`log`, the optimizer's `adamRun`; the adjoint of softmax is emitted as
+four passes instead of the library's `softmaxBackward`.
+
+What the generated backward pass keeps alive, per block, about 130 MB:
+seven activations in the loop records (four of them only for their
+shape), the centered and normalized inputs of both norms, the softmax
+output and the scores before scaling (kept only for a gradient of the
+scale that `wrt` excludes), two `[2048, 2048]` tensors of the
+feed-forward. The gradients of the mask and scale are computed although
+`wrt = 0` asks for the parameters alone. A LayerNorm written from tensor
+operations and `ml.layerNorm` give the same code, so no difference in
+memory between them shows here.
+
+Not expressible in a `@Differentiable` function today (worked around in
+the benchmark): a `List<Int>` or `Bool` parameter, reading `.shape`, a
+top-level `const`, converting an `Int` to a float, a `let` of type `Int`
+(the generated code fails to type-check, reported at the last line of
+the file), `scaledSoftmax(causal = true)`, `valueAndStep` with a list of
+tensors. The release build takes 13 to 18 minutes: the pullback is one
+function of 600,000 lines of IR (2.5 million with the blocks inline),
+and the unused derivative for every argument is generated as well.
+
+Order of work by measured gain: the element-wise, reduction, fill and
+copy paths on the parallel loop; adjoints assigned on their first
+contribution instead of zeros then add; large freed blocks kept (next
+entry); only what `wrt` asks computed and kept; fused adjoints for
+softmax and LayerNorm; the size of the generated pullback.
+
+## 2026-12-21: large freed blocks kept in proportion to the program
+
+The allocator kept freed blocks of 64 KiB to 2 MiB, 8 MiB in all: right
+for the small models, nothing for a model whose activations are 4 to 17
+MiB. It now follows the most memory the program held in big blocks: the
+budget is an eighth of that peak (8 MiB at least), blocks up to an
+eighth of the budget are kept as before, and blocks of 8 MiB and more
+up to a quarter of the budget. Blocks between 2 and 8 MiB of a small
+program are still returned (keeping them raised the image classifier
+from 156 to 167-193 MB).
+
+| `bench/ai/large`, 6 steps | Page faults | System time | Peak memory |
+|---|---|---|---|
+| before | 826,000 | 1.3 to 1.6 s | 985 MB |
+| after | 282,000 | 0.54 to 0.70 s | 985 MB |
+
+Small models unchanged: language model 38-39 MB, image classifier
+152-153 MB, perceptron 59 MB, same fault counts.
+
+## 2026-12-21: loop pullbacks without zeros, list gradients without sums
+
+The generated backward pass treated a loop's body worse than the
+function's own level: every value of an iteration was kept in a list,
+its adjoint started as `zerosLike()` and each contribution made a new
+tensor (`d += g`), and the gradient of a `List<Tensor>` parameter was
+a list of zeros added to (`d[i] = d[i] + g`). In a stack of layers
+written as a `for` that is everything. Now, in both compilers:
+
+- an adjoint inside a loop starts at its first contribution and later
+  ones add in place (`accumulate`);
+- a value the backward pass reads only for its shape has its shape kept
+  per iteration, and a value it never reads is not kept;
+- the adjoint of a list starts as `zerosView()` (no storage) and takes
+  each first gradient as it is (`accumulated`).
+
+`bench/ai/large`, alternated on a quiet machine: step 1.07-1.13 s to
+0.95-1.03 s, peak memory 985 to 914 MB, page faults 282,000 to 252,000,
+loss identical to the last digit (3.0666869). Checks: `dovy_hir` unit
+tests 29 passed, dev conformance `autodiff,ml_,learn,tensor` passed.
+The self-hosted comparison of written members passes for every autodiff
+program; it reports one difference in `quote_methods`, which has no
+`@Differentiable` function (not from this change). The `incremental`
+test of `dovy_hir` ran 17 minutes without ending and was stopped; it
+exercises parsing and checking, not this code.
+
+## 2026-12-21: inference kernels, element-wise sums on the parallel loop
+
+Four changes from the inference work, merged with the two entries above
+and measured together. `Simd` members (`min`, `max`, `abs`, `sum`...)
+were real calls passing a 512-bit value through memory: they are now
+always inlined, in both compilers (`relu` of 64x256: 7.4 to 1.7 µs).
+Causal softmax tails use the vector `exp`; batches of small products
+are shared whole; a contiguous batch times one matrix is one flat
+product; narrow products (fewer than 16 columns by a transposed
+operand) take the shared dot path with bounds checked once; a product
+that starts from a bias is not zero-filled first; fills, `x op y` of
+equal shapes and `accumulate` from 64 Ki `f32` elements run on the
+parallel loop.
+
+Quiet machine, 4 threads, ms, two alternated runs each, before (main at
+438d8bd6) and after; PyTorch 4 threads from the earlier table:
+
+| | Before | After | PyTorch |
+|---|---|---|---|
+| transformer, step | 8.8 to 9.5 | 7.4 to 7.7 | 9.14 |
+| transformer, batch of 32 | 8.2 to 8.8 | 3.9 to 4.6 | 2.80 |
+| transformer, one | 0.65 to 0.67 | 0.41 to 0.42 | 0.455 |
+| perceptron, step | 1.32 to 1.55 | 1.04 to 1.09 | 1.41 |
+| perceptron, batch of 2048 | 5.2 to 5.5 | 2.99 to 3.01 | 2.87 |
+| perceptron, one | 0.046 | 0.032 to 0.033 | 0.023 |
+| classifier, step | 2.6 to 3.1 | 2.3 to 2.5 | 4.64 |
+| classifier, batch | 17.7 | 11.5 to 12.2 | 31.8 |
+
+Peak memory unchanged or lower (60, 155-159, 39 MB). The larger
+transformer does not move with these (0.95 to 1.08 s both): its
+serial part is elsewhere (next entry). Still behind PyTorch: batch
+inference of the transformer (1.5 times) and one example of the
+perceptron on 4 threads (0.0205 with one thread, ahead).
+
+Checks on the combined tree: dev conformance
+`tensor,ml_,autodiff,simd,learn,parallel_loop,list,json` passed;
+release conformance `ml_norm,ml_transformer,ml_xor,ml_conv,
+tensor_matmul,ml_attention,autodiff` passed; `selfhost_lower` 4
+passed.
+
+## 2026-12-21: the serial part of a large training step
+
+Profile of `bench/ai/large` after the entries above: the main thread
+had 47% of the samples and each of the three others 17.5%, so what ran
+on one thread set the step time. In order of size, now on the parallel
+loop (`f32`, from 64 Ki elements, results bit-identical to the serial
+loops on 1, 3 and 4 threads, checked on programs that compare old and
+new binaries):
+
+- `x op y` with broadcasting (a bias added to every row, a row scaled
+  by a column, a tensor and a mask) and `x op scalar`: rows of the last
+  axis shared out (`spreadInto`), 5.2% of all samples on one thread
+  before;
+- adjoints first written inside a branch start as `zerosView()` (no
+  storage) and take their first contribution as it is; `spreadAlong`
+  returns a view instead of zeros plus a sum plus a division;
+- Adam's three loops (`scaledAdd`, `scaledAddSquares`, `adamApply`);
+- sums along an axis: each row's along the last axis, groups of 128
+  columns along another, every element added in the same order as
+  before.
+
+| `bench/ai/large`, 4 threads | Step | Peak memory |
+|---|---|---|
+| morning baseline | 1.14 to 1.17 s | 988 MB |
+| loop pullbacks, block cache | 0.95 to 1.03 s | 914 MB |
+| broadcast on the parallel loop | 0.78 to 0.83 s | 908 MB |
+| this entry | 0.60 to 0.81 s | 907 MB |
+| PyTorch 4 threads, same hour | 0.54 to 0.95 s | 1,512 MB |
+
+The machine was noisy for the last two rows (PyTorch's three runs:
+0.54, 0.72, 0.95 s; Dovy's, alternated with them: 0.64, 0.79, 0.77 s):
+the two are level where Dovy was twice as slow, with 40% less memory.
+After the broadcast change the main thread had 33.5% of the samples
+against 22% for each other thread; what was still serial then is what
+this entry moves (not profiled again yet). Small models unchanged
+(classifier step 2.06-2.21 before, 2.08-2.27 after; perceptron 1.0;
+transformer 7.4-8.2 both; same losses, same peak memory).
+
+Checks: `dovy_hir` unit tests 29 passed; dev conformance
+`tensor,ml_,autodiff,simd,learn,parallel_loop` passed; release
+conformance `ml_norm,ml_transformer,ml_xor,ml_attention,ml_optim,
+autodiff_tensor,autodiff_loop,tensor` passed; self-hosted comparison
+of written members: only `quote_methods` differs, as before this work.
+
+## 2026-12-21: full suite on main; softmax adjoint in one pass; worker count read once
+
+**Full checks on main (f372ba9b + handoff):** all 544 conformance
+programs in dev builds: 543 pass; `tls.dovy` failed once on one carrier
+(the server reported a reset where it expects the client's alert). It
+is a timing race: run directly under load it fails 2 to 7 times in 25
+on four carriers with today's binary and 3 in 25 with a binary from
+before the day's last batches, 0 in 20 on one carrier when the machine
+is quiet. Self-host tests: 10 of 11 pass, `selfhost_lower` 4 of 4. The
+failing one, the comparison of written members on `quote_methods`
+(added 21 Dec 04:51 by another lane), was a listing difference: a
+quoted member's text has no final line break, and the self-hosted
+listing dropped its last character. Both listings now end each member
+with a line break; the comparison passes.
+
+**Softmax adjoint.** `softmax(-1)` in a `@Differentiable` function
+goes back through `softmaxBackward` (one pass over the rows) instead
+of `y * (d - sum(d * y))` in four. No expected output changed: the
+sums differ in the last bits only (the large benchmark's loss reads
+3.0666866 for 3.0666869). Peak memory of `bench/ai/large` 907 to
+887 MB.
+
+**Build time of `bench/ai/large`.** 13 to 15 minutes this morning,
+1 min 38 s now. The cause was not the size of the source but the
+generated backward function releasing every live tensor on each of its
+81 failure exits (18,700 release calls, each inlined: 622,000 lines of
+optimized IR for one function). The loop pullbacks of the entries above
+no longer declare an adjoint and a zero for every value of an
+iteration, which removed most of those locals. Nothing else was needed.
+
+**One example on four threads.** `dovy_rt_worker_count` and every
+shared loop asked the system for the number of cores (a file read)
+when `DOVY_THREADS` is not set: 0.7 s of system time in 200,000 small
+products. The count is read once now. A 1x784 by 784x256 product:
+18.0 µs on four threads to 14.0, the same as on one.
+
+Quiet machine, 4 threads, ms, three runs each; PyTorch from the table
+of the morning except the larger transformer, run alternately:
+
+| | Dovy | PyTorch |
+|---|---|---|
+| perceptron: step / batch of 2048 / one | 0.78-0.96 / 2.2-2.5 / 0.0204 | 1.41 / 2.87 / 0.023 |
+| classifier: step / batch / one | 2.1-2.8 / 11.0-11.8 / 0.0227 | 4.64 / 31.8 / 0.078 |
+| transformer: step / batch of 32 / one | 7.5-8.3 / 3.6-4.4 / 0.37-0.44 | 9.14 / 2.80 / 0.455 |
+| larger transformer, step | 0.61-0.70 s | 0.52-0.55 s |
+
+Behind PyTorch now: batch inference of the small transformer (1.3 to
+1.5 times) and the larger transformer's step (12 to 15%, at 887 MB
+against 1.5 GB). Batch inference scales 3 times from one thread to
+four (12.1-14.0 ms to 3.9-4.8) with the threads balanced (main 26.7%
+of the samples, others 24.5%); 19% of the samples are carriers
+spinning while the main thread copies (`gathered`, `rows`, `memmove`:
+the split and merge of attention heads) and wakes them. What is left
+there is per-core cost (GELU 10%, softmax 9%) and those copies.
+
+Not done: pullbacks of called functions still compute the gradients
+`wrt` excludes. Each variant of a function is written whole, so the
+caller's variant can name a callee variant (`f__vjp_0_1`) and renumber
+its `__gN.k`; what it needs is variants written on demand (the sets are
+collected from call sites before any function is written) in both
+compilers. Measured stake on the large benchmark: the mask's and the
+scale's gradients, about 1 to 2% of the step and 68 MB.
+
+Checks for this entry: dev conformance `autodiff,ml_,tensor,parallel,
+task,channel,quote` passed; release `autodiff_tensor,ml_attention,
+ml_transformer,parallel_loop` passed; `dovy_hir` unit tests 29 passed;
+self-hosted comparison of written members passed.
+
+## 2026-12-21: copies of views on the parallel loop
+
+`gathered` (what `contiguous`, and any kernel given a transposed view,
+copy through: the split and merge of attention heads) ran on one
+thread. For `f32` views from 64 Ki elements it now gives each position
+along the first axis to the parallel loop; a transposed matrix keeps
+its tiled copy. Same bytes as before on 1 and 4 threads (a program
+comparing digests of eight views with the old binary).
+
+`bench/ai/large`, alternated, quiet machine: step 0.57-0.61 s before,
+0.52-0.59 s after; PyTorch the same hour 0.52-0.55 s. Small
+transformer unchanged within noise (batch inference 3.3-4.1 ms both).
+
+Checks: dev conformance `tensor,ml_,autodiff,learn` passed; release
+`ml_attention,ml_transformer,tensor_matmul,autodiff_tensor,ml_norm`
+passed.
+
+## 21 December, night: `tls.dovy` no longer depends on timing
+
+The one program that failed the full run (`tls.dovy`, 2 to 7 runs in 25 under
+load) was a real race in the library, not in the test. A side that refuses a
+handshake sent its fatal alert and closed the socket at once. If records from
+the peer were still unread, TCP answers the close with a reset, and the reset
+can discard the alert before the peer reads it: the server reported
+"connection reset by the peer" instead of "TLS alert from the peer:
+bad_certificate".
+
+`TlsStream.abort` now ends its sending side after the alert, reads what the
+peer still sends until the peer closes (64 reads or one second at most), and
+only then closes. 80 runs of 80 pass under load (40 on four carriers, 40 on
+one); the network conformance programs pass.

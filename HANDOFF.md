@@ -1741,7 +1741,22 @@ that compares their dumps.
      --no-default-features, DOVY_UI_GPU_DENY=llvmpipe, and libvulkan
      hidden (`unshare -m` + bind /dev/null over libvulkan.so*: 22 pass,
      one note a window). Tests of the CPU path call onCpu(app). Next:
-     step 5 layers, step 6 persistent buffers + VkPipelineCache. Was: one renderer interface (front: batching,
+     step 5 layers, step 6 persistent buffers + VkPipelineCache.
+     PAUSED 21 Dec (owner's order) in step 6, work in progress on branch
+     claude/friendly-wozniak-5xw0d6 (not main): bulk memcpy copies
+     (copyInto, __bufferHold), pictures kept in the texture between
+     frames (Renderer.held, HeldPicture; Image.fingerprint now pub), a
+     VkPipelineCache on disk (pipelineCacheDir/Path, DOVY_UI_CACHE_DIR;
+     lavapipe saves only the 32-byte header). Tests pass (uivulkan 10,
+     ui/core 202, shell 22 on 4 setups, validate.sh); left: the bench run
+     and PERF.md entry, docs, merge. Then step 5 (layers).
+     Self-host tests failing ON MAIN too (not from any lane's merge, as of
+     21 Dec): selfhost signatures (quote_methods.dovy: dovyc drops the
+     closing quote of `"tagged"`), selfhost_llvm (autodiff_branch_calls IR
+     declaration order; ml_loader object size), selfhost_test (bench
+     bytes/run 3856 vs 3904), selfhost_unit (rtparts.dovy out of date: run
+     python3 compiler/tools/components.py; ui/shell-linux signatures: the
+     @When(feature) GpuFrames methods differ between the compilers). Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
@@ -1834,9 +1849,46 @@ that compares their dumps.
    (1 suspend, resumed). The tap goes through `AppWindow.tap`, the path
    touchesBegan: takes after reading the UITouch: a script cannot make a
    real UITouch. Not tested: memory warnings (no simctl command; the
-   Simulator's menu item works by hand), a real device. Left: device
-   signing and provisioning, UIAccessibility, multi-touch gestures,
-   marked text (IME) through UITextInput, rotation checked by a test.
+   Simulator's menu item works by hand), a real device.
+   Text input (21 Dec, `textinput.dovy`): DovyView adopts UITextInput.
+   UIKit sees the focused field as a document of UTF-16 units, the
+   field's text with the composition (marked text) at the caret;
+   `TextModel` converts to the field's character indices (a character
+   beyond the BMP is two units). setMarkedText:selectedRange: sends
+   `InputEvent.Compose`, unmarkText and replaceRange:withText: send
+   `TextInput`; positions and ranges are DovyTextPosition/DovyTextRange
+   (UITextPosition/UITextRange subclasses made at run time, offsets in
+   class_addIvar ivars, autoreleased); caretRectForPosition: and
+   firstRectForRange: use the new core `Handle.caretRect(index)`; the
+   tokenizer is UITextInputStringTokenizer; a change UIKit did not make
+   (a tap moving the caret) is told to its inputDelegate each beat.
+   VoiceOver (21 Dec, `accessibility.dovy`): the view is an accessibility
+   container (isAccessibilityElement NO, accessibilityElements) whose
+   elements are DovyAccessibilityElement objects, one per handle key, made
+   from the same Handle tree, roles, labels, text, checked state, values
+   and bounds the AT-SPI bridge reads (`readable` and `spokenWith`, unit
+   tested on macOS); accessibilityActivate clicks (or focuses a field),
+   increment/decrement press the arrows on a slider; the array is rebuilt
+   only when `paintCount` moved, and a change of its shape posts
+   UIAccessibilityLayoutChangedNotification. The macOS shell has no
+   NSAccessibility bridge yet; it can share `readable`/`spokenWith`.
+   Gestures (21 Dec): core has `InputEvent.Pinch/Pan/LongPress`,
+   `GesturePhase` and `Modifier.onPinch/onPan/onLongPress`
+   (`ui/core/src/gestures.dovy`, tests in `gestures_test.dovy`): a pinch
+   or pan goes to the element where it began until it ends; a long press
+   runs the element's own or opens the context menu, and the release
+   clicks nothing. The iOS shell puts UIKit's pinch, pan and long-press
+   recognisers on the view (recognising together, cancelsTouchesInView
+   NO), multipleTouchEnabled YES, and the pointer follows the first
+   finger only. sim-check also checks composition (marked text shown,
+   committed), a dictation-style replaceRange, the caret rectangle, the
+   elements VoiceOver reads and a double tap through them, and the three
+   recognisers with their actions called by a stand-in recogniser
+   (DovyFakeGesture: a script cannot put two fingers on the Simulator).
+   Left: device signing and provisioning, rotation checked by a test,
+   selectionRectsForRange (empty: no selection handles yet), the macOS
+   NSAccessibility bridge, trackpad pinch on macOS. The iOS runtimes
+   vanish from the CLI when it is rebuilt without DOVY_RUNTIME_TARGETS.
    Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.
@@ -2956,6 +3008,77 @@ that compares their dumps.
    `DeclVisitor`/`SyntaxVisitor` (object expressions do not parse yet),
    `emitResource`, `finish`/`after`, `assertExpands`, generated code in
    the language servers, `@Builder` on the API.
+
+20. **Performance lane** (cloud thread, 21 Dec; owner's ask: Dovy-AI was
+   slower than PyTorch, the goal is to be faster, then the rest of the
+   stack). Everything measured is in [bench/PERF.md](bench/PERF.md), one
+   entry per change with before/after figures and the tests run; read
+   its last entries first. Tools: `bench/ai/run.py` (whole suite, rewrites
+   `assets/bench/ai-*.svg`: `git checkout assets/bench` unless the charts
+   are wanted), `bench/ai/matmul/run.sh` (products by shape),
+   `bench/ai/memory/run.py`, PyTorch in `/opt/torchenv`, data in
+   `target/ai-data`, `DOVY_THREADS=1` for one thread; the machine is a
+   noisy 4-core VM, so old and new binaries are run alternately.
+   On main: LayerNorm and crossEntropy in one pass; `dovy_rt_parallel`
+   (spec 11.1), a loop whose indices idle carriers take with no task
+   (body: a top-level `@Convention(C)` function that must not park or
+   allocate; fixed-size groups so results do not depend on the carrier
+   count; the pattern is `layerNormRows` in `std/ml/ml.dovy` and
+   `gemmPart`/`elementPart` in `std/tensor/tensor.dovy`);
+   `Simd.loadPtr`/`storePtr`/`Ptr.prefetch` (spec 10.8, both compilers);
+   16-lane kernels; matrix products on pointers with packed operands,
+   level with MKL per core; products, GELU, softmax and the element-wise
+   helpers on the parallel loop; direct convolution (from the paused
+   convolution session, whose branch is fully merged); freed blocks of
+   64 KiB to 2 MiB kept by the allocator (`pool.rs`, 8 MiB at most:
+   larger budgets raise peak memory); `json.decode` straight into the
+   type with conformance `json_typed` comparing it with the tree reader;
+   `ConcurrentMap` on flat bins. Result on 21 Dec, 4 threads, ms, Dovy
+   against PyTorch: perceptron step 1.30 / 1.41, classifier step 2.9 /
+   4.6, transformer step 8.6 / 9.1 (the baseline was 2.44, 8.39, 26.2);
+   peak memory 60 / 157 / 43 MB against 785 / 789 / 798 (5 to 18 times
+   less, 12 on average; "28x" came from one run that does not
+   reproduce, see PERF.md).
+   Later the same day: library packages lowered on demand (builds of
+   ML programs twice as fast); `Simd` members always inlined; inference
+   kernels; fills, sums and `accumulate` on the parallel loop; the
+   allocator's kept blocks follow the program's peak (`kept_most` in
+   `pool.rs`); loop pullbacks start adjoints at their first
+   contribution and keep shapes instead of values, list gradients start
+   as `zerosView()` (both compilers, `diff.rs` and
+   `compiler/src/hir/diff.dovy`). Now: transformer step 7.5 / 9.1,
+   perceptron step 1.05 / 1.41, classifier step 2.4 / 4.6.
+   `bench/ai/large` is the public larger transformer through autodiff
+   (width 512, 4 blocks, 256 tokens, batch 8; its release build takes
+   1 min 40 s, 13 minutes before the loop pullbacks): Dovy 0.52-0.59 s
+   a step and 887 MB, against PyTorch 0.52-0.55 s and 1.5 GB (1.15 s
+   in the morning). Broadcast `x op y`, `x op scalar`, Adam's loops,
+   axis sums and copies of views are on the parallel loop
+   (`spreadInto`, `runsInto`, `gatherPart` in `tensor.dovy`); adjoints
+   first written in a branch start as `zerosView()`; `softmax(-1)` goes
+   back through `softmaxBackward`; the worker count is read once
+   (`threads_wanted`), which made one example as fast on four threads
+   as on one. Evening figures, Dovy / PyTorch, ms: perceptron step 0.9
+   / 1.41, batch 2.4 / 2.87, one 0.0204 / 0.023; classifier step 2.5 /
+   4.64; transformer step 7.5 / 9.14, one 0.39 / 0.455.
+   Full suite on main that evening: 543 of 544 conformance programs
+   (`tls.dovy` is a timing race under load, not from this lane),
+   self-host all passing once the `quote_methods` listing was fixed.
+   Left, by size of the measured gap: batch inference of the small
+   transformer (3.3-4.4 against 2.8 ms: per-core GELU and softmax, and
+   the head split/merge copies below the 64 Ki threshold); on the large
+   benchmark products are 61% (packing 9%) and equal-shape `x op y` of
+   the generated adjoints 8.6% (a LayerNorm written from operations has
+   no fused adjoint); callee pullbacks compute gradients `wrt` excludes
+   (design in PERF.md, last entries: variants written on demand in both
+   compilers; stake 1 to 2% and 68 MB on the large benchmark);
+   `Set` (1.96x its C reference) and
+   `List` (1.20x); then compiler speed, Dovy-UI, Dovy-Stream, HTTP,
+   none measured by this lane yet; the charts and
+   `bench/results` of the AI suite, the README and roadmap figures still
+   show 20 December. JSON does not read a `u64`. Old branches
+   `claude/peaceful-lovelace-nbwtw0-layernorm`, `-json`, `-cmap` on
+   origin are merged in substance and can be deleted.
 
 ## Deploying dovy.cc
 

@@ -272,6 +272,34 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             }
             return out
         }
+        if sharedRun<T>(n) and r >= 2 and r <= GATHER_AXES and d[0] >= 2 and not s.any({ it < 0 }) {
+            // Large `f32` copies: one index of the parallel loop for each
+            // position along the first axis.
+            var last = start
+            for (i, size) in d.indexed() {
+                last += (size - 1) * s[i]
+            }
+            require(start >= 0 and last < data.count, "a view is outside its storage")
+            var shared = unset(f32(0), n)
+            let x = __as<List<T>, List<f32>>(data)
+            unsafe {
+                let xh = __bufferHold(x) ?? fail("an empty view")
+                let oh = __bufferHold(shared) ?? fail("an empty view")
+                let plan = malloc(u64((3 + 2 * GATHER_AXES) * 8)) ?? fail("out of memory")
+                setPtr(plan, 0, oh)
+                setPtr(plan, 1, xh.offset(start * 4))
+                setSlot(plan, 2, r)
+                for (i, size) in d.indexed() {
+                    setSlot(plan, 3 + i, size)
+                    setSlot(plan, 3 + r + i, s[i])
+                }
+                dovy_rt_parallel(gatherPart, plan.cast<Unit>(), d[0])
+                free(plan)
+                __bufferRelease(oh)
+                __bufferRelease(xh)
+            }
+            return __as<List<f32>, List<T>>(shared)
+        }
         let inner = d[r - 1]
         let step = s[r - 1]
         // The axis before the last is a plain loop: the odometer moves
@@ -734,6 +762,13 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // `self + other`, in place as `scaledAdd`: how the derivatives the
     // compiler writes add into an adjoint (27.8).
     pub mut fun accumulate(other: Tensor<T>) {
+        if isZeroView and dims == other.dims {
+            // A first contribution, taken as it is.
+            data = other.data
+            steps = other.steps
+            start = other.start
+            return
+        }
         if dims != other.dims or not isContiguous or not other.isContiguous {
             let next = self + other
             data = next.data
@@ -1114,6 +1149,24 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // Zeros of the same shape and element type.
     pub fun zerosLike(): Tensor<T> = Tensor(repeated(kind.zero, count), dims, rowMajor(dims), 0, kind)
 
+    // Zeros of the same shape as a view of one element, so nothing is
+    // stored: what the adjoint of each tensor of a list starts from
+    // (27.8).
+    pub fun zerosView(): Tensor<T> =
+        if count < 2 { zerosLike() } else { Tensor([kind.zero], dims, repeated(0, dims.count), 0, kind) }
+
+    // `self + other`, which is `other` itself when this tensor is the
+    // `zerosView()` of its shape: a first gradient is taken as it is.
+    pub fun accumulated(other: Tensor<T>): Tensor<T> {
+        if isZeroView and dims == other.dims {
+            return other
+        }
+        return self + other
+    }
+
+    // Whether this tensor is zeros stored as one element (`zerosView`).
+    get isZeroView: Bool = data.count == 1 and count > 1 and data[0] <= kind.zero and data[0] >= kind.zero
+
     // Zeros of the same shape with a one at flat position `i`: the seed
     // that picks one output for `jacobian`.
     pub fun basis(i: Int): Tensor<T> {
@@ -1175,8 +1228,9 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let a = if along < 0 { along + shape.count } else { along }
         var kept = shape
         kept[a] = 1
-        let spread = Tensor(repeated(kind.zero, product(shape)), shape, rowMajor(shape), 0, kind) + reshaped(kept)
-        return if mean { spread / kind.fromFloat(f64(shape[a])) } else { spread }
+        // A view that repeats each value along the axis: nothing is stored.
+        let each = if mean { reshaped(kept) / kind.fromFloat(f64(shape[a])) } else { reshaped(kept) }
+        return each.expandTo(shape)
     }
 
     // The gradient of `max` or `min` (`result`, along `along`, or of
@@ -1368,7 +1422,10 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
     // row, in one pass: the product's sums start from the bias instead of
     // zero, as a linear layer's forward pass needs.
     pub fun matmulAdd(other: Tensor<T>, bias: Tensor<T>): Tensor<T> {
-        if rank != 2 or other.rank != 2 or bias.rank != 1 or bias.count != other.dims[1] or half() {
+        // A batch of contiguous matrices goes as one matrix of all their
+        // rows (`productFrom`), each row starting from the bias as a
+        // matrix's do.
+        if rank < 2 or (rank > 2 and not isContiguous) or other.rank != 2 or bias.rank != 1 or bias.count != other.dims[1] or half() {
             return matmul(other) + bias
         }
         return productFrom(other, bias)
@@ -1393,6 +1450,15 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         if other.rank == 1 {
             return matmul(other.reshaped([other.count, 1])).reshaped(segment(dims, 0, rank - 1))
         }
+        // A batch of contiguous matrices by one matrix (a layer on a batch
+        // of sequences): one product of all their rows, shared out by
+        // rows, instead of many small ones each with `other` packed again.
+        if rank > 2 and other.rank == 2 and isContiguous and other.dims[0] == dims[rank - 1] {
+            let k = dims[rank - 1]
+            var shape = segment(dims, 0, rank - 1)
+            shape.add(other.dims[1])
+            return reshaped([count / k, k]).productFrom(other, bias).reshaped(shape)
+        }
         let m = dims[rank - 2]
         let k = dims[rank - 1]
         let n = other.dims[other.rank - 1]
@@ -1413,11 +1479,12 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let a = expandTo(left)
         let b = other.expandTo(right)
         let r = batch.count
-        // Rows of `a` and columns of `b` that both run along a long `k`
-        // (`g @ x.t`, as weight gradients are): dot products.
-        // So are a few rows by a transposed `b` (`x @ w.t` on one
-        // example), which would otherwise copy `b` whole.
-        let dotted = (dots(m, k, n) or (m < 2 * MR and k >= 32)) and a.steps[r + 1] == 1 and b.steps[r] == 1
+        // A few rows by a transposed `b` (`x @ w.t` on one example) are
+        // dot products, as the tiles would copy `b` whole; so are a few
+        // columns (a classifier's last layer), too narrow for the tiles.
+        // Long dot products with more rows and columns go to the tiles:
+        // packed, they run three to five times faster than `dotBlock`.
+        let dotted = (m < 2 * MR or n < 16) and k >= 32 and a.steps[r + 1] == 1 and b.steps[r] == 1
         // The tiled product writes every element of `c` in its first
         // block of `k`: with no bias to start from, `c` is not filled
         // first.
@@ -1564,6 +1631,34 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         }
         var out: List<T> = []
         out.reserve(outer * inner)
+        let width = if inner >= 256 { 128 } else { inner }
+        let parts = if inner == 1 { outer } else { outer * ((inner + width - 1) / width) }
+        if how == 0 and n > 0 and parts >= 2 and sharedRun<T>(outer * n * inner) {
+            // Large sums on the parallel loop: each row's along the last
+            // axis, groups of columns along another, every element added
+            // in the order below.
+            require(start >= 0 and start + outer * n * inner <= data.count, "a run is outside its list")
+            var sums = unset(f32(0), outer * inner)
+            let x = __as<List<T>, List<f32>>(data)
+            unsafe {
+                let xh = __bufferHold(x) ?? fail("an empty run")
+                let oh = __bufferHold(sums) ?? fail("an empty run")
+                if inner == 1 {
+                    let per = if n >= COMBINE_GROUP { 1 } else { COMBINE_GROUP / n }
+                    runsInto(RUN_ROW_SUMS, oh, xh.offset(start * 4), xh, outer, per, [], [n])
+                } else {
+                    runsInto(RUN_COLUMN_SUMS, oh, xh.offset(start * 4), xh, parts, 1, [], [n, inner, width])
+                }
+                __bufferRelease(oh)
+                __bufferRelease(xh)
+            }
+            var summed = dims
+            summed[a] = 1
+            if not keep {
+                summed.removeAt(a)
+            }
+            return Tensor(__as<List<f32>, List<T>>(sums), summed, rowMajor(summed), 0, kind)
+        }
         if how == 0 and n > 0 {
             // Sums in lanes: along the last axis, eight partial sums per
             // row added at the end; along another, each row of the axis
@@ -1700,6 +1795,22 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             return Tensor(out, shape, rowMajor(shape), 0, kind)
         }
         let (inner, sa, sb) = (d[r - 1], a[r - 1], b[r - 1])
+        // Large `f32` operands in rows whose lanes both sides walk, or
+        // one side stays in: the rows go to the parallel loop.
+        if __sameType<T, f32>() and n >= 2 * COMBINE_GROUP and r <= 2 and (sa == 0 or sa == 1) and (sb == 0 or sb == 1)
+            and sa + sb > 0 and (r == 1 or (a[0] >= 0 and b[0] >= 0)) {
+            var shared = unset(f32(0), n)
+            let x = __as<List<T>, List<f32>>(data)
+            let y = __as<List<T>, List<f32>>(other.data)
+            if r == 1 {
+                let rows = (n + COMBINE_GROUP - 1) / COMBINE_GROUP
+                let last = n - (rows - 1) * COMBINE_GROUP
+                spreadInto(op, &shared, x, start, y, other.start, rows, COMBINE_GROUP, last, sa * COMBINE_GROUP, sb * COMBINE_GROUP, sa, sb)
+            } else {
+                spreadInto(op, &shared, x, start, y, other.start, d[0], inner, inner, a[0], b[0], sa, sb)
+            }
+            return Tensor(__as<List<f32>, List<T>>(shared), shape, rowMajor(shape), 0, kind)
+        }
         let index = Odometer(segment(d, 0, r - 1), segment(a, 0, r - 1), segment(b, 0, r - 1))
         var o = 0
         while index.more {
@@ -1712,6 +1823,14 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     fun withScalar(k: T, op: Int): Tensor<T> {
         let n = count
+        if __sameType<T, f32>() and n >= 2 * COMBINE_GROUP and isContiguous {
+            var shared = unset(f32(0), n)
+            let rows = (n + COMBINE_GROUP - 1) / COMBINE_GROUP
+            let last = n - (rows - 1) * COMBINE_GROUP
+            let x = __as<List<T>, List<f32>>(data)
+            spreadInto(op, &shared, x, start, __as<List<T>, List<f32>>([k]), 0, rows, COMBINE_GROUP, last, COMBINE_GROUP, 0, 1, 0)
+            return Tensor(__as<List<f32>, List<T>>(shared), dims, rowMajor(dims), 0, kind)
+        }
         var out = unset(kind.zero, n)
         if n > 0 {
             if isContiguous {
@@ -1869,6 +1988,19 @@ fun merged(dims: List<Int>, a: List<Int>, b: List<Int>): (List<Int>, List<Int>, 
 
 // `c[co + i] = c[co + i] * k + b[bo + i] * j` for `i` below `n`.
 fun scaledAddInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, b: List<T>, bo: Int, j: T, n: Int) {
+    if sharedRun<T>(n) {
+        require(co >= 0 and co + n <= c.count and bo >= 0 and bo + n <= b.count, "a run is outside its lists")
+        // A buffer of its own, written in place.
+        c[co] = c[co]
+        unsafe {
+            let ch = __bufferHold(c) ?? fail("an empty run")
+            let bh = __bufferHold(b) ?? fail("an empty run")
+            runsInto(RUN_SCALED, ch.offset(co * 4), bh.offset(bo * 4), bh, n, COMBINE_GROUP, __as<List<T>, List<f32>>([k, j]), [])
+            __bufferRelease(bh)
+            __bufferRelease(ch)
+        }
+        return
+    }
     if WIDE and __sameType<T, f32>() {
         scaledAddIntoN<T, 16>(&c, co, k, b, bo, j, n)
         return
@@ -1950,6 +2082,22 @@ fun addRunN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, x: List
 // `p[po + i] = p[po + i] * decay - rate * (m[mo + i] / c1 /
 // (sqrt(v[vo + i] / c2) + epsilon))` for `i` below `n`: Adam's step.
 fun adamRun<T: Add + Sub + Mul + Div>(p: inout List<T>, po: Int, m: List<T>, mo: Int, v: List<T>, vo: Int, c1: T, c2: T, epsilon: T, rate: T, decay: T, n: Int) {
+    if sharedRun<T>(n) {
+        require(po >= 0 and po + n <= p.count and mo >= 0 and mo + n <= m.count and vo >= 0 and vo + n <= v.count, "a run is outside its lists")
+        // A buffer of its own, written in place.
+        p[po] = p[po]
+        unsafe {
+            let ph = __bufferHold(p) ?? fail("an empty run")
+            let mh = __bufferHold(m) ?? fail("an empty run")
+            let vh = __bufferHold(v) ?? fail("an empty run")
+            let ks = __as<List<T>, List<f32>>([c1, c2, epsilon, rate, decay])
+            runsInto(RUN_ADAM, ph.offset(po * 4), mh.offset(mo * 4), vh.offset(vo * 4), n, COMBINE_GROUP, ks, [])
+            __bufferRelease(vh)
+            __bufferRelease(mh)
+            __bufferRelease(ph)
+        }
+        return
+    }
     if WIDE and __sameType<T, f32>() {
         adamRunN<T, 16>(&p, po, m, mo, v, vo, c1, c2, epsilon, rate, decay, n)
         return
@@ -2011,6 +2159,19 @@ fun fillRunN<T: Add + Sub + Mul + Div, N: Int>(c: inout List<T>, co: Int, value:
 
 // `c[co + i] = c[co + i] * k + b[bo + i]^2 * j` for `i` below `n`.
 fun scaledAddSquaresInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, k: T, b: List<T>, bo: Int, j: T, n: Int) {
+    if sharedRun<T>(n) {
+        require(co >= 0 and co + n <= c.count and bo >= 0 and bo + n <= b.count, "a run is outside its lists")
+        // A buffer of its own, written in place.
+        c[co] = c[co]
+        unsafe {
+            let ch = __bufferHold(c) ?? fail("an empty run")
+            let bh = __bufferHold(b) ?? fail("an empty run")
+            runsInto(RUN_SQUARES, ch.offset(co * 4), bh.offset(bo * 4), bh, n, COMBINE_GROUP, __as<List<T>, List<f32>>([k, j]), [])
+            __bufferRelease(bh)
+            __bufferRelease(ch)
+        }
+        return
+    }
     if WIDE and __sameType<T, f32>() {
         scaledAddSquaresIntoN<T, 16>(&c, co, k, b, bo, j, n)
         return
@@ -2394,6 +2555,14 @@ const ELEMENT_RELU_BACK = 17
 const ELEMENT_SOFTMAX = 32
 const ELEMENT_SOFTMAX_SCALED = 33
 const ELEMENT_SOFTMAX_BACK = 34
+// `x op y` for the four arithmetic operators (`apply`'s), 48 to 51, and
+// rows of bytes filled (`startProduct`): with a row copied from `x`
+// (the causal slot set) or zeros, the slot of the row length holding its
+// bytes.
+const ELEMENT_COMBINE = 48
+const ELEMENT_FILL = 64
+// The elements in a group of `x op y`.
+const COMBINE_GROUP = 32768
 // A plan: 0 what, 1-3 the addresses of `out`, `x` and `y` (the second
 // operand), 4 the elements (or rows), 5 per index, 6 the row length, 7
 // the scale (an `f32`), 8 whether causal.
@@ -2426,6 +2595,356 @@ unsafe fun shareElements(op: Int, out: Ptr<u8>, x: Ptr<u8>, y: Ptr<u8>, count: I
     }
 }
 
+// The most axes of a view copied on the parallel loop (`gathered`).
+const GATHER_AXES = 8
+
+// Index `i` of a copy of a view whose plan is at `arg`: 0-1 the addresses
+// of the copy and of the view's first element, 2 the axes, then their
+// sizes and their steps. The index is a position along the first axis.
+fun gatherPart(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let r = slot(p, 2)
+        var block = 1
+        for axis in 1..<r {
+            block *= slot(p, 3 + axis)
+        }
+        let out = slotPtr(p, 0).cast<f32>().offset(i * block)
+        let x = slotPtr(p, 1).cast<f32>().offset(i * slot(p, 3 + r))
+        gatherAt(p, r, 1, out, x, block)
+    }
+}
+
+// The `block` elements under `axis` of the view of `gatherPart`'s plan,
+// read from `x`, into `out` in order.
+unsafe fun gatherAt(plan: Ptr<u8>, r: Int, axis: Int, out: Ptr<f32>, x: Ptr<f32>, block: Int) {
+    unsafe {
+        let size = slot(plan, 3 + axis)
+        let step = slot(plan, 3 + r + axis)
+        if axis == r - 1 {
+            if step == 1 {
+                _ = memcpy(out.cast<u8>(), x.cast<u8>(), u64(size * 4))
+            } else {
+                for j in 0..<size {
+                    out.offset(j).write(x.offset(j * step).read())
+                }
+            }
+            return
+        }
+        let below = block / size
+        for j in 0..<size {
+            gatherAt(plan, r, axis + 1, out.offset(j * below), x.offset(j * step), below)
+        }
+    }
+}
+
+// The loops of `runsInto`: `c = c * k + b * j`, `c = c * k + b * b * j`,
+// Adam's step, the sum of each row, and rows added column by column.
+const RUN_SCALED = 0
+const RUN_SQUARES = 1
+const RUN_ADAM = 2
+const RUN_ROW_SUMS = 3
+const RUN_COLUMN_SUMS = 4
+// A plan of `runsInto`: 0 the loop, 1-3 the addresses of `c`, `b` and
+// `v`, 4 the elements (or rows, or parts), 5 per index, 6-10 five `f32`
+// numbers, 11-13 three sizes.
+const RUN_SLOTS = 14
+
+// Loop `what` over `count` elements (rows for the sums) of `f32` at the
+// three addresses, `per` an index of the parallel loop.
+unsafe fun runsInto(what: Int, c: Ptr<u8>, b: Ptr<u8>, v: Ptr<u8>, count: Int, per: Int, k: List<f32>, sizes: List<Int>) {
+    if count <= 0 {
+        return
+    }
+    let parts = (count + per - 1) / per
+    unsafe {
+        let plan = malloc(u64(RUN_SLOTS * 8)) ?? fail("out of memory")
+        setSlot(plan, 0, what)
+        setPtr(plan, 1, c)
+        setPtr(plan, 2, b)
+        setPtr(plan, 3, v)
+        setSlot(plan, 4, count)
+        setSlot(plan, 5, per)
+        for (i, x) in k.indexed() {
+            plan.offset((6 + i) * 8).cast<f32>().write(x)
+        }
+        for (i, x) in sizes.indexed() {
+            setSlot(plan, 11 + i, x)
+        }
+        if parts < 2 {
+            runPart(plan.cast<Unit>(), 0)
+        } else {
+            dovy_rt_parallel(runPart, plan.cast<Unit>(), parts)
+        }
+        free(plan)
+    }
+}
+
+// Index `i` of the loop of `runsInto` whose plan is at `arg`.
+fun runPart(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let what = slot(p, 0)
+        let count = slot(p, 4)
+        let per = slot(p, 5)
+        let from = i * per
+        let n = if count - from < per { count - from } else { per }
+        let c = slotPtr(p, 1).cast<f32>()
+        let b = slotPtr(p, 2).cast<f32>()
+        let k0 = p.offset(48).cast<f32>().read()
+        let k1 = p.offset(56).cast<f32>().read()
+        if what == RUN_SCALED or what == RUN_SQUARES {
+            scaledAt(what == RUN_SQUARES, c.offset(from), k0, b.offset(from), k1, n)
+        } else if what == RUN_ADAM {
+            let v = slotPtr(p, 3).cast<f32>()
+            let k2 = p.offset(64).cast<f32>().read()
+            let k3 = p.offset(72).cast<f32>().read()
+            let k4 = p.offset(80).cast<f32>().read()
+            adamAt(c.offset(from), b.offset(from), v.offset(from), k0, k1, k2, k3, k4, n)
+        } else if what == RUN_ROW_SUMS {
+            let len = slot(p, 11)
+            for r in from..<from + n {
+                c.offset(r).write(sumAt(b.offset(r * len), len))
+            }
+        } else {
+            // Part `i`: block `i / chunks` of `rows` rows of `inner`
+            // elements, its columns from `(i % chunks) * width`.
+            let (rows, inner, width) = (slot(p, 11), slot(p, 12), slot(p, 13))
+            let chunks = (inner + width - 1) / width
+            let (o, at) = (i / chunks, (i % chunks) * width)
+            let w = if inner - at < width { inner - at } else { width }
+            let out = c.offset(o * inner + at)
+            let x = b.offset(o * rows * inner + at)
+            _ = memcpy(out.cast<u8>(), x.cast<u8>(), u64(w * 4))
+            for r in 1..<rows {
+                combineAt(0, out, out, x.offset(r * inner), w)
+            }
+        }
+    }
+}
+
+// `c[i] = c[i] * k + b[i] * j` for `i` below `n`, or with `b[i]` squared.
+unsafe fun scaledAt(squares: Bool, c: Ptr<f32>, k: f32, b: Ptr<f32>, j: f32, n: Int) {
+    var i = 0
+    unsafe {
+        let kv: Simd<f32, 16> = Simd.splat(k)
+        let jv: Simd<f32, 16> = Simd.splat(j)
+        while i + 16 <= n {
+            let u: Simd<f32, 16> = Simd.loadPtr(c.offset(i))
+            let v: Simd<f32, 16> = Simd.loadPtr(b.offset(i))
+            if squares {
+                (u * kv + v * v * jv).storePtr(c.offset(i))
+            } else {
+                (u * kv + v * jv).storePtr(c.offset(i))
+            }
+            i += 16
+        }
+        while i < n {
+            let v = b.offset(i).read()
+            if squares {
+                c.offset(i).write(c.offset(i).read() * k + v * v * j)
+            } else {
+                c.offset(i).write(c.offset(i).read() * k + v * j)
+            }
+            i += 1
+        }
+    }
+}
+
+// Adam's step (`adamRun`) on the `n` elements at the three addresses.
+unsafe fun adamAt(p: Ptr<f32>, m: Ptr<f32>, v: Ptr<f32>, c1: f32, c2: f32, epsilon: f32, rate: f32, decay: f32, n: Int) {
+    var i = 0
+    unsafe {
+        let c1v: Simd<f32, 16> = Simd.splat(c1)
+        let c2v: Simd<f32, 16> = Simd.splat(c2)
+        let ev: Simd<f32, 16> = Simd.splat(epsilon)
+        let rv: Simd<f32, 16> = Simd.splat(rate)
+        let dv: Simd<f32, 16> = Simd.splat(decay)
+        while i + 16 <= n {
+            let x: Simd<f32, 16> = Simd.loadPtr(p.offset(i))
+            let a: Simd<f32, 16> = Simd.loadPtr(m.offset(i))
+            let b: Simd<f32, 16> = Simd.loadPtr(v.offset(i))
+            let root = (b / c2v).sqrt()
+            (x * dv - rv * (a / c1v / (root + ev))).storePtr(p.offset(i))
+            i += 16
+        }
+        while i < n {
+            let root = (v.offset(i).read() / c2).sqrt()
+            p.offset(i).write(p.offset(i).read() * decay - rate * (m.offset(i).read() / c1 / (root + epsilon)))
+            i += 1
+        }
+    }
+}
+
+// The sum of the `n` elements at `x`, as `sumRun` adds them: two vectors
+// of partial sums, then the tail.
+unsafe fun sumAt(x: Ptr<f32>, n: Int): f32 {
+    var i = 0
+    var total = f32(0)
+    unsafe {
+        if n >= 32 {
+            var a: Simd<f32, 16> = Simd.loadPtr(x)
+            var b: Simd<f32, 16> = Simd.loadPtr(x.offset(16))
+            i = 32
+            while i + 32 <= n {
+                let u: Simd<f32, 16> = Simd.loadPtr(x.offset(i))
+                let v: Simd<f32, 16> = Simd.loadPtr(x.offset(i + 16))
+                a = a + u
+                b = b + v
+                i += 32
+            }
+            total = (a + b).sum()
+        }
+        while i < n {
+            total = total + x.offset(i).read()
+            i += 1
+        }
+    }
+    return total
+}
+
+// Whether `n` `f32` elements are worth the parallel loop here: enough of
+// them, and vectors of 16 lanes, which the loops above are written for.
+fun sharedRun<T>(n: Int): Bool = WIDE and __sameType<T, f32>() and n >= 2 * COMBINE_GROUP
+
+// `x op y` (`apply`'s operators) in `rows` rows of `inner` elements, the
+// last of `last`, into `out` from 0: row `r` reads `x` from `xf + r *
+// ax` in steps of `sx` and `y` from `yf + r * by` in steps of `sy`
+// (each 0 or 1, not both 0). Groups of rows on the parallel loop.
+fun spreadInto(
+    op: Int,
+    out: inout List<f32>,
+    x: List<f32>,
+    xf: Int,
+    y: List<f32>,
+    yf: Int,
+    rows: Int,
+    inner: Int,
+    last: Int,
+    ax: Int,
+    by: Int,
+    sx: Int,
+    sy: Int,
+) {
+    if rows <= 0 or inner <= 0 or last <= 0 {
+        return
+    }
+    require(
+        (rows - 1) * inner + last <= out.count and xf >= 0 and ax >= 0 and by >= 0 and yf >= 0
+            and xf + (rows - 1) * ax + (last - 1) * sx < x.count and yf + (rows - 1) * by + (last - 1) * sy < y.count
+            and (rows < 2 or (xf + (rows - 2) * ax + (inner - 1) * sx < x.count and yf + (rows - 2) * by + (inner - 1) * sy < y.count)),
+        "a run is outside its lists",
+    )
+    let per = if inner >= COMBINE_GROUP { 1 } else { COMBINE_GROUP / inner }
+    let parts = (rows + per - 1) / per
+    unsafe {
+        let xh = __bufferHold(x) ?? fail("an empty run")
+        let yh = __bufferHold(y) ?? fail("an empty run")
+        let oh = __bufferHold(out) ?? fail("an empty run")
+        let plan = malloc(u64(SPREAD_SLOTS * 8)) ?? fail("out of memory")
+        setSlot(plan, 0, op)
+        setPtr(plan, 1, oh)
+        setPtr(plan, 2, xh.offset(xf * 4))
+        setPtr(plan, 3, yh.offset(yf * 4))
+        setSlot(plan, 4, rows)
+        setSlot(plan, 5, per)
+        setSlot(plan, 6, inner)
+        setSlot(plan, 7, last)
+        setSlot(plan, 8, ax)
+        setSlot(plan, 9, by)
+        setSlot(plan, 10, sx)
+        setSlot(plan, 11, sy)
+        if parts < 2 {
+            spreadPart(plan.cast<Unit>(), 0)
+        } else {
+            dovy_rt_parallel(spreadPart, plan.cast<Unit>(), parts)
+        }
+        free(plan)
+        __bufferRelease(oh)
+        __bufferRelease(yh)
+        __bufferRelease(xh)
+    }
+}
+
+// A plan of `spreadInto`: 0 the operator, 1-3 the addresses of `out`,
+// `x` and `y`, 4 the rows, 5 rows per index, 6 a row's elements, 7 the
+// last row's, 8-9 the steps between rows, 10-11 the steps in a row.
+const SPREAD_SLOTS = 12
+
+// Index `i` of the loop of `spreadInto` whose plan is at `arg`.
+fun spreadPart(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let op = slot(p, 0)
+        let out = slotPtr(p, 1).cast<f32>()
+        let x = slotPtr(p, 2).cast<f32>()
+        let y = slotPtr(p, 3).cast<f32>()
+        let rows = slot(p, 4)
+        let per = slot(p, 5)
+        let inner = slot(p, 6)
+        let (ax, by, sx, sy) = (slot(p, 8), slot(p, 9), slot(p, 10), slot(p, 11))
+        var r = i * per
+        let to = if rows - r < per { rows } else { r + per }
+        while r < to {
+            let n = if r == rows - 1 { slot(p, 7) } else { inner }
+            spreadAt(op, out.offset(r * inner), x.offset(r * ax), sx, y.offset(r * by), sy, n)
+            r += 1
+        }
+    }
+}
+
+// `out[i] = x[i * sx] op y[i * sy]` for `i` below `n`, the steps 0 or 1
+// and not both 0: the side that stays is one value in every lane.
+unsafe fun spreadAt(op: Int, out: Ptr<f32>, x: Ptr<f32>, sx: Int, y: Ptr<f32>, sy: Int, n: Int) {
+    unsafe {
+        if sx == 1 and sy == 1 {
+            combineAt(op, out, x, y, n)
+            return
+        }
+        var i = 0
+        if sx == 1 {
+            let k: Simd<f32, 16> = Simd.splat(y.read())
+            while i + 16 <= n {
+                let u: Simd<f32, 16> = Simd.loadPtr(x.offset(i))
+                let r = match op {
+                    0 -> u + k
+                    1 -> u - k
+                    2 -> u * k
+                    else -> u / k
+                }
+                r.storePtr(out.offset(i))
+                i += 16
+            }
+        } else {
+            let k: Simd<f32, 16> = Simd.splat(x.read())
+            while i + 16 <= n {
+                let v: Simd<f32, 16> = Simd.loadPtr(y.offset(i))
+                let r = match op {
+                    0 -> k + v
+                    1 -> k - v
+                    2 -> k * v
+                    else -> k / v
+                }
+                r.storePtr(out.offset(i))
+                i += 16
+            }
+        }
+        while i < n {
+            out.offset(i).write(apply(op, x.offset(i * sx).read(), y.offset(i * sy).read()))
+            i += 1
+        }
+    }
+}
+
 // Index `i` of the element loop whose plan is at `arg`.
 fun elementPart(arg: Ptr<Unit>?, i: Int) {
     if arg == null {
@@ -2441,7 +2960,19 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
         let out = slotPtr(p, 1).cast<f32>()
         let x = slotPtr(p, 2).cast<f32>()
         let y = slotPtr(p, 3).cast<f32>()
-        if op < ELEMENT_RELU {
+        if op == ELEMENT_FILL {
+            let rowBytes = slot(p, 6)
+            let o = slotPtr(p, 1).offset(from * rowBytes)
+            if slot(p, 8) != 0 {
+                for r in 0..<len {
+                    _ = memcpy(o.offset(r * rowBytes), slotPtr(p, 2), u64(rowBytes))
+                }
+            } else {
+                _ = memset(o, 0, u64(len * rowBytes))
+            }
+        } else if op >= ELEMENT_COMBINE {
+            combineAt(op - ELEMENT_COMBINE, out.offset(from), x.offset(from), y.offset(from), len)
+        } else if op < ELEMENT_RELU {
             if WIDE {
                 lanesAt<16>(op, out.offset(from), x.offset(from), y.offset(from), len)
             } else {
@@ -2626,9 +3157,24 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                 if N != 8 and len >= N {
                     total = sums.sum()
                 }
+                // The last elements, fewer than a vector, through the
+                // same lanes: those of the last whole vector of the row
+                // that holds them (each lane gives what it would
+                // anywhere), or one vector each in a row shorter than one.
+                if i < len and n >= N {
+                    let w = if i + N <= n { i } else { n - N }
+                    let v: Simd<f32, N> = Simd.loadPtr(xr.offset(w))
+                    let es = softmaxExp<N>(if scaled { v * k - shift } else { v - shift })
+                    while i < len {
+                        let e = es.get(i - w)
+                        o.offset(i).write(e)
+                        total += e
+                        i += 1
+                    }
+                }
                 while i < len {
-                    let v = if scaled { xr.offset(i).read() * scale } else { xr.offset(i).read() }
-                    let e = f32(expOf(f64(v - best)))
+                    let v: Simd<f32, N> = Simd.splat(xr.offset(i).read())
+                    let e = softmaxExp<N>(if scaled { v * k - shift } else { v - shift }).get(0)
                     o.offset(i).write(e)
                     total += e
                     i += 1
@@ -2656,6 +3202,30 @@ unsafe fun softmaxAt<N: Int>(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, f
                     i += 1
                 }
             }
+        }
+    }
+}
+
+// `out[i] = x[i] op y[i]` for the `n` elements at the three addresses
+// (`out` may be `x`), with `apply`'s operators.
+unsafe fun combineAt(op: Int, out: Ptr<f32>, x: Ptr<f32>, y: Ptr<f32>, n: Int) {
+    var i = 0
+    unsafe {
+        while i + 16 <= n {
+            let u: Simd<f32, 16> = Simd.loadPtr(x.offset(i))
+            let v: Simd<f32, 16> = Simd.loadPtr(y.offset(i))
+            let r = match op {
+                0 -> u + v
+                1 -> u - v
+                2 -> u * v
+                else -> u / v
+            }
+            r.storePtr(out.offset(i))
+            i += 16
+        }
+        while i < n {
+            out.offset(i).write(apply(op, x.offset(i).read(), y.offset(i).read()))
+            i += 1
         }
     }
 }
@@ -2774,6 +3344,13 @@ fun totalN<T: Add + Sub + Mul + Div, N: Int>(values: List<T>, zero: T): T {
 
 // `a[i] op b[i]` for every `i`, a vector of lanes at a time.
 fun lanewise<T: Add + Sub + Mul + Div>(a: List<T>, b: List<T>, op: Int, zero: T): List<T> {
+    if __sameType<T, f32>() and a.count >= 2 * COMBINE_GROUP {
+        let x = __as<List<T>, List<f32>>(a)
+        let y = __as<List<T>, List<f32>>(b)
+        var out = unset(f32(0), x.count)
+        elementsInto(ELEMENT_COMBINE + op, &out, x, 0, y, 0, x.count, COMBINE_GROUP)
+        return __as<List<f32>, List<T>>(out)
+    }
     if WIDE and __sameType<T, f32>() {
         return lanewiseN<T, 16>(a, b, op, zero)
     }
@@ -2805,6 +3382,20 @@ fun lanewiseN<T: Add + Sub + Mul + Div, N: Int>(a: List<T>, b: List<T>, op: Int,
 
 // `c[co + i] += b[bo + i]` for `i` below `n`, a vector of lanes at a time.
 fun addInto<T: Add + Sub + Mul + Div>(c: inout List<T>, co: Int, b: List<T>, bo: Int, n: Int) {
+    if __sameType<T, f32>() and n >= 2 * COMBINE_GROUP {
+        require(co >= 0 and co + n <= c.count and bo >= 0 and bo + n <= b.count, "a run is outside its lists")
+        // A buffer of its own, written in place.
+        c[co] = c[co]
+        unsafe {
+            let ch = __bufferHold(c) ?? fail("an empty run")
+            let bh = __bufferHold(b) ?? fail("an empty run")
+            let at = ch.offset(co * 4)
+            shareElements(ELEMENT_COMBINE, at, at, bh.offset(bo * 4), n, COMBINE_GROUP, 0, f32(0), false)
+            __bufferRelease(bh)
+            __bufferRelease(ch)
+        }
+        return
+    }
     if WIDE and __sameType<T, f32>() {
         addIntoN<T, 16>(&c, co, b, bo, n)
         return
@@ -2857,10 +3448,57 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
     size: Int,
 ) {
     if not packs(m, k, n) {
-        gemm(a, ao, b, bo, &c, co, m, k, n)
+        gemmRows(a, ao, b, bo, &c, co, m, k, n, size)
         return
     }
     gemmStrided(a, ao, b, bo, Strides(k, 1, n, 1), &c, co, m, k, n, zero, size)
+}
+
+// `gemm` over bands of rows of `c`, as tasks when the product is long
+// enough to share (a narrow `b`, as a classifier's last layer has, is
+// not packed): each band adds its rows from `c`'s, in the same order of
+// `p` whatever the number of bands.
+fun gemmRows<T: Add + Sub + Mul + Div>(
+    a: List<T>,
+    ao: Int,
+    b: List<T>,
+    bo: Int,
+    c: inout List<T>,
+    co: Int,
+    m: Int,
+    k: Int,
+    n: Int,
+    size: Int,
+) {
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let byWork = m * n * k / PART_WORK
+    let byRows = m / 16
+    let most = if byWork < byRows { byWork } else { byRows }
+    let parts = if workers < most { workers } else { most }
+    if parts < 2 {
+        gemm(a, ao, b, bo, &c, co, m, k, n)
+        return
+    }
+    // Bands of whole blocks of 4 rows, the kernel's.
+    let per = ((m + parts - 1) / parts + 3) / 4 * 4
+    let start = owned(&c)
+    let base = unsafe { __bufferHold(c) } ?? fail("an empty product has no parts")
+    var tasks = List<Task<Unit>>()
+    var r0 = 0
+    while r0 < m {
+        let r1 = if r0 + per < m { r0 + per } else { m }
+        let first = r0
+        tasks.add(async {
+            var part = segment(start, co + first * n, co + r1 * n)
+            gemm(a, ao + first * k, b, bo, &part, 0, r1 - first, k, n)
+            unsafe { writeRun(base, co + first * n, part, 0, part.count, size) }
+        })
+        r0 = r1
+    }
+    for t in tasks {
+        await t
+    }
+    unsafe { __bufferRelease(base) }
 }
 
 // Whether a product is large enough to pack: a panel narrower than `b`
@@ -2868,17 +3506,13 @@ fun gemmShared<T: Add + Sub + Mul + Div>(
 // columns, 8 lanes 16).
 fun packs(m: Int, k: Int, n: Int): Bool = m >= 2 * MR and k >= 8 and n >= 16 and m * n * k >= 65536
 
-// Whether a product is a few long dot products: `k` well past both `m`
-// and `n`.
-fun dots(m: Int, k: Int, n: Int): Bool = k >= 256 and k >= 4 * m and k >= 4 * n
-
 // `k` taken in runs of `DOT_RUN` (a block of rows of `a` stays in the
 // nearest cache while the columns of `b` go over it), and in groups of
 // `DOT_GROUP`, each summed from zero by a task of its own and added to
 // `c` in order: the result does not depend on how many tasks run.
 const DOT_RUN = 512
 const DOT_GROUP = 4096
-// Rows of `c` per task when `k` has one group.
+// Rows of `c` per task at least when `k` has one group.
 const DOT_ROWS = 16
 
 // `c[co + i * n + j] += a[ao + i * aRow + p] * b[bo + j * bColumn + p]`
@@ -2899,9 +3533,14 @@ fun dotProducts<T: Add + Sub + Mul + Div>(
     zero: T,
 ) {
     let groups = (k + DOT_GROUP - 1) / DOT_GROUP
-    let bands = if groups > 1 { 1 } else { (m + DOT_ROWS - 1) / DOT_ROWS }
-    let rowsPer = if bands > 1 { DOT_ROWS } else { m }
     let workers = Int(unsafe { dovy_rt_worker_count() })
+    // A few bands for each worker, of whole blocks of 4 rows (those of
+    // `dotBlock`), so that every row is summed the same way however many
+    // bands there are.
+    let even = ((m + workers * PARTS_EACH - 1) / (workers * PARTS_EACH) + 3) / 4 * 4
+    let band = if even > DOT_ROWS { even } else { DOT_ROWS }
+    let bands = if groups > 1 { 1 } else { (m + band - 1) / band }
+    let rowsPer = if bands > 1 { band } else { m }
     if workers < 2 or groups * bands < 2 or m * n * k < 2 * TASK_WORK {
         for g in 0..<groups {
             let p0 = g * DOT_GROUP
@@ -3064,24 +3703,26 @@ fun dot4x3<T: Add + Sub + Mul + Div>(
     let a3 = ao + 3 * aRow
     let b1 = bo + bColumn
     let b2 = bo + 2 * bColumn
+    // The rows and columns are whole: checked once here.
+    require(ao >= 0 and bo >= 0 and a3 + k <= a.count and b2 + k <= b.count and aRow >= 0 and bColumn >= 0, "a dot product is outside its lists")
     var p = 0
     while p + LANES <= k {
-        let y0: Simd<T, 8> = Simd.load(b, bo + p)
-        let y1: Simd<T, 8> = Simd.load(b, b1 + p)
-        let y2: Simd<T, 8> = Simd.load(b, b2 + p)
-        let x0: Simd<T, 8> = Simd.load(a, ao + p)
+        let y0: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p)) }
+        let y1: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b1.wrappingAdd(p)) }
+        let y2: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b2.wrappingAdd(p)) }
+        let x0: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p)) }
         s00 = s00 + x0 * y0
         s01 = s01 + x0 * y1
         s02 = s02 + x0 * y2
-        let x1: Simd<T, 8> = Simd.load(a, a1 + p)
+        let x1: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a1.wrappingAdd(p)) }
         s10 = s10 + x1 * y0
         s11 = s11 + x1 * y1
         s12 = s12 + x1 * y2
-        let x2: Simd<T, 8> = Simd.load(a, a2 + p)
+        let x2: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a2.wrappingAdd(p)) }
         s20 = s20 + x2 * y0
         s21 = s21 + x2 * y1
         s22 = s22 + x2 * y2
-        let x3: Simd<T, 8> = Simd.load(a, a3 + p)
+        let x3: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, a3.wrappingAdd(p)) }
         s30 = s30 + x3 * y0
         s31 = s31 + x3 * y1
         s32 = s32 + x3 * y2
@@ -3112,13 +3753,15 @@ fun dot1x4<T: Add + Sub + Mul + Div>(a: List<T>, ao: Int, b: List<T>, bo: Int, b
     let b1 = bo + bColumn
     let b2 = bo + 2 * bColumn
     let b3 = bo + 3 * bColumn
+    // The row and columns are whole: checked once here.
+    require(ao >= 0 and bo >= 0 and ao + k <= a.count and b3 + k <= b.count and bColumn >= 0, "a dot product is outside its lists")
     var p = 0
     while p + LANES <= k {
-        let x: Simd<T, 8> = Simd.load(a, ao + p)
-        let y0: Simd<T, 8> = Simd.load(b, bo + p)
-        let y1: Simd<T, 8> = Simd.load(b, b1 + p)
-        let y2: Simd<T, 8> = Simd.load(b, b2 + p)
-        let y3: Simd<T, 8> = Simd.load(b, b3 + p)
+        let x: Simd<T, 8> = unsafe { Simd.loadUnchecked(a, ao.wrappingAdd(p)) }
+        let y0: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, bo.wrappingAdd(p)) }
+        let y1: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b1.wrappingAdd(p)) }
+        let y2: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b2.wrappingAdd(p)) }
+        let y3: Simd<T, 8> = unsafe { Simd.loadUnchecked(b, b3.wrappingAdd(p)) }
         s0 = s0 + x * y0
         s1 = s1 + x * y1
         s2 = s2 + x * y2
@@ -4064,7 +4707,9 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     let byWork = stacks * each / TASK_WORK
     let most = if stacks < byWork { stacks } else { byWork }
     let parts = if workers < most { workers } else { most }
-    if dotted and (parts < 2 or each >= TASK_WORK) {
+    // Dot products share out a product by themselves only from twice
+    // `TASK_WORK` (`dotProducts`): below that, whole products are shared.
+    if dotted and (parts < 2 or each >= 2 * TASK_WORK) {
         stackDots(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, &c, 0, m, k, n, zero)
         return
     }
@@ -5156,51 +5801,42 @@ fun owned<T>(list: inout List<T>): List<T> {
 
 // `rows` rows of `n` elements, each a copy of the `n` elements of `row`
 // from `from` when it is given, zeros otherwise; an element takes `size`
-// bytes. A large one is filled by tasks at once, each its own rows, so a
-// large product does not start with one thread filling its result.
+// bytes. A large one is filled in groups of rows on the parallel loop,
+// so a large product does not start with one thread filling its result;
+// a small one, or any with one worker, is filled here.
 fun startProduct<T: Add + Sub + Mul + Div>(zero: T, rows: Int, n: Int, row: List<T>?, from: Int, size: Int): List<T> {
     let count = rows * n
-    let workers = Int(unsafe { dovy_rt_worker_count() })
-    let most = count / FILL_SHARED
-    let parts = if workers < most { workers } else { most }
-    if parts < 2 {
-        var out = repeated(zero, count)
-        if row != null {
-            for i in 0..<rows {
-                copyRun(&out, i * n, row, from, n)
-            }
+    let rowBytes = n * size
+    if count * size < 2 * FILL_GROUP or Int(unsafe { dovy_rt_worker_count() }) < 2 {
+        if row == null {
+            return repeated(zero, count)
+        }
+        // Every row is written from `row`: no fill first.
+        var out = unset(zero, count)
+        for i in 0..<rows {
+            copyRun(&out, i * n, row, from, n)
         }
         return out
     }
     var out = unset(zero, count)
-    let base = unsafe { __bufferHold(out) } ?? fail("an empty product has no parts")
-    let per = (rows + parts - 1) / parts
-    var tasks = List<Task<Unit>>()
-    var r0 = 0
-    while r0 < rows {
-        let r1 = if r0 + per < rows { r0 + per } else { rows }
-        let first = r0
-        tasks.add(async {
-            if row != null {
-                for i in first..<r1 {
-                    unsafe { writeRun(base, i * n, row, from, n, size) }
-                }
-            } else {
-                unsafe { _ = memset(base.offset(first * n * size), 0, u64((r1 - first) * n * size)) }
-            }
-        })
-        r0 = r1
+    let per = if rowBytes >= FILL_GROUP { 1 } else { FILL_GROUP / rowBytes }
+    unsafe {
+        let oh = __bufferHold(out) ?? fail("an empty product")
+        if row != null {
+            require(from >= 0 and from + n <= row.count, "a bias is short")
+            let rh = __bufferHold(row) ?? fail("an empty bias")
+            shareElements(ELEMENT_FILL, oh, rh.offset(from * size), oh, rows, per, rowBytes, f32(0), true)
+            __bufferRelease(rh)
+        } else {
+            shareElements(ELEMENT_FILL, oh, oh, oh, rows, per, rowBytes, f32(0), false)
+        }
+        __bufferRelease(oh)
     }
-    for t in tasks {
-        await t
-    }
-    unsafe { __bufferRelease(base) }
     return out
 }
 
-// The fewest elements worth filling by tasks: below this, starting them
-// costs more than one thread filling them all.
-const FILL_SHARED = 262144
+// The bytes in a group of the rows `startProduct` fills.
+const FILL_GROUP = 131072
 
 @Foreign
 unsafe fun memset(dst: Ptr<u8>?, value: i32, n: c.Size): Ptr<u8>?
