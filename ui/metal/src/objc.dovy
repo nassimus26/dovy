@@ -1,0 +1,305 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The Objective-C runtime, Metal and QuartzCore, loaded at run time.
+// Every message goes through `objc_msgSend`, cast to the C type of the
+// method's arguments (64-bit Arm: integers and pointers in x registers,
+// floats and structures of up to four doubles in v registers, larger
+// structures by a pointer to a copy, which is how `MTLRegion` and
+// `MTLScissorRect` go here). Objects are `Id`s; the caller keeps what
+// `new`/`alloc` made and lets go of it with `release`.
+
+/// An Objective-C object, or a selector or class.
+pub type Id = Ptr<Unit>?
+
+@Foreign("dlopen")
+internal unsafe fun dlopen(path: c.Str, mode: c.Int): Ptr<Unit>?
+
+@Foreign("dlsym")
+internal unsafe fun dlsym(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+@Foreign
+internal unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?
+
+@Foreign
+internal unsafe fun free(p: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun memcpy(to: Ptr<u8>?, from: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+@Foreign("usleep")
+internal unsafe fun usleep(us: u32): c.Int
+
+/// Two doubles, as `CGSize` and `NSPoint` come back.
+@Layout(C)
+pub value Pair(a: f64, b: f64)
+
+/// Four doubles, as `CGRect` comes back.
+@Layout(C)
+pub value Quad(x: f64, y: f64, w: f64, h: f64)
+
+pub type SendO = @Convention(C) (Id, Id) -> Id
+pub type SendOO = @Convention(C) (Id, Id, Id) -> Id
+pub type SendOOO = @Convention(C) (Id, Id, Id, Id) -> Id
+pub type SendOOOO = @Convention(C) (Id, Id, Id, Id, Id) -> Id
+pub type SendOU = @Convention(C) (Id, Id, u64) -> Id
+pub type SendOUU = @Convention(C) (Id, Id, u64, u64) -> Id
+pub type SendOOUU = @Convention(C) (Id, Id, Id, u64, u64) -> Id
+pub type SendUUUUU = @Convention(C) (Id, Id, u64, u64, u64, u64, u64) -> Id
+pub type SendUUUB = @Convention(C) (Id, Id, u64, u64, u64, u8) -> Id
+pub type SendRegion = @Convention(C) (Id, Id, Id, u64, Id, u64) -> Id
+pub type SendB = @Convention(C) (Id, Id, u8) -> Id
+pub type SendS = @Convention(C) (Id, Id, c.Str) -> Id
+pub type SendF = @Convention(C) (Id, Id, f64) -> Id
+pub type SendFF = @Convention(C) (Id, Id, f64, f64) -> Id
+pub type SendFFFF = @Convention(C) (Id, Id, f64, f64, f64, f64) -> Id
+pub type SendWindow = @Convention(C) (Id, Id, f64, f64, f64, f64, u64, u64, u8) -> Id
+pub type SendEvent = @Convention(C) (Id, Id, u64, Id, Id, u8) -> Id
+pub type GetU = @Convention(C) (Id, Id) -> u64
+pub type GetUU = @Convention(C) (Id, Id, u64) -> u64
+pub type GetF = @Convention(C) (Id, Id) -> f64
+pub type GetPair = @Convention(C) (Id, Id) -> Pair
+pub type GetQuad = @Convention(C) (Id, Id) -> Quad
+pub type GetBOO = @Convention(C) (Id, Id, Id, Id) -> u8
+pub type Lookup = @Convention(C) (c.Str) -> Id
+pub type Create = @Convention(C) () -> Id
+pub type PoolPush = @Convention(C) () -> Ptr<Unit>?
+pub type PoolPop = @Convention(C) (Ptr<Unit>?) -> Unit
+pub type CreateSpace = @Convention(C) (Id) -> Id
+
+/// The runtime's entry points, each `objc_msgSend` under one C type.
+pub class Objc(
+    pub o: SendO,
+    pub oo: SendOO,
+    pub ooo: SendOOO,
+    pub oooo: SendOOOO,
+    pub ou: SendOU,
+    pub ouu: SendOUU,
+    pub oouu: SendOOUU,
+    pub uuuuu: SendUUUUU,
+    pub uuub: SendUUUB,
+    pub region: SendRegion,
+    pub b: SendB,
+    pub s: SendS,
+    pub f: SendF,
+    pub ff: SendFF,
+    pub ffff: SendFFFF,
+    pub window: SendWindow,
+    pub event: SendEvent,
+    pub u: GetU,
+    pub uu: GetUU,
+    pub getF: GetF,
+    pub pair: GetPair,
+    pub quad: GetQuad,
+    pub boo: GetBOO,
+    internal let selector: Lookup,
+    internal let getClass: Lookup,
+    pub push: PoolPush,
+    pub pop: PoolPop,
+    /// `MTLCreateSystemDefaultDevice`, null without Metal.
+    pub createDevice: Create?,
+    /// `CGColorSpaceCreateWithName`.
+    pub colorSpace: CreateSpace?,
+    /// `kCGColorSpaceSRGB`.
+    pub srgbName: Id,
+) {
+    internal var selectors: Map<String, Id> = [:]
+    internal var classes: Map<String, Id> = [:]
+
+    /// The selector named `name`.
+    pub fun sel(name: String): Id {
+        let known = selectors[name]
+        if known != null {
+            return known
+        }
+        let made = unsafe { selector(name.toC()) }
+        selectors[name] = made
+        return made
+    }
+
+    /// The class named `name`, null when no loaded library has it.
+    pub fun cls(name: String): Id {
+        let known = classes[name]
+        if known != null {
+            return known
+        }
+        let made = unsafe { getClass(name.toC()) }
+        if made != null {
+            classes[name] = made
+        }
+        return made
+    }
+
+    /// Sends `name` with no argument.
+    pub fun send(to: Id, name: String): Id = unsafe { o(to, self.sel(name)) }
+
+    /// Sends `name` with one object argument.
+    pub fun send1(to: Id, name: String, a: Id): Id = unsafe { oo(to, self.sel(name), a) }
+
+    /// Sends `name` with one integer argument.
+    pub fun sendU(to: Id, name: String, a: u64): Id = unsafe { ou(to, self.sel(name), a) }
+
+    /// Sends `name` with one boolean argument.
+    pub fun sendB(to: Id, name: String, a: Bool): Id = unsafe { b(to, self.sel(name), if a then 1 else 0) }
+
+    /// The integer `name` answers.
+    pub fun getU(to: Id, name: String): u64 = unsafe { u(to, self.sel(name)) }
+
+    /// `[[cls alloc] init]`.
+    pub fun make(cls: String): Id = self.send(self.send(self.cls(cls), "alloc"), "init")
+
+    /// Lets go of an object this code made.
+    pub fun release(obj: Id) {
+        if obj != null {
+            let _ = self.send(obj, "release")
+        }
+    }
+
+    /// An `NSString` of `text`, autoreleased.
+    pub fun string(text: String): Id = unsafe { s(self.cls("NSString"), self.sel("stringWithUTF8String:"), text.toC()) }
+
+    /// The text of an `NSString`.
+    pub fun text(str: Id): String {
+        if str == null {
+            return ""
+        }
+        let utf = self.send(str, "UTF8String") ?? return ""
+        return unsafe { String.fromC(utf.cast<u8>()) }
+    }
+
+    /// What an `NSError` says.
+    pub fun describe(err: Id): String = if err == null then "no reason given" else self.text(self.send(err, "localizedDescription"))
+
+    /// Runs `body` inside an autorelease pool, so what the frame's calls
+    /// autoreleased goes when it ends.
+    pub fun pool<T>(body: () -> T): T {
+        let p = unsafe { push() }
+        let r = body()
+        unsafe {
+            pop(p)
+        }
+        return r
+    }
+}
+
+/// Why the GPU could not be used, or a frame could not be drawn.
+pub class MetalError(pub what: String) {
+    pub fun show(): String = what
+}
+
+// Metal's API is the same on macOS, iOS and iPadOS, and this package uses
+// only what all three have: shared and private storage (never managed),
+// a CAMetalLayer configured the same from an NSView or a UIView's own
+// layer, memoryless textures for transient targets. When Dovy gains its
+// iOS target, `onApple` takes it too.
+
+// Whether this machine's calling convention is the one the messages above
+// are typed for (64-bit Arm; an Intel Mac passes large structures on the
+// stack, so it draws on the CPU).
+@When(arch == "arm64")
+internal fun armCalls(): Bool = true
+
+@When(arch != "arm64")
+internal fun armCalls(): Bool = false
+
+@When(os = "macos")
+internal fun onApple(): Bool = true
+
+@When(os != "macos")
+internal fun onApple(): Bool = false
+
+/// The runtime, Metal, QuartzCore and CoreGraphics, or why not.
+pub fun loadObjc(): Result<Objc, MetalError> {
+    if not onApple() {
+        return Err(MetalError("Metal is only on Apple systems"))
+    }
+    if not armCalls() {
+        return Err(MetalError("the Metal renderer needs a 64-bit Arm Mac"))
+    }
+    let lib = unsafe { dlopen("/usr/lib/libobjc.A.dylib".toC(), 1) }
+    if lib == null {
+        return Err(MetalError("no Objective-C runtime"))
+    }
+    let metal = unsafe { dlopen("/System/Library/Frameworks/Metal.framework/Metal".toC(), 1) }
+    let _ = unsafe { dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore".toC(), 1) }
+    let _ = unsafe { dlopen("/System/Library/Frameworks/Foundation.framework/Foundation".toC(), 1) }
+    let cg = unsafe { dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics".toC(), 1) }
+    let send = unsafe { dlsym(lib, "objc_msgSend".toC()) }
+    if send == null {
+        return Err(MetalError("no objc_msgSend"))
+    }
+    let create = if metal == null then null else unsafe { dlsym(metal, "MTLCreateSystemDefaultDevice".toC()) }
+    let space = if cg == null then null else unsafe { dlsym(cg, "CGColorSpaceCreateWithName".toC()) }
+    let srgbAt = if cg == null then null else unsafe { dlsym(cg, "kCGColorSpaceSRGB".toC()) }
+    let srgb: Id = if srgbAt == null then null else unsafe { srgbAt.cast<Ptr<Unit>?>().read() }
+    let slot = unsafe { calloc(1, 8) ?? fail("out of memory") }
+    unsafe {
+        slot.cast<Ptr<Unit>?>().write(send)
+    }
+    return Ok(Objc(
+        unsafe { slot.cast<SendO>().read() },
+        unsafe { slot.cast<SendOO>().read() },
+        unsafe { slot.cast<SendOOO>().read() },
+        unsafe { slot.cast<SendOOOO>().read() },
+        unsafe { slot.cast<SendOU>().read() },
+        unsafe { slot.cast<SendOUU>().read() },
+        unsafe { slot.cast<SendOOUU>().read() },
+        unsafe { slot.cast<SendUUUUU>().read() },
+        unsafe { slot.cast<SendUUUB>().read() },
+        unsafe { slot.cast<SendRegion>().read() },
+        unsafe { slot.cast<SendB>().read() },
+        unsafe { slot.cast<SendS>().read() },
+        unsafe { slot.cast<SendF>().read() },
+        unsafe { slot.cast<SendFF>().read() },
+        unsafe { slot.cast<SendFFFF>().read() },
+        unsafe { slot.cast<SendWindow>().read() },
+        unsafe { slot.cast<SendEvent>().read() },
+        unsafe { slot.cast<GetU>().read() },
+        unsafe { slot.cast<GetUU>().read() },
+        unsafe { slot.cast<GetF>().read() },
+        unsafe { slot.cast<GetPair>().read() },
+        unsafe { slot.cast<GetQuad>().read() },
+        unsafe { slot.cast<GetBOO>().read() },
+        unsafe { fnAt(slot, dlsym(lib, "sel_registerName".toC())).cast<Lookup>().read() },
+        unsafe { fnAt(slot, dlsym(lib, "objc_getClass".toC())).cast<Lookup>().read() },
+        unsafe { fnAt(slot, dlsym(lib, "objc_autoreleasePoolPush".toC())).cast<PoolPush>().read() },
+        unsafe { fnAt(slot, dlsym(lib, "objc_autoreleasePoolPop".toC())).cast<PoolPop>().read() },
+        if create == null then null else unsafe { fnAt(slot, create).cast<Create>().read() },
+        if space == null then null else unsafe { fnAt(slot, space).cast<CreateSpace>().read() },
+        srgb,
+    ))
+}
+
+// Writes `p` to `slot`, to be read back as a function type.
+internal unsafe fun fnAt(slot: Ptr<u8>, p: Ptr<Unit>?): Ptr<u8> {
+    unsafe {
+        slot.cast<Ptr<Unit>?>().write(p)
+    }
+    return slot
+}
+
+/// A structure Metal reads, in C's layout: zeroed, then its fields
+/// written at their offsets.
+pub class Raw(pub size: Int) {
+    pub let at: Ptr<u8> = unsafe { calloc(u64(max(size, 8)), 1) ?? fail("out of memory") }
+
+    pub fun u64At(off: Int, v: u64): Raw {
+        unsafe {
+            at.offset(off).cast<u64>().write(v)
+        }
+        return self
+    }
+
+    pub fun readU64(off: Int): u64 = unsafe { at.offset(off).cast<u64>().read() }
+
+    pub fun readPtr(off: Int): Id = unsafe { at.offset(off).cast<Ptr<Unit>?>().read() }
+
+    /// The structure's address, as a message argument.
+    pub get id: Id = unsafe { at.cast<Unit>() }
+
+    pub fun release() {
+        unsafe {
+            free(at)
+        }
+    }
+}

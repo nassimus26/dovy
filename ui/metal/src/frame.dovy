@@ -1,0 +1,260 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A display list turned into what a GPU draws, with no graphics API in
+// sight: one instance per quad (its pixel box, colour and what the
+// fragment shader needs for its coverage), the shapes' lines, batches of
+// instances sharing one scissor box, and the frame's pictures packed on
+// shelves. The rules are the reference rasterizer's, as in
+// `ui/vulkan/src/renderer.dovy`: boxes on whole pixels with their edges
+// rounded to the nearest one; shapes as the very lines the reference
+// rasterizer fills (`Image.shapeLines`); text as quads of the glyph atlas
+// (`textQuads`); pictures scaled in its integer arithmetic; clips as
+// scissor boxes on whole pixels, nested by intersection. This is the
+// "begin frame, upload, draw batches" half of the renderer interface; the
+// Metal half is `renderer.dovy`.
+
+import ui.{Op, Rect, Color, Image, GlyphAtlas, Weight, textQuads}
+
+/// The side of the pictures' texture.
+pub const PICTURES_SIDE: Int = 2048
+/// The side of the glyph atlas.
+pub const ATLAS_SIDE: Int = 1024
+
+/// One instance: box (4), colour (4), shape box (4), shape parameters (4),
+/// as 32-bit floats.
+pub const INSTANCE_FLOATS: Int = 16
+
+/// A box of whole pixels.
+pub value PixelClip(x0: Int, y0: Int, x1: Int, y1: Int) {
+    pub fun meet(o: PixelClip): PixelClip = PixelClip(max(x0, o.x0), max(y0, o.y0), min(x1, o.x1), min(y1, o.y1))
+
+    pub get empty: Bool = x1 <= x0 or y1 <= y0
+}
+
+/// A run of instances drawn with one scissor box.
+pub class Batch(pub first: Int, pub var count: Int, pub clip: PixelClip) {}
+
+/// One frame of a display list, ready to upload.
+pub class Frame(pub atlas: GlyphAtlas) {
+    /// The instances, `INSTANCE_FLOATS` floats each.
+    pub var instances: List<f32> = []
+    /// The shapes' lines: x0, y0, x1, y1 each.
+    pub var lines: List<f32> = []
+    pub var batches: List<Batch> = []
+    /// The frame's pictures and where each goes in their texture
+    /// (y * 4096 + x).
+    pub var pictures: List<Image> = []
+    pub var pictureAt: List<Int> = []
+    /// The frame's size in pixels.
+    pub var width: Int = 0
+    pub var height: Int = 0
+    internal var clips: List<PixelClip> = []
+    internal var scale: f64 = 1
+    internal var full: PixelClip = PixelClip(0, 0, 0, 0)
+    internal var shelfX: Int = 0
+    internal var shelfY: Int = 0
+    internal var shelfH: Int = 0
+
+    /// How many instances the frame has.
+    pub get count: Int = instances.count / INSTANCE_FLOATS
+
+    /// Builds the frame of `ops`, `width` by `height` pixels at `s`
+    /// pixels per dp.
+    pub fun build(ops: List<Op>, width: Int, height: Int, s: f64) {
+        instances = []
+        lines = []
+        pictures = []
+        pictureAt = []
+        shelfX = 0
+        shelfY = 0
+        shelfH = 0
+        batches = []
+        clips = []
+        scale = s
+        self.width = width
+        self.height = height
+        full = PixelClip(0, 0, width, height)
+        batches.add(Batch(0, 0, full))
+        for op in ops {
+            match op {
+                Fill(r, c)                   -> self.fill(r, c)
+                Stroke(r, c, w)              -> self.stroke(r, c, w)
+                Round(_, _, c)               -> self.shape(op, c)
+                RoundStroke(_, _, c, _)      -> self.shape(op, c)
+                Polygon(_, c)                -> self.shape(op, c)
+                Icon(_, _, c)                -> self.shape(op, c)
+                Shadow(r, radius, blur, c)   -> self.shadow(r, radius, blur, c)
+                Glyphs(x, y, t, size, c)     -> self.text(x, y, t, size, Weight.Regular, c)
+                Text(x, y, t, size, w, c)    -> self.text(x, y, t, size, w, c)
+                Picture(r, img)              -> self.picture(r, img)
+                Clip(r)                      -> self.clip(r)
+                Unclip                       -> {
+                    if not clips.isEmpty {
+                        clips.removeLast()
+                        self.newBatch()
+                    }
+                }
+            }
+        }
+    }
+
+    // Pixel edges rounded to the nearest whole pixel, as the reference
+    // rasterizer rounds them.
+    internal fun edge(v: f32): Int = Int((f64(v) * scale + 0.5).floor())
+
+    internal fun px(v: f32): f32 = f32(f64(v) * scale)
+
+    internal fun window(): PixelClip = if clips.isEmpty then full else clips[clips.count - 1]
+
+    internal fun newBatch() {
+        let last = batches[batches.count - 1]
+        // An empty batch is replaced rather than kept.
+        if last.count == 0 {
+            batches[batches.count - 1] = Batch(self.count, 0, self.window())
+            return
+        }
+        batches.add(Batch(self.count, 0, self.window()))
+    }
+
+    internal fun clip(r: Rect) {
+        clips.add(self.window().meet(PixelClip(self.edge(r.x), self.edge(r.y), self.edge(r.x + r.w), self.edge(r.y + r.h))))
+        self.newBatch()
+    }
+
+    // One instance over (x0, y0)-(x1, y1).
+    internal fun quad(x0: f32, y0: f32, x1: f32, y1: f32, c: Color, rect: List<f32>, params: List<f32>) {
+        if x1 <= x0 or y1 <= y0 {
+            return
+        }
+        instances.add(x0)
+        instances.add(y0)
+        instances.add(x1)
+        instances.add(y1)
+        instances.add(f32(Int(c.r)) / 255)
+        instances.add(f32(Int(c.g)) / 255)
+        instances.add(f32(Int(c.b)) / 255)
+        instances.add(f32(Int(c.a)) / 255)
+        for v in rect {
+            instances.add(v)
+        }
+        for v in params {
+            instances.add(v)
+        }
+        batches[batches.count - 1].count += 1
+    }
+
+    internal fun box(x0: Int, y0: Int, x1: Int, y1: Int, c: Color) {
+        self.quad(f32(x0), f32(y0), f32(x1), f32(y1), c, [0, 0, 0, 0], [0, 0, 0, 0])
+    }
+
+    internal fun fill(r: Rect, c: Color) {
+        self.box(self.edge(r.x), self.edge(r.y), self.edge(r.x + r.w), self.edge(r.y + r.h), c)
+    }
+
+    internal fun stroke(r: Rect, c: Color, w: f32) {
+        let x0 = self.edge(r.x)
+        let y0 = self.edge(r.y)
+        let x1 = self.edge(r.x + r.w)
+        let y1 = self.edge(r.y + r.h)
+        let t = max(1, self.edge(w))
+        self.box(x0, y0, x1, y0 + t, c)
+        self.box(x0, y1 - t, x1, y1, c)
+        self.box(x0, y0 + t, x0 + t, y1 - t, c)
+        self.box(x1 - t, y0 + t, x1, y1 - t, c)
+    }
+
+    // A shape: the reference rasterizer's lines for `op`, the pixels their
+    // bounds reach.
+    internal fun shape(op: Op, c: Color) {
+        let l = Image.shapeLines(op, f32(scale))
+        if l.isEmpty {
+            return
+        }
+        var x0 = l[0]
+        var y0 = l[1]
+        var x1 = l[0]
+        var y1 = l[1]
+        var i = 0
+        while i + 1 < l.count {
+            x0 = min(x0, l[i])
+            x1 = max(x1, l[i])
+            y0 = min(y0, l[i + 1])
+            y1 = max(y1, l[i + 1])
+            i += 2
+        }
+        let first = lines.count / 4
+        for v in l {
+            lines.add(f32(v))
+        }
+        self.quad(
+            f32(max(0.0, x0.floor())),
+            f32(max(0.0, y0.floor())),
+            f32(x1.ceil()),
+            f32(y1.ceil()),
+            c,
+            [0, 0, 0, 0],
+            [f32(first), 3, f32(l.count / 4), 0],
+        )
+    }
+
+    // A run of text: an instance of the atlas per glyph. When the atlas
+    // fills up and starts again during a frame, the frame's earlier glyphs
+    // read what replaced them (thousands of distinct glyphs in one frame;
+    // not handled yet).
+    internal fun text(x: f32, y: f32, t: String, size: f32, weight: Weight, c: Color) {
+        for q in textQuads(atlas, x, y, t, size, weight, f32(scale)) {
+            let s = q.atlas
+            self.quad(f32(q.x), f32(q.y), f32(q.x + s.w), f32(q.y + s.h), c, [f32(q.x), f32(q.y), f32(s.x), f32(s.y)], [0, 4, 0, 0])
+        }
+    }
+
+    // A picture scaled into `r`: packed into the frame's texture on
+    // shelves; one that does not fit is left out.
+    internal fun picture(r: Rect, img: Image) {
+        if img.width == 0 or img.height == 0 or img.width > PICTURES_SIDE {
+            return
+        }
+        if shelfX + img.width > PICTURES_SIDE {
+            shelfY += shelfH
+            shelfX = 0
+            shelfH = 0
+        }
+        if shelfY + img.height > PICTURES_SIDE {
+            return
+        }
+        let at = shelfY * 4096 + shelfX
+        pictures.add(img)
+        pictureAt.add(at)
+        shelfX += img.width
+        shelfH = max(shelfH, img.height)
+        let x0 = self.edge(r.x)
+        let y0 = self.edge(r.y)
+        let x1 = self.edge(r.x + r.w)
+        let y1 = self.edge(r.y + r.h)
+        self.quad(
+            f32(x0),
+            f32(y0),
+            f32(x1),
+            f32(y1),
+            Color(0, 0, 0, 255),
+            [f32(x0), f32(y0), f32(x1 - x0), f32(y1 - y0)],
+            [f32(at), 5, f32(img.width), f32(img.height)],
+        )
+    }
+
+    // The reference rasterizer's shadow: rounded rectangles growing
+    // outward, each fainter.
+    internal fun shadow(r: Rect, radius: f32, blur: f32, c: Color) {
+        let steps = max(1, min(8, Int((f64(self.px(blur)) / 2).ceil())))
+        let each = Int(c.a) / steps
+        if each == 0 {
+            return
+        }
+        for i in 0..<steps {
+            let grow = f32(steps - i) * blur / f32(steps)
+            let color = Color(c.r, c.g, c.b, u8(each))
+            self.shape(Op.Round(Rect(r.x - grow / 2, r.y - grow / 4, r.w + grow, r.h + grow), radius + grow / 2, color), color)
+        }
+    }
+}

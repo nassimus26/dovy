@@ -1710,6 +1710,48 @@ that compares their dumps.
    no crash; tests with validation layers on lavapipe, fail on any
    message; a driver deny-list hook; GPU opt-in until step 4 passes the
    bench and the shell suite on all 4 display setups, then default.
+   (`import ui.{displayList}`). Next for Vulkan: a swapchain
+   (VK_KHR_wayland_surface / xlib_surface) instead of readback.
+   Metal rasterizer + macOS shell (21 Dec, ui/metal package uimetal,
+   ui/shell-macos package uishellmac, ui/examples/hello-mac): Metal,
+   AppKit, QuartzCore, CoreGraphics and libobjc are dlopen'ed; every
+   message is objc_msgSend cast to a @Convention(C) type (objc.dovy;
+   structs <= 4 doubles pass as f64 args/@Layout(C) returns, bigger ones
+   by pointer: arm64 only, Intel Macs get CPU). No offline Metal compiler
+   here (`xcodebuild -downloadComponent MetalToolchain` not run), so
+   shaders/ui.metal compiles at start and the pipeline goes into an
+   MTLBinaryArchive in ~/Library/Caches/dovy-ui. frame.dovy is the API-free
+   half (instances, lines, batches, pictures) to move behind the shared
+   renderer interface when that lands. 2 frames in flight on an
+   MTLSharedEvent, CPU waits only on frame n-2. Tests: `cd ui/metal &&
+   MTL_DEBUG_LAYER=1 dovy test` (7 pass; text/pictures/clips exact, shapes
+   <=1 level). Tests run off the main thread (sometimes on it), so the
+   window is checked by `ui/shell-macos/check.sh` (opens hello-mac with
+   Metal + validation, compares its frame). Not done: input methods,
+   menus, clipboard, a11y on macOS; real-input test; Retina run (only
+   checked on a 1x display); SDF shapes (kept the reference's lines to
+   match it).
+   iOS readiness (21 Dec): ui/metal uses only APIs macOS and iOS share:
+   shared storage (managed path removed), private/memoryless for
+   transients (`Renderer.transientTexture`, memoryless on every Apple GPU,
+   store action DontCare; no MSAA or layer intermediates exist yet),
+   `Gpu.maxTextureSide` (8192, 16384 from Apple3) clamps targets and
+   drawables, `Surface.fromLayer` takes a UIView's own CAMetalLayer
+   (`attach` is the NSView path), `Renderer.suspend/resume` (nothing
+   committed in the background, in-flight frames finished) and `trim`
+   (memory warning: frame buffers and picture textures freed, atlas kept);
+   tests in metal_test.dovy. Not possible yet: Dovy has no `ios` target
+   (`@When(os)` knows linux/macos/windows/wasi/web), so no Simulator test;
+   when it lands, add "ios" to `onApple` in objc.dovy. The iOS shell will
+   need: a UIView subclass whose layerClass is CAMetalLayer (an
+   Objective-C class made at run time with objc_allocateClassPair, or a
+   small static shim), `Surface.fromLayer` with the screen's scale; a
+   CADisplayLink driving frames (preferredFrameRateRange up to 120 for
+   ProMotion, CADisableMinimumFrameDurationOnPhone in Info.plist);
+   UIApplication lifecycle hooks: didEnterBackground -> suspend,
+   willEnterForeground -> resume, didReceiveMemoryWarning -> trim; touch
+   events, safe area and the keyboard (UIKeyInput); the app bundle and
+   signing from the build.
    Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.
