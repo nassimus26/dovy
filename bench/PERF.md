@@ -950,3 +950,71 @@ Checks: `dovy_hir` unit tests 29 passed; dev conformance
 conformance `ml_norm,ml_transformer,ml_xor,ml_attention,ml_optim,
 autodiff_tensor,autodiff_loop,tensor` passed; self-hosted comparison
 of written members: only `quote_methods` differs, as before this work.
+
+## 2026-12-21: full suite on main; softmax adjoint in one pass; worker count read once
+
+**Full checks on main (f372ba9b + handoff):** all 544 conformance
+programs in dev builds: 543 pass; `tls.dovy` failed once on one carrier
+(the server reported a reset where it expects the client's alert). It
+is a timing race: run directly under load it fails 2 to 7 times in 25
+on four carriers with today's binary and 3 in 25 with a binary from
+before the day's last batches, 0 in 20 on one carrier when the machine
+is quiet. Self-host tests: 10 of 11 pass, `selfhost_lower` 4 of 4. The
+failing one, the comparison of written members on `quote_methods`
+(added 21 Dec 04:51 by another lane), was a listing difference: a
+quoted member's text has no final line break, and the self-hosted
+listing dropped its last character. Both listings now end each member
+with a line break; the comparison passes.
+
+**Softmax adjoint.** `softmax(-1)` in a `@Differentiable` function
+goes back through `softmaxBackward` (one pass over the rows) instead
+of `y * (d - sum(d * y))` in four. No expected output changed: the
+sums differ in the last bits only (the large benchmark's loss reads
+3.0666866 for 3.0666869). Peak memory of `bench/ai/large` 907 to
+887 MB.
+
+**Build time of `bench/ai/large`.** 13 to 15 minutes this morning,
+1 min 38 s now. The cause was not the size of the source but the
+generated backward function releasing every live tensor on each of its
+81 failure exits (18,700 release calls, each inlined: 622,000 lines of
+optimized IR for one function). The loop pullbacks of the entries above
+no longer declare an adjoint and a zero for every value of an
+iteration, which removed most of those locals. Nothing else was needed.
+
+**One example on four threads.** `dovy_rt_worker_count` and every
+shared loop asked the system for the number of cores (a file read)
+when `DOVY_THREADS` is not set: 0.7 s of system time in 200,000 small
+products. The count is read once now. A 1x784 by 784x256 product:
+18.0 µs on four threads to 14.0, the same as on one.
+
+Quiet machine, 4 threads, ms, three runs each; PyTorch from the table
+of the morning except the larger transformer, run alternately:
+
+| | Dovy | PyTorch |
+|---|---|---|
+| perceptron: step / batch of 2048 / one | 0.78-0.96 / 2.2-2.5 / 0.0204 | 1.41 / 2.87 / 0.023 |
+| classifier: step / batch / one | 2.1-2.8 / 11.0-11.8 / 0.0227 | 4.64 / 31.8 / 0.078 |
+| transformer: step / batch of 32 / one | 7.5-8.3 / 3.6-4.4 / 0.37-0.44 | 9.14 / 2.80 / 0.455 |
+| larger transformer, step | 0.61-0.70 s | 0.52-0.55 s |
+
+Behind PyTorch now: batch inference of the small transformer (1.3 to
+1.5 times) and the larger transformer's step (12 to 15%, at 887 MB
+against 1.5 GB). Batch inference scales 3 times from one thread to
+four (12.1-14.0 ms to 3.9-4.8) with the threads balanced (main 26.7%
+of the samples, others 24.5%); 19% of the samples are carriers
+spinning while the main thread copies (`gathered`, `rows`, `memmove`:
+the split and merge of attention heads) and wakes them. What is left
+there is per-core cost (GELU 10%, softmax 9%) and those copies.
+
+Not done: pullbacks of called functions still compute the gradients
+`wrt` excludes. Each variant of a function is written whole, so the
+caller's variant can name a callee variant (`f__vjp_0_1`) and renumber
+its `__gN.k`; what it needs is variants written on demand (the sets are
+collected from call sites before any function is written) in both
+compilers. Measured stake on the large benchmark: the mask's and the
+scale's gradients, about 1 to 2% of the step and 68 MB.
+
+Checks for this entry: dev conformance `autodiff,ml_,tensor,parallel,
+task,channel,quote` passed; release `autodiff_tensor,ml_attention,
+ml_transformer,parallel_loop` passed; `dovy_hir` unit tests 29 passed;
+self-hosted comparison of written members passed.
