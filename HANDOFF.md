@@ -1589,7 +1589,7 @@ that compares their dumps.
    `dovy.showPreviews` (webview, redraw on save; tsc and esbuild pass,
    the in-VS Code test was not extended since VS Code can't be fetched
    here). Not done: reloading changed functions in place (the spec's
-   machine-code reuse), IntelliJ previews, inspector tree in the IDEs.
+   machine-code reuse), inspector tree in the IDEs.
    Wayland drops and clipboard (21 Dec, shell-linux/src/wldrop.dovy):
    wl_data_device_manager v3, offers' types, accept/set_actions on
    enter, receive into a non-blocking pipe read in `pump`; the selection
@@ -1606,9 +1606,28 @@ that compares their dumps.
    Dovy.ShowPreviews in Tools and the editor menu, light project service
    running `dovy test --previews` in a Task.Backgroundable, redraw on
    save); unit test DovyPreviewsTest. NOT compiled here: Gradle could
-   not resolve plugins (Maven Central answered 429). Build it on the Mac
-   before the next plugin release.
-   Next: the open 5.5 rows and the web row.
+   not resolve plugins (Maven Central answered 429, then the proxy
+   refused JetBrains' host). Build it on the Mac before the next plugin
+   release.
+   Web device facts (21 Dec): host.js reads env(safe-area-inset-*)
+   through a hidden padded probe and the keyboard from visualViewport
+   (touch only) and sends st/sr/sb/sl/kb with `resize`; web.dovy
+   `deviceOf` builds the Device (unit test in web_test). Responsive row
+   96%: only macOS and mobile left.
+   Wayland input methods (21 Dec, shell-linux/src/wltext.dovy):
+   zwp_text_input_v3 enabled from `pump` (syncTextInput) while entered
+   and the focused element is editable, cursor rectangle = field box;
+   preedit -> Compose, commit_string -> TextInput at `done`.
+   delete_surrounding_text and set_surrounding_text not done. Weston
+   has only text-input v1: test under sway (`apt-get install sway`,
+   `WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+   sway -c conf`, socket wayland-1); the test is its own input method
+   via input-method-v2 on a second connection. Sway tiles, so the
+   "maps and shows" test compares with the configured size.
+   Skipped, needs a Mac: the macOS shell (AppKit, NSAccessibility,
+   Metal).
+   Next: the inspector tree in the IDEs; the web row's real gap is
+   Phase 7's WebAssembly targets.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
