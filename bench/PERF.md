@@ -1035,3 +1035,18 @@ transformer unchanged within noise (batch inference 3.3-4.1 ms both).
 Checks: dev conformance `tensor,ml_,autodiff,learn` passed; release
 `ml_attention,ml_transformer,tensor_matmul,autodiff_tensor,ml_norm`
 passed.
+
+## 21 December, night: `tls.dovy` no longer depends on timing
+
+The one program that failed the full run (`tls.dovy`, 2 to 7 runs in 25 under
+load) was a real race in the library, not in the test. A side that refuses a
+handshake sent its fatal alert and closed the socket at once. If records from
+the peer were still unread, TCP answers the close with a reset, and the reset
+can discard the alert before the peer reads it: the server reported
+"connection reset by the peer" instead of "TLS alert from the peer:
+bad_certificate".
+
+`TlsStream.abort` now ends its sending side after the alert, reads what the
+peer still sends until the peer closes (64 reads or one second at most), and
+only then closes. 80 runs of 80 pass under load (40 on four carriers, 40 on
+one); the network conformance programs pass.
