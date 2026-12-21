@@ -91,3 +91,44 @@ kernels and tasks work on the result in place; a product rebuilt on them
 (packing both operands into aligned buffers, a wider kernel where the
 processor has 32 registers, the result written in place by every task);
 then the convolution, then the smaller operations.
+
+## 2026-12-21: LayerNorm and crossEntropy without temporaries
+
+`LayerNorm` made eight tensors in its forward pass and ten in its backward
+pass (mean, centered values, squares, variance, ...); `crossEntropy` built
+a one-hot tensor one element at a time. Now two kernels on 16 lanes, one
+pass per row each (`layerNormRows`, `layerNormBackRows` in `std/ml`), and
+the gradient of the loss written once.
+
+Transformer of the AI suite, one thread, old and new binaries run in turn:
+
+| | Before | After |
+|---|---|---|
+| Training step (ms) | 24.4 | 20.4 |
+| Inference of 32 (ms) | 16.9 | 15.1 |
+
+After it, `perf` on one thread: matrix products 60%, zero-filling results
+8.5%, exact GELU forward and backward 12%, attention's `merge` copy 4.6%,
+softmax 6%, LayerNorm 3.4% (was about 12%).
+
+## 2026-12-21: a parallel loop in the runtime
+
+Sharing work out as tasks costs about 10 to 18 µs per round of four
+(fibers made, the scheduler's lock, wake-ups), so only products of
+millions of multiply-adds were shared and smaller ones ran on one core.
+`dovy_rt_parallel(body, arg, count)` (spec 11.1) posts a loop that idle
+carriers take indices from while they spin: no fiber, no lock.
+
+Four parts of equal work, on the 4-core machine while another benchmark
+was running (so the figures are upper bounds):
+
+| Work per part | One thread | Four tasks | Parallel loop |
+|---|---|---|---|
+| 1.3 µs | 5.2 µs | 11.8 µs | 5.4 µs |
+| 13 µs | 53 µs | 31 µs | 18 µs |
+| 130 µs | 530 µs | 174 µs | 165 µs |
+| 1.3 ms | 5.3 ms | 2.3 ms | 1.44 ms |
+
+Nothing uses it yet: `body` works on raw addresses, so the tensor kernels
+move to it with the pointer forms of `Simd` loads and stores (in
+progress).
