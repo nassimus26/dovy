@@ -208,3 +208,28 @@ model still spends beyond them (per layer, best of four): relu 7 ms each
 way on each 128x128 layer and pooling 3 and 7 ms (fresh 33 MB buffers,
 page faults, one pass each), and the last `Linear`'s backward, 4.2 ms for
 two products of 5 million multiply-adds (the skinny product).
+
+## 2026-12-21: Conv2d + ReLU fused in Sequential; paused here
+
+`Sequential` runs a `Conv2d` followed by a `ReLU` as one layer: the ReLU
+is applied as the convolution stores its sums, and the ReLU's gradient is
+read through its output while the convolution's backward pass copies the
+gradient into its padded buffers (`Gate`). Same bits as the layers one by
+one. Alternating runs, ms:
+
+| | Before | After | PyTorch, 4 threads (same minutes) |
+|---|---|---|---|
+| Convolutional classifier, step | 2.9 | 2.6 | 4.9 to 5.0 |
+| Convolutional classifier, inference of 1024 | 23 | 15 | 34 to 36 |
+| Five convolutions, step | 355 to 375 | 326 to 352 | 322 to 373 |
+
+Stopped here at the owner's request. Where the five-convolution step goes
+now (`perf`): the two kernels 62%; `List.store` called out of line 4.3%
+(not inlined by LLVM in the tiles and row copies); row copies 7.4%;
+reference counting 5.3% (`dovy_rt_release`/`retain` in the convolution
+tasks' closures, shared lists counted atomically); page faults on fresh
+33 MB buffers about 5% of the kernel's share; each task's copy of its part
+into the result (`writeRunF32`, until `Simd` stores through pointers);
+pooling 3 and 1.9%; the last `Linear`'s backward (skinny product, 4 ms).
+Next steps were: those closures' shared lists made task-local, the part
+copies removed once pointer stores land, then pooling fused or shared.
