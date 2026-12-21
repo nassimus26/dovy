@@ -94,7 +94,12 @@ fn ios_toolchain(triple: &str) -> Result<Toolchain, String> {
         .ok_or_else(|| format!("building for {name} needs Xcode's clang (`xcode-select --install`, then Xcode)"))?;
     let sysroot = xcrun(&["--sdk", sdk, "--show-sdk-path"])
         .ok_or_else(|| format!("building for {name} needs Xcode's {sdk} SDK; install Xcode and its iOS platform"))?;
-    Ok(Toolchain { triple: triple.to_string(), cross: true, clang: Some(PathBuf::from(clang)), sysroot: Some(PathBuf::from(sysroot)) })
+    Ok(Toolchain {
+        triple: triple.to_string(),
+        cross: true,
+        clang: Some(PathBuf::from(clang)),
+        sysroot: Some(PathBuf::from(sysroot)),
+    })
 }
 
 fn missing(tool: &str, target: &str) -> String {

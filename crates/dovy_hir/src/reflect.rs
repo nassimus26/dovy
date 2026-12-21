@@ -183,22 +183,21 @@ fn reflects(decl: &SyntaxNode, params: &[String], props: &HashSet<String>) -> bo
 }
 
 /// What reflection reads on a type, `T.name` (13.4).
-pub(crate) const META_PROPS: [&str; 13] =
-    [
-        "name",
-        "qualifiedName",
-        "kind",
-        "inner",
-        "constructor",
-        "fields",
-        "methods",
-        "variants",
-        "traits",
-        "supertype",
-        "hasSupertype",
-        "typeArgs",
-        "implementations",
-    ];
+pub(crate) const META_PROPS: [&str; 13] = [
+    "name",
+    "qualifiedName",
+    "kind",
+    "inner",
+    "constructor",
+    "fields",
+    "methods",
+    "variants",
+    "traits",
+    "supertype",
+    "hasSupertype",
+    "typeArgs",
+    "implementations",
+];
 
 /// Whether `n` is `T` in `T.name` where `name` is a static property of a
 /// trait, which reflection does not read (chapter 5.2).

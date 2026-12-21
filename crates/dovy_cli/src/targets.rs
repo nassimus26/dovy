@@ -128,4 +128,3 @@ pub fn ios(triple: &str) -> bool {
 pub fn ios_sdk(triple: &str) -> &'static str {
     if triple.ends_with("-sim") { "iphonesimulator" } else { "iphoneos" }
 }
-

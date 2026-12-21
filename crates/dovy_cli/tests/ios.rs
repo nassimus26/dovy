@@ -23,7 +23,12 @@ fn text(o: &[u8]) -> String {
 }
 
 fn dovy(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_dovy")).args(args).current_dir(dir).env("NO_COLOR", "1").output().expect("dovy runs")
+    Command::new(env!("CARGO_BIN_EXE_dovy"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("dovy runs")
 }
 
 // The first booted simulator, or one booted for this test (true when it

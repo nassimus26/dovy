@@ -596,7 +596,12 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     if k == IDENT && word(SELECT_KW) {
         return Some(select_expr(p));
     }
-    if k == IDENT && p.current_text() == "quote" && p.nth_at(1, L_BRACE) && !p.nth_line_break(1) && !p.no_trailing_lambda {
+    if k == IDENT
+        && p.current_text() == "quote"
+        && p.nth_at(1, L_BRACE)
+        && !p.nth_line_break(1)
+        && !p.no_trailing_lambda
+    {
         return Some(quote_expr(p));
     }
     let m = p.start();
