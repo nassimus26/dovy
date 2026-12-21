@@ -106,3 +106,120 @@ test "a right-to-left label draws the same pixels as its glyphs set left to righ
     // The shaped line is as wide as its letters reordered by hand.
     assert((textWidth("שלום abc", 16) - textWidth("abc םולש", 16)).abs() < 0.5)
 }
+
+// The shaped glyphs of `text` with the mark of character `c`.
+fun markIn(text: String, c: Char): Shaped {
+    let g = fontSet.face(fontSet.faceFor(c, Weight.Regular)).glyphOf(c)
+    for s in shape(text, Weight.Regular) {
+        if s.glyph == g {
+            return s
+        }
+    }
+    fail("no glyph for the mark")
+}
+
+test "Arabic vowel marks sit over or under their letter, through GPOS anchors" {
+    withScripts()
+    let f = fontSet.face(fontSet.faceFor('ب', Weight.Regular))
+    let beh = f.glyphOf('ب')
+    let fatha = f.glyphOf('\u{064E}')
+    // beh then fatha: the mark is drawn first from the left, at the
+    // letter's own pen, moved by the anchors.
+    let s = shape("بَ", Weight.Regular)
+    assert(s.count == 2)
+    assert(s[0].glyph == fatha and s[1].glyph == beh)
+    let o = f.markOffset(beh, fatha, 0, false) ?? fail("no anchor for fatha on beh")
+    assert(s[0].dx == o.0 and s[0].dy == o.1)
+    assert(s[0].advance == 0 and s[0].kern == 0)
+    // Marks add no width.
+    assert((textWidth("بَ", 20) - textWidth("ب", 20)).abs() < 0.001)
+    assert((textWidth("كَتَبَ", 20) - textWidth("كتب", 20)).abs() < 0.001)
+}
+
+test "a vowel on a shadda stacks over it, and a mark follows its letter inside a word" {
+    withScripts()
+    // The font draws shadda with fatha as one glyph (its own ligature),
+    // still a mark with no width.
+    let both = shape("بَّ", Weight.Regular)
+    assert(both.count == 2)
+    assert(both[0].advance == 0)
+    // Sukun on shadda attaches to the shadda (mkmk) and draws above it.
+    let shadda = markIn("بّ", '\u{0651}')
+    let three = shape("بّْ", Weight.Regular)
+    assert(three.count == 3)
+    let sukun = markIn("بّْ", '\u{0652}')
+    assert(markIn("بّْ", '\u{0651}').dy == shadda.dy)
+    assert(sukun.advance == 0)
+    assert(rows("بّْ").0 < rows("بّ").0)
+    // In a word the marks stay over their own letters: each mark's pen
+    // is its letter's, so its offset is the anchor's alone.
+    let word = shape("كَتَبَ", Weight.Regular)
+    assert(word.count == 6)
+    var pen = 0
+    var penOf: List<Int> = []
+    for g in word {
+        pen += g.kern
+        penOf.add(pen)
+        pen += g.advance
+    }
+    let f = fontSet.face(fontSet.faceFor('ك', Weight.Regular))
+    for i in 0..<6 {
+        if word[i].advance == 0 {
+            // The letter is the next glyph to the right, at the same pen.
+            assert(penOf[i] == penOf[i + 1])
+            let o = f.markOffset(word[i + 1].glyph, word[i].glyph, 0, false) ?? fail("no anchor")
+            assert(word[i].dx == o.0 and word[i].dy == o.1)
+        }
+    }
+}
+
+test "lam and alef still join around a vowel, which sits on the lam's part of the ligature" {
+    withScripts()
+    let f = fontSet.face(fontSet.faceFor('ل', Weight.Regular))
+    let lamAlef = f.glyphOf('\u{FEFB}')
+    let fatha = f.glyphOf('\u{064E}')
+    let s = shape("لَا", Weight.Regular)
+    assert(s.count == 2)
+    assert(s[1].glyph == lamAlef and s[0].glyph == fatha)
+    let onLam = f.markOffset(lamAlef, fatha, 0, false) ?? fail("no anchor on the lam")
+    let onAlef = f.markOffset(lamAlef, fatha, 1, false) ?? fail("no anchor on the alef")
+    assert(onLam != onAlef)
+    assert(s[0].dx == onLam.0 and s[0].dy == onLam.1)
+    // A vowel after the alef sits on the alef's part.
+    let after = shape("لاَ", Weight.Regular)
+    assert(after[0].dx == onAlef.0)
+}
+
+test "Hebrew points sit under their letter" {
+    withScripts()
+    let qamats = markIn("בָ", '\u{05B8}')
+    assert(qamats.advance == 0)
+    assert((textWidth("בָ", 20) - textWidth("ב", 20)).abs() < 0.001)
+}
+
+// The first and last rows with ink when `text` is drawn at 24 dp.
+fun rows(text: String): (Int, Int) {
+    let img = Image(60, 60)
+    img.glyphs(10, 10, text, 24, Weight.Regular, Color(0, 0, 0, 255))
+    let px = img.rgba()
+    var top = 60
+    var bottom = -1
+    for y in 0..<60 {
+        for x in 0..<60 {
+            if px[(y * 60 + x) * 4] < 128 {
+                top = min(top, y)
+                bottom = max(bottom, y)
+            }
+        }
+    }
+    return (top, bottom)
+}
+
+test "a fatha draws above its letter's ink and a kasra below it" {
+    withScripts()
+    let plainBeh = rows("ب")
+    let withFatha = rows("بَ")
+    let withKasra = rows("بِ")
+    assert(withFatha.0 < plainBeh.0)
+    assert(withKasra.1 > plainBeh.1)
+}

@@ -1,6 +1,7 @@
-DejaVuSans-ArabicHebrew.ttf is a subset of DejaVu Sans (Hebrew letters, the
-Arabic block and its presentation forms, with their GSUB features), cut
-with fonttools' pyftsubset for the shaping tests of ui/core. DejaVu fonts
+DejaVuSans-ArabicHebrew.ttf is a subset of DejaVu Sans (Hebrew letters and
+points, the Arabic block with its marks and its presentation forms, with
+their GSUB features and GPOS's mark, mkmk and kern features), cut with
+fonttools' pyftsubset for the shaping tests of ui/core. DejaVu fonts
 are Bitstream Vera fonts with changes in the public domain; the Bitstream
 Vera licence follows, as the DejaVu project gives it.
 
