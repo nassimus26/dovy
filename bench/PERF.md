@@ -176,3 +176,35 @@ multiply-adds per second (32 to 42 on one thread). What remains on the
 five convolutions: the kernels (about 65% of the time), the copies of
 each task's part of the result into the whole (`writeRunF32`, until
 `Simd` stores through pointers land), the padded copies, relu and pooling.
+
+## 2026-12-21: convolution kernels, second pass
+
+Measured on the kernels alone, with their data in the first-level cache:
+the weight-gradient tile ran at 63 billion multiply-adds a second on long
+runs (the processor's limit is about 67 at this clock) but paid about 700
+cycles a call for 27 lane sums done out of line; its sums now stay in
+lanes until the end of the task. The forward tile of 4 filters by 4 runs
+peaked at 51; one of 8 filters by 3 runs (24 sums in registers, 3 loads
+and 8 broadcasts for 24 fused multiply-adds) reaches 68 to 75 there, and
+55 instead of 47 on a whole 64-to-64 convolution on one thread. Rows are
+padded in one call (`copyRows`, zeros written with an integer mask), each
+task copies the filters once (tasks sharing one list counted its
+references with atomic operations at every tile: 3.5% of the time, all
+in a compare-and-swap loop), and a backward pass runs the input's
+gradient on tasks of its own while the filters' are summed.
+
+Same minutes, alternating, ms:
+
+| | Dovy | PyTorch, 4 threads |
+|---|---|---|
+| Convolutional classifier, step | 2.6 to 3.2 | 4.9 to 5.0 |
+| Convolutional classifier, inference of 1024 | 22 to 24 | 34 to 36 |
+| Five convolutions, step | 365 to 387 | 317 to 343 |
+| One 3x3 convolution 64 to 64, 8 of 128x128, forward | 30 to 31 | 34 to 35 |
+| Same, backward (input and weights) | 70 to 74 | 71 |
+
+The convolutions themselves now match PyTorch's; what the five-convolution
+model still spends beyond them (per layer, best of four): relu 7 ms each
+way on each 128x128 layer and pooling 3 and 7 ms (fresh 33 MB buffers,
+page faults, one pass each), and the last `Linear`'s backward, 4.2 ms for
+two products of 5 million multiply-adds (the skinny product).
