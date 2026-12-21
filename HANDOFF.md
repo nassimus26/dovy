@@ -1561,8 +1561,20 @@ that compares their dumps.
    slot and reading it back as the @Convention(C) type). Its test walks
    the tree through the vtables and presses the button by Invoke; built
    and linked, never run (Wine aborts here). Shells row 50%.
-   Next in the peer's order: Wayland drops (optional), Arabic marks and
-   RTL caret, live reload and IDE previews.
+   Arabic marks and RTL caret (21 Dec, ui/core shape.dovy, ttf.dovy
+   `markOffset`, editing.dovy `sideways`): GPOS types 4/5/6 from the
+   `mark`/`mkmk` features; `Shaped` carries dx/dy (font units, y up),
+   first/count/attached; letter ligatures match over letters only (the
+   fonts' IgnoreMarks), marks inside follow with their component.
+   `charEdges`/`caretStops`/`caretNear`/`caretBeside`/`selectionSpans`
+   drive the caret, clicks and selection; arrows move visually when the
+   line needs shaping, plain LTR keeps the old logical path. The test
+   font subset was re-cut with marks and GPOS (pyftsubset from the
+   system DejaVuSans.ttf). DejaVu's marks are drawn pre-raised, so
+   anchor offsets are small; test positions by pixels, not sign of dy.
+   Not done: right-aligning RTL text in fields, Indic reordering.
+   Next in the peer's order: live reload and IDE previews, then Wayland
+   drops (optional).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

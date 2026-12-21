@@ -466,11 +466,12 @@ pub class Image(pub width: Int, pub height: Int) {
         for s in shape(text, weight) {
             let em = px / f64(fontSet.face(s.face).unitsPerEm)
             pen += f64(s.kern) * em
-            let whole = pen.floor()
-            let sub = Int(((pen - whole) * 4).floor())
+            let at = pen + f64(s.dx) * em
+            let whole = at.floor()
+            let sub = Int(((at - whole) * 4).floor())
             if not s.blank {
                 let m = fontSet.mask(s.face, s.glyph, px, sub)
-                paintMask(m, Int(whole), baseY, c)
+                paintMask(m, Int(whole), baseY - Int((f64(s.dy) * em + 0.5).floor()), c)
             }
             pen += f64(s.advance) * em
         }
