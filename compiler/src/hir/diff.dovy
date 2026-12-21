@@ -2847,7 +2847,12 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             }
             let dr = adj(r.text)
             let tr = r.text
-            add(a, "$tr * ($dr - ($dr * $tr).sum($alongText, true))")
+            if alongText == "-1" {
+                // Along the last axis, one fused pass over the rows.
+                add(a, "$tr.softmaxBackward($dr, $elem(1.0))")
+            } else {
+                add(a, "$tr * ($dr - ($dr * $tr).sum($alongText, true))")
+            }
             return r
         }
         let axis = values[0]
