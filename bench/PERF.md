@@ -1,0 +1,146 @@
+# Performance log
+
+The performance lane's running log: what was measured, what was changed,
+and the numbers before and after. Newest entries are at the end. All runs
+are on the 4-core cloud machine (Intel Xeon Sapphire Rapids at 2.3 GHz
+nominal, AVX-512, 48 KiB L1d and 2 MiB L2 per core), never on a
+developer's machine. The machine is shared and its speed swings during a
+day, so each entry compares builds measured minutes apart.
+
+**Goal.** Dovy-AI faster than PyTorch on every model of the AI suite:
+training step and inference, on one thread and on every core. Then no
+area (compiler, runtime, collections, JSON, HTTP, Dovy-UI, Dovy-Stream)
+left with an obvious hot spot.
+
+How to rerun:
+
+```sh
+python3 -m venv /opt/torchenv && /opt/torchenv/bin/pip install torch numpy jax optax
+cargo build --release -p dovy_cli
+python3 bench/ai/run.py --python /opt/torchenv/bin/python --runs 3 --out /tmp/ai   # the three models
+python3 bench/ai/memory/run.py --python /opt/torchenv/bin/python                  # the two larger models
+bench/ai/matmul/run.sh                                                             # matrix products by shape
+```
+
+## 2026-12-21: baseline (main at 8b65d76)
+
+PyTorch 2.16 (its bundled MKL), JAX 0.12. Step times in ms, median of 3 runs.
+
+| Model | Dovy | PyTorch, 1 thread | PyTorch, 4 threads | Dovy / PyTorch 4 threads |
+|---|---|---|---|---|
+| Perceptron, step | 2.44 | 2.33 | 1.68 | 1.45x |
+| Perceptron, inference of 2048 | 9.30 | 7.38 | 3.65 | 2.5x |
+| Perceptron, inference of one | 0.080 | 0.032 | 0.024 | 3.3x |
+| Convolutional classifier, step | 8.39 | 8.63 | 3.37 | 2.5x |
+| Convolutional classifier, inference of 1024 | 97.5 | 95.2 | 33.7 | 2.9x |
+| Transformer, step | 26.2 | 15.1 | 9.93 | 2.6x |
+| Transformer, inference of 32 | 17.5 | 7.93 | 3.08 | 5.7x |
+| Transformer, inference of one | 1.34 | 0.48 | 0.48 | 2.8x |
+| Five convolutions, batch 8 of 3x128x128, step | 1467 | | 330 | 4.4x |
+| Two transformer blocks of width 512, batch 8 of 256, step | 532 | | 216 | 2.5x |
+
+Peak memory stays far below PyTorch's (43 to 234 MB against 782 to 797 MB
+on the three models). The time is the problem.
+
+**Where the time goes** (`perf record` on the two larger models): matrix
+products. Transformer blocks: `microRows` 32%, `micro` 14%, `gemmRows`
+6%, the fiber scheduler's `park_locked` 12%, copies of parts of the
+result 4%, `packB` 3%. Convolutions: `dot4x3` 26%, `micro` 14%,
+`gemmRows` 12%, copies 5%, reference counting 4.5%, page faults 4%.
+
+Matrix products alone, in billions of multiply-adds per second
+(`bench/ai/matmul`, best of many runs):
+
+| Shape (m x k x n) | Product | Dovy, 1 thread | PyTorch, 1 thread | Dovy, 4 threads | PyTorch, 4 threads |
+|---|---|---|---|---|---|
+| 2048x512x2048 | a@b | 35.8 | 68.2 | 115.9 | 236.3 |
+| 2048x512x2048 | a@b.t | 36.7 | 69.4 | 113.1 | 246.9 |
+| 1024x64x256 | a@b | 43.8 | 89.6 | 67.9 | 285.9 |
+| 1024x64x256 | a@b.t | 40.4 | 88.7 | 62.1 | 271.5 |
+| 1024x256x64 | a@b | 65.7 | 90.0 | 103.1 | 247.2 |
+| 1024x256x64 | a@b.t | 64.2 | 86.3 | 100.9 | 244.5 |
+| 128x784x256 | a@b | 53.6 | 94.7 | 85.0 | 204.8 |
+| 128x784x256 | a@b.t | 41.1 | 86.5 | 60.1 | 216.8 |
+| 128x256x128 | a@b | 59.1 | 91.6 | 64.6 | 200.1 |
+| 128x256x128 | a@b.t | 41.7 | 80.0 | 49.2 | 188.9 |
+| 2048x512x512 | a@b | 64.3 | 68.8 | 162.4 | 189.9 |
+| 2048x512x512 | a@b.t | 63.1 | 84.3 | 121.0 | 232.3 |
+| 256x256x256 | a@b | 73.2 | 90.6 | 104.2 | 264.1 |
+| 256x256x256 | a@b.t | 58.6 | 89.6 | 86.3 | 246.9 |
+| 64x64x64 | a@b | 33.3 | 58.6 | 20.8 | 61.0 |
+| 64x64x64 | a@b.t | 23.0 | 43.8 | 16.2 | 48.2 |
+| 4096x72x16 | a@b | 39.7 | 73.3 | 54.5 | 211.6 |
+| 4096x72x16 | a@b.t | 39.6 | 72.1 | 52.7 | 194.9 |
+| 512x512x512 | a@b | 63.1 | 86.6 | 107.2 | 255.3 |
+| 512x512x512 | a@b.t | 57.3 | 85.7 | 89.9 | 241.3 |
+| 1000x1000x1000 | a@b | 44.1 | 86.0 | 121.1 | 221.4 |
+| 1000x1000x1000 | a@b.t | 51.9 | 84.2 | 116.1 | 216.1 |
+
+PyTorch's products run at the processor's limit on one thread (about 88:
+two fused multiply-adds of 16 lanes per cycle) and scale 2.5 to 3.5 times
+on four. Dovy's reach 35 to 73 on one thread and scale 1.2 to 3 times.
+What costs, in order: (1) feeding the kernel (tiles of the result loaded
+and stored around every call, no prefetch, small `k` paying that per 64
+steps, a transposed `b` packed by gathers); (2) sharing a product out
+(each task copies its rows of the result out and back, tasks start
+late, carriers park); (3) everything that is not a product, on one
+thread.
+
+Plan: pointer forms of the `Simd` loads and stores and a prefetch, so
+kernels and tasks work on the result in place; a product rebuilt on them
+(packing both operands into aligned buffers, a wider kernel where the
+processor has 32 registers, the result written in place by every task);
+then the convolution, then the smaller operations.
+
+## 2026-12-21: LayerNorm and crossEntropy without temporaries
+
+`LayerNorm` made eight tensors in its forward pass and ten in its backward
+pass (mean, centered values, squares, variance, ...); `crossEntropy` built
+a one-hot tensor one element at a time. Now two kernels on 16 lanes, one
+pass per row each (`layerNormRows`, `layerNormBackRows` in `std/ml`), and
+the gradient of the loss written once.
+
+Transformer of the AI suite, one thread, old and new binaries run in turn:
+
+| | Before | After |
+|---|---|---|
+| Training step (ms) | 24.4 | 20.4 |
+| Inference of 32 (ms) | 16.9 | 15.1 |
+
+After it, `perf` on one thread: matrix products 60%, zero-filling results
+8.5%, exact GELU forward and backward 12%, attention's `merge` copy 4.6%,
+softmax 6%, LayerNorm 3.4% (was about 12%).
+
+## 2026-12-21: a parallel loop in the runtime
+
+Sharing work out as tasks costs about 10 to 18 µs per round of four
+(fibers made, the scheduler's lock, wake-ups), so only products of
+millions of multiply-adds were shared and smaller ones ran on one core.
+`dovy_rt_parallel(body, arg, count)` (spec 11.1) posts a loop that idle
+carriers take indices from while they spin: no fiber, no lock.
+
+Four parts of equal work, on the 4-core machine while another benchmark
+was running (so the figures are upper bounds):
+
+| Work per part | One thread | Four tasks | Parallel loop |
+|---|---|---|---|
+| 1.3 µs | 5.2 µs | 11.8 µs | 5.4 µs |
+| 13 µs | 53 µs | 31 µs | 18 µs |
+| 130 µs | 530 µs | 174 µs | 165 µs |
+| 1.3 ms | 5.3 ms | 2.3 ms | 1.44 ms |
+
+Nothing uses it yet: `body` works on raw addresses, so the tensor kernels
+move to it with the pointer forms of `Simd` loads and stores (in
+progress).
+
+## 2026-12-21: copies of transposed tensors with short runs
+
+`Tensor.gathered` (what `contiguous()` and `reshaped` run on a view that
+is not row-major) moved its odometer and called a memory copy once per
+run of the last axis. Attention's `merge`, `[batch, heads, positions,
+size / heads]` back to `[batch, positions, size]`, is runs of 16 numbers:
+20 ns each. The axis before the last is now a plain loop and runs of up
+to 64 elements are moved in vectors.
+
+`x.transposed(1, 2).contiguous()` on `[16, 4, 64, 16]` (the transformer's
+shape): 95 µs before, 23 µs after. It was 4.6% of the transformer's step.

@@ -41,16 +41,29 @@ extend BodyCk {
         if id == self.preludeAdt("Provider") or id == self.preludeAdt("CFunction") {
             return true
         }
-        if def.kind == AdtKind.Class {
-            return def.shared
-        }
-        // A value is copied, so it is safe when what it holds is.
         var subst: List<Bind> = []
         var i = 0
         while i < def.generics.count and i < args.count {
             subst.add(Bind(def.generics[i], args[i]))
             i += 1
         }
+        if def.kind == AdtKind.Class {
+            // A `shared class` that holds a type parameter in a field is
+            // safe to share only when the type given for it is (11.6).
+            if not def.shared {
+                return false
+            }
+            if def.trusted or args.count == 0 {
+                return true
+            }
+            for f in def.fields {
+                if not self.shareable(self.types.subst(f.ty, subst), now) {
+                    return false
+                }
+            }
+            return true
+        }
+        // A value is copied, so it is safe when what it holds is.
         for a in args {
             if not self.shareable(a, now) {
                 return false
@@ -69,6 +82,16 @@ extend BodyCk {
             }
         }
         return true
+    }
+
+    // The help for a value of `t` that is not safe to share: `plain`,
+    // unless `t` is a `shared class` given a type that is not.
+    internal fun shareHelp(t: Type, plain: String): String {
+        let id = self.types.adtOf(t)
+        if id >= 0 and program.adts[id].shared {
+            return "a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances"
+        }
+        return plain
     }
 
     // `async { ... }`: the block as a lambda, run as a `Task`.
@@ -99,7 +122,7 @@ extend BodyCk {
             for c in fx.places {
                 let l = body.locals[c]
                 if not trusted and not l.boxed and not self.shareable(l.ty, []) {
-                    self.error(start, "an `async` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", end, "make the class a `shared class`, or give the task a value with what it needs")
+                    self.error(start, "an `async` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", end, self.shareHelp(l.ty, "make the class a `shared class`, or give the task a value with what it needs"))
                 }
             }
             for c in fx.places {
@@ -161,7 +184,7 @@ extend BodyCk {
             if l.boxed {
                 self.error(at, "a `shared` function cannot capture the `var` `${l.name}`", help = "copy it to a `let`, or keep it in a `shared class`")
             } else {
-                self.error(at, "a `shared` function can capture only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", help = "make the class a `shared class`, or pass what it needs as a parameter")
+                self.error(at, "a `shared` function can capture only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", help = self.shareHelp(l.ty, "make the class a `shared class`, or pass what it needs as a parameter"))
             }
         }
     }
@@ -320,7 +343,7 @@ extend BodyCk {
                 if l.boxed {
                     self.error(start, "a `seq` block cannot capture the `var` `${l.name}`: its producer runs beside the consumer", end, "copy it into a `let` first: `let ${l.name}Now = ${l.name}`")
                 } else if not self.shareable(l.ty, []) {
-                    self.error(start, "a `seq` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", end, "make the class a `shared class`, or pass the block a value with what it needs")
+                    self.error(start, "a `seq` block can use only what is safe to share between fibers, and `${l.name}` is a `${self.show(l.ty)}`", end, self.shareHelp(l.ty, "make the class a `shared class`, or pass the block a value with what it needs"))
                 }
             }
         }

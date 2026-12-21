@@ -285,6 +285,9 @@ pub(crate) struct Cx {
     /// (chapter 30.2): by package and name until the function is declared,
     /// then by the function, which holds the name in value positions.
     pub view_types: HashMap<(usize, String), AdtId>,
+    /// Where the `@View` function that asked for a handle type writes its
+    /// name, by the handle type: its members take that place.
+    pub view_ats: HashMap<AdtId, TextRange>,
     pub func_views: HashMap<FuncId, AdtId>,
     /// Functions of generated declarations, with the position their code
     /// takes.
@@ -1701,6 +1704,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         builders: Vec::new(),
         soas: Vec::new(),
         view_types: HashMap::new(),
+        view_ats: HashMap::new(),
         func_views: HashMap::new(),
         synthetic: HashMap::new(),
         reflect: Default::default(),
@@ -1990,7 +1994,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         adt_members(&mut cx, adt);
         // The members of a generated type take the place of what asked
         // for it.
-        if let Some(&(_, _, at)) = cx.builders.iter().chain(&cx.soas).find(|b| b.0 == adt.id) {
+        let asked = cx.builders.iter().chain(&cx.soas).find(|b| b.0 == adt.id).map(|b| b.2);
+        if let Some(at) = asked.or_else(|| cx.view_ats.get(&adt.id).copied()) {
             for f in first..cx.hir.funcs.len() {
                 cx.synthetic.insert(FuncId(f as u32), at);
                 cx.hir.funcs[f].span.range = at;
@@ -2315,6 +2320,7 @@ fn builtin_result(cx: &mut Cx) {
         generics,
         impls: Vec::new(),
         shared: false,
+        trusted: false,
         open: false,
         parent: None,
         inherited: 0,
@@ -2522,6 +2528,7 @@ fn declare_view_type(cx: &mut Cx, file: usize, decl: &SyntaxNode, adts: &mut Vec
     // The name the code of an `expose { }` block makes the handle by.
     cx.insert_item(file, format!("__dovy_view_{name}"), Item::Adt(id));
     cx.view_types.insert((pkg, name), id);
+    cx.view_ats.insert(id, range);
     adts.push(AdtSyntax { id, file, node });
 }
 
@@ -2783,6 +2790,7 @@ fn push_adt(cx: &mut Cx, file: usize, decl: &SyntaxNode, kind: AdtKind, name: St
         generics,
         impls: Vec::new(),
         shared: shared && kind == AdtKind::Class,
+        trusted: shared && kind == AdtKind::Class && cx.pkgs.pkg_of(file) == cx.pkgs.prelude,
         open: false,
         parent: None,
         inherited: 0,

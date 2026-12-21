@@ -1204,7 +1204,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
     internal fun ancestor(ty: Type, owner: Int): Type? {
         var t = ty
         while true {
-            let adt = types.adtOf(t)
+            let adt = program.types.adtOf(t)
             if adt < 0 {
                 return null
             }
@@ -1394,7 +1394,8 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         }
         def.ret = t
         if t != ERROR and not self.shareable(t, []) {
-            errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not", "use a value type or a `shared class`")
+            let help = self.shareHelp(t, "use a value type or a `shared class`")
+            errorAt(at, "`${def.name}` is read from any fiber, so its type must be safe to share, and `${show(t)}` is not", help)
         }
     }
 
@@ -3307,7 +3308,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if k == TypeKind.Adt or k == TypeKind.App {
             // Every declared type gets `show` (chapter 2.14), unless it
             // writes one of another signature.
-            let adt = types.adtOf(t)
+            let adt = program.types.adtOf(t)
             let m = if adt >= 0 then ck.cx.member(adt, "show") else null
             if m != null and m.kind == MEMBER_METHOD {
                 let def = program.funcs[m.id]
@@ -4409,7 +4410,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         } else if op >= B_LT and op <= B_GE {
             ok = k == TypeKind.Int or k == TypeKind.Float or k == TypeKind.Char or k == TypeKind.Str
         } else {
-            let adt = types.adtOf(t)
+            let adt = program.types.adtOf(t)
             if adt >= 0 and program.adts[adt].kind == AdtKind.Class {
                 ok = true
             } else if adt >= 0 {
@@ -6092,7 +6093,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if name == "__tag" and (generated or ck.cx.inStd(file)) and exprs.count > 0 {
             let e = expr(exprs[0], INFER)
             let t = ty(e)
-            let adt = types.adtOf(t)
+            let adt = program.types.adtOf(t)
             if (adt < 0 or program.adts[adt].kind != AdtKind.Enum) and t.kind != TypeKind.Error and t.kind != TypeKind.Param {
                 error(start, "`__tag` takes an enum", end)
                 return errorExpr(start, end)
@@ -6105,7 +6106,7 @@ internal class BodyCk(internal ck: Checker, internal func: Int) {
         if name == "__address" and (inPrelude or ck.cx.inStd(file)) and exprs.count > 0 {
             let e = expr(exprs[0], INFER)
             let t = ty(e)
-            let adt = types.adtOf(t)
+            let adt = program.types.adtOf(t)
             if (adt < 0 or (program.adts[adt].kind != AdtKind.Class and adt != preludeAdt("List"))) and t.kind != TypeKind.Error and t.kind != TypeKind.Param {
                 error(start, "`__address` takes a class instance", end)
                 return errorExpr(start, end)

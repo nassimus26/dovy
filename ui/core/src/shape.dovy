@@ -9,14 +9,28 @@
 // characters resolved by their neighbours, runs reversed by level, paired
 // brackets mirrored); Arabic letters take their joining forms (isolated,
 // initial, medial, final) and ligatures (`rlig`, `liga`) from the font's
-// GSUB table; pairs are kerned in reading order. Text with no character
+// GSUB table; marks (vowels, shadda, Hebrew points) sit on their letter
+// by GPOS's anchors; pairs are kerned in reading order. Text with no character
 // from a right-to-left script or Arabic keeps the plain path: the glyph of
 // each character, kerned with the one before it in the same face.
 
 /// One glyph of a shaped line: its face in the font set, its glyph, the
-/// kerning before it and its advance (font units), and whether it draws
-/// anything.
-internal value Shaped(face: Int, glyph: Int, kern: Int, advance: Int, blank: Bool)
+/// kerning before it and its advance (font units), whether it draws
+/// anything, and how far a mark is moved from the pen (font units, y up)
+/// to sit on its letter; the first character it comes from and how many
+/// letters it stands for, and whether it is a mark on another glyph.
+internal value Shaped(
+    face: Int,
+    glyph: Int,
+    kern: Int,
+    advance: Int,
+    blank: Bool,
+    dx: Int = 0,
+    dy: Int = 0,
+    first: Int = 0,
+    count: Int = 1,
+    attached: Bool = false,
+)
 
 // The bidirectional classes the shaper tells apart (UAX #9, table 4).
 internal enum BidiClass { L, R, AL, EN, AN, NSM, WS, ON }
@@ -278,8 +292,9 @@ internal fun mirrored(c: Char): Char = match c {
 }
 
 // One cluster in reading order: a character, or an Arabic ligature of
-// several, with its glyph.
-internal value Cluster(first: Int, face: Int, glyph: Int)
+// several, with its glyph and how many letters it takes; a mark found
+// inside a ligature names the component it sits on.
+internal value Cluster(first: Int, face: Int, glyph: Int, count: Int, component: Int)
 
 /// The glyphs of one line of `text`, left to right.
 internal fun shape(text: String, weight: Weight): List<Shaped> {
@@ -293,7 +308,7 @@ internal fun shape(text: String, weight: Weight): List<Shaped> {
             let fi = fontSet.faceFor(ch, weight)
             let f = fontSet.face(fi)
             let g = f.glyphOf(ch)
-            out.add(Shaped(fi, g, if fi == prevFace then f.kerning(prev, g) else 0, f.advance(g), ch == ' '))
+            out.add(Shaped(fi, g, if fi == prevFace then f.kerning(prev, g) else 0, f.advance(g), ch == ' ', 0, 0, out.count))
             prevFace = fi
             prev = g
         }
@@ -321,44 +336,123 @@ internal fun shape(text: String, weight: Weight): List<Shaped> {
         let form = if joinsBefore and joinsAfter then "medi" else if joinsBefore then "fina" else if joinsAfter then "init" else "isol"
         glyphs[i] = fontSet.face(faces[i]).substitute(glyphs[i], form)
     }
-    // Ligatures, in reading order, within one face's Arabic letters.
+    // Ligatures, in reading order, within one face's Arabic letters. A
+    // ligature of letters looks past the marks between them (Arabic
+    // fonts' letter ligatures ignore marks), and those marks follow the
+    // ligature, each on its component; marks also form ligatures of
+    // their own (shadda with a vowel).
     var clusters: List<Cluster> = []
     var i = 0
     while i < n {
-        var taken = 1
-        var g = glyphs[i]
         if joiningOf(Int(cs[i])) != Joining.None {
             var end = i
             while end < n and faces[end] == faces[i] and joiningOf(Int(cs[end])) != Joining.None {
                 end += 1
             }
             let f = fontSet.face(faces[i])
-            let run = glyphs.slice(i, end)
+            var at: List<Int> = []
+            for k in i..<end {
+                if (bidiClassOf(Int(cs[k])) == BidiClass.NSM) == (bidiClassOf(Int(cs[i])) == BidiClass.NSM) {
+                    at.add(k)
+                } else if bidiClassOf(Int(cs[i])) == BidiClass.NSM {
+                    break
+                }
+            }
+            var run: List<Int> = []
+            for k in at {
+                run.add(glyphs[k])
+            }
             let lig = f.ligature(run, 0, "rlig") ?? f.ligature(run, 0, "liga")
-            if lig != null {
-                g = lig.0
-                taken = lig.1
+            if lig != null and lig.1 > 1 {
+                let last = at[lig.1 - 1]
+                clusters.add(Cluster(i, faces[i], lig.0, lig.1, -1))
+                var component = 0
+                for k in (i + 1)..<(last + 1) {
+                    if at.contains(k) {
+                        component += 1
+                    } else {
+                        clusters.add(Cluster(k, faces[k], glyphs[k], 1, component))
+                    }
+                }
+                i = last + 1
+                continue
             }
         }
-        clusters.add(Cluster(i, faces[i], g))
-        i += taken
+        clusters.add(Cluster(i, faces[i], glyphs[i], 1, -1))
+        i += 1
     }
-    // Kerning in reading order, then the clusters in visual order.
-    var kernBefore: List<Int> = []
-    for k in 0..<clusters.count {
+    // Marks (vowels, shadda, Hebrew points) attach to the mark before
+    // them through GPOS `mkmk`, or else to their letter or to the
+    // ligature component they follow through `mark`: the offset from the
+    // origin of what they attach to, and to which cluster.
+    let nc = clusters.count
+    var isMark: List<Bool> = []
+    for c in clusters {
+        isMark.add(bidiClassOf(Int(cs[c.first])) == BidiClass.NSM)
+    }
+    var target: List<Int> = []
+    var offX: List<Int> = []
+    var offY: List<Int> = []
+    for k in 0..<nc {
+        target.add(-1)
+        offX.add(0)
+        offY.add(0)
+        if not isMark[k] or k == 0 {
+            continue
+        }
         let c = clusters[k]
-        kernBefore.add(if k > 0 and clusters[k - 1].face == c.face then fontSet.face(c.face).kerning(clusters[k - 1].glyph, c.glyph) else 0)
+        let f = fontSet.face(c.face)
+        if isMark[k - 1] and clusters[k - 1].face == c.face {
+            let o = f.markOffset(clusters[k - 1].glyph, c.glyph, 0, true)
+            if o != null {
+                target[k] = k - 1
+                offX[k] = o.0
+                offY[k] = o.1
+                continue
+            }
+        }
+        var b = k - 1
+        while b > 0 and isMark[b] {
+            b -= 1
+        }
+        if isMark[b] or clusters[b].face != c.face {
+            continue
+        }
+        let o = f.markOffset(clusters[b].glyph, c.glyph, if c.component >= 0 then c.component else clusters[b].count - 1, false)
+        if o != null {
+            target[k] = b
+            offX[k] = o.0
+            offY[k] = o.1
+        }
+    }
+    // Kerning in reading order, between letters: an attached mark takes
+    // no kerning and no advance.
+    var kernBefore: List<Int> = []
+    var advances: List<Int> = []
+    for k in 0..<nc {
+        let c = clusters[k]
+        let f = fontSet.face(c.face)
+        kernBefore.add(if k > 0 and not isMark[k] and clusters[k - 1].face == c.face then f.kerning(clusters[k - 1].glyph, c.glyph) else 0)
+        advances.add(if target[k] >= 0 then 0 else f.advance(c.glyph))
     }
     var clusterLevels: List<Int> = []
     for c in clusters {
         clusterLevels.add(levels[c.first])
     }
     let order = visualOrder(clusterLevels)
+    // The kerning of each cluster in visual order, and its pen position
+    // (in ems, since faces differ in units).
+    var kerns: List<Int> = []
+    var pens: List<f64> = []
+    for k in 0..<nc {
+        kerns.add(0)
+        pens.add(0)
+    }
+    var pen = 0.0
     for v in 0..<order.count {
         let k = order[v]
-        let c = clusters[k]
         var kern = 0
-        if v > 0 {
+        if v > 0 and target[k] < 0 {
             let p = order[v - 1]
             if p == k - 1 {
                 kern = kernBefore[k]
@@ -366,8 +460,31 @@ internal fun shape(text: String, weight: Weight): List<Shaped> {
                 kern = kernBefore[p]
             }
         }
-        let f = fontSet.face(c.face)
-        out.add(Shaped(c.face, c.glyph, kern, f.advance(c.glyph), cs[c.first] == ' '))
+        let upem = f64(fontSet.face(clusters[k].face).unitsPerEm)
+        kerns[k] = kern
+        pen += f64(kern) / upem
+        pens[k] = pen
+        pen += f64(advances[k]) / upem
+    }
+    // Each attached mark moved from its pen to its anchor, in reading
+    // order so a mark on a mark finds the first already placed.
+    var dxs: List<Int> = []
+    var dys: List<Int> = []
+    for k in 0..<nc {
+        dxs.add(0)
+        dys.add(0)
+        let t = target[k]
+        if t < 0 {
+            continue
+        }
+        let upem = f64(fontSet.face(clusters[k].face).unitsPerEm)
+        let x = (pens[t] - pens[k]) * upem + f64(dxs[t] + offX[k])
+        dxs[k] = Int((x + 0.5).floor())
+        dys[k] = dys[t] + offY[k]
+    }
+    for k in order {
+        let c = clusters[k]
+        out.add(Shaped(c.face, c.glyph, kerns[k], advances[k], cs[c.first] == ' ', dxs[k], dys[k], c.first, c.count, target[k] >= 0))
     }
     return out
 }
@@ -385,4 +502,163 @@ internal fun joinsLeftward(cs: List<Char>, i: Int, step: Int): Bool {
     }
     let j = joiningOf(Int(cs[k]))
     return if step < 0 then j == Joining.Dual or j == Joining.Causing else j == Joining.Right or j == Joining.Dual or j == Joining.Causing
+}
+
+// The caret (30.9) in a line of mixed directions: where each caret index
+// is drawn, and the spans a selection covers.
+
+// The left and right edges (dp from the line's start) of each character
+// of `text` set at `size`: a ligature's width is shared by its letters in
+// their reading direction, and a mark has no width of its own, at the
+// edge of its letter where reading goes on.
+internal fun charEdges(text: String, size: f32, weight: Weight = Weight.Regular): List<(f32, f32)> {
+    let cs = text.chars().toList()
+    let n = cs.count
+    let levels = if needsShaping(cs) then bidiLevels(cs) else []
+    var edges: List<(f32, f32)> = []
+    var placed: List<Bool> = []
+    for _ in 0..<n {
+        edges.add((0, 0))
+        placed.add(false)
+    }
+    var pen: f64 = 0
+    for g in shape(text, weight) {
+        let em = f64(size) / f64(fontSet.face(g.face).unitsPerEm)
+        pen += f64(g.kern) * em
+        let w = f64(g.advance) * em
+        if not g.attached and g.first < n {
+            // The letters it stands for, marks between them skipped.
+            var letters: List<Int> = []
+            var k = g.first
+            while k < n and letters.count < g.count {
+                if letters.isEmpty or bidiClassOf(Int(cs[k])) != BidiClass.NSM {
+                    letters.add(k)
+                }
+                k += 1
+            }
+            let part = w / f64(letters.count)
+            let rtl = not levels.isEmpty and levels[g.first] % 2 == 1
+            for (j, c) in letters.indexed() {
+                let at = if rtl then pen + w - part * f64(j + 1) else pen + part * f64(j)
+                edges[c] = (f32(at), f32(at + part))
+                placed[c] = true
+            }
+        }
+        pen += w
+    }
+    // Marks and anything not drawn: at the edge of the character before
+    // them where reading goes on.
+    for i in 0..<n {
+        if placed[i] {
+            continue
+        }
+        if i == 0 {
+            edges[i] = (0, 0)
+        } else {
+            let (a, b) = edges[i - 1]
+            let rtl = not levels.isEmpty and levels[i - 1] % 2 == 1
+            let x = if rtl then a else b
+            edges[i] = (x, x)
+        }
+    }
+    return edges
+}
+
+// Where the caret at each index 0 to `n` of `text` is drawn (dp from the
+// line's start): at the edge of the character after it where that
+// character's reading starts, and at the end of the last one for the last
+// index.
+internal fun caretStops(text: String, size: f32, weight: Weight = Weight.Regular): List<f32> {
+    let cs = text.chars().toList()
+    let n = cs.count
+    if n == 0 {
+        return [0]
+    }
+    let edges = charEdges(text, size, weight)
+    let levels = if needsShaping(cs) then bidiLevels(cs) else []
+    var out: List<f32> = []
+    for i in 0..<n {
+        out.add(if isOdd(levels, i) then edges[i].1 else edges[i].0)
+    }
+    out.add(if isOdd(levels, n - 1) then edges[n - 1].0 else edges[n - 1].1)
+    return out
+}
+
+// Whether character `i` sits at an odd (right-to-left) level of `levels`,
+// none meaning a plain left-to-right line.
+internal fun isOdd(levels: List<Int>, i: Int): Bool = not levels.isEmpty and levels[i] % 2 == 1
+
+// The caret index of `text` drawn nearest to `x` dp from its start.
+internal fun caretNear(text: String, x: f32, size: f32): Int {
+    let stops = caretStops(text, size)
+    var best = 0
+    for i in 1..<stops.count {
+        if (stops[i] - x).abs() < (stops[best] - x).abs() {
+            best = i
+        }
+    }
+    return best
+}
+
+// The caret index next to `at` on screen, to the right (`dir` 1) or the
+// left (-1), on the nearest stop that differs; `at` itself at the line's
+// end. Among indices drawn at the same place, the one nearest `at` in
+// reading order.
+internal fun caretBeside(text: String, at: Int, dir: Int, size: f32): Int {
+    let stops = caretStops(text, size)
+    let here = stops[clamp(at, 0, stops.count - 1)]
+    var best = -1
+    for i in 0..<stops.count {
+        let d = (stops[i] - here) * f32(dir)
+        if d <= 0.01 {
+            continue
+        }
+        if best < 0 {
+            best = i
+            continue
+        }
+        let bd = (stops[best] - here) * f32(dir)
+        if d < bd - 0.01 or (d < bd + 0.01 and max(i - at, at - i) < max(best - at, at - best)) {
+            best = i
+        }
+    }
+    return if best < 0 then at else best
+}
+
+// The spans (left, right in dp) characters `lo` to `hi` of `text` cover on
+// screen, left to right, touching ones merged: one span in a line of one
+// direction, more when the selection crosses runs of both.
+internal fun selectionSpans(text: String, lo: Int, hi: Int, size: f32): List<(f32, f32)> {
+    let edges = charEdges(text, size)
+    var parts: List<(f32, f32)> = []
+    for i in max(0, lo)..<min(hi, edges.count) {
+        if edges[i].1 > edges[i].0 {
+            parts.add(edges[i])
+        }
+    }
+    parts.sortBy { p -> p.0 }
+    var out: List<(f32, f32)> = []
+    for p in parts {
+        if not out.isEmpty and p.0 <= out[out.count - 1].1 + 0.01 {
+            let last = out[out.count - 1]
+            out[out.count - 1] = (last.0, max(last.1, p.1))
+        } else {
+            out.add(p)
+        }
+    }
+    return out
+}
+
+// Whether `text` reads right to left: its first strong letter is.
+internal fun readsRightToLeft(text: String): Bool {
+    for c in text.chars() {
+        let k = bidiClassOf(Int(c))
+        if k == BidiClass.L {
+            return false
+        }
+        if k == BidiClass.R or k == BidiClass.AL {
+            return true
+        }
+    }
+    return false
 }

@@ -46,6 +46,11 @@ pub class AdtDef(pub var name: String, pub kind: AdtKind, pub generics: List<Int
     // The superclass's fields first, then the header's, then the body's.
     pub var fields: List<FieldDef> = []
     pub var variants: List<VariantDef> = []
+    // A `shared class` of the prelude, safe to share whatever it is
+    // given: its own code keeps a plain value to the fiber that gave it,
+    // as a context key does. Any other generic `shared class` is safe to
+    // share only when its fields are, with the types it is given.
+    pub var trusted: Bool = false
     // An `open class`, which other classes may extend.
     pub var open: Bool = false
     // The superclass, with the type's own parameters in its arguments.

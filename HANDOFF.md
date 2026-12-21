@@ -1502,8 +1502,95 @@ that compares their dumps.
    drew it; `AppWindow.runFor(d)` runs the paced loop for a while. The
    runtime has no wait on a file descriptor, so input is still polled
    (4 ms steps).
-   Next in the peer's order: rest of the renderer (GPU needs hardware),
-   shells, then the WebAssembly side of the web row.
+   Heap crash of parallel ui/core tests (1 run in 12), fixed 20 Dec: the
+   prelude's `ContextKey` kept plain values (`currentWindow`'s `Window`)
+   in one shared map, whose buffer then had plain counts; one fiber's
+   cycle collector walked it while other threads changed it, and a
+   removed entry (the map keeps it until a later rebuild by any fiber)
+   was let go on another thread. Values now sit in a one-field
+   `ContextCell` cleared on the setting fiber (a constructor parameter
+   is a field: a two-field cell held the value twice and still raced).
+   Regression: conformance `run/context_plain_values.dovy` (fails 10/10
+   on the old prelude). The checker now refuses the hole in general: a
+   generic `shared class` given a non-shareable type is not shareable
+   (`errors/shared_generic.dovy`, both compilers; prelude shared classes
+   are `trusted`). Also: the LLVM backend's pool-slot asm is
+   `sideeffect`. Debugging tools that worked: a load loop (two copies at
+   once) to raise the rate, gdb `-batch` loops, and a temporary pool
+   marker (write 0xDEADF00D at free, check at free and in the
+   collector's `children`) that named the freed block.
+   21 Dec: the main-branch failures fixed. selfhost_lower
+   Badge.fromHandle: a view handle type's members now take the place of
+   the @View function's name in both compilers (Rust `view_ats` beside
+   builders/soas in collect.rs; dovyc `viewAts`/`viewEnds` read by
+   `askedAt` in collected.dovy). DAP fiber count: not a compiler
+   difference: a carrier with nothing else to run waits (cond_wait in
+   `park_locked`) on the parked fiber's own stack, so that fiber has
+   `off_cpu = false` and lldb shows it as the carrier's thread, not
+   `fiber N`; selfhost_unit and debugger.rs now count `waitFor` frames on
+   every thread. Shells (5.5 desktop row 30% -> 42%): `ContextMenu`
+   (ui/core contextmenu.dovy; `InputEvent.ContextMenu`, Key.ContextMenu,
+   F6-F12, Shift+F10), drops (`Modifier.onDrop`, `Dropped`,
+   `InputEvent.DragOver/DragLeave/Drop`, `Window.takesDropAt`;
+   dragdrop.dovy), file dialogs (`Window.fileDialogs: any FileDialogs`,
+   `chooseFile/Files/Folder/SaveFile`, `FileChoice`,
+   `ScriptedFileDialogs`; files.dovy). X11: button 3, XDND 5 in
+   shell-linux/src/dnd.dovy (non-blocking; `DragSource` in driver.dovy
+   plays a file manager from a second connection), portal FileChooser in
+   shell-linux/src/files.dovy (test: dbus-daemon + python3.12 Gio fake
+   portal; plain python3 here has no working gi). Wayland: BTN_RIGHT
+   only; wl_data_device drops not yet. Windows: WM_RBUTTONUP, VK_APPS,
+   WM_DROPFILES (shell32), GetOpenFileNameW/GetSaveFileNameW (comdlg32),
+   SHBrowseForFolderW (+ole32 CoTaskMemFree); `Driver.rightClick`,
+   `Driver.dropFiles` (posts a DROPFILES block); a new test builds with
+   `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx`
+   and `dovy test --target windows-x64-gnu --no-run`, but Wine still
+   aborts on any exe here. Gotchas: `@Foreign("Sym")` aliases of a
+   symbol already declared fail codegen (DuplicateDefinition); members
+   in `extend Window` are not visible from other packages, so shell-facing
+   API goes in window.dovy. Web: `contextmenu`, drag events (file names
+   only), F-keys; the Chromium test right-clicks and finds the menu.
+   Windows UI Automation (21 Dec, ui/shell-windows/src/uia.dovy): COM
+   objects built by hand (64-byte block: 6 vtable pointers, id at 48,
+   refcount at 56) for IRawElementProviderSimple/Fragment/FragmentRoot,
+   Invoke/Toggle/Value; `UiaTree` (shared class) copies the ui tree only
+   once a client asked (WM_GETOBJECT with UiaRootObjectId); the pump
+   syncs it and raises focus events. MinGW has no
+   libuiautomationcore.a, so UiaReturnRawElementProvider etc. come from
+   LoadLibraryW + GetProcAddress (a Ptr becomes a fn by writing it to a
+   slot and reading it back as the @Convention(C) type). Its test walks
+   the tree through the vtables and presses the button by Invoke; built
+   and linked, never run (Wine aborts here). Shells row 50%.
+   Arabic marks and RTL caret (21 Dec, ui/core shape.dovy, ttf.dovy
+   `markOffset`, editing.dovy `sideways`): GPOS types 4/5/6 from the
+   `mark`/`mkmk` features; `Shaped` carries dx/dy (font units, y up),
+   first/count/attached; letter ligatures match over letters only (the
+   fonts' IgnoreMarks), marks inside follow with their component.
+   `charEdges`/`caretStops`/`caretNear`/`caretBeside`/`selectionSpans`
+   drive the caret, clicks and selection; arrows move visually when the
+   line needs shaping, plain LTR keeps the old logical path. The test
+   font subset was re-cut with marks and GPOS (pyftsubset from the
+   system DejaVuSans.ttf). DejaVu's marks are drawn pre-raised, so
+   anchor offsets are small; test positions by pixels, not sign of dy.
+   Not done: right-aligning RTL text in fields, Indic reordering.
+   Live reload and previews (21 Dec): ui/core reload.dovy
+   (`Window.saveState`/`restoreState`, `keepForReload` after each frame
+   reads/writes the file in `DOVY_UI_STATE`; keys are
+   `scopeIdentity:slotIndex` or `:k<key>`; only Int/i64/i32/f64/f32/Bool/
+   String states, through closures set in `state<T>()` because `T.name`
+   and reflective calls don't work inside a generic class's methods).
+   `dovy run --watch` sets DOVY_UI_STATE to `<exe stem>.ui-state` beside
+   the build (watchrun.rs and compiler/src/run.dovy, emptied on round 1).
+   `dovy test --previews DIR` (Rust CLI only; dovyc has no such flag yet)
+   adds a generated `<previews>` test calling `ui.writePreviews(DIR)`
+   (no import inside package ui) and runs only it; test
+   crates/dovy_cli/tests/ui_previews.rs; ui/examples/tasks has two
+   @Preview functions. VS Code: editors/vscode/src/previews.ts, command
+   `dovy.showPreviews` (webview, redraw on save; tsc and esbuild pass,
+   the in-VS Code test was not extended since VS Code can't be fetched
+   here). Not done: reloading changed functions in place (the spec's
+   machine-code reuse), IntelliJ previews, inspector tree in the IDEs.
+   Next: Wayland drops (optional), IntelliJ previews.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
@@ -2350,6 +2437,29 @@ that compares their dumps.
    gives PyTorch's losses to 6 digits for 20 steps and its final 0.873,
    and over seeds both span about 0.80 to 0.87 (PyTorch's seed 1 is a
    lucky draw).
+   20-21 Dec, the port's priority gaps (peer order: G31, G20, G21, then the
+   14.10 layer families, then the portable parts of 27.7). G31 done:
+   autodiff of batched and broadcast `@` (`matmulAdjointLeft/Right` in
+   `std/tensor`, `run/autodiff_batched_matmul`); exact GELU on vector lanes.
+   G20 done (training-memory row 97%): `Conv2d` keeps its input, not the
+   unfolded columns, and unfolds parts of the batch on every core within
+   `unfoldLimit` (`run/ml_conv_chunks`); `bench/ai/memory` measures peak
+   memory against PyTorch (conv net 889 MB vs 935; two transformer blocks
+   392 MB vs 1058). G21 (matrix products on every core), first part done:
+   NC blocking in `gemmRows` (KC 256, MC 96, NCP 32 panels), and tasks
+   write their parts into the result through `__bufferHold` + `memcpy`
+   (`owned`, `writeRun`, `startProduct`; decision of 21 Dec;
+   `run/tensor_shared_parts`): 2048x512x2048 at 200 GMAC/s on 4 cores vs
+   130 (PyTorch 238). Left for G21: one thread runs at ~50 GMAC/s against
+   PyTorch's 86. The 6x32 kernel alone reaches ~80 on data in cache (C
+   with the same loop: 90), so the loss is in feeding it: `c` tiles
+   loaded from memory at every call (there is no prefetch intrinsic: a
+   `List.__prefetch` in both compilers would be the fix), and a power-of-
+   two row stride of `c`. Also serial: `Tensor.accumulate`, LayerNorm and
+   the copies in `Conv2d`'s parts (`writeRun` is private to `std/tensor`).
+   Measure on a quiet machine only: the suites double every time.
+   Tools: `bench/ai/memory/run.py`; one product: a scratch program timing
+   `x @ w.t`, `g.t @ x`, `g @ w` at 2048x512x2048.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;
    branch `claude/friendly-wozniak-5xw0d6`; roadmap Phase 7 row, 30%).
    Done, in both compilers: `[lib] type = "java"` and `[lib.java]` (group,
@@ -2547,6 +2657,31 @@ that compares their dumps.
    function) builds the field-by-field comparer (`__recurse`) as a
    closure the subject carries; subjects made by checks compare by text.
    `softly` uses a `ContextKey`. Test `run/assert_that`.
+   Your own annotations (13.9, Phase 7 row, 30% on 21 Dec), both compilers:
+   the reflection of 13.5 left undone (`T.methods`, `T.constructor`,
+   `T.traits`, `T.supertype`, `x.set`, `x.call`; Rust `Meta::{Trait,
+   Method, Param}` in `check/reflect.rs`, dovyc `META_TRAIT/METHOD/PARAM`
+   in `check/reflect.dovy`). `apply(target: TypeDecl)` is `Act::Check` in
+   `wrap.rs` (`isCheck` in `wrap.dovy`): the block becomes a reflective
+   template `__dovy_check{n}<target>`, expanded per type by a generated
+   `__dovy_checked{n}_{adt}`; inside it `if`/`for` go comptime
+   (`in_check`), parameters read the use's argument thunks (`check_args`),
+   and `error`/`warning` report at the declaration (`decl_diagnostic`).
+   `quote { }` is the syntax kind QUOTE_EXPR (tokens kept verbatim); the
+   template engine is `crates/dovy_hir/src/quote.rs` /
+   `compiler/src/hir/quote.dovy`, run from `generate` before each check:
+   it evaluates the block's `let`s and `target.addMethod/addStaticMethod`
+   calls syntactically from the declaration as written, splices, parses
+   the result and calls `add_member`/`addMember`; those statements are
+   blanked out of the check template (`without_generation`). Generated
+   members are recorded in `hir.quoted`/`program.quoted` for
+   `dovy expand FILE` (`expansion` in lib.rs / quote.dovy; compared in
+   `selfhost_test`). Tests: `run/reflect_members`, `run/annotation_checks`,
+   `run/quote_methods`, `errors/reflection_members`,
+   `errors/annotation_checks`, `errors/quote_errors`. Next in the row:
+   `addNestedType` (nested types in a generated `extend` are not compiled
+   yet), `DeclVisitor`, `emitResource`, `finish`/`after`, the assert
+   helpers, generated code in the language servers, `@Builder` on the API.
 
 ## Deploying dovy.cc
 

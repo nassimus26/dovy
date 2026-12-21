@@ -6,7 +6,7 @@
 // `dovy test --target windows-x64-gnu`.
 
 @When(os = "windows")
-import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View, PointerKind}
+import ui.{Screen, Column, Button, TextField, Switch, Text, byText, byLabel, byRole, state, View, PointerKind, ContextMenu, MenuItem, Modifier, Dp, Role}
 
 @When(os = "windows")
 class Clicks(pub var n: Int = 0) {}
@@ -156,5 +156,142 @@ test "the window reports the mouse and Windows' text size as device facts" {
     assert(d.hover)
     assert(d.width == 400 and d.height == 300)
     assert(textScaleOf() == 1)
+    app.close()
+}
+
+@When(os = "windows")
+class Got(pub var text: String = "") {}
+
+@When(os = "windows")
+@View
+fun Desk(log: Clicks, drops: Got) {
+    Column {
+        ContextMenu(menu = {
+            MenuItem("Rename") { log.n += 1 }
+            MenuItem("Delete") { log.n += 10 }
+        }) {
+            Button("report.txt") {}
+        }
+        let take = Modifier.onDrop { d -> drops.text = d.files.join(",") }
+        Column(modifier = Modifier.width(Dp(300)) + Modifier.height(Dp(120)) + Modifier.label("Inbox") + take) {
+            Text("Drop files here")
+        }
+    }
+}
+
+@Serial
+@When(os = "windows")
+test "a secondary click opens the context menu, and files dropped from Explorer reach their target" {
+    let log = Clicks()
+    let drops = Got()
+    let app = openWindow("desk", 400, 300, scale = 1) { Desk(log, drops) }?
+    until(app) { app.presented > 0 }
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let b = screen.find(byText("report.txt")).first()?.bounds ?? fail("no button")
+    d.rightClick(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { screen.find(byRole(Role.MenuItem)).all().count == 2 })
+    let item = screen.find(byLabel("Delete")).first()?.bounds ?? fail("no item")
+    d.click(Int((item.x + item.w / 2).floor()), Int((item.y + item.h / 2).floor()))
+    assert(until(app) { log.n == 10 })
+    let inbox = screen.find(byLabel("Inbox")).first()?.bounds ?? fail("no inbox")
+    d.dropFiles(["C:\\notes\\a.txt", "C:\\notes\\café.png"], Int(inbox.x + 20), Int(inbox.y + 20))
+    assert(until(app) { drops.text == "C:\\notes\\a.txt,C:\\notes\\café.png" })
+    // Dropped where nothing takes files: nothing happens.
+    d.dropFiles(["C:\\lost.txt"], Int(b.x + 2), Int(b.y + 2))
+    for _ in 0..<20 {
+        app.pump()
+    }
+    assert(drops.text == "C:\\notes\\a.txt,C:\\notes\\café.png")
+    app.close()
+}
+
+// Calls through an element's table of functions, as UI Automation does:
+// the function at `slot` of the interface `p` points to.
+@When(os = "windows")
+fun method(p: Ptr<u8>, slot: Int): Ptr<u8> = unsafe { p.cast<Ptr<u8>>().read().offset(slot * 8) }
+
+@When(os = "windows")
+fun asOut(f: Ptr<u8>): IntOutFn = unsafe { f.cast<IntOutFn>().read() }
+
+@When(os = "windows")
+fun asQuery(f: Ptr<u8>): QueryFn = unsafe { f.cast<QueryFn>().read() }
+
+@When(os = "windows")
+fun asVoid(f: Ptr<u8>): VoidFn = unsafe { f.cast<VoidFn>().read() }
+
+// The name of the element behind the fragment `frag`, read with
+// `GetPropertyValue` through its simple interface.
+@When(os = "windows")
+fun nameOf(frag: Ptr<u8>): String {
+    unsafe {
+        let simple = frag.offset(-AT_FRAGMENT)
+        let v = calloc(1, 24) ?? fail("out of memory")
+        let get = asOut(method(simple, 4))
+        get(simple, PROP_NAME, v)
+        var name = ""
+        if v.cast<u16>().read() == VT_BSTR {
+            let s = v.offset(8).cast<Ptr<u16>>().read()
+            var n = 0
+            while s.offset(n).read() != 0 {
+                n += 1
+            }
+            name = fromUtf16(s, n)
+        }
+        free(v)
+        return name
+    }
+}
+
+@Serial
+@When(os = "windows")
+test "a screen reader walks the window through UI Automation and presses the button" {
+    let shown = Clicks()
+    let app = openWindow("uia", 400, 300, scale = 1) { Counter(shown) }?
+    until(app) { app.presented > 0 }
+    // As when a reader asks for the root: the tree is copied from then on.
+    uiaTree.note()
+    app.pump()
+    let root = uiaTree.objectOf(uiaTree.rootId())
+    unsafe {
+        let out = calloc(1, 8) ?? fail("out of memory")
+        // From the root's fragment, depth first, to the button.
+        let frag = root.offset(AT_FRAGMENT)
+        let navigate = asOut(method(frag, 3))
+        var found: Ptr<u8>? = null
+        var stack = [frag]
+        while not stack.isEmpty and found == null {
+            let at = stack.removeLast() ?? fail("unreachable")
+            if nameOf(at) == "Clicked 0" {
+                found = at
+                break
+            }
+            navigate(at, 3, out)
+            var child = out.cast<Ptr<u8>?>().read()
+            while child != null {
+                let c = child ?? fail("unreachable")
+                stack.add(c)
+                navigate(c, 1, out)
+                child = out.cast<Ptr<u8>?>().read()
+            }
+        }
+        let button = found ?? fail("no button in the tree")
+        // Its Invoke interface, asked by GUID as a client does.
+        let iid = calloc(1, 16) ?? fail("out of memory")
+        putU32(iid, 0, 0x54fcb24b)
+        putU16(iid, 4, 0xe18e)
+        putU16(iid, 6, 0x47a2)
+        for (i, b) in [0xb4, 0xd3, 0xec, 0xcb, 0xe7, 0x75, 0x99, 0xa2].indexed() {
+            iid.offset(8 + i).write(u8(b))
+        }
+        let q = asQuery(method(button, 0))
+        assert(q(button, iid, out) == S_OK)
+        let inv = out.cast<Ptr<u8>>().read()
+        let press = asVoid(method(inv, 3))
+        assert(press(inv) == S_OK)
+        free(iid)
+        free(out)
+    }
+    assert(until(app) { shown.n == 1 })
     app.close()
 }

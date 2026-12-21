@@ -6,7 +6,7 @@
 // `node` and `playwright` are there), driven like a person and like a
 // screen reader.
 
-import ui.{Column, Button, TextField, Switch, Text, state, View, Window, Screen, byText}
+import ui.{Column, Button, TextField, Switch, Text, state, View, Window, Screen, byText, ContextMenu, MenuItem}
 import os
 import json
 
@@ -21,7 +21,9 @@ fun Counter() {
         }
         TextField(name, label = "Name")
         Switch(on, label = "Lights")
-        Text("ready")
+        ContextMenu(menu = { MenuItem("Copy ready") {} }) {
+            Text("ready")
+        }
     }
 }
 
@@ -136,6 +138,11 @@ const { chromium } = require('playwright');
     await page.waitForFunction(() => [...document.querySelectorAll('.dovy-dom input')].some(e => e.getAttribute('aria-valuetext') === 'ada'), null, { timeout: 5000 });
     out.typed = true;
     out.found = await page.evaluate(() => window.find('ready'));
+    // A secondary click opens the toolkit's context menu, not the browser's.
+    const box = await page.getByText('ready', { exact: true }).boundingBox();
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
+    await page.getByRole('menuitem', { name: 'Copy ready' }).waitFor({ timeout: 5000 });
+    out.menu = await page.getByRole('menuitem').count();
   } catch (e) {
     out.error = String(e);
   }
@@ -185,6 +192,7 @@ test "in Chromium the page shows the program, takes a person's input and a scree
     assert(out.get("size") == json.JsonValue.Str("400x300"))
     assert(out.get("typed") == json.JsonValue.Bool(true))
     assert(out.get("found") == json.JsonValue.Bool(true))
+    assert(out.get("menu") == json.JsonValue.Integer(1))
     assert(host.tabs == 1)
     assert(host.lastDevice == "400x300 mouse")
     // The canvas holds exactly the pixels of a frame the program drew.

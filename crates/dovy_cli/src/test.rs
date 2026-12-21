@@ -96,6 +96,10 @@ pub struct TestArgs {
     /// Run the `bench` blocks instead of the tests: `dovy bench`.
     #[arg(skip)]
     pub bench: bool,
+    /// Draw every `@Preview` of the project as a PNG file in this folder,
+    /// and run no test (chapter 30.8: the IDE plugins show them).
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["watch", "doc", "coverage"])]
+    pub previews: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -138,6 +142,7 @@ pub fn bench(args: &BenchArgs, offline: bool) -> Result<ExitCode, Failure> {
         update_goldens: false,
         watch: false,
         bench: true,
+        previews: None,
     };
     run_in(&t, offline, None)
 }
@@ -374,6 +379,41 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
         test_files.push(true);
     }
 
+    // `--previews`: one generated test that draws every `@Preview`.
+    let mut previews_file = None;
+    if let Some(dir) = &args.previews {
+        let marked = unit.files[..written].iter().any(|f| f.path.starts_with(&root) && f.text.contains("@Preview"));
+        if !marked {
+            return Err("no function of the project is marked `@Preview`".to_string().into());
+        }
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        // The project's own package: a generated test belongs to it.
+        let package = unit.files[..written]
+            .iter()
+            .find(|f| f.path.starts_with(&root) && !f.generated)
+            .map(|f| f.package.clone())
+            .unwrap_or_default();
+        // In the `ui` package itself, its own functions need no import.
+        let own = package == "ui" || unit.name == "ui";
+        let call = if own { "writePreviews" } else { "ui.writePreviews" };
+        let import = if own { "" } else { "import ui\n\n" };
+        let quoted = dir.display().to_string().replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$");
+        unit.files.push(project::File {
+            display: "<previews>".into(),
+            path: root.join("<previews>"),
+            text: format!("{import}test \"dovy previews\" {{\n    for path in {call}(\"{quoted}\") {{\n        print(path)\n    }}\n}}\n"),
+            package,
+            generated: true,
+            script: false,
+        });
+        if !unit.file_scope.is_empty() {
+            unit.file_scope.push(0);
+        }
+        test_files.push(true);
+        previews_file = Some(unit.files.len() - 1);
+    }
+
     // The program alone: test code must not be needed to compile it.
     let mut program = unit.clone();
     let keep: Vec<usize> = (0..unit.files.len()).filter(|i| !test_files[*i]).collect();
@@ -395,6 +435,9 @@ fn run_in(args: &TestArgs, offline: bool, dir: Option<&Path>) -> Result<ExitCode
     let mut selected = select(&tests, &unit, args, changed.as_ref().map(|c| c.affected.as_slice()));
     if args.doc {
         selected.retain(|k| tests[*k].file >= written);
+    }
+    if let Some(file) = previews_file {
+        selected = (0..tests.len()).filter(|k| tests[*k].file == file).collect();
     }
     let ignored: Vec<usize> =
         selected.iter().copied().filter(|k| tests[*k].ignore.is_some() && !exact(args, &tests[*k])).collect();

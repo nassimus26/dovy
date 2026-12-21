@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Live reload (30.8): the state of a window kept across a rebuild of the
+// program. Each `state(...)` of a plain value (a number, a `Bool`, a
+// `String`) is saved under its identity, the path of call sites and keys
+// that 30.2 gives it, so adding a line or a component above it does not
+// move it. The program built again takes the saved values back: at once
+// for the components already shown, and when one appears for the others.
+// A state whose type changed starts again, and is named in
+// `Window.resetOnReload` and on standard error. `dovy run --watch` names a
+// file in `DOVY_UI_STATE`; a window then saves to it after each change and
+// reads it when it starts.
+
+import fs
+import os
+
+extend Window {
+    /// The window's state as text, one line per state of a plain value:
+    /// its identity, its type, its value as JSON and the component's name.
+    pub fun saveState(): String {
+        let out = StringBuilder()
+        for s in scopes {
+            if s == null {
+                continue
+            }
+            let sc = s
+            if not sc.alive {
+                continue
+            }
+            for (i, slot) in sc.slots.indexed() {
+                let saved = slot.reloadText()
+                if saved != null {
+                    out.append("${sc.identity}:$i\t${saved.0}\t${saved.1}\t${sc.name}\n")
+                }
+            }
+            for (k, slot) in sc.keyed {
+                let saved = slot.reloadText()
+                if saved != null {
+                    out.append("${sc.identity}:k$k\t${saved.0}\t${saved.1}\t${sc.name}\n")
+                }
+            }
+        }
+        return out.build()
+    }
+
+    /// Takes back the state `saveState` gave: the components shown now
+    /// take their values at once, the others when they appear.
+    pub fun restoreState(text: String) {
+        reloaded = [:]
+        for line in text.split("\n") {
+            let parts = line.split("\t")
+            if parts.count < 4 {
+                continue
+            }
+            reloaded[parts[0]] = (parts[1], parts[2], parts[3])
+        }
+        for s in scopes {
+            if s == null {
+                continue
+            }
+            let sc = s
+            if not sc.alive {
+                continue
+            }
+            for (i, slot) in sc.slots.indexed() {
+                self.reloadSlot("${sc.identity}:$i", slot, sc.name)
+            }
+            for (k, slot) in sc.keyed {
+                self.reloadSlot("${sc.identity}:k$k", slot, sc.name)
+            }
+        }
+    }
+
+    // A slot made at `at` takes the value saved for it, if any.
+    internal fun reloadNew(at: SlotAddr, slot: any Slot) {
+        if reloaded.isEmpty {
+            return
+        }
+        let sc = scopeAt(at.scope)
+        let key = if at.index >= 0 then "${sc.identity}:${at.index}" else "${sc.identity}:k${at.key}"
+        self.reloadSlot(key, slot, sc.name)
+    }
+
+    internal fun reloadSlot(key: String, slot: any Slot, component: String) {
+        let saved = reloaded[key]
+        if saved == null {
+            return
+        }
+        let (type, text, _) = saved
+        reloaded.remove(key)
+        if not slot.reloadFrom(type, text) {
+            let now = slot.reloadType()
+            let note = "a state of `$component` held `$type` and now holds `$now`, so it starts again"
+            resetOnReload.add(note)
+            printError("live reload: $note")
+        }
+    }
+
+    // After a frame: the first one takes the state saved in the file
+    // `DOVY_UI_STATE` names, and later ones save to it after a change.
+    internal fun keepForReload() {
+        if not reloadChecked {
+            reloadChecked = true
+            reloadPath = os.env("DOVY_UI_STATE")
+            let path = reloadPath ?? ""
+            if path != "" and fs.exists(path) {
+                let text = fs.readText(path).ok() ?? ""
+                if not text.isEmpty {
+                    restoreState(text)
+                }
+            }
+            reloadWrites = tracker.writes
+            return
+        }
+        let path = reloadPath ?? ""
+        if path == "" or tracker.writes == reloadWrites {
+            return
+        }
+        reloadWrites = tracker.writes
+        let _ = fs.writeText(path, saveState())
+    }
+}

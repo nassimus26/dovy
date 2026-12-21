@@ -73,6 +73,7 @@ internal enum ModItem {
     FocusOrder(n: Int)
     Autofocus
     OnLayout(f: (Rect) -> Unit)
+    OnDrop(f: (Dropped) -> Unit)
     Span(columns: Int, rows: Int)
     GridAt(row: Int, column: Int)
     Corner(r: f32)
@@ -138,6 +139,10 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
     /// Called after layout with the element's box; state changed here lays
     /// the window out again before anything is drawn (30.10).
     pub static fun onLayout(f: (Rect) -> Unit): Modifier = Modifier([ModItem.OnLayout(f)])
+    /// Takes what a person drags here from another application (30.1):
+    /// files or text, given to `f` when dropped. While a drag is over the
+    /// element it is outlined.
+    pub static fun onDrop(f: (Dropped) -> Unit): Modifier = Modifier([ModItem.OnDrop(f)])
     /// The tracks a child of a `Grid` covers.
     @ChildOf("Grid")
     pub static fun span(columns: Int = 1, rows: Int = 1): Modifier =
@@ -213,6 +218,19 @@ internal fun layoutCallback(m: Modifier): ((Rect) -> Unit)? {
     return f
 }
 
+internal fun dropCallback(m: Modifier): ((Dropped) -> Unit)? {
+    var f: ((Dropped) -> Unit)? = null
+    for it in m.items {
+        match it {
+            OnDrop(g) -> {
+                f = g
+            }
+            else      -> {}
+        }
+    }
+    return f
+}
+
 internal fun resolveMods(m: Modifier): Mods {
     var r = Mods()
     for it in m.items {
@@ -263,6 +281,7 @@ internal fun resolveMods(m: Modifier): Mods {
                 r.autofocus = true
             }
             OnLayout(_)          -> {}
+            OnDrop(_)            -> {}
             Span(c, rows)        -> {
                 r.spanC = c
                 r.spanR = rows

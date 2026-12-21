@@ -245,6 +245,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // (30.2): by package and name until the function is declared, then by
     // the function, which holds the name in value positions.
     internal var viewTypes: Map<String, Int> = [:]
+    // Where the `@View` function that asked for a handle type writes its
+    // name, start and end, by the handle type.
+    internal var viewAts: Map<Int, Int> = [:]
+    internal var viewEnds: Map<Int, Int> = [:]
     internal var funcViews: Map<Int, Int> = [:]
     // The types declared `pub(read)`.
     internal var readOnly: List<Int> = []
@@ -768,7 +772,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let generics = typeParams(file, tree, decl)
         let modifiers = tree.child(decl, Kind.MODIFIERS)
         let shared = modifiers >= 0 and tree.token(modifiers, Kind.SHARED_KW) >= 0
-        program.adts.add(AdtDef(name, kind, generics, shared and kind == AdtKind.Class))
+        let def = AdtDef(name, kind, generics, shared and kind == AdtKind.Class)
+        def.trusted = def.shared and isPrelude(file)
+        program.adts.add(def)
         members.add([:])
         if visOf(tree, decl) == Vis.PubRead {
             readOnly.add(id)
@@ -1095,6 +1101,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 // The name the code of an `expose { }` block makes the handle by.
                 names.items["__dovy_view_$name"] = Item(ADT, id)
                 viewTypes["${pkgs.pkgOf(file)} $name"] = id
+                viewAts[id] = tree.starts[at]
+                viewEnds[id] = tree.ends[at]
                 program.generated.add(written)
                 return
             }

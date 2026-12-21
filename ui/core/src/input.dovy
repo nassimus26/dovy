@@ -18,6 +18,15 @@ pub enum InputEvent {
     /// committed by `TextInput`; empty when it is cancelled.
     Compose(text: String)
     Resize(width: f32, height: f32)
+    /// A request for the context menu at (x, y): a secondary click, or a
+    /// long press under touch.
+    ContextMenu(x: f32, y: f32)
+    /// A drag from another application is over (x, y).
+    DragOver(x: f32, y: f32)
+    /// The drag left the window, or was cancelled.
+    DragLeave
+    /// What the drag carried was dropped at (x, y).
+    Drop(x: f32, y: f32, dropped: Dropped)
 }
 
 extend Window {
@@ -92,6 +101,12 @@ extend Window {
                 }
             }
             KeyDown(key, mods) -> pressShortcut(Shortcut(key, mods))
+            ContextMenu(x, y)  -> {
+                self.openContextMenu(self.hitAt(root, x, y), x, y)
+            }
+            DragOver(x, y)     -> self.dragOver(x, y)
+            DragLeave          -> self.dragOver(-1, -1)
+            Drop(x, y, d)      -> self.drop(x, y, d)
             TextInput(text)    -> self.insertText(focusedEl, text)
             Compose(text)      -> self.compose(focusedEl, text)
             Resize(w, h)       -> {

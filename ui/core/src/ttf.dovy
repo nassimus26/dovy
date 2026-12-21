@@ -35,6 +35,8 @@ pub shared class Font(pub name: String, data: Bytes) {
     // The pair-adjustment subtables of GPOS's `kern` feature, by offset.
     var pairTables: List<Int> = []
     var pairCache: Map<Int, Int> = [:]
+    // GPOS's mark-attachment subtables (`mark`, `mkmk`) as (kind, offset).
+    var markTables: List<(Int, Int)>? = null
     var ok: Bool = false
 
     /// The font in `file`, or null when it is not a TrueType font this
@@ -660,6 +662,110 @@ pub shared class Font(pub name: String, data: Bytes) {
             skip += 2
         }
         return i16(at + skip)
+    }
+
+    // The subtables of GPOS's `mark` and `mkmk` lookups that attach
+    // marks (types 4, 5 and 6, extensions opened), in lookup order.
+    fun readMarkTables(): List<(Int, Int)> {
+        var out: List<(Int, Int)> = []
+        if gpos < 0 {
+            return out
+        }
+        let features = gpos + u16(gpos + 6)
+        let lookups = gpos + u16(gpos + 8)
+        var wanted: List<Int> = []
+        for i in 0..<u16(features) {
+            let rec = features + 2 + i * 6
+            let tag = u32(rec)
+            if tag == 0x6d61726b or tag == 0x6d6b6d6b {
+                let f = features + u16(rec + 4)
+                for j in 0..<u16(f + 2) {
+                    let l = u16(f + 4 + j * 2)
+                    if not wanted.contains(l) {
+                        wanted.add(l)
+                    }
+                }
+            }
+        }
+        wanted.sort()
+        for l in wanted {
+            if l >= u16(lookups) {
+                continue
+            }
+            let lk = lookups + u16(lookups + 2 + l * 2)
+            let kind = u16(lk)
+            for k in 0..<u16(lk + 4) {
+                var sub = lk + u16(lk + 6 + k * 2)
+                var subKind = kind
+                if kind == 9 {
+                    subKind = u16(sub + 2)
+                    sub = sub + u32(sub + 4)
+                }
+                if subKind >= 4 and subKind <= 6 and u16(sub) == 1 {
+                    out.add((subKind, sub))
+                }
+            }
+        }
+        return out
+    }
+
+    // The point of an anchor table.
+    fun anchor(at: Int): (Int, Int) = (i16(at + 2), i16(at + 4))
+
+    /// Where mark glyph `mark` goes on the glyph it attaches to, as the
+    /// offset (font units, y up) from that glyph's origin to the mark's:
+    /// on a base letter (`onMark` false) or a ligature, whose component
+    /// `component` (counted in reading order) takes it, or on the mark
+    /// before it (`onMark` true). Null when GPOS has no anchors for them.
+    pub fun markOffset(target: Int, mark: Int, component: Int, onMark: Bool): (Int, Int)? {
+        if markTables == null {
+            markTables = readMarkTables()
+        }
+        for t in markTables ?? [] {
+            let kind = t.0
+            let sub = t.1
+            if (kind == 6) != onMark {
+                continue
+            }
+            let mi = coverage(sub + u16(sub + 2), mark)
+            if mi < 0 {
+                continue
+            }
+            let ti = coverage(sub + u16(sub + 4), target)
+            if ti < 0 {
+                continue
+            }
+            let classes = u16(sub + 6)
+            let marks = sub + u16(sub + 8)
+            let rec = marks + 2 + mi * 4
+            let cls = u16(rec)
+            let m = anchor(marks + u16(rec + 2))
+            var at = 0
+            if kind == 5 {
+                let ligs = sub + u16(sub + 10)
+                let attach = ligs + u16(ligs + 2 + ti * 2)
+                let count = u16(attach)
+                if count == 0 {
+                    continue
+                }
+                let c = max(0, min(component, count - 1))
+                let off = u16(attach + 2 + (c * classes + cls) * 2)
+                if off == 0 {
+                    continue
+                }
+                at = attach + off
+            } else {
+                let bases = sub + u16(sub + 10)
+                let off = u16(bases + 2 + (ti * classes + cls) * 2)
+                if off == 0 {
+                    continue
+                }
+                at = bases + off
+            }
+            let b = anchor(at)
+            return (b.0 - m.0, b.1 - m.1)
+        }
+        return null
     }
 
     /// The kerning between glyphs `left` and `right`, in font units.

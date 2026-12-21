@@ -680,10 +680,15 @@ pub class Collected(c: Collector) {
         return if at < 0 then at else at + c.program.adts[adt].name.byteCount
     }
 
-    // Where what asked for the type `adt` is written: its own name, or
-    // for a `@Builder` type the name of the type it builds (where that
-    // name ends, with `end`); -1 when unknown.
+    // Where what asked for the type `adt` is written: its own name, for
+    // a `@Builder` type the name of the type it builds, and for a view's
+    // handle type the name of its `@View` function (where that name
+    // ends, with `end`); -1 when unknown.
     pub fun askedAt(adt: Int, end: Bool): Int {
+        let view = c.viewAts[adt]
+        if view != null {
+            return if end then (c.viewEnds[adt] ?? view) else view
+        }
         var of = adt
         for b in c.builders {
             if b.builder == adt {
