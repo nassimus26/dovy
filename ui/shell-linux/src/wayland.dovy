@@ -767,6 +767,24 @@ internal class Wayland(internal var app: AppWindow) {
         if not always and app.drawnFrame == ui.paintCount {
             return
         }
+        // On the GPU, through a swapchain of the surface when it has one:
+        // the swapchain attaches and commits its own buffers.
+        let g = app.gpu
+        if g != null {
+            if app.scale >= 2 {
+                unsafe {
+                    wl_proxy_marshal_flags(surface, 8, null, wl_proxy_get_version(surface), 0, i32(app.scale))
+                }
+            }
+            if g.presentWayland(ui, app.scale, display, surface) {
+                app.drawnFrame = ui.paintCount
+                unsafe {
+                    wl_display_flush(display)
+                }
+                app.presented += 1
+                return
+            }
+        }
         let img = app.frameImage(app.scale)
         let b = self.freeBuffer(img.width, img.height) ?? return
         app.drawnFrame = ui.paintCount

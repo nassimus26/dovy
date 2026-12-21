@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Nassim MOUALEK
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The GPU: a Vulkan instance with no window-system extensions, the first
-// device with a graphics queue, one command pool and one command buffer,
+// The GPU: a Vulkan instance with the window-system extensions the loader
+// has (surfaces of X11 and Wayland), the first device with a graphics
+// queue and, when it has it, the swapchain extension, one command pool and one command buffer,
 // used one submission at a time; buffers the CPU writes and reads, and
 // images in the GPU's memory.
 
@@ -32,6 +33,11 @@ pub class Gpu {
     internal var memory: Raw = Raw(520)
     /// The device's name, as its driver gives it (`llvmpipe` on lavapipe).
     pub var name: String = ""
+    /// The window-system extensions of the instance, among
+    /// `VK_KHR_surface`, `VK_KHR_xlib_surface` and `VK_KHR_wayland_surface`.
+    pub var surfaces: List<String> = []
+    /// Whether the device presents to windows (`VK_KHR_swapchain`).
+    pub var swapchains: Bool = false
 
     /// Opens the first device with a graphics queue, or says why not.
     pub static fun open(): Result<Gpu, VulkanError> {
@@ -42,7 +48,16 @@ pub class Gpu {
 
     internal fun start(): Result<Unit, VulkanError> {
         let app = Raw(48).u32At(0, ST_APPLICATION_INFO).ptrAt(16, unsafe { strdup("dovy-ui".toC()) }).u32At(44, API_1_0)
-        let info = Raw(64).u32At(0, ST_INSTANCE_CREATE_INFO).ptrAt(24, app.at)
+        // The window-system extensions this loader has: without them the
+        // GPU still draws offscreen.
+        let have = instanceExtensions()
+        for e in ["VK_KHR_surface", "VK_KHR_xlib_surface", "VK_KHR_wayland_surface"] {
+            if have.contains(e) and (e == "VK_KHR_surface" or have.contains("VK_KHR_surface")) {
+                surfaces.add(e)
+            }
+        }
+        let names = cStrings(surfaces)
+        let info = Raw(64).u32At(0, ST_INSTANCE_CREATE_INFO).ptrAt(24, app.at).u32At(48, u32(surfaces.count)).ptrAt(56, names.at)
         let out = Raw(8)
         check("vkCreateInstance", unsafe { vkCreateInstance(info.at, null, out.at) })?
         instance = out.readU64(0)
@@ -87,7 +102,10 @@ pub class Gpu {
         // One queue.
         let priority = Raw(4).f32At(0, 1)
         let queueInfo = Raw(40).u32At(0, ST_DEVICE_QUEUE_CREATE_INFO).u32At(20, family).u32At(24, 1).ptrAt(32, priority.at)
+        swapchains = surfaces.contains("VK_KHR_surface") and deviceExtensions(physical).contains("VK_KHR_swapchain")
+        let deviceNames = cStrings(if swapchains then ["VK_KHR_swapchain"] else [])
         let deviceInfo = Raw(72).u32At(0, ST_DEVICE_CREATE_INFO).u32At(20, 1).ptrAt(24, queueInfo.at)
+            .u32At(48, if swapchains then 1 else 0).ptrAt(56, deviceNames.at)
         check("vkCreateDevice", unsafe { vkCreateDevice(physical, deviceInfo.at, null, out.at) })?
         device = out.readU64(0)
         unsafe {
@@ -226,4 +244,51 @@ pub class Gpu {
         }
         device = 0
     }
+}
+
+// The names of `props`, `n` VkExtensionProperties.
+fun extensionNames(props: Raw, n: Int): List<String> {
+    var out: List<String> = []
+    for i in 0..<n {
+        out.add(unsafe { String.fromC(props.at.offset(i * 260)) })
+    }
+    return out
+}
+
+// The instance extensions the loader has.
+fun instanceExtensions(): List<String> {
+    let count = Raw(4)
+    if unsafe { vkEnumerateInstanceExtensionProperties(null, count.at, null) } != 0 {
+        return []
+    }
+    let n = Int(count.readU32(0))
+    let props = Raw(max(1, n) * 260)
+    if unsafe { vkEnumerateInstanceExtensionProperties(null, count.at, props.at) } != 0 {
+        return []
+    }
+    return extensionNames(props, Int(count.readU32(0)))
+}
+
+// The extensions of device `d`.
+fun deviceExtensions(d: u64): List<String> {
+    let count = Raw(4)
+    if unsafe { vkEnumerateDeviceExtensionProperties(d, null, count.at, null) } != 0 {
+        return []
+    }
+    let n = Int(count.readU32(0))
+    let props = Raw(max(1, n) * 260)
+    if unsafe { vkEnumerateDeviceExtensionProperties(d, null, count.at, props.at) } != 0 {
+        return []
+    }
+    return extensionNames(props, Int(count.readU32(0)))
+}
+
+// An array of C strings, for the names of extensions to enable (kept for
+// the life of the program: the instance reads them once).
+fun cStrings(names: List<String>): Raw {
+    let r = Raw(max(1, names.count) * 8)
+    for (i, n) in names.indexed() {
+        r.ptrAt(i * 8, unsafe { strdup(n.toC()) })
+    }
+    return r
 }
