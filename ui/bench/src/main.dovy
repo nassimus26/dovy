@@ -10,12 +10,15 @@
 // - gpu: the Vulkan renderer drawing the whole frame into a target, as a
 //   frame presented through a swapchain costs (the present itself left
 //   out);
+// - gpu at 60 Hz: the same, frames started 16.7 ms apart as a display
+//   paces them: the GPU has time to finish, so the CPU need not wait;
 // - gpu+read: the same, read back to the CPU, as the shell's fallback.
 //
 // For each it prints the median wall time of a frame, the CPU time of the
 // calling thread and of the whole process per frame (on lavapipe the
 // GPU's work is the process's other threads), the submissions to the
-// queue and the bytes copied up and down per frame.
+// queue, the bytes copied up and down and the times the CPU blocked waiting
+// for the GPU, per frame.
 //
 // `FRAMES=20 dovy run --release` (20 frames by default).
 
@@ -122,7 +125,7 @@ fun chart(w: Int, h: Int, seed: Int): Image {
     return Image.fromRgba(w, h, px)
 }
 
-class Stats(pub var wall: List<f64> = [], pub var thread: f64 = 0, pub var process: f64 = 0, pub var submits: Int = 0, pub var up: Int = 0, pub var down: Int = 0) {}
+class Stats(pub var wall: List<f64> = [], pub var thread: f64 = 0, pub var process: f64 = 0, pub var submits: Int = 0, pub var up: Int = 0, pub var down: Int = 0, pub var waits: Int = 0) {}
 
 fun median(xs: List<f64>): f64 {
     let s = xs.sorted()
@@ -135,14 +138,27 @@ fun show(x: f64): String {
 }
 
 // One way of drawing, `frames` times after two to warm up.
-fun measure(win: Window, frames: Int, change: () -> Unit, gpu: Gpu?, draw: () -> Unit): Stats {
+fun measure(win: Window, frames: Int, change: () -> Unit, gpu: Gpu?, paced: Bool = false, draw: () -> Unit): Stats {
     let st = Stats()
+    var next = Instant.now()
     for i in 0..<(frames + 2) {
         change()
         win.settle()
+        // At 60 Hz, a frame starts on the display's grid, as the shells
+        // pace them (the time spent idle is not counted).
+        if paced {
+            next = next + 16667us
+            let now = Instant.now()
+            if next > now {
+                sleep(next - now)
+            } else {
+                next = now
+            }
+        }
         let s0 = gpu?.submissions ?? 0
         let u0 = gpu?.bytesUp ?? 0
         let d0 = gpu?.bytesDown ?? 0
+        let k0 = gpu?.waits ?? 0
         let t0 = cpuMs(CLOCK_THREAD)
         let p0 = cpuMs(CLOCK_PROCESS)
         let w0 = Instant.now()
@@ -155,6 +171,7 @@ fun measure(win: Window, frames: Int, change: () -> Unit, gpu: Gpu?, draw: () ->
             st.submits += (gpu?.submissions ?? 0) - s0
             st.up += (gpu?.bytesUp ?? 0) - u0
             st.down += (gpu?.bytesDown ?? 0) - d0
+            st.waits += (gpu?.waits ?? 0) - k0
         }
     }
     return st
@@ -162,7 +179,7 @@ fun measure(win: Window, frames: Int, change: () -> Unit, gpu: Gpu?, draw: () ->
 
 fun line(screen: String, size: String, way: String, st: Stats, frames: Int) {
     let f = f64(frames)
-    print("| $screen | $size | $way | ${show(median(st.wall))} | ${show(st.thread / f)} | ${show(st.process / f)} | ${show(f64(st.submits) / f)} | ${show(f64(st.up) / f / 1024.0)} | ${show(f64(st.down) / f / 1024.0)} |")
+    print("| $screen | $size | $way | ${show(median(st.wall))} | ${show(st.thread / f)} | ${show(st.process / f)} | ${show(f64(st.submits) / f)} | ${show(f64(st.up) / f / 1024.0)} | ${show(f64(st.down) / f / 1024.0)} | ${show(f64(st.waits) / f)} |")
 }
 
 // The window of `screen`.
@@ -188,8 +205,8 @@ fun main() {
     }
     print("Device: ${gpu.name}; $frames frames each, after 2 to warm up.")
     print("")
-    print("| Screen | Size | Way | Frame, ms (median) | Thread CPU, ms | Process CPU, ms | Submissions | KiB up | KiB down |")
-    print("|---|---|---|---|---|---|---|---|---|")
+    print("| Screen | Size | Way | Frame, ms (median) | Thread CPU, ms | Process CPU, ms | Submissions | KiB up | KiB down | CPU waits |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
     var rows: List<Row3> = []
     for i in 0..<2000 {
         rows.add(Row3(i, "Person number $i", "Joined ${2000 + i % 25}, ${i % 7 + 1} projects, last seen ${i % 60} minutes ago"))
@@ -222,6 +239,11 @@ fun main() {
                 renderer.draw(t, ops, scale).ok() ?? fail("draw failed")
             }
             line(screen, size, "gpu", g, frames)
+            let paced = measure(win, frames, poke.bump, gpu, paced = true) {
+                let ops: List<Op> = win.displayList()
+                renderer.draw(t, ops, scale).ok() ?? fail("draw failed")
+            }
+            line(screen, size, "gpu at 60 Hz", paced, frames)
             let gr = measure(win, frames, poke.bump, gpu) {
                 let ops: List<Op> = win.displayList()
                 renderer.draw(t, ops, scale).ok() ?? fail("draw failed")

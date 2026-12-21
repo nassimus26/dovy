@@ -519,6 +519,56 @@ What it says, for the steps that follow:
 Rerun: `cd ui/bench && FRAMES=20 dovy run --release` (needs a Vulkan
 driver: `apt-get install mesa-vulkan-drivers libvulkan-dev`).
 
+
+## 2026-12-21: Dovy-UI on the GPU: two frames in flight, one submission a frame
+
+Before, every GPU frame was submitted and waited for (`vkQueueWaitIdle`),
+and a frame shown through the swapchain was two submissions and three
+waits (the drawing, the image acquired with a fence, the copy into it).
+Now the Vulkan renderer keeps two frames in flight, each with its own
+command buffer, fence, descriptors, vertex, line and staging buffers: the
+CPU records a frame while the GPU draws the one before, and waits only on
+the fence of the frame before last, never on the frame it just submitted.
+A frame shown through the swapchain is one submission: the image is
+acquired on a semaphore the submission waits on, the copy into it is
+recorded with the drawing, and the present waits on a semaphore the
+submission signals. Reading back (tests, the fallback) still waits, as
+it must.
+
+`ui/bench` gained a mode **gpu at 60 Hz** (frames started 16.7 ms apart,
+as the shells pace them) and a column of CPU waits, the times the CPU
+had to block on the GPU. Main before this change against after, run
+back to back (frame time, median / thread CPU, ms; the build before had
+no paced mode, and waited for the GPU every frame, so its one figure stands
+for both):
+
+| Screen | Size | Way | Before | After | CPU waits a frame, after |
+|---|---|---|---|---|---|
+| list | 1080p | gpu | 11.24 / 2.88 | 11.03 / 3.47 | 1 |
+| list | 1080p | gpu at 60 Hz | 11.24 / 2.88 | 3.98 / 3.98 | 0 |
+| form | 1080p | gpu | 7.74 / 0.4 | 9.2 / 0.53 | 1 |
+| form | 1080p | gpu at 60 Hz | 7.74 / 0.4 | 0.65 / 0.66 | 0 |
+| dashboard | 1080p | gpu | 63.51 / 2.86 | 57.32 / 2.76 | 1 |
+| dashboard | 1080p | gpu at 60 Hz | 63.51 / 2.86 | 53.85 / 2.49 | 1 |
+| list | 4K | gpu | 32.87 / 3.56 | 28.21 / 3.91 | 1 |
+| list | 4K | gpu at 60 Hz | 32.87 / 3.56 | 28.27 / 3.84 | 1 |
+| form | 4K | gpu | 26.94 / 0.45 | 29.6 / 0.56 | 1 |
+| form | 4K | gpu at 60 Hz | 26.94 / 0.45 | 34.93 / 0.56 | 1 |
+| dashboard | 4K | gpu | 461.08 / 3.13 | 462.4 / 3.53 | 1 |
+| dashboard | 4K | gpu at 60 Hz | 461.08 / 3.13 | 443.92 / 2.98 | 1 |
+
+On lavapipe the GPU is the CPU's other cores, so when frames come back to
+back, or a frame takes lavapipe longer than 16.7 ms (4K, the dashboard),
+the queue fills and the CPU blocks on the frame before last: frame times
+are then lavapipe's, as before. Where it keeps up (the list and the form
+at 1080p) a frame costs the interface thread 4.0 and 0.65 ms instead of
+11.2 and 7.7, with no wait: on a real GPU, which draws these frames in
+well under a millisecond, that is every screen. The interface thread's
+CPU time is 0.1 to 0.6 ms higher after (recording into a buffer of its
+own per frame, checking the fence), within this machine's swings on most
+rows; to be watched in the next steps. The shell's test now
+checks one submission per frame through the swapchain. Kept.
+
 ## 2026-12-21: ConcurrentMap on flat bins
 
 `ConcurrentMap` was 16 persistent hash tries: a `get` cost 463 ns against
