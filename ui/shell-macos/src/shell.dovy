@@ -15,8 +15,22 @@ import time.{Instant}
 
 pub value ShellError(pub message: String) : Error {}
 
+@When(os = "macos")
 @Foreign("pthread_main_np")
 internal unsafe fun pthread_main_np(): c.Int
+
+// Whether this is the process's main thread, the only one AppKit draws on.
+@When(os = "macos")
+internal fun onMainThread(): Bool = unsafe { pthread_main_np() } != 0
+
+@When(os != "macos")
+internal fun onMainThread(): Bool = false
+
+@When(os = "macos")
+internal fun onMac(): Bool = true
+
+@When(os != "macos")
+internal fun onMac(): Bool = false
 
 @Foreign("dlopen")
 internal unsafe fun dlopen(path: c.Str, mode: c.Int): Ptr<Unit>?
@@ -487,7 +501,10 @@ pub fun openWindow(
     scale: f32 = 0,
     @AmbientRoot content: () -> Unit,
 ): Result<AppWindow, ShellError> {
-    if unsafe { pthread_main_np() } == 0 {
+    if not onMac() {
+        return Err(ShellError("the macOS shell runs only on macOS"))
+    }
+    if not onMainThread() {
         return Err(ShellError("the macOS shell opens windows on the main thread only (call it from main)"))
     }
     let rt = match loadObjc() {
