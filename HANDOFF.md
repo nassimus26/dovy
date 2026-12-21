@@ -1653,8 +1653,14 @@ that compares their dumps.
    storage buffer; ui.frag computes per pixel the same signed-area sum
    in closed form (mean of clamp(edge - x)); f32 vs f64 gives <=1 level
    off on some pixels (shadows, icons). Clips = scissor batches
-   (already in, untested until step 3). Steps left: 3 glyph atlas and
-   pictures (plus clip tests), 4 Linux shell opt-in flag.
+   (tested in step 3). Step 3 done: text = `textQuads` (new pub free
+   fn in ui/core atlas.dovy) into Renderer.atlas (R8 1024^2, uploaded
+   when generation/count change), kind 4; pictures shelf-packed each
+   frame into a 2048^2 RGBA texture, kind 5, integer bilerp in the
+   shader (exact). lavapipe's blend of translucent over colour is +-1
+   level (fixed point), so those tests allow 1; on white it is exact.
+   Not handled: atlas reset mid-frame. Step left: 4 Linux shell opt-in
+   flag.
    Next: the Vulkan steps above, layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.

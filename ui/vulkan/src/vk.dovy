@@ -209,6 +209,12 @@ internal unsafe fun vkCmdBindDescriptorSets(
     dynamicOffsets: Ptr<u8>?,
 )
 
+@Foreign
+internal unsafe fun vkCreateSampler(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroySampler(device: u64, sampler: u64, alloc: Ptr<u8>?)
+
 // libc.
 @Foreign
 internal unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?

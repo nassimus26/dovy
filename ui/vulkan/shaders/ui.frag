@@ -7,7 +7,13 @@
 //      the area the shape covers of the pixel, found as the reference
 //      rasterizer finds it (`ui/core/src/raster.dovy`): each line adds
 //      the signed area it covers left of the pixel's right edge in the
-//      pixel's row, and the sum's magnitude, at most 1, is the coverage.
+//      pixel's row, and the sum's magnitude, at most 1, is the coverage;
+//   4  a glyph: its coverage copied from the glyph atlas, the quad's
+//      top-left pixel at `rect.xy` taking texel `rect.zw`;
+//   5  a picture scaled into the box `rect` (x, y, width, height in whole
+//      pixels) from the `params.zw` texels of the pictures' texture at
+//      x = `params.x` mod 4096, y = `params.x` / 4096, each pixel the bilinear mix of the four nearest
+//      in the reference rasterizer's integer arithmetic.
 // The coverage is kept in 1/255 and multiplies the colour's alpha in
 // 1/255, as the reference rasterizer rounds them; the colour is straight
 // and the blend source-over.
@@ -18,6 +24,8 @@ layout(location = 1) in vec4 vRect;
 layout(location = 2) in vec4 vParams;
 
 layout(std430, set = 0, binding = 0) readonly buffer Lines { vec4 lines[]; };
+layout(set = 0, binding = 1) uniform sampler2D atlas;
+layout(set = 0, binding = 2) uniform sampler2D pictures;
 
 layout(location = 0) out vec4 outColor;
 
@@ -61,9 +69,49 @@ float shapeCover(float px, float py, int first, int count) {
     return min(abs(acc), 1.0);
 }
 
+uvec4 texel(ivec2 at) {
+    return uvec4(floor(texelFetch(pictures, at, 0) * 255.0 + 0.5));
+}
+
+// The reference rasterizer's `bilerp`, in 1/256.
+uvec4 bilerp(uvec4 a, uvec4 b, uvec4 c, uvec4 d, uint fx, uint fy) {
+    uvec4 top = a * (256u - fx) + b * fx;
+    uvec4 bottom = c * (256u - fx) + d * fx;
+    return (top * (256u - fy) + bottom * fy + 32768u) / 65536u;
+}
+
+// A source position in 1/256 of a texel, from the centre of pixel `i`
+// of `n` covering `size` texels: its texel and its fraction.
+uvec2 source(int i, int n, uint size) {
+    uint v = (uint(i) * 2u + 1u) * size * 128u / uint(n);
+    uint s = v >= 128u ? v - 128u : 0u;
+    uint at = min(size - 1u, s / 256u);
+    return uvec2(at, at == size - 1u ? 0u : s % 256u);
+}
+
 void main() {
     float cover = 1.0;
-    if (vParams.y > 2.5) {
+    ivec2 p = ivec2(floor(gl_FragCoord.xy));
+    if (vParams.y > 4.5) {
+        uint w = uint(vParams.z);
+        uint h = uint(vParams.w);
+        uvec2 sx = source(p.x - int(vRect.x), int(vRect.z), w);
+        uvec2 sy = source(p.y - int(vRect.y), int(vRect.w), h);
+        ivec2 o = ivec2(int(mod(vParams.x, 4096.0)), int(floor(vParams.x / 4096.0)));
+        int x0 = int(sx.x);
+        int y0 = int(sy.x);
+        int x1 = int(min(w - 1u, sx.x + 1u));
+        int y1 = int(min(h - 1u, sy.x + 1u));
+        uvec4 c = bilerp(texel(o + ivec2(x0, y0)), texel(o + ivec2(x1, y0)), texel(o + ivec2(x0, y1)), texel(o + ivec2(x1, y1)), sx.y, sy.y);
+        if (c.a == 0u) {
+            discard;
+        }
+        outColor = vec4(c) / 255.0;
+        return;
+    }
+    if (vParams.y > 3.5) {
+        cover = texelFetch(atlas, ivec2(vRect.zw) + p - ivec2(vRect.xy), 0).r;
+    } else if (vParams.y > 2.5) {
         cover = shapeCover(floor(gl_FragCoord.x), floor(gl_FragCoord.y), int(vParams.x), int(vParams.z));
     }
     float a = floor(cover * 255.0 + 0.5);

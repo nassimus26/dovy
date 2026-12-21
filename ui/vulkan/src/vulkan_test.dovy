@@ -5,7 +5,7 @@
 // Vulkan device there is (lavapipe in the cloud). Without one the tests
 // say so and pass.
 
-import ui.{Color, Op, Rect, Image, Icons}
+import ui.{Color, Op, Rect, Image, Icons, Weight}
 
 // The device, or null with a note when there is none.
 fun gpuOrSkip(): Gpu? {
@@ -112,6 +112,94 @@ test "rounded rectangles, outlines, shadows, polygons and icons on the GPU are t
     let one = [Op.Round(Rect(30.5, 90.25, 60, 30), 15, Color(66, 133, 244, 255))]
     let g = gpuDrawing(gpu, r, one, 200, 150, 2)
     assert(compare(g, Image.drawing(g.width, g.height, one, 2)).pixels == 0)
+    r.close()
+    gpu.close()
+}
+
+test "text on the GPU, from the glyph atlas, is the reference rasterizer's pixels exactly" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let ops = [
+        Op.Glyphs(10, 10, "Hello, Dovy-UI!", 14, Color(20, 20, 20, 255)),
+        Op.Text(10.3, 40.6, "Bold and kerned: AVATAR Wolf", 18, Weight.SemiBold, Color(30, 90, 200, 255)),
+        Op.Glyphs(12, 80, "translucent 0123456789", 12, Color(200, 0, 0, 120)),
+        Op.Glyphs(12, 100, "مرحبا بالعالم", 16, Color(0, 0, 0, 255)),
+    ]
+    for scale in [f32(1), f32(1.5), f32(2)] {
+        let g = gpuDrawing(gpu, r, ops, 260, 130, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+        print("text at $scale: ${d.pixels} pixels differ, by at most ${d.most}")
+        assert(d.pixels == 0)
+    }
+    assert(r.atlas.count > 20)
+    r.close()
+    gpu.close()
+}
+
+// A picture with colour, transparency and sharp edges to scale.
+fun checker(w: Int, h: Int): Image {
+    var px: List<u8> = []
+    for y in 0..<h {
+        for x in 0..<w {
+            let on = (x / 3 + y / 3) % 2 == 0
+            px.add(u8(if on then 250 else 10))
+            px.add(u8(x * 255 / max(1, w - 1)))
+            px.add(u8(y * 255 / max(1, h - 1)))
+            px.add(u8(if x < w / 4 then 0 else if x < w / 2 then 128 else 255))
+        }
+    }
+    return Image.fromRgba(w, h, px)
+}
+
+test "pictures on the GPU, scaled up, down and to fractional boxes, are the reference rasterizer's pixels, to one level where blended over colour" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let small = checker(12, 9)
+    let big = checker(90, 70)
+    let ops = [
+        Op.Fill(Rect(0, 0, 200, 150), Color(240, 230, 210, 255)),
+        Op.Picture(Rect(10, 10, 60, 45), small),
+        Op.Picture(Rect(80.4, 10.7, 33.3, 25.1), big),
+        Op.Picture(Rect(120, 60, 70, 80), small),
+        Op.Picture(Rect(10, 70, 100, 70), big),
+    ]
+    for scale in [f32(1), f32(1.25), f32(2)] {
+        let g = gpuDrawing(gpu, r, ops, 200, 150, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+        print("pictures at $scale: ${d.pixels} pixels differ, by at most ${d.most}")
+        // The scaling is exact; the blend of a translucent pixel over a
+        // colour is the driver's (lavapipe rounds its fixed-point blend
+        // to one level either side).
+        assert(d.most <= 1)
+    }
+    // On white, where the blend's rounding cannot show, no pixel differs.
+    let plain = [Op.Picture(Rect(10, 10, 60, 45), small), Op.Picture(Rect(80.4, 10.7, 33.3, 25.1), big)]
+    let g = gpuDrawing(gpu, r, plain, 200, 150, 1.25)
+    assert(compare(g, Image.drawing(g.width, g.height, plain, 1.25)).pixels == 0)
+    r.close()
+    gpu.close()
+}
+
+test "clips on the GPU nest and cut every kind of operation where the reference rasterizer does" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let ops = [
+        Op.Clip(Rect(10.4, 10.6, 150, 100)),
+        Op.Fill(Rect(0, 0, 200, 150), Color(220, 235, 255, 255)),
+        Op.Clip(Rect(40, 30, 200, 40.5)),
+        Op.Glyphs(20, 35, "clipped text runs past the edge", 16, Color(0, 0, 0, 255)),
+        Op.Unclip,
+        Op.Round(Rect(100, 50, 100, 80), 20, Color(0, 150, 80, 200)),
+        Op.Picture(Rect(0, 80, 60, 60), checker(10, 10)),
+        Op.Unclip,
+        Op.Fill(Rect(150, 120, 40, 20), Color(255, 0, 0, 255)),
+    ]
+    for scale in [f32(1), f32(1.5)] {
+        let g = gpuDrawing(gpu, r, ops, 200, 150, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+        print("clips at $scale: ${d.pixels} pixels differ, by at most ${d.most}")
+        assert(d.most <= 1)
+    }
     r.close()
     gpu.close()
 }
