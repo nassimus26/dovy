@@ -589,3 +589,48 @@ Tests: dev and release conformance `sync`, `cache`, `cluster`,
 release build, 20 of them on two carriers, with no difference. Found on
 the way: `sync_lockfree` printed a line that depended on which fiber ran
 last (8 of 60 runs on main); the test now sets that key before printing.
+
+## 2026-12-21: products, GELU, softmax and the element-wise helpers on the parallel loop
+
+The parts of a matrix product (and each product of a batched one) are
+now indices of `dovy_rt_parallel` instead of tasks: a part reads a plan
+of addresses and works only through pointers, in scratch space taken
+before the loop, so it never allocates or touches a list. A part is
+worth at least 393,216 multiply-adds (about 5 µs); 64x64x64 stays on one
+thread. `exp`, `tanh`, GELU and their slopes, relu, and the softmax rows
+(plain, scaled, causal, backward), which ran on one thread, run in
+fixed-size groups on the same loop; results are byte-identical whatever
+the number of carriers.
+
+Whole suite on a quiet machine, five alternating runs, median (min to
+max), ms. "Before" is main with the block cache of the entry above.
+
+| | Dovy before | Dovy now | Dovy now, 1 thread | PyTorch, 4 threads | PyTorch, 1 thread |
+|---|---|---|---|---|---|
+| Perceptron, step | 1.56 (1.27 to 1.73) | **1.30** (1.16 to 1.53) | 1.90 | 1.41 (1.18 to 1.72) | 2.71 |
+| Classifier, step | 2.38 (2.20 to 2.66) | **2.92** (2.15 to 3.10) | 3.84 | 4.64 (2.94 to 5.11) | 9.04 |
+| Transformer, step | 11.32 (9.52 to 13.54) | **8.61** (7.42 to 10.17) | 14.72 | 9.14 (8.50 to 9.86) | 14.83 |
+| Perceptron, inference of 2048 | 4.95 | 4.71 | 9.46 | **2.87** | 8.04 |
+| Classifier, inference of 1024 | 15.98 | **16.57** | 34.50 | 31.78 | 91.80 |
+| Transformer, inference of 32 | 9.60 | 6.62 | 13.65 | **2.80** | 8.56 |
+| Perceptron, one example | 0.050 | 0.047 | 0.033 | **0.023** | 0.022 |
+| Classifier, one example | 0.037 | **0.037** | 0.025 | 0.078 | 0.087 |
+| Transformer, one example | 0.578 | 0.634 | 0.523 | **0.455** | 0.486 |
+
+The three training steps are now ahead of PyTorch on four threads (the
+baseline of this log was 2.44, 8.39 and 26.2 ms). The classifier's step
+measured again alone, eight runs each: 2.21 before, 2.36 now (medians),
+within the spread. What still trails: inference of a batch for the
+perceptron (1.6x) and the transformer (2.4x), and one example for the
+perceptron (2x, where one thread is faster than four: the work is too
+small to share) and the transformer (1.4x).
+
+Products by shape, 4 threads, billions of multiply-adds per second,
+before to now (ranges of three rounds on a loaded machine): 256x256x256
+163-259 to 203-291; 128x784x256 `a@b.t` 67-93 to 159-245; 128x256x128
+`a@b.t` 62-86 to 125-221; 1024x64x256 134-217 to 184-229. One thread is
+unchanged.
+
+Tests: dev conformance `tensor`, `ml_`, `autodiff`, `simd`, `learn`,
+`parallel_loop`; release `ml_norm`, `ml_transformer`, `ml_xor`,
+`ml_conv`, `tensor_matmul`, `ml_attention`.
