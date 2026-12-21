@@ -1720,7 +1720,21 @@ that compares their dumps.
      box with VkPresentRegionsKHR when Gpu.incrementalPresent. Wayland
      CPU frames send wl_surface.damage_buffer (surface v>=4) with
      FrameWork.Partial; GPU frames full damage on the wl side (the WSI
-     does its own). Bench passes the window. Was: one renderer interface (front: batching,
+     does its own). Bench passes the window. 4 (done) instances + shapes:
+     GpuFrame.instances (GPU_INSTANCE_FLOATS=16: box x0 y0 x1 y1,
+     colour, rect, params; Metal's layout), batches count instances;
+     Vulkan binding input rate 1, vkCmdDraw(6, count, 0, first), ui.vert
+     makes corners from gl_VertexIndex. Kind 6 = Round/RoundStroke (rect
+     px, params radius, 6, outline width), kind 7 = Shadow (params radius,
+     7, blur px, steps; colour alpha = each layer's). ui.frag roundCover:
+     box overlap away from corners, the reference's own quad chords (n as
+     Path.quadTo counts) only for pixels touching a corner square; pure
+     SDF was off by up to 58 levels (reference flattens to 1/5 px). An
+     outline wider than half the box still goes through lines (kind 3).
+     Tolerance: shapes <= 1 level, shadows <= 2. Next: GPU by default
+     needs libvulkan loaded at run time (vk.dovy is @Foreign = link time;
+     dlopen like ui/metal's objc.dovy), a driver deny-list hook, then
+     DOVY_UI_RENDERER default vulkan with CPU fallback. Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on
