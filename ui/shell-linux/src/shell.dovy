@@ -4,8 +4,8 @@
 // A top-level window holding a `ui.Window`, on a Wayland compositor
 // (wayland.dovy) or the X Window System: each event becomes an
 // `InputEvent` handed to `dispatch`, and each frame the window has changed
-// is drawn by the reference rasterizer and put on the screen. The GPU
-// renderer comes next (design 11).
+// is drawn by the reference rasterizer, or by the Vulkan renderer when the
+// build and the run ask for it (gpu.dovy), and put on the screen.
 
 import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer}
 import os
@@ -46,6 +46,9 @@ pub class AppWindow(internal var ui: Window) {
     internal var imageW: Int = 0
     internal var imageH: Int = 0
     internal var drawnFrame: Int = -1
+    // The GPU renderer, when the build has it and the run asks for it
+    // (gpu.dovy).
+    internal var gpu: GpuFrames? = null
     internal var clip: XClipboard? = null
     internal var dnd: XDnd? = null
     // The Wayland connection, when the window is on a compositor.
@@ -197,6 +200,8 @@ pub class AppWindow(internal var ui: Window) {
     pub fun close() {
         a11y?.close()
         a11y = null
+        gpu?.close()
+        gpu = null
         let way = wl
         if way != null {
             way.close()
@@ -321,9 +326,11 @@ pub class AppWindow(internal var ui: Window) {
             return
         }
         drawnFrame = ui.paintCount
-        let img = ui.drawn(scale)
-        // Only what changed goes to the X server again (30.3).
-        if image != null and imageW == img.width and imageH == img.height and not always {
+        let onGpu = gpu != null
+        let img = self.frameImage(scale)
+        // Only what changed goes to the X server again (30.3); a GPU frame
+        // is drawn whole.
+        if not onGpu and image != null and imageW == img.width and imageH == img.height and not always {
             match ui.lastFrameWork {
                 FrameWork.Kept -> return
                 FrameWork.Partial(d) -> {
@@ -567,6 +574,7 @@ pub fun openWindow(
     ui.width = f32(width)
     ui.height = f32(height)
     let app = AppWindow(ui)
+    app.gpu = openGpuFrames()
     let chosen = os.env("DOVY_UI_BACKEND") ?? ""
     let wayland = match backend {
         Backend.Wayland -> true

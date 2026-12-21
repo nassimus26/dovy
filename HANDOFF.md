@@ -1659,9 +1659,18 @@ that compares their dumps.
    frame into a 2048^2 RGBA texture, kind 5, integer bilerp in the
    shader (exact). lavapipe's blend of translucent over colour is +-1
    level (fixed point), so those tests allow 1; on white it is exact.
-   Not handled: atlas reset mid-frame. Step left: 4 Linux shell opt-in
-   flag.
-   Next: the Vulkan steps above, layers, state/redraw counts
+   Not handled: atlas reset mid-frame. Step 4 done: ui/shell-linux has
+   `uivulkan` as an optional dependency; `--features uivulkan` +
+   DOVY_UI_RENDERER=vulkan makes AppWindow.gpu (src/gpu.dovy, @When
+   both ways) draw whole frames on the GPU and read them back into the
+   XImage / wl_shm buffer (`frameImage`, no damage rows); failures fall
+   back to the CPU. `AppWindow.renderer` says which. Test: "with the GPU
+   renderer..." (skips without the feature); the Wayland "maps and
+   shows" test allows the GPU rounding when renderer == vulkan.
+   Extension members of another package must be imported by name
+   (`import ui.{displayList}`). Next for Vulkan: a swapchain
+   (VK_KHR_wayland_surface / xlib_surface) instead of readback.
+   Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.
 

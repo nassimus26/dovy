@@ -75,3 +75,7 @@ source   = "path+ui/core"
 [[package]]
 name     = "uishell"
 source   = "path+ui/shell-linux"
+
+[[package]]
+name     = "uivulkan"
+source   = "path+ui/vulkan"
