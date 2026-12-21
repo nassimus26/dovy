@@ -273,10 +273,12 @@ struct Module<'p> {
 }
 
 /// The thread's pool of small blocks, read from its thread-local slot on
-/// x86-64 Linux. Assembly, as in the runtime, so that the read is never
-/// merged with an earlier one: a fiber may have moved to another thread
-/// since.
-const POOL_SLOT: &str = "call ptr asm \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), $0\\0Amovq %fs:($0), $0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()";
+/// x86-64 Linux. Assembly, as in the runtime, marked `sideeffect` so that
+/// the read is never merged with an earlier one nor moved out of a loop:
+/// without it LLVM takes assembly with no memory operand for a pure
+/// function, and a fiber may have moved to another thread since, after a
+/// call that parked it, and would push and pop on that thread's lists.
+const POOL_SLOT: &str = "call ptr asm sideeffect \"movq dovy_rt_pool_slot@GOTTPOFF(%rip), $0\\0Amovq %fs:($0), $0\", \"=r,~{dirflag},~{fpsr},~{flags}\"()";
 
 impl<'p> Module<'p> {
     /// The function that allocates a block of a size class: the runtime's,

@@ -3127,20 +3127,38 @@ shared class ContextIds() {
 
 lazy let __contextIds: ContextIds = ContextIds()
 
+// One context value, held by a shared object so that its count, and the
+// count of the map buffer holding it, change atomically: fibers on other
+// threads put and remove their own values in the same map, and a plain
+// buffer there would be walked by one fiber's cycle collector while
+// another changed it (chapter 10.12). The value may be a plain object of
+// the fiber that set it, counted without atomics: `clear` lets it go on
+// that fiber when its frame is forgotten, since the map keeps a removed
+// entry until a later change, made by any fiber, rebuilds it. The value
+// is the cell's only field: a constructor parameter would be one more,
+// holding the value after `clear`.
+shared class ContextCell<T>(var value: T?) {
+    internal fun read(): T? = value
+
+    internal fun clear() {
+        value = null
+    }
+}
+
 // The values of one key, by frame.
 shared class ContextValues<T>() {
-    var values: Map<Int, T> = [:]
+    var values: Map<Int, ContextCell<T>> = [:]
 
     internal fun put(frame: Int, value: T) {
-        values[frame] = value
+        values[frame] = ContextCell(value)
     }
 
-    internal fun find(frame: Int): T? = values[frame]
+    internal fun find(frame: Int): T? = values[frame]?.read()
 
     internal fun any(): Bool = values.count > 0
 
     internal fun forget(frame: Int) {
-        let _ = values.remove(frame)
+        values.remove(frame)?.clear()
     }
 }
 

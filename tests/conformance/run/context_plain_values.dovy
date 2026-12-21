@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Context values that are plain objects, set by many tasks at once
+// (chapters 11.9 and 10.12): each task sets a key to an object of its own,
+// part of a cycle, while it makes cyclic garbage that its cycle collector
+// frees. The key's store is shared by every task, so the objects it holds
+// must stay out of other fibers' collections, and each must be let go by
+// the fiber that set it, not by whichever task next changes the store.
+// This crashed one run in twelve of the user-interface tests.
+
+class Node(var name: String) {
+    pub var next: Node? = null
+    pub var items: List<String> = []
+}
+
+lazy let current = ContextKey<Node>()
+
+fun work(i: Int): Int {
+    var total = 0
+    for r in 0..<300 {
+        let n = Node("n${i}-${r}")
+        n.next = n
+        n.items.add("x${r}")
+        current.with(n) {
+            let got = current.get()
+            if got != null {
+                total += got.items.count
+            }
+            for k in 0..<20 {
+                let a = Node("a${k}")
+                let b = Node("b${k}")
+                a.next = b
+                b.next = a
+            }
+        }
+        n.next = null
+    }
+    return total
+}
+
+fun main() {
+    var sum = 0
+    for round in 0..<10 {
+        var tasks: List<Task<Int>> = []
+        for i in 0..<8 {
+            tasks.add(async { work(i) })
+        }
+        for t in tasks {
+            sum += await t
+        }
+    }
+    print("sum ${sum}")
+    print("outside ${current.get() == null}")
+}

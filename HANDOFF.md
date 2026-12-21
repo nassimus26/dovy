@@ -1502,8 +1502,27 @@ that compares their dumps.
    drew it; `AppWindow.runFor(d)` runs the paced loop for a while. The
    runtime has no wait on a file descriptor, so input is still polled
    (4 ms steps).
-   Next in the peer's order: rest of the renderer (GPU needs hardware),
-   shells, then the WebAssembly side of the web row.
+   Heap crash of parallel ui/core tests (1 run in 12), fixed 20 Dec: the
+   prelude's `ContextKey` kept plain values (`currentWindow`'s `Window`)
+   in one shared map, whose buffer then had plain counts; one fiber's
+   cycle collector walked it while other threads changed it, and a
+   removed entry (the map keeps it until a later rebuild by any fiber)
+   was let go on another thread. Values now sit in a one-field
+   `ContextCell` cleared on the setting fiber (a constructor parameter
+   is a field: a two-field cell held the value twice and still raced).
+   Regression: conformance `run/context_plain_values.dovy` (fails 10/10
+   on the old prelude). The checker now refuses the hole in general: a
+   generic `shared class` given a non-shareable type is not shareable
+   (`errors/shared_generic.dovy`, both compilers; prelude shared classes
+   are `trusted`). Also: the LLVM backend's pool-slot asm is
+   `sideeffect`. Debugging tools that worked: a load loop (two copies at
+   once) to raise the rate, gdb `-batch` loops, and a temporary pool
+   marker (write 0xDEADF00D at free, check at free and in the
+   collector's `children`) that named the freed block.
+   Next in the peer's order: the main-branch failures (selfhost_lower
+   Badge.fromHandle, DAP fiber count; rtparts regenerated), then the
+   shells' menus, drag and drop, file dialogs, Windows UI Automation,
+   Arabic marks and RTL caret, live reload and IDE previews.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

@@ -693,6 +693,16 @@ impl Hir {
         self.shareable_with(&mut self.tys.clone(), ty)
     }
 
+    /// The help for a value of `ty` that is not safe to share: `plain`,
+    /// unless `ty` is a `shared class` given a type that is not.
+    pub fn share_help(&self, ty: Ty, plain: &'static str) -> &'static str {
+        if self.adt_of(ty).is_some_and(|(id, _)| self.adt(id).shared) {
+            "a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances"
+        } else {
+            plain
+        }
+    }
+
     /// As `shareable`, for a type in `tys`, a table extended from `self.tys`.
     pub fn shareable_with(&self, tys: &mut TyTable, ty: Ty) -> bool {
         self.shareable_in(tys, ty, &mut Vec::new())
@@ -723,7 +733,22 @@ impl Hir {
                     return true;
                 }
                 match def.kind {
-                    AdtKind::Class => def.shared,
+                    // A `shared class` that holds a type parameter in a
+                    // field is safe to share only when the type given for
+                    // it is: `Store<Node>` of a plain `Node` hands that
+                    // `Node`, counted without atomics, to every fiber
+                    // (chapter 11.6).
+                    AdtKind::Class if !def.shared => false,
+                    AdtKind::Class if def.trusted || args.is_empty() => true,
+                    AdtKind::Class => {
+                        let subst: Vec<(ParamId, Ty)> =
+                            def.generics.iter().copied().zip(args.iter().copied()).collect();
+                        let fields: Vec<Ty> = def.fields.iter().map(|f| f.ty).collect();
+                        fields.into_iter().all(|f| {
+                            let f = tys.subst(f, &subst);
+                            self.shareable_in(tys, f, seen)
+                        })
+                    }
                     // A value is copied, so it is safe when what it holds is.
                     _ => {
                         let subst: Vec<(ParamId, Ty)> =
@@ -1161,6 +1186,11 @@ pub struct AdtDef {
     pub impls: Vec<Impl>,
     /// A `shared class` (chapter 11.6).
     pub shared: bool,
+    /// A `shared class` of the prelude, safe to share whatever it is
+    /// given: its own code keeps a plain value to the fiber that gave it,
+    /// as a context key does. Any other generic `shared class` is safe to
+    /// share only when its fields are, with the types it is given.
+    pub trusted: bool,
     /// An `open class`, which other classes may extend (chapter 5.6).
     pub open: bool,
     /// The superclass, with the type's own parameters in its arguments.
