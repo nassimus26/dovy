@@ -146,7 +146,13 @@ fun gpuScreen(direct: Bool): Result<Unit, any Error> {
     assert(until(app) { shown.n == 1 })
     d.close()
     let before = g.frames
+    let submitted = g.submissions
     assert(until(app) { g.frames > before })
+    // Through the swapchain, one submission a frame, drawing and copying
+    // to the window together.
+    if direct {
+        assert(g.submissions - submitted == g.frames - before)
+    }
     assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
     assert(app.renderer == "vulkan")
     // Through the swapchain every frame, or none.

@@ -29,7 +29,10 @@ pub class Gpu {
     internal var queue: u64 = 0
     internal var family: u32 = 0
     internal var pool: u64 = 0
+    // The command buffer being recorded: `oneOff`, for work the CPU waits
+    // for (`begin`, `submit`), or a frame's (`beginOn`, `submitFrame`).
     internal var cmd: u64 = 0
+    internal var oneOff: u64 = 0
     internal var memory: Raw = Raw(520)
     /// The device's name, as its driver gives it (`llvmpipe` on lavapipe).
     pub var name: String = ""
@@ -44,6 +47,8 @@ pub class Gpu {
     pub var submissions: Int = 0
     pub var bytesUp: Int = 0
     pub var bytesDown: Int = 0
+    /// How many times the CPU waited for the GPU and had to block.
+    pub var waits: Int = 0
 
     /// Opens the first device with a graphics queue, or says why not.
     pub static fun open(): Result<Gpu, VulkanError> {
@@ -125,6 +130,7 @@ pub class Gpu {
         let alloc = Raw(32).u32At(0, ST_COMMAND_BUFFER_ALLOCATE_INFO).u64At(16, pool).u32At(24, 0).u32At(28, 1)
         check("vkAllocateCommandBuffers", unsafe { vkAllocateCommandBuffers(device, alloc.at, out.at) })?
         cmd = out.readU64(0)
+        oneOff = cmd
         return Ok(())
     }
 
@@ -194,8 +200,13 @@ pub class Gpu {
         return Ok(GpuImage(image, mem, out.readU64(0), width, height))
     }
 
-    /// Starts recording the one command buffer.
-    internal fun begin(): Result<Unit, VulkanError> {
+    /// Starts recording the one-off command buffer, for work the CPU then
+    /// waits for (`submit`).
+    internal fun begin(): Result<Unit, VulkanError> = self.beginOn(oneOff)
+
+    /// Starts recording the command buffer `c`.
+    internal fun beginOn(c: u64): Result<Unit, VulkanError> {
+        cmd = c
         unsafe {
             vkResetCommandBuffer(cmd, 0)
         }
@@ -210,7 +221,72 @@ pub class Gpu {
         let info = Raw(72).u32At(0, ST_SUBMIT_INFO).u32At(40, 1).ptrAt(48, cmds.at)
         check("vkQueueSubmit", unsafe { vkQueueSubmit(queue, 1, info.at, 0) })?
         submissions += 1
+        waits += 1
         return check("vkQueueWaitIdle", unsafe { vkQueueWaitIdle(queue) })
+    }
+
+    /// Submits a frame's recording without waiting for it: after `wait`
+    /// (a semaphore, 0 for none) at the copy stage, signalling `signal`
+    /// (0 for none) and `fence` when done.
+    internal fun submitFrame(wait: u64, signal: u64, fence: u64): Result<Unit, VulkanError> {
+        check("vkEndCommandBuffer", unsafe { vkEndCommandBuffer(cmd) })?
+        let cmds = Raw(8).u64At(0, cmd)
+        let waits = Raw(8).u64At(0, wait)
+        let stages = Raw(4).u32At(0, STAGE_TRANSFER)
+        let signals = Raw(8).u64At(0, signal)
+        let info = Raw(72).u32At(0, ST_SUBMIT_INFO).u32At(40, 1).ptrAt(48, cmds.at)
+        if wait != 0 {
+            info.u32At(16, 1).ptrAt(24, waits.at).ptrAt(32, stages.at)
+        }
+        if signal != 0 {
+            info.u32At(56, 1).ptrAt(64, signals.at)
+        }
+        if fence != 0 {
+            let fences = Raw(8).u64At(0, fence)
+            check("vkResetFences", unsafe { vkResetFences(device, 1, fences.at) })?
+            fences.release()
+        }
+        let r = check("vkQueueSubmit", unsafe { vkQueueSubmit(queue, 1, info.at, fence) })
+        for raw in [cmds, waits, stages, signals, info] {
+            raw.release()
+        }
+        submissions += 1
+        return r
+    }
+
+    /// A command buffer of its own, for a frame in flight.
+    internal fun commandBuffer(): Result<u64, VulkanError> {
+        let out = Raw(8)
+        let alloc = Raw(32).u32At(0, ST_COMMAND_BUFFER_ALLOCATE_INFO).u64At(16, pool).u32At(24, 0).u32At(28, 1)
+        check("vkAllocateCommandBuffers", unsafe { vkAllocateCommandBuffers(device, alloc.at, out.at) })?
+        return Ok(out.readU64(0))
+    }
+
+    /// A fence, already signalled when `signalled`.
+    internal fun fence(signalled: Bool): Result<u64, VulkanError> {
+        let out = Raw(8)
+        let info = Raw(24).u32At(0, ST_FENCE_CREATE_INFO).u32At(16, if signalled then 1 else 0)
+        check("vkCreateFence", unsafe { vkCreateFence(device, info.at, null, out.at) })?
+        return Ok(out.readU64(0))
+    }
+
+    internal fun semaphore(): Result<u64, VulkanError> {
+        let out = Raw(8)
+        let info = Raw(24).u32At(0, ST_SEMAPHORE_CREATE_INFO)
+        check("vkCreateSemaphore", unsafe { vkCreateSemaphore(device, info.at, null, out.at) })?
+        return Ok(out.readU64(0))
+    }
+
+    /// Waits until `fence` is signalled, counted in `waits` only when the
+    /// GPU had not got there yet (`submitFrame` unsignals it).
+    internal fun waitFence(fence: u64): Result<Unit, VulkanError> {
+        if Int(unsafe { vkGetFenceStatus(device, fence) }) == NOT_READY {
+            waits += 1
+        }
+        let fences = Raw(8).u64At(0, fence)
+        let r = check("vkWaitForFences", unsafe { vkWaitForFences(device, 1, fences.at, 1, 0xFFFFFFFFFFFFFFFF) })
+        fences.release()
+        return r
     }
 
     /// Moves `img` to `layout`, its earlier writes seen by what follows.

@@ -518,3 +518,119 @@ What it says, for the steps that follow:
 
 Rerun: `cd ui/bench && FRAMES=20 dovy run --release` (needs a Vulkan
 driver: `apt-get install mesa-vulkan-drivers libvulkan-dev`).
+
+
+## 2026-12-21: Dovy-UI on the GPU: two frames in flight, one submission a frame
+
+Before, every GPU frame was submitted and waited for (`vkQueueWaitIdle`),
+and a frame shown through the swapchain was two submissions and three
+waits (the drawing, the image acquired with a fence, the copy into it).
+Now the Vulkan renderer keeps two frames in flight, each with its own
+command buffer, fence, descriptors, vertex, line and staging buffers: the
+CPU records a frame while the GPU draws the one before, and waits only on
+the fence of the frame before last, never on the frame it just submitted.
+A frame shown through the swapchain is one submission: the image is
+acquired on a semaphore the submission waits on, the copy into it is
+recorded with the drawing, and the present waits on a semaphore the
+submission signals. Reading back (tests, the fallback) still waits, as
+it must.
+
+`ui/bench` gained a mode **gpu at 60 Hz** (frames started 16.7 ms apart,
+as the shells pace them) and a column of CPU waits, the times the CPU
+had to block on the GPU. Main before this change against after, run
+back to back (frame time, median / thread CPU, ms; the build before had
+no paced mode, and waited for the GPU every frame, so its one figure stands
+for both):
+
+| Screen | Size | Way | Before | After | CPU waits a frame, after |
+|---|---|---|---|---|---|
+| list | 1080p | gpu | 11.24 / 2.88 | 11.03 / 3.47 | 1 |
+| list | 1080p | gpu at 60 Hz | 11.24 / 2.88 | 3.98 / 3.98 | 0 |
+| form | 1080p | gpu | 7.74 / 0.4 | 9.2 / 0.53 | 1 |
+| form | 1080p | gpu at 60 Hz | 7.74 / 0.4 | 0.65 / 0.66 | 0 |
+| dashboard | 1080p | gpu | 63.51 / 2.86 | 57.32 / 2.76 | 1 |
+| dashboard | 1080p | gpu at 60 Hz | 63.51 / 2.86 | 53.85 / 2.49 | 1 |
+| list | 4K | gpu | 32.87 / 3.56 | 28.21 / 3.91 | 1 |
+| list | 4K | gpu at 60 Hz | 32.87 / 3.56 | 28.27 / 3.84 | 1 |
+| form | 4K | gpu | 26.94 / 0.45 | 29.6 / 0.56 | 1 |
+| form | 4K | gpu at 60 Hz | 26.94 / 0.45 | 34.93 / 0.56 | 1 |
+| dashboard | 4K | gpu | 461.08 / 3.13 | 462.4 / 3.53 | 1 |
+| dashboard | 4K | gpu at 60 Hz | 461.08 / 3.13 | 443.92 / 2.98 | 1 |
+
+On lavapipe the GPU is the CPU's other cores, so when frames come back to
+back, or a frame takes lavapipe longer than 16.7 ms (4K, the dashboard),
+the queue fills and the CPU blocks on the frame before last: frame times
+are then lavapipe's, as before. Where it keeps up (the list and the form
+at 1080p) a frame costs the interface thread 4.0 and 0.65 ms instead of
+11.2 and 7.7, with no wait: on a real GPU, which draws these frames in
+well under a millisecond, that is every screen. The interface thread's
+CPU time is 0.1 to 0.6 ms higher after (recording into a buffer of its
+own per frame, checking the fence), within this machine's swings on most
+rows; to be watched in the next steps. The shell's test now
+checks one submission per frame through the swapchain. Kept.
+
+## 2026-12-21: ConcurrentMap on flat bins
+
+`ConcurrentMap` was 16 persistent hash tries: a `get` cost 463 ns against
+42 ns for a plain `Map`, a `set` 1790 ns. It is now one table of bins
+that doubles as the map grows; a bin is a small list that is never
+changed once published (a writer swaps in a copy), readers take no lock
+and writers lock one of 16 stripes; a table is moved stripe by stripe
+under the same locks, so no update is lost. In the runtime, entering an
+epoch needs no fence while the program has a single thread.
+
+`bench/collections` concurrent-map program (500,001 keys set, then
+2,000,000 uncontended `get`): 1.19 to 1.64 s before, 0.27 to 0.48 s
+after, three runs each on a loaded machine (about 3.5 times faster).
+
+Tests: dev and release conformance `sync`, `cache`, `cluster`,
+`collection`, `task`, `channel`; the new `sync_concurrent_map_growth`
+(four readers and eight writers through several growths) 80 times in a
+release build, 20 of them on two carriers, with no difference. Found on
+the way: `sync_lockfree` printed a line that depended on which fiber ran
+last (8 of 60 runs on main); the test now sets that key before printing.
+
+## 2026-12-21: products, GELU, softmax and the element-wise helpers on the parallel loop
+
+The parts of a matrix product (and each product of a batched one) are
+now indices of `dovy_rt_parallel` instead of tasks: a part reads a plan
+of addresses and works only through pointers, in scratch space taken
+before the loop, so it never allocates or touches a list. A part is
+worth at least 393,216 multiply-adds (about 5 µs); 64x64x64 stays on one
+thread. `exp`, `tanh`, GELU and their slopes, relu, and the softmax rows
+(plain, scaled, causal, backward), which ran on one thread, run in
+fixed-size groups on the same loop; results are byte-identical whatever
+the number of carriers.
+
+Whole suite on a quiet machine, five alternating runs, median (min to
+max), ms. "Before" is main with the block cache of the entry above.
+
+| | Dovy before | Dovy now | Dovy now, 1 thread | PyTorch, 4 threads | PyTorch, 1 thread |
+|---|---|---|---|---|---|
+| Perceptron, step | 1.56 (1.27 to 1.73) | **1.30** (1.16 to 1.53) | 1.90 | 1.41 (1.18 to 1.72) | 2.71 |
+| Classifier, step | 2.38 (2.20 to 2.66) | **2.92** (2.15 to 3.10) | 3.84 | 4.64 (2.94 to 5.11) | 9.04 |
+| Transformer, step | 11.32 (9.52 to 13.54) | **8.61** (7.42 to 10.17) | 14.72 | 9.14 (8.50 to 9.86) | 14.83 |
+| Perceptron, inference of 2048 | 4.95 | 4.71 | 9.46 | **2.87** | 8.04 |
+| Classifier, inference of 1024 | 15.98 | **16.57** | 34.50 | 31.78 | 91.80 |
+| Transformer, inference of 32 | 9.60 | 6.62 | 13.65 | **2.80** | 8.56 |
+| Perceptron, one example | 0.050 | 0.047 | 0.033 | **0.023** | 0.022 |
+| Classifier, one example | 0.037 | **0.037** | 0.025 | 0.078 | 0.087 |
+| Transformer, one example | 0.578 | 0.634 | 0.523 | **0.455** | 0.486 |
+
+The three training steps are now ahead of PyTorch on four threads (the
+baseline of this log was 2.44, 8.39 and 26.2 ms). The classifier's step
+measured again alone, eight runs each: 2.21 before, 2.36 now (medians),
+within the spread. What still trails: inference of a batch for the
+perceptron (1.6x) and the transformer (2.4x), and one example for the
+perceptron (2x, where one thread is faster than four: the work is too
+small to share) and the transformer (1.4x).
+
+Products by shape, 4 threads, billions of multiply-adds per second,
+before to now (ranges of three rounds on a loaded machine): 256x256x256
+163-259 to 203-291; 128x784x256 `a@b.t` 67-93 to 159-245; 128x256x128
+`a@b.t` 62-86 to 125-221; 1024x64x256 134-217 to 184-229. One thread is
+unchanged.
+
+Tests: dev conformance `tensor`, `ml_`, `autodiff`, `simd`, `learn`,
+`parallel_loop`; release `ml_norm`, `ml_transformer`, `ml_xor`,
+`ml_conv`, `tensor_matmul`, `ml_attention`.
