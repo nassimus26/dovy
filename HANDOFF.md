@@ -1668,6 +1668,48 @@ that compares their dumps.
    renderer..." (skips without the feature); the Wayland "maps and
    shows" test allows the GPU rounding when renderer == vulkan.
    Extension members of another package must be imported by name
+   (`import ui.{displayList}`).
+   Swapchain (done): Gpu enables VK_KHR_surface/xlib/wayland when the
+   loader has them (`gpu.surfaces`) and VK_KHR_swapchain (`gpu.swapchains`).
+   ui/vulkan/src/swapchain.dovy: Swapchain.xlib/.wayland, B8G8R8A8 or
+   R8G8B8A8 UNORM, mailbox > immediate > FIFO, acquire with a fence,
+   vkCmdBlitImage target -> image (same size, so a channel swap), present;
+   OUT_OF_DATE/SUBOPTIMAL rebuild. Shell: GpuFrames.presentX11 /
+   presentWayland (swapchain made at the first frame, tried once; any
+   failure falls back to readback); DOVY_UI_PRESENT=readback or
+   `g.direct = false` forces readback. On Wayland the swapchain owns
+   attach/commit (the shell still sets buffer scale first); screenshot()
+   returns the target's pixels when the last frame went direct. Tests:
+   X11 direct + readback; Wayland test reads sway's screen with `grim`
+   (apt-get install grim) at the window rect from `swaymsg -s
+   $XDG_RUNTIME_DIR/sway-ipc.* -t get_tree`, asserts exact GPU pixels.
+   GPU PLAN (peer order of 21 Dec; goals: UI speed + stability; keep a
+   step only if it measurably wins in ui/bench):
+   0 measure (done: ui/bench, package uibench, `FRAMES=20 dovy run
+     --release`; Gpu.submissions/bytesUp/bytesDown counters; baseline
+     in bench/PERF.md). 1 (done) one renderer interface: ui/core
+     gpuframe.dovy GpuFrame (front: build(ops,w,h,scale) -> verts,
+     lines, batches w/ GpuClip, pictures/pictureAt, atlas +
+     atlasChanged/atlasUploaded), trait GpuBackend {beginFrame, upload,
+     drawBatches, present}, drawFrame(); uivulkan Renderer implements it
+     (Renderer.draw sets `current` target then drawFrame). Bench: no
+     change (within 3%). Validation: apt-get install
+     vulkan-validationlayers; ui/vulkan/validate.sh runs uivulkan +
+     shell (--features uivulkan) with sync validation, fails on any
+     message (found and fixed a RAW hazard: transition lacked
+     COLOR_ATTACHMENT_READ). Was: one renderer interface (front: batching,
+     damage, layers, atlas, caches; back end: begin frame, upload, draw
+     batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
+     swapchain (done) + one submission per frame, 2 frames in flight on
+     fences, no vkQueueWaitIdle. 3 damage: redraw only damaged rects,
+     wl_surface.damage_buffer, VK_KHR_incremental_present. 4 shapes by
+     distance formulas as instanced quads (tolerance 1-2 levels, edge
+     loop only for paths). 5 layers for scroll/animated subtrees. 6
+     persistent mapped buffers + VkPipelineCache on disk.
+   Rules: any Vulkan error/lost device -> CPU for that window, one note,
+   no crash; tests with validation layers on lavapipe, fail on any
+   message; a driver deny-list hook; GPU opt-in until step 4 passes the
+   bench and the shell suite on all 4 display setups, then default.
    (`import ui.{displayList}`). Next for Vulkan: a swapchain
    (VK_KHR_wayland_surface / xlib_surface) instead of readback.
    Metal rasterizer + macOS shell (21 Dec, ui/metal package uimetal,

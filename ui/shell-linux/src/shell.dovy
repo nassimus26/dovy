@@ -326,6 +326,12 @@ pub class AppWindow(internal var ui: Window) {
             return
         }
         drawnFrame = ui.paintCount
+        // On the GPU, through the window's swapchain when it has one.
+        let g = gpu
+        if g != null and g.presentX11(ui, scale, display, xid) {
+            presented += 1
+            return
+        }
         let onGpu = gpu != null
         let img = self.frameImage(scale)
         // Only what changed goes to the X server again (30.3); a GPU frame
@@ -387,6 +393,12 @@ pub class AppWindow(internal var ui: Window) {
     pub fun screenshot(): List<u8> {
         let way = wl
         if way != null {
+            // A frame the swapchain presented never was in the shell's
+            // buffers.
+            let direct = gpu?.presentedPixels()
+            if direct != null {
+                return direct
+            }
             return way.screenshot()
         }
         var out: List<u8> = []
