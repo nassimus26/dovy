@@ -678,7 +678,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     }
 
     internal fun zero(v: String, tensor: Bool): String =
-        if lists.contains(v) then "var ${adj(v)} = $v.map { it.zerosLike() }" else if meshes.contains(v) then "var ${adj(v)} = $v.zerosLike().must()" else if tensor then "var ${adj(v)} = $v.zerosLike()" else "var ${adj(v)}: $elem = 0.0"
+        if lists.contains(v) then "var ${adj(v)} = $v.map { it.zerosView() }" else if meshes.contains(v) then "var ${adj(v)} = $v.zerosLike().must()" else if tensor then "var ${adj(v)} = $v.zerosLike()" else "var ${adj(v)}: $elem = 0.0"
 
     // `let name = value`, or, inside a branch, an assignment to a variable
     // declared before the forward pass.
@@ -698,7 +698,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             next += 1
             let g = "__lg$next"
             let k = "__lk$next"
-            backward.add("let $g = $amount\nfor $k in 0..<$g.count {\n$d[$k] = $d[$k] + $g[$k]\n}")
+            backward.add("let $g = $amount\nfor $k in 0..<$g.count {\n$d[$k] = $d[$k].accumulated($g[$k])\n}")
         } else if of.isVar and of.mesh != "" {
             let d = adj(of.text)
             backward.add("$d = $d.add($amount).must()")
@@ -1491,6 +1491,95 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             stopVar = outerStop
             skipVar = outerSkip
         }
+        // The pullback's loop body: each iteration's adjoints start at
+        // their first contribution where they can, later ones are added
+        // in place, and a value read back only for its shape, or not at
+        // all, is not kept (27.8).
+        var steps: List<String> = []
+        n = 0
+        while n < slotVars.count {
+            if finals[n].isVar {
+                let d = adj(finals[n].text)
+                if finals[n].mesh != "" {
+                    steps.add("$d = $d.add(${adj(slotVars[n])}).must()")
+                } else {
+                    steps.add("$d += ${adj(slotVars[n])}")
+                }
+            }
+            n += 1
+        }
+        var b = bodyBackward.count - 1
+        while b >= 0 {
+            steps.add(bodyBackward[b])
+            b -= 1
+        }
+        var adjNames: List<String> = []
+        var adjTensors: List<Bool> = []
+        n = 0
+        while n < mine.values.count {
+            if mine.adjoints[n] >= 0 {
+                adjNames.add(mine.values[n])
+                adjTensors.add(mine.adjoints[n] == 1)
+            }
+            n += 1
+        }
+        let pb = Steps(steps)
+        let started = firstWrites(adjNames, adjTensors, pb, meshes, elem)
+        inPlaceSums(adjNames, adjTensors, pb, meshes)
+        steps = pb.lines
+        var body = bodyForward
+        var reads: List<String> = []
+        n = 0
+        while n < mine.values.count {
+            let name = mine.values[n]
+            let list = listName(name)
+            let zeroed = mine.adjoints[n] >= 0 and not started.contains(name)
+            let kept = "$list.add($name)"
+            var line = -1
+            var at = 0
+            while at < body.count and line < 0 {
+                if body[at] == kept {
+                    line = at
+                }
+                at += 1
+            }
+            var slot = -1
+            at = 1
+            while at < mine.lists.count and slot < 0 {
+                if mine.lists[at] == list {
+                    slot = at
+                }
+                at += 1
+            }
+            let shape = "$name.shape"
+            var named = 0
+            var shapes = 0
+            for l in steps {
+                named += countWords(l, name)
+                shapes += countWords(l, shape)
+            }
+            if not zeroed and line >= 0 and slot >= 0 and named == 0 {
+                body = without(body, line)
+                mine.lists = without(mine.lists, slot)
+                mine.types = without(mine.types, slot)
+            } else if not zeroed and line >= 0 and slot >= 0 and named == shapes and mine.adjoints[n] == 1 {
+                let s = "__shape" + list.drop(3)
+                at = 0
+                while at < steps.count {
+                    steps[at] = steps[at].replace(shape, s)
+                    at += 1
+                }
+                body[line] = "$list.add($shape)"
+                mine.types[slot] = "List<Int>"
+                reads.add("let $s = $list[__j$k]")
+            } else {
+                reads.add("let $name = $list[__j$k]")
+                if zeroed {
+                    reads.add(zero(name, mine.adjoints[n] == 1))
+                }
+            }
+            n += 1
+        }
         // The forward loop.
         n = 0
         while n < slotVars.count {
@@ -1504,7 +1593,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
         }
         let indexPat = index ?? "_"
         let head = if whiles then "while $cond" else "for $indexPat in $iter"
-        forward.add("$head {\n${bodyForward.join("\n")}\n}")
+        forward.add("$head {\n${body.join("\n")}\n}")
         if frame != null {
             n = 0
             while n < mine.lists.count {
@@ -1526,32 +1615,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             if i != null {
                 back.add("let $i = __li$k[$j]")
             }
-            n = 0
-            while n < mine.values.count {
-                let name = mine.values[n]
-                back.add("let $name = ${listName(name)}[$j]")
-                if mine.adjoints[n] >= 0 {
-                    back.add(zero(name, mine.adjoints[n] == 1))
-                }
-                n += 1
-            }
-            n = 0
-            while n < slotVars.count {
-                if finals[n].isVar {
-                    let d = adj(finals[n].text)
-                    if finals[n].mesh != "" {
-                        back.add("$d = $d.add(${adj(slotVars[n])}).must()")
-                    } else {
-                        back.add("$d += ${adj(slotVars[n])}")
-                    }
-                }
-                n += 1
-            }
-            var b = bodyBackward.count - 1
-            while b >= 0 {
-                back.add(bodyBackward[b])
-                b -= 1
-            }
+            back.addAll(reads)
+            back.addAll(steps)
             n = 0
             while n < slotVars.count {
                 back.add("${adj(slotVars[n])} = ${adj(slotSnaps[n])}")
@@ -1817,7 +1882,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
             return NO_OP
         }
         let d = adj(list.text)
-        backward.add("$d[$i] = $d[$i] + ${adj(r.text)}")
+        backward.add("$d[$i] = $d[$i].accumulated(${adj(r.text)})")
         return r
     }
 
@@ -3531,6 +3596,34 @@ fun wordAt(text: String, name: String): Int {
 }
 
 fun mentions(text: String, name: String): Bool = wordAt(text, name) >= 0
+
+// How many times `text` names `name` as a whole identifier.
+fun countWords(text: String, name: String): Int {
+    var n = 0
+    var from = 0
+    while true {
+        let at = wordAt(text.__slice(from, text.byteCount), name)
+        if at < 0 {
+            return n
+        }
+        n += 1
+        from += at + name.byteCount
+    }
+    return n
+}
+
+// `xs` without its element at `at`.
+fun without(xs: List<String>, at: Int): List<String> {
+    var out: List<String> = []
+    var i = 0
+    while i < xs.count {
+        if i != at {
+            out.add(xs[i])
+        }
+        i += 1
+    }
+    return out
+}
 
 fun anyMentions(steps: List<String>, name: String): Bool {
     for l in steps {

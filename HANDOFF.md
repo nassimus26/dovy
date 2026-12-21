@@ -2987,15 +2987,27 @@ that compares their dumps.
    peak memory 60 / 157 / 43 MB against 785 / 789 / 798 (5 to 18 times
    less, 12 on average; "28x" came from one run that does not
    reproduce, see PERF.md).
-   Left, by size of the measured gap: batch inference of the
-   transformer (6.6 against 2.8 ms) and the perceptron (4.7 against
-   2.9), one example for the perceptron (0.047 against 0.023; one
-   thread is faster than four there) — in progress on local branch
-   `perf-par`; `Simd.min`/`max`/`abs` and `Mask.select` on 16 lanes are
-   lowered lane by lane by both compilers (4 to 6 times slower; std
-   works around it with `@Inline` helpers: fix in
-   `crates/dovy_mir/src/lower/simd.rs` and
-   `compiler/src/lower/simd.dovy`); `Set` (1.96x its C reference) and
+   Later the same day: library packages lowered on demand (builds of
+   ML programs twice as fast); `Simd` members always inlined; inference
+   kernels; fills, sums and `accumulate` on the parallel loop; the
+   allocator's kept blocks follow the program's peak (`kept_most` in
+   `pool.rs`); loop pullbacks start adjoints at their first
+   contribution and keep shapes instead of values, list gradients start
+   as `zerosView()` (both compilers, `diff.rs` and
+   `compiler/src/hir/diff.dovy`). Now: transformer step 7.5 / 9.1,
+   perceptron step 1.05 / 1.41, classifier step 2.4 / 4.6.
+   `bench/ai/large` is the public larger transformer through autodiff
+   (width 512, 4 blocks, 256 tokens, batch 8): Dovy 0.95-1.0 s a step
+   and 914 MB against PyTorch 0.58-0.63 s and 1.5 GB; the main thread
+   has 47% of the samples, so the gap is what still runs on one thread.
+   Left, by size of the measured gap: that serial part (broadcast
+   `x op y` and `withScalar`, then reductions, `repeated` fills,
+   `gathered`, `adamRun`, the softmax adjoint emitted as four passes in
+   `diff.rs`); callee pullbacks compute gradients `wrt` excludes (mask,
+   scale); the pullback of a large function takes 13 minutes to build;
+   batch inference of the transformer (4.3 against 2.8 ms) and one
+   example of the perceptron on 4 threads;
+   `Set` (1.96x its C reference) and
    `List` (1.20x); then compiler speed, Dovy-UI, Dovy-Stream, HTTP,
    none measured by this lane yet; the charts and
    `bench/results` of the AI suite, the README and roadmap figures still
