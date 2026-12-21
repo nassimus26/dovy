@@ -72,11 +72,13 @@ What Dovy-UI takes from Flutter's test APIs (`WidgetTester`, finders, matchers, 
 
 ## Previews
 
-A function marked `@Preview` shows a component at a size, in a theme, under touch, at a text size or right to left: `@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)`. `dovy test --previews DIR` draws every preview of the project as a PNG file in `DIR`, with the reference rasterizer, and runs no other test. In VS Code, the command **Dovy: Show UI Previews** shows them side by side beside the editor and draws them again each time a Dovy file of the project is saved; the IntelliJ plugin comes next.
+A function marked `@Preview` shows a component at a size, in a theme, under touch, at a text size or right to left: `@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)`. `dovy test --previews DIR` draws every preview of the project as a PNG file in `DIR`, with the reference rasterizer, and runs no other test. In VS Code, the command **Dovy: Show UI Previews** shows them side by side beside the editor and draws them again each time a Dovy file of the project is saved. In IntelliJ IDEA and Android Studio, **Tools > Show UI Previews** shows them in the Dovy Previews tool window, drawn again on save too.
 
 ## Inspector
 
-`dovy dap` shows the component tree, each component's state, layout bounds and redraw counts, and the frame timeline.
+Ctrl+Shift+I in a running window picks an element on the screen: the pointer highlights what is under it, a click picks it. The IDEs show the whole tree beside the code: VS Code's Dovy UI Inspector view (in the Explorer) and IntelliJ's Dovy UI Inspector tool window list the elements of a program run from the IDE, with each element's type, the component it comes from, its words, its box in dp and its state, kept up to date while it runs, and choosing one highlights it in the window. They meet through a file: the IDE names it in `DOVY_UI_INSPECT` for the programs it runs (and, in VS Code, its terminals), each window writes its tree there when it changes, at most four times a second, and reads the element to highlight from the same name with `.select` added.
+
+Planned: each component's state, redraw counts and the frame timeline in the same views, through `dovy dap`.
 
 
 ---

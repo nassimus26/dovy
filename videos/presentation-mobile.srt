@@ -66,9 +66,9 @@ Train across a cluster. Nodes can fail or
 join mid-run.
 
 16
-00:00:53,298 --> 00:00:57,210
-Up to twenty-eight times less memory than
-PyTorch, and no warm-up.
+00:00:53,330 --> 00:00:57,340
+Twelve times less memory than PyTorch
+on average, and no warm-up.
 
 17
 00:00:58,140 --> 00:01:01,410
@@ -102,100 +102,111 @@ are all here, generated when you compile,
 with no reflection at run time.
 
 23
-00:01:34,160 --> 00:01:40,767
+00:01:34,470 --> 00:01:42,880
+Validation is built in: constraints on your fields,
+checked when a value is built or received,
+with every problem listed, field by field.
+
+24
+00:01:44,070 --> 00:01:50,700
+Security is built in: sign-in, roles and ownership rules.
+And a route without a rule does not compile.
+
+25
+00:01:51,660 --> 00:01:58,267
 Its database, cache, and event streaming
 are written in Dovy too, and all three run
 as distributed clusters.
 
-24
-00:01:42,017 --> 00:01:52,420
+26
+00:01:59,517 --> 00:02:09,920
 Dovy-DB holds every kind of data: tables,
 documents, key-value, vectors, places,
 graphs and time series, with ACID
 transactions, even across nodes.
 
-25
-00:01:53,670 --> 00:01:57,609
+27
+00:02:11,170 --> 00:02:15,109
 Dovy keeps data in sync across several
 independent databases.
 
-26
-00:01:58,859 --> 00:02:03,230
+28
+00:02:16,359 --> 00:02:20,730
 The owner decides which databases receive
 a table, in one annotation.
 
-27
-00:02:04,480 --> 00:02:09,802
+29
+00:02:21,980 --> 00:02:27,302
 Not only tables: any query, with joins and
 totals, stays in sync, like a live view.
 
-28
-00:02:11,052 --> 00:02:13,936
+30
+00:02:28,552 --> 00:02:31,436
 Each database keeps its own copy, always
 in sync.
 
-29
-00:02:15,186 --> 00:02:18,434
+31
+00:02:32,686 --> 00:02:35,934
 And a generated map you can zoom and
 explore shows it all.
 
-30
-00:02:21,184 --> 00:02:29,190
+32
+00:02:38,684 --> 00:02:46,690
 Dovy and all it builds are one static file.
 It runs on Alpine, the smallest Linux image,
 or even in an empty container.
 
-31
-00:02:30,447 --> 00:02:41,689
+33
+00:02:47,947 --> 00:02:59,189
 No virtual machine to install. It answers
 in nine milliseconds, where Java takes two
 hundred thirty, which makes it suitable
 for serverless functions, such as AWS
 Lambda.
 
-32
-00:02:43,300 --> 00:02:48,300
+34
+00:03:00,800 --> 00:03:05,800
 See inside a running program: Dovy monitor shows
 memory, fibers and the slowest code, live.
 
-33
-00:02:48,400 --> 00:02:51,600
+35
+00:03:05,900 --> 00:03:09,100
 And tests check speed and memory.
 
-34
-00:02:52,206 --> 00:02:57,000
+36
+00:03:09,706 --> 00:03:14,500
 The exact same language also runs as
 scripts: checked, sandboxed, and limited.
 
-35
-00:02:58,250 --> 00:03:05,492
+37
+00:03:15,750 --> 00:03:22,992
 Web pages on PHP hosting, without the
 usual hacks: uploads never run, and pages
 cannot run commands.
 
-36
-00:03:06,742 --> 00:03:09,477
+38
+00:03:24,242 --> 00:03:26,977
 Dovy's cryptography is already
 post-quantum.
 
-37
-00:03:10,727 --> 00:03:15,825
+39
+00:03:28,227 --> 00:03:33,325
 Extensive documentation: many tutorials,
 guides, and a full specification.
 
-38
-00:03:17,075 --> 00:03:21,296
+40
+00:03:34,575 --> 00:03:38,796
 Open to contributions. Join the community
 on dovy.cc.
 
-39
-00:03:22,346 --> 00:03:24,373
+41
+00:03:39,846 --> 00:03:41,873
 Readable code. Native speed.
 
-40
-00:03:24,596 --> 00:03:25,800
+42
+00:03:42,096 --> 00:03:43,300
 Large ecosystem.
 
-41
-00:03:26,573 --> 00:03:27,796
+43
+00:03:44,073 --> 00:03:45,296
 Try Dovy.

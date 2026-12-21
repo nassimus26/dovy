@@ -926,6 +926,20 @@ fn out_of_memory() -> ! {
     sys::exit(FAILURE_STATUS)
 }
 
+/// `Ptr.prefetch`: fetch the cache line at `p` ahead of its reads, where
+/// the processor has an instruction for it. A hint: it never faults.
+/// Optimized code emits the instruction inline instead of calling this.
+#[unsafe(no_mangle)]
+pub extern "C" fn dovy_rt_prefetch(p: *const u8) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a prefetch never faults, whatever the address.
+    unsafe {
+        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(p.cast());
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
+}
+
 // ---------------------------------------------------------------- hashing
 
 /// Combine a hash with the hash of one more part: the halves of the
@@ -1639,11 +1653,6 @@ unsafe fn crc32c_arm(c: u32, bytes: &[u8]) -> u32 {
 }
 
 /// The CRC-32C of a list of bytes, continuing from `seed` (0 to start).
-/// `List.__prefetch` where the backend does not write the hint inline:
-/// nothing, since a hint changes no result.
-#[unsafe(no_mangle)]
-pub extern "C" fn dovy_rt_prefetch(_address: *const u8) {}
-
 ///
 /// # Safety
 /// `block` is null (empty) or a list block of `u8`.

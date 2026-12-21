@@ -104,6 +104,54 @@ pub class AppWindow(internal var ui: Window) {
         return open
     }
 
+    /// How many times the loop of `run` or `runFor` woke.
+    pub var wakes: Int = 0
+
+    // Blocks until the display connection, or the accessibility bus, has
+    // something to read, or `d` has passed: the loop sleeps while nothing
+    // happens, and input is handled as soon as it comes.
+    internal fun waitForInput(d: Duration) {
+        wakes += 1
+        if d <= Duration(0) {
+            return
+        }
+        var fds: List<Int> = []
+        var most = d
+        let way = wl
+        unsafe {
+            if way != null {
+                wl_display_flush(way.display)
+                fds.add(Int(wl_display_get_fd(way.display)))
+                // A drop or a paste read from a pipe: look again soon.
+                if way.reading != null {
+                    most = pacer.inputStep
+                }
+            } else {
+                // Events Xlib has read already are not on the socket.
+                if Int(XPending(display)) > 0 {
+                    return
+                }
+                fds.add(Int(XConnectionNumber(display)))
+            }
+            let bus = a11y?.conn
+            if bus != null {
+                let fd = calloc(1, 4) ?? fail("out of memory")
+                if dbus_connection_get_unix_fd(bus, fd.cast<i32>()) != 0 {
+                    fds.add(Int(fd.cast<i32>().read()))
+                }
+                free(fd)
+            }
+            let set = calloc(u64(fds.count * 8), 1) ?? fail("out of memory")
+            for i in 0..<fds.count {
+                set.offset(i * 8).cast<i32>().write(i32(fds[i]))
+                set.offset(i * 8 + 4).cast<i16>().write(1)
+            }
+            let ms = (most.nanos + 999999) / 1000000
+            poll(set, u64(fds.count), i32(ms))
+            free(set)
+        }
+    }
+
     // Moves the window's clock and the caret's blink on.
     internal fun tick() {
         // The window's clock follows real time, at most 100 ms a step.
@@ -125,7 +173,7 @@ pub class AppWindow(internal var ui: Window) {
     /// milliseconds, frames on the display's grid (`pacer`).
     pub fun run() {
         while self.pump() {
-            sleep(pacer.wait(ui, Instant.now()))
+            self.waitForInput(pacer.idleWait(ui, Instant.now()))
         }
         self.close()
     }
@@ -138,7 +186,9 @@ pub class AppWindow(internal var ui: Window) {
             if not self.pump() {
                 return false
             }
-            sleep(pacer.wait(ui, Instant.now()))
+            let left = end - Instant.now()
+            let wait = pacer.idleWait(ui, Instant.now())
+            self.waitForInput(if left < wait then left else wait)
         }
         return open
     }
@@ -536,6 +586,7 @@ pub fun openWindow(
             Ok(way) -> {
                 app.wl = way
                 ui.fileDialogs = PortalDialogs(app)
+                ui.clipboard = WlClipboard(way)
                 ui.settle()
                 app.present(true)
                 app.a11y = accessibility(app)

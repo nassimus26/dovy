@@ -99,6 +99,7 @@ unsafe {
 - A function that requires the caller to uphold a condition is declared `unsafe fun` and can be called only inside an `unsafe` block.
 - `unsafe` is meant for bindings and for the lowest layer of the standard library. A lint reports it in application packages.
 - Reads with no checks: `list.getUnchecked(i)` and `Simd.loadUnchecked(list, start)` are `unsafe fun`s that read as `list[i]` and `Simd.load` do, with no bounds check, for inner loops whose indices the code proves in range once before the loop, as `std/tensor`'s matrix-product kernels do with a `require`. Their offsets step with `wrappingAdd`, which is never checked either. Outside the range they read whatever memory is there.
+- Vectors through a raw pointer: `Simd.loadPtr(p)` reads the `N` elements from the address `p: Ptr<T>` on, and `v.storePtr(p)` writes the lanes there, both `unsafe` and unchecked, with no alignment required. With `__bufferHold(list)` they let tasks read and write their own parts of one list's elements in place, as `std/tensor`'s matrix products do with the result. `p.prefetch()` asks for the cache line at `p` ahead of its reads: optimized code emits the processor's prefetch instruction, other builds do nothing; it never faults, whatever the address. Generic code steps a `Ptr<u8>` by bytes and casts it (`base.offset(i * size).cast<T>()`), since `Ptr<T>.offset` needs `T: CLayout`.
 
 ## 10.9 Controlling layout
 

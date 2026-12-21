@@ -4,12 +4,16 @@
 // Application tests (30.12): the real window on an X server (Xvfb in the
 // cloud: `Xvfb :99 & DISPLAY=:99 dovy test`), driven through the X server,
 // and on a Wayland compositor (`weston --backend=headless
-// --socket=wayland-dovy`, then `WAYLAND_DISPLAY=wayland-dovy`). Without a
-// display they say so and pass.
+// --socket=wayland-dovy`, then `WAYLAND_DISPLAY=wayland-dovy`; drops need a
+// seat, which `DISPLAY=:99 weston --backend=x11 --socket=wayland-x11`
+// has; input methods need text-input-v3, which sway has:
+// `WLR_BACKENDS=headless WLR_RENDERER=pixman sway`). Without a display they
+// say so and pass.
 
 import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
 import os
 import fs
+import time.{Instant}
 
 class Clicks(pub var n: Int = 0) {}
 
@@ -195,8 +199,9 @@ test "on a Wayland compositor the window maps and shows what the renderer drew" 
     assert(until(app) { app.presented > 0 })
     let seen = app.screenshot()
     let drawn = app.window.drawn().rgba()
-    assert(seen.count == 400 * 300 * 4)
-    assert(seen.count == drawn.count)
+    // 400 by 300 unless the compositor tiles windows (sway gives the
+    // window the whole screen): the size the window was configured to.
+    assert(seen.count == drawn.count and seen.count > 0)
     var differ = 0
     var i = 0
     while i < seen.count {
@@ -437,6 +442,36 @@ test "a still window puts no frame on the screen" {
     app.close()
 }
 
+@Serial
+test "a still window sleeps on its display connection and wakes as soon as input comes" {
+    let shown = Clicks()
+    let app = openWindow("sleeping", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    assert(app.runFor(200ms))
+    // A still window wakes about every 50 ms, not every 4 ms.
+    let before = app.wakes
+    assert(app.runFor(1s))
+    let wakes = app.wakes - before
+    print("wakes in a second: $wakes")
+    assert(wakes <= 40)
+    // A click wakes it at once, though it was ready to wait a second.
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    let start = Instant.now()
+    app.waitForInput(1s)
+    let waited = Instant.now() - start
+    print("woke after $waited")
+    assert(waited < 500ms)
+    assert(until(app) { shown.n == 1 })
+    d.close()
+    app.close()
+}
+
 // Pumps the window and a drag source until `done` holds.
 fun dragUntil(app: AppWindow, src: DragSource, done: () -> Bool): Bool {
     for _ in 0..<200 {
@@ -651,4 +686,301 @@ test "file dialogs go through the desktop portal: files chosen, and a cancel" {
     _ = cancel.kill()
     os.run("kill", [pid]).ok()
     _ = fs.remove(log)
+}
+
+// Event arguments with an object in the last place, as libwayland gives
+// `wl_data_device.enter`: four 32-bit values, then the offer.
+fun wlArgsWith(values: List<Int>, last: Ptr<u8>): Ptr<u8> = unsafe {
+    var all = values
+    all.add(0)
+    let p = wlArgs(all)
+    p.offset(values.count * 8).cast<Ptr<u8>?>().write(last)
+    p
+}
+
+@Serial
+test "on Wayland, files dropped from another program reach the window as paths" {
+    let log = Clicks()
+    let got = Clicks()
+    let drops = Got()
+    let app = openWindow("wayland drops", 400, 300, backend = Backend.Wayland) { Desk(log, got, drops) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    if way.dataDevice == null {
+        // Headless Weston has no seat; Weston on X11 has one.
+        print("no seat on this compositor: drop test skipped")
+        app.close()
+        return Ok(())
+    }
+    // A real offer, made by a source the window owns, through the
+    // selection the compositor hands to the focused window.
+    way.offerSelection("file:///tmp/a%20b.txt\r\nfile:///tmp/c.txt\r\n", ["text/uri-list"], 1)
+    // An earlier test's selection may come first: wait for this one.
+    let offered = until(app) { offersType(way, "text/uri-list") }
+    if not offered {
+        print("the compositor gave no keyboard focus: drop test skipped")
+        app.close()
+        return Ok(())
+    }
+    let offer = way.selectionOffer ?? fail("no offer")
+    assert((way.offerTypes[offer.address] ?? []).contains("text/uri-list"))
+    // The drag the compositor would send over the inbox: enter, motion,
+    // drop; the data comes through the offer's pipe.
+    let screen = Screen(app.window)
+    let b = screen.find(byLabel("Inbox")).first()?.bounds ?? fail("no inbox")
+    let x = Int((b.x + b.w / 2).floor()) * 256
+    let y = Int((b.y + b.h / 2).floor()) * 256
+    way.dataDeviceEvent(1, wlArgsWith([7, 0, x, y], offer))
+    way.dataDeviceEvent(3, wlArgs([0, x, y]))
+    way.dataDeviceEvent(4, wlArgs([]))
+    assert(until(app) { drops.text != "" })
+    assert(drops.text == "/tmp/a b.txt,/tmp/c.txt|")
+    app.close()
+}
+
+@Serial
+test "on Wayland, copy puts the text on the seat's selection and paste reads it back through a pipe" {
+    let shown = Clicks()
+    let app = openWindow("wayland clipboard", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    if way.dataDevice == null {
+        print("no seat on this compositor: clipboard test skipped")
+        app.close()
+        return Ok(())
+    }
+    app.window.clipboard.write("héllo, Wayland")
+    let offered = until(app) { offersType(way, "text/plain;charset=utf-8") }
+    if not offered {
+        print("the compositor gave no keyboard focus: clipboard test skipped")
+        app.close()
+        return Ok(())
+    }
+    assert(app.window.clipboard.read() == "héllo, Wayland")
+    // The same text through the offer and its pipe, as from another
+    // program. Weston's clipboard keeps a copy of each selection, read
+    // from the window's source, and answers from it once it has it.
+    assert(until(app) { way.readSelection() == "héllo, Wayland" })
+    app.close()
+}
+
+// Whether the selection's offer lists `type`.
+fun offersType(way: Wayland, type: String): Bool {
+    let offer = way.selectionOffer ?? return false
+    return (way.offerTypes[offer.address] ?? []).contains(type)
+}
+
+// An input method, as IBus or an on-screen keyboard is one on a wlroots
+// compositor: a second client of the compositor speaking input-method-v2,
+// whose text the compositor hands to the window's text input.
+class ImClient {
+    var display: Ptr<u8>? = null
+    var registry: Ptr<u8>? = null
+    var method: Ptr<u8>? = null
+    var names: Map<String, u32> = [:]
+    var active: Bool = false
+    var dones: Int = 0
+    var methodIface: Ptr<u8>? = null
+
+    // Every event waiting, read and handled.
+    fun roundtrip() {
+        currentIm.with(self) {
+            unsafe {
+                wl_display_roundtrip(display)
+            }
+        }
+    }
+
+    fun preedit(text: String) {
+        unsafe {
+            wl_proxy_marshal_flags(method, 1, null, 1, 0, text.toC(), i32(text.byteCount), i32(text.byteCount))
+        }
+    }
+
+    fun commitString(text: String) {
+        unsafe {
+            wl_proxy_marshal_flags(method, 0, null, 1, 0, text.toC())
+        }
+    }
+
+    // Applies the requests sent since the last commit.
+    fun commit() {
+        unsafe {
+            wl_proxy_marshal_flags(method, 3, null, 1, 0, u32(dones))
+            wl_display_flush(display)
+        }
+    }
+
+    fun close() {
+        unsafe {
+            if method != null {
+                wl_proxy_marshal_flags(method, 6, null, 1, WL_MARSHAL_FLAG_DESTROY)
+            }
+            wl_display_roundtrip(display)
+            wl_display_disconnect(display)
+        }
+    }
+}
+
+lazy let currentIm = ContextKey<ImClient>()
+
+fun imDispatch(impl: Ptr<u8>?, proxy: Ptr<u8>?, opcode: u32, message: Ptr<u8>?, args: Ptr<u8>?): c.Int {
+    let im = currentIm.get() ?? return 0
+    let p = proxy ?? return 0
+    let a = args ?? return 0
+    if im.registry != null and p.address == (im.registry?.address ?? 0) {
+        if opcode == 0 {
+            im.names[argString(a, 1)] = argU32(a, 0)
+        }
+    } else if opcode == 0 {
+        im.active = true
+    } else if opcode == 1 {
+        im.active = false
+    } else if opcode == 5 {
+        im.dones += 1
+    }
+    return 0
+}
+
+// Connects an input method to the compositor, or null when it has no
+// input-method-v2 (Weston has only the older protocols).
+fun connectInputMethod(): ImClient? {
+    let im = ImClient()
+    unsafe {
+        im.display = wl_display_connect(null)
+        if im.display == null {
+            return null
+        }
+        im.registry = wl_proxy_marshal_flags(im.display, 1, coreInterface("registry"), 1, 0, NULL)
+        wl_proxy_add_dispatcher(im.registry, imDispatch, null, null)
+    }
+    im.roundtrip()
+    let seatName = im.names["wl_seat"]
+    let managerName = im.names["zwp_input_method_manager_v2"]
+    if seatName == null or managerName == null {
+        unsafe {
+            wl_display_disconnect(im.display)
+        }
+        return null
+    }
+    unsafe {
+        let nulls = calloc(16, 8) ?? fail("out of memory")
+        let manager = iface("zwp_input_method_manager_v2", 1, [("get_input_method", "on"), ("destroy", "")], [], nulls)
+        let method = iface(
+            "zwp_input_method_v2",
+            1,
+            [
+                ("commit_string", "s"),
+                ("set_preedit_string", "sii"),
+                ("delete_surrounding_text", "uu"),
+                ("commit", "u"),
+                ("get_input_popup_surface", "no"),
+                ("grab_keyboard", "n"),
+                ("destroy", ""),
+            ],
+            [
+                ("activate", ""),
+                ("deactivate", ""),
+                ("surrounding_text", "suu"),
+                ("text_change_cause", "u"),
+                ("content_type", "uu"),
+                ("done", ""),
+                ("unavailable", ""),
+            ],
+            nulls,
+        )
+        let seat = wl_proxy_marshal_flags(im.registry, 0, coreInterface("seat"), 1, 0, seatName, "wl_seat".toC(), u32(1), NULL)
+        let mgr = wl_proxy_marshal_flags(im.registry, 0, manager, 1, 0, managerName, "zwp_input_method_manager_v2".toC(), u32(1), NULL)
+        im.method = wl_proxy_marshal_flags(mgr, 0, method, 1, 0, seat, NULL)
+        wl_proxy_add_dispatcher(im.method, imDispatch, null, null)
+    }
+    im.roundtrip()
+    return im
+}
+
+// Event arguments holding one string, as libwayland gives
+// `preedit_string` and `commit_string`.
+fun cString(text: String): Ptr<u8> = unsafe {
+    wlArgsWith([], strdup(text.toC()) ?? fail("out of memory"))
+}
+
+// Pumps the window and the input method until `done` holds.
+fun untilBoth(app: AppWindow, im: ImClient, done: () -> Bool): Bool {
+    for _ in 0..<200 {
+        app.pump()
+        im.roundtrip()
+        if done() {
+            return true
+        }
+        sleep(10ms)
+    }
+    return false
+}
+
+@Serial
+test "on Wayland, an input method composes text in the focused field and commits it" {
+    let shown = Clicks()
+    let app = openWindow("wayland input method", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    // What the window does with text-input-v3's events, on any compositor.
+    let screen = Screen(app.window)
+    let f = screen.find(byLabel("Name")).first() ?? fail("no field")
+    f.focus()
+    way.textInputEvent(2, cString("ka"))
+    way.textInputEvent(5, wlArgs([1]))
+    assert(way.textState.shown == "ka")
+    way.textInputEvent(3, cString("か"))
+    way.textInputEvent(5, wlArgs([2]))
+    assert(way.textState.shown == "")
+    assert(screen.find(byLabel("Name")).first()?.text == "か")
+    // A real input method, where the compositor has one to talk to.
+    if way.textInput == null {
+        print("no text-input-v3 on this compositor: input method test skipped")
+        app.close()
+        return Ok(())
+    }
+    let im = connectInputMethod()
+    if im == null {
+        print("no input-method-v2 on this compositor: input method test skipped")
+        app.close()
+        return Ok(())
+    }
+    // The field focused with the window's text focus enables the text
+    // input, and the compositor activates the input method.
+    let activated = untilBoth(app, im) { im.active }
+    if not activated {
+        print("the compositor gave no text focus: input method test skipped")
+        im.close()
+        app.close()
+        return Ok(())
+    }
+    assert(way.textState.enabled)
+    im.preedit("ni")
+    im.commit()
+    assert(untilBoth(app, im) { way.textState.shown == "ni" })
+    im.commitString("你")
+    im.preedit("")
+    im.commit()
+    assert(untilBoth(app, im) { screen.find(byLabel("Name")).first()?.text == "か你" })
+    assert(way.textState.shown == "")
+    // Focus leaving the field disables the text input: the input method
+    // is deactivated.
+    screen.find(byText("Clicked 0")).first()?.focus()
+    assert(untilBoth(app, im) { not im.active })
+    assert(not way.textState.enabled)
+    im.close()
+    app.close()
 }

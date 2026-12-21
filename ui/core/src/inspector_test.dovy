@@ -5,6 +5,8 @@
 // point, the highlight drawn over the frame, and the JSON the IDE reads.
 
 import json
+import fs
+import time.{Instant}
 
 @View
 fun InspectBar() {
@@ -126,4 +128,27 @@ test "Ctrl+Shift+I picks on the screen: hover highlights, a click picks and does
     w.send(InputEvent.PointerDown(b.x + 4, b.y + 4))
     w.send(InputEvent.PointerUp(b.x + 4, b.y + 4))
     assert(picked.clicks == 1)
+}
+
+test "with DOVY_UI_INSPECT a window writes its tree for the IDE and highlights what the IDE selects" {
+    let path = "/tmp/dovy-inspect-${Instant.now().nanos}.json"
+    test.env.set("DOVY_UI_INSPECT", path)
+    let screen = render(400, 300) {
+        Column {
+            Button("Save") {}
+            Text("Ready")
+        }
+    }
+    screen.frame()
+    let text = fs.readText(path).ok() ?? fail("no tree written")
+    assert(text == screen.window.inspectJson())
+    assert(text.contains("\"Save\""))
+    // The IDE picks the button: the window highlights it.
+    let b = screen.find(byText("Save")).first() ?? fail("no button")
+    fs.writeText("${path}.select", b.key).ok() ?? fail("cannot write")
+    sleep(300ms)
+    screen.frame()
+    assert(screen.window.inspectedNode?.handle?.key == b.key)
+    assert(not fs.exists("${path}.select"))
+    let _ = fs.remove(path)
 }

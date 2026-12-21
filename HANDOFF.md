@@ -1589,8 +1589,62 @@ that compares their dumps.
    `dovy.showPreviews` (webview, redraw on save; tsc and esbuild pass,
    the in-VS Code test was not extended since VS Code can't be fetched
    here). Not done: reloading changed functions in place (the spec's
-   machine-code reuse), IntelliJ previews, inspector tree in the IDEs.
-   Next: Wayland drops (optional), IntelliJ previews.
+   machine-code reuse), inspector tree in the IDEs.
+   Wayland drops and clipboard (21 Dec, shell-linux/src/wldrop.dovy):
+   wl_data_device_manager v3, offers' types, accept/set_actions on
+   enter, receive into a non-blocking pipe read in `pump`; the selection
+   is the clipboard (`WlClipboard`; copy = own wl_data_source,
+   `lastSerial` from button/key/enter). set_actions/finish only on drag
+   offers: Weston kills the client for them on selection offers.
+   Headless Weston has NO seat: test with `apt-get install weston` and
+   `DISPLAY=:99 weston --backend=x11 --socket=wayland-x11`
+   (XDG_RUNTIME_DIR set). Weston's clipboard module copies every
+   selection and re-offers only text/plain;charset=utf-8, so tests wait
+   for an offer of their own type.
+   IntelliJ previews (21 Dec): editors/intellij/.../preview/
+   DovyPreviews.kt (tool window "Dovy Previews", action
+   Dovy.ShowPreviews in Tools and the editor menu, light project service
+   running `dovy test --previews` in a Task.Backgroundable, redraw on
+   save); unit test DovyPreviewsTest. NOT compiled here: Gradle could
+   not resolve plugins (Maven Central answered 429, then the proxy
+   refused JetBrains' host). Build it on the Mac before the next plugin
+   release.
+   Web device facts (21 Dec): host.js reads env(safe-area-inset-*)
+   through a hidden padded probe and the keyboard from visualViewport
+   (touch only) and sends st/sr/sb/sl/kb with `resize`; web.dovy
+   `deviceOf` builds the Device (unit test in web_test). Responsive row
+   96%: only macOS and mobile left.
+   Wayland input methods (21 Dec, shell-linux/src/wltext.dovy):
+   zwp_text_input_v3 enabled from `pump` (syncTextInput) while entered
+   and the focused element is editable, cursor rectangle = field box;
+   preedit -> Compose, commit_string -> TextInput at `done`.
+   delete_surrounding_text and set_surrounding_text not done. Weston
+   has only text-input v1: test under sway (`apt-get install sway`,
+   `WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+   sway -c conf`, socket wayland-1); the test is its own input method
+   via input-method-v2 on a second connection. Sway tiles, so the
+   "maps and shows" test compares with the configured size.
+   Skipped, needs a Mac: the macOS shell (AppKit, NSAccessibility,
+   Metal).
+   IDE inspector tree (21 Dec): ui/core inspector.dovy keepForInspector
+   (end of every frame, every 250 ms real time): writes inspectJson to
+   $DOVY_UI_INSPECT when it changed, reads `<file>.select` (a handle
+   key "index_gen") and highlights it. VS Code: src/inspector.ts +
+   inspecttree.ts (pure, tested by scripts/test-inspector.mjs in npm
+   test), view `dovy.inspector` in the Explorer, env set for terminals
+   (environmentVariableCollection) and for `dovy run` tasks and debug.
+   IntelliJ: inspector/DovyInspector.kt tool window polling the file,
+   env added to RUN configurations; NOT compiled (Gradle blocked here).
+   Waiting instead of polling (21 Dec): FramePacer.idleWait (next slot
+   while moving, else idleStep 50 ms); shell-linux waitForInput polls
+   the X/Wayland fd + AT-SPI bus fd (XPending first); Windows
+   MsgWaitForMultipleObjects (built, not run: Wine aborts here).
+   AppWindow.wakes counts loop wakes. reload_test's two tests that
+   change the global `version` are @Serial now (they raced).
+   Next: the GPU rasterizers (Vulkan could be tried with lavapipe,
+   mesa-vulkan-drivers + glslang-tools) and layers, state/redraw counts
+   in the inspector; the web row's real gap is Phase 7's WebAssembly
+   targets.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

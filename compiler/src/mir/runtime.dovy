@@ -58,9 +58,6 @@ pub enum RuntimeFn {
     AppendWords
     ReadBytes
     Crc32c
-    // A hint to fetch the cache line at an address (`List.__prefetch`):
-    // inline in the LLVM backend, a function that does nothing elsewhere.
-    Prefetch
     OrderStrs
     StrCuts
     SplitInto
@@ -84,6 +81,7 @@ pub enum RuntimeFn {
     HashF64
     HashSeed
     HashFinish
+    Prefetch
     WeakRetain
     WeakRelease
     WeakLoad
@@ -211,7 +209,6 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.AppendWords -> "dovy_rt_append_words"
     RuntimeFn.ReadBytes -> "dovy_rt_read_bytes"
     RuntimeFn.Crc32c -> "dovy_rt_crc32c"
-    RuntimeFn.Prefetch -> "dovy_rt_prefetch"
     RuntimeFn.OrderStrs -> "dovy_rt_order_strs"
     RuntimeFn.StrCuts -> "dovy_rt_str_cuts"
     RuntimeFn.SplitInto -> "dovy_rt_split_into"
@@ -235,6 +232,7 @@ pub fun runtimeSymbol(rt: RuntimeFn): String = match rt {
     RuntimeFn.HashF64 -> "dovy_rt_hash_f64"
     RuntimeFn.HashSeed -> "dovy_rt_hash_seed"
     RuntimeFn.HashFinish -> "dovy_rt_hash_finish"
+    RuntimeFn.Prefetch -> "dovy_rt_prefetch"
     RuntimeFn.WeakRetain -> "dovy_rt_weak_retain"
     RuntimeFn.WeakRelease -> "dovy_rt_weak_release"
     RuntimeFn.WeakLoad -> "dovy_rt_weak_load"
@@ -360,7 +358,6 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_append_words"] = RuntimeFn.AppendWords
     out["dovy_rt_read_bytes"] = RuntimeFn.ReadBytes
     out["dovy_rt_crc32c"] = RuntimeFn.Crc32c
-    out["dovy_rt_prefetch"] = RuntimeFn.Prefetch
     out["dovy_rt_order_strs"] = RuntimeFn.OrderStrs
     out["dovy_rt_str_cuts"] = RuntimeFn.StrCuts
     out["dovy_rt_split_into"] = RuntimeFn.SplitInto
@@ -384,6 +381,7 @@ fun symbolTable(): Map<String, RuntimeFn> {
     out["dovy_rt_hash_f64"] = RuntimeFn.HashF64
     out["dovy_rt_hash_seed"] = RuntimeFn.HashSeed
     out["dovy_rt_hash_finish"] = RuntimeFn.HashFinish
+    out["dovy_rt_prefetch"] = RuntimeFn.Prefetch
     out["dovy_rt_weak_retain"] = RuntimeFn.WeakRetain
     out["dovy_rt_weak_release"] = RuntimeFn.WeakRelease
     out["dovy_rt_weak_load"] = RuntimeFn.WeakLoad
@@ -542,6 +540,7 @@ fun signatureTable(): Map<String, Signature> {
     out["dovy_rt_hash_f64"] = signature([MTy.F64], MTy.I64)
     out["dovy_rt_hash_seed"] = signature(none, MTy.I64)
     out["dovy_rt_hash_finish"] = signature([MTy.I64], MTy.I64)
+    out["dovy_rt_prefetch"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_retain"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_release"] = signature([MTy.Ptr], null)
     out["dovy_rt_weak_load"] = signature([MTy.Ptr], MTy.Ptr)

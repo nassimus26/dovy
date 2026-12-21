@@ -1036,9 +1036,6 @@ pub enum RuntimeFn {
     AppendWords,
     ReadBytes,
     Crc32c,
-    /// A hint to fetch the cache line at an address (`List.__prefetch`):
-    /// inline in the LLVM backend, a function that does nothing elsewhere.
-    Prefetch,
     /// Fill a list of `Int` with the places of a list's strings in sorted
     /// order, equal strings in the order they have: `(order, keys)`.
     OrderStrs,
@@ -1096,6 +1093,9 @@ pub enum RuntimeFn {
     /// The last step of a hash: mix in the process's other keys, so that
     /// which keys collide cannot be worked out ahead of a run.
     HashFinish,
+    /// A hint to fetch the cache line at an address ahead of its reads
+    /// (`Ptr.prefetch`); optimized code does it inline.
+    Prefetch,
     /// Weak references to class instances (chapter 10.5).
     WeakRetain,
     WeakRelease,
@@ -1337,7 +1337,6 @@ impl RuntimeFn {
             RuntimeFn::AppendWords => "dovy_rt_append_words",
             RuntimeFn::ReadBytes => "dovy_rt_read_bytes",
             RuntimeFn::Crc32c => "dovy_rt_crc32c",
-            RuntimeFn::Prefetch => "dovy_rt_prefetch",
             RuntimeFn::OrderStrs => "dovy_rt_order_strs",
             RuntimeFn::StrCuts => "dovy_rt_str_cuts",
             RuntimeFn::SplitInto => "dovy_rt_split_into",
@@ -1356,6 +1355,7 @@ impl RuntimeFn {
             RuntimeFn::ReleaseDyn => "dovy_rt_release_dyn",
             RuntimeFn::ListReserve => "dovy_rt_list_reserve",
             RuntimeFn::HashMix => "dovy_rt_hash_mix",
+            RuntimeFn::Prefetch => "dovy_rt_prefetch",
             RuntimeFn::HashStr => "dovy_rt_hash_str",
             RuntimeFn::HashF64 => "dovy_rt_hash_f64",
             RuntimeFn::HashSeed => "dovy_rt_hash_seed",
@@ -1480,7 +1480,6 @@ impl RuntimeFn {
             RuntimeFn::AppendWords => (&[Ptr, Ptr, I64, I64], None),
             RuntimeFn::ReadBytes => (&[Ptr, I64, I64], Some(I64)),
             RuntimeFn::Crc32c => (&[Ptr, I64], Some(I64)),
-            RuntimeFn::Prefetch => (&[Ptr], None),
             RuntimeFn::OrderStrs => (&[Ptr, Ptr], None),
             RuntimeFn::StrCuts => (&[Ptr, Ptr], Some(I64)),
             RuntimeFn::SplitInto => (&[Ptr, Ptr, Ptr], None),
@@ -1493,6 +1492,7 @@ impl RuntimeFn {
             RuntimeFn::RetainDyn | RuntimeFn::ReleaseDyn => (&[Ptr, Ptr], None),
             RuntimeFn::ListReserve => (&[Ptr, Ptr, Ptr, Ptr, Ptr], None),
             RuntimeFn::HashMix => (&[I64, I64], Some(I64)),
+            RuntimeFn::Prefetch => (&[Ptr], None),
             RuntimeFn::HashStr => (&[Ptr], Some(I64)),
             RuntimeFn::HashF64 => (&[F64], Some(I64)),
             RuntimeFn::HashSeed => (&[], Some(I64)),

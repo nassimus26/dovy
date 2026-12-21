@@ -76,6 +76,9 @@ internal unsafe fun XSetWMProtocols(d: Ptr<Unit>?, w: u64, atoms: Ptr<u8>?, coun
 internal unsafe fun XPending(d: Ptr<Unit>?): c.Int
 
 @Foreign
+internal unsafe fun XConnectionNumber(d: Ptr<Unit>?): c.Int
+
+@Foreign
 internal unsafe fun XNextEvent(d: Ptr<Unit>?, event: Ptr<u8>?): c.Int
 
 @Foreign

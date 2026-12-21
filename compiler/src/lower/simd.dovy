@@ -217,6 +217,18 @@ extend FnLower {
             loadWhole(out, lanes, Operand.Copy(simdParam(0)), Operand.Copy(simdParam(1)))
             return Val.Mem(out)
         }
+        if name == "loadPtr" {
+            // Through a raw pointer: nothing is checked (10.8).
+            let out = outTemp()
+            let local = ptrLocal(Operand.Copy(simdParam(0)))
+            loadFrom(out, lanes, Place(true, local, 0, lanes.mty))
+            return Val.Mem(out)
+        }
+        if name == "storePtr" {
+            let local = ptrLocal(Operand.Copy(simdParam(1)))
+            storeTo(Place(true, local, 0, lanes.mty), simdParam(0), lanes)
+            return Val.None
+        }
         if name == "splat" {
             let x = simdParam(0)
             let v = vecOf(lanes)
@@ -550,8 +562,13 @@ extend FnLower {
     // Elements `start..start + N` of `list` from the lanes of `v`, all of
     // them inside the list, which is unique.
     fun storeWhole(list: Operand, start: Operand, v: Place, lanes: Lanes) {
-        let vec = vecOf(lanes)
         let first = self.elemPlace(list, start, lanes.elem) ?? return
+        storeTo(first, v, lanes)
+    }
+
+    // The lanes of `v` to the `N` elements from `first` on.
+    fun storeTo(first: Place, v: Place, lanes: Lanes) {
+        let vec = vecOf(lanes)
         if vec != null {
             assign(Place(first.deref, first.local, first.offset, vec), Rvalue.Use(Operand.Copy(v.field(0, vec))))
             return
@@ -566,8 +583,13 @@ extend FnLower {
     // Lanes `0..N` of `out` from elements `start..start + N` of `list`,
     // which the caller checked are all inside it.
     fun loadWhole(out: Place, lanes: Lanes, list: Operand, start: Operand) {
-        let v = vecOf(lanes)
         let first = self.elemPlace(list, start, lanes.elem) ?? return
+        loadFrom(out, lanes, first)
+    }
+
+    // Lanes `0..N` of `out` from the `N` elements from `first` on.
+    fun loadFrom(out: Place, lanes: Lanes, first: Place) {
+        let v = vecOf(lanes)
         if v != null {
             assign(out.field(0, v), Rvalue.Use(Operand.Copy(Place(first.deref, first.local, first.offset, v))))
             return
