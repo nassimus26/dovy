@@ -809,6 +809,11 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
 
     // `max(x, 0)` for every element.
     pub fun relu(): Tensor<T> {
+        if __sameType<T, f32>() and isContiguous {
+            let x = __as<List<T>, List<f32>>(data)
+            let out = cheapShared(0, x, start, x, start, count)
+            return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
+        }
         let zero = kind.zero
         return map({ x -> if x > zero { x } else { zero } })
     }
@@ -1059,6 +1064,12 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         let (zero, one) = (kind.zero, kind.one)
         if dims != input.dims or not isContiguous or not input.isContiguous {
             return self * input.step()
+        }
+        if __sameType<T, f32>() {
+            let g = __as<List<T>, List<f32>>(data)
+            let x = __as<List<T>, List<f32>>(input.data)
+            let out = cheapShared(1, g, start, x, input.start, count)
+            return Tensor(__as<List<f32>, List<T>>(out), dims, rowMajor(dims), 0, kind)
         }
         var out: List<T> = []
         out.reserve(count)
@@ -2398,6 +2409,75 @@ fun timesRunN<N: Int>(out: inout List<f32>, g: List<f32>, from: Int, n: Int) {
     while i < n {
         out[i] = out[i] * g[from + i]
         i += 1
+    }
+}
+
+// `relu` (0) of the `n` elements of `a` from `af`, or (1) those elements
+// where `b`'s from `bf` are positive and zeros elsewhere (the adjoint of
+// `relu`): a few operations an element, so only a run long enough to
+// outweigh starting tasks (`CHEAP_SHARED` an element) is shared out.
+fun cheapShared(fn: Int, a: List<f32>, af: Int, b: List<f32>, bf: Int, n: Int): List<f32> {
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let most = n / CHEAP_SHARED
+    let parts = if workers < most { workers } else { most }
+    var out = unset(f32(0), n)
+    if parts < 2 {
+        cheapRun(fn, &out, 0, a, af, b, bf, n)
+        return out
+    }
+    let per = (n / parts + LANES - 1) / LANES * LANES
+    let base = unsafe { __bufferHold(out) } ?? fail("an empty run has no parts")
+    var tasks = List<Task<Unit>>()
+    var i0 = 0
+    while i0 < n {
+        let len = if n - i0 < per { n - i0 } else { per }
+        let to = i0
+        tasks.add(async {
+            var part = unset(f32(0), len)
+            cheapRun(fn, &part, 0, a, af + to, b, bf + to, len)
+            unsafe { writeRun(base, to, part, 0, len, 4) }
+        })
+        i0 += len
+    }
+    for t in tasks {
+        await t
+    }
+    unsafe { __bufferRelease(base) }
+    return out
+}
+
+const CHEAP_SHARED = 131072
+
+fun cheapRun(fn: Int, out: inout List<f32>, o: Int, a: List<f32>, af: Int, b: List<f32>, bf: Int, n: Int) {
+    require(o >= 0 and o + n <= out.count and af >= 0 and af + n <= a.count and bf >= 0 and bf + n <= b.count, "a run is outside its lists")
+    let zero: Simd<f32, 16> = Simd.splat(f32(0))
+    let nothing: Simd<i32, 16> = Simd.splat(i32(0))
+    var i = 0
+    if fn == 0 {
+        while i + 16 <= n {
+            let v: Simd<f32, 16> = unsafe { Simd.loadUnchecked(a, af.wrappingAdd(i)) }
+            out.store(o + i, v.max(zero))
+            i += 16
+        }
+        while i < n {
+            let v = a[af + i]
+            out[o + i] = if v > f32(0) { v } else { f32(0) }
+            i += 1
+        }
+    } else {
+        while i + 16 <= n {
+            let g: Simd<f32, 16> = unsafe { Simd.loadUnchecked(a, af.wrappingAdd(i)) }
+            let x: Simd<f32, 16> = unsafe { Simd.loadUnchecked(b, bf.wrappingAdd(i)) }
+            // All ones where `x` is positive (its bits a positive
+            // integer), zeros elsewhere, and `g` through that.
+            let keep = nothing.wrappingSub(x.bits<i32>()) >> 31
+            out.store(o + i, (g.bits<i32>() & keep).bits<f32>())
+            i += 16
+        }
+        while i < n {
+            out[o + i] = if b[bf + i] > f32(0) { a[af + i] } else { f32(0) }
+            i += 1
+        }
     }
 }
 
