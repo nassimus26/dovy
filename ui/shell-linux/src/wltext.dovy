@@ -1,0 +1,168 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Input methods on Wayland (30.6): the text-input-v3 protocol, which GNOME,
+// KDE and wlroots compositors speak to the input method (IBus, Fcitx, an
+// on-screen keyboard) on the window's behalf. While the window has the
+// seat's text focus and a text field is focused, the window enables its
+// `zwp_text_input_v3` and tells it where the field is, so the input
+// method's candidate window opens beside it. The text being composed comes
+// back as `preedit_string` and the chosen text as `commit_string`, applied
+// together at `done`: the field shows the first as `InputEvent.Compose` and
+// takes the second as `InputEvent.TextInput`, as on the other shells.
+
+import ui.{InputEvent}
+
+// text-input-v3's interfaces, built as xdg-shell's are.
+internal class TextInputInterfaces(internal let manager: Ptr<u8>, internal let input: Ptr<u8>) {}
+
+internal fun textInputInterfaces(): TextInputInterfaces = unsafe {
+    let nulls = calloc(16, 8) ?? fail("out of memory")
+    TextInputInterfaces(
+        iface("zwp_text_input_manager_v3", 1, [("destroy", ""), ("get_text_input", "no")], [], nulls),
+        iface(
+            "zwp_text_input_v3",
+            1,
+            [
+                ("destroy", ""),
+                ("enable", ""),
+                ("disable", ""),
+                ("set_surrounding_text", "sii"),
+                ("set_text_change_cause", "u"),
+                ("set_content_type", "uu"),
+                ("set_cursor_rectangle", "iiii"),
+                ("commit", ""),
+            ],
+            [
+                ("enter", "o"),
+                ("leave", "o"),
+                ("preedit_string", "?sii"),
+                ("commit_string", "?s"),
+                ("delete_surrounding_text", "uu"),
+                ("done", "u"),
+            ],
+            nulls,
+        ),
+    )
+}
+
+// The requests of `zwp_text_input_v3`.
+const TI_ENABLE: u32 = 1
+const TI_DISABLE: u32 = 2
+const TI_CONTENT_TYPE: u32 = 5
+const TI_CURSOR_RECTANGLE: u32 = 6
+const TI_COMMIT: u32 = 7
+
+/// The state of the window's text input between `done` events.
+internal class TextInputState {
+    // The surface has the seat's text focus.
+    internal var entered: Bool = false
+    // The text input is enabled, for the field `field` at `area`.
+    internal var enabled: Bool = false
+    internal var field: u64 = 0
+    internal var area: String = ""
+    // What the last `done` applies.
+    internal var preedit: String = ""
+    internal var commit: String? = null
+    // The composed text the focused field shows.
+    internal var shown: String = ""
+}
+
+extend Wayland {
+    // The seat's text input, once both the seat and the manager are bound.
+    internal fun ensureTextInput() {
+        if textInput != null or textInputManager == null or seat == null {
+            return
+        }
+        let t = textIfaces ?? return
+        textInput = unsafe { wl_proxy_marshal_flags(textInputManager, 1, t.input, 1, 0, NULL, seat) }
+        self.note(textInput, WlKind.TextInput)
+    }
+
+    internal fun textInputEvent(opcode: u32, args: Ptr<u8>) {
+        let s = textState
+        match Int(opcode) {
+            0    -> {
+                s.entered = true
+            }
+            1    -> {
+                s.entered = false
+                self.syncTextInput()
+            }
+            2    -> {
+                s.preedit = argString(args, 0)
+            }
+            3    -> {
+                s.commit = argString(args, 0)
+            }
+            5    -> self.applyTextInput()
+            else -> {}
+        }
+    }
+
+    // `done`: the composed text replaced by the chosen text, then the new
+    // composed text, in the order text-input-v3 gives.
+    internal fun applyTextInput() {
+        let s = textState
+        let ui = app.ui
+        let chosen = s.commit
+        if chosen != null and chosen != "" {
+            ui.send(InputEvent.TextInput(chosen))
+            s.shown = ""
+        }
+        if s.preedit != s.shown {
+            ui.send(InputEvent.Compose(s.preedit))
+            s.shown = s.preedit
+        }
+        s.preedit = ""
+        s.commit = null
+    }
+
+    // Enables the text input while a text field is focused and the window
+    // has text focus, disables it otherwise, and keeps the input method
+    // told where the field is. Called after each round of events.
+    internal fun syncTextInput() {
+        let ti = textInput ?? return
+        let s = textState
+        let focused = app.ui.focusedElement
+        let field = if s.entered and focused != null and focused.editable then focused else null
+        unsafe {
+            if field == null {
+                if s.enabled {
+                    s.enabled = false
+                    s.field = 0
+                    s.area = ""
+                    wl_proxy_marshal_flags(ti, TI_DISABLE, null, 1, 0)
+                    wl_proxy_marshal_flags(ti, TI_COMMIT, null, 1, 0)
+                    if s.shown != "" {
+                        s.shown = ""
+                        app.ui.send(InputEvent.Compose(""))
+                    }
+                }
+                return
+            }
+            let b = field.bounds
+            let scale = app.scale
+            let x = Int((b.x * scale).round())
+            let y = Int((b.y * scale).round())
+            let w = Int((b.w * scale).round())
+            let h = Int((b.h * scale).round())
+            let area = "${x} ${y} ${w} ${h}"
+            let key = field.identity
+            if s.enabled and s.field == key and s.area == area {
+                return
+            }
+            if not s.enabled or s.field != key {
+                // Enabling again resets the input method for the new field.
+                wl_proxy_marshal_flags(ti, TI_ENABLE, null, 1, 0)
+                // Content hint none, purpose normal.
+                wl_proxy_marshal_flags(ti, TI_CONTENT_TYPE, null, 1, 0, u32(0), u32(0))
+            }
+            wl_proxy_marshal_flags(ti, TI_CURSOR_RECTANGLE, null, 1, 0, i32(x), i32(y), i32(w), i32(h))
+            wl_proxy_marshal_flags(ti, TI_COMMIT, null, 1, 0)
+            s.enabled = true
+            s.field = key
+            s.area = area
+        }
+    }
+}
