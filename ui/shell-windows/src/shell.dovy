@@ -63,6 +63,16 @@ internal fun windowProc(hwnd: Ptr<Unit>?, msg: u32, wp: u64, lp: i64): i64 {
     if msg == WM_ERASEBKGND {
         return 1
     }
+    // A screen reader asks for the window's root element (UI Automation).
+    if msg == WM_GETOBJECT and (lp & 0xFFFFFFFF) == UIA_ROOT_OBJECT_ID {
+        let root = uiaTree.rootId()
+        if root != 0 {
+            uiaTree.note()
+            return uiaReturn(hwnd, wp, lp, uiaTree.objectOf(root))
+        }
+        // Not copied yet: the next pump copies it, and the reader asks again.
+        uiaTree.note()
+    }
     if HANDLED.contains(msg) {
         inbox.add(Message(id, msg, wp, lp, mods))
     }
@@ -163,6 +173,7 @@ pub class AppWindow(internal var ui: Window) {
                 self.handle(m)
             }
         }
+        self.syncAccessibility()
         let now = Instant.now()
         if open and pacer.due(now) {
             pacer.ranAt(now)
@@ -192,6 +203,8 @@ pub class AppWindow(internal var ui: Window) {
     pub fun close() {
         unsafe {
             if hwnd != null {
+                // Screen readers let go of the window's elements.
+                uiaReturn(hwnd, 0, 0, null)
                 DestroyWindow(hwnd)
                 hwnd = null
                 free(msg)
@@ -600,6 +613,7 @@ pub fun openWindow(
         app.msg = calloc(1, 48)
         app.info = calloc(1, 44)
         DragAcceptFiles(app.hwnd, 1)
+        uiaTree.opened(app.hwnd, title)
         ShowWindow(app.hwnd, SW_SHOW)
         UpdateWindow(app.hwnd)
     }

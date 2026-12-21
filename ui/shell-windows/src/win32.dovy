@@ -511,3 +511,33 @@ internal const OFN_FILEMUSTEXIST: u32 = 0x00001000
 internal const OFN_EXPLORER: u32 = 0x00080000
 @When(os = "windows")
 internal const BIF_RETURNONLYFSDIRS: u32 = 0x00000001
+
+// UI Automation's functions, found in UIAutomationCore.dll at run time
+// (MinGW ships no import library for it), and the OLE types it speaks
+// (oleaut32).
+@When(os = "windows")
+@Foreign
+internal unsafe fun LoadLibraryW(name: Ptr<u16>?): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetProcAddress(module: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SysAllocString(s: Ptr<u16>?): Ptr<u16>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SafeArrayCreateVector(vt: u16, lower: i32, count: u32): Ptr<Unit>?
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun SafeArrayPutElement(array: Ptr<Unit>?, index: Ptr<u8>?, value: Ptr<u8>?): i32
+
+@When(os = "windows")
+@Foreign
+internal unsafe fun GetCurrentProcessId(): u32
+
+@When(os = "windows")
+internal const WM_GETOBJECT: u32 = 0x003D

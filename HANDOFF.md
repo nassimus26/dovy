@@ -1550,8 +1550,19 @@ that compares their dumps.
    in `extend Window` are not visible from other packages, so shell-facing
    API goes in window.dovy. Web: `contextmenu`, drag events (file names
    only), F-keys; the Chromium test right-clicks and finds the menu.
-   Next in the peer's order: Windows UI Automation, Wayland drops,
-   Arabic marks and RTL caret, live reload and IDE previews.
+   Windows UI Automation (21 Dec, ui/shell-windows/src/uia.dovy): COM
+   objects built by hand (64-byte block: 6 vtable pointers, id at 48,
+   refcount at 56) for IRawElementProviderSimple/Fragment/FragmentRoot,
+   Invoke/Toggle/Value; `UiaTree` (shared class) copies the ui tree only
+   once a client asked (WM_GETOBJECT with UiaRootObjectId); the pump
+   syncs it and raises focus events. MinGW has no
+   libuiautomationcore.a, so UiaReturnRawElementProvider etc. come from
+   LoadLibraryW + GetProcAddress (a Ptr becomes a fn by writing it to a
+   slot and reading it back as the @Convention(C) type). Its test walks
+   the tree through the vtables and presses the button by Invoke; built
+   and linked, never run (Wine aborts here). Shells row 50%.
+   Next in the peer's order: Wayland drops (optional), Arabic marks and
+   RTL caret, live reload and IDE previews.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
