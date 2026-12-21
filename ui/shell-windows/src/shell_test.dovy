@@ -6,7 +6,7 @@
 // `dovy test --target windows-x64-gnu`.
 
 @When(os = "windows")
-import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View, PointerKind}
+import ui.{Screen, Column, Button, TextField, Switch, Text, byText, byLabel, byRole, state, View, PointerKind, ContextMenu, MenuItem, Modifier, Dp, Role}
 
 @When(os = "windows")
 class Clicks(pub var n: Int = 0) {}
@@ -156,5 +156,52 @@ test "the window reports the mouse and Windows' text size as device facts" {
     assert(d.hover)
     assert(d.width == 400 and d.height == 300)
     assert(textScaleOf() == 1)
+    app.close()
+}
+
+@When(os = "windows")
+class Got(pub var text: String = "") {}
+
+@When(os = "windows")
+@View
+fun Desk(log: Clicks, drops: Got) {
+    Column {
+        ContextMenu(menu = {
+            MenuItem("Rename") { log.n += 1 }
+            MenuItem("Delete") { log.n += 10 }
+        }) {
+            Button("report.txt") {}
+        }
+        let take = Modifier.onDrop { d -> drops.text = d.files.join(",") }
+        Column(modifier = Modifier.width(Dp(300)) + Modifier.height(Dp(120)) + Modifier.label("Inbox") + take) {
+            Text("Drop files here")
+        }
+    }
+}
+
+@Serial
+@When(os = "windows")
+test "a secondary click opens the context menu, and files dropped from Explorer reach their target" {
+    let log = Clicks()
+    let drops = Got()
+    let app = openWindow("desk", 400, 300, scale = 1) { Desk(log, drops) }?
+    until(app) { app.presented > 0 }
+    let d = driver(app)
+    let screen = Screen(app.window)
+    let b = screen.find(byText("report.txt")).first()?.bounds ?? fail("no button")
+    d.rightClick(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { screen.find(byRole(Role.MenuItem)).all().count == 2 })
+    let item = screen.find(byLabel("Delete")).first()?.bounds ?? fail("no item")
+    d.click(Int((item.x + item.w / 2).floor()), Int((item.y + item.h / 2).floor()))
+    assert(until(app) { log.n == 10 })
+    let inbox = screen.find(byLabel("Inbox")).first()?.bounds ?? fail("no inbox")
+    d.dropFiles(["C:\\notes\\a.txt", "C:\\notes\\café.png"], Int(inbox.x + 20), Int(inbox.y + 20))
+    assert(until(app) { drops.text == "C:\\notes\\a.txt,C:\\notes\\café.png" })
+    // Dropped where nothing takes files: nothing happens.
+    d.dropFiles(["C:\\lost.txt"], Int(b.x + 2), Int(b.y + 2))
+    for _ in 0..<20 {
+        app.pump()
+    }
+    assert(drops.text == "C:\\notes\\a.txt,C:\\notes\\café.png")
     app.close()
 }

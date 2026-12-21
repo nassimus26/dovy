@@ -27,6 +27,17 @@ pub class Driver(internal var display: Ptr<Unit>?) {
         }
     }
 
+    /// Presses and releases the third button, the secondary click, at
+    /// (x, y) of the screen.
+    pub fun rightClick(x: Int, y: Int) {
+        self.moveTo(x, y)
+        unsafe {
+            XTestFakeButtonEvent(display, 3, 1, 0)
+            XTestFakeButtonEvent(display, 3, 0, 0)
+            XSync(display, 0)
+        }
+    }
+
     /// Presses and releases the key of `keysym` (X's keysym numbers:
     /// 0xff09 is Tab, 0x61 is `a`).
     pub fun key(keysym: Int) {
@@ -70,4 +81,187 @@ pub class Driver(internal var display: Ptr<Unit>?) {
 pub fun driver(): Driver? {
     let d = unsafe { XOpenDisplay(null) } ?? return null
     return Driver(d)
+}
+
+/// Another application dragging files or text onto a window, for
+/// application tests: a connection and a window of its own, speaking XDND
+/// as a file manager does. Pump it with the window: each side answers the
+/// other's events.
+pub class DragSource(internal var display: Ptr<Unit>?, internal var data: String, internal var uris: Bool) {
+    internal var xid: u64 = 0
+    internal var target: u64 = 0
+    internal var event: Ptr<u8>? = null
+    internal var atoms: Map<String, u64> = [:]
+    /// Whether the window's last `XdndStatus` took the drop.
+    pub var accepted: Bool = false
+    /// How many `XdndStatus` answers came.
+    pub var statuses: Int = 0
+    /// Whether the window sent `XdndFinished`, and whether it took the data.
+    pub var finished: Bool = false
+    pub var taken: Bool = false
+
+    internal fun atom(name: String): u64 {
+        let known = atoms[name]
+        if known != null {
+            return known
+        }
+        let a = unsafe { XInternAtom(display, name.toC(), 0) }
+        atoms[name] = a
+        return a
+    }
+
+    internal fun open() {
+        unsafe {
+            let screen = XDefaultScreen(display)
+            xid = XCreateSimpleWindow(display, XRootWindow(display, screen), 0, 0, 1, 1, 0, 0, 0)
+            event = calloc(1, 192)
+            XSetSelectionOwner(display, self.atom("XdndSelection"), xid, 0)
+            XSync(display, 0)
+        }
+    }
+
+    internal fun kind(): u64 = if uris then self.atom("text/uri-list") else self.atom("UTF8_STRING")
+
+    internal fun send(name: String, l1: u64, l2: u64, l3: u64, l4: u64) {
+        unsafe {
+            let m = calloc(1, 192) ?? fail("out of memory")
+            putInt(m, 0, CLIENT_MESSAGE)
+            putU64(m, 32, target)
+            putU64(m, 40, self.atom(name))
+            putInt(m, 48, 32)
+            putU64(m, 56, xid)
+            putU64(m, 64, l1)
+            putU64(m, 72, l2)
+            putU64(m, 80, l3)
+            putU64(m, 88, l4)
+            XSendEvent(display, target, 0, 0, m)
+            XSync(display, 0)
+            free(m)
+        }
+    }
+
+    /// The drag comes over window `target` at (x, y) of the screen.
+    pub fun enter(target: u64, x: Int, y: Int) {
+        self.target = target
+        self.send("XdndEnter", u64(5) << 24, self.kind(), 0, 0)
+        self.moveTo(x, y)
+    }
+
+    /// The pointer moves to (x, y) of the screen.
+    pub fun moveTo(x: Int, y: Int) {
+        self.send("XdndPosition", 0, (u64(x) << 16) | u64(y), 0, self.atom("XdndActionCopy"))
+    }
+
+    /// Lets go: the window asks for the data if it took the drop.
+    pub fun drop() {
+        self.send("XdndDrop", 0, 0, 0, 0)
+    }
+
+    /// The drag leaves without a drop.
+    pub fun leave() {
+        self.send("XdndLeave", 0, 0, 0, 0)
+    }
+
+    /// Answers the window: its statuses, its request for the data, its end.
+    pub fun pump() {
+        let ev = event ?? return
+        unsafe {
+            while Int(XPending(display)) > 0 {
+                XNextEvent(display, ev)
+                let kind = intAt(ev, 0)
+                if kind == CLIENT_MESSAGE {
+                    let m = u64At(ev, 40)
+                    if m == self.atom("XdndStatus") {
+                        statuses += 1
+                        accepted = (u64At(ev, 64) & 1) != 0
+                    } else if m == self.atom("XdndFinished") {
+                        finished = true
+                        taken = (u64At(ev, 64) & 1) != 0
+                    }
+                } else if kind == SELECTION_REQUEST {
+                    self.answer(ev)
+                }
+            }
+        }
+    }
+
+    // The window asks for the dragged data.
+    internal fun answer(ev: Ptr<u8>) {
+        let requestor = u64At(ev, 40)
+        let wanted = u64At(ev, 56)
+        var prop = u64At(ev, 64)
+        unsafe {
+            if wanted == self.kind() {
+                var bytes: List<u8> = []
+                for i in 0..<data.byteCount {
+                    bytes.add(data.byteAt(i))
+                }
+                let held = __bufferHold(bytes)
+                XChangeProperty(display, requestor, prop, wanted, 8, 0, held, i32(bytes.count))
+                __bufferRelease(held)
+            } else {
+                prop = 0
+            }
+            let reply = calloc(1, 192) ?? fail("out of memory")
+            putInt(reply, 0, SELECTION_NOTIFY)
+            putInt(reply, 16, 1)
+            putU64(reply, 32, requestor)
+            putU64(reply, 40, u64At(ev, 48))
+            putU64(reply, 48, wanted)
+            putU64(reply, 56, prop)
+            putU64(reply, 64, u64At(ev, 72))
+            XSendEvent(display, requestor, 0, 0, reply)
+            XSync(display, 0)
+            free(reply)
+        }
+    }
+
+    pub fun close() {
+        unsafe {
+            XDestroyWindow(display, xid)
+            free(event)
+            XCloseDisplay(display)
+        }
+    }
+}
+
+/// A file manager dragging `paths` (as `file://` URIs), or null without a
+/// display.
+pub fun dragFiles(paths: List<String>): DragSource? {
+    let d = unsafe { XOpenDisplay(null) } ?? return null
+    var list = ""
+    for p in paths {
+        list = list + "file://" + percentEncoded(p) + "\r\n"
+    }
+    let s = DragSource(d, list, true)
+    s.open()
+    return s
+}
+
+/// An editor dragging `text`, or null without a display.
+pub fun dragText(text: String): DragSource? {
+    let d = unsafe { XOpenDisplay(null) } ?? return null
+    let s = DragSource(d, text, false)
+    s.open()
+    return s
+}
+
+// A path as a URI's path: bytes other than letters, digits and `/-._~`
+// as `%XX`.
+internal fun percentEncoded(path: String): String {
+    let hex = "0123456789ABCDEF".chars().toList()
+    let out = StringBuilder()
+    for i in 0..<path.byteCount {
+        let b = Int(path.byteAt(i))
+        let plain = (b >= 0x30 and b <= 0x39) or (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A)
+            or b == 0x2F or b == 0x2D or b == 0x2E or b == 0x5F or b == 0x7E
+        if plain {
+            out.appendChar(Char(b))
+        } else {
+            out.append("%")
+            out.appendChar(hex[b >> 4])
+            out.appendChar(hex[b & 15])
+        }
+    }
+    return out.build()
 }

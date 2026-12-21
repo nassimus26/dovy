@@ -13,7 +13,13 @@ internal const C_MENU_BUTTON: u8 = 8
 internal const C_MENU_ITEM: u8 = 9
 internal const C_DIVIDER: u8 = 10
 
-internal class PopupProps(internal var onDismiss: () -> Unit) {}
+internal class PopupProps(internal var onDismiss: () -> Unit) {
+    // Where a context menu opened, in window coordinates; null for a
+    // popup under its anchor.
+    internal var at: (f32, f32)? = null
+    // The element Escape gives the focus back to, when not the anchor.
+    internal var returnTo: u32 = 0
+}
 
 // The open/closed state of a control that owns a popup, made once.
 internal fun openStateOf(w: Window, p: ControlProps): State<Bool> {
@@ -27,15 +33,25 @@ internal fun openStateOf(w: Window, p: ControlProps): State<Bool> {
 }
 
 // Emits a popup at the cursor holding `content`.
-internal fun popup(onDismiss: () -> Unit, site: Int, content: () -> Unit) {
+internal fun popup(
+    onDismiss: () -> Unit,
+    site: Int,
+    at: (f32, f32)? = null,
+    returnTo: u32 = 0,
+    content: () -> Unit,
+) {
     let w = win()
     let e = w.emit(K_POPUP, Modifier.role(Role.Menu), site)
-    let p = w.popups.find(w.arena.props[Int(e)])
+    var p = w.popups.find(w.arena.props[Int(e)])
     if p == null {
-        w.arena.props[Int(e)] = w.popups.put(PopupProps(onDismiss))
-    } else {
-        p.onDismiss = onDismiss
+        let made = PopupProps(onDismiss)
+        w.arena.props[Int(e)] = w.popups.put(made)
+        p = made
     }
+    let props = p ?? fail("no popup")
+    props.onDismiss = onDismiss
+    props.at = at
+    props.returnTo = returnTo
     w.open(e)
     line(K_COLUMN, 0.dp, Align.Start, Modifier.padding(4.dp), site, content)
     w.close(e)
@@ -204,7 +220,16 @@ extend Window {
             var x = a.x
             var y = a.y + a.h + 4
             var s = Size(0, 0)
-            if sheet {
+            let place = popups.get(arena.props[Int(e)]).at
+            if place != null and not sheet {
+                // A context menu: at the pointer, flipped to stay inside.
+                let (px, py) = place
+                s = measureStack(e, Constraints(160, 320, 0, max(height * 0.6, height - 16)), Align.Start)
+                x = if px + s.w > width then px - s.w else px
+                y = if py + s.h > height then py - s.h else py
+                x = max(0, min(x, width - s.w))
+                y = max(0, min(y, height - s.h))
+            } else if sheet {
                 // Under touch on a narrow window, a sheet along the bottom (30.2).
                 s = measureStack(e, Constraints(usableW, usableW, 0, max(f32(0), bottom - d.safeArea.top) * 0.6), Align.Start)
                 x = d.safeArea.left
@@ -348,9 +373,10 @@ extend Window {
                 Key.Space  -> activateControl(e)
                 Key.Escape -> {
                     let pop = popupOf(e)
-                    let anchor = arena.parent[Int(pop)]
-                    inWindow(popups.get(arena.props[Int(pop)]).onDismiss)
-                    focusElement(anchor, true)
+                    let props = popups.get(arena.props[Int(pop)])
+                    let back = if props.returnTo != 0 then props.returnTo else arena.parent[Int(pop)]
+                    inWindow(props.onDismiss)
+                    focusElement(back, true)
                 }
                 Key.Tab    -> {
                     dismissPopups()

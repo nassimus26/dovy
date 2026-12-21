@@ -241,6 +241,18 @@ internal unsafe fun XChangeProperty(
 ): c.Int
 
 @Foreign
+internal unsafe fun XTranslateCoordinates(
+    d: Ptr<Unit>?,
+    from: u64,
+    to: u64,
+    x: c.Int,
+    y: c.Int,
+    outX: Ptr<u8>?,
+    outY: Ptr<u8>?,
+    child: Ptr<u8>?,
+): c.Int
+
+@Foreign
 internal unsafe fun XSendEvent(d: Ptr<Unit>?, w: u64, propagate: c.Int, mask: i64, event: Ptr<u8>?): c.Int
 
 // Event types and masks of X.h.

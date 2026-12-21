@@ -82,6 +82,15 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal let popups: Slab<PopupProps> = Slab<PopupProps>()
     // While a menu's content runs: how to close it, for its items.
     internal var menuClosers: List<() -> Unit> = []
+    // The open context menu (its `ContextMenu` element, 0 for none), where
+    // it opened and what had the focus before (contextmenu.dovy).
+    internal let contextState: State<u32> = State<u32>(0, tracker, { a, b -> a == b })
+    internal var contextAt: (f32, f32) = (0, 0)
+    internal var contextReturn: u32 = 0
+    // What a drop on an element runs, and the element a drag from another
+    // application is over now (dragdrop.dovy).
+    internal var dropCallbacks: Map<u32, (Dropped) -> Unit> = [:]
+    internal var dropOver: u32 = 0
     internal var toastList: List<Toast> = []
     // The element emitted last, for components that adjust it.
     internal var lastEmitted: u32 = 0
@@ -111,6 +120,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     /// The system clipboard (30.1): a shell gives the platform's own; tests
     /// and windows without a shell keep one in memory.
     pub var clipboard: any Clipboard = MemoryClipboard()
+    /// The system's file dialogs (30.1): a shell gives the platform's own;
+    /// without one, `ScriptedFileDialogs` answers.
+    pub var fileDialogs: any FileDialogs = ScriptedFileDialogs()
     // The route being built, the keyed slots of each route, and the focus
     // each covered route had (router.dovy).
     internal var currentRoute: u64 = 0
@@ -386,6 +398,12 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         } else {
             layoutCallbacks.remove(e)
         }
+        let dropped = dropCallback(m)
+        if dropped != null {
+            dropCallbacks[e] = dropped
+        } else if not dropCallbacks.isEmpty {
+            dropCallbacks.remove(e)
+        }
         if r.id != null {
             let name = r.id ?? ""
             let prior = ids[name]
@@ -410,6 +428,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         }
         mods.remove(e)
         layoutCallbacks.remove(e)
+        if not dropCallbacks.isEmpty {
+            dropCallbacks.remove(e)
+        }
         arena.set(e, F_HAS_MODS, false)
     }
 
@@ -982,6 +1003,10 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // ---- for shells ----
 
     /// Hands one event of input to the window (`dispatch`), for a shell.
+    /// Whether a drop at (x, y) would be taken (30.1), for the shells to
+    /// answer the application a drag comes from.
+    pub fun takesDropAt(x: f32, y: f32): Bool = self.dropTargetAt(x, y) != 0
+
     pub fun send(event: InputEvent) {
         self.dispatch(event)
     }

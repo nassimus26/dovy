@@ -47,6 +47,7 @@ pub class AppWindow(internal var ui: Window) {
     internal var imageH: Int = 0
     internal var drawnFrame: Int = -1
     internal var clip: XClipboard? = null
+    internal var dnd: XDnd? = null
     // The Wayland connection, when the window is on a compositor.
     internal var wl: Wayland? = null
     // The bridge to screen readers, when an accessibility bus runs.
@@ -185,6 +186,9 @@ pub class AppWindow(internal var ui: Window) {
                 let y = f32(intAt(ev, 68)) / scale
                 if button == 1 {
                     ui.send(InputEvent.PointerDown(x, y))
+                } else if button == 3 {
+                    // A secondary click asks for the context menu there (30.9).
+                    ui.send(InputEvent.ContextMenu(x, y))
                 } else if button == 4 or button == 5 {
                     ui.send(InputEvent.Wheel(x, y, if button == 4 then -48 else 48))
                 }
@@ -213,7 +217,13 @@ pub class AppWindow(internal var ui: Window) {
                     cb.text = null
                 }
             }
+            kind == SELECTION_NOTIFY -> {
+                let _ = dnd?.selectionNotify(ev)
+            }
             kind == CLIENT_MESSAGE   -> {
+                if dnd?.message(ev) == true {
+                    return
+                }
                 if u64At(ev, 56) == deleteAtom {
                     open = false
                 }
@@ -377,6 +387,19 @@ internal fun keyOf(sym: u64): Key? = match Int(sym) {
     0xff56 -> Key.PageDown
     0xffff -> Key.Delete
     0xff08 -> Key.Backspace
+    0xff67 -> Key.ContextMenu
+    0xffbe -> Key.F1
+    0xffbf -> Key.F2
+    0xffc0 -> Key.F3
+    0xffc1 -> Key.F4
+    0xffc2 -> Key.F5
+    0xffc3 -> Key.F6
+    0xffc4 -> Key.F7
+    0xffc5 -> Key.F8
+    0xffc6 -> Key.F9
+    0xffc7 -> Key.F10
+    0xffc8 -> Key.F11
+    0xffc9 -> Key.F12
     else   -> null
 }
 
@@ -512,6 +535,7 @@ pub fun openWindow(
             }
             Ok(way) -> {
                 app.wl = way
+                ui.fileDialogs = PortalDialogs(app)
                 ui.settle()
                 app.present(true)
                 app.a11y = accessibility(app)
@@ -581,6 +605,10 @@ pub fun openWindow(
     ui.setDevice(facts(ui, pointersOf(app.display)))
     let cb = XClipboard(app)
     app.clip = cb
+    let drops = XDnd(app)
+    drops.start()
+    app.dnd = drops
+    ui.fileDialogs = PortalDialogs(app)
     ui.clipboard = cb
     ui.settle()
     app.present(true)

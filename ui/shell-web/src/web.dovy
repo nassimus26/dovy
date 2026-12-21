@@ -11,7 +11,7 @@
 // tab, over a WebSocket; `prerender` writes a page that shows the first
 // frame and its DOM before any script runs.
 
-import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer}
+import ui.{Window, InputEvent, Key, KeyMods, InspectNode, Handle, Role, FrameWork, Image, Device, PointerKind, Rect, FramePacer, Dropped}
 import http.{Server, Router, WebSocket, WsMessage, HttpError, Response, Listening, base64Encode}
 import json
 import json.{JsonValue}
@@ -300,6 +300,14 @@ internal fun keyNamed(name: String): Key? = match name {
     "F3"        -> Key.F3
     "F4"        -> Key.F4
     "F5"        -> Key.F5
+    "F6"        -> Key.F6
+    "F7"        -> Key.F7
+    "F8"        -> Key.F8
+    "F9"        -> Key.F9
+    "F10"       -> Key.F10
+    "F11"       -> Key.F11
+    "F12"       -> Key.F12
+    "ContextMenu" -> Key.ContextMenu
     "A" -> Key.A
     "B" -> Key.B
     "C" -> Key.C
@@ -447,6 +455,14 @@ internal class Tab(internal ws: WebSocket, internal ui: Window, internal host: W
             "move"     -> ui.send(InputEvent.PointerMove(numberOf(v, "x"), numberOf(v, "y")))
             "up"       -> ui.send(InputEvent.PointerUp(numberOf(v, "x"), numberOf(v, "y")))
             "wheel"    -> ui.send(InputEvent.Wheel(numberOf(v, "x"), numberOf(v, "y"), numberOf(v, "dy")))
+            "context"  -> ui.send(InputEvent.ContextMenu(numberOf(v, "x"), numberOf(v, "y")))
+            "dragover" -> ui.send(InputEvent.DragOver(numberOf(v, "x"), numberOf(v, "y")))
+            "dragleave" -> ui.send(InputEvent.DragLeave)
+            "drop"     -> {
+                let names = textOf(v, "files")
+                let files = if names == "" then [] else names.split("\n")
+                ui.send(InputEvent.Drop(numberOf(v, "x"), numberOf(v, "y"), Dropped(files = files, text = textOf(v, "s"))))
+            }
             "text"     -> ui.send(InputEvent.TextInput(textOf(v, "s")))
             "compose"  -> ui.send(InputEvent.Compose(textOf(v, "s")))
             "key"      -> {

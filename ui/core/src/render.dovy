@@ -50,6 +50,7 @@ extend Window {
             ops.add(Op.Fill(Rect(0, 0, width, height), pal.scrim))
             self.paint(d, &ops)
         }
+        self.paintDropTarget(&ops)
         self.paintOverlays(&ops)
         if focusedEl != 0 and keyboardModality and roleOf(focusedEl) != Role.MenuItem and roleOf(focusedEl) != Role.Cell {
             let b = boundsOf(focusedEl)
