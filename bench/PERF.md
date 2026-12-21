@@ -906,3 +906,47 @@ Checks on the combined tree: dev conformance
 release conformance `ml_norm,ml_transformer,ml_xor,ml_conv,
 tensor_matmul,ml_attention,autodiff` passed; `selfhost_lower` 4
 passed.
+
+## 2026-12-21: the serial part of a large training step
+
+Profile of `bench/ai/large` after the entries above: the main thread
+had 47% of the samples and each of the three others 17.5%, so what ran
+on one thread set the step time. In order of size, now on the parallel
+loop (`f32`, from 64 Ki elements, results bit-identical to the serial
+loops on 1, 3 and 4 threads, checked on programs that compare old and
+new binaries):
+
+- `x op y` with broadcasting (a bias added to every row, a row scaled
+  by a column, a tensor and a mask) and `x op scalar`: rows of the last
+  axis shared out (`spreadInto`), 5.2% of all samples on one thread
+  before;
+- adjoints first written inside a branch start as `zerosView()` (no
+  storage) and take their first contribution as it is; `spreadAlong`
+  returns a view instead of zeros plus a sum plus a division;
+- Adam's three loops (`scaledAdd`, `scaledAddSquares`, `adamApply`);
+- sums along an axis: each row's along the last axis, groups of 128
+  columns along another, every element added in the same order as
+  before.
+
+| `bench/ai/large`, 4 threads | Step | Peak memory |
+|---|---|---|
+| morning baseline | 1.14 to 1.17 s | 988 MB |
+| loop pullbacks, block cache | 0.95 to 1.03 s | 914 MB |
+| broadcast on the parallel loop | 0.78 to 0.83 s | 908 MB |
+| this entry | 0.60 to 0.81 s | 907 MB |
+| PyTorch 4 threads, same hour | 0.54 to 0.95 s | 1,512 MB |
+
+The machine was noisy for the last two rows (PyTorch's three runs:
+0.54, 0.72, 0.95 s; Dovy's, alternated with them: 0.64, 0.79, 0.77 s):
+the two are level where Dovy was twice as slow, with 40% less memory.
+After the broadcast change the main thread had 33.5% of the samples
+against 22% for each other thread; what was still serial then is what
+this entry moves (not profiled again yet). Small models unchanged
+(classifier step 2.06-2.21 before, 2.08-2.27 after; perceptron 1.0;
+transformer 7.4-8.2 both; same losses, same peak memory).
+
+Checks: `dovy_hir` unit tests 29 passed; dev conformance
+`tensor,ml_,autodiff,simd,learn,parallel_loop` passed; release
+conformance `ml_norm,ml_transformer,ml_xor,ml_attention,ml_optim,
+autodiff_tensor,autodiff_loop,tensor` passed; self-hosted comparison
+of written members: only `quote_methods` differs, as before this work.

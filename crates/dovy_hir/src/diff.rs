@@ -462,7 +462,7 @@ impl Writer<'_> {
         } else if self.meshes.contains(v) {
             format!("var {} = {v}.zerosLike().must()", Self::adj(v))
         } else if tensor {
-            format!("var {} = {v}.zerosLike()", Self::adj(v))
+            format!("var {} = {v}.zerosView()", Self::adj(v))
         } else {
             format!("var {}: {} = 0.0", Self::adj(v), self.elem)
         }

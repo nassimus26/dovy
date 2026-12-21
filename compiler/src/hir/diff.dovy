@@ -678,7 +678,7 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     }
 
     internal fun zero(v: String, tensor: Bool): String =
-        if lists.contains(v) then "var ${adj(v)} = $v.map { it.zerosView() }" else if meshes.contains(v) then "var ${adj(v)} = $v.zerosLike().must()" else if tensor then "var ${adj(v)} = $v.zerosLike()" else "var ${adj(v)}: $elem = 0.0"
+        if lists.contains(v) then "var ${adj(v)} = $v.map { it.zerosView() }" else if meshes.contains(v) then "var ${adj(v)} = $v.zerosLike().must()" else if tensor then "var ${adj(v)} = $v.zerosView()" else "var ${adj(v)}: $elem = 0.0"
 
     // `let name = value`, or, inside a branch, an assignment to a variable
     // declared before the forward pass.
