@@ -56,4 +56,20 @@ pub class FramePacer(pub interval: Duration = refreshInterval(refreshRate())) {
         }
         return inputStep
     }
+
+    /// How long a shell that wakes when input comes may block on its
+    /// display connection: until the next slot while `w` moves or has a
+    /// change to show, else `idleStep`, which keeps the caret blinking and
+    /// the window's clock moving.
+    pub fun idleWait(w: Window, now: Instant): Duration {
+        if w.moving {
+            let left = next - now
+            return if left < Duration(0) then Duration(0) else left
+        }
+        return idleStep
+    }
+
+    /// How long a still window waits for input before looking at its
+    /// clock again.
+    pub let idleStep: Duration = Duration(50000000)
 }

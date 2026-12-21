@@ -1,0 +1,229 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The GPU: a Vulkan instance with no window-system extensions, the first
+// device with a graphics queue, one command pool and one command buffer,
+// used one submission at a time; buffers the CPU writes and reads, and
+// images in the GPU's memory.
+
+/// A buffer the CPU can see, kept mapped.
+pub class GpuBuffer(internal let buffer: u64, internal let memory: u64, pub size: Int, internal let mapped: Ptr<u8>) {}
+
+/// An image in the GPU's memory, with a view of it.
+pub class GpuImage(
+    internal let image: u64,
+    internal let memory: u64,
+    internal let view: u64,
+    pub width: Int,
+    pub height: Int,
+) {
+    internal var layout: u32 = LAYOUT_UNDEFINED
+}
+
+/// A Vulkan device ready to draw.
+pub class Gpu {
+    internal var instance: u64 = 0
+    internal var physical: u64 = 0
+    internal var device: u64 = 0
+    internal var queue: u64 = 0
+    internal var family: u32 = 0
+    internal var pool: u64 = 0
+    internal var cmd: u64 = 0
+    internal var memory: Raw = Raw(520)
+    /// The device's name, as its driver gives it (`llvmpipe` on lavapipe).
+    pub var name: String = ""
+
+    /// Opens the first device with a graphics queue, or says why not.
+    pub static fun open(): Result<Gpu, VulkanError> {
+        let g = Gpu()
+        g.start()?
+        return Ok(g)
+    }
+
+    internal fun start(): Result<Unit, VulkanError> {
+        let app = Raw(48).u32At(0, ST_APPLICATION_INFO).ptrAt(16, unsafe { strdup("dovy-ui".toC()) }).u32At(44, API_1_0)
+        let info = Raw(64).u32At(0, ST_INSTANCE_CREATE_INFO).ptrAt(24, app.at)
+        let out = Raw(8)
+        check("vkCreateInstance", unsafe { vkCreateInstance(info.at, null, out.at) })?
+        instance = out.readU64(0)
+        // The first device that has a graphics queue.
+        let count = Raw(4)
+        check("vkEnumeratePhysicalDevices", unsafe { vkEnumeratePhysicalDevices(instance, count.at, null) })?
+        let n = Int(count.readU32(0))
+        if n == 0 {
+            return Err(VulkanError("vkEnumeratePhysicalDevices: no device", -1))
+        }
+        let devices = Raw(n * 8)
+        check("vkEnumeratePhysicalDevices", unsafe { vkEnumeratePhysicalDevices(instance, count.at, devices.at) })?
+        var found = false
+        for i in 0..<n {
+            let d = devices.readU64(i * 8)
+            let fams = Raw(4)
+            unsafe {
+                vkGetPhysicalDeviceQueueFamilyProperties(d, fams.at, null)
+            }
+            let fc = Int(fams.readU32(0))
+            let props = Raw(fc * 24)
+            unsafe {
+                vkGetPhysicalDeviceQueueFamilyProperties(d, fams.at, props.at)
+            }
+            for f in 0..<fc {
+                if not found and (props.readU32(f * 24) & QUEUE_GRAPHICS) != 0 {
+                    physical = d
+                    family = u32(f)
+                    found = true
+                }
+            }
+        }
+        if not found {
+            return Err(VulkanError("no device with a graphics queue", -1))
+        }
+        let props = Raw(824)
+        unsafe {
+            vkGetPhysicalDeviceProperties(physical, props.at)
+            name = String.fromC(props.at.offset(20))
+            vkGetPhysicalDeviceMemoryProperties(physical, memory.at)
+        }
+        // One queue.
+        let priority = Raw(4).f32At(0, 1)
+        let queueInfo = Raw(40).u32At(0, ST_DEVICE_QUEUE_CREATE_INFO).u32At(20, family).u32At(24, 1).ptrAt(32, priority.at)
+        let deviceInfo = Raw(72).u32At(0, ST_DEVICE_CREATE_INFO).u32At(20, 1).ptrAt(24, queueInfo.at)
+        check("vkCreateDevice", unsafe { vkCreateDevice(physical, deviceInfo.at, null, out.at) })?
+        device = out.readU64(0)
+        unsafe {
+            vkGetDeviceQueue(device, family, 0, out.at)
+        }
+        queue = out.readU64(0)
+        // A pool whose one buffer is recorded again for each submission.
+        let poolInfo = Raw(24).u32At(0, ST_COMMAND_POOL_CREATE_INFO).u32At(16, 2).u32At(20, family)
+        check("vkCreateCommandPool", unsafe { vkCreateCommandPool(device, poolInfo.at, null, out.at) })?
+        pool = out.readU64(0)
+        let alloc = Raw(32).u32At(0, ST_COMMAND_BUFFER_ALLOCATE_INFO).u64At(16, pool).u32At(24, 0).u32At(28, 1)
+        check("vkAllocateCommandBuffers", unsafe { vkAllocateCommandBuffers(device, alloc.at, out.at) })?
+        cmd = out.readU64(0)
+        return Ok(())
+    }
+
+    // The index of a memory type among `bits` with all of `flags`.
+    internal fun memoryType(bits: u32, flags: u32): Result<u32, VulkanError> {
+        let n = Int(memory.readU32(0))
+        for i in 0..<n {
+            let f = memory.readU32(4 + i * 8)
+            if (bits & (u32(1) << u32(i))) != 0 and (f & flags) == flags {
+                return Ok(u32(i))
+            }
+        }
+        return Err(VulkanError("no memory type with flags $flags", -1))
+    }
+
+    internal fun allocate(req: Raw, flags: u32): Result<u64, VulkanError> {
+        let kind = self.memoryType(req.readU32(16), flags)?
+        let info = Raw(32).u32At(0, ST_MEMORY_ALLOCATE_INFO).u64At(16, req.readU64(0)).u32At(24, kind)
+        let out = Raw(8)
+        check("vkAllocateMemory", unsafe { vkAllocateMemory(device, info.at, null, out.at) })?
+        return Ok(out.readU64(0))
+    }
+
+    /// A buffer of `size` bytes the CPU writes or reads through its mapping.
+    pub fun buffer(size: Int, usage: u32): Result<GpuBuffer, VulkanError> {
+        let info = Raw(56).u32At(0, ST_BUFFER_CREATE_INFO).u64At(24, u64(size)).u32At(32, usage)
+        let out = Raw(8)
+        check("vkCreateBuffer", unsafe { vkCreateBuffer(device, info.at, null, out.at) })?
+        let buffer = out.readU64(0)
+        let req = Raw(24)
+        unsafe {
+            vkGetBufferMemoryRequirements(device, buffer, req.at)
+        }
+        let mem = self.allocate(req, MEMORY_HOST_VISIBLE | MEMORY_HOST_COHERENT)?
+        check("vkBindBufferMemory", unsafe { vkBindBufferMemory(device, buffer, mem, 0) })?
+        check("vkMapMemory", unsafe { vkMapMemory(device, mem, 0, u64(size), 0, out.at) })?
+        let mapped = unsafe { out.at.cast<Ptr<u8>?>().read() } ?? return Err(VulkanError("vkMapMemory", -1))
+        return Ok(GpuBuffer(buffer, mem, size, mapped))
+    }
+
+    /// A `width` by `height` image of `format` in the GPU's memory.
+    pub fun image(width: Int, height: Int, format: u32, usage: u32): Result<GpuImage, VulkanError> {
+        let info = Raw(88)
+            .u32At(0, ST_IMAGE_CREATE_INFO)
+            .u32At(20, 1)
+            .u32At(24, format)
+            .u32At(28, u32(width))
+            .u32At(32, u32(height))
+            .u32At(36, 1)
+            .u32At(40, 1)
+            .u32At(44, 1)
+            .u32At(48, 1)
+            .u32At(52, 0)
+            .u32At(56, usage)
+        let out = Raw(8)
+        check("vkCreateImage", unsafe { vkCreateImage(device, info.at, null, out.at) })?
+        let image = out.readU64(0)
+        let req = Raw(24)
+        unsafe {
+            vkGetImageMemoryRequirements(device, image, req.at)
+        }
+        let mem = self.allocate(req, MEMORY_DEVICE_LOCAL)?
+        check("vkBindImageMemory", unsafe { vkBindImageMemory(device, image, mem, 0) })?
+        let view = Raw(80).u32At(0, ST_IMAGE_VIEW_CREATE_INFO).u64At(24, image).u32At(32, 1).u32At(36, format)
+            .u32At(56, ASPECT_COLOR).u32At(64, 1).u32At(72, 1)
+        check("vkCreateImageView", unsafe { vkCreateImageView(device, view.at, null, out.at) })?
+        return Ok(GpuImage(image, mem, out.readU64(0), width, height))
+    }
+
+    /// Starts recording the one command buffer.
+    internal fun begin(): Result<Unit, VulkanError> {
+        unsafe {
+            vkResetCommandBuffer(cmd, 0)
+        }
+        let info = Raw(32).u32At(0, ST_COMMAND_BUFFER_BEGIN_INFO).u32At(16, 1)
+        return check("vkBeginCommandBuffer", unsafe { vkBeginCommandBuffer(cmd, info.at) })
+    }
+
+    /// Submits what was recorded and waits until the GPU has done it.
+    internal fun submit(): Result<Unit, VulkanError> {
+        check("vkEndCommandBuffer", unsafe { vkEndCommandBuffer(cmd) })?
+        let cmds = Raw(8).u64At(0, cmd)
+        let info = Raw(72).u32At(0, ST_SUBMIT_INFO).u32At(40, 1).ptrAt(48, cmds.at)
+        check("vkQueueSubmit", unsafe { vkQueueSubmit(queue, 1, info.at, 0) })?
+        return check("vkQueueWaitIdle", unsafe { vkQueueWaitIdle(queue) })
+    }
+
+    /// Moves `img` to `layout`, its earlier writes seen by what follows.
+    internal fun transition(img: GpuImage, layout: u32) {
+        let b = Raw(72)
+            .u32At(0, ST_IMAGE_MEMORY_BARRIER)
+            .u32At(16, ACCESS_COLOR_WRITE | ACCESS_TRANSFER_WRITE)
+            .u32At(20, ACCESS_TRANSFER_READ | ACCESS_TRANSFER_WRITE | ACCESS_COLOR_WRITE | ACCESS_SHADER_READ)
+            .u32At(24, img.layout)
+            .u32At(28, layout)
+            .u32At(32, 0xFFFFFFFF)
+            .u32At(36, 0xFFFFFFFF)
+            .u64At(40, img.image)
+            .u32At(48, ASPECT_COLOR)
+            .u32At(56, 1)
+            .u32At(64, 1)
+        unsafe {
+            vkCmdPipelineBarrier(cmd, STAGE_TRANSFER | STAGE_COLOR_OUTPUT, STAGE_TRANSFER | STAGE_COLOR_OUTPUT | STAGE_FRAGMENT, 0, 0, null, 0, null, 1, b.at)
+        }
+        b.release()
+        img.layout = layout
+    }
+
+    // The region of a whole image, for copies.
+    internal fun wholeImage(img: GpuImage): Raw =
+        Raw(56).u32At(16, ASPECT_COLOR).u32At(28, 1).u32At(44, u32(img.width)).u32At(48, u32(img.height)).u32At(52, 1)
+
+    /// Closes the device.
+    pub fun close() {
+        if device == 0 {
+            return
+        }
+        unsafe {
+            vkDeviceWaitIdle(device)
+            vkDestroyCommandPool(device, pool, null)
+            vkDestroyDevice(device, null)
+            vkDestroyInstance(instance, null)
+        }
+        device = 0
+    }
+}

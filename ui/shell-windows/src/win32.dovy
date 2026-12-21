@@ -62,6 +62,11 @@ internal unsafe fun AdjustWindowRect(rect: Ptr<u8>?, style: u32, menu: c.Int): c
 @Foreign
 internal unsafe fun PeekMessageW(msg: Ptr<u8>?, hwnd: Ptr<Unit>?, first: u32, last: u32, remove: u32): c.Int
 
+// Waits until a message is in the thread's queue, or `ms` have passed.
+@When(os = "windows")
+@Foreign
+internal unsafe fun MsgWaitForMultipleObjects(count: u32, handles: Ptr<u8>?, all: c.Int, ms: u32, wake: u32): u32
+
 @When(os = "windows")
 @Foreign
 internal unsafe fun TranslateMessage(msg: Ptr<u8>?): c.Int
@@ -260,6 +265,8 @@ internal const CS_OWNDC: u32 = 0x0020
 internal const CW_USEDEFAULT: c.Int = -2147483648
 @When(os = "windows")
 internal const PM_REMOVE: u32 = 1
+// Any message wakes `MsgWaitForMultipleObjects`.
+internal const QS_ALLINPUT: u32 = 0x04FF
 @When(os = "windows")
 internal const SW_SHOW: c.Int = 5
 @When(os = "windows")

@@ -34,6 +34,8 @@
           <code>dovy migrate</code> wrote: the Python (or Java, PHP, Rust) it came from.</li>
       <li>Tools &gt; Show UI Previews: the project's Dovy-UI <code>@Preview</code> functions drawn side by side in
           the Dovy Previews tool window, drawn again on each save.</li>
+      <li>Dovy UI Inspector: the element tree of a Dovy-UI program run from the IDE, kept up to date while it
+          runs; choosing an element highlights it in the window.</li>
     </ul>
     <p>After installing, restart the IDE when it asks.</p>
     ]]></description>
@@ -76,6 +78,8 @@
 
         <toolWindow id="Dovy Previews" anchor="right" secondary="false" canCloseContents="false"
                     factoryClass="dev.dovy.intellij.preview.DovyPreviewToolWindowFactory"/>
+        <toolWindow id="Dovy UI Inspector" anchor="right" secondary="true" canCloseContents="false"
+                    factoryClass="dev.dovy.intellij.inspector.DovyInspectorToolWindowFactory"/>
     </extensions>
 
     <actions>

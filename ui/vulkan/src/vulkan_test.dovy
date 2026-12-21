@@ -1,0 +1,117 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The GPU rasterizer against the CPU reference rasterizer, on whatever
+// Vulkan device there is (lavapipe in the cloud). Without one the tests
+// say so and pass.
+
+import ui.{Color, Op, Rect, Image, Icons}
+
+// The device, or null with a note when there is none.
+fun gpuOrSkip(): Gpu? {
+    return match Gpu.open() {
+        Ok(g)  -> g
+        Err(e) -> {
+            print("no Vulkan device (${e.show()}): GPU test skipped")
+            null
+        }
+    }
+}
+
+test "a Vulkan device opens and an offscreen target is cleared and read back" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    assert(gpu.name != "")
+    let t = Target.open(gpu, 64, 32).ok() ?? fail("no target")
+    t.clear(Color(10, 120, 250, 255)).ok() ?? fail("clear failed")
+    let img = t.read().ok() ?? fail("read failed")
+    assert(img.width == 64 and img.height == 32)
+    assert(img.at(0, 0) == Color(10, 120, 250, 255))
+    assert(img.at(63, 31) == Color(10, 120, 250, 255))
+    t.close()
+    gpu.close()
+}
+
+// How a GPU frame differs from the reference rasterizer's: the pixels that
+// differ, and the largest difference of a channel.
+class Difference(var pixels: Int = 0, var most: Int = 0) {}
+
+fun compare(gpu: Image, cpu: Image): Difference {
+    let d = Difference()
+    let a = gpu.rgba()
+    let b = cpu.rgba()
+    assert(a.count == b.count)
+    var i = 0
+    while i < a.count {
+        var worst = 0
+        for k in 0..<4 {
+            let diff = Int(a[i + k]) - Int(b[i + k])
+            worst = max(worst, if diff < 0 then -diff else diff)
+        }
+        if worst > 0 {
+            d.pixels += 1
+            d.most = max(d.most, worst)
+        }
+        i += 4
+    }
+    return d
+}
+
+// The GPU's drawing of `ops`, `w` by `h` dp at `scale`.
+fun gpuDrawing(gpu: Gpu, r: Renderer, ops: List<Op>, w: Int, h: Int, scale: f32): Image {
+    let t = Target.open(gpu, Int((f32(w) * scale).ceil()), Int((f32(h) * scale).ceil())).ok() ?? fail("no target")
+    r.draw(t, ops, scale).ok() ?? fail("draw failed")
+    let img = t.read().ok() ?? fail("read failed")
+    t.close()
+    return img
+}
+
+test "boxes and outlines on the GPU are the reference rasterizer's pixels exactly, at any density" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let ops = [
+        Op.Fill(Rect(10, 10, 100, 40), Color(30, 90, 200, 255)),
+        Op.Fill(Rect(40.3, 25.6, 70.2, 33.4), Color(250, 20, 20, 128)),
+        Op.Fill(Rect(0, 60, 160, 20), Color(0, 0, 0, 77)),
+        Op.Stroke(Rect(20.5, 85, 90, 30), Color(10, 160, 60, 200), 2.5),
+        Op.Fill(Rect(150, 100, 40, 40), Color(255, 200, 0, 3)),
+    ]
+    for scale in [f32(1), f32(1.5), f32(2)] {
+        let g = gpuDrawing(gpu, r, ops, 200, 150, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+        assert(d.pixels == 0)
+    }
+    r.close()
+    gpu.close()
+}
+
+test "rounded rectangles, outlines, shadows, polygons and icons on the GPU are the reference rasterizer's coverage, to one level in 255" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let ops = [
+        Op.Shadow(Rect(20, 20, 120, 50), 12, 8, Color(0, 0, 0, 60)),
+        Op.Round(Rect(20, 20, 120, 50), 12, Color(255, 255, 255, 255)),
+        Op.Round(Rect(30.5, 90.25, 60, 30), 15, Color(66, 133, 244, 255)),
+        Op.RoundStroke(Rect(110, 90, 70, 40), 8, Color(200, 40, 40, 255), 2),
+        Op.Round(Rect(150, 20, 30, 30), 40, Color(20, 20, 20, 160)),
+        Op.Polygon([5, 140, 25, 128, 40, 146.5], Color(120, 0, 160, 220)),
+        Op.Icon(Rect(60, 126, 20, 20), Icons.Search, Color(30, 30, 30, 255)),
+        Op.Icon(Rect(90, 126, 20, 20), Icons.Check, Color(0, 120, 60, 255)),
+    ]
+    for scale in [f32(1), f32(1.25), f32(2)] {
+        let g = gpuDrawing(gpu, r, ops, 200, 150, scale)
+        let d = compare(g, Image.drawing(g.width, g.height, ops, scale))
+        print("scale $scale: ${d.pixels} pixels differ, by at most ${d.most}")
+        // The same lines and the same sums, in 32-bit floats on the GPU
+        // and 64-bit ones on the CPU: a sum next to a step of 1/255 may
+        // round to the other side, most often where contours overlap
+        // (an icon's strokes, a shadow's layers).
+        assert(d.most <= 1)
+        assert(d.pixels * 100 <= g.width * g.height)
+    }
+    // A rounded rectangle alone: no pixel differs.
+    let one = [Op.Round(Rect(30.5, 90.25, 60, 30), 15, Color(66, 133, 244, 255))]
+    let g = gpuDrawing(gpu, r, one, 200, 150, 2)
+    assert(compare(g, Image.drawing(g.width, g.height, one, 2)).pixels == 0)
+    r.close()
+    gpu.close()
+}
