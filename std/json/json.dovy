@@ -1051,6 +1051,9 @@ fun lookup(members: List<JsonMember>, key: String): JsonValue? {
     return null
 }
 
+// Whether `x` converts to an `f32`: within its range, or not finite.
+fun fitsFloat32(x: f64): Bool = x != x or x - x != 0.0 or (x <= 3.4028234663852886e38 and x >= -3.4028234663852886e38)
+
 fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
     comptime if T.name == "JsonValue" {
         return Ok(v)
@@ -1078,7 +1081,11 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         } else if T.name == "f64" {
             return Ok(readFloat(v, path)?)
         } else if T.name == "f32" {
-            return Ok(f32(readFloat(v, path)?))
+            let x = readFloat(v, path)?
+            if fitsFloat32(x) {
+                return Ok(f32(x))
+            }
+            return Err(DecodeError(path, "$x is out of range for a 32-bit number"))
         } else if T.name == "Bool" {
             return match v {
                 JsonValue.Bool(b) -> Ok(b)
@@ -1588,7 +1595,11 @@ fun direct<T>(p: Parser, depth: Int): T {
         } else if T.name == "f64" {
             return p.float() ?? return bad(p, 0.0)
         } else if T.name == "f32" {
-            return f32(p.float() ?? return bad(p, f32(0)))
+            let x = p.float() ?? return bad(p, f32(0))
+            if fitsFloat32(x) {
+                return f32(x)
+            }
+            return bad(p, f32(0))
         } else if T.name == "Bool" {
             if p.passWord("true") {
                 return true
