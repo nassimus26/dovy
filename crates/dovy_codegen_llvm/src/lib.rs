@@ -1908,6 +1908,13 @@ impl<'m, 'p> FnGen<'m, 'p> {
             }
             return;
         }
+        if rt == RuntimeFn::Prefetch {
+            // Inline: a read prefetch into every level of cache.
+            let name = "@llvm.prefetch.p0";
+            self.m.declare(name, format!("declare void {name}(ptr, i32, i32, i32)"));
+            self.emit(format!("call void {name}(ptr {}, i32 0, i32 3, i32 1)", vals[0].text));
+            return;
+        }
         let ps: Vec<&str> = params.iter().map(|t| ty(*t)).collect();
         let r = ret.map(ty);
         self.m.runtime(rt.symbol(), &ps, r, false);
