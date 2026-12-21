@@ -12,7 +12,7 @@
 
 import os
 import fs
-import ui.{Op, Window, Image, GlyphAtlas, GpuFrame, GpuBackend, GpuError, drawFrame, GPU_INSTANCE_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
+import ui.{Op, Window, Image, GlyphAtlas, GpuFrame, GpuShift, GpuBackend, GpuError, drawFrame, GPU_INSTANCE_FLOATS, GPU_PICTURES_SIDE, GPU_ATLAS_SIDE}
 
 internal const PICTURES_SIDE: Int = GPU_PICTURES_SIDE
 internal const ATLAS_SIDE: Int = GPU_ATLAS_SIDE
@@ -50,6 +50,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     pub let frame: GpuFrame = GpuFrame()
     // The target of the frame being drawn.
     internal var current: Target? = null
+    // Where scrolled pixels go through on their way to their new place in
+    // the target: a copy inside one image must not overlap itself.
+    internal var scratch: GpuImage? = null
 
     /// The glyphs drawn so far, as the GPU holds them.
     pub get atlas: GlyphAtlas = frame.atlas
@@ -58,6 +61,9 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
     pub static fun open(gpu: Gpu): Result<Renderer, VulkanError> {
         let r = Renderer(gpu)
         r.build()?
+        // Scrolling moves the pixels of the frame the target keeps
+        // (DOVY_UI_GPU_LAYERS=0: drawn again instead).
+        r.frame.canShift = (os.env("DOVY_UI_GPU_LAYERS") ?? "1") != "0"
         return Ok(r)
     }
 
@@ -354,8 +360,13 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
             chainImage = gpuValue(c.acquireFor(t, sl.acquired))?
         }
         gpuStep(gpu.beginOn(sl.cmd))?
-        // Drawn over the last frame, inside the damage only.
+        // Drawn over the last frame, inside the damage only, once what
+        // scrolled is moved.
         if frame.damage != null {
+            let sh = frame.shift
+            if sh != null {
+                gpuStep(self.moveLayer(img, sh))?
+            }
             return Ok(())
         }
         // White, as the reference rasterizer starts.
@@ -368,6 +379,54 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
         white.release()
         range.release()
         return Ok(())
+    }
+
+    // Moves the pixels of `sh.from` in `img` by `sh.dx`, `sh.dy`, through
+    // the scratch image.
+    internal fun moveLayer(img: GpuImage, sh: GpuShift): Result<Unit, VulkanError> {
+        let had = scratch
+        if had == null or had.width != img.width or had.height != img.height {
+            self.dropScratch()
+            scratch = gpu.image(img.width, img.height, FORMAT_R8G8B8A8_UNORM, USAGE_COLOR_ATTACHMENT | USAGE_TRANSFER_SRC | USAGE_TRANSFER_DST)?
+        }
+        let s = scratch ?? return Err(VulkanError("no scratch image", -1))
+        let f = sh.from
+        let w = u32(f.x1 - f.x0)
+        let h = u32(f.y1 - f.y0)
+        let there = Raw(68).u32At(0, ASPECT_COLOR).u32At(12, 1)
+            .i32At(16, f.x0).i32At(20, f.y0)
+            .u32At(28, ASPECT_COLOR).u32At(40, 1)
+            .i32At(44, f.x0).i32At(48, f.y0)
+            .u32At(56, w).u32At(60, h).u32At(64, 1)
+        let back = Raw(68).u32At(0, ASPECT_COLOR).u32At(12, 1)
+            .i32At(16, f.x0).i32At(20, f.y0)
+            .u32At(28, ASPECT_COLOR).u32At(40, 1)
+            .i32At(44, f.x0 + sh.dx).i32At(48, f.y0 + sh.dy)
+            .u32At(56, w).u32At(60, h).u32At(64, 1)
+        gpu.transition(img, LAYOUT_TRANSFER_SRC)
+        gpu.transition(s, LAYOUT_TRANSFER_DST)
+        unsafe {
+            vkCmdCopyImage(gpu.cmd, img.image, LAYOUT_TRANSFER_SRC, s.image, LAYOUT_TRANSFER_DST, 1, there.at)
+        }
+        gpu.transition(s, LAYOUT_TRANSFER_SRC)
+        gpu.transition(img, LAYOUT_TRANSFER_DST)
+        unsafe {
+            vkCmdCopyImage(gpu.cmd, s.image, LAYOUT_TRANSFER_SRC, img.image, LAYOUT_TRANSFER_DST, 1, back.at)
+        }
+        there.release()
+        back.release()
+        return Ok(())
+    }
+
+    internal fun dropScratch() {
+        let sc = scratch ?? return
+        unsafe {
+            vkDeviceWaitIdle(gpu.device)
+            vkDestroyImageView(gpu.device, sc.view, null)
+            vkDestroyImage(gpu.device, sc.image, null)
+            vkFreeMemory(gpu.device, sc.memory, null)
+        }
+        scratch = null
     }
 
     fun upload(frame: GpuFrame): Result<Unit, GpuError> {
@@ -545,6 +604,7 @@ pub class Renderer(pub gpu: Gpu) : GpuBackend {
 
     /// Lets go of the pipeline and its buffers.
     pub fun close() {
+        self.dropScratch()
         let d = gpu.device
         unsafe {
             vkDeviceWaitIdle(d)

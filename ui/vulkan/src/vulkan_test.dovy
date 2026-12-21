@@ -6,7 +6,7 @@
 // say so and pass.
 
 import fs
-import ui.{Color, Op, Rect, Image, Icons, Weight, Window}
+import ui.{Color, Op, Rect, Image, Icons, Weight, Window, Screen, Column, Row, Text, Avatar, LazyColumn, Modifier, View, byRole, Role, displayList, dp}
 
 // The device, or null with a note when there is none.
 fun gpuOrSkip(): Gpu? {
@@ -323,5 +323,68 @@ test "the pipeline cache is kept on disk, and a damaged one never stops the rend
     let again = Renderer.open(gpu).ok() ?? fail("no renderer")
     assert(again.pipelinesCached)
     again.close()
+    gpu.close()
+}
+
+class Item(pub id: Int, pub name: String) {}
+
+@View
+fun ScrollingList(items: List<Item>) {
+    Column {
+        Text("A list that scrolls")
+        LazyColumn(items, key = { it.id }, label = { it.name }, modifier = Modifier.fill()) { it ->
+            Row(gap = 12.dp, modifier = Modifier.padding(8.dp)) {
+                Avatar(it.name, size = 32.dp)
+                Text(it.name)
+            }
+        }
+    }
+}
+
+test "a list that scrolls by whole pixels is moved on the GPU, only the strip that comes into view drawn, the reference rasterizer's pixels" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    var items: List<Item> = []
+    for i in 0..<200 {
+        items.add(Item(i, "Item number $i"))
+    }
+    for scale in [f32(1), f32(2), f32(1.5)] {
+        let win = Window("scroll") { ScrollingList(items) }
+        win.width = 320
+        win.height = 240
+        win.settle()
+        let list = Screen(win).find(byRole(Role.List)).first() ?? fail("no list")
+        let t = Target.open(gpu, Int((320 * scale).ceil()), Int((240 * scale).ceil())).ok() ?? fail("no target")
+        r.draw(t, win.displayList(), scale, win).ok() ?? fail("draw failed")
+        let before = r.frame.shifted
+        var moves = 0
+        for by in [f32(3), f32(3), f32(40), f32(-7), f32(2)] {
+            list.scrollBy(by)
+            win.settle()
+            let ops = win.displayList()
+            r.draw(t, ops, scale, win).ok() ?? fail("draw failed")
+            if r.frame.shift != null {
+                moves += 1
+                // The strip that came into view, and little else.
+                var drawn = 0
+                for b in r.frame.boxes {
+                    drawn += (b.x1 - b.x0) * (b.y1 - b.y0)
+                }
+                assert(drawn * 4 < t.width * t.height)
+            }
+            let g = t.read().ok() ?? fail("read failed")
+            let diff = compare(g, Image.drawing(g.width, g.height, ops, scale))
+            print("scrolled by $by at $scale: ${diff.pixels} pixels differ, by up to ${diff.most}, moved ${r.frame.shift?.show() ?? "no"}")
+            assert(diff.most <= 1 and diff.pixels * 1000 < g.width * g.height)
+        }
+        assert(r.frame.shifted - before == moves)
+        // Whole pixels: every step at density 1 and 2; at 1.5 a step of 3
+        // dp is 4.5 pixels, drawn again instead.
+        if scale != 1.5 {
+            assert(moves == 5)
+        }
+        t.close()
+    }
+    r.close()
     gpu.close()
 }

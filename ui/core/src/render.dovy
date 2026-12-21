@@ -39,6 +39,7 @@ extend Window {
     pub fun displayList(): List<Op> {
         var ops: List<Op> = []
         spinning = false
+        scrollRuns = []
         let pal = palette()
         ops.add(Op.Fill(Rect(0, 0, width, height), pal.paper))
         if root == 0 {
@@ -158,6 +159,7 @@ extend Window {
             ops.add(Op.RoundStroke(b, 12, pal.surface, 1))
         }
         let clips = k == K_SCROLL or k == K_LAZY
+        let runAt = ops.count
         if clips {
             ops.add(Op.Clip(b))
         }
@@ -169,6 +171,7 @@ extend Window {
             c = arena.next[Int(c)]
         }
         if clips {
+            scrollRuns.add(ScrollRun(e, b, runAt, ops.count))
             ops.add(Op.Unclip)
         }
     }

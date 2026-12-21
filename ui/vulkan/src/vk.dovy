@@ -675,6 +675,13 @@ internal unsafe fun vkGetFenceStatus(device: u64, fence: u64): c.Int {
     return unsafe { f(device, fence) }
 }
 
+internal type FnCmdCopyImage = @Convention(C) (u64, u64, u32, u64, u32, u32, Ptr<u8>?) -> Unit
+internal lazy let pCmdCopyImage: FnCmdCopyImage? = unsafe { vulkanSymbol("vkCmdCopyImage").cast<FnCmdCopyImage?>().read() }
+internal unsafe fun vkCmdCopyImage(cmd: u64, src: u64, srcLayout: u32, dst: u64, dstLayout: u32, count: u32, regions: Ptr<u8>?) {
+    let f = pCmdCopyImage ?? fail("no vkCmdCopyImage in the Vulkan library")
+    unsafe { f(cmd, src, srcLayout, dst, dstLayout, count, regions) }
+}
+
 internal type FnCmdBlitImage = @Convention(C) (u64, u64, u32, u64, u32, u32, Ptr<u8>?, u32) -> Unit
 internal lazy let pCmdBlitImage: FnCmdBlitImage? = unsafe { vulkanSymbol("vkCmdBlitImage").cast<FnCmdBlitImage?>().read() }
 internal unsafe fun vkCmdBlitImage(cmd: u64, src: u64, srcLayout: u32, dst: u64, dstLayout: u32, count: u32, regions: Ptr<u8>?, filter: u32) {

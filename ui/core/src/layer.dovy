@@ -1,0 +1,253 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Scrolling as a layer (30.3). A container that scrolls paints its content
+// between a clip and its end; when the next frame paints the same content
+// moved by whole pixels, a GPU renderer that keeps its last frame moves
+// those pixels instead of drawing them again, and draws only what the move
+// cannot give: the strip that came into view, and what is new or gone.
+
+/// The operations a scrolling container painted: its clip at `first`,
+/// its end at `end`, in a display list.
+pub value ScrollRun(pub element: u32, pub clip: Rect, pub first: Int, pub end: Int)
+
+/// A move of pixels inside a frame: the box `from` (in pixels) goes
+/// `dx`, `dy` pixels further.
+pub value GpuShift(pub from: GpuClip, pub dx: Int, pub dy: Int)
+
+// What scrolling a container gives a frame: the move, and the box in dp
+// that must be drawn again after it (null: nothing).
+internal value ScrollDamage(internal shift: GpuShift, internal damage: Rect?, internal exposed: GpuClip)
+
+/// The operation `op` moved `dx`, `dy` dp.
+pub fun shiftedOp(op: Op, dx: f32, dy: f32): Op = match op {
+    Fill(r, c)                   -> Op.Fill(moved(r, dx, dy), c)
+    Stroke(r, c, w)              -> Op.Stroke(moved(r, dx, dy), c, w)
+    Glyphs(x, y, t, size, c)     -> Op.Glyphs(x + dx, y + dy, t, size, c)
+    Text(x, y, t, size, wt, c)   -> Op.Text(x + dx, y + dy, t, size, wt, c)
+    Round(r, radius, c)          -> Op.Round(moved(r, dx, dy), radius, c)
+    RoundStroke(r, radius, c, w) -> Op.RoundStroke(moved(r, dx, dy), radius, c, w)
+    Shadow(r, radius, blur, c)   -> Op.Shadow(moved(r, dx, dy), radius, blur, c)
+    Polygon(pts, c)              -> {
+        var out: List<f32> = []
+        for (i, v) in pts.indexed() {
+            out.add(if i % 2 == 0 then v + dx else v + dy)
+        }
+        Op.Polygon(out, c)
+    }
+    Icon(r, i, c)                -> Op.Icon(moved(r, dx, dy), i, c)
+    Picture(r, img)              -> Op.Picture(moved(r, dx, dy), img)
+    Clip(r)                      -> Op.Clip(moved(r, dx, dy))
+    Unclip                       -> Op.Unclip
+}
+
+internal fun moved(r: Rect, dx: f32, dy: f32): Rect = Rect(r.x + dx, r.y + dy, r.w, r.h)
+
+// Where an operation is: the corner of its box, or its first point.
+internal fun anchorOf(op: Op): (f32, f32)? = match op {
+    Fill(r, _)                   -> (r.x, r.y)
+    Stroke(r, _, _)              -> (r.x, r.y)
+    Glyphs(x, y, _, _, _)        -> (x, y)
+    Text(x, y, _, _, _, _)       -> (x, y)
+    Round(r, _, _)               -> (r.x, r.y)
+    RoundStroke(r, _, _, _)      -> (r.x, r.y)
+    Shadow(r, _, _, _)           -> (r.x, r.y)
+    Polygon(pts, _)              -> if pts.count >= 2 then (pts[0], pts[1]) else null
+    Icon(r, _, _)                -> (r.x, r.y)
+    Picture(r, _)                -> (r.x, r.y)
+    Clip(r)                      -> (r.x, r.y)
+    Unclip                       -> null
+}
+
+// The part of `a` inside `b`, or null.
+internal fun meetRect(a: Rect?, b: Rect): Rect? {
+    let r = a ?? return null
+    let x0 = max(r.x, b.x)
+    let y0 = max(r.y, b.y)
+    let x1 = min(r.x + r.w, b.x + b.w)
+    let y1 = min(r.y + r.h, b.y + b.h)
+    if x1 <= x0 or y1 <= y0 {
+        return null
+    }
+    return Rect(x0, y0, x1 - x0, y1 - y0)
+}
+
+// Whether `op` paints every pixel of `area` the same, so that moving the
+// pixels of `area` leaves them as they are.
+internal fun even(op: Op, area: Rect): Bool = match op {
+    Fill(r, c)          -> c.a == 255 and contains(r, area)
+    Round(r, radius, c) -> c.a == 255 and (contains(Rect(r.x + radius, r.y, r.w - 2 * radius, r.h), area)
+        or contains(Rect(r.x, r.y + radius, r.w, r.h - 2 * radius), area))
+    Clip(_)             -> true
+    Unclip              -> true
+    else                -> false
+}
+
+internal fun contains(r: Rect, area: Rect): Bool =
+    r.x <= area.x and r.y <= area.y and r.x + r.w >= area.x + area.w and r.y + r.h >= area.y + area.h
+
+// How far the content of `run` moved from that of `old`: the move most of
+// its operations agree on; null when it stayed or no move stands out.
+internal fun moveOf(oldOps: List<Op>, old: ScrollRun, ops: List<Op>, run: ScrollRun): (f32, f32)? {
+    var at: Map<String, List<(f32, f32)>> = [:]
+    for i in old.first + 1 ..< old.end {
+        let a = anchorOf(oldOps[i]) ?? continue
+        let k = opKey(shiftedOp(oldOps[i], -a.0, -a.1))
+        var list = at[k] ?? []
+        if list.count < 4 {
+            list.add(a)
+            at[k] = list
+        }
+    }
+    var votes: Map<String, Int> = [:]
+    var moves: Map<String, (f32, f32)> = [:]
+    var looked = 0
+    for i in run.first + 1 ..< run.end {
+        if looked >= 256 {
+            break
+        }
+        let a = anchorOf(ops[i]) ?? continue
+        looked += 1
+        let k = opKey(shiftedOp(ops[i], -a.0, -a.1))
+        for b in at[k] ?? [] {
+            let m = (a.0 - b.0, a.1 - b.1)
+            let mk = "${m.0},${m.1}"
+            votes[mk] = (votes[mk] ?? 0) + 1
+            moves[mk] = m
+        }
+    }
+    var move: (f32, f32)? = null
+    var most = 0
+    for (mk, n) in votes {
+        if n > most {
+            most = n
+            move = moves[mk]
+        }
+    }
+    let m = move ?? return null
+    if (m.0 == 0 and m.1 == 0) or most < 3 or most * 4 < looked {
+        return null
+    }
+    return m
+}
+
+extend Window {
+    // The move that scrolling gives the frame of `ops` over the last one
+    // (`oldOps` with `oldRuns`), and what it leaves to draw; null when no
+    // container moved its content by whole pixels at `scale`.
+    internal fun scrollDamage(
+        oldOps: List<Op>, oldKeys: List<String>, oldRuns: List<ScrollRun>,
+        ops: List<Op>, keys: List<String>, runs: List<ScrollRun>,
+        scale: f64, width: Int, height: Int,
+    ): ScrollDamage? {
+        // The containers in both frames, at the same place, the one with
+        // the most content first; the first whose content moved.
+        var pairs: List<(Int, Int)> = []
+        for (i, run) in runs.indexed() {
+            if run.first < 0 or run.end >= ops.count or run.end >= keys.count {
+                continue
+            }
+            for (j, old) in oldRuns.indexed() {
+                if old.end < oldOps.count and old.end < oldKeys.count and old.element == run.element and rectKey(old.clip) == rectKey(run.clip) {
+                    pairs.add((i, j))
+                    break
+                }
+            }
+        }
+        pairs.sortBy { p -> runs[p.0].first - runs[p.0].end }
+        var found: ((Int, Int), (f32, f32))? = null
+        for p in pairs {
+            let mv = moveOf(oldOps, oldRuns[p.1], ops, runs[p.0]) ?? continue
+            found = (p, mv)
+            break
+        }
+        let f = found ?? return null
+        let run = runs[f.0.0]
+        let old = oldRuns[f.0.1]
+        let m = f.1
+        let area = run.clip
+        // Whole pixels only: moved pixels are then the pixels drawing the
+        // moved operations gives.
+        let fx = f64(m.0) * scale
+        let fy = f64(m.1) * scale
+        let dx = Int(fx.round())
+        let dy = Int(fy.round())
+        if (fx - f64(dx)).abs() > 0.001 or (fy - f64(dy)).abs() > 0.001 {
+            return null
+        }
+        let edge = { v: f32 -> Int((f64(v) * scale + 0.5).floor()) }
+        let box = GpuClip(max(0, edge(area.x)), max(0, edge(area.y)), min(width, edge(area.x + area.w)), min(height, edge(area.y + area.h)))
+        // The pixels that stay in view, moved, and the strip they leave.
+        let to = box.meet(GpuClip(box.x0 + dx, box.y0 + dy, box.x1 + dx, box.y1 + dy))
+        if to.isEmpty {
+            return null
+        }
+        let from = GpuClip(to.x0 - dx, to.y0 - dy, to.x1 - dx, to.y1 - dy)
+        let exposed = GpuClip(
+            if dx > 0 then box.x0 else if dx < 0 then to.x1 else box.x0,
+            if dy > 0 then box.y0 else if dy < 0 then to.y1 else box.y0,
+            if dx > 0 then to.x0 else if dx < 0 then box.x1 else box.x1,
+            if dy > 0 then to.y0 else if dy < 0 then box.y1 else box.y1,
+        )
+        var damage: Rect? = null
+        // The content: what the move does not give is drawn again, where
+        // it is now and where the move put what it was.
+        var counts: Map<String, Int> = [:]
+        for i in old.first + 1 ..< old.end {
+            let k = opKey(shiftedOp(oldOps[i], m.0, m.1))
+            counts[k] = (counts[k] ?? 0) + 1
+        }
+        for i in run.first + 1 ..< run.end {
+            let n = counts[keys[i]] ?? 0
+            if n > 0 {
+                counts[keys[i]] = n - 1
+            } else {
+                damage = joined(damage, meetRect(opBounds(ops[i]), area))
+            }
+        }
+        for i in old.first + 1 ..< old.end {
+            let moved = shiftedOp(oldOps[i], m.0, m.1)
+            let k = opKey(moved)
+            let n = counts[k] ?? 0
+            if n > 0 {
+                counts[k] = n - 1
+                damage = joined(damage, meetRect(opBounds(moved), area))
+            }
+        }
+        // The rest of the frame, compared as it is; what of it reaches into
+        // the container was moved with the content, and is drawn again
+        // where it is and where it went, unless it paints the container's
+        // box evenly (its background).
+        var restOld: List<Op> = []
+        var restOldKeys: List<String> = []
+        for (i, op) in oldOps.indexed() {
+            if i < old.first or i > old.end {
+                restOld.add(op)
+                restOldKeys.add(oldKeys[i])
+            }
+        }
+        var rest: List<Op> = []
+        var restKeys: List<String> = []
+        for (i, op) in ops.indexed() {
+            if i < run.first or i > run.end {
+                rest.add(op)
+                restKeys.add(keys[i])
+            }
+        }
+        damage = joined(damage, damageBetween(restOld, restOldKeys, rest, restKeys))
+        for (list, cut) in [(oldOps, old), (ops, run)] {
+            for (i, op) in list.indexed() {
+                if i >= cut.first and i <= cut.end {
+                    continue
+                }
+                let b = meetRect(opBounds(op), area) ?? continue
+                if i < cut.first and even(op, area) {
+                    continue
+                }
+                damage = joined(damage, b)
+                damage = joined(damage, meetRect(moved(b, m.0, m.1), area))
+            }
+        }
+        return ScrollDamage(GpuShift(from, dx, dy), damage, exposed)
+    }
+}
