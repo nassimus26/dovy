@@ -1,0 +1,23 @@
+Conv1d(2, 4, 3, dilation = 2): true true true true
+Conv1d(4, 4, 3, padding = SAME, groups = 4): true true true true
+Conv1d(2, 3, 4, padding = SAME, useBias = false): true true true true
+Conv1d(2, 2, 3, padding = 2, paddingMode = PaddingMode.Circular): true true true true
+Conv2d(2, 4, 3, stride = 2, padding = 1, dilation = 2): true true true true
+Conv2d(4, 6, 3, padding = 1, groups = 2): true true true true
+Conv2d(3, 3, 3, padding = SAME, groups = 3, paddingMode = PaddingMode.Reflect): true true true true
+Conv2d(2, 2, 2, padding = 1, paddingMode = PaddingMode.Replicate): true true true true
+Conv2d(2, 3, 3, padding = 1, useBias = false): true true true true
+Conv2d(2, 2, 4, padding = SAME, dilation = 1): true true true true
+Conv3d(2, 3, 2): true true true true
+Conv3d(2, 4, 3, stride = 2, padding = 1, groups = 2): true true true true
+Conv3d(1, 2, 3, padding = SAME, dilation = 2, paddingMode = PaddingMode.Circular): true true true true
+ConvTranspose1d(2, 3, 3): true true true true
+ConvTranspose1d(4, 2, 3, stride = 2, padding = 1, outputPadding = 1, groups = 2, dilation = 2): true true true true
+ConvTranspose2d(2, 3, 3, stride = 2, padding = 1, outputPadding = 1): true true true true
+ConvTranspose2d(4, 4, 2, groups = 4, useBias = false, dilation = 2): true true true true
+ConvTranspose3d(2, 2, 2, stride = 2): true true true true
+ConvTranspose3d(2, 4, 3, stride = 2, padding = 1, outputPadding = 1, groups = 2): true true true true
+Unfold(2): true true true true
+Unfold(3, 2, 1, 2): true true true true
+Fold([4, 5], 2): true true true true
+Fold([5, 4], 3, 1, 1, 2): true true true true

@@ -2480,8 +2480,13 @@ that compares their dumps.
    Updates loop over `f64` lists, copying each tensor once a step.
    Also fixed on the way: autodiff found `@Derivative` targets by bare
    name across all files (a program's `softplus` took `ml.softplus`'s).
-   Next: 4 normalization,
-   5 convolution options, 6 pooling and resizing, 7 fused attention,
+   4 normalization done (`std/ml/norms.dovy`, `run/ml_norms`; weight and
+   spectral normalization left). 5 convolution options done
+   (`std/ml/convnd.dovy`: a general N-d loop in `f64`, used by `Conv3d`,
+   the transposed ones and by `Conv1d/2d` only when an option is set;
+   `run/ml_conv_options`). Left: per-dimension kernel tuples, and a fast
+   path for groups and dilation.
+   Next: 6 pooling and resizing, 7 fused attention,
    8 RNN and packed sequences, 9 EmbeddingBag, 10 model tools,
    11 quantization, 12 ml.functional; then 27.7's portable parts.
 19. **Dovy as a Java library, spec 15.5** (lane 8's cloud thread, 20 Dec;

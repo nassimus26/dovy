@@ -21,6 +21,11 @@ The `ml` package gives the building blocks of a model, on the CPU today: layers 
 | `Dropout(rate, seed)` | any | Off after `train(false)` |
 | `ReLU`, `Tanh`, `GELU`, `SiLU`, `Sigmoid` | any | |
 | `LeakyReLU(negativeSlope)`, `PReLU(numParameters, init)`, `ELU(alpha)`, `SELU`, `CELU(alpha)`, `ReLU6`, `Hardtanh(minVal, maxVal)`, `Hardswish`, `Hardsigmoid`, `Mish`, `Softplus(beta, threshold)`, `Softsign`, `Tanhshrink`, `LogSigmoid` | any | PyTorch's arguments and defaults; `PReLU` learns one slope, or one per channel (axis 1) under the name `weight` |
+| `Conv1d`, `Conv2d`, `Conv3d(channels, filters, kernel, stride, padding, dilation, groups, useBias, paddingMode)` | `[N, C, ...]` | PyTorch's options: `padding = SAME`, `groups = channels` for depthwise, `PaddingMode.Reflect`, `Replicate`, `Circular`; `useBias` is PyTorch's `bias`. With an option set, the layer runs through a general loop, slower than the unfolded products of the plain case |
+| `ConvTranspose1d`, `ConvTranspose2d`, `ConvTranspose3d(channels, filters, kernel, stride, padding, outputPadding, groups, useBias, dilation)` | `[N, C, ...]` | Weight `[channels, filters / groups, ...]`, as PyTorch's |
+| `Unfold(kernelSize, dilation, padding, stride)`, `Fold(outputSize, ...)` | `[N, C, H, W]`; `[N, C * k * k, L]` | The windows of an image as columns, and back |
+| `BatchNorm1d(numFeatures, eps, momentum, affine, trackRunningStats)`, `BatchNorm3d`, `InstanceNorm1d/2d/3d` | `[N, C]` or `[N, C, L]`; `[N, C, D, H, W]`; `[N, C, ...]` | PyTorch's defaults (`InstanceNorm` has no `weight`, `bias` or running statistics unless asked) and checkpoint names |
+| `RMSNorm(normalizedShape, eps, elementwiseAffine)`, `LocalResponseNorm(size, alpha, beta, k)` | `[..., normalizedShape]`; `[N, C, ...]` | `RMSNorm`'s `eps` is the `f32` machine epsilon by default, as PyTorch's |
 | `Softmax(dim)`, `LogSoftmax(dim)`, `Softmin(dim)` | any | `LogSoftmax` subtracts the largest element first, so it stays finite where `softmax(x).log()` would not |
 | `GLU(dim)`, `SwiGLU(dim)`, `GeGLU(dim)` | even along `dim` | The halves `a` and `b`: `a * sigmoid(b)`, `a * silu(b)`, `a * gelu(b)` |
 | `Residual(layer)` | any | Adds its input to the layer's output |
@@ -33,7 +38,7 @@ Every layer implements the `Layer` trait: `forward`, `backward`, `named` (its pa
 
 ### Coming next: the rest of PyTorch's layers
 
-The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: `Conv3d`, dilated, grouped and depthwise convolutions, `Upsample` and `interpolate`, adaptive pooling, `BatchNorm1d`, `InstanceNorm`, `RMSNorm`, a fused `scaledDotProductAttention` with grouped-query attention, rotary positions and a key-value cache, mixture of experts, `RNN` and packed sequences, `EmbeddingBag`, `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
+The list above is not yet PyTorch's breadth. The next step (spec [14.10](../../spec/14-numerics-and-ai.md#1410-the-layer-library-pytorchs-breadth)) adds, under PyTorch's names: `Upsample` and `interpolate`, adaptive pooling, a fused `scaledDotProductAttention` with grouped-query attention, rotary positions and a key-value cache, mixture of experts, `RNN` and packed sequences, `EmbeddingBag`, `AdamW`, `RMSprop`, `Lion`, `LAMB`, `LBFGS` and the others, rate schedules (`OneCycleLR`, `ReduceLROnPlateau`, ...), int8, int4 and FP8 quantization, and every layer as a function. Each is tested against PyTorch's output and loads from its checkpoints.
 
 ## Running on every device, and using what one device does best
 
