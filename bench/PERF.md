@@ -132,3 +132,15 @@ was running (so the figures are upper bounds):
 Nothing uses it yet: `body` works on raw addresses, so the tensor kernels
 move to it with the pointer forms of `Simd` loads and stores (in
 progress).
+
+## 2026-12-21: copies of transposed tensors with short runs
+
+`Tensor.gathered` (what `contiguous()` and `reshaped` run on a view that
+is not row-major) moved its odometer and called a memory copy once per
+run of the last axis. Attention's `merge`, `[batch, heads, positions,
+size / heads]` back to `[batch, positions, size]`, is runs of 16 numbers:
+20 ns each. The axis before the last is now a plain loop and runs of up
+to 64 elements are moved in vectors.
+
+`x.transposed(1, 2).contiguous()` on `[16, 4, 64, 16]` (the transformer's
+shape): 95 µs before, 23 µs after. It was 4.6% of the transformer's step.
