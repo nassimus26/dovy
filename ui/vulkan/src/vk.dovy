@@ -125,6 +125,90 @@ internal unsafe fun vkQueueSubmit(queue: u64, count: u32, submits: Ptr<u8>?, fen
 @Foreign
 internal unsafe fun vkQueueWaitIdle(queue: u64): c.Int
 
+@Foreign
+internal unsafe fun vkCreateRenderPass(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroyRenderPass(device: u64, pass: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCreateFramebuffer(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroyFramebuffer(device: u64, fb: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCreateShaderModule(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroyShaderModule(device: u64, module: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCreatePipelineLayout(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroyPipelineLayout(device: u64, layout: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCreateGraphicsPipelines(device: u64, cache: u64, count: u32, infos: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroyPipeline(device: u64, pipeline: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCmdBeginRenderPass(cmd: u64, info: Ptr<u8>?, contents: u32)
+
+@Foreign
+internal unsafe fun vkCmdEndRenderPass(cmd: u64)
+
+@Foreign
+internal unsafe fun vkCmdBindPipeline(cmd: u64, point: u32, pipeline: u64)
+
+@Foreign
+internal unsafe fun vkCmdBindVertexBuffers(cmd: u64, first: u32, count: u32, buffers: Ptr<u8>?, offsets: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCmdPushConstants(cmd: u64, layout: u64, stages: u32, offset: u32, size: u32, values: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCmdSetViewport(cmd: u64, first: u32, count: u32, viewports: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCmdSetScissor(cmd: u64, first: u32, count: u32, rects: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCmdDraw(cmd: u64, vertices: u32, instances: u32, firstVertex: u32, firstInstance: u32)
+
+@Foreign
+internal unsafe fun vkCreateDescriptorSetLayout(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroyDescriptorSetLayout(device: u64, layout: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCreateDescriptorPool(device: u64, info: Ptr<u8>?, alloc: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkDestroyDescriptorPool(device: u64, pool: u64, alloc: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkAllocateDescriptorSets(device: u64, info: Ptr<u8>?, out: Ptr<u8>?): c.Int
+
+@Foreign
+internal unsafe fun vkUpdateDescriptorSets(device: u64, writeCount: u32, writes: Ptr<u8>?, copyCount: u32, copies: Ptr<u8>?)
+
+@Foreign
+internal unsafe fun vkCmdBindDescriptorSets(
+    cmd: u64,
+    point: u32,
+    layout: u64,
+    firstSet: u32,
+    count: u32,
+    sets: Ptr<u8>?,
+    dynamicCount: u32,
+    dynamicOffsets: Ptr<u8>?,
+)
+
 // libc.
 @Foreign
 internal unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?
@@ -152,6 +236,25 @@ internal const ST_COMMAND_POOL_CREATE_INFO: u32 = 39
 internal const ST_COMMAND_BUFFER_ALLOCATE_INFO: u32 = 40
 internal const ST_COMMAND_BUFFER_BEGIN_INFO: u32 = 42
 internal const ST_IMAGE_MEMORY_BARRIER: u32 = 45
+internal const ST_SHADER_MODULE_CREATE_INFO: u32 = 16
+internal const ST_PIPELINE_SHADER_STAGE_CREATE_INFO: u32 = 18
+internal const ST_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO: u32 = 19
+internal const ST_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO: u32 = 20
+internal const ST_PIPELINE_VIEWPORT_STATE_CREATE_INFO: u32 = 22
+internal const ST_PIPELINE_RASTERIZATION_STATE_CREATE_INFO: u32 = 23
+internal const ST_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO: u32 = 24
+internal const ST_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO: u32 = 26
+internal const ST_PIPELINE_DYNAMIC_STATE_CREATE_INFO: u32 = 27
+internal const ST_GRAPHICS_PIPELINE_CREATE_INFO: u32 = 28
+internal const ST_PIPELINE_LAYOUT_CREATE_INFO: u32 = 30
+internal const ST_SAMPLER_CREATE_INFO: u32 = 31
+internal const ST_DESCRIPTOR_SET_LAYOUT_CREATE_INFO: u32 = 32
+internal const ST_DESCRIPTOR_POOL_CREATE_INFO: u32 = 33
+internal const ST_DESCRIPTOR_SET_ALLOCATE_INFO: u32 = 34
+internal const ST_WRITE_DESCRIPTOR_SET: u32 = 35
+internal const ST_FRAMEBUFFER_CREATE_INFO: u32 = 37
+internal const ST_RENDER_PASS_CREATE_INFO: u32 = 38
+internal const ST_RENDER_PASS_BEGIN_INFO: u32 = 43
 
 // Formats, layouts, usages and flags.
 internal const FORMAT_R8_UNORM: u32 = 9
@@ -169,6 +272,9 @@ internal const USAGE_COLOR_ATTACHMENT: u32 = 16
 internal const BUFFER_TRANSFER_SRC: u32 = 1
 internal const BUFFER_TRANSFER_DST: u32 = 2
 internal const BUFFER_VERTEX: u32 = 128
+internal const BUFFER_STORAGE: u32 = 0x20
+internal const DESCRIPTOR_STORAGE_BUFFER: u32 = 7
+internal const DESCRIPTOR_COMBINED_IMAGE_SAMPLER: u32 = 1
 internal const MEMORY_DEVICE_LOCAL: u32 = 1
 internal const MEMORY_HOST_VISIBLE: u32 = 2
 internal const MEMORY_HOST_COHERENT: u32 = 4
@@ -186,6 +292,10 @@ internal const ACCESS_TRANSFER_READ: u32 = 0x800
 internal const ACCESS_TRANSFER_WRITE: u32 = 0x1000
 internal const ACCESS_HOST_READ: u32 = 0x2000
 internal const API_1_0: u32 = 4194304
+internal const SHADER_VERTEX: u32 = 1
+internal const SHADER_FRAGMENT: u32 = 0x10
+internal const FORMAT_R32G32_SFLOAT: u32 = 103
+internal const FORMAT_R32G32B32A32_SFLOAT: u32 = 109
 
 /// A structure the API reads, in C's layout: zeroed, then its fields
 /// written at their offsets.

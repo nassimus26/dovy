@@ -11,6 +11,7 @@ import ui.{Image, Color}
 pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
     internal var color: GpuImage? = null
     internal var readback: GpuBuffer? = null
+    internal var framebuffer: u64 = 0
 
     /// A target of `width` by `height` pixels on `gpu`.
     pub static fun open(gpu: Gpu, width: Int, height: Int): Result<Target, VulkanError> {
@@ -68,6 +69,9 @@ pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
         let d = gpu.device
         unsafe {
             vkDeviceWaitIdle(d)
+            if framebuffer != 0 {
+                vkDestroyFramebuffer(d, framebuffer, null)
+            }
             let img = color
             if img != null {
                 vkDestroyImageView(d, img.view, null)
