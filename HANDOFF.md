@@ -2957,6 +2957,52 @@ that compares their dumps.
    `emitResource`, `finish`/`after`, `assertExpands`, generated code in
    the language servers, `@Builder` on the API.
 
+20. **Performance lane** (cloud thread, 21 Dec; owner's ask: Dovy-AI was
+   slower than PyTorch, the goal is to be faster, then the rest of the
+   stack). Everything measured is in [bench/PERF.md](bench/PERF.md), one
+   entry per change with before/after figures and the tests run; read
+   its last entries first. Tools: `bench/ai/run.py` (whole suite, rewrites
+   `assets/bench/ai-*.svg`: `git checkout assets/bench` unless the charts
+   are wanted), `bench/ai/matmul/run.sh` (products by shape),
+   `bench/ai/memory/run.py`, PyTorch in `/opt/torchenv`, data in
+   `target/ai-data`, `DOVY_THREADS=1` for one thread; the machine is a
+   noisy 4-core VM, so old and new binaries are run alternately.
+   On main: LayerNorm and crossEntropy in one pass; `dovy_rt_parallel`
+   (spec 11.1), a loop whose indices idle carriers take with no task
+   (body: a top-level `@Convention(C)` function that must not park or
+   allocate; fixed-size groups so results do not depend on the carrier
+   count; the pattern is `layerNormRows` in `std/ml/ml.dovy` and
+   `gemmPart`/`elementPart` in `std/tensor/tensor.dovy`);
+   `Simd.loadPtr`/`storePtr`/`Ptr.prefetch` (spec 10.8, both compilers);
+   16-lane kernels; matrix products on pointers with packed operands,
+   level with MKL per core; products, GELU, softmax and the element-wise
+   helpers on the parallel loop; direct convolution (from the paused
+   convolution session, whose branch is fully merged); freed blocks of
+   64 KiB to 2 MiB kept by the allocator (`pool.rs`, 8 MiB at most:
+   larger budgets raise peak memory); `json.decode` straight into the
+   type with conformance `json_typed` comparing it with the tree reader;
+   `ConcurrentMap` on flat bins. Result on 21 Dec, 4 threads, ms, Dovy
+   against PyTorch: perceptron step 1.30 / 1.41, classifier step 2.9 /
+   4.6, transformer step 8.6 / 9.1 (the baseline was 2.44, 8.39, 26.2);
+   peak memory 60 / 157 / 43 MB against 785 / 789 / 798 (5 to 18 times
+   less, 12 on average; "28x" came from one run that does not
+   reproduce, see PERF.md).
+   Left, by size of the measured gap: batch inference of the
+   transformer (6.6 against 2.8 ms) and the perceptron (4.7 against
+   2.9), one example for the perceptron (0.047 against 0.023; one
+   thread is faster than four there) — in progress on local branch
+   `perf-par`; `Simd.min`/`max`/`abs` and `Mask.select` on 16 lanes are
+   lowered lane by lane by both compilers (4 to 6 times slower; std
+   works around it with `@Inline` helpers: fix in
+   `crates/dovy_mir/src/lower/simd.rs` and
+   `compiler/src/lower/simd.dovy`); `Set` (1.96x its C reference) and
+   `List` (1.20x); then compiler speed, Dovy-UI, Dovy-Stream, HTTP,
+   none measured by this lane yet; the charts and
+   `bench/results` of the AI suite, the README and roadmap figures still
+   show 20 December. JSON does not read a `u64`. Old branches
+   `claude/peaceful-lovelace-nbwtw0-layernorm`, `-json`, `-cmap` on
+   origin are merged in substance and can be deleted.
+
 ## Deploying dovy.cc
 
 - Pushing to main runs the `deploy-site` workflow, which uploads `site/`,
