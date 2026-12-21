@@ -1,0 +1,13 @@
+BatchNorm1d(3): true true true true true true
+BatchNorm1d(3, f32(0.001), f32(0.3)): true true true true true true
+BatchNorm1d(3, f32(1e-5), f32(0.1), false, false): true true true true true true
+BatchNorm3d(2): true true true true true true
+InstanceNorm1d(3): true true true true true true
+InstanceNorm1d(3, f32(1e-5), f32(0.2), true, true): true true true true true true
+InstanceNorm2d(2, f32(1e-5), f32(0.1), true): true true true true true true
+InstanceNorm3d(2): true true true true true true
+RMSNorm([4]): true true true true true true
+RMSNorm([2, 3], f32(1e-3)): true true true true true true
+RMSNorm([5], null, false): true true true true true true
+LocalResponseNorm(3): true true true true true true
+LocalResponseNorm(4, f32(0.1), f32(0.5), f32(2)): true true true true true true
