@@ -149,6 +149,22 @@ fun main(): Result&lt;Unit&gt; {
 <tr><td>Step time on the reference models</td><td>At least equal to the leading eager frameworks on the same GPU</td></tr>
 <tr><td>Peak memory of a training step</td><td>At most 70% of the leading eager frameworks, without checkpointing</td></tr>
 </table></div>
+<h2 id="choosing-code-for-the-device">Choosing code for the device</h2>
+<p><code>dev.backend</code> names the device's kind, <code>dev.has(Feature.TensorCores)</code> (also <code>Fp8</code>, <code>Bf16</code>, <code>Tma</code>, <code>UnifiedMemory</code>, <code>SubgroupMatrix</code>) asks what it has, and <code>dev.cuda?.computeCapability</code> gives a CUDA GPU's capability (<code>sm_90</code>), <code>null</code> elsewhere. An operation with implementations per device is a <code>gpu.Op</code>: declared with its reference implementation, then given implementations per backend and per minimum capability; each call runs the most specific one the device has, and <code>verify</code> checks each against the reference.</p>
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy">import gpu.{Device, Backend, Capability, Op}
+
+fun twice(x: f64): f64 = x * 2.0
+
+fun main() {
+    let op = Op&lt;f64, f64&gt;("twice", twice)
+    op.impl(Backend.Cuda, { x -&gt; x + x }, minCapability = Capability(9, 0), name = "hopper")
+    let hopper = Device.planned(Backend.Cuda, Capability(9, 0))
+    print("${op.chosen(Device.cpu())} ${op.chosen(hopper)}")
+    print(op.call(21.0, on = Device.cpu()))
+}</code></pre><div class="code-out"><span class="prompt">$ dovy run</span>
+reference hopper
+42</div></div>
+<p><code>Device.planned</code> makes a device that answers but runs nothing, to test the choice on a machine without it.</p>
 <h2 id="order-of-work">Order of work</h2>
 <ol>
 <li>The MLIR backend for tensors, with fusion and CPU kernels.</li>
@@ -166,6 +182,7 @@ fun main(): Result&lt;Unit&gt; {
 <li><a href="#a-kernel">A kernel</a></li>
 <li><a href="#how-it-is-built">How it is built</a></li>
 <li><a href="#targets">Targets</a></li>
+<li><a href="#choosing-code-for-the-device">Choosing code for the device</a></li>
 <li><a href="#order-of-work">Order of work</a></li>
 </ul>
 <a class="top-link" href="#">↑ Back to the top</a>
