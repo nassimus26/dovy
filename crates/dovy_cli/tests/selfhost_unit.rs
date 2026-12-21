@@ -1989,13 +1989,15 @@ fn dovyc_writes_the_bill_of_materials_as_dovy_does() {
     let built = Command::new(&rust).args(["build", "hello.dovy"]).current_dir(&hello).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     write(&base, "util/dovy.toml", "[package]\nname = \"util\"\nversion = \"0.3.1\"\nlicense = \"MIT\"\n");
-    write(&base, "util/src/lib.dovy", "pub fun twice(x: Int): Int = x * 2\n");
+    // A call the optimizer keeps, so the release build has code of `util`
+    // and of `app` for the size report to list.
+    write(&base, "util/src/lib.dovy", "@NoInline\npub fun twice(x: Int): Int = x * 2\n");
     write(&base, "unused/dovy.toml", "[package]\nname = \"unused\"\nversion = \"1.0.0\"\n");
     write(&base, "unused/src/lib.dovy", "pub fun nothing(): Int = 0\n");
     let app = base.join("app");
     let manifest = "[package]\nname = \"app\"\nversion = \"2.0.0\"\nlicense = \"Apache-2.0\"\n\n[dependencies]\nutil = { path = \"../util\" }\nunused = { path = \"../unused\" }\n";
     write(&app, "dovy.toml", manifest);
-    let source = "import util.twice\nimport crypto\n\nfun main() {\n    print(twice(21))\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n";
+    let source = "import util.twice\nimport crypto\n\n@NoInline\nfun shown(x: Int) {\n    print(twice(x))\n}\n\nfun main() {\n    shown(21)\n    print(crypto.hmac(\"k\".bytes(), \"a\".bytes()).hex())\n}\n";
     write(&app, "src/main.dovy", source);
     // `who` runs its compiler in the project; the outputs of the two go
     // side by side, in `out-rust` and `out-dovy`.
