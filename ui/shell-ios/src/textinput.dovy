@@ -1,0 +1,673 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Text input on iOS with composition (UITextInput), so the keyboards that
+// compose (Chinese, Japanese, Korean), dictation, autocorrection and the
+// text loupe work in Dovy-UI's fields.
+//
+// UIKit sees the focused field as a document of UTF-16 units: the field's
+// text with the composition ("marked text") at the caret. The composition
+// goes to the window as `InputEvent.Compose`, which the field draws at the
+// caret; the committed text as `InputEvent.TextInput`, which replaces the
+// field's selection. Positions and ranges are objects of two classes made
+// at run time, DovyTextPosition and DovyTextRange, holding offsets in
+// UTF-16 units in instance variables.
+
+import ui.{InputEvent, Handle}
+import uimetal.{Id, Quad}
+
+/// The focused field as UIKit sees it. Offsets in the field are in
+/// characters (what Dovy-UI counts), UIKit's in UTF-16 units.
+pub value TextModel(
+    pub text: String = "",
+    /// The field's selection, in characters.
+    pub start: Int = 0,
+    pub end: Int = 0,
+    /// The composition, not yet in the text, at `start`.
+    pub marked: String = "",
+    /// The selection inside the composition, in UTF-16 units of it.
+    pub markedFrom: Int = 0,
+    pub markedTo: Int = 0,
+) {
+    /// The document UIKit sees: the text with the composition at the caret.
+    pub get document: String {
+        if marked == "" {
+            return text
+        }
+        let cs = text.chars().toList()
+        return slice(cs, 0, start) + marked + slice(cs, end, cs.count)
+    }
+
+    /// Its length in UTF-16 units.
+    pub get length: Int = utf16Count(document)
+
+    /// The selection UIKit sees, in UTF-16 units.
+    pub get selection: (Int, Int) {
+        let cs = text.chars().toList()
+        let at = units(cs, 0, start)
+        if marked != "" {
+            return (at + markedFrom, at + markedTo)
+        }
+        return (at, at + units(cs, start, end))
+    }
+
+    /// The composition's range, in UTF-16 units; null without one.
+    pub get markedRange: (Int, Int)? {
+        if marked == "" {
+            return null
+        }
+        let at = units(text.chars().toList(), 0, start)
+        return (at, at + utf16Count(marked))
+    }
+
+    /// The document's text between two UTF-16 offsets.
+    pub fun textIn(from: Int, to: Int): String {
+        let cs = document.chars().toList()
+        return slice(cs, charAt(cs, from), charAt(cs, to))
+    }
+
+    /// The field's character index for a UTF-16 offset of the document: an
+    /// offset inside the composition is the caret.
+    pub fun fieldIndex(offset: Int): Int {
+        let cs = text.chars().toList()
+        if marked != "" {
+            let at = units(cs, 0, start)
+            let m = utf16Count(marked)
+            if offset <= at {
+                return charAt(cs, offset)
+            }
+            if offset <= at + m {
+                return start
+            }
+            return charAt(cs, offset - m + units(cs, start, end))
+        }
+        return charAt(cs, offset)
+    }
+}
+
+/// UTF-16 units of `s`: two for a character beyond the Basic Multilingual
+/// Plane, the ones UTF-8 writes in four bytes.
+pub fun utf16Count(s: String): Int {
+    let cs = s.chars().toList()
+    return units(cs, 0, cs.count)
+}
+
+internal fun units(cs: List<Char>, a: Int, b: Int): Int {
+    var n = 0
+    var i = max(0, a)
+    let last = min(b, cs.count)
+    while i < last {
+        n += if "${cs[i]}".byteCount == 4 then 2 else 1
+        i += 1
+    }
+    return n
+}
+
+// The character index at UTF-16 offset `u`, rounded down to a character.
+internal fun charAt(cs: List<Char>, u: Int): Int {
+    var n = 0
+    var i = 0
+    while i < cs.count {
+        let w = if "${cs[i]}".byteCount == 4 then 2 else 1
+        if n + w > u {
+            return i
+        }
+        n += w
+        i += 1
+    }
+    return cs.count
+}
+
+internal fun slice(cs: List<Char>, a: Int, b: Int): String {
+    let out = StringBuilder()
+    var i = max(0, a)
+    while i < min(b, cs.count) {
+        out.appendChar(cs[i])
+        i += 1
+    }
+    return out.build()
+}
+
+// ---- The run-time classes ----
+
+internal type AddIvar = @Convention(C) (Id, c.Str, u64, u8, c.Str) -> u8
+internal type GetIvar = @Convention(C) (Id, c.Str) -> Id
+internal type IvarOffset = @Convention(C) (Id) -> i64
+
+internal type ImpO1 = @Convention(C) (Id, Id, Id) -> Id
+internal type ImpO2 = @Convention(C) (Id, Id, Id, Id) -> Id
+internal type ImpOOI = @Convention(C) (Id, Id, Id, i64) -> Id
+internal type ImpOOII = @Convention(C) (Id, Id, Id, i64, i64) -> Id
+internal type ImpI2 = @Convention(C) (Id, Id, Id, Id) -> i64
+internal type ImpIOI = @Convention(C) (Id, Id, Id, i64) -> i64
+internal type ImpVIO = @Convention(C) (Id, Id, i64, Id) -> Unit
+internal type ImpVOR = @Convention(C) (Id, Id, Id, u64, u64) -> Unit
+internal type ImpR1 = @Convention(C) (Id, Id, Id) -> Quad
+internal type ImpOP = @Convention(C) (Id, Id, f64, f64) -> Id
+internal type ImpOPO = @Convention(C) (Id, Id, f64, f64, Id) -> Id
+
+// Where the offsets live in a position's and a range's memory.
+internal value Ivars(at: i64, from: i64, to: i64) {}
+
+internal lazy let ivars: Ivars = loadIvars()
+
+internal fun loadIvars(): Ivars {
+    unsafe {
+        let objc = dlopen("/usr/lib/libobjc.A.dylib".toC(), 1)
+        let slot = calloc(1, 8) ?? fail("out of memory")
+        slot.cast<Ptr<Unit>?>().write(dlsym(objc, "class_getInstanceVariable".toC()))
+        let get = slot.cast<GetIvar>().read()
+        slot.cast<Ptr<Unit>?>().write(dlsym(objc, "ivar_getOffset".toC()))
+        let offset = slot.cast<IvarOffset>().read()
+        free(slot)
+        let k = calls
+        let pos = k.cls("DovyTextPosition")
+        let range = k.cls("DovyTextRange")
+        return Ivars(offset(get(pos, "dovyAt".toC())), offset(get(range, "dovyFrom".toC())), offset(get(range, "dovyTo".toC())))
+    }
+}
+
+internal fun readI64(obj: Id, off: i64): Int {
+    let p = obj ?? return 0
+    return unsafe { Int(p.cast<u8>().offset(Int(off)).cast<i64>().read()) }
+}
+
+internal fun writeI64(obj: Id, off: i64, v: Int) {
+    let p = obj ?? return
+    unsafe {
+        p.cast<u8>().offset(Int(off)).cast<i64>().write(i64(v))
+    }
+}
+
+// A new position at `at`, autoreleased: UIKit takes it at +0.
+internal fun position(at: Int): Id {
+    let k = calls
+    let p = k.send(k.send(k.send(k.cls("DovyTextPosition"), "alloc"), "init"), "autorelease")
+    writeI64(p, ivars.at, at)
+    return p
+}
+
+internal fun range(from: Int, to: Int): Id {
+    let k = calls
+    let r = k.send(k.send(k.send(k.cls("DovyTextRange"), "alloc"), "init"), "autorelease")
+    writeI64(r, ivars.from, min(from, to))
+    writeI64(r, ivars.to, max(from, to))
+    return r
+}
+
+internal fun offsetOf(p: Id): Int = if p == null then 0 else readI64(p, ivars.at)
+
+internal fun rangeOf(r: Id): (Int, Int) = if r == null then (0, 0) else (readI64(r, ivars.from), readI64(r, ivars.to))
+
+internal fun rangeStart(me: Id, cmd: Id): Id = position(readI64(me, ivars.from))
+
+internal fun rangeEnd(me: Id, cmd: Id): Id = position(readI64(me, ivars.to))
+
+internal fun rangeEmpty(me: Id, cmd: Id): u8 = if readI64(me, ivars.from) == readI64(me, ivars.to) then 1 else 0
+
+internal fun addIvar(cls: Id, name: String) {
+    unsafe {
+        let objc = dlopen("/usr/lib/libobjc.A.dylib".toC(), 1)
+        let slot = calloc(1, 8) ?? fail("out of memory")
+        slot.cast<Ptr<Unit>?>().write(dlsym(objc, "class_addIvar".toC()))
+        let add = slot.cast<AddIvar>().read()
+        free(slot)
+        let _ = add(cls, name.toC(), 8, 3, "q".toC())
+    }
+}
+
+// The addresses of C functions, as `class_addMethod` takes them.
+internal fun addrO1(f: ImpO1): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpO1>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrO2(f: ImpO2): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpO2>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrOOI(f: ImpOOI): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpOOI>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrOOII(f: ImpOOII): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpOOII>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrI2(f: ImpI2): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpI2>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrIOI(f: ImpIOI): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpIOI>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrVIO(f: ImpVIO): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpVIO>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrVOR(f: ImpVOR): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpVOR>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrR1(f: ImpR1): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpR1>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrOP(f: ImpOP): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpOP>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrOPO(f: ImpOPO): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpOPO>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+// Makes DovyTextPosition and DovyTextRange, and gives DovyView the
+// methods of UITextInput. Called before DovyView is registered.
+internal fun makeTextClasses(view: Id) {
+    let k = calls
+    let pos = unsafe { k.alloc(k.cls("UITextPosition"), "DovyTextPosition".toC(), 0) }
+    addIvar(pos, "dovyAt")
+    unsafe {
+        k.register(pos)
+    }
+    let r = unsafe { k.alloc(k.cls("UITextRange"), "DovyTextRange".toC(), 0) }
+    addIvar(r, "dovyFrom")
+    addIvar(r, "dovyTo")
+    k.add(r, "start", impO(rangeStart), "@@:")
+    k.add(r, "end", impO(rangeEnd), "@@:")
+    k.add(r, "isEmpty", impB(rangeEmpty), "B@:")
+    unsafe {
+        k.register(r)
+    }
+    let rect = "{CGRect={CGPoint=dd}{CGSize=dd}}"
+    k.add(view, "textInRange:", addrO1(textInRange), "@@:@")
+    k.add(view, "replaceRange:withText:", impV2(replaceRange), "v@:@@")
+    k.add(view, "selectedTextRange", impO(selectedTextRange), "@@:")
+    k.add(view, "setSelectedTextRange:", impV1(setSelectedTextRange), "v@:@")
+    k.add(view, "markedTextRange", impO(markedTextRange), "@@:")
+    k.add(view, "markedTextStyle", impO(nothing), "@@:")
+    k.add(view, "setMarkedTextStyle:", impV1(ignore1), "v@:@")
+    k.add(view, "setMarkedText:selectedRange:", addrVOR(setMarkedText), "v@:@{_NSRange=QQ}")
+    k.add(view, "unmarkText", impV(unmarkText), "v@:")
+    k.add(view, "beginningOfDocument", impO(beginning), "@@:")
+    k.add(view, "endOfDocument", impO(ending), "@@:")
+    k.add(view, "textRangeFromPosition:toPosition:", addrO2(rangeFrom), "@@:@@")
+    k.add(view, "positionFromPosition:offset:", addrOOI(positionOffset), "@@:@q")
+    k.add(view, "positionFromPosition:inDirection:offset:", addrOOII(positionDirection), "@@:@qq")
+    k.add(view, "comparePosition:toPosition:", addrI2(compare), "q@:@@")
+    k.add(view, "offsetFromPosition:toPosition:", addrI2(offsetBetween), "q@:@@")
+    k.add(view, "inputDelegate", impO(inputDelegate), "@@:")
+    k.add(view, "setInputDelegate:", impV1(setInputDelegate), "v@:@")
+    k.add(view, "tokenizer", impO(tokenizer), "@@:")
+    k.add(view, "positionWithinRange:farthestInDirection:", addrOOI(farthest), "@@:@q")
+    k.add(view, "characterRangeByExtendingPosition:inDirection:", addrOOI(extending), "@@:@q")
+    k.add(view, "baseWritingDirectionForPosition:inDirection:", addrIOI(writingDirection), "q@:@q")
+    k.add(view, "setBaseWritingDirection:forRange:", addrVIO(setWritingDirection), "v@:q@")
+    k.add(view, "firstRectForRange:", addrR1(firstRect), "$rect@:@")
+    k.add(view, "caretRectForPosition:", addrR1(caretRect), "$rect@:@")
+    k.add(view, "selectionRectsForRange:", addrO1(selectionRects), "@@:@")
+    k.add(view, "closestPositionToPoint:", addrOP(closest), "@@:{CGPoint=dd}")
+    k.add(view, "closestPositionToPoint:withinRange:", addrOPO(closestWithin), "@@:{CGPoint=dd}@")
+    k.add(view, "characterRangeAtPoint:", addrOP(rangeAtPoint), "@@:{CGPoint=dd}")
+    let _ = unsafe { k.addProtocol(view, k.protocol("UITextInput".toC())) }
+}
+
+// ---- UITextInput, on the focused field ----
+
+internal fun nothing(me: Id, cmd: Id): Id = null
+
+internal fun ignore1(me: Id, cmd: Id, a: Id) {}
+
+internal fun textInRange(me: Id, cmd: Id, r: Id): Id {
+    let w = current.get() ?? return null
+    let (a, b) = rangeOf(r)
+    return calls.string(w.model().textIn(a, b))
+}
+
+internal fun replaceRange(me: Id, cmd: Id, r: Id, text: Id) {
+    let w = current.get() ?? return
+    let (a, b) = rangeOf(r)
+    w.replace(a, b, calls.text(text))
+}
+
+internal fun selectedTextRange(me: Id, cmd: Id): Id {
+    let w = current.get() ?? return null
+    if w.field() == null {
+        return null
+    }
+    let (a, b) = w.model().selection
+    return range(a, b)
+}
+
+internal fun setSelectedTextRange(me: Id, cmd: Id, r: Id) {
+    let w = current.get() ?? return
+    let (a, b) = rangeOf(r)
+    w.select(a, b)
+}
+
+internal fun markedTextRange(me: Id, cmd: Id): Id {
+    let w = current.get() ?? return null
+    let (a, b) = w.model().markedRange ?? return null
+    return range(a, b)
+}
+
+internal fun setMarkedText(me: Id, cmd: Id, text: Id, location: u64, length: u64) {
+    let w = current.get() ?? return
+    w.mark(calls.text(text), Int(location), Int(location + length))
+}
+
+internal fun unmarkText(me: Id, cmd: Id) {
+    let w = current.get() ?? return
+    w.unmark()
+}
+
+internal fun beginning(me: Id, cmd: Id): Id = position(0)
+
+internal fun ending(me: Id, cmd: Id): Id {
+    let w = current.get() ?? return position(0)
+    return position(w.model().length)
+}
+
+internal fun rangeFrom(me: Id, cmd: Id, a: Id, b: Id): Id = range(offsetOf(a), offsetOf(b))
+
+internal fun positionOffset(me: Id, cmd: Id, p: Id, by: i64): Id {
+    let w = current.get() ?? return null
+    let at = offsetOf(p) + Int(by)
+    if at < 0 or at > w.model().length {
+        return null
+    }
+    return position(at)
+}
+
+// UITextLayoutDirection: right 2, left 3, up 4, down 5. A line up or down
+// is taken as the start or end of the document in a one-line field.
+internal fun positionDirection(me: Id, cmd: Id, p: Id, direction: i64, by: i64): Id {
+    let w = current.get() ?? return null
+    let n = w.model().length
+    let at = offsetOf(p)
+    let to = match Int(direction) {
+        2 -> at + Int(by)
+        3 -> at - Int(by)
+        4 -> if by == 0 then at else 0
+        else -> if by == 0 then at else n
+    }
+    if to < 0 or to > n {
+        return null
+    }
+    return position(to)
+}
+
+// NSComparisonResult: ascending -1, same 0, descending 1.
+internal fun compare(me: Id, cmd: Id, a: Id, b: Id): i64 {
+    let x = offsetOf(a)
+    let y = offsetOf(b)
+    return if x < y then -1 else if x > y then 1 else 0
+}
+
+internal fun offsetBetween(me: Id, cmd: Id, a: Id, b: Id): i64 = i64(offsetOf(b) - offsetOf(a))
+
+internal fun inputDelegate(me: Id, cmd: Id): Id {
+    let w = current.get() ?? return null
+    return w.inputDelegate
+}
+
+internal fun setInputDelegate(me: Id, cmd: Id, d: Id) {
+    let w = current.get() ?? return
+    // Weak, as UIKit's own views hold it.
+    w.inputDelegate = d
+}
+
+internal fun tokenizer(me: Id, cmd: Id): Id {
+    let w = current.get() ?? return null
+    if w.tokenizerObj == null {
+        let k = calls
+        w.tokenizerObj = k.send1(k.send(k.cls("UITextInputStringTokenizer"), "alloc"), "initWithTextInput:", me)
+    }
+    return w.tokenizerObj
+}
+
+internal fun farthest(me: Id, cmd: Id, r: Id, direction: i64): Id {
+    let (a, b) = rangeOf(r)
+    return position(if direction == 3 or direction == 4 then a else b)
+}
+
+internal fun extending(me: Id, cmd: Id, p: Id, direction: i64): Id {
+    let w = current.get() ?? return null
+    let at = offsetOf(p)
+    if direction == 3 or direction == 4 {
+        return if at == 0 then null else range(at - 1, at)
+    }
+    return if at >= w.model().length then null else range(at, at + 1)
+}
+
+// NSWritingDirectionNatural (-1): the field lays out mixed directions
+// itself.
+internal fun writingDirection(me: Id, cmd: Id, p: Id, direction: i64): i64 = -1
+
+internal fun setWritingDirection(me: Id, cmd: Id, direction: i64, r: Id) {}
+
+internal fun none(): Quad = Quad(0, 0, 0, 0)
+
+internal fun caretRect(me: Id, cmd: Id, p: Id): Quad {
+    let w = current.get() ?? return none()
+    let f = w.field() ?? return none()
+    let c = f.caretRect(w.model().fieldIndex(offsetOf(p))) ?? return none()
+    return Quad(f64(c.x), f64(c.y), f64(c.w), f64(c.h))
+}
+
+internal fun firstRect(me: Id, cmd: Id, r: Id): Quad {
+    let w = current.get() ?? return none()
+    let f = w.field() ?? return none()
+    let (a, b) = rangeOf(r)
+    let m = w.model()
+    let s = f.caretRect(m.fieldIndex(a)) ?? return none()
+    let e = f.caretRect(m.fieldIndex(b)) ?? return none()
+    // The range's first line: to its end when on the same line.
+    let width = if e.y == s.y and e.x > s.x then e.x - s.x else s.w
+    return Quad(f64(s.x), f64(s.y), f64(width), f64(s.h))
+}
+
+internal fun selectionRects(me: Id, cmd: Id, r: Id): Id = calls.send(calls.cls("NSArray"), "array")
+
+internal fun closest(me: Id, cmd: Id, x: f64, y: f64): Id {
+    let w = current.get() ?? return null
+    return position(w.offsetNear(f32(x), f32(y), 0, w.model().length))
+}
+
+internal fun closestWithin(me: Id, cmd: Id, x: f64, y: f64, r: Id): Id {
+    let w = current.get() ?? return null
+    let (a, b) = rangeOf(r)
+    return position(w.offsetNear(f32(x), f32(y), a, b))
+}
+
+internal fun rangeAtPoint(me: Id, cmd: Id, x: f64, y: f64): Id {
+    let w = current.get() ?? return null
+    let n = w.model().length
+    let at = w.offsetNear(f32(x), f32(y), 0, n)
+    return if at >= n then range(at, at) else range(at, at + 1)
+}
+
+extend AppWindow {
+    // The focused field, when it takes text.
+    internal fun field(): Handle? {
+        let f = ui.focusedElement ?? return null
+        return if f.editable then f else null
+    }
+
+    /// The focused field as UIKit sees it.
+    pub fun model(): TextModel {
+        let f = self.field() ?? return TextModel()
+        let s = f.selection
+        return TextModel(f.text ?? "", s?.start ?? 0, s?.end ?? 0, marked, markedFrom, markedTo)
+    }
+
+    // Tells UIKit's input delegate the text changes, around an edit UIKit
+    // did not make itself (a tap moving the caret, a field focused).
+    internal fun tellDelegate(will: Bool) {
+        if inputDelegate == null {
+            return
+        }
+        let _ = rt.send1(inputDelegate, if will then "textWillChange:" else "textDidChange:", view)
+    }
+
+    // An edit from UIKit: what the field shows afterwards is what UIKit
+    // already knows.
+    internal fun edited() {
+        ui.settle()
+        seenText = self.snapshot()
+    }
+
+    internal fun snapshot(): String {
+        let m = self.model()
+        let (a, b) = m.selection
+        return "${self.field()?.identity ?? 0} $a $b ${m.document}"
+    }
+
+    /// Replaces UTF-16 offsets `a` to `b` of the document with `text`, as
+    /// autocorrection and dictation do; a composition ends first.
+    pub fun replace(a: Int, b: Int, text: String) {
+        let f = self.field() ?? return
+        if marked != "" {
+            self.unmark()
+        }
+        let m = self.model()
+        f.selectText(m.fieldIndex(a), m.fieldIndex(b))
+        ui.send(InputEvent.TextInput(text))
+        self.edited()
+    }
+
+    /// Selects UTF-16 offsets `a` to `b`: inside the composition, its own
+    /// selection.
+    pub fun select(a: Int, b: Int) {
+        let f = self.field() ?? return
+        let m = self.model()
+        let marking = m.markedRange
+        if marking != null {
+            let (s, e) = marking
+            markedFrom = clamp(a - s, 0, e - s)
+            markedTo = clamp(b - s, 0, e - s)
+            return
+        }
+        f.selectText(m.fieldIndex(a), m.fieldIndex(b))
+        self.edited()
+    }
+
+    /// The input method's composition: `text`, its own selection from
+    /// `from` to `to` UTF-16 units; empty ends it without text.
+    pub fun mark(text: String, from: Int, to: Int) {
+        if self.field() == null {
+            return
+        }
+        // A composition replaces the selection.
+        let s = self.model()
+        if marked == "" and s.start != s.end {
+            ui.send(InputEvent.TextInput(""))
+        }
+        marked = text
+        let n = utf16Count(text)
+        markedFrom = clamp(from, 0, n)
+        markedTo = clamp(to, 0, n)
+        ui.send(InputEvent.Compose(text))
+        self.edited()
+    }
+
+    /// Commits the composition as it stands.
+    pub fun unmark() {
+        if marked == "" {
+            return
+        }
+        let text = marked
+        marked = ""
+        markedFrom = 0
+        markedTo = 0
+        ui.send(InputEvent.TextInput(text))
+        self.edited()
+    }
+
+    // The document offset of the caret nearest to (x, y) dp, from `a` to
+    // `b`: the loupe and dictation's cursor.
+    internal fun offsetNear(x: f32, y: f32, a: Int, b: Int): Int {
+        let f = self.field() ?? return a
+        let m = self.model()
+        var best = a
+        var bestD: f32 = 1e30
+        var u = a
+        while u <= b {
+            let c = f.caretRect(m.fieldIndex(u))
+            if c != null {
+                let dx = c.x - x
+                let dy = (c.y + c.h / 2) - y
+                let d = dx * dx + dy * dy * 4
+                if d < bestD {
+                    bestD = d
+                    best = u
+                }
+            }
+            u += 1
+        }
+        return best
+    }
+
+    // Each beat: a change UIKit did not make is told to its input
+    // delegate, and a composition ends when its field loses the focus.
+    internal fun syncText() {
+        let now = self.snapshot()
+        if now == seenText {
+            return
+        }
+        let field = self.field()
+        if marked != "" and (field?.identity ?? 0) != markedField {
+            marked = ""
+            markedFrom = 0
+            markedTo = 0
+        }
+        markedField = field?.identity ?? 0
+        self.tellDelegate(true)
+        self.tellDelegate(false)
+        seenText = self.snapshot()
+    }
+}

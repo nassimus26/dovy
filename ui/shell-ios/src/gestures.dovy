@@ -1,0 +1,174 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Pinch, pan and long press on iOS (30.6): UIKit's own recognisers on the
+// view, recognising together and never cancelling the view's touches, so
+// the first finger still reaches the window as a pointer while the
+// gesture's events go to the element that takes them
+// (`Modifier.onPinch`, `onPan`, `onLongPress`). The view takes several
+// fingers; the pointer follows the first one down until it is lifted.
+
+import ui.{GesturePhase}
+import uimetal.{Id, Pair}
+
+internal type GetU = @Convention(C) (Id, Id) -> u64
+internal type GetUO = @Convention(C) (Id, Id, Id) -> u64
+internal type SetU = @Convention(C) (Id, Id, u64) -> Id
+internal type SetF = @Convention(C) (Id, Id, f64) -> Id
+
+// UIGestureRecognizerState: began 1, changed 2, ended 3, cancelled 4.
+internal fun phaseOf(state: u64): GesturePhase? = match Int(state) {
+    1    -> GesturePhase.Began
+    2    -> GesturePhase.Changed
+    3    -> GesturePhase.Ended
+    4    -> GesturePhase.Cancelled
+    5    -> GesturePhase.Cancelled
+    else -> null
+}
+
+internal fun gesturePinch(me: Id, cmd: Id, g: Id) {
+    let k = calls
+    let phase = phaseOf(unsafe { k.u(g, k.sel("state")) }) ?? return
+    let p = unsafe { k.pairO(g, k.sel("locationInView:"), me) }
+    post(Note.Pinch(f32(p.a), f32(p.b), f32(k.number(g, "scale")), phase))
+}
+
+internal fun gesturePan(me: Id, cmd: Id, g: Id) {
+    let k = calls
+    let phase = phaseOf(unsafe { k.u(g, k.sel("state")) }) ?? return
+    let p = unsafe { k.pairO(g, k.sel("locationInView:"), me) }
+    let d = unsafe { k.pairO(g, k.sel("translationInView:"), me) }
+    post(Note.Pan(f32(p.a), f32(p.b), f32(d.a), f32(d.b), phase))
+}
+
+internal fun gestureLongPress(me: Id, cmd: Id, g: Id) {
+    let k = calls
+    if unsafe { k.u(g, k.sel("state")) } != 1 {
+        return
+    }
+    let p = unsafe { k.pairO(g, k.sel("locationInView:"), me) }
+    post(Note.LongPress(f32(p.a), f32(p.b)))
+}
+
+// gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:
+internal fun together(me: Id, cmd: Id, a: Id, b: Id): u8 = 1
+
+internal fun addGestureMethods(view: Id) {
+    let k = calls
+    k.add(view, "dovyPinch:", impV1(gesturePinch), "v@:@")
+    k.add(view, "dovyPan:", impV1(gesturePan), "v@:@")
+    k.add(view, "dovyLongPress:", impV1(gestureLongPress), "v@:@")
+    k.add(view, "gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:", impB2(together), "B@:@@")
+    let _ = unsafe { k.addProtocol(view, k.protocol("UIGestureRecognizerDelegate".toC())) }
+}
+
+// Puts the three recognisers on the view.
+internal fun addRecognizers(view: Id) {
+    let k = calls
+    let _ = k.sendB(view, "setMultipleTouchEnabled:", true)
+    for (name, action) in [("UIPinchGestureRecognizer", "dovyPinch:"), ("UIPanGestureRecognizer", "dovyPan:"), ("UILongPressGestureRecognizer", "dovyLongPress:")] {
+        let g = unsafe { k.ooo(k.send(k.cls(name), "alloc"), k.sel("initWithTarget:action:"), view, k.sel(action)) }
+        let _ = k.sendB(g, "setCancelsTouchesInView:", false)
+        let _ = k.sendB(g, "setDelaysTouchesEnded:", false)
+        let _ = k.send1(g, "setDelegate:", view)
+        if name == "UILongPressGestureRecognizer" {
+            let _ = unsafe { k.setF(g, k.sel("setMinimumPressDuration:"), 0.5) }
+        }
+        let _ = k.send1(view, "addGestureRecognizer:", g)
+        let _ = k.send(g, "release")
+    }
+}
+
+// ---- For tests: a stand-in recogniser ----
+//
+// A script cannot put two fingers on the Simulator, so the check calls the
+// view's gesture actions with a DovyFakeGesture, which answers `state`,
+// `scale`, `locationInView:` and `translationInView:` as UIKit's
+// recognisers do, from the values below.
+
+internal value Fake(state: u64 = 0, scale: f64 = 1, x: f64 = 0, y: f64 = 0, dx: f64 = 0, dy: f64 = 0) {}
+
+internal lazy let fake: ContextKey<FakeBox> = ContextKey<FakeBox>()
+
+internal class FakeBox(internal var now: Fake = Fake()) {}
+
+internal type ImpU = @Convention(C) (Id, Id) -> u64
+internal type ImpF = @Convention(C) (Id, Id) -> f64
+internal type ImpPair = @Convention(C) (Id, Id, Id) -> Pair
+
+internal fun fakeState(me: Id, cmd: Id): u64 = fake.get()?.now?.state ?? 0
+
+internal fun fakeScale(me: Id, cmd: Id): f64 = fake.get()?.now?.scale ?? 1
+
+internal fun fakeLocation(me: Id, cmd: Id, view: Id): Pair {
+    let f = fake.get()?.now ?? Fake()
+    return Pair(f.x, f.y)
+}
+
+internal fun fakeTranslation(me: Id, cmd: Id, view: Id): Pair {
+    let f = fake.get()?.now ?? Fake()
+    return Pair(f.dx, f.dy)
+}
+
+internal fun addrU(f: ImpU): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpU>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrF(f: ImpF): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpF>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun addrPair(f: ImpPair): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpPair>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun fakeGesture(): Id {
+    let k = calls
+    var cls = k.cls("DovyFakeGesture")
+    if cls == null {
+        cls = unsafe { k.alloc(k.cls("NSObject"), "DovyFakeGesture".toC(), 0) }
+        k.add(cls, "state", addrU(fakeState), "q@:")
+        k.add(cls, "scale", addrF(fakeScale), "d@:")
+        k.add(cls, "locationInView:", addrPair(fakeLocation), "{CGPoint=dd}@:@")
+        k.add(cls, "translationInView:", addrPair(fakeTranslation), "{CGPoint=dd}@:@")
+        unsafe {
+            k.register(cls)
+        }
+    }
+    return k.send(k.send(cls, "alloc"), "init")
+}
+
+// Sends one stand-in gesture to the view's action `action`.
+internal fun sendFake(view: Id, action: String, f: Fake) {
+    let k = calls
+    let g = fakeGesture()
+    fake.with(FakeBox(f)) {
+        let _ = k.send1(view, action, g)
+    }
+    let _ = k.send(g, "release")
+}
+
+// The class names of the view's recognisers.
+internal fun recognizerNames(view: Id): List<String> {
+    let k = calls
+    let list = k.send(view, "gestureRecognizers")
+    let n = Int(unsafe { k.u(list, k.sel("count")) })
+    var out: List<String> = []
+    for i in 0..<n {
+        let g = unsafe { k.setU(list, k.sel("objectAtIndex:"), u64(i)) }
+        out.add(k.text(k.send(k.send(g, "class"), "description")))
+    }
+    return out
+}

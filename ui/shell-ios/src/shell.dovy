@@ -12,7 +12,7 @@
 // the frames, Metal on the view's own CAMetalLayer, the reference
 // rasterizer as the layer's contents when Metal fails.
 
-import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, displayList}
+import ui.{GesturePhase, Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, Rect, displayList}
 import uimetal.{Objc, Id, Gpu, Renderer, Surface, Target, Pair, Quad, SendO, SendOO, SendOOO, SendOOOO, SendB, SendS, SendFFFF, GetF, GetQuad, Lookup, loadObjc}
 import os
 import time.{Instant}
@@ -51,6 +51,7 @@ internal type AddProtocol = @Convention(C) (Id, Id) -> u8
 internal type AppMain = @Convention(C) (c.Int, Ptr<u8>?, Id, Id) -> c.Int
 internal type SendPairO = @Convention(C) (Id, Id, Id) -> Pair
 internal type SendRange = @Convention(C) (Id, Id, f32, f32, f32) -> Id
+internal type SendQuadO = @Convention(C) (Id, Id, Id) -> Quad
 internal type SendO4 = @Convention(C) (Id, Id, Id, Id, Id, Id) -> Id
 
 // The methods' C types, receiver and selector first.
@@ -87,6 +88,11 @@ internal value Calls(
     pairO: SendPairO,
     range: SendRange,
     o4: SendO4,
+    quadO: SendQuadO,
+    u: GetU,
+    setU: SetU,
+    setF: SetF,
+    uo: GetUO,
 ) {
     internal fun sel(name: String): Id = unsafe { selector(name.toC()) }
 
@@ -143,7 +149,7 @@ internal fun loadCalls(): Calls? {
             word(slot, i).cast<Ptr<Unit>?>().write(p)
         }
         word(slot, 8).cast<Ptr<Unit>?>().write(if uikit == null then null else dlsym(uikit, "UIApplicationMain".toC()))
-        for i in 10..<22 {
+        for i in 10..<27 {
             word(slot, i).cast<Ptr<Unit>?>().write(send)
         }
         let main = word(slot, 8).cast<Ptr<Unit>?>().read()
@@ -170,6 +176,11 @@ internal fun loadCalls(): Calls? {
             word(slot, 19).cast<SendPairO>().read(),
             word(slot, 20).cast<SendRange>().read(),
             word(slot, 21).cast<SendO4>().read(),
+            word(slot, 22).cast<SendQuadO>().read(),
+            word(slot, 23).cast<GetU>().read(),
+            word(slot, 24).cast<SetU>().read(),
+            word(slot, 25).cast<SetF>().read(),
+            word(slot, 26).cast<GetUO>().read(),
         )
         free(slot)
         return calls
@@ -181,6 +192,9 @@ internal lazy let calls: Calls = loadCalls() ?? fail("no Objective-C runtime")
 /// What UIKit told the shell.
 internal enum Note {
     Touch(phase: Int, x: f32, y: f32)
+    Pinch(x: f32, y: f32, scale: f32, phase: GesturePhase)
+    Pan(x: f32, y: f32, dx: f32, dy: f32, phase: GesturePhase)
+    LongPress(x: f32, y: f32)
     Size(width: f32, height: f32, scale: f32, top: f32, right: f32, bottom: f32, left: f32)
     Text(text: String)
     Backspace
@@ -281,7 +295,7 @@ internal fun sceneConnect(me: Id, cmd: Id, scene: Id, session: Id, options: Id) 
     let view = unsafe { k.ffff(k.send(k.cls("DovyView"), "alloc"), k.sel("initWithFrame:"), 0, 0, bounds.w, bounds.h) }
     let w = current.get() ?? return
     w.view = view
-    let _ = k.sendB(view, "setMultipleTouchEnabled:", false)
+    addRecognizers(view)
     let _ = k.send1(controller, "setView:", view)
     let _ = k.send1(window, "setRootViewController:", controller)
     let _ = k.send(window, "makeKeyAndVisible")
@@ -334,11 +348,26 @@ internal fun layout(me: Id, cmd: Id) {
     noteSize(me)
 }
 
+// The pointer follows the first finger down until it is lifted; the
+// others are only the gestures'.
 internal fun touches(me: Id, set: Id, phase: Int) {
     let k = calls
-    let touch = k.send(set, "anyObject")
-    if touch == null {
+    let w = current.get() ?? return
+    var touch = w.finger
+    if phase == 0 {
+        if touch != null {
+            return
+        }
+        touch = k.send(set, "anyObject")
+        if touch == null {
+            return
+        }
+        w.finger = touch
+    } else if touch == null or (unsafe { k.uo(set, k.sel("containsObject:"), touch) } & 0xff) == 0 {
         return
+    }
+    if phase == 2 {
+        w.finger = null
     }
     let p = unsafe { k.pairO(touch, k.sel("locationInView:"), me) }
     post(Note.Touch(phase, f32(p.a), f32(p.b)))
@@ -420,7 +449,9 @@ internal fun makeClasses(): Result<Unit, ShellError> {
     k.add(view, "deleteBackward", impV(deleteBackward), "v@:")
     k.add(view, "dovyBeat:", impV1(beat), "v@:@")
     k.add(view, "dovyKeyboard:", impV1(keyboardFrame), "v@:@")
-    let _ = unsafe { k.addProtocol(view, k.protocol("UIKeyInput".toC())) }
+    makeTextClasses(view)
+    makeA11yClasses(view)
+    addGestureMethods(view)
     // `+layerClass` is a class method: it goes on the metaclass.
     k.add(unsafe { k.classOf(view) }, "layerClass", impO(layerClass), "#@:")
     unsafe {
@@ -463,6 +494,25 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
     internal var view: Id = null
     internal var link: Id = null
     internal var ready: ((AppWindow) -> Unit)? = null
+    // Text input (textinput.dovy): the composition, its selection in UTF-16
+    // units and its field; UIKit's input delegate and tokenizer; the field
+    // as UIKit last knew it.
+    internal var marked: String = ""
+    internal var markedFrom: Int = 0
+    internal var markedTo: Int = 0
+    internal var markedField: u64 = 0
+    internal var inputDelegate: Id = null
+    internal var tokenizerObj: Id = null
+    internal var seenText: String = ""
+    // VoiceOver (accessibility.dovy): the elements by handle key, the array
+    // last given, the frame it was made for and the keys it held.
+    internal var a11yObjects: Map<String, Id> = [:]
+    internal var a11yArray: Id = null
+    internal var a11yFrame: Int = -1
+    internal var a11yShape: String = ""
+    // The touch the pointer follows, and how many gesture events came.
+    internal var finger: Id = null
+    pub var gestures: Int = 0
     /// Called after each display-link beat, once its frame is drawn: tests,
     /// and programs that watch the window.
     pub var onFrame: ((AppWindow) -> Unit)? = null
@@ -477,6 +527,18 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
         match n {
             Touch(phase, x, y) -> {
                 ui.send(if phase == 0 then InputEvent.PointerDown(x, y) else if phase == 1 then InputEvent.PointerMove(x, y) else InputEvent.PointerUp(x, y))
+            }
+            Pinch(x, y, s, ph) -> {
+                gestures += 1
+                ui.send(InputEvent.Pinch(x, y, s, ph))
+            }
+            Pan(x, y, dx, dy, ph) -> {
+                gestures += 1
+                ui.send(InputEvent.Pan(x, y, dx, dy, ph))
+            }
+            LongPress(x, y) -> {
+                gestures += 1
+                ui.send(InputEvent.LongPress(x, y))
             }
             Size(w, h, s, top, right, bottom, left) -> {
                 trace("size $w x $h at $s, safe $top $right $bottom $left")
@@ -495,13 +557,22 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
                 }
             }
             Text(t) -> {
-                if t == "\n" {
+                // Typed text replaces a composition.
+                marked = ""
+                markedFrom = 0
+                markedTo = 0
+                if t == "\n" and not (self.field()?.multiline ?? false) {
+                    ui.send(InputEvent.Compose(""))
                     ui.send(InputEvent.KeyDown(Key.Enter, KeyMods()))
                 } else {
                     ui.send(InputEvent.TextInput(t))
                 }
+                self.edited()
             }
-            Backspace -> ui.send(InputEvent.KeyDown(Key.Backspace, KeyMods()))
+            Backspace -> {
+                ui.send(InputEvent.KeyDown(Key.Backspace, KeyMods()))
+                self.edited()
+            }
             Keyboard(h) -> {
                 keyboard = h
                 self.facts()
@@ -586,6 +657,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
             ui.setCaret(caretShown)
         }
         // The keyboard follows the focus: up while a field is edited.
+        self.syncText()
+        self.syncAccessibility()
         let focused = ui.focusedElement
         let wanted = focused != null and focused.editable
         if wanted != keyboardShown and view != null {
@@ -672,6 +745,127 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
     /// (UIKeyInput), as the on-screen keyboard does: for tests.
     pub fun insertText(text: String) {
         let _ = rt.send1(view, "insertText:", rt.string(text))
+        ui.settle()
+    }
+
+    // For tests: UIKit's own entries on the view, as a composing keyboard
+    // and dictation call them (a script cannot type on the Simulator's
+    // keyboard).
+    /// Composes `text`, caret at its end: `setMarkedText:selectedRange:`.
+    pub fun uikitMark(text: String) {
+        rt.pool {
+            let _ = unsafe { rt.oouu(view, rt.sel("setMarkedText:selectedRange:"), rt.string(text), u64(utf16Count(text)), 0) }
+        }
+        ui.settle()
+    }
+
+    /// Commits the composition: `unmarkText`.
+    pub fun uikitUnmark() {
+        rt.pool {
+            let _ = rt.send(view, "unmarkText")
+        }
+        ui.settle()
+    }
+
+    /// Replaces the selection with `text`: `replaceRange:withText:` on
+    /// `selectedTextRange`, as dictation inserts its result.
+    pub fun uikitReplace(text: String) {
+        rt.pool {
+            let r = rt.send(view, "selectedTextRange")
+            let _ = unsafe { rt.ooo(view, rt.sel("replaceRange:withText:"), r, rt.string(text)) }
+        }
+        ui.settle()
+    }
+
+    /// The whole document as UIKit reads it: `textInRange:` from
+    /// `beginningOfDocument` to `endOfDocument`.
+    pub fun uikitDocument(): String = rt.pool {
+        let b = rt.send(view, "beginningOfDocument")
+        let e = rt.send(view, "endOfDocument")
+        let r = unsafe { rt.ooo(view, rt.sel("textRangeFromPosition:toPosition:"), b, e) }
+        rt.text(rt.send1(view, "textInRange:", r))
+    }
+
+    /// The caret's rectangle as UIKit asks for it, in points:
+    /// `caretRectForPosition:` at the end of the selection.
+    pub fun uikitCaret(): Rect {
+        let q = rt.pool {
+            let r = rt.send(view, "selectedTextRange")
+            let end = rt.send(r, "end")
+            unsafe { calls.quadO(view, calls.sel("caretRectForPosition:"), end) }
+        }
+        return Rect(f32(q.x), f32(q.y), f32(q.w), f32(q.h))
+    }
+
+    // For tests: what VoiceOver reads, through UIKit's own accessibility
+    // container methods on the view.
+
+    /// The view's accessibility elements as "label|value" strings, in
+    /// VoiceOver's order: `accessibilityElements`.
+    pub fun voiceOverItems(): List<String> = rt.pool {
+        var out: List<String> = []
+        let isEl = unsafe { rt.u(view, rt.sel("isAccessibilityElement")) } & 0xff
+        let array = rt.send(view, "accessibilityElements")
+        let n = Int(unsafe { rt.u(array, rt.sel("count")) })
+        for i in 0..<n {
+            let el = rt.sendU(array, "objectAtIndex:", u64(i))
+            out.add("${rt.text(rt.send(el, "accessibilityLabel"))}|${rt.text(rt.send(el, "accessibilityValue"))}")
+        }
+        if isEl != 0 {
+            out.add("the view hides its elements")
+        }
+        out
+    }
+
+    /// Activates the element VoiceOver reads as `label`, as a double tap
+    /// does: `accessibilityActivate`. False when none is found or it refuses.
+    pub fun voiceOverActivate(label: String): Bool {
+        let done = rt.pool {
+            let array = rt.send(view, "accessibilityElements")
+            let n = Int(unsafe { rt.u(array, rt.sel("count")) })
+            var ok = false
+            for i in 0..<n {
+                let el = rt.sendU(array, "objectAtIndex:", u64(i))
+                if rt.text(rt.send(el, "accessibilityLabel")) == label {
+                    ok = (unsafe { rt.u(el, rt.sel("accessibilityActivate")) } & 0xff) != 0
+                    break
+                }
+            }
+            ok
+        }
+        ui.settle()
+        return done
+    }
+
+    /// For tests: the class names of the view's gesture recognisers.
+    pub fun recognizers(): List<String> = rt.pool { recognizerNames(view) }
+
+    /// For tests: a pinch about (x, y), begun then changed to `scale` then
+    /// ended, through the view's own action as UIKit's recogniser calls it.
+    pub fun pinchThroughUikit(x: f32, y: f32, scale: f32) {
+        rt.pool {
+            for (state, s) in [(u64(1), f64(1)), (u64(2), f64(scale)), (u64(3), f64(scale))] {
+                sendFake(view, "dovyPinch:", Fake(state, s, f64(x), f64(y)))
+            }
+        }
+        ui.settle()
+    }
+
+    /// For tests: a pan from (x, y) moved by (dx, dy), then ended.
+    pub fun panThroughUikit(x: f32, y: f32, dx: f32, dy: f32) {
+        rt.pool {
+            sendFake(view, "dovyPan:", Fake(1, 1, f64(x), f64(y)))
+            sendFake(view, "dovyPan:", Fake(2, 1, f64(x + dx), f64(y + dy), f64(dx), f64(dy)))
+            sendFake(view, "dovyPan:", Fake(3, 1, f64(x + dx), f64(y + dy), f64(dx), f64(dy)))
+        }
+        ui.settle()
+    }
+
+    /// For tests: a finger resting at (x, y): the long press's action.
+    pub fun longPressThroughUikit(x: f32, y: f32) {
+        rt.pool {
+            sendFake(view, "dovyLongPress:", Fake(1, 1, f64(x), f64(y)))
+        }
         ui.settle()
     }
 
