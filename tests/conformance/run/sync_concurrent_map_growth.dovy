@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `ConcurrentMap` (chapter 28.4) under writers and readers at once, while
+// its table grows from 16 bins to thousands: puts, removes, `compute`,
+// `merge` and `getOrPut` from eight fibers, and four fibers reading all
+// the while. No update is lost through a growth, `getOrPut` makes each
+// value once, every value a reader sees belongs to its key, and a counter
+// never goes back. Every removed value is freed (the suite runs with the
+// leak check). Only the main fiber prints.
+
+import sync.*
+
+shared class Item(pub let n: Int)
+
+const WRITERS: Int = 8
+const PER: Int = 3000
+
+fun main() {
+    let map = ConcurrentMap<Int, Item>()
+    let counters = ConcurrentMap<Int, Int>()
+    let made = Counter()
+    let wrong = Counter()
+    let backwards = Counter()
+    let reads = Counter()
+    let done = Atomic(false)
+    var readers: List<Task<Unit>> = []
+    for r in 0..<4 {
+        readers.add(async {
+            var last: List<Int> = List.generate(16) { _ -> 0 }
+            var k = r
+            while not done.load() {
+                k = (k * 7 + 13) % (WRITERS * PER)
+                let item = map[k]
+                if item != null and item.n != k {
+                    wrong.increment()
+                }
+                let c = k % 16
+                let seen = counters[c] ?? 0
+                if seen < last[c] {
+                    backwards.increment()
+                }
+                last[c] = seen
+                reads.increment()
+            }
+        })
+    }
+    var writers: List<Task<Unit>> = []
+    for w in 0..<WRITERS {
+        writers.add(async {
+            let base = w * PER
+            for i in 0..<PER {
+                let k = base + i
+                _ = map.put(k, Item(k))
+                _ = counters.compute(i % 16) { old -> (old ?? 0) + 1 }
+                if i % 3 == 0 {
+                    _ = map.remove(k)
+                }
+                if i % 5 == 0 {
+                    _ = map.putIfAbsent(k, Item(k))
+                }
+                // Every writer asks for the same shared keys; each is made once.
+                _ = map.getOrPut(-1 - i % 500) {
+                    made.increment()
+                    Item(-1 - i % 500)
+                }
+                _ = counters.merge(100 + i % 4, 1) { a, b -> a + b }
+            }
+        })
+    }
+    for t in writers {
+        await t
+    }
+    done.store(true)
+    for t in readers {
+        await t
+    }
+    var expected = 500
+    for i in 0..<PER {
+        if i % 3 != 0 or i % 5 == 0 {
+            expected += WRITERS
+        }
+    }
+    var missing = 0
+    for w in 0..<WRITERS {
+        for i in 0..<PER {
+            let k = w * PER + i
+            let present = map[k] != null
+            if present != (i % 3 != 0 or i % 5 == 0) {
+                missing += 1
+            }
+        }
+    }
+    print("count ${map.count == expected} snapshot ${map.snapshot().count == expected} missing $missing")
+    print("made ${made.sum()} wrong ${wrong.sum()} backwards ${backwards.sum()} read ${reads.sum() > 0}")
+    var total = 0
+    for c in 0..<16 {
+        total += counters[c] ?? 0
+    }
+    print("computed $total merged ${counters[100] ?? 0} ${counters[103] ?? 0}")
+    var sum = 0
+    for (k, v) in map {
+        if k >= 0 and v.n == k {
+            sum += 1
+        }
+    }
+    print("iterated ${sum == expected - 500} keys ${map.keys.count == expected}")
+    print("removed ${map.removeIf { k, _ -> k < 0 }} left ${map.count == expected - 500}")
+    map.clear()
+    print("cleared ${map.isEmpty} ${map[5] == null} ${map.containsKey(1)}")
+    map[7] = Item(7)
+    print("after ${map.count} ${map[7]?.n ?? -1}")
+}
