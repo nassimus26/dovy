@@ -41,6 +41,31 @@ fun main(): Result<Unit> {
 | Step time on the reference models | At least equal to the leading eager frameworks on the same GPU |
 | Peak memory of a training step | At most 70% of the leading eager frameworks, without checkpointing |
 
+## Choosing code for the device
+
+`dev.backend` names the device's kind, `dev.has(Feature.TensorCores)` (also `Fp8`, `Bf16`, `Tma`, `UnifiedMemory`, `SubgroupMatrix`) asks what it has, and `dev.cuda?.computeCapability` gives a CUDA GPU's capability (`sm_90`), `null` elsewhere. An operation with implementations per device is a `gpu.Op`: declared with its reference implementation, then given implementations per backend and per minimum capability; each call runs the most specific one the device has, and `verify` checks each against the reference.
+
+```kotlin dovy
+import gpu.{Device, Backend, Capability, Op}
+
+fun twice(x: f64): f64 = x * 2.0
+
+fun main() {
+    let op = Op<f64, f64>("twice", twice)
+    op.impl(Backend.Cuda, { x -> x + x }, minCapability = Capability(9, 0), name = "hopper")
+    let hopper = Device.planned(Backend.Cuda, Capability(9, 0))
+    print("${op.chosen(Device.cpu())} ${op.chosen(hopper)}")
+    print(op.call(21.0, on = Device.cpu()))
+}
+```
+
+```text
+reference hopper
+42
+```
+
+`Device.planned` makes a device that answers but runs nothing, to test the choice on a machine without it.
+
 ## Order of work
 
 1. The MLIR backend for tensors, with fusion and CPU kernels.
