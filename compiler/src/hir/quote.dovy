@@ -1101,3 +1101,35 @@ pub fun expansion(text: String, quoted: List<Quoted>, program: Program): String 
     }
     return out.build()
 }
+
+// `dovy explain wrappers` (13.6), as `wrapper_list` of
+// crates/dovy_hir/src/lib.rs: each wrapped function declared in the file
+// `at`, with the annotations wrapping it, outermost first.
+pub fun wrapperList(program: Program, at: Int): String {
+    var out = StringBuilder()
+    var mine: List<Wrappers> = []
+    for w in program.wrappers {
+        if w.file == at {
+            mine.add(w)
+        }
+    }
+    var order: List<Int> = []
+    for w in mine {
+        order.add(w.func)
+    }
+    for f in order.sorted() {
+        for w in mine {
+            if w.func != f {
+                continue
+            }
+            var shown: List<String> = []
+            var i = 0
+            while i < w.written.count {
+                shown.add(if w.fromType[i] then "${w.written[i]} (from the type)" else w.written[i])
+                i += 1
+            }
+            out.append("${program.funcs[f].name}: ${shown.join(", ")}\n")
+        }
+    }
+    return out.build()
+}

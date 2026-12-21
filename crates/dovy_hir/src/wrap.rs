@@ -39,6 +39,68 @@ pub(crate) enum Act {
     Check { block: SyntaxNode },
 }
 
+/// The methods a wrapping annotation written on a type applies to (13.6):
+/// the `pub` ones, or all with `members = Members.All`, narrowed by
+/// `only` and `except`, names or `*` patterns.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Choice {
+    pub only: Option<Vec<String>>,
+    pub except: Vec<String>,
+    pub all: bool,
+}
+
+/// Whether `name` matches `pattern`, where `*` stands for any text.
+fn matches_pattern(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    let mut rest = name;
+    for (i, part) in parts.iter().enumerate() {
+        if i == 0 {
+            match rest.strip_prefix(part) {
+                Some(r) => rest = r,
+                None => return false,
+            }
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else {
+            match rest.find(part) {
+                Some(at) => rest = &rest[at + part.len()..],
+                None => return false,
+            }
+        }
+    }
+    true
+}
+
+/// The methods of `adt` the type-level use `u` of a wrapping annotation
+/// wraps, in the order declared.
+fn chosen_methods(cx: &Cx, adt: crate::AdtId, u: &crate::AnnotationUse) -> Vec<FuncId> {
+    let choice = cx.type_wraps.get(&(adt, u.ann)).cloned().unwrap_or_default();
+    let mut found: Vec<FuncId> = cx.members[adt.0 as usize]
+        .iter()
+        .filter_map(|(name, m)| match m {
+            crate::collect::Member::Method(f) => Some((name, *f)),
+            _ => None,
+        })
+        .filter(|(name, f)| {
+            !name.starts_with("__")
+                && matches!(cx.sources[f.0 as usize], Source::Fun { .. })
+                && matches!(cx.hir.funcs[f.0 as usize].kind, FuncKind::Method { adt: a, .. } if a == adt)
+                && (choice.all
+                    || cx.member_vis[adt.0 as usize].get(*name).is_none_or(|v| *v == crate::collect::Vis::Pub))
+                && choice.only.as_ref().is_none_or(|only| only.iter().any(|p| matches_pattern(p, name)))
+                && !choice.except.iter().any(|p| matches_pattern(p, name))
+                && !cx.unwrapped.get(f).is_some_and(|list| list.contains(&u.ann))
+                && !cx.hir.annotations.iter().any(|o| o.owner == Annotated::Func(*f) && o.ann == u.ann)
+        })
+        .map(|(_, f)| f)
+        .collect();
+    found.sort_by_key(|f| f.0);
+    found
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Apply {
     pub ann: AnnId,
@@ -488,6 +550,23 @@ pub(crate) fn generate(cx: &mut Cx) {
     let uses: Vec<crate::AnnotationUse> = cx.hir.annotations.clone();
     // Wraps: the uses on each function, in the order written.
     let mut wrapped: Vec<(FuncId, Vec<(usize, crate::AnnotationUse)>)> = Vec::new();
+    // A type's wraps come first, outside the method's own, in the order
+    // written (13.6).
+    for u in &uses {
+        let Annotated::Adt(adt) = u.owner else { continue };
+        if !cx.type_wraps.contains_key(&(adt, u.ann)) {
+            continue;
+        }
+        let Some(k) = cx.applies.iter().position(|a| a.ann == u.ann && matches!(a.act, Act::Wrap { .. })) else {
+            continue;
+        };
+        for f in chosen_methods(cx, adt, u) {
+            match wrapped.iter_mut().find(|(g, _)| *g == f) {
+                Some((_, list)) => list.push((k, u.clone())),
+                None => wrapped.push((f, vec![(k, u.clone())])),
+            }
+        }
+    }
     for u in &uses {
         let Annotated::Func(f) = u.owner else { continue };
         let Some(k) = cx.applies.iter().position(|a| a.ann == u.ann && matches!(a.act, Act::Wrap { .. })) else {
@@ -497,6 +576,10 @@ pub(crate) fn generate(cx: &mut Cx) {
             Some((_, list)) => list.push((k, u.clone())),
             None => wrapped.push((f, vec![(k, u.clone())])),
         }
+    }
+    for (f, list) in &wrapped {
+        let shown = list.iter().map(|(_, u)| (u.span, matches!(u.owner, Annotated::Adt(_)))).collect();
+        cx.hir.wrappers.push((*f, shown));
     }
     for (f, list) in wrapped {
         wrap_function(cx, f, &list);

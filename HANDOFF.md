@@ -2687,6 +2687,21 @@ that compares their dumps.
    `Checker`, and the call becomes the prelude's
    `__compileAssertion(ok, message)`. Tested by the `compiles` project of
    `selfhost_test` (both compilers, same report).
+   Aspects (13.6, Phase 7 row at 35%): a use of a wrapping annotation
+   (declared `on Function`, with a Wrap apply) on a class or value is
+   allowed by `read_use`/`readUse`, which takes `only`/`except`/`members`
+   off its arguments into `cx.type_wraps[(adt, ann)]` (`typeWraps` keyed
+   "adt:ann" in dovyc); `@Unwrapped(A)` is read like `@Derive` into
+   `cx.unwrapped`. `generate` adds the type's uses to each chosen method
+   (`chosen_methods`) before the method's own, so they wrap outside.
+   `hir.wrappers`/`program.wrappers` feed `dovy explain wrappers FILE`.
+   Tests `run/type_wraps`, `errors/type_wraps`, `explain` in
+   `selfhost_test`. Next: objects and `extend` blocks, composed
+   annotations (`annotation Service = [A, B]` needs grammar), and
+   `call.receiver`/`call.proceedWith`/`target.declaringType`.
+   Note: `cargo test -p dovy_syntax` fails `spec_examples` on 11 examples
+   other lanes wrote for syntax not parsed yet (composed annotations,
+   object expressions, validation forms); not this lane's change.
    Next in the row: `addNestedType` (a type must exist at declaration
    time, as `builder_decl` does, so it needs an early syntactic pass),
    `DeclVisitor`/`SyntaxVisitor` (object expressions do not parse yet),

@@ -555,6 +555,45 @@ extend Collector {
         let uses = program.annotations
         var wrapped: List<Wrapped> = []
         var at = -1
+        // A type's wraps come first, outside the method's own, in the
+        // order written (13.6).
+        for u in uses {
+            at += 1
+            if u.on != ON_ADT or typeWraps["${u.id}:${u.ann}"] == null {
+                continue
+            }
+            var k = -1
+            var i = 0
+            while i < applies.count {
+                if applies[i].ann == u.ann and applies[i].isWrap and not applies[i].isCheck {
+                    k = i
+                    break
+                }
+                i += 1
+            }
+            if k < 0 {
+                continue
+            }
+            for f in self.chosenMethods(u.id, u) {
+                var found = false
+                for w in wrapped {
+                    if w.func == f {
+                        w.applies.add(k)
+                        w.uses.add(u)
+                        w.spots.add(useSpots[at])
+                        found = true
+                    }
+                }
+                if not found {
+                    let w = Wrapped(f)
+                    w.applies.add(k)
+                    w.uses.add(u)
+                    w.spots.add(useSpots[at])
+                    wrapped.add(w)
+                }
+            }
+        }
+        at = -1
         for u in uses {
             at += 1
             if u.on != ON_FUNC {
@@ -590,6 +629,19 @@ extend Collector {
             }
         }
         for w in wrapped {
+            var written: List<String> = []
+            var fromType: List<Bool> = []
+            var i = 0
+            while i < w.uses.count {
+                let sp = w.spots[i]
+                written.add(sp.tree.textOf(sp.node).replace("\n", " ").replace("\t", " ").replace("\r", " ").split(" ").filter { p -> p != "" }.join(" "))
+                fromType.add(w.uses[i].on == ON_ADT)
+                i += 1
+            }
+            let at = funcSpots[w.func]
+            program.wrappers.add(Wrappers(w.func, if at != null then at.file else -1, written, fromType))
+        }
+        for w in wrapped {
             wrapFunction(w)
         }
         // Checks: each use on a type, in the order written.
@@ -613,6 +665,68 @@ extend Collector {
         for r in all {
             registry(r, uses)
         }
+    }
+
+    // The methods of `adt` the type-level use `u` of a wrapping annotation
+    // wraps, in the order declared.
+    fun chosenMethods(adt: Int, u: AnnotationUse): List<Int> {
+        let choice = typeWraps["$adt:${u.ann}"] ?? Choice(null, [], false)
+        let vis = memberVis[adt] ?? [:]
+        var found: List<Int> = []
+        for name in members[adt].keys {
+            let m = members[adt][name]
+            if m == null or m.kind != METHOD {
+                continue
+            }
+            let f = m.id
+            if name.startsWith("__") or funcSpots[f] == null {
+                continue
+            }
+            let def = program.funcs[f]
+            if def.kind != FuncKind.Method or def.owner != adt {
+                continue
+            }
+            let v = vis[name]
+            if not choice.all and v != null and v != Vis.Pub {
+                continue
+            }
+            let only = choice.only
+            if only != null {
+                var hit = false
+                for p in only {
+                    if matchesPattern(p, name) {
+                        hit = true
+                    }
+                }
+                if not hit {
+                    continue
+                }
+            }
+            var excluded = false
+            for p in choice.except {
+                if matchesPattern(p, name) {
+                    excluded = true
+                }
+            }
+            if excluded {
+                continue
+            }
+            let out = unwrapped[f]
+            if out != null and out.contains(u.ann) {
+                continue
+            }
+            var own = false
+            for o in program.annotations {
+                if o.on == ON_FUNC and o.id == f and o.ann == u.ann {
+                    own = true
+                }
+            }
+            if own {
+                continue
+            }
+            found.add(f)
+        }
+        return found.sorted()
     }
 
     // The function made from a check's block, once: generic over the type

@@ -179,6 +179,11 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // What each acting annotation does, the functions made for the wrap
     // ones, by their number, and the compile-time registries.
     internal var applies: List<Apply> = []
+    // Each wrapping annotation written on a type, by `type:annotation`,
+    // with the methods it chooses (13.6).
+    internal var typeWraps: Map<String, Choice> = [:]
+    // The annotations `@Unwrapped` leaves out of each method.
+    internal var unwrapped: Map<Int, List<Int>> = [:]
     // The functions made from the block of an `apply` that checks a type
     // (13.9), and for each with the type it checks ("template:adt"), the
     // annotation's parameters and the functions computing the arguments.

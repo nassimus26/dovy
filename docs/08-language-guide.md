@@ -766,6 +766,8 @@ annotation Entity(table: String) on Type {
 }
 ```
 
+A wrapping annotation written on a class wraps each of its `pub` methods, the way an aspect does, but visible on the class: `@Timed(only = ["find*"]) class OrderService(...)`. `except` leaves methods out, `@Unwrapped(Timed)` opts one method out, and `dovy explain wrappers file.dovy` lists every wrapper around every function ([spec 13.6](../spec/13-annotations-and-comptime.md#aspects-wrapping-a-whole-type-and-composed-annotations)).
+
 ## Memory
 
 There is no garbage collector to pause the program, and no borrow checker. Values are reference counted, the compiler removes most of the counting, and a cycle collector reclaims cycles. `weak var` breaks a cycle by design. The [memory model](02-memory-model.md) explains the details.

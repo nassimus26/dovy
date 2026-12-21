@@ -372,6 +372,10 @@ pub struct Hir {
     /// the type, the annotation's name, whether it is static, and its
     /// text, for `dovy expand`.
     pub quoted: Vec<(AdtId, String, bool, String)>,
+    /// The wrappers around each wrapped function, outermost first: where
+    /// each annotation is written, and whether it is written on the type
+    /// (13.6), for `dovy explain wrappers`.
+    pub wrappers: Vec<(FuncId, Vec<(Span, bool)>)>,
     /// The `show()` of each type, generated or written (chapter 4.8).
     pub show_methods: std::collections::HashMap<AdtId, FuncId>,
     /// Traits implemented for built-in types in `extend` blocks
@@ -1899,6 +1903,28 @@ pub fn expand(files: &[Parse]) -> String {
     let layout = Layout { packages: &pkgs, file_scope: &[], scopes: &[], tests: None, library: false };
     let cx = collect::collect_with(&all, &layout, TyTable::default());
     expansion(&files[0].syntax().text().to_string(), &cx.hir.quoted, &cx.hir.adts)
+}
+
+/// `dovy explain wrappers` (13.6): each wrapped function declared in the
+/// file `at` of `text`, with the annotations wrapping it, outermost first,
+/// as written; those written on its type are marked.
+pub fn wrapper_list(hir: &Hir, at: usize, text: &str) -> String {
+    let mut out = String::new();
+    let mut list: Vec<&(FuncId, Vec<(Span, bool)>)> =
+        hir.wrappers.iter().filter(|(f, _)| hir.funcs[f.0 as usize].span.file == at).collect();
+    list.sort_by_key(|(f, _)| f.0);
+    for (f, uses) in list {
+        let shown: Vec<String> = uses
+            .iter()
+            .map(|(span, from_type)| {
+                let written = text.get(usize::from(span.range.start())..usize::from(span.range.end())).unwrap_or("");
+                let written = written.split_whitespace().collect::<Vec<_>>().join(" ");
+                if *from_type { format!("{written} (from the type)") } else { written }
+            })
+            .collect();
+        out.push_str(&format!("{}: {}\n", hir.funcs[f.0 as usize].name, shown.join(", ")));
+    }
+    out
 }
 
 /// `text` followed by the generated members of `quoted`, grouped by type

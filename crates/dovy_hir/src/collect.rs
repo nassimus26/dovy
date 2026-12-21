@@ -313,6 +313,11 @@ pub(crate) struct Cx {
     pub builtin_extends: Vec<(usize, SyntaxNode, Ty, Vec<ParamId>)>,
     /// Annotations whose `apply` wraps a function or registers it (13.6).
     pub applies: Vec<crate::wrap::Apply>,
+    /// Each wrapping annotation written on a type, with the methods it
+    /// chooses (13.6).
+    pub type_wraps: HashMap<(AdtId, crate::AnnId), crate::wrap::Choice>,
+    /// The annotations `@Unwrapped` leaves out of each method.
+    pub unwrapped: HashMap<FuncId, Vec<crate::AnnId>>,
     /// The functions made from the block of an `apply` that checks a type
     /// (13.9): in their expansions, `if` and `for` on what reflection
     /// gives are taken at compile time.
@@ -1723,6 +1728,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         trait_outer: HashMap::new(),
         inherited,
         applies: Vec::new(),
+        type_wraps: HashMap::new(),
+        unwrapped: HashMap::new(),
         check_templates: Default::default(),
         check_args: HashMap::new(),
         registries: Vec::new(),

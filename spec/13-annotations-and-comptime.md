@@ -324,7 +324,7 @@ class OrderService(...) { ... }
 | `@DeclareParents` (introductions) | Not by an aspect: a trait, implemented by the type or in an `extend` block |
 | Self-invocation bypassing the proxy | No proxies: a method calling another method of its own object goes through that method's wrappers |
 
-**Status:** wrapping one function is done (above). Wrapping from a type, `only`, `except` and `@Unwrapped`, composed annotations, `call.receiver` and `call.proceedWith`, the wrapper list in the editor and `dovy explain wrappers`, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
+**Status:** wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with `members`, `only`, `except`, `@Unwrapped` and the method's own use taking precedence, and `dovy explain wrappers <file>`. Wrapping from objects and `extend` blocks, composed annotations, `call.receiver`, `call.proceedWith` and `target.declaringType`, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.
 
 ## 13.7 `@Derive`
 
