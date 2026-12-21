@@ -313,15 +313,19 @@ struct Sides {
 
 impl Sides {
     fn run(&self, project: &str, args: &[&str]) -> (Output, Output) {
+        self.command("test", project, args)
+    }
+
+    fn command(&self, command: &str, project: &str, args: &[&str]) -> (Output, Output) {
         let want = Command::new(env!("CARGO_BIN_EXE_dovy"))
-            .arg("test")
+            .arg(command)
             .args(args)
             .current_dir(self.rust.join(project))
             .env("NO_COLOR", "1")
             .output()
             .expect("runs dovy");
         let got = Command::new(&self.dovyc)
-            .arg("test")
+            .arg(command)
             .args(args)
             .arg("--std")
             .arg(root().join("std"))
@@ -383,7 +387,96 @@ impl Sides {
         }
         String::from_utf8_lossy(&want.stderr).into_owned()
     }
+
+    /// `bench ARGS` of both compilers in `project`: the same benchmarks,
+    /// rows and allocation counts, and the same report. What the Rust one
+    /// printed.
+    fn bench(&self, project: &str, args: &[&str]) -> String {
+        let (want, got) = self.command("bench", project, args);
+        let what = format!("`bench {}` in {project}", args.join(" "));
+        assert_eq!(plain(&want.stderr, &self.rust), plain(&got.stderr, &self.dovy), "{what}: the report");
+        let printed = String::from_utf8_lossy(&want.stdout).into_owned();
+        assert_eq!(bench_shape(&printed), bench_shape(&String::from_utf8_lossy(&got.stdout)), "{what}: the tables");
+        assert_eq!(want.status.code(), got.status.code(), "{what}: the status");
+        printed
+    }
 }
+
+/// `dovy bench`'s tables without their times: each benchmark's heading, and
+/// each row's label, runs and allocation counts, which are exact.
+fn bench_shape(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if line.starts_with("bench \"") {
+            out.push_str(line);
+        } else if words.first() == Some(&"runs") || words.len() < 7 {
+            // The header's spacing follows the widths of the times.
+            out.push_str(&words.join(" "));
+        } else {
+            // label, runs, then four times of two words, then two counts.
+            let label = words[..words.len() - 11].join(" ");
+            let n = words.len();
+            out.push_str(&format!("{label} {} {} {}", words[n - 11], words[n - 2], words[n - 1]));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// A project with tests and benchmarks (19.11, 19.14).
+const BENCH: &[(&str, &str)] = &[
+    ("dovy.toml", "[package]\nname = \"bp\"\nversion = \"0.1.0\"\n"),
+    (
+        "src/main.dovy",
+        r#"pub fun total(xs: List<Int>): Int {
+    var s = 0
+    for x in xs {
+        s += x
+    }
+    return s
+}
+
+pub fun squares(n: Int): List<Int> {
+    var out: List<Int> = []
+    for i in 0..<n {
+        out.add(i * i)
+    }
+    return out
+}
+
+fun main() {
+    print(total(squares(10)))
+}
+"#,
+    ),
+    (
+        "src/main_test.dovy",
+        r#"import perf.{measure, consume, assertNoAllocation}
+
+test "the total of squares" {
+    assert(total(squares(4)) == 14)
+    let xs = squares(100)
+    assertNoAllocation { total(xs) }
+}
+
+bench "totals" {
+    let xs = squares(1000)
+    measure { consume(total(xs)) }
+}
+
+bench "making lists" {
+    measure("100 squares", runs = 200) { consume(squares(100)) }
+    measure("1000 squares", runs = 50) { consume(squares(1000)) }
+}
+
+bench "a failing benchmark" {
+    measure(runs = 5) { consume(squares(2)) }
+    assert(squares(2).count == 3)
+}
+"#,
+    ),
+];
 
 #[test]
 fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
@@ -566,6 +659,24 @@ fn the_dovy_test_runner_reports_what_the_rust_one_reports() {
     sides.same("ws/app", &[]);
     // In a member, `-p` picks another one.
     sides.same("ws/app", &["-p", "alpha"]);
+
+    // Benchmarks (19.11): `test` leaves them out, `bench` runs them alone.
+    for side in [&sides.rust, &sides.dovy] {
+        for (name, text) in BENCH {
+            let at = side.join("bench").join(name);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, text).unwrap();
+        }
+    }
+    let tested = sides.same("bench", &[]);
+    assert!(tested.contains("1 passed, 0 failed;"), "{tested}");
+    let tables = sides.bench("bench", &["--dev"]);
+    for expected in ["bench \"making lists\" (src/main_test.dovy)", "  100 squares    200", "#1   100"] {
+        assert!(tables.contains(expected), "`{expected}` is not in the tables:\n{tables}");
+    }
+    let shape = bench_shape(&tables);
+    assert!(shape.contains("100 squares 200 10 3712") && shape.contains("1000 squares 50 15 26120"), "{shape}");
+    sides.bench("bench", &["making"]);
 }
 
 /// Programs `dovy` stops on, or warns about, are reported the same by

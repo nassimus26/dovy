@@ -375,28 +375,50 @@ softly {
 
 `usingRecursiveComparison()` walks every nested object, list and map and reports each differing field by its path. The checks offered depend on the value's type, `softly { }` reports every failure at once, and an extension function on `Subject<Invoice>` adds a project's own checks.
 
-## Performance and profiling tests (planned)
+## Performance tests and benchmarks
 
-Benchmarks and performance checks are tests like the others, with no harness to set up (roadmap step 7.3; [spec 19.14](../spec/19-testing.md#1914-performance-and-profiling-tests)):
+Benchmarks and performance checks are tests like the others, with no harness to set up ([spec 19.14](../spec/19-testing.md#1914-performance-and-profiling-tests)). Their numbers come from the runtime's own counters, so allocation counts are exact and the same in every build. `measure`, `consume` and the assertions come from the `perf` package:
 
 ```kotlin
-bench "sorting" { measure { consume(items.sorted()) } }
+import perf.{measure, consume, assertNoAllocation, assertMaxAllocations, memoryDelta}
 
-test "parsing stays fast and lean" {
-    let r = measure(runs = 200) { Json.parse(text) }
-    assert(r.median < 200.us)                 // checked in release builds
-    assert(r.allocatedBytesPerRun <= 16.kib)  // checked in every build
+test "the hot path does not allocate" {
+    let xs = squares(100)
+    assertNoAllocation { total(xs) }          // fails with the count if it does
 }
 
-test "the hot path does not allocate" { assertNoAllocation { encoder.writeInto(buf, order) } }
+test "parsing stays lean" {
+    let r = measure(runs = 200) { parse(text) }
+    assert(r.allocationsPerRun <= 12)         // exact, in every build
+    assert(r.allocatedBytesPerRun <= 4096)
+    print(r.summary())                        // median, mean ± spread, p99, allocations
+}
 
-@Profile(cpu = true)
-test "checkout under load" { load(1000) { app.checkout(cart) } }   // flame graph in the report
+test "a thousand requests leak nothing" {
+    let d = memoryDelta { for _ in 0..<1000 { app.handle(request) } }
+    assert(d.liveBlocks == 0)                 // after a cycle collection
+    assert(d.fibers == 0)                     // every task finished
+}
+
+bench "making lists" {
+    measure("100 squares", runs = 200) { consume(squares(100)) }
+    measure("1000 squares", runs = 50) { consume(squares(1000)) }
+}
 ```
 
-- `bench` blocks have what JMH has: warm-up, forks, `@Param`, `consume`, side-by-side comparisons, and `dovy bench --check` failing CI on a regression.
-- Allocation and memory checks are exact, so they run in every build; time limits run in release builds, or compare against a saved baseline with `assertFasterThan`.
-- `profile { }` records a block and lets a test assert where its time goes.
+`dovy bench` builds the `bench` blocks in release mode and runs them one after the other; `dovy test` leaves them out. Each `measure` gives a row:
+
+```text
+bench "making lists" (src/main_test.dovy)
+                runs   median     mean  ± spread      p99  allocations/run  bytes/run
+  100 squares    200   585 ns   597 ns     28 ns   710 ns               10       3712
+  1000 squares    50  1.34 µs  1.36 µs     34 ns  1.46 µs               15      26120
+```
+
+- `dovy bench making` runs the benchmarks whose name contains `making`; `--dev` builds without optimizing, to check them quickly.
+- `consume(x)` keeps a result from being optimized away, as JMH's `Blackhole` does.
+- Counts cover the whole program, so a test that measures runs nothing else meanwhile. Times depend on the machine: assert on them in release builds (`dovy test --release`).
+- Planned (roadmap 7.3): `@Param`, measuring for a time rather than a count of runs, modes, forks, saved baselines with `dovy bench --check` and `assertFasterThan`, `measure(fibers = n)`, and `profile { }` and `@Profile` with the profilers.
 
 ## Habits that keep a suite fast and trustworthy
 

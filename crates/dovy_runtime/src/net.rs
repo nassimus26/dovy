@@ -34,6 +34,11 @@ const OPTION: i64 = 50;
 const UDP_BIND: i64 = 51;
 const SEND_TO: i64 = 52;
 const RECEIVE_FROM: i64 = 53;
+/// The operations that move bytes, for the I/O counters of `fs.rs`.
+pub const READ_OP: i64 = READ;
+pub const WRITE_OP: i64 = WRITE;
+pub const SEND_TO_OP: i64 = SEND_TO;
+pub const RECEIVE_FROM_OP: i64 = RECEIVE_FROM;
 
 /// The kinds of failure past those of `fs` (`IoErrorKind` counted from 1),
 /// in the order of the package's `NetErrorKind`.

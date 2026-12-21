@@ -320,6 +320,9 @@ fun commandOf(args: List<String>): Int {
     if args.count >= 1 and args[0] == "test" {
         return testCommand(args)
     }
+    if args.count >= 1 and args[0] == "bench" {
+        return benchCommand(args)
+    }
     if args.count >= 1 and args[0] == "config" {
         return configCommand(args)
     }

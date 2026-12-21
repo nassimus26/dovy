@@ -16,6 +16,7 @@
 #![no_std]
 
 mod blocks;
+mod counters;
 mod cover;
 mod crypto;
 mod cycles;
@@ -46,6 +47,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 pub extern "C" fn dovy_rt_main(argc: c_int, argv: *const *const c_char, entry: extern "C" fn()) -> c_int {
     start_counting();
     stats::init();
+    counters::init();
     hash_init();
     ARGC.store(argc.max(0) as usize, Ordering::Relaxed);
     ARGV.store(argv as *mut *const c_char, Ordering::Relaxed);

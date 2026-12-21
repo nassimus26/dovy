@@ -2502,6 +2502,43 @@ that compares their dumps.
    matrix-product, attention and normalization kernels, then cuBLAS,
    cuDNN and Metal Performance Shaders bindings; moving the kernels onto
    the MLIR path once the ml-gaps lane's backend can take them.
+   7.3 (the coordinator's order after the bindings: items 2, 3, 11, then
+   `assertThat`, spec 13.9, Aspects 13.6, items 5-10, then the rest of
+   `gpu`). Item 2 at 80% (21 Dec): `crates/dovy_runtime/src/counters.rs`
+   (per-worker `Worker::counters`, written with a load and a store by
+   their own thread only; `SHARED` atomics for other threads; text through
+   `__fs` op 80, `RUNTIME_STATS`, parsed by `std/runtime/runtime.dovy`).
+   The pool keeps `allocs[17]`/`frees[17]` at words 51 and 68, which the
+   inline alloc/free of both compilers' LLVM backends bump (mirror any
+   change in `compiler/src/codegen/llvm.dovy`: `selfhost_llvm` compares
+   the text). `sys::process_stats()` for Linux, macOS and Windows. Cost,
+   cachegrind instructions with `DOVY_THREADS=1` against the build before
+   it: binary_trees +2.0%, words +0.5%, append +0.3%, pipeline 0%,
+   channels -3% (the monitor's waiting path moved out of line). Left:
+   memory returned to the system, live arenas, foreign-call time, Atomic
+   retries, waits by kind, build profile and backend; the interpreter
+   answers op 80 with the build info only.
+   Item 3 at 90%: `metrics.runtime()` (a flag on `Registry`; `render`
+   and `snapshot` are `@ParksLocked` because they read `runtime.stats()`
+   under the registry's lock) and `runtimePoints`/`renderPoints` in
+   `std/metrics`; `Server(metrics = true)` passes the flag to `Listening`,
+   whose `serve` adds `GET /metrics` (`metricsRoute`). Names follow
+   spec 20.10 (`dovy_cycle_collector_*`, `dovy_fibers{state}`,
+   `dovy_scheduler_run_queue{carrier}`, `dovy_lock_*`). Dashboard and
+   alert rules in `tools/monitoring/` (not loaded into a real Grafana or
+   Prometheus yet). Test `run/runtime_metrics`.
+   Item 11 at 40%: `bench` blocks compile like tests (`TestDecl.bench`,
+   `__test_K`) in both compilers; `dovy bench`/`dovyc bench` reuse the
+   test pipeline with `bench` set (release, jobs 1), the runner imports
+   `perf` and calls `perf.reportTo(true)`, prints `\x01bench K`, and each
+   `measure` prints a `\x01measure` line read back into a table
+   (`bench_table` in test.rs, `benchTable` in test.dovy). `std/perf`:
+   `measure`, `costOf`, `consume`, `assertNoAllocation`,
+   `assertMaxAllocations`, `memoryDelta`, over runtime op 81 (`COSTS`,
+   fixed-width counts so reading costs the same every time; "collect"
+   runs the cycle collector first; the interpreter answers zeros).
+   Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
+   test. Left: see the roadmap row.
 
 ## Deploying dovy.cc
 

@@ -1957,7 +1957,7 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
                 IMPORT => {}
                 // Test code is compiled only by `dovy test` (chapter 19.1).
                 TEST_DECL | BENCH_DECL if cx.tests.is_none() => {}
-                TEST_DECL => {
+                TEST_DECL | BENCH_DECL => {
                     test_decl(&mut cx, file, &decl, next_test);
                     next_test += 1;
                 }

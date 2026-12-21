@@ -154,6 +154,9 @@ enum Command {
     Fmt(fmt::FmtArgs),
     /// Run the project's tests (chapter 19).
     Test(test::TestArgs),
+    /// Run the project's `bench` blocks in a release build, one at a time,
+    /// and report each `measure` (chapter 19.11, 19.14).
+    Bench(test::BenchArgs),
     /// Write documentation; `--openapi` writes the OpenAPI document of the
     /// project's controllers (chapter 24.5).
     Doc(doc::DocArgs),
@@ -555,6 +558,7 @@ fn command(cli: Cli) -> ExitCode {
         Command::Fix(args) => fix::run(&args),
         Command::Fmt(args) => fmt::run(&args),
         Command::Test(args) => test::run(&args, cli.offline),
+        Command::Bench(args) => test::bench(&args, cli.offline),
         Command::Doc(args) => doc::run(&args, cli.offline),
         Command::Dap => dap::run().map(|()| ExitCode::SUCCESS).map_err(Failure::from),
         Command::Lsp { stdio: _ } => {
