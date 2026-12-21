@@ -2998,24 +2998,28 @@ that compares their dumps.
    perceptron step 1.05 / 1.41, classifier step 2.4 / 4.6.
    `bench/ai/large` is the public larger transformer through autodiff
    (width 512, 4 blocks, 256 tokens, batch 8; its release build takes
-   13 minutes): Dovy 0.60 s a step on a quiet machine and 907 MB,
-   against PyTorch 0.54-0.63 s and 1.5 GB (1.15 s in the morning).
-   Broadcast `x op y`, `x op scalar`, Adam's loops and axis sums are on
-   the parallel loop (`spreadInto`, `runsInto` in `tensor.dovy`), and
-   adjoints first written in a branch start as `zerosView()`.
-   Left, by size of the measured gap: on the large benchmark the
-   threads are now balanced (main 30%, others 23%), so what is left is
-   less work: products are 61% (packing 9%), equal-shape `x op y` of
-   the generated adjoints 8.6% (the softmax adjoint is emitted as four
-   passes in `along` of `diff.rs` where `softmaxBackward` does one, but
-   its sums are in another order, so outputs would be reblessed; a
-   LayerNorm written from operations has no fused adjoint); callee
-   pullbacks compute gradients `wrt` excludes (mask, scale); the
-   pullback of a large function takes 13 minutes to build; the
-   self-hosted comparison `the_dovy_compiler_collects_the_signatures_
-   of_the_rust_compiler` fails on `quote_methods` (not this lane's);
-   batch inference of the transformer (4.3 against 2.8 ms) and one
-   example of the perceptron on 4 threads;
+   1 min 40 s, 13 minutes before the loop pullbacks): Dovy 0.52-0.59 s
+   a step and 887 MB, against PyTorch 0.52-0.55 s and 1.5 GB (1.15 s
+   in the morning). Broadcast `x op y`, `x op scalar`, Adam's loops,
+   axis sums and copies of views are on the parallel loop
+   (`spreadInto`, `runsInto`, `gatherPart` in `tensor.dovy`); adjoints
+   first written in a branch start as `zerosView()`; `softmax(-1)` goes
+   back through `softmaxBackward`; the worker count is read once
+   (`threads_wanted`), which made one example as fast on four threads
+   as on one. Evening figures, Dovy / PyTorch, ms: perceptron step 0.9
+   / 1.41, batch 2.4 / 2.87, one 0.0204 / 0.023; classifier step 2.5 /
+   4.64; transformer step 7.5 / 9.14, one 0.39 / 0.455.
+   Full suite on main that evening: 543 of 544 conformance programs
+   (`tls.dovy` is a timing race under load, not from this lane),
+   self-host all passing once the `quote_methods` listing was fixed.
+   Left, by size of the measured gap: batch inference of the small
+   transformer (3.3-4.4 against 2.8 ms: per-core GELU and softmax, and
+   the head split/merge copies below the 64 Ki threshold); on the large
+   benchmark products are 61% (packing 9%) and equal-shape `x op y` of
+   the generated adjoints 8.6% (a LayerNorm written from operations has
+   no fused adjoint); callee pullbacks compute gradients `wrt` excludes
+   (design in PERF.md, last entries: variants written on demand in both
+   compilers; stake 1 to 2% and 68 MB on the large benchmark);
    `Set` (1.96x its C reference) and
    `List` (1.20x); then compiler speed, Dovy-UI, Dovy-Stream, HTTP,
    none measured by this lane yet; the charts and

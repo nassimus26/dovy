@@ -272,6 +272,34 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
             }
             return out
         }
+        if sharedRun<T>(n) and r >= 2 and r <= GATHER_AXES and d[0] >= 2 and not s.any({ it < 0 }) {
+            // Large `f32` copies: one index of the parallel loop for each
+            // position along the first axis.
+            var last = start
+            for (i, size) in d.indexed() {
+                last += (size - 1) * s[i]
+            }
+            require(start >= 0 and last < data.count, "a view is outside its storage")
+            var shared = unset(f32(0), n)
+            let x = __as<List<T>, List<f32>>(data)
+            unsafe {
+                let xh = __bufferHold(x) ?? fail("an empty view")
+                let oh = __bufferHold(shared) ?? fail("an empty view")
+                let plan = malloc(u64((3 + 2 * GATHER_AXES) * 8)) ?? fail("out of memory")
+                setPtr(plan, 0, oh)
+                setPtr(plan, 1, xh.offset(start * 4))
+                setSlot(plan, 2, r)
+                for (i, size) in d.indexed() {
+                    setSlot(plan, 3 + i, size)
+                    setSlot(plan, 3 + r + i, s[i])
+                }
+                dovy_rt_parallel(gatherPart, plan.cast<Unit>(), d[0])
+                free(plan)
+                __bufferRelease(oh)
+                __bufferRelease(xh)
+            }
+            return __as<List<f32>, List<T>>(shared)
+        }
         let inner = d[r - 1]
         let step = s[r - 1]
         // The axis before the last is a plain loop: the odometer moves
@@ -2564,6 +2592,52 @@ unsafe fun shareElements(op: Int, out: Ptr<u8>, x: Ptr<u8>, y: Ptr<u8>, count: I
             dovy_rt_parallel(elementPart, plan.cast<Unit>(), parts)
         }
         free(plan)
+    }
+}
+
+// The most axes of a view copied on the parallel loop (`gathered`).
+const GATHER_AXES = 8
+
+// Index `i` of a copy of a view whose plan is at `arg`: 0-1 the addresses
+// of the copy and of the view's first element, 2 the axes, then their
+// sizes and their steps. The index is a position along the first axis.
+fun gatherPart(arg: Ptr<Unit>?, i: Int) {
+    if arg == null {
+        return
+    }
+    unsafe {
+        let p = arg.cast<u8>()
+        let r = slot(p, 2)
+        var block = 1
+        for axis in 1..<r {
+            block *= slot(p, 3 + axis)
+        }
+        let out = slotPtr(p, 0).cast<f32>().offset(i * block)
+        let x = slotPtr(p, 1).cast<f32>().offset(i * slot(p, 3 + r))
+        gatherAt(p, r, 1, out, x, block)
+    }
+}
+
+// The `block` elements under `axis` of the view of `gatherPart`'s plan,
+// read from `x`, into `out` in order.
+unsafe fun gatherAt(plan: Ptr<u8>, r: Int, axis: Int, out: Ptr<f32>, x: Ptr<f32>, block: Int) {
+    unsafe {
+        let size = slot(plan, 3 + axis)
+        let step = slot(plan, 3 + r + axis)
+        if axis == r - 1 {
+            if step == 1 {
+                _ = memcpy(out.cast<u8>(), x.cast<u8>(), u64(size * 4))
+            } else {
+                for j in 0..<size {
+                    out.offset(j).write(x.offset(j * step).read())
+                }
+            }
+            return
+        }
+        let below = block / size
+        for j in 0..<size {
+            gatherAt(plan, r, axis + 1, out.offset(j * below), x.offset(j * step), below)
+        }
     }
 }
 
