@@ -183,3 +183,92 @@ and measure the matrix products (60% of the transformer's step), merge
 the intrinsics, move the remaining element-wise kernels and the optimizer
 onto the parallel loop, lower `Simd.min`/`max`/`abs`/`select` as whole
 vectors in both compilers, then rerun the whole AI suite against PyTorch.
+
+## 2026-12-21: direct convolution, relu on lanes, max pooling without branches
+
+`Conv2d` (and `conv2d`) of stride 1 no longer unfolds its input: each image
+is copied once into a buffer padded with zeros, and a kernel sums four
+filters at four runs of 16 output columns in 16 registers over every
+channel and tap, a few channels at a time so the input stays in the
+first-level cache (`convTile`). The input gradient is the same kernel on
+the output gradient with the filters turned half a turn and their channel
+axes swapped; the weight gradient sums the nine taps of two filters in 18
+registers (`gradTile3`), the batch in chunks or the filters in pairs as
+the shapes decide, so results do not depend on the worker count. Other
+strides still unfold. `relu` and its adjoint run on 16 lanes (a `Mask`
+`select` is lowered lane by lane with branches, so the adjoint masks bits
+instead), `ReLU` keeps its output rather than its input, and `MaxPool2d`
+takes the largest of four with no branch and finds it again in the
+backward pass instead of keeping an index per output.
+
+Old (main at 8b65d76) and new binaries run in turn, ms:
+
+| | Before | After | PyTorch, 4 threads (same hour) |
+|---|---|---|---|
+| Convolutional classifier, step | 11.2 | 3.9 | 4.5 to 4.9 |
+| Convolutional classifier, inference of 1024 | 108 | 31 | 34.4 |
+| Five convolutions, batch 8 of 3x128x128, step | 1470 | 577 | 367 |
+
+One 3x3 convolution of 64 channels to 64 on 8 images of 128x128, 4
+threads: forward 128, weight gradient 101, input gradient 117 billion
+multiply-adds per second (32 to 42 on one thread). What remains on the
+five convolutions: the kernels (about 65% of the time), the copies of
+each task's part of the result into the whole (`writeRunF32`, until
+`Simd` stores through pointers land), the padded copies, relu and pooling.
+
+## 2026-12-21: convolution kernels, second pass
+
+Measured on the kernels alone, with their data in the first-level cache:
+the weight-gradient tile ran at 63 billion multiply-adds a second on long
+runs (the processor's limit is about 67 at this clock) but paid about 700
+cycles a call for 27 lane sums done out of line; its sums now stay in
+lanes until the end of the task. The forward tile of 4 filters by 4 runs
+peaked at 51; one of 8 filters by 3 runs (24 sums in registers, 3 loads
+and 8 broadcasts for 24 fused multiply-adds) reaches 68 to 75 there, and
+55 instead of 47 on a whole 64-to-64 convolution on one thread. Rows are
+padded in one call (`copyRows`, zeros written with an integer mask), each
+task copies the filters once (tasks sharing one list counted its
+references with atomic operations at every tile: 3.5% of the time, all
+in a compare-and-swap loop), and a backward pass runs the input's
+gradient on tasks of its own while the filters' are summed.
+
+Same minutes, alternating, ms:
+
+| | Dovy | PyTorch, 4 threads |
+|---|---|---|
+| Convolutional classifier, step | 2.6 to 3.2 | 4.9 to 5.0 |
+| Convolutional classifier, inference of 1024 | 22 to 24 | 34 to 36 |
+| Five convolutions, step | 365 to 387 | 317 to 343 |
+| One 3x3 convolution 64 to 64, 8 of 128x128, forward | 30 to 31 | 34 to 35 |
+| Same, backward (input and weights) | 70 to 74 | 71 |
+
+The convolutions themselves now match PyTorch's; what the five-convolution
+model still spends beyond them (per layer, best of four): relu 7 ms each
+way on each 128x128 layer and pooling 3 and 7 ms (fresh 33 MB buffers,
+page faults, one pass each), and the last `Linear`'s backward, 4.2 ms for
+two products of 5 million multiply-adds (the skinny product).
+
+## 2026-12-21: Conv2d + ReLU fused in Sequential; paused here
+
+`Sequential` runs a `Conv2d` followed by a `ReLU` as one layer: the ReLU
+is applied as the convolution stores its sums, and the ReLU's gradient is
+read through its output while the convolution's backward pass copies the
+gradient into its padded buffers (`Gate`). Same bits as the layers one by
+one. Alternating runs, ms:
+
+| | Before | After | PyTorch, 4 threads (same minutes) |
+|---|---|---|---|
+| Convolutional classifier, step | 2.9 | 2.6 | 4.9 to 5.0 |
+| Convolutional classifier, inference of 1024 | 23 | 15 | 34 to 36 |
+| Five convolutions, step | 355 to 375 | 326 to 352 | 322 to 373 |
+
+Stopped here at the owner's request. Where the five-convolution step goes
+now (`perf`): the two kernels 62%; `List.store` called out of line 4.3%
+(not inlined by LLVM in the tiles and row copies); row copies 7.4%;
+reference counting 5.3% (`dovy_rt_release`/`retain` in the convolution
+tasks' closures, shared lists counted atomically); page faults on fresh
+33 MB buffers about 5% of the kernel's share; each task's copy of its part
+into the result (`writeRunF32`, until `Simd` stores through pointers);
+pooling 3 and 1.9%; the last `Linear`'s backward (skinny product, 4 ms).
+Next steps were: those closures' shared lists made task-local, the part
+copies removed once pointer stores land, then pooling fused or shared.

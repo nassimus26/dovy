@@ -157,16 +157,21 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 
 // `max(x, 0)`.
 pub class ReLU() : Layer {
-    var input: Tensor<f32> = zeros([0])
+    // The output, positive exactly where the input is: the next layer
+    // often keeps it too, so the pair holds one tensor, not two.
+    internal var output: Tensor<f32> = zeros([0])
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
-        input = x
-        return x.relu()
+        output = x.relu()
+        return output
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = reluBack(grad, input)
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = reluBack(grad, output)
 
-    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (x.relu(), { g -> reluBack(g, x) })
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = x.relu()
+        return (y, { g -> reluBack(g, y) })
+    }
 
     pub fun named(): List<(String, Parameter)> = []
 }
@@ -213,20 +218,48 @@ pub class GELU(pub exact: Bool = false) : Layer {
 
 // Layers one after the other.
 pub class Sequential(layers: List<any Layer>) : Layer {
+    // A `Conv2d` followed by a `ReLU` runs as one layer: the ReLU is
+    // applied as the convolution stores its sums, and its gradient read
+    // through the ReLU's output as the convolution's backward pass copies
+    // it, so neither pass of the ReLU reads and writes a tensor of its own.
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         var y = x
-        for layer in layers {
-            y = layer.forward(y)
+        var i = 0
+        while i < layers.count {
+            let conv = layers[i] as? Conv2d
+            let relu = if i + 1 < layers.count { layers[i + 1] as? ReLU } else { null }
+            if conv != null and relu != null {
+                y = conv.forwardRelu(y)
+                relu.output = y
+                i += 2
+            } else {
+                y = layers[i].forward(y)
+                i += 1
+            }
         }
         return y
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = backTo(grad, 0)
+
+    // The layers' backward passes from the last down to `last`, then, if
+    // `last` is 1, the first layer's parameters only.
+    fun backTo(grad: Tensor<f32>, last: Int): Tensor<f32> {
         var g = grad
         var i = layers.count - 1
-        while i >= 0 {
-            g = layers[i].backward(g)
-            i -= 1
+        while i >= last {
+            let relu = layers[i] as? ReLU
+            let conv = if i >= 1 { layers[i - 1] as? Conv2d } else { null }
+            if relu != null and conv != null and i - 1 >= last - 1 {
+                g = conv.backwardRelu(g, relu.output, i - 1 >= last)
+                i -= 2
+            } else {
+                g = layers[i].backward(g)
+                i -= 1
+            }
+        }
+        if last == 1 and i == 0 {
+            layers[0].backwardParameters(g)
         }
         return g
     }
@@ -246,14 +279,8 @@ pub class Sequential(layers: List<any Layer>) : Layer {
     // The layers' gradients, back to the first one, whose input gradient
     // is not computed.
     pub override fun backwardParameters(grad: Tensor<f32>) {
-        var g = grad
-        var i = layers.count - 1
-        while i > 0 {
-            g = layers[i].backward(g)
-            i -= 1
-        }
         if layers.count > 0 {
-            layers[0].backwardParameters(g)
+            _ = backTo(grad, 1)
         }
     }
 
@@ -835,6 +862,9 @@ pub class Sigmoid() : Layer {
 }
 
 internal fun reluBack(grad: Tensor<f32>, input: Tensor<f32>): Tensor<f32> {
+    if grad.shape == input.shape {
+        return grad.reluBackward(input)
+    }
     let zero = f32(0)
     return grad.zip(input, { g, x -> if x > zero { g } else { zero } })
 }
