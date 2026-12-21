@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// `wrt` through calls (27.8): a variant that gives some gradients calls
+// the variants of the @Differentiable functions it calls that give only
+// the gradients it reads, at the top of the function, in a loop and in a
+// branch, and those call the variants of the functions they call in
+// turn. The gradients equal those of the whole gradient.
+
+import math.diff.{grad, valueAndGrad}
+import tensor.{Tensor, tensor}
+
+@Differentiable
+fun inner(x: Tensor<f64>, w: Tensor<f64>, m: Tensor<f64>, s: f64): Tensor<f64> = (x @ w * s + m).tanh()
+
+@Differentiable
+fun middle(x: Tensor<f64>, w: Tensor<f64>, m: Tensor<f64>, s: f64): Tensor<f64> = inner(x, w, m, s) * 0.5 + x
+
+@Differentiable
+fun model(w: Tensor<f64>, u: Tensor<f64>, x: Tensor<f64>, m: Tensor<f64>, s: f64, steps: Int): f64 {
+    var h = middle(x, w, m, s)
+    for i in 0..<steps {
+        h = inner(h, u, m, s) + h
+    }
+    let g = if s > 0.5 { middle(h, w, m, s) } else { inner(h, u, m, s) * s }
+    return (g * g).mean().item()
+}
+
+fun same(a: Tensor<f64>, b: Tensor<f64>): Bool = a.toList() == b.toList()
+
+fun main() {
+    let w = tensor([0.1, -0.2, 0.3, 0.4], [2, 2])
+    let u = tensor([0.2, 0.1, -0.1, 0.3], [2, 2])
+    let x = tensor([1.0, 2.0, -3.0, 4.0], [2, 2])
+    let m = tensor([0.5, 0.25, -0.5, 0.75], [2, 2])
+    for s in [0.75, 0.25] {
+        let (l, all) = valueAndGrad(model)(w, u, x, m, s, 3)
+        let (l01, (dw, du)) = valueAndGrad(model, wrt = (0, 1))(w, u, x, m, s, 3)
+        print(l01 == l and same(dw, all.0) and same(du, all.1))
+        print(same(grad(model, wrt = 1)(w, u, x, m, s, 3), all.1))
+        let (dw4, ds4) = grad(model, wrt = (0, 4))(w, u, x, m, s, 3)
+        print(same(dw4, all.0) and ds4 == all.4)
+        print(same(grad(model, wrt = 3)(w, u, x, m, s, 3), all.3))
+    }
+}
