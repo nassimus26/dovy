@@ -15,14 +15,19 @@ import syntax.{Tree, Kind, parse}
 import types.{INT, TraitRef}
 
 // What an annotation's `apply` does: wrap the function (`lambda` is the
-// block, `call` its parameter) or add an entry to `registry`.
-internal value Apply(ann: Int, file: Int, tree: Tree, target: String, paramNames: List<String>, paramTypes: List<String>, isWrap: Bool, call: String, lambda: Int, registry: String, entry: Int)
+// block, `call` its parameter), add an entry to `registry`, or check a
+// type (`isCheck`, `lambda` is `apply`'s block, 13.9).
+internal value Apply(ann: Int, file: Int, tree: Tree, target: String, paramNames: List<String>, paramTypes: List<String>, isWrap: Bool, call: String, lambda: Int, registry: String, entry: Int, isCheck: Bool = false)
 
 // The functions made for a wrap: the block, and the initializer of each
 // `lazy let` at its start, with its name.
 // `sites`: the block reads `call.site`, so the wrapped function takes its
 // call's site as a hidden last parameter (13.2).
 internal value Made(template: Int, stateNames: List<String>, stateFuncs: List<Int>, shows: Bool, sites: Bool)
+
+// The arguments of an annotation's use that a check reads: the
+// annotation's parameters, and the function computing each argument.
+internal value CheckArgs(names: List<String>, funcs: List<Int>)
 
 // The hidden parameter giving a wrapped function its call's site: filled
 // at each call like a `@CallSite` parameter, never written.
@@ -226,6 +231,20 @@ extend Collector {
             }
             let call = tree.textOf(p).trim()
             applies.add(Apply(ann, file, tree, target, names, types, true, call, lambda, "", -1))
+            return
+        }
+        let targetType = if param >= 0 then writtenType(tree, param) else -1
+        if targetType >= 0 and tree.textOf(targetType) == "TypeDecl" {
+            var block = tree.child(applyFun, Kind.BLOCK)
+            if block < 0 {
+                let fb = tree.child(applyFun, Kind.FUN_BODY)
+                block = if fb >= 0 then tree.child(fb, Kind.BLOCK) else -1
+            }
+            if block < 0 {
+                problem(file, tree, applyFun, "`apply` on a type has a block: `comptime fun apply(target: TypeDecl) { ... }`")
+                return
+            }
+            applies.add(Apply(ann, file, tree, target, names, types, false, "", block, "", -1, true))
             return
         }
         for c in calls {
@@ -544,7 +563,7 @@ extend Collector {
             var k = -1
             var i = 0
             while i < applies.count {
-                if applies[i].ann == u.ann and applies[i].isWrap {
+                if applies[i].ann == u.ann and applies[i].isWrap and not applies[i].isCheck {
                     k = i
                     break
                 }
@@ -573,9 +592,115 @@ extend Collector {
         for w in wrapped {
             wrapFunction(w)
         }
+        // Checks: each use on a type, in the order written.
+        at = -1
+        for u in uses {
+            at += 1
+            if u.on != ON_ADT {
+                continue
+            }
+            var i = 0
+            while i < applies.count {
+                if applies[i].ann == u.ann and applies[i].isCheck {
+                    self.generateQuoted(applies[i], u.id, u, useSpots[at])
+                    self.checkType(i, u, useSpots[at])
+                    break
+                }
+                i += 1
+            }
+        }
         let all = registries
         for r in all {
             registry(r, uses)
+        }
+    }
+
+    // The function made from a check's block, once: generic over the type
+    // it checks, named as `apply`'s parameter, so `target.fields` is
+    // reflection on it (13.5), and expanded for each type it is used on;
+    // -1 when its code has an error, reported.
+    fun makeCheck(k: Int): Int {
+        let done = made[k]
+        if done != null {
+            return done.template
+        }
+        let a = applies[k]
+        let tree = a.tree
+        let block = a.lambda
+        var start = tree.starts[block] + 1
+        var end = tree.ends[block]
+        var t = tree.first(block)
+        var opened = false
+        while t >= 0 {
+            if tree.isToken(t) and tree.kinds[t] == Kind.L_BRACE and not opened {
+                start = tree.ends[t]
+                opened = true
+            }
+            if tree.isToken(t) and tree.kinds[t] == Kind.R_BRACE {
+                end = tree.starts[t]
+            }
+            t = tree.next(t)
+        }
+        var params: List<String> = []
+        var i = 0
+        while i < a.paramNames.count {
+            params.add("${a.paramNames[i]}: ${a.paramTypes[i]}")
+            i += 1
+        }
+        let header = "fun __dovy_check${a.ann}<${a.target}>(${params.join(", ")}): Unit {"
+        let annName = program.annotationDefs[a.ann].name
+        let template = placedFun(a.file, tree, block, "@$annName", header, start, withoutGeneration(tree, block, a.target, start, end))
+        if template < 0 {
+            return -1
+        }
+        generatedFile[template] = a.file
+        checkTemplates.add(template)
+        made[k] = Made(template, [], [], false, false)
+        return template
+    }
+
+    // A check on the type of the use `u`: a function of the type's file,
+    // which the program never calls, asks for the check's expansion for
+    // the type, so what the check reports is reported when the program is
+    // checked.
+    fun checkType(k: Int, u: AnnotationUse, spot: Spot) {
+        let adt = u.id
+        if program.adts[adt].generics.count > 0 {
+            problem(spot.file, spot.tree, spot.node, "an annotation that checks a generic type is not compiled yet")
+            return
+        }
+        if nestedIn[adt] != null or traitNestedIn[adt] != null {
+            problem(spot.file, spot.tree, spot.node, "an annotation that checks a nested type is not compiled yet")
+            return
+        }
+        var file = -1
+        for s in syntax {
+            if s.id == adt {
+                file = s.file
+                break
+            }
+        }
+        if file < 0 {
+            problem(spot.file, spot.tree, spot.node, "an annotation that checks this kind of type is not compiled yet")
+            return
+        }
+        let template = self.makeCheck(k)
+        if template < 0 {
+            return
+        }
+        let a = applies[k]
+        checkArgs["$template:$adt"] = CheckArgs(a.paramNames, u.args)
+        let name = bindName(file, "__dovy_check${a.ann}", template)
+        var argText = argsText(file, u.args)
+        if argText.startsWith(", ") {
+            argText = argText.__slice(2, argText.byteCount)
+        }
+        let tname = program.adts[adt].name
+        let annName = program.annotationDefs[a.ann].name
+        let caller = "__dovy_checked${a.ann}_$adt"
+        let f = generatedFun(file, spot.tree, spot.node, "@$annName", "fun $caller() {\n    $name<$tname>($argText)\n}\n")
+        if f >= 0 {
+            bindName(file, caller, f)
         }
     }
 

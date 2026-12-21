@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// A quote that cannot be filled in, and generated code that does not parse.
+annotation Broken {
+    comptime fun apply(target: TypeDecl) {
+        target.addMethod(quote {
+            fun oops(): Int = ${target.nothing}
+        })
+    }
+}
+
+annotation Bad {
+    comptime fun apply(target: TypeDecl) {
+        target.addMethod(quote {
+            fun (): Int = 1
+        })
+    }
+}
+
+@Broken
+value A(x: Int)
+
+@Bad
+value B(x: Int)
+
+fun main() {
+    print(A(1))
+}

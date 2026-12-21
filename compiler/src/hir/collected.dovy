@@ -1280,6 +1280,36 @@ pub class Collected(c: Collector) {
         return null
     }
 
+    // Whether `f` is made from the block of an `apply` that checks a type
+    // (13.9); the function computing the argument `name` of the use of
+    // such a check on `adt`, or -1.
+    pub fun isCheckTemplate(f: Int): Bool = c.checkTemplates.contains(f)
+    pub fun checkArg(template: Int, adt: Int, name: String): Int {
+        let found = c.checkArgs["$template:$adt"] ?? return -1
+        var i = 0
+        while i < found.names.count {
+            if found.names[i] == name {
+                return if i < found.funcs.count then found.funcs[i] else -1
+            }
+            i += 1
+        }
+        return -1
+    }
+
+    // The arguments of the annotation `ann` written on a declaration:
+    // `on` is one of the `ON_` constants, `id` the function, type or trait
+    // it is on, and `index` the field, variant or parameter; null when the
+    // declaration does not have it.
+    pub fun annotationArgsOn(on: Int, id: Int, index: Int, ann: Int): List<Int>? {
+        let whole = on == ON_ADT or on == ON_FUNC or on == ON_TRAIT
+        for u in c.program.annotations {
+            if u.on == on and u.id == id and u.ann == ann and (whole or u.index == index) {
+                return u.args
+            }
+        }
+        return null
+    }
+
     // The name of the annotation `ann`, and its parameters' names and
     // types.
     pub fun annotationName(ann: Int): String = c.program.annotationDefs[ann].name

@@ -966,6 +966,33 @@ impl<'a> BodyCk<'a> {
         self.cx.error(self.file, range, message, None);
     }
 
+    /// The text of a string the compiler knows: a literal, or an
+    /// interpolation of literals such as reflection's `${T.name}`.
+    pub(crate) fn known_text(&self, e: ExprId) -> Option<String> {
+        match self.kind(e).clone() {
+            ExprKind::Lit(Lit::Str(t)) => Some(t),
+            ExprKind::Interp(parts) => parts
+                .iter()
+                .map(|p| match p {
+                    InterpPart::Text(t) => Some(t.clone()),
+                    InterpPart::Expr(x) => match self.kind(*x) {
+                        ExprKind::Lit(Lit::Str(t)) => Some(t.clone()),
+                        ExprKind::Lit(Lit::Int(i)) => Some(i.to_string()),
+                        ExprKind::Lit(Lit::Bool(b)) => Some(b.to_string()),
+                        _ => None,
+                    },
+                })
+                .collect::<Option<Vec<String>>>()
+                .map(|v| v.concat()),
+            _ => None,
+        }
+    }
+
+    /// Whether this body is an expansion of an annotation's check (13.9).
+    pub(crate) fn in_check(&self) -> bool {
+        self.cx.reflect.expansions.get(&self.func).is_some_and(|x| self.cx.check_templates.contains(&x.template))
+    }
+
     fn error_help(&mut self, range: TextRange, message: impl Into<String>, help: impl Into<String>) {
         self.cx.error(self.file, range, message, Some(help.into()));
     }
@@ -3789,6 +3816,14 @@ impl<'a> BodyCk<'a> {
     }
 
     fn for_loop(&mut self, node: &SyntaxNode) -> ExprId {
+        // In an annotation's check (13.9), a loop over what reflection
+        // lists is unrolled, as `comptime for`.
+        if self.in_check()
+            && let Some(head) = node.children().filter(|n| n.kind() != LABEL).nth(1)
+            && self.meta_list(&head).is_some()
+        {
+            return self.comptime_for(node, node.text_range());
+        }
         self.for_pat = None;
         self.for_loaded = None;
         self.read_label(node);
@@ -5281,6 +5316,11 @@ impl<'a> BodyCk<'a> {
         if self.meta_of(node).is_some() {
             return self.meta_as_value(node, range);
         }
+        if let Some(f) = self.check_arg(&name) {
+            let ty = self.cx.hir.funcs[f.0 as usize].ret;
+            let call = ExprKind::Call { func: f, receiver: None, args: vec![], defaults: vec![], targs: vec![] };
+            return self.alloc(call, ty, range);
+        }
         if let Some(l) = self.lookup_local(&name) {
             let ty = self.body.locals[l.0 as usize].ty;
             let e = self.alloc(ExprKind::Local(l), ty, range);
@@ -6274,6 +6314,10 @@ impl<'a> BodyCk<'a> {
     }
 
     fn if_expr(&mut self, node: &SyntaxNode, expect: Expect) -> ExprId {
+        // In an annotation's check (13.9), the compiler takes the branch.
+        if self.in_check() {
+            return self.comptime_if(node, expect);
+        }
         let range = node.text_range();
         let parts: Vec<SyntaxNode> = node.children().collect();
         let Some(cond) = parts.first() else { return self.error_expr(range) };
@@ -8596,22 +8640,7 @@ impl<'a> BodyCk<'a> {
                     return self.error_expr(range);
                 }
                 let e = self.expr(&exprs[0], Expect::Ty(Ty::Str));
-                let text = match self.kind(e).clone() {
-                    ExprKind::Lit(Lit::Str(t)) => Some(t),
-                    ExprKind::Interp(parts) => parts
-                        .iter()
-                        .map(|p| match p {
-                            InterpPart::Text(t) => Some(t.clone()),
-                            InterpPart::Expr(x) => match self.kind(*x) {
-                                ExprKind::Lit(Lit::Str(t)) => Some(t.clone()),
-                                _ => None,
-                            },
-                        })
-                        .collect::<Option<Vec<String>>>()
-                        .map(|v| v.concat()),
-                    _ => None,
-                };
-                match text {
+                match self.known_text(e) {
                     Some(t) => self.error(range, t),
                     None => self.error_help(
                         range,

@@ -310,6 +310,13 @@ pub(crate) struct Cx {
     pub builtin_extends: Vec<(usize, SyntaxNode, Ty, Vec<ParamId>)>,
     /// Annotations whose `apply` wraps a function or registers it (13.6).
     pub applies: Vec<crate::wrap::Apply>,
+    /// The functions made from the block of an `apply` that checks a type
+    /// (13.9): in their expansions, `if` and `for` on what reflection
+    /// gives are taken at compile time.
+    pub check_templates: std::collections::HashSet<FuncId>,
+    /// For each check and the type it checks, the annotation's parameters
+    /// and the functions computing the use's arguments.
+    pub check_args: HashMap<(FuncId, AdtId), Vec<(String, FuncId)>>,
     /// `comptime let` registries (13.6).
     pub registries: Vec<crate::wrap::RegistryDecl>,
 }
@@ -1712,6 +1719,8 @@ pub(crate) fn collect_with(files: &[Parse], layout: &crate::Layout<'_>, tys: cra
         trait_outer: HashMap::new(),
         inherited,
         applies: Vec::new(),
+        check_templates: Default::default(),
+        check_args: HashMap::new(),
         registries: Vec::new(),
     };
     for (file, range, message) in generated_errors {

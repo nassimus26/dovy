@@ -273,6 +273,9 @@ pub enum Kind: Int {
     REST_PAT = 259
     OR_PAT = 260
     EXPR_PAT = 261
+    // `quote { ... }`: code an annotation generates (13.9), its tokens
+    // kept as written
+    QUOTE_EXPR = 262
 }
 
 internal const FIRST_KEYWORD: Int = 72

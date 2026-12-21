@@ -24,11 +24,11 @@ import mir.{cover, optimize, readMir, Report, showReport, verify, verifyFunction
 import syntax.{parse, parseSnippet, Tree, Kind}
 
 // The prelude every program sees, as the compiler written in Rust puts
-// it together from its three files.
+// it together from its four files.
 fun preludeText(dir: String): String {
     var out = StringBuilder()
     var first = true
-    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy"] {
+    for name in ["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"] {
         if not first {
             out.append("\n")
         }
@@ -340,6 +340,9 @@ fun commandOf(args: List<String>): Int {
     }
     if args.count >= 1 and args[0] == "check" {
         return checkCommand(args)
+    }
+    if args.count >= 1 and args[0] == "expand" {
+        return expandCommand(args)
     }
     if args.count >= 3 and args[0] == "incremental" {
         return incrementalCheck(args[1], args.drop(2))

@@ -2539,6 +2539,14 @@ that compares their dumps.
    runs the cycle collector first; the interpreter answers zeros).
    Tests: `run/perf_measure`, the bench part of `selfhost_test`'s runner
    test. Left: see the roadmap row.
+   Fluent assertions (Phase 7 row, 55%): `crates/dovy_hir/src/assertions.dovy`,
+   a fourth prelude file (concatenated in `lib.rs` PRELUDE and in the four
+   `["prelude.dovy", "unicode.dovy", "seq.dovy", "assertions.dovy"]` lists
+   of dovyc). Checks are extensions of `Subject<T>` by type. Reflection
+   cannot run in methods of generic types, so `assertThat` (a free
+   function) builds the field-by-field comparer (`__recurse`) as a
+   closure the subject carries; subjects made by checks compare by text.
+   `softly` uses a `ContextKey`. Test `run/assert_that`.
 
 ## Deploying dovy.cc
 
