@@ -792,12 +792,13 @@ impl<'a> BodyCk<'a> {
                     let name = ck.cx.hir.funcs[func.0 as usize].name.clone();
                     let shown = ck.show(ty);
                     let range = ck.cx.hir.funcs[func.0 as usize].span.range;
+                    let help = ck.cx.hir.share_help(ty, "use a value type or a `shared class`");
                     ck.error_help(
                         range,
                         format!(
                             "`{name}` is read from any fiber, so its type must be safe to share, and `{shown}` is not"
                         ),
-                        "use a value type or a `shared class`",
+                        help,
                     );
                 }
             }
@@ -1193,7 +1194,7 @@ impl<'a> BodyCk<'a> {
                 self.error_help(
                     range,
                     format!("a `shared` function can capture only what is safe to share between fibers, and `{v}` is a `{shown}`"),
-                    "make the class a `shared class`, or pass what it needs as a parameter",
+                    self.cx.hir.share_help(ty, "make the class a `shared class`, or pass what it needs as a parameter"),
                 );
             }
         }
@@ -1261,7 +1262,7 @@ impl<'a> BodyCk<'a> {
                     format!(
                         "an `async` block can use only what is safe to share between fibers, and `{v}` is a `{shown}`"
                     ),
-                    "make the class a `shared class`, or give the task a value with what it needs",
+                    self.cx.hir.share_help(ty, "make the class a `shared class`, or give the task a value with what it needs"),
                 );
             }
             let vars: Vec<String> = captures
@@ -1346,7 +1347,7 @@ impl<'a> BodyCk<'a> {
                             "a `seq` block can use only what is safe to share between fibers, and `{}` is a `{shown}`",
                             local.name
                         ),
-                        "make the class a `shared class`, or pass the block a value with what it needs",
+                        self.cx.hir.share_help(local.ty, "make the class a `shared class`, or pass the block a value with what it needs"),
                     );
                 }
             }

@@ -763,7 +763,9 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
         let generics = typeParams(file, tree, decl)
         let modifiers = tree.child(decl, Kind.MODIFIERS)
         let shared = modifiers >= 0 and tree.token(modifiers, Kind.SHARED_KW) >= 0
-        program.adts.add(AdtDef(name, kind, generics, shared and kind == AdtKind.Class))
+        let def = AdtDef(name, kind, generics, shared and kind == AdtKind.Class)
+        def.trusted = def.shared and isPrelude(file)
+        program.adts.add(def)
         members.add([:])
         if visOf(tree, decl) == Vis.PubRead {
             readOnly.add(id)
