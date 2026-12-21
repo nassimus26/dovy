@@ -12,7 +12,7 @@
 // the frames, Metal on the view's own CAMetalLayer, the reference
 // rasterizer as the layer's contents when Metal fails.
 
-import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, displayList}
+import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, Rect, displayList}
 import uimetal.{Objc, Id, Gpu, Renderer, Surface, Target, Pair, Quad, SendO, SendOO, SendOOO, SendOOOO, SendB, SendS, SendFFFF, GetF, GetQuad, Lookup, loadObjc}
 import os
 import time.{Instant}
@@ -51,6 +51,7 @@ internal type AddProtocol = @Convention(C) (Id, Id) -> u8
 internal type AppMain = @Convention(C) (c.Int, Ptr<u8>?, Id, Id) -> c.Int
 internal type SendPairO = @Convention(C) (Id, Id, Id) -> Pair
 internal type SendRange = @Convention(C) (Id, Id, f32, f32, f32) -> Id
+internal type SendQuadO = @Convention(C) (Id, Id, Id) -> Quad
 internal type SendO4 = @Convention(C) (Id, Id, Id, Id, Id, Id) -> Id
 
 // The methods' C types, receiver and selector first.
@@ -87,6 +88,7 @@ internal value Calls(
     pairO: SendPairO,
     range: SendRange,
     o4: SendO4,
+    quadO: SendQuadO,
 ) {
     internal fun sel(name: String): Id = unsafe { selector(name.toC()) }
 
@@ -143,7 +145,7 @@ internal fun loadCalls(): Calls? {
             word(slot, i).cast<Ptr<Unit>?>().write(p)
         }
         word(slot, 8).cast<Ptr<Unit>?>().write(if uikit == null then null else dlsym(uikit, "UIApplicationMain".toC()))
-        for i in 10..<22 {
+        for i in 10..<23 {
             word(slot, i).cast<Ptr<Unit>?>().write(send)
         }
         let main = word(slot, 8).cast<Ptr<Unit>?>().read()
@@ -170,6 +172,7 @@ internal fun loadCalls(): Calls? {
             word(slot, 19).cast<SendPairO>().read(),
             word(slot, 20).cast<SendRange>().read(),
             word(slot, 21).cast<SendO4>().read(),
+            word(slot, 22).cast<SendQuadO>().read(),
         )
         free(slot)
         return calls
@@ -420,7 +423,8 @@ internal fun makeClasses(): Result<Unit, ShellError> {
     k.add(view, "deleteBackward", impV(deleteBackward), "v@:")
     k.add(view, "dovyBeat:", impV1(beat), "v@:@")
     k.add(view, "dovyKeyboard:", impV1(keyboardFrame), "v@:@")
-    let _ = unsafe { k.addProtocol(view, k.protocol("UIKeyInput".toC())) }
+    makeTextClasses(view)
+    makeA11yClasses(view)
     // `+layerClass` is a class method: it goes on the metaclass.
     k.add(unsafe { k.classOf(view) }, "layerClass", impO(layerClass), "#@:")
     unsafe {
@@ -463,6 +467,22 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
     internal var view: Id = null
     internal var link: Id = null
     internal var ready: ((AppWindow) -> Unit)? = null
+    // Text input (textinput.dovy): the composition, its selection in UTF-16
+    // units and its field; UIKit's input delegate and tokenizer; the field
+    // as UIKit last knew it.
+    internal var marked: String = ""
+    internal var markedFrom: Int = 0
+    internal var markedTo: Int = 0
+    internal var markedField: u64 = 0
+    internal var inputDelegate: Id = null
+    internal var tokenizerObj: Id = null
+    internal var seenText: String = ""
+    // VoiceOver (accessibility.dovy): the elements by handle key, the array
+    // last given, the frame it was made for and the keys it held.
+    internal var a11yObjects: Map<String, Id> = [:]
+    internal var a11yArray: Id = null
+    internal var a11yFrame: Int = -1
+    internal var a11yShape: String = ""
     /// Called after each display-link beat, once its frame is drawn: tests,
     /// and programs that watch the window.
     pub var onFrame: ((AppWindow) -> Unit)? = null
@@ -495,13 +515,22 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
                 }
             }
             Text(t) -> {
-                if t == "\n" {
+                // Typed text replaces a composition.
+                marked = ""
+                markedFrom = 0
+                markedTo = 0
+                if t == "\n" and not (self.field()?.multiline ?? false) {
+                    ui.send(InputEvent.Compose(""))
                     ui.send(InputEvent.KeyDown(Key.Enter, KeyMods()))
                 } else {
                     ui.send(InputEvent.TextInput(t))
                 }
+                self.edited()
             }
-            Backspace -> ui.send(InputEvent.KeyDown(Key.Backspace, KeyMods()))
+            Backspace -> {
+                ui.send(InputEvent.KeyDown(Key.Backspace, KeyMods()))
+                self.edited()
+            }
             Keyboard(h) -> {
                 keyboard = h
                 self.facts()
@@ -586,6 +615,8 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
             ui.setCaret(caretShown)
         }
         // The keyboard follows the focus: up while a field is edited.
+        self.syncText()
+        self.syncAccessibility()
         let focused = ui.focusedElement
         let wanted = focused != null and focused.editable
         if wanted != keyboardShown and view != null {
@@ -673,6 +704,95 @@ pub class AppWindow(internal var ui: Window, internal rt: Objc) {
     pub fun insertText(text: String) {
         let _ = rt.send1(view, "insertText:", rt.string(text))
         ui.settle()
+    }
+
+    // For tests: UIKit's own entries on the view, as a composing keyboard
+    // and dictation call them (a script cannot type on the Simulator's
+    // keyboard).
+    /// Composes `text`, caret at its end: `setMarkedText:selectedRange:`.
+    pub fun uikitMark(text: String) {
+        rt.pool {
+            let _ = unsafe { rt.oouu(view, rt.sel("setMarkedText:selectedRange:"), rt.string(text), u64(utf16Count(text)), 0) }
+        }
+        ui.settle()
+    }
+
+    /// Commits the composition: `unmarkText`.
+    pub fun uikitUnmark() {
+        rt.pool {
+            let _ = rt.send(view, "unmarkText")
+        }
+        ui.settle()
+    }
+
+    /// Replaces the selection with `text`: `replaceRange:withText:` on
+    /// `selectedTextRange`, as dictation inserts its result.
+    pub fun uikitReplace(text: String) {
+        rt.pool {
+            let r = rt.send(view, "selectedTextRange")
+            let _ = unsafe { rt.ooo(view, rt.sel("replaceRange:withText:"), r, rt.string(text)) }
+        }
+        ui.settle()
+    }
+
+    /// The whole document as UIKit reads it: `textInRange:` from
+    /// `beginningOfDocument` to `endOfDocument`.
+    pub fun uikitDocument(): String = rt.pool {
+        let b = rt.send(view, "beginningOfDocument")
+        let e = rt.send(view, "endOfDocument")
+        let r = unsafe { rt.ooo(view, rt.sel("textRangeFromPosition:toPosition:"), b, e) }
+        rt.text(rt.send1(view, "textInRange:", r))
+    }
+
+    /// The caret's rectangle as UIKit asks for it, in points:
+    /// `caretRectForPosition:` at the end of the selection.
+    pub fun uikitCaret(): Rect {
+        let q = rt.pool {
+            let r = rt.send(view, "selectedTextRange")
+            let end = rt.send(r, "end")
+            unsafe { calls.quadO(view, calls.sel("caretRectForPosition:"), end) }
+        }
+        return Rect(f32(q.x), f32(q.y), f32(q.w), f32(q.h))
+    }
+
+    // For tests: what VoiceOver reads, through UIKit's own accessibility
+    // container methods on the view.
+
+    /// The view's accessibility elements as "label|value" strings, in
+    /// VoiceOver's order: `accessibilityElements`.
+    pub fun voiceOverItems(): List<String> = rt.pool {
+        var out: List<String> = []
+        let isEl = unsafe { rt.u(view, rt.sel("isAccessibilityElement")) } & 0xff
+        let array = rt.send(view, "accessibilityElements")
+        let n = Int(unsafe { rt.u(array, rt.sel("count")) })
+        for i in 0..<n {
+            let el = rt.sendU(array, "objectAtIndex:", u64(i))
+            out.add("${rt.text(rt.send(el, "accessibilityLabel"))}|${rt.text(rt.send(el, "accessibilityValue"))}")
+        }
+        if isEl != 0 {
+            out.add("the view hides its elements")
+        }
+        out
+    }
+
+    /// Activates the element VoiceOver reads as `label`, as a double tap
+    /// does: `accessibilityActivate`. False when none is found or it refuses.
+    pub fun voiceOverActivate(label: String): Bool {
+        let done = rt.pool {
+            let array = rt.send(view, "accessibilityElements")
+            let n = Int(unsafe { rt.u(array, rt.sel("count")) })
+            var ok = false
+            for i in 0..<n {
+                let el = rt.sendU(array, "objectAtIndex:", u64(i))
+                if rt.text(rt.send(el, "accessibilityLabel")) == label {
+                    ok = (unsafe { rt.u(el, rt.sel("accessibilityActivate")) } & 0xff) != 0
+                    break
+                }
+            }
+            ok
+        }
+        ui.settle()
+        return done
     }
 
     /// A touch at (x, y) dp, down then up, through the path UIKit's touches

@@ -94,6 +94,27 @@ fun step(app: AppWindow, c: Check) {
             let typed = screen.find(byLabel("Name")).first()?.text == "ada"
             print("dovy-ui-test: keyboard ${if up then "up" else "down"}, typed text ${if typed then "reached" else "missed"} the field")
             c.ok = c.ok and up and typed
+            // A composing keyboard: "ni" marked, then "你" chosen and
+            // committed; then dictation's result put in at the caret.
+            app.uikitMark("ni")
+            let marking = app.uikitDocument() == "adani" and screen.find(byLabel("Name")).first()?.text == "ada"
+            app.uikitMark("你")
+            app.uikitUnmark()
+            let committed = screen.find(byLabel("Name")).first()?.text == "ada你"
+            app.uikitReplace(" 好")
+            let dictated = screen.find(byLabel("Name")).first()?.text == "ada你 好" and app.uikitDocument() == "ada你 好"
+            let caret = app.uikitCaret()
+            let field = screen.find(byLabel("Name")).first()?.bounds
+            let placed = field != null and caret.x > field.x and caret.x < field.x + field.w and caret.y >= field.y and caret.y + caret.h <= field.y + field.h
+            print("dovy-ui-test: composition ${if marking then "shown" else "wrong"}, ${if committed then "committed" else "lost"}; dictation ${if dictated then "inserted" else "missed"}; caret ${if placed then "in the field" else "misplaced"} at ${caret.x},${caret.y}")
+            c.ok = c.ok and marking and committed and dictated and placed
+            // VoiceOver: the elements of the same tree the Linux screen
+            // readers walk, and a double tap on the button.
+            let items = app.voiceOverItems()
+            let read = items.contains("Click|") and items.contains("Name|ada你 好") and items.contains("Clicked 1 times|")
+            let activated = app.voiceOverActivate("Click") and screen.find(byText("Clicked 2 times")).all().count == 1
+            print("dovy-ui-test: VoiceOver reads ${items.count} elements (${items.join(", ")}); ${if read then "as expected" else "wrong"}; activate ${if activated then "clicked" else "failed"}")
+            c.ok = c.ok and read and activated
             // Launching counts as entering the foreground once already.
             c.resumed = app.resumes
             print("dovy-ui-test: waiting for the background")
