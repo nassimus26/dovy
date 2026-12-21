@@ -3176,7 +3176,33 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int, W: Int>(
         }
         for j in full..<j1 {
             let to0 = pk * w + (j - jb) * kn * nr
-            for q in 0..<nr {
+            let cols = if n - j * nr < nr { n - j * nr } else { nr }
+            // Four columns at a time, each read along its run (without
+            // checks, checked above) and written down the panel: the
+            // values for a row of the panel go to one cache line.
+            var q = 0
+            while q + 4 <= cols {
+                var from = bo + pk * brs + (j * nr + q) * bcs
+                var to = unsafe { dst.offset((to0 + q) * size) }
+                let s2 = 2 * bcs
+                let s3 = 3 * bcs
+                for _ in 0..<kn {
+                    unsafe {
+                        let v0: Simd<T, 1> = Simd.splat(b.getUnchecked(from))
+                        let v1: Simd<T, 1> = Simd.splat(b.getUnchecked(from.wrappingAdd(bcs)))
+                        let v2: Simd<T, 1> = Simd.splat(b.getUnchecked(from.wrappingAdd(s2)))
+                        let v3: Simd<T, 1> = Simd.splat(b.getUnchecked(from.wrappingAdd(s3)))
+                        v0.storePtr(to.cast<T>())
+                        v1.storePtr(to.offset(size).cast<T>())
+                        v2.storePtr(to.offset(2 * size).cast<T>())
+                        v3.storePtr(to.offset(3 * size).cast<T>())
+                        to = to.offset(nr * size)
+                    }
+                    from = from.wrappingAdd(brs)
+                }
+                q += 4
+            }
+            while q < nr {
                 let column = j * nr + q
                 if column < n {
                     // Checked above: the run is read without checks.
@@ -3196,6 +3222,7 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int, W: Int>(
                         unsafe { v.storePtr(dst.offset((to0 + p * nr + q) * size).cast<T>()) }
                     }
                 }
+                q += 1
             }
         }
         pk += KC
