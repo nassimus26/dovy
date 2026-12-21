@@ -6,12 +6,12 @@
 
 // A back end that writes down what it is asked.
 class Recorder(pub var calls: List<String> = [], pub var uploads: Int = 0) : GpuBackend {
-    fun beginFrame(width: Int, height: Int): Result<Unit, GpuError> {
-        calls.add("begin $width x $height")
+    fun beginFrame(frame: GpuFrame): Result<Unit, GpuError> {
+        calls.add("begin ${frame.width} x ${frame.height}")
         return Ok(())
     }
     fun upload(frame: GpuFrame): Result<Unit, GpuError> {
-        calls.add("upload ${frame.verts.count / GPU_VERTEX_FLOATS}")
+        calls.add("upload ${frame.instances.count / GPU_INSTANCE_FLOATS}")
         if frame.atlasChanged {
             uploads += 1
             frame.atlasUploaded()
@@ -29,7 +29,7 @@ class Recorder(pub var calls: List<String> = [], pub var uploads: Int = 0) : Gpu
 }
 
 class Failing() : GpuBackend {
-    fun beginFrame(width: Int, height: Int): Result<Unit, GpuError> = Ok(())
+    fun beginFrame(frame: GpuFrame): Result<Unit, GpuError> = Ok(())
     fun upload(frame: GpuFrame): Result<Unit, GpuError> = Err(GpuError("out of memory"))
     fun drawBatches(frame: GpuFrame): Result<Unit, GpuError> = fail("not reached")
     fun present(): Result<Unit, GpuError> = fail("not reached")
@@ -51,9 +51,9 @@ test "a back end is called to begin, upload, draw the batches and present, in th
     assert(r.calls[2] == "draw 3")
     assert(r.calls[3] == "present")
     // Boxes on whole pixels at density 2, the clip's batch on its pixels.
-    assert(f.verts[0] == 0 and f.verts[1] == 0)
+    assert(f.instances[0] == 0 and f.instances[1] == 0)
     assert(f.batches[1].clip == GpuClip(20, 20, 80, 60))
-    assert(f.batches[1].count == 6)
+    assert(f.batches[1].count == 1)
     assert(f.batches[2].clip == GpuClip(0, 0, 200, 100))
     // The atlas is uploaded when glyphs come into it, not again after.
     assert(r.uploads == 1)
@@ -84,3 +84,60 @@ test "pictures are packed on shelves in their texture, with their place in the v
     // The second does not fit beside the first: the next shelf.
     assert(f.pictureAt[1] == 200 * 4096)
 }
+
+test "with its window, a frame draws again only the box that changed, and nothing when nothing did" {
+    let win = Window("damage") {}
+    let f = GpuFrame()
+    let white = Color(255, 255, 255, 255)
+    let red = Color(200, 0, 0, 255)
+    let a = [Op.Fill(Rect(0, 0, 400, 300), white), Op.Fill(Rect(10, 10, 20, 20), red), Op.Fill(Rect(300, 200, 40, 40), red)]
+    f.build(a, 800, 600, 2, win)
+    assert(f.damage == null)
+    let whole = f.instances.count
+    // The same list again: kept, nothing to draw.
+    f.build(a, 800, 600, 2, win)
+    assert(f.kept)
+    assert(f.instances.isEmpty)
+    // One box moves: the damage is around where it was and is, in pixels
+    // with a pixel of margin, and the other box is left out.
+    let b = [Op.Fill(Rect(0, 0, 400, 300), white), Op.Fill(Rect(12, 10, 20, 20), red), Op.Fill(Rect(300, 200, 40, 40), red)]
+    f.build(b, 800, 600, 2, win)
+    assert(not f.kept)
+    let d = f.damage ?? fail("expected damage")
+    assert(d == GpuClip(17, 17, 67, 63))
+    assert(f.instances.count < whole)
+    for batch in f.batches {
+        assert(batch.clip.x0 >= d.x0 and batch.clip.x1 <= d.x1 and batch.clip.y0 >= d.y0 and batch.clip.y1 <= d.y1)
+    }
+    // A new target holds nothing: drawn whole.
+    f.invalidate()
+    f.build(b, 800, 600, 2, win)
+    assert(f.damage == null)
+    // Without the window, always whole.
+    f.build(b, 800, 600, 2)
+    assert(f.damage == null and not f.kept)
+}
+
+test "frames that keep changing over most of the window stop being compared for a while, then are again" {
+    let win = Window("scrolling") {}
+    let f = GpuFrame()
+    let white = Color(255, 255, 255, 255)
+    let red = Color(200, 0, 0, 255)
+    // The big box moves every frame: the damage covers most of the frame.
+    fun at(x: Int): List<Op> = [Op.Fill(Rect(f32(x), 0, 380, 290), red), Op.Fill(Rect(390, 290, 5, 5), white)]
+    var x = 0
+    f.build(at(x), 400, 300, 1, win)
+    // Three compared frames drawn whole, then a pause of 8 frames, the
+    // last of which takes the keys again (7 untracked).
+    for i in 1..11 {
+        x += 3
+        f.build(at(x), 400, 300, 1, win)
+        assert(f.damage == null and not f.kept)
+    }
+    assert(f.untracked == 7)
+    // Compared again: a small change is damage again.
+    f.build([at(x)[0], Op.Fill(Rect(391, 290, 5, 5), white)], 400, 300, 1, win)
+    let d = f.damage ?? fail("expected damage")
+    assert(d.x0 >= 380)
+}
+

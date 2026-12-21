@@ -60,6 +60,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var repaints: Int = 0
     // The last frame `drawn` gave, and what it did (damage.dovy).
     internal var lastFrame: LastFrame? = null
+    // Text sizes the damage boxes were measured with, by size, weight and
+    // text: a scroll moves the same lines from frame to frame.
+    internal var damageTextSizes: Map<String, Size> = [:]
     internal var lastWork: FrameWork = FrameWork.Whole
     internal var framesKept: Int = 0
     internal var framesPartial: Int = 0

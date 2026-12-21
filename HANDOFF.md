@@ -1707,7 +1707,41 @@ that compares their dumps.
      submitFrame(wait acquired, signal done[image], fence), queuePresent
      waits done[image]. Gpu.begin/submit (one-off + vkQueueWaitIdle) only
      for setup and Target.read/clear. Bench has "gpu at 60 Hz" + CPU
-     waits; PERF.md entry. Was: one renderer interface (front: batching,
+     waits; PERF.md entry. 3 (done) damage: GpuFrame.build(ops, w, h,
+     scale, window) compares with the last display list
+     (Window.damageBetween, extracted from drawnFrame; text sizes cached
+     per window in damageTextSizes, which made the comparison ~0.3 ms
+     instead of 2.5 ms), sets `damage` (pixel GpuClip, +-1 margin) or
+     `kept`; skips ops outside except clips; more than half the frame ->
+     whole; after 3 such frames in a row, 8 frames are not compared
+     (`untracked`). Renderer clears only when damage == null, invalidates
+     the frame when the target changes; drawFrame returns early when kept
+     (nothing submitted or presented). Swapchain.queuePresent passes the
+     box with VkPresentRegionsKHR when Gpu.incrementalPresent. Wayland
+     CPU frames send wl_surface.damage_buffer (surface v>=4) with
+     FrameWork.Partial; GPU frames full damage on the wl side (the WSI
+     does its own). Bench passes the window. 4 (done) instances + shapes:
+     GpuFrame.instances (GPU_INSTANCE_FLOATS=16: box x0 y0 x1 y1,
+     colour, rect, params; Metal's layout), batches count instances;
+     Vulkan binding input rate 1, vkCmdDraw(6, count, 0, first), ui.vert
+     makes corners from gl_VertexIndex. Kind 6 = Round/RoundStroke (rect
+     px, params radius, 6, outline width), kind 7 = Shadow (params radius,
+     7, blur px, steps; colour alpha = each layer's). ui.frag roundCover:
+     box overlap away from corners, the reference's own quad chords (n as
+     Path.quadTo counts) only for pixels touching a corner square; pure
+     SDF was off by up to 58 levels (reference flattens to 1/5 px). An
+     outline wider than half the box still goes through lines (kind 3).
+     Tolerance: shapes <= 1 level, shadows <= 2. GPU DEFAULT (done):
+     vk.dovy entry points are `lazy let pX: FnX? = vulkanSymbol(...)`
+     (dlopen libvulkan.so.1, no c-dependency), vulkanPresent(); Gpu.open
+     checks it and driverDenied(name, vendor, device, driver) (built-in
+     deniedDrivers() empty, DOVY_UI_GPU_DENY names/`vvvv:dddd`).
+     shell-linux [features] default = ["uivulkan"]; gpuAsked() unless
+     DOVY_UI_RENDERER=cpu. Suite checked: default (GPU), =cpu,
+     --no-default-features, DOVY_UI_GPU_DENY=llvmpipe, and libvulkan
+     hidden (`unshare -m` + bind /dev/null over libvulkan.so*: 22 pass,
+     one note a window). Tests of the CPU path call onCpu(app). Next:
+     step 5 layers, step 6 persistent buffers + VkPipelineCache. Was: one renderer interface (front: batching,
      damage, layers, atlas, caches; back end: begin frame, upload, draw
      batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
      swapchain (done) + one submission per frame, 2 frames in flight on

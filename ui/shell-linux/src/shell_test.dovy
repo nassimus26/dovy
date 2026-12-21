@@ -89,8 +89,21 @@ test "what the person sees is what the reference renderer drew" {
         }
         i += 1
     }
-    assert(differ == 0)
+    // The GPU draws shapes and shadows to a level or two of the
+    // reference rasterizer.
+    if app.renderer == "vulkan" {
+        assert(nearly(seen, drawn))
+    } else {
+        assert(differ == 0)
+    }
     app.close()
+}
+
+// Draws `app` with the reference rasterizer, whatever renderer it opened
+// with: for tests of the CPU's own path.
+fun onCpu(app: AppWindow) {
+    app.gpu?.close()
+    app.gpu = null
 }
 
 // Whether a GPU frame shows the reference rasterizer's pixels: each colour
@@ -126,7 +139,8 @@ fun gpuScreen(direct: Bool): Result<Unit, any Error> {
         print("no X display: application test skipped")
         return Ok(())
     }
-    assert(app.renderer == "cpu")
+    // This test's own GPU renderer, in place of one the window may have.
+    onCpu(app)
     let g = openGpuFrames(true)
     if g == null {
         print("no GPU renderer (build with --features uivulkan, with a Vulkan device): test skipped")
@@ -139,14 +153,16 @@ fun gpuScreen(direct: Bool): Result<Unit, any Error> {
     app.present(true)
     // A swapchain may show its image a moment after the present.
     assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    // Counted before the click: the pump that takes the click may draw its
+    // frame at once, and the frames after it, unchanged, are kept.
+    let before = g.frames
+    let submitted = g.submissions
     let d = driver() ?? fail("no driver")
     let screen = Screen(app.window)
     let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
     d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
     assert(until(app) { shown.n == 1 })
     d.close()
-    let before = g.frames
-    let submitted = g.submissions
     assert(until(app) { g.frames > before })
     // Through the swapchain, one submission a frame, drawing and copying
     // to the window together.
@@ -253,6 +269,7 @@ test "on Wayland, frames presented through a Vulkan swapchain reach the composit
         print("no Wayland compositor: application test skipped")
         return Ok(())
     }
+    onCpu(app)
     let g = openGpuFrames(true)
     if g == null {
         print("no GPU renderer (build with --features uivulkan, with a Vulkan device): test skipped")
@@ -262,8 +279,12 @@ test "on Wayland, frames presented through a Vulkan swapchain reach the composit
     app.gpu = g
     app.present(true)
     assert(g.presentedDirect == 1)
+    // Asked again with nothing changed: nothing drawn, submitted or
+    // presented; the compositor keeps showing the last frame.
+    let submitted = g.submissions
     app.present(true)
-    assert(g.presentedDirect == 2)
+    assert(g.presentedDirect == 1)
+    assert(g.submissions == submitted)
     // What sway shows of the window is the GPU's frame.
     let first = compositorShot("gpu wayland")
     if first == null {
@@ -290,6 +311,9 @@ test "after a change only the damaged box is sent, and the screen still matches"
         print("no X display: application test skipped")
         return Ok(())
     }
+    // The reference rasterizer's damage, sent to the X server (the GPU's
+    // is checked in ui/vulkan).
+    onCpu(app)
     app.pump()
     let before = app.window.partialFrames
     let d = driver() ?? fail("no driver")
@@ -392,7 +416,7 @@ test "on a Wayland compositor the window maps and shows what the renderer drew" 
     // 400 by 300 unless the compositor tiles windows (sway gives the
     // window the whole screen): the size the window was configured to.
     assert(seen.count == drawn.count and seen.count > 0)
-    // On the GPU (DOVY_UI_RENDERER=vulkan) within its rounding.
+    // On the GPU (the default) within its rounding.
     if app.renderer == "vulkan" {
         assert(nearly(seen, drawn))
     } else {
@@ -413,6 +437,15 @@ test "on a Wayland compositor the window maps and shows what the renderer drew" 
     screen.find(byText("Clicked 0")).click()
     assert(until(app) { app.presented > before })
     assert(screen.find(byText("Clicked 1")).all().count == 1)
+    // On the CPU only the box the click changed went to the compositor,
+    // and what it shows (on sway) is still the whole frame.
+    if app.renderer == "cpu" {
+        assert((app.wl?.damagedFrames ?? 0) > 0)
+        if compositorShot("wayland") != null {
+            let drawn = app.window.drawn().rgba()
+            assert(until(app) { compositorShot("wayland") == drawn })
+        }
+    }
     app.close()
     assert(not app.open)
 }
