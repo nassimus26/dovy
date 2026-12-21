@@ -1,0 +1,30 @@
+{"name":"org.example.test","type":"record","fields":[{"name":"a","type":"long"},{"name":"b","type":"string"},{"name":"c","type":["null","string"]}]}
+3606666f6f00
+Record(name=org.example.test, fields=[AvroField(name=a, value=Integer(value=27)), AvroField(name=b, value=Str(value=foo)), AvroField(name=c, value=Null)])
+04063600
+06666f6f
+05
+true
+true
+{"name":"Order","type":"record","fields":[{"name":"id","type":"long"},{"name":"customer","type":"long"},{"name":"lines","type":{"type":"array","items":{"name":"Line","type":"record","fields":[{"name":"product","type":"string"},{"name":"price","type":"double"},{"name":"qty","type":"int"}]}}},{"name":"status","type":{"name":"Status","type":"enum","symbols":["Open","Shipped"]}},{"name":"note","type":["null","string"],"default":null},{"name":"tags","type":{"type":"map","values":"long"}},{"name":"shape","type":{"name":"Shape","type":"record","fields":[{"name":"value","type":[{"name":"Shape.Circle","type":"record","fields":[{"name":"r","type":"double"}]},{"name":"Shape.Rect","type":"record","fields":[{"name":"w","type":"double"},{"name":"h","type":"double"}]},{"name":"Shape.Dot","type":"record","fields":[]}]}]}},{"name":"raw","type":"bytes"},{"name":"ok","type":"boolean"}]}
+69 bytes: 0e54040670656e000000000000f83f0406696e6b0000000000000a40020002020e66726167696c65020872757368020002000000000000004000000000000008400401ff01
+Order(id=7, customerId=42, lines=[Line(product=pen, price=1.5, qty=2), Line(product=ink, price=3.25, qty=1)], status=Shipped, note=fragile, cached=0, tags=[rush: 1], shape=Rect(w=2, h=3), raw=Bytes(01ff), ok=true)
+Record(name=Shape, fields=[AvroField(name=value, value=Record(name=Shape.Rect, fields=[AvroField(name=w, value=Double(value=2)), AvroField(name=h, value=Double(value=3))]))])
+true
+true
+OrderV2(id=7, customerId=42, lines=[Line(product=pen, price=1.5, qty=2), Line(product=ink, price=3.25, qty=1)], status=Shipped, region=eu, priority=null)
+Record(name=Order, fields=[AvroField(name=status, value=Symbol(name=Closed)), AvroField(name=id, value=Double(value=7)), AvroField(name=buyer, value=Integer(value=42)), AvroField(name=channel, value=Str(value=web))])
+Err(AvroError(reason=`Order` was written without `channel`, which has no default))
+{"name":"Folder","type":"record","fields":[{"name":"name","type":"string"},{"name":"inside","type":{"type":"array","items":"Folder"}}]}
+true
+true
+040261
+Dict(entries=[AvroField(name=pi, value=Double(value=3.5))])
+[1, 2]
+c301
+true
+Err(AvroError(reason=a length of 3 is more than the data left))
+Err(AvroError(reason=68 bytes left after the value))
+Err(AvroError(reason=a string cannot be written as a record))
+Err(AvroError(reason=the schema names `Missing`, which it does not define))
+Err(AvroError(reason=`Line` has no `price`))
