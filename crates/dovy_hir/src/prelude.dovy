@@ -5996,7 +5996,7 @@ pub value Feature() {
 }
 
 pub value Target() {
-    /// `linux`, `macos`, `windows`, `wasi` or `web`.
+    /// `linux`, `macos`, `ios`, `windows`, `wasi` or `web`.
     pub static fun os(): String = intrinsic()
 
     /// `x64`, `arm64` or `wasm32`.

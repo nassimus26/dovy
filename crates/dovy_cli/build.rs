@@ -36,8 +36,15 @@ fn main() {
     }
     let target_dir = out.join("runtime");
     let mut table = String::from("&[\n");
+    // The other targets' standard libraries may live in another toolchain
+    // than the one building the tool (Homebrew's Rust has only the host's;
+    // rustup's has what `rustup target add` added): DOVY_RUNTIME_CARGO
+    // names its cargo.
+    println!("cargo:rerun-if-env-changed=DOVY_RUNTIME_CARGO");
+    let other_cargo = std::env::var("DOVY_RUNTIME_CARGO").unwrap_or_else(|_| cargo.clone());
     for t in &targets {
-        let lib = build_runtime(&cargo, &runtime, &target_dir, t);
+        let with = if *t == target { &cargo } else { &other_cargo };
+        let lib = build_runtime(with, &runtime, &target_dir, t);
         table.push_str(&format!("    ({t:?}, include_bytes!({:?}) as &[u8]),\n", lib.display().to_string()));
         if *t == target {
             println!("cargo:rustc-env=DOVY_RUNTIME_LIB={}", lib.display());
@@ -124,7 +131,15 @@ fn build_runtime_with(
     target: &str,
     extra: &[&str],
 ) -> PathBuf {
-    let status = Command::new(cargo)
+    let mut command = Command::new(cargo);
+    // Another toolchain's cargo uses its own rustc, not the outer build's.
+    if std::env::var("DOVY_RUNTIME_CARGO").is_ok_and(|c| c == cargo) {
+        command
+            .env("RUSTC", std::path::Path::new(cargo).with_file_name("rustc"))
+            .env_remove("RUSTC_WRAPPER")
+            .env_remove("RUSTC_WORKSPACE_WRAPPER");
+    }
+    let status = command
         .arg("build")
         .arg("--release")
         .args(extra)
