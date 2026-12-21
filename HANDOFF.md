@@ -1590,7 +1590,18 @@ that compares their dumps.
    the in-VS Code test was not extended since VS Code can't be fetched
    here). Not done: reloading changed functions in place (the spec's
    machine-code reuse), IntelliJ previews, inspector tree in the IDEs.
-   Next: Wayland drops (optional), IntelliJ previews.
+   Wayland drops and clipboard (21 Dec, shell-linux/src/wldrop.dovy):
+   wl_data_device_manager v3, offers' types, accept/set_actions on
+   enter, receive into a non-blocking pipe read in `pump`; the selection
+   is the clipboard (`WlClipboard`; copy = own wl_data_source,
+   `lastSerial` from button/key/enter). set_actions/finish only on drag
+   offers: Weston kills the client for them on selection offers.
+   Headless Weston has NO seat: test with `apt-get install weston` and
+   `DISPLAY=:99 weston --backend=x11 --socket=wayland-x11`
+   (XDG_RUNTIME_DIR set). Weston's clipboard module copies every
+   selection and re-offers only text/plain;charset=utf-8, so tests wait
+   for an offer of their own type.
+   Next: IntelliJ previews, then the open 5.5 rows and the web row.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

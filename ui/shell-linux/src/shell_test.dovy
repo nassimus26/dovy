@@ -4,8 +4,9 @@
 // Application tests (30.12): the real window on an X server (Xvfb in the
 // cloud: `Xvfb :99 & DISPLAY=:99 dovy test`), driven through the X server,
 // and on a Wayland compositor (`weston --backend=headless
-// --socket=wayland-dovy`, then `WAYLAND_DISPLAY=wayland-dovy`). Without a
-// display they say so and pass.
+// --socket=wayland-dovy`, then `WAYLAND_DISPLAY=wayland-dovy`; drops need a
+// seat, which `DISPLAY=:99 weston --backend=x11 --socket=wayland-x11`
+// has). Without a display they say so and pass.
 
 import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
 import os
@@ -651,4 +652,94 @@ test "file dialogs go through the desktop portal: files chosen, and a cancel" {
     _ = cancel.kill()
     os.run("kill", [pid]).ok()
     _ = fs.remove(log)
+}
+
+// Event arguments with an object in the last place, as libwayland gives
+// `wl_data_device.enter`: four 32-bit values, then the offer.
+fun wlArgsWith(values: List<Int>, last: Ptr<u8>): Ptr<u8> = unsafe {
+    var all = values
+    all.add(0)
+    let p = wlArgs(all)
+    p.offset(values.count * 8).cast<Ptr<u8>?>().write(last)
+    p
+}
+
+@Serial
+test "on Wayland, files dropped from another program reach the window as paths" {
+    let log = Clicks()
+    let got = Clicks()
+    let drops = Got()
+    let app = openWindow("wayland drops", 400, 300, backend = Backend.Wayland) { Desk(log, got, drops) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    if way.dataDevice == null {
+        // Headless Weston has no seat; Weston on X11 has one.
+        print("no seat on this compositor: drop test skipped")
+        app.close()
+        return Ok(())
+    }
+    // A real offer, made by a source the window owns, through the
+    // selection the compositor hands to the focused window.
+    way.offerSelection("file:///tmp/a%20b.txt\r\nfile:///tmp/c.txt\r\n", ["text/uri-list"], 1)
+    // An earlier test's selection may come first: wait for this one.
+    let offered = until(app) { offersType(way, "text/uri-list") }
+    if not offered {
+        print("the compositor gave no keyboard focus: drop test skipped")
+        app.close()
+        return Ok(())
+    }
+    let offer = way.selectionOffer ?? fail("no offer")
+    assert((way.offerTypes[offer.address] ?? []).contains("text/uri-list"))
+    // The drag the compositor would send over the inbox: enter, motion,
+    // drop; the data comes through the offer's pipe.
+    let screen = Screen(app.window)
+    let b = screen.find(byLabel("Inbox")).first()?.bounds ?? fail("no inbox")
+    let x = Int((b.x + b.w / 2).floor()) * 256
+    let y = Int((b.y + b.h / 2).floor()) * 256
+    way.dataDeviceEvent(1, wlArgsWith([7, 0, x, y], offer))
+    way.dataDeviceEvent(3, wlArgs([0, x, y]))
+    way.dataDeviceEvent(4, wlArgs([]))
+    assert(until(app) { drops.text != "" })
+    assert(drops.text == "/tmp/a b.txt,/tmp/c.txt|")
+    app.close()
+}
+
+@Serial
+test "on Wayland, copy puts the text on the seat's selection and paste reads it back through a pipe" {
+    let shown = Clicks()
+    let app = openWindow("wayland clipboard", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    let way = app.wl ?? fail("not on Wayland")
+    assert(until(app) { app.presented > 0 })
+    if way.dataDevice == null {
+        print("no seat on this compositor: clipboard test skipped")
+        app.close()
+        return Ok(())
+    }
+    app.window.clipboard.write("héllo, Wayland")
+    let offered = until(app) { offersType(way, "text/plain;charset=utf-8") }
+    if not offered {
+        print("the compositor gave no keyboard focus: clipboard test skipped")
+        app.close()
+        return Ok(())
+    }
+    assert(app.window.clipboard.read() == "héllo, Wayland")
+    // The same text through the offer and its pipe, as from another
+    // program. Weston's clipboard keeps a copy of each selection, read
+    // from the window's source, and answers from it once it has it.
+    assert(until(app) { way.readSelection() == "héllo, Wayland" })
+    app.close()
+}
+
+// Whether the selection's offer lists `type`.
+fun offersType(way: Wayland, type: String): Bool {
+    let offer = way.selectionOffer ?? return false
+    return (way.offerTypes[offer.address] ?? []).contains(type)
 }

@@ -145,18 +145,18 @@ internal unsafe fun xkb_state_key_get_utf8(
 internal unsafe fun xkb_state_mod_name_is_active(state: Ptr<u8>?, name: c.Str, kind: c.Int): c.Int
 
 // A null pointer among C's variable arguments: a new object's id.
-const NULL: u64 = 0
+internal const NULL: u64 = 0
 const PROT_READ: c.Int = 1
 const PROT_WRITE: c.Int = 2
 const MAP_SHARED: c.Int = 1
 const MAP_PRIVATE: c.Int = 2
 const MFD_CLOEXEC: u32 = 1
 const WL_SHM_FORMAT_XRGB8888: u32 = 1
-const WL_MARSHAL_FLAG_DESTROY: u32 = 1
+internal const WL_MARSHAL_FLAG_DESTROY: u32 = 1
 const XKB_STATE_MODS_EFFECTIVE: c.Int = 8
 
 // The kinds of object whose events the dispatcher reads.
-enum WlKind { Registry, WmBase, XdgSurface, Toplevel, Seat, Pointer, Keyboard, Buffer, Other }
+enum WlKind { Registry, WmBase, XdgSurface, Toplevel, Seat, Pointer, Keyboard, Buffer, DataDevice, DataOffer, DataSource, Other }
 
 // The xdg-shell protocol's interfaces, built once per process: the tables
 // libwayland reads, in C's layout (`struct wl_interface` is 40 bytes,
@@ -318,6 +318,24 @@ internal class Wayland(internal var app: AppWindow) {
     internal var repeated: Int = 0
     internal var repeatRate: Int = 25
     internal var repeatDelay: Int = 600
+    // Drops (wldrop.dovy): the data device, the types of each offer, the
+    // drag under way, and the drop being read from its pipe.
+    internal var dataManager: Ptr<u8>? = null
+    internal var dataDevice: Ptr<u8>? = null
+    internal var offerTypes: Map<Int, List<String>> = [:]
+    internal var dragOffer: Ptr<u8>? = null
+    internal var selectionOffer: Ptr<u8>? = null
+    internal var dragSerial: u32 = 0
+    internal var dragX: f32 = 0
+    internal var dragY: f32 = 0
+    internal var reading: Int? = null
+    internal var readingOffer: Ptr<u8>? = null
+    internal var readingMime: String = ""
+    internal var readBytes: List<u8> = []
+    internal var sourceText: String = ""
+    internal var ownSource: Ptr<u8>? = null
+    // The serial of the last input event, which a new selection answers.
+    internal var lastSerial: u32 = 0
 
     internal fun note(p: Ptr<u8>?, kind: WlKind) {
         if p != null {
@@ -369,7 +387,12 @@ internal class Wayland(internal var app: AppWindow) {
                 if seat == null {
                     seat = self.bind(name, coreInterface("seat"), ifaceName, min(version, u32(4)))
                     self.note(seat, WlKind.Seat)
+                    self.ensureDataDevice()
                 }
+            }
+            "wl_data_device_manager"     -> {
+                dataManager = self.bind(name, coreInterface("data_device_manager"), ifaceName, min(version, u32(3)))
+                self.ensureDataDevice()
             }
             else                         -> {}
         }
@@ -456,6 +479,9 @@ internal class Wayland(internal var app: AppWindow) {
                     }
                 }
             }
+            WlKind.DataDevice -> self.dataDeviceEvent(opcode, args)
+            WlKind.DataOffer  -> self.dataOfferEvent(proxy, opcode, args)
+            WlKind.DataSource -> self.dataSourceEvent(proxy, opcode, args)
             WlKind.Other      -> {}
         }
     }
@@ -475,6 +501,7 @@ internal class Wayland(internal var app: AppWindow) {
                 ui.send(InputEvent.PointerMove(pointerX, pointerY))
             }
             3    -> {
+                lastSerial = argU32(args, 0)
                 // BTN_LEFT is 0x110, BTN_RIGHT 0x111.
                 if argU32(args, 2) == 0x110 {
                     if argU32(args, 3) == 1 {
@@ -500,10 +527,14 @@ internal class Wayland(internal var app: AppWindow) {
     internal fun keyboardEvent(opcode: u32, args: Ptr<u8>) {
         match Int(opcode) {
             0    -> self.readKeymap(argU32(args, 0), argI32(args, 1), argU32(args, 2))
+            1    -> {
+                lastSerial = argU32(args, 0)
+            }
             2    -> {
                 held = 0
             }
             3    -> {
+                lastSerial = argU32(args, 0)
                 let code = argU32(args, 2)
                 if argU32(args, 3) == 1 {
                     held = code
@@ -646,6 +677,7 @@ internal class Wayland(internal var app: AppWindow) {
                 wl_display_dispatch_pending(d)
             }
         }
+        self.pumpDrop()
         self.repeat()
     }
 
