@@ -935,6 +935,25 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return map({ x -> k.fromFloat(geluScalar(k.toFloat(x))) })
     }
 
+    // SiLU, also called swish: `x * s(x)`, with `s` the logistic function
+    // `1 / (1 + e^-x)`, in one pass.
+    pub fun silu(): Tensor<T> {
+        if __sameType<T, f32>() {
+            return lanes32(6)
+        }
+        let k = kind
+        return map({ x -> k.fromFloat(siluScalar(k.toFloat(x))) })
+    }
+
+    // `self * silu'(input)`: the adjoint of `silu`.
+    pub fun siluBackward(input: Tensor<T>): Tensor<T> {
+        if __sameType<T, f32>() and dims == input.dims {
+            return slopeTimes32(7, input)
+        }
+        let k = kind
+        return zip(input, { g, x -> g * k.fromFloat(siluSlopeScalar(k.toFloat(x))) })
+    }
+
     // `self * gelu'(input)`: the adjoint of `gelu`.
     pub fun geluBackward(input: Tensor<T>): Tensor<T> {
         if __sameType<T, f32>() and dims == input.dims {
@@ -2406,19 +2425,44 @@ fun geluSlopeLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
 }
 
 // `erf` in lanes: Abramowitz and Stegun's 7.1.26, within 1.5e-7 of the
-// exact value, odd in `x`.
+// exact value, odd in `x`. From |x| = 3.92 on the formula gives 1 in
+// `f32`, so |x| is taken at most 4: then `exp(-x^2)` is a normal number
+// and needs none of `expLanes`'s checks (`expNear`). NaN gives a number
+// here (1 or -1); `x` times it, in GELU, is NaN again.
 @Inline
 fun erfLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     let one: Simd<f32, N> = Simd.splat(f32(1))
-    let a = lanesAbs(x)
+    let size: Simd<i32, N> = Simd.splat(i32(2147483647))
+    let bits = x.bits<i32>()
+    let a = lanesMin(bits.bitAnd(size).bits<f32>(), Simd.splat(f32(4)))
     let t = one / (one + a * Simd.splat(f32(0.3275911)))
     var p: Simd<f32, N> = Simd.splat(f32(1.061405429))
     p = p * t + Simd.splat(f32(-1.453152027))
     p = p * t + Simd.splat(f32(1.421413741))
     p = p * t + Simd.splat(f32(-0.284496736))
     p = p * t + Simd.splat(f32(0.254829592))
-    let y = one - p * t * expLanes<N>(Simd.splat(f32(0)) - a * a)
-    return whereLess(x, Simd.splat(f32(0)), y * Simd.splat(f32(-1)), y)
+    let y = one - p * t * expNear<N>(Simd.splat(f32(0)) - a * a)
+    // `y` is positive: the sign of `x` put on it.
+    return y.bits<i32>().bitOr(bits.bitAnd(size.bitNot())).bits<f32>()
+}
+
+// `expLanes` of lanes known to be in -87..88, numbers: the same
+// operations, without the checks for the lanes outside.
+@Inline
+fun expNear<N: Int>(xc: Simd<f32, N>): Simd<f32, N> {
+    let magic: Simd<f32, N> = Simd.splat(f32(12582912))
+    let t = xc * Simd.splat(f32(1.44269504088896341)) + magic
+    let n = t - magic
+    let r = xc - n * Simd.splat(f32(0.693359375)) + n * Simd.splat(f32(2.12194440e-4))
+    var p: Simd<f32, N> = Simd.splat(f32(1.9875691500e-4))
+    p = p * r + Simd.splat(f32(1.3981999507e-3))
+    p = p * r + Simd.splat(f32(8.3334519073e-3))
+    p = p * r + Simd.splat(f32(4.1665795894e-2))
+    p = p * r + Simd.splat(f32(1.6666665459e-1))
+    p = p * r + Simd.splat(f32(5.0000001201e-1))
+    let y = p * r * r + r + Simd.splat(f32(1))
+    let scale: Simd<f32, N> = t.bits<i32>().wrappingSub(Simd.splat(i32(1262485504 - 127))).shl(23).bits<f32>()
+    return y * scale
 }
 
 // Exact GELU in lanes: `x / 2 * (1 + erf(x / sqrt(2)))`.
@@ -2435,6 +2479,32 @@ fun geluExactSlopeLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     let c: Simd<f32, N> = Simd.splat(f32(0.3989422804014327))
     let phi = c * expLanes<N>(Simd.splat(f32(-0.5)) * x * x)
     return half * (Simd.splat(f32(1)) + erfLanes<N>(x * Simd.splat(f32(0.7071067811865476)))) + x * phi
+}
+
+// The logistic function in lanes, through `tanh`: `tanh(x / 2) / 2 + 1/2`.
+@Inline
+fun logisticLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
+    let half: Simd<f32, N> = Simd.splat(f32(0.5))
+    return tanhLanes<N>(x * half) * half + half
+}
+
+// SiLU in lanes: `x * s(x)`, with `s` the logistic function.
+@Inline
+fun siluLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> = x * logisticLanes<N>(x)
+
+// d/dx of SiLU: `s(x) * (1 + x * (1 - s(x)))`.
+@Inline
+fun siluSlopeLanes<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
+    let one: Simd<f32, N> = Simd.splat(f32(1))
+    let s = logisticLanes<N>(x)
+    return s * (x * (one - s) + one)
+}
+
+fun siluScalar(v: f64): f64 = v * (tanhOf(0.5 * v) * 0.5 + 0.5)
+
+fun siluSlopeScalar(v: f64): f64 {
+    let s = tanhOf(0.5 * v) * 0.5 + 0.5
+    return s * (v * (1.0 - s) + 1.0)
 }
 
 fun geluScalar(v: f64): f64 = 0.5 * v * (1.0 + tanhOf(0.7978845608028654 * (v + 0.044715 * v * v * v)))
@@ -2524,7 +2594,19 @@ fun softmaxExp<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
     if N == 8 {
         return expCalled(x)
     }
-    return expLanes<N>(x)
+    return expAtMostZero<N>(x)
+}
+
+// `expLanes` of lanes at most 0 or NaN, as a softmax's are once its
+// maximum is taken away: the same values, without the checks for the
+// lanes past the largest finite result.
+@Inline
+fun expAtMostZero<N: Int>(x: Simd<f32, N>): Simd<f32, N> {
+    let zero: Simd<f32, N> = Simd.splat(f32(0))
+    let small: Simd<f32, N> = Simd.splat(f32(-87.3365447505531))
+    let x0 = whereNumber(x, x, zero)
+    let out = expNear<N>(lanesMax(x0, small))
+    return whereNumber(x, whereBelow(x0, small, zero, out), x)
 }
 
 @NoInline
@@ -2999,12 +3081,30 @@ fun elementPart(arg: Ptr<Unit>?, i: Int) {
 // what it would anywhere.
 unsafe fun lanesAt<N: Int>(fn: Int, out: Ptr<f32>, x: Ptr<f32>, g: Ptr<f32>, n: Int) {
     let times = fn >= 8
-    let f = if times { fn - 8 } else { fn }
+    // One loop for each function, with the function inlined in it:
+    // chosen for each vector, it was a call each time, its vector passed
+    // through memory.
+    unsafe {
+        match if times { fn - 8 } else { fn } {
+            0 -> lanesRun<N, 0>(times, out, x, g, n)
+            1 -> lanesRun<N, 1>(times, out, x, g, n)
+            2 -> lanesRun<N, 2>(times, out, x, g, n)
+            3 -> lanesRun<N, 3>(times, out, x, g, n)
+            4 -> lanesRun<N, 4>(times, out, x, g, n)
+            5 -> lanesRun<N, 5>(times, out, x, g, n)
+            6 -> lanesRun<N, 6>(times, out, x, g, n)
+            else -> lanesRun<N, 7>(times, out, x, g, n)
+        }
+    }
+}
+
+// `lanesAt` for the lane function `F`.
+unsafe fun lanesRun<N: Int, F: Int>(times: Bool, out: Ptr<f32>, x: Ptr<f32>, g: Ptr<f32>, n: Int) {
     var i = 0
     unsafe {
         while i + N <= n {
             let v: Simd<f32, N> = Simd.loadPtr(x.offset(i))
-            let r = laneFunction<N>(f, v)
+            let r = laneOf<N, F>(v)
             if times {
                 let w: Simd<f32, N> = Simd.loadPtr(g.offset(i))
                 (r * w).storePtr(out.offset(i))
@@ -3015,22 +3115,39 @@ unsafe fun lanesAt<N: Int>(fn: Int, out: Ptr<f32>, x: Ptr<f32>, g: Ptr<f32>, n: 
         }
         while i < n {
             let v: Simd<f32, N> = Simd.splat(x.offset(i).read())
-            let r = laneFunction<N>(f, v).get(0)
+            let r = laneOf<N, F>(v).get(0)
             out.offset(i).write(if times { r * g.offset(i).read() } else { r })
             i += 1
         }
     }
 }
 
-// `exp` (0), `tanh` (1), `gelu` (2), `gelu'` (3), exact `gelu` (4) or its
-// slope (5) of each lane.
-fun laneFunction<N: Int>(fn: Int, v: Simd<f32, N>): Simd<f32, N> = match fn {
-    0 -> expLanes<N>(v)
-    1 -> tanhLanes<N>(v)
-    2 -> geluLanes<N>(v)
-    3 -> geluSlopeLanes<N>(v)
-    4 -> geluExactLanes<N>(v)
-    else -> geluExactSlopeLanes<N>(v)
+// `exp` (0), `tanh` (1), `gelu` (2), `gelu'` (3), exact `gelu` (4), its
+// slope (5), `silu` (6) or its slope (7) of each lane.
+@Inline
+fun laneOf<N: Int, F: Int>(v: Simd<f32, N>): Simd<f32, N> {
+    if F == 0 {
+        return expLanes<N>(v)
+    }
+    if F == 1 {
+        return tanhLanes<N>(v)
+    }
+    if F == 2 {
+        return geluLanes<N>(v)
+    }
+    if F == 3 {
+        return geluSlopeLanes<N>(v)
+    }
+    if F == 4 {
+        return geluExactLanes<N>(v)
+    }
+    if F == 5 {
+        return geluExactSlopeLanes<N>(v)
+    }
+    if F == 6 {
+        return siluLanes<N>(v)
+    }
+    return siluSlopeLanes<N>(v)
 }
 
 // `relu` of the `n` elements at `a` (`ELEMENT_RELU`), or those elements

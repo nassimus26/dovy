@@ -492,6 +492,8 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
     // branches compute hold until they are assigned.
     internal var seedKinds: List<String> = []
     internal var seedValues: List<String> = []
+    // The calls to differentiable functions whose pullbacks are kept.
+    internal var calls: List<DCall> = []
 
     // The node being written, where a failure is reported, and the
     // place of the first failure.
@@ -3077,6 +3079,21 @@ internal class DiffWriter(internal sigs: Map<String, DSig>, internal returns: Ma
                 forward.add("$t = $whole.0")
                 forward.add("$pb = $whole.1")
             }
+            if not recompute and not budgeted {
+                var positions: List<Int> = []
+                var ctys: List<DTy> = []
+                var czeros: List<String> = []
+                i = 0
+                while i < s.params.count {
+                    if not dtyConstant(s.params[i]) {
+                        positions.add(i)
+                        ctys.add(s.params[i])
+                        czeros.add(initial(s.params[i].tensor))
+                    }
+                    i += 1
+                }
+                calls.add(DCall(next, path, dtyText(s.ret), positions, ctys, czeros))
+            }
             if frame == null {
                 addVar(t, s.ret.tensor)
             }
@@ -3192,11 +3209,143 @@ fun reversed(lines: List<String>): List<String> {
     return out
 }
 
-// Generated text, or why it could not be written.
-internal value DText(text: String, error: String, start: Int = 0, end: Int = 0)
+// Generated text, or why it could not be written; and the variants of
+// other functions it calls.
+internal value DText(text: String, error: String, start: Int = 0, end: Int = 0, asked: List<DAsk> = [])
+
+// A call to a differentiable function whose pullback is kept: its number
+// (`__tN`, `__pbN`, `__gN`), the function, its result's type, and the
+// positions of its differentiable parameters with their types and the
+// zeros a branch's pullback gives until the branch runs.
+internal value DCall(n: Int, path: String, ret: String, positions: List<Int>, tys: List<DTy>, zeros: List<String>)
+
+// A variant of a function asked for: its name and the positions of the
+// parameters it differentiates.
+internal value DAsk(name: String, wrt: List<Int>)
+
+// A variant's forward pass and pullback statements, changed in place.
+internal class Narrowing(internal var forward: List<String>, internal var steps: List<String>)
+
+// In a variant that gives some of the gradients: each call to a
+// differentiable function of the same file (`local`) whose pullback is
+// then read for some of its gradients only, not all and not none, calls
+// the variant of that function giving those, so its pullback computes no
+// other (27.8). The variants so asked for.
+fun narrowed(w: DiffWriter, local: List<String>, nw: Narrowing): List<DAsk> {
+    var asked: List<DAsk> = []
+    for c in w.calls {
+        if not local.contains(c.path) or c.positions.count < 2 {
+            continue
+        }
+        let g = "__g${c.n}"
+        var used: List<Int> = []
+        var i = 0
+        while i < c.positions.count {
+            if anyMentions(nw.steps, "$g.$i") {
+                used.add(i)
+            }
+            i += 1
+        }
+        if used.count == 0 or used.count == c.positions.count {
+            continue
+        }
+        // `__gN.k` renumbered, in increasing order: each new number is
+        // below the old ones still to replace.
+        var steps = nw.steps
+        var k = 0
+        while k < used.count {
+            let to = if used.count == 1 then g else "$g.$k"
+            var renamed: List<String> = []
+            for l in steps {
+                renamed.add(replaceWords(l, "$g.${used[k]}", to))
+            }
+            steps = renamed
+            k += 1
+        }
+        nw.steps = steps
+        var positions: List<Int> = []
+        var tys: List<DTy> = []
+        var zeros: List<String> = []
+        for u in used {
+            positions.add(c.positions[u])
+            tys.add(c.tys[u])
+            zeros.add(c.zeros[u])
+        }
+        let suffix = wrtSuffix(positions)
+        let oldTy = gradsType(c.tys)
+        let newTy = gradsType(tys)
+        let oldZero = if c.zeros.count == 1 then c.zeros[0] else "(${c.zeros.join(", ")})"
+        let newZero = if zeros.count == 1 then zeros[0] else "(${zeros.join(", ")})"
+        let calls = ["let (__t${c.n}, __pb${c.n}) = ${c.path}__vjp(", "let __r${c.n} = ${c.path}__vjp("]
+        var forward: List<String> = []
+        for entry in nw.forward {
+            var lines: List<String> = []
+            for l0 in entry.split("\n") {
+                var l = l0
+                for call in calls {
+                    l = l.replace(call, call.replace("__vjp(", "__vjp$suffix("))
+                }
+                if declaresPullback(l, c.n) {
+                    l = firstReplaced(l, "(${c.ret}) -> $oldTy", "(${c.ret}) -> $newTy")
+                    l = firstReplaced(l, "-> $oldZero }", "-> $newZero }")
+                }
+                lines.add(l)
+            }
+            forward.add(lines.join("\n"))
+        }
+        nw.forward = forward
+        asked.add(DAsk(c.path, positions))
+    }
+    return asked
+}
+
+// Whether `line` declares the pullback of call `n`, or a list of them
+// (`var __pbN: ...`, `var __lpbN: ...`, `var __llpbN: ...`).
+fun declaresPullback(line: String, n: Int): Bool {
+    let t = line.trimStart()
+    if not t.startsWith("var __") {
+        return false
+    }
+    let rest = t.drop(6)
+    let colon = rest.__find(":", 0)
+    if colon < 0 {
+        return false
+    }
+    var name = rest.__slice(0, colon)
+    while name.startsWith("l") {
+        name = name.drop(1)
+    }
+    return name == "pb$n"
+}
+
+// `text` with each whole-identifier `from` replaced by `to`.
+fun replaceWords(text: String, from: String, to: String): String {
+    var out = StringBuilder()
+    var rest = text
+    while true {
+        let at = wordAt(rest, from)
+        if at < 0 {
+            break
+        }
+        out.append(rest.__slice(0, at))
+        out.append(to)
+        rest = rest.__slice(at + from.byteCount, rest.byteCount)
+    }
+    out.append(rest)
+    return out.build()
+}
+
+// `text` with its first `from` replaced by `to`.
+fun firstReplaced(text: String, from: String, to: String): String {
+    let at = text.__find(from, 0)
+    if at < 0 {
+        return text
+    }
+    return "${text.__slice(0, at)}$to${text.__slice(at + from.byteCount, text.byteCount)}"
+}
 
 // The derivatives of one function, or why it has none.
-fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>, wrts: List<List<Int>>, stepped: List<Stepped>, sizable: List<String>): DText {
+fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String, Bool>, wrts: List<List<Int>>, stepped: List<Stepped>, sizable: List<String>, local: List<String>): DText {
     let name = nameOf(tree, f) ?? ""
     var pnames: List<String> = []
     var ptys: List<DTy> = []
@@ -3297,6 +3446,7 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
         i += 1
     }
     var out = StringBuilder()
+    var asked: List<DAsk> = []
     // The whole gradient, then one variant for each `wrt` asked for.
     var variants: List<List<Int>> = [all]
     for m in wrts {
@@ -3314,13 +3464,23 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
         }
         let gradsTy = gradsType(chosen)
         out.append("\n$vis fun ${name}__vjp$suffix($sig): ($retTy, ($retTy) -> $gradsTy) {\n")
+        let parts = pullbackParts(w, pnames, ptys, result, wantedNames)
+        var lines: List<String> = []
         for l in w.hoisted {
-            out.append("    $l\n")
+            lines.add(l)
         }
         for l in w.forward {
+            lines.add(l)
+        }
+        let nw = Narrowing(lines, parts.steps)
+        if vi > 0 {
+            for a in narrowed(w, local, nw) {
+                asked.add(a)
+            }
+        }
+        for l in nw.forward {
             out.append("    $l\n")
         }
-        let parts = pullbackParts(w, pnames, ptys, result, wantedNames)
         for l in parts.shapes {
             out.append("    $l\n")
         }
@@ -3328,8 +3488,7 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
         for l in parts.zeros {
             out.append("        $l\n")
         }
-        let steps = parts.steps
-        for l in steps {
+        for l in nw.steps {
             out.append("        $l\n")
         }
         var diff: List<String> = []
@@ -3415,7 +3574,7 @@ fun derivatives(tree: Tree, f: Int, sigs: Map<String, DSig>, returns: Map<String
         }
         out.append("        ${result.text}\n    }\n}\n")
     }
-    return DText(out.build(), "")
+    return DText(out.build(), "", 0, 0, asked)
 }
 
 // `f__vjpSized`: `f__vjp` that also gives the bytes of the tensors its
@@ -3668,7 +3827,9 @@ fun assigned(step: String): Assigned? {
 // the order they run: a statement adding to an adjoint no wanted
 // gradient reads is left out, so frozen parameters and inputs cost
 // nothing in the backward pass (27.8). A statement of several lines (a
-// loop's pullback) is kept whole, and so is every adjoint it names.
+// loop's or a branch's pullback) keeps its lines but those that only add
+// to what nothing reads (see `pruned`), and every adjoint it still names
+// is needed.
 fun neededSteps(adjoints: List<String>, wanted: List<String>, steps: List<String>): List<String> {
     var names: List<String> = []
     for v in adjoints {
@@ -3681,7 +3842,7 @@ fun neededSteps(adjoints: List<String>, wanted: List<String>, steps: List<String
     var kept: List<String> = []
     var k = steps.count - 1
     while k >= 0 {
-        let step = steps[k]
+        let step = if steps[k].contains("\n") then pruned(steps[k], names, needed, kept) else steps[k]
         k -= 1
         let a = if step.contains("\n") then null else assigned(step)
         var reads = step
@@ -3705,6 +3866,113 @@ fun neededSteps(adjoints: List<String>, wanted: List<String>, steps: List<String
         j -= 1
     }
     return out
+}
+
+// A statement of several lines without the lines that only give a value
+// nothing reads: those assigning, adding to or declaring an adjoint of
+// `names` that is not `needed`, or a variable the statement declares,
+// when none of its other lines (in a loop, an iteration reads what the
+// one before wrote) and none of the `later` statements reads it. Only
+// whole lines, their brackets balanced, are left out, until no other can
+// be.
+fun pruned(step: String, names: List<String>, needed: List<String>, later: List<String>): String {
+    var lines = step.split("\n")
+    var declared: List<String> = []
+    for l in lines {
+        let d = declaredIn(l.trimStart())
+        if d != null {
+            declared.add(d)
+        }
+    }
+    while true {
+        // "": a line that gives no variable a value.
+        var targets: List<String> = []
+        for l in lines {
+            targets.add(lineTarget(l.trimStart()) ?? "")
+        }
+        var keep: List<String> = []
+        var gone = false
+        var i = 0
+        while i < lines.count {
+            let x = targets[i]
+            var unread = x != "" and (names.contains(x) or declared.contains(x)) and not needed.contains(x) and not anyMentions(later, x)
+            var j = 0
+            while unread and j < lines.count {
+                if targets[j] != x and mentions(lines[j], x) {
+                    unread = false
+                }
+                j += 1
+            }
+            if unread {
+                gone = true
+            } else {
+                keep.add(lines[i])
+            }
+            i += 1
+        }
+        if not gone {
+            return lines.join("\n")
+        }
+        lines = keep
+    }
+    return step
+}
+
+// The variable `var x...` or `let x...` declares, or null.
+fun declaredIn(line: String): String? {
+    if not line.startsWith("var ") and not line.startsWith("let ") {
+        return null
+    }
+    let rest = line.drop(4)
+    var end = 0
+    while end < rest.byteCount and identByte(rest.__byte(end)) {
+        end += 1
+    }
+    return if end > 0 then rest.__slice(0, end) else null
+}
+
+// The variable a whole line gives a value to: `var x: T = v`, `let x =
+// v`, `x += v`, `x -= v`, `x = v`, `x.accumulate(v)` or `x[i] = v`.
+fun lineTarget(line: String): String? {
+    var curly = 0
+    var round = 0
+    var square = 0
+    var i = 0
+    while i < line.byteCount {
+        let b = line.__byte(i)
+        if b == 0x7B {
+            curly += 1
+        } else if b == 0x7D {
+            curly -= 1
+        } else if b == 0x28 {
+            round += 1
+        } else if b == 0x29 {
+            round -= 1
+        } else if b == 0x5B {
+            square += 1
+        } else if b == 0x5D {
+            square -= 1
+        }
+        i += 1
+    }
+    if curly != 0 or round != 0 or square != 0 {
+        return null
+    }
+    if line.startsWith("var ") or line.startsWith("let ") {
+        let x = declaredIn(line) ?? return null
+        let after = line.drop(4 + x.byteCount)
+        return if after.startsWith(":") or after.startsWith(" = ") then x else null
+    }
+    var end = 0
+    while end < line.byteCount and identByte(line.__byte(end)) {
+        end += 1
+    }
+    if end == 0 or end == line.byteCount {
+        return null
+    }
+    let rest = line.__slice(end, line.byteCount)
+    let gives = assigned(line) != null or rest.startsWith(".accumulate(") or (rest.startsWith("[") and rest.contains("] = "))
+    return if gives then line.__slice(0, end) else null
 }
 
 // Each adjoint starts at its first contribution instead of at zeros of
@@ -4313,20 +4581,97 @@ internal fun withDerivatives(files0: List<Tree>, sink: DiffErrors): List<Tree> {
             }
         }
     }
+    // Each function's derivatives. A variant that gives some gradients
+    // asks for the variants of the functions of its file it calls that
+    // give the gradients it reads (27.8): the functions asked for new ones
+    // are written again, until none is asked for.
+    var dFiles: List<Int> = []
+    var dFuns: List<Int> = []
+    var dNames: List<String> = []
+    fi = 0
+    for tree in files {
+        for f in funsOf(tree) {
+            if isDifferentiable(tree, f) {
+                dFiles.add(fi)
+                dFuns.add(f)
+                dNames.add(nameOf(tree, f) ?? "")
+            }
+        }
+        fi += 1
+    }
+    var made: List<DText> = []
+    var done: List<Bool> = []
+    for _ in dFuns {
+        made.add(DText("", ""))
+        done.add(false)
+    }
+    while true {
+        var asked: List<DAsk> = []
+        var k = 0
+        while k < dFuns.count {
+            if not done[k] {
+                // The functions of the same file: one of another package
+                // is imported, and its variants are not.
+                var local: List<String> = []
+                var j = 0
+                while j < dFuns.count {
+                    if dFiles[j] == dFiles[k] and dNames[j] != "" {
+                        local.add(dNames[j])
+                    }
+                    j += 1
+                }
+                let r = derivatives(files[dFiles[k]], dFuns[k], sigs, returns, wrts.lists[dNames[k]] ?? [], wrts.steps[dNames[k]] ?? [], sizable, local)
+                made[k] = r
+                done[k] = true
+                if r.error == "" {
+                    for a in r.asked {
+                        asked.add(a)
+                    }
+                }
+            }
+            k += 1
+        }
+        var again = false
+        for a in asked {
+            var known = wrts.lists[a.name] ?? []
+            var seen = false
+            for kn in known {
+                seen = seen or kn == a.wrt
+            }
+            if seen {
+                continue
+            }
+            known.add(a.wrt)
+            wrts.lists[a.name] = known
+            again = true
+            k = 0
+            while k < dFuns.count {
+                if dNames[k] == a.name {
+                    done[k] = false
+                }
+                k += 1
+            }
+        }
+        if not again {
+            break
+        }
+    }
     var out: List<Tree> = []
     fi = 0
     for tree in files {
         let sites = allSites[fi]
         var extra = StringBuilder()
-        for f in funsOf(tree) {
-            if isDifferentiable(tree, f) {
-                let made = derivatives(tree, f, sigs, returns, wrts.lists[nameOf(tree, f) ?? ""] ?? [], wrts.steps[nameOf(tree, f) ?? ""] ?? [], sizable)
-                if made.error == "" {
-                    extra.append(made.text)
+        var k = 0
+        while k < dFuns.count {
+            if dFiles[k] == fi {
+                let m = made[k]
+                if m.error == "" {
+                    extra.append(m.text)
                 } else {
-                    sink.add(fi, made.start, made.end, made.error)
+                    sink.add(fi, m.start, m.end, m.error)
                 }
             }
+            k += 1
         }
         for c in customOf(tree) {
             let made = supplied(c.of, tree, c.node, files)

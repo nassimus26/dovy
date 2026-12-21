@@ -115,6 +115,13 @@ fun main() {
     let img: Tensor<f32> = randn([2, 4, 3, 3], seed = 10)
     check("silu", SiLU(), img)
     check("groupnorm", GroupNorm(2, 4), img)
+    // Rows long enough for whole vectors and a rest, one group, and one
+    // group per channel.
+    let wideImg: Tensor<f32> = randn([2, 4, 5, 7], seed = 14)
+    check("silu wide", SiLU(), wideImg)
+    check("groupnorm wide", GroupNorm(2, 4), wideImg)
+    check("groupnorm one", GroupNorm(1, 4), wideImg)
+    check("groupnorm each", GroupNorm(4, 4), wideImg)
     check("pixelshuffle", PixelShuffle(2), img)
     let line: Tensor<f32> = randn([2, 3, 7], seed = 11)
     check("conv1d", Conv1d(3, 2, 3, stride = 2, padding = 1, seed = 12), line)
