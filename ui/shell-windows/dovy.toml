@@ -21,4 +21,5 @@ imm32 = { system = "imm32", targets = ["windows-x64", "windows-arm64", "windows-
 shell32 = { system = "shell32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
 comdlg32 = { system = "comdlg32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
 ole32 = { system = "ole32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+oleaut32 = { system = "oleaut32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
 advapi32 = { system = "advapi32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
