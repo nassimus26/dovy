@@ -368,14 +368,14 @@ urls.parMap { url -&gt;
 }</code></pre></div>
 <ul>
 <li>A <code>shared class</code> may be used from any number of fibers.</li>
-<li>Its fields must be of shareable types.</li>
+<li>Its fields must be of shareable types. A field may have a type parameter's type: an instance is then shareable only when its fields are with the types it is given. <code>Store&lt;Int&gt;</code> may be read from any fiber, while <code>Store&lt;Node&gt;</code> of a plain <code>Node</code> hands that <code>Node</code> to every fiber, so it can be used in the fiber that made it but not kept in a <code>lazy let</code>, captured by a task or sent on a channel (<code>errors/shared_generic.dovy</code>). The prelude's own shared classes, such as <code>ContextKey</code>, keep a plain value to the fiber that gave it and hold any type.</li>
+</ul>
+<details class="deep"><summary>More details</summary>
+<ul>
 <li>Immutable fields are read without locking.</li>
 <li>A method or property that reads or writes a <code>var</code> field holds the object's lock for the duration of the call. The lock is re-entrant. A fiber waiting for it parks; it does not block an OS thread.</li>
 <li>A <code>shared class</code> with no <code>var</code> fields needs no lock at all and is the cheapest way to share read-only data.</li>
 <li>A class annotated <code>@Component</code> or <code>@Controller</code> is a <code>shared class</code> without the keyword (<a href="24-conveniences.html#244-dependency-injection">24.4</a>).</li>
-</ul>
-<details class="deep"><summary>More details</summary>
-<ul>
 <li>A <code>var</code> field read or written from outside the class holds the lock for that one access. A compound assignment such as <code>counter.n += 1</code> holds it for the whole read-modify-write. A <code>var</code> field of a shared class cannot be passed as <code>inout</code>. Since its fields are values, which are copied out, or shareable objects with their own protection, no unlocked mutable access can escape a call.</li>
 </ul>
 <p><strong>The lock in detail.</strong></p>

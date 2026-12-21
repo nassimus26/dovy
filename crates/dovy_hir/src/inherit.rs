@@ -507,6 +507,7 @@ fn parent_init(cx: &mut Cx, adt: AdtId, adts: &[AdtSyntax]) {
         generics: def.generics.clone(),
         impls: Vec::new(),
         shared: false,
+        trusted: false,
         open: false,
         parent: None,
         inherited: 0,

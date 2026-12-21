@@ -1502,8 +1502,79 @@ that compares their dumps.
    drew it; `AppWindow.runFor(d)` runs the paced loop for a while. The
    runtime has no wait on a file descriptor, so input is still polled
    (4 ms steps).
-   Next in the peer's order: rest of the renderer (GPU needs hardware),
-   shells, then the WebAssembly side of the web row.
+   Heap crash of parallel ui/core tests (1 run in 12), fixed 20 Dec: the
+   prelude's `ContextKey` kept plain values (`currentWindow`'s `Window`)
+   in one shared map, whose buffer then had plain counts; one fiber's
+   cycle collector walked it while other threads changed it, and a
+   removed entry (the map keeps it until a later rebuild by any fiber)
+   was let go on another thread. Values now sit in a one-field
+   `ContextCell` cleared on the setting fiber (a constructor parameter
+   is a field: a two-field cell held the value twice and still raced).
+   Regression: conformance `run/context_plain_values.dovy` (fails 10/10
+   on the old prelude). The checker now refuses the hole in general: a
+   generic `shared class` given a non-shareable type is not shareable
+   (`errors/shared_generic.dovy`, both compilers; prelude shared classes
+   are `trusted`). Also: the LLVM backend's pool-slot asm is
+   `sideeffect`. Debugging tools that worked: a load loop (two copies at
+   once) to raise the rate, gdb `-batch` loops, and a temporary pool
+   marker (write 0xDEADF00D at free, check at free and in the
+   collector's `children`) that named the freed block.
+   21 Dec: the main-branch failures fixed. selfhost_lower
+   Badge.fromHandle: a view handle type's members now take the place of
+   the @View function's name in both compilers (Rust `view_ats` beside
+   builders/soas in collect.rs; dovyc `viewAts`/`viewEnds` read by
+   `askedAt` in collected.dovy). DAP fiber count: not a compiler
+   difference: a carrier with nothing else to run waits (cond_wait in
+   `park_locked`) on the parked fiber's own stack, so that fiber has
+   `off_cpu = false` and lldb shows it as the carrier's thread, not
+   `fiber N`; selfhost_unit and debugger.rs now count `waitFor` frames on
+   every thread. Shells (5.5 desktop row 30% -> 42%): `ContextMenu`
+   (ui/core contextmenu.dovy; `InputEvent.ContextMenu`, Key.ContextMenu,
+   F6-F12, Shift+F10), drops (`Modifier.onDrop`, `Dropped`,
+   `InputEvent.DragOver/DragLeave/Drop`, `Window.takesDropAt`;
+   dragdrop.dovy), file dialogs (`Window.fileDialogs: any FileDialogs`,
+   `chooseFile/Files/Folder/SaveFile`, `FileChoice`,
+   `ScriptedFileDialogs`; files.dovy). X11: button 3, XDND 5 in
+   shell-linux/src/dnd.dovy (non-blocking; `DragSource` in driver.dovy
+   plays a file manager from a second connection), portal FileChooser in
+   shell-linux/src/files.dovy (test: dbus-daemon + python3.12 Gio fake
+   portal; plain python3 here has no working gi). Wayland: BTN_RIGHT
+   only; wl_data_device drops not yet. Windows: WM_RBUTTONUP, VK_APPS,
+   WM_DROPFILES (shell32), GetOpenFileNameW/GetSaveFileNameW (comdlg32),
+   SHBrowseForFolderW (+ole32 CoTaskMemFree); `Driver.rightClick`,
+   `Driver.dropFiles` (posts a DROPFILES block); a new test builds with
+   `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx`
+   and `dovy test --target windows-x64-gnu --no-run`, but Wine still
+   aborts on any exe here. Gotchas: `@Foreign("Sym")` aliases of a
+   symbol already declared fail codegen (DuplicateDefinition); members
+   in `extend Window` are not visible from other packages, so shell-facing
+   API goes in window.dovy. Web: `contextmenu`, drag events (file names
+   only), F-keys; the Chromium test right-clicks and finds the menu.
+   Windows UI Automation (21 Dec, ui/shell-windows/src/uia.dovy): COM
+   objects built by hand (64-byte block: 6 vtable pointers, id at 48,
+   refcount at 56) for IRawElementProviderSimple/Fragment/FragmentRoot,
+   Invoke/Toggle/Value; `UiaTree` (shared class) copies the ui tree only
+   once a client asked (WM_GETOBJECT with UiaRootObjectId); the pump
+   syncs it and raises focus events. MinGW has no
+   libuiautomationcore.a, so UiaReturnRawElementProvider etc. come from
+   LoadLibraryW + GetProcAddress (a Ptr becomes a fn by writing it to a
+   slot and reading it back as the @Convention(C) type). Its test walks
+   the tree through the vtables and presses the button by Invoke; built
+   and linked, never run (Wine aborts here). Shells row 50%.
+   Arabic marks and RTL caret (21 Dec, ui/core shape.dovy, ttf.dovy
+   `markOffset`, editing.dovy `sideways`): GPOS types 4/5/6 from the
+   `mark`/`mkmk` features; `Shaped` carries dx/dy (font units, y up),
+   first/count/attached; letter ligatures match over letters only (the
+   fonts' IgnoreMarks), marks inside follow with their component.
+   `charEdges`/`caretStops`/`caretNear`/`caretBeside`/`selectionSpans`
+   drive the caret, clicks and selection; arrows move visually when the
+   line needs shaping, plain LTR keeps the old logical path. The test
+   font subset was re-cut with marks and GPOS (pyftsubset from the
+   system DejaVuSans.ttf). DejaVu's marks are drawn pre-raised, so
+   anchor offsets are small; test positions by pixels, not sign of dy.
+   Not done: right-aligning RTL text in fields, Indic reordering.
+   Next in the peer's order: live reload and IDE previews, then Wayland
+   drops (optional).
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package

@@ -1,0 +1,859 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Screen readers on Windows (30.9): a UI Automation provider. Narrator,
+// NVDA and JAWS ask the window for its root (`WM_GETOBJECT`), then walk
+// elements, read their properties and act through patterns (Invoke,
+// Toggle, Value). Each element is a COM object made here: one block with
+// a table of functions for each interface it answers, at its own offset,
+// so a method finds the block from the interface pointer it is given.
+//
+// UI Automation calls these methods from the window's thread while it
+// takes messages, as C callbacks that capture nothing, so they cannot read
+// the window's elements: they answer from a copy of the tree the shell
+// refreshes at each pump (`UiaTree`), and leave actions in it for the
+// pump to run, as the window procedure leaves its messages.
+
+@When(os = "windows")
+import ui.{Handle, Role}
+
+// One element as screen readers see it, copied from its handle; its box
+// in the screen's pixels.
+@When(os = "windows")
+internal value UiaNode(
+    id: Int,
+    key: String,
+    parent: Int,
+    children: List<Int>,
+    role: Role,
+    name: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    focusable: Bool,
+    focused: Bool,
+    enabled: Bool,
+    checked: Int,
+    editable: Bool,
+    text: String,
+) {}
+
+// An action a screen reader asked for, run by the pump.
+@When(os = "windows")
+internal value UiaAction(key: String, kind: Int, text: String) {}
+
+@When(os = "windows")
+internal const ACT_INVOKE: Int = 1
+@When(os = "windows")
+internal const ACT_FOCUS: Int = 2
+@When(os = "windows")
+internal const ACT_SET: Int = 3
+
+// The tree of the window, the COM objects made for its elements, and the
+// actions waiting.
+@When(os = "windows")
+internal shared class UiaTree() {
+    var nodes: Map<Int, UiaNode> = [:]
+    var ids: Map<String, Int> = [:]
+    var objects: Map<Int, Ptr<u8>> = [:]
+    var next: Int = 1
+    var root: Int = 0
+    var focus: Int = 0
+    var hwnd: Ptr<Unit>? = null
+    var title: String = ""
+    var actions: List<UiaAction> = []
+    // Whether a screen reader asked for the root: the tree is copied only
+    // once one did.
+    var asked: Int = 0
+    var tables: Ptr<u8>? = null
+
+    internal fun idOf(key: String): Int {
+        let known = ids[key]
+        if known != null {
+            return known
+        }
+        let id = next
+        next += 1
+        ids[key] = id
+        return id
+    }
+
+    internal fun set(nodes: Map<Int, UiaNode>, root: Int, focus: Int) {
+        self.nodes = nodes
+        self.root = root
+        self.focus = focus
+    }
+
+    internal fun node(id: Int): UiaNode? = nodes[id]
+
+    internal fun opened(window: Ptr<Unit>?, name: String) {
+        hwnd = window
+        title = name
+    }
+
+    internal fun rootId(): Int = root
+
+    internal fun focusId(): Int = focus
+
+    internal fun window(): Ptr<Unit>? = hwnd
+
+    internal fun name(): String = title
+
+    internal fun note() {
+        asked += 1
+    }
+
+    internal fun wanted(): Bool = asked > 0
+
+    internal fun act(a: UiaAction) {
+        actions.add(a)
+    }
+
+    internal fun take(): List<UiaAction> {
+        let out = actions
+        actions = []
+        return out
+    }
+
+    // The COM object of element `id`, made at its first use.
+    internal fun objectOf(id: Int): Ptr<u8> {
+        let known = objects[id]
+        if known != null {
+            return known
+        }
+        let t = tables ?? self.makeTables()
+        let o = unsafe { calloc(1, 64) ?? fail("out of memory") }
+        unsafe {
+            for i in 0..<6 {
+                o.offset(i * 8).cast<Ptr<u8>>().write(t.offset(i * 128))
+            }
+            o.offset(48).cast<i64>().write(i64(id))
+            o.offset(56).cast<i64>().write(1)
+        }
+        objects[id] = o
+        return o
+    }
+
+    // The tables of functions of the six interfaces, made once: each
+    // starts with IUnknown's three, then its own, in the order of the
+    // interface's declaration in UIAutomationCore.h.
+    internal fun makeTables(): Ptr<u8> {
+        let t = unsafe { calloc(6, 128) ?? fail("out of memory") }
+        unsafe {
+            // IRawElementProviderSimple
+            t.offset(0).cast<QueryFn>().write(simpleQuery)
+            t.offset(8).cast<CountFn>().write(simpleAddRef)
+            t.offset(16).cast<CountFn>().write(simpleRelease)
+            t.offset(24).cast<OutFn>().write(providerOptions)
+            t.offset(32).cast<IntOutFn>().write(patternProvider)
+            t.offset(40).cast<IntOutFn>().write(propertyValue)
+            t.offset(48).cast<OutFn>().write(hostProvider)
+            // IRawElementProviderFragment
+            let f = t.offset(128)
+            f.offset(0).cast<QueryFn>().write(fragmentQuery)
+            f.offset(8).cast<CountFn>().write(fragmentAddRef)
+            f.offset(16).cast<CountFn>().write(fragmentRelease)
+            f.offset(24).cast<IntOutFn>().write(navigate)
+            f.offset(32).cast<OutFn>().write(runtimeId)
+            f.offset(40).cast<OutFn>().write(boundingRectangle)
+            f.offset(48).cast<OutFn>().write(embeddedRoots)
+            f.offset(56).cast<VoidFn>().write(setFocus)
+            f.offset(64).cast<OutFn>().write(fragmentRoot)
+            // IRawElementProviderFragmentRoot
+            let r = t.offset(256)
+            r.offset(0).cast<QueryFn>().write(rootQuery)
+            r.offset(8).cast<CountFn>().write(rootAddRef)
+            r.offset(16).cast<CountFn>().write(rootRelease)
+            r.offset(24).cast<PointFn>().write(fromPoint)
+            r.offset(32).cast<OutFn>().write(focusOf)
+            // IInvokeProvider
+            let i = t.offset(384)
+            i.offset(0).cast<QueryFn>().write(invokeQuery)
+            i.offset(8).cast<CountFn>().write(invokeAddRef)
+            i.offset(16).cast<CountFn>().write(invokeRelease)
+            i.offset(24).cast<VoidFn>().write(invoke)
+            // IToggleProvider
+            let g = t.offset(512)
+            g.offset(0).cast<QueryFn>().write(toggleQuery)
+            g.offset(8).cast<CountFn>().write(toggleAddRef)
+            g.offset(16).cast<CountFn>().write(toggleRelease)
+            g.offset(24).cast<VoidFn>().write(toggle)
+            g.offset(32).cast<OutFn>().write(toggleState)
+            // IValueProvider
+            let v = t.offset(640)
+            v.offset(0).cast<QueryFn>().write(valueQuery)
+            v.offset(8).cast<CountFn>().write(valueAddRef)
+            v.offset(16).cast<CountFn>().write(valueRelease)
+            v.offset(24).cast<OutFn>().write(setValue)
+            v.offset(32).cast<OutFn>().write(getValue)
+            v.offset(40).cast<OutFn>().write(readOnly)
+        }
+        tables = t
+        return t
+    }
+}
+
+@When(os = "windows")
+internal lazy let uiaTree: UiaTree = UiaTree()
+
+// The four functions of UIAutomationCore.dll the shell calls, null where
+// the system has none.
+@When(os = "windows")
+internal type ReturnProviderFn = @Convention(C) (Ptr<Unit>?, u64, i64, Ptr<u8>?) -> i64
+@When(os = "windows")
+internal type HostProviderFn = @Convention(C) (Ptr<Unit>?, Ptr<u8>?) -> i32
+@When(os = "windows")
+internal type RaiseEventFn = @Convention(C) (Ptr<u8>?, i32) -> i32
+@When(os = "windows")
+internal type ListeningFn = @Convention(C) () -> c.Int
+
+@When(os = "windows")
+internal value UiaCalls(
+    returnProvider: ReturnProviderFn?,
+    hostProvider: HostProviderFn?,
+    raiseEvent: RaiseEventFn?,
+    listening: ListeningFn?,
+) {}
+
+@When(os = "windows")
+internal lazy let uiaCalls: UiaCalls = loadUia()
+
+// A function's address, given as a function of the C type it has: the
+// address is written where a function value is read back.
+@When(os = "windows")
+internal fun loadUia(): UiaCalls {
+    unsafe {
+        let name = wide("UIAutomationCore.dll")
+        let dll = LoadLibraryW(name)
+        free(name.cast<u8>())
+        let slot = calloc(4, 8) ?? fail("out of memory")
+        if dll != null {
+            slot.offset(0).cast<Ptr<Unit>?>().write(GetProcAddress(dll, "UiaReturnRawElementProvider".toC()))
+            slot.offset(8).cast<Ptr<Unit>?>().write(GetProcAddress(dll, "UiaHostProviderFromHwnd".toC()))
+            slot.offset(16).cast<Ptr<Unit>?>().write(GetProcAddress(dll, "UiaRaiseAutomationEvent".toC()))
+            slot.offset(24).cast<Ptr<Unit>?>().write(GetProcAddress(dll, "UiaClientsAreListening".toC()))
+        }
+        let calls = UiaCalls(
+            slot.offset(0).cast<ReturnProviderFn?>().read(),
+            slot.offset(8).cast<HostProviderFn?>().read(),
+            slot.offset(16).cast<RaiseEventFn?>().read(),
+            slot.offset(24).cast<ListeningFn?>().read(),
+        )
+        free(slot)
+        return calls
+    }
+}
+
+@When(os = "windows")
+internal fun uiaReturn(hwnd: Ptr<Unit>?, wp: u64, lp: i64, provider: Ptr<u8>?): i64 {
+    let f = uiaCalls.returnProvider ?? return 0
+    return unsafe { f(hwnd, wp, lp, provider) }
+}
+
+// The C shapes of the methods: `this` first, an HRESULT back.
+@When(os = "windows")
+internal type QueryFn = @Convention(C) (Ptr<u8>?, Ptr<u8>?, Ptr<u8>?) -> i32
+@When(os = "windows")
+internal type CountFn = @Convention(C) (Ptr<u8>?) -> u32
+@When(os = "windows")
+internal type OutFn = @Convention(C) (Ptr<u8>?, Ptr<u8>?) -> i32
+@When(os = "windows")
+internal type IntOutFn = @Convention(C) (Ptr<u8>?, i32, Ptr<u8>?) -> i32
+@When(os = "windows")
+internal type VoidFn = @Convention(C) (Ptr<u8>?) -> i32
+@When(os = "windows")
+internal type PointFn = @Convention(C) (Ptr<u8>?, f64, f64, Ptr<u8>?) -> i32
+
+// Offsets of the interfaces in an element's block.
+@When(os = "windows")
+internal const AT_SIMPLE: Int = 0
+@When(os = "windows")
+internal const AT_FRAGMENT: Int = 8
+@When(os = "windows")
+internal const AT_ROOT: Int = 16
+@When(os = "windows")
+internal const AT_INVOKE: Int = 24
+@When(os = "windows")
+internal const AT_TOGGLE: Int = 32
+@When(os = "windows")
+internal const AT_VALUE: Int = 40
+
+@When(os = "windows")
+internal const S_OK: i32 = 0
+@When(os = "windows")
+internal const E_NOINTERFACE: i32 = -2147467262
+@When(os = "windows")
+internal const E_INVALIDARG: i32 = -2147024809
+@When(os = "windows")
+internal const UIA_E_ELEMENTNOTAVAILABLE: i32 = -2147220991
+
+// The block of an interface pointer `at` bytes into it.
+@When(os = "windows")
+internal fun back(this: Ptr<u8>, at: Int): Ptr<u8> = unsafe { this.offset(-at) }
+
+// The element of a block.
+@When(os = "windows")
+internal fun idAt(base: Ptr<u8>): Int = Int(unsafe { base.offset(48).cast<i64>().read() })
+
+@When(os = "windows")
+internal fun nodeAt(base: Ptr<u8>): UiaNode? = uiaTree.node(idAt(base))
+
+// Writes interface `at` of element `id`'s object to `out`, counted.
+@When(os = "windows")
+internal fun give(out: Ptr<u8>?, id: Int, at: Int): i32 {
+    let o = out ?? return E_INVALIDARG
+    if id == 0 or uiaTree.node(id) == null {
+        unsafe { o.cast<u64>().write(0) }
+        return S_OK
+    }
+    let base = uiaTree.objectOf(id)
+    addRef(base)
+    unsafe { o.cast<Ptr<u8>>().write(base.offset(at)) }
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun nothing(out: Ptr<u8>?): i32 {
+    let o = out ?? return E_INVALIDARG
+    unsafe { o.cast<u64>().write(0) }
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun addRef(base: Ptr<u8>): u32 {
+    unsafe {
+        let n = base.offset(56).cast<i64>().read() + 1
+        base.offset(56).cast<i64>().write(n)
+        return u32(n)
+    }
+}
+
+// Objects live as long as the window: a count that falls to zero frees
+// nothing, as UI Automation may ask for the element again by its id.
+@When(os = "windows")
+internal fun release(base: Ptr<u8>): u32 {
+    unsafe {
+        let n = max(base.offset(56).cast<i64>().read() - 1, 1)
+        base.offset(56).cast<i64>().write(n)
+        return u32(n)
+    }
+}
+
+// The interfaces an element answers, by GUID.
+@When(os = "windows")
+internal fun query(base: Ptr<u8>, riid: Ptr<u8>?, out: Ptr<u8>?): i32 {
+    let o = out ?? return E_INVALIDARG
+    let g = riid ?? return E_INVALIDARG
+    let node = nodeAt(base)
+    let id = idAt(base)
+    var at = -1
+    if isGuid(g, 0x00000000, 0x0000, 0x0000, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]) or isGuid(g, 0xd6dd68d1, 0x86fd, 0x4332, [0x86, 0x66, 0x9a, 0xbe, 0xde, 0xa2, 0xd2, 0x4c]) {
+        at = AT_SIMPLE
+    } else if isGuid(g, 0xf7063da8, 0x8359, 0x439c, [0x92, 0x97, 0xbb, 0xc5, 0x29, 0x9a, 0x7d, 0x87]) {
+        at = AT_FRAGMENT
+    } else if isGuid(g, 0x620ce2a5, 0xab8f, 0x40a9, [0x86, 0xcb, 0xde, 0x3c, 0x75, 0x59, 0x9b, 0x58]) and id == uiaTree.rootId() {
+        at = AT_ROOT
+    } else if node != null and supports(node, PATTERN_INVOKE) and isGuid(g, 0x54fcb24b, 0xe18e, 0x47a2, [0xb4, 0xd3, 0xec, 0xcb, 0xe7, 0x75, 0x99, 0xa2]) {
+        at = AT_INVOKE
+    } else if node != null and supports(node, PATTERN_TOGGLE) and isGuid(g, 0x56d00bd0, 0xc4f4, 0x433c, [0xa8, 0x36, 0x1a, 0x52, 0xa5, 0x7e, 0x08, 0x92]) {
+        at = AT_TOGGLE
+    } else if node != null and supports(node, PATTERN_VALUE) and isGuid(g, 0xc7935180, 0x6fb3, 0x4201, [0xb1, 0x74, 0x7d, 0xf7, 0x3a, 0xdb, 0xf6, 0x4a]) {
+        at = AT_VALUE
+    }
+    if at < 0 {
+        unsafe { o.cast<u64>().write(0) }
+        return E_NOINTERFACE
+    }
+    addRef(base)
+    unsafe { o.cast<Ptr<u8>>().write(base.offset(at)) }
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun isGuid(g: Ptr<u8>, d1: u32, d2: u16, d3: u16, d4: List<Int>): Bool {
+    unsafe {
+        if g.cast<u32>().read() != d1 or g.offset(4).cast<u16>().read() != d2 or g.offset(6).cast<u16>().read() != d3 {
+            return false
+        }
+        for i in 0..<8 {
+            if Int(g.offset(8 + i).read()) != d4[i] {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+@When(os = "windows")
+internal const PATTERN_INVOKE: i32 = 10000
+@When(os = "windows")
+internal const PATTERN_VALUE: i32 = 10002
+@When(os = "windows")
+internal const PATTERN_TOGGLE: i32 = 10015
+
+// The patterns an element offers.
+@When(os = "windows")
+internal fun supports(n: UiaNode, pattern: i32): Bool = match pattern {
+    PATTERN_INVOKE -> n.checked < 0 and invokable(n.role)
+    PATTERN_TOGGLE -> n.checked >= 0
+    PATTERN_VALUE  -> n.editable
+    else           -> false
+}
+
+@When(os = "windows")
+internal fun invokable(r: Role): Bool = match r {
+    Role.Button   -> true
+    Role.MenuItem -> true
+    Role.Link     -> true
+    Role.Tab      -> true
+    Role.ListItem -> true
+    Role.ComboBox -> true
+    else          -> false
+}
+
+// UI Automation's control type of a role (UIA_*ControlTypeId).
+@When(os = "windows")
+internal fun controlType(r: Role): i32 = match r {
+    Role.Button       -> 50000
+    Role.Checkbox     -> 50002
+    Role.Switch       -> 50002
+    Role.ComboBox     -> 50003
+    Role.Input        -> 50004
+    Role.Link         -> 50005
+    Role.Image        -> 50006
+    Role.ListItem     -> 50007
+    Role.List         -> 50008
+    Role.Menu         -> 50009
+    Role.MenuItem     -> 50011
+    Role.ProgressBar  -> 50012
+    Role.Radio        -> 50013
+    Role.Slider       -> 50015
+    Role.Tab          -> 50019
+    Role.Tabs         -> 50018
+    Role.Text         -> 50020
+    Role.Heading      -> 50020
+    Role.Toolbar      -> 50021
+    Role.Tree         -> 50023
+    Role.Grid         -> 50028
+    Role.Table        -> 50036
+    Role.Cell         -> 50029
+    Role.Row          -> 50029
+    Role.ColumnHeader -> 50035
+    Role.Dialog       -> 50032
+    Role.Window       -> 50032
+    Role.Separator    -> 50038
+    Role.ScrollView   -> 50033
+    Role.Alert        -> 50020
+    Role.TabPanel     -> 50033
+    else              -> 50026
+}
+
+// --- IUnknown of each interface: `this` back to the block first. ---
+
+@When(os = "windows")
+internal fun simpleQuery(this: Ptr<u8>?, riid: Ptr<u8>?, out: Ptr<u8>?): i32 =
+    query(back(this ?? return E_INVALIDARG, AT_SIMPLE), riid, out)
+@When(os = "windows")
+internal fun simpleAddRef(this: Ptr<u8>?): u32 = addRef(back(this ?? return 0, AT_SIMPLE))
+@When(os = "windows")
+internal fun simpleRelease(this: Ptr<u8>?): u32 = release(back(this ?? return 0, AT_SIMPLE))
+@When(os = "windows")
+internal fun fragmentQuery(this: Ptr<u8>?, riid: Ptr<u8>?, out: Ptr<u8>?): i32 =
+    query(back(this ?? return E_INVALIDARG, AT_FRAGMENT), riid, out)
+@When(os = "windows")
+internal fun fragmentAddRef(this: Ptr<u8>?): u32 = addRef(back(this ?? return 0, AT_FRAGMENT))
+@When(os = "windows")
+internal fun fragmentRelease(this: Ptr<u8>?): u32 = release(back(this ?? return 0, AT_FRAGMENT))
+@When(os = "windows")
+internal fun rootQuery(this: Ptr<u8>?, riid: Ptr<u8>?, out: Ptr<u8>?): i32 =
+    query(back(this ?? return E_INVALIDARG, AT_ROOT), riid, out)
+@When(os = "windows")
+internal fun rootAddRef(this: Ptr<u8>?): u32 = addRef(back(this ?? return 0, AT_ROOT))
+@When(os = "windows")
+internal fun rootRelease(this: Ptr<u8>?): u32 = release(back(this ?? return 0, AT_ROOT))
+@When(os = "windows")
+internal fun invokeQuery(this: Ptr<u8>?, riid: Ptr<u8>?, out: Ptr<u8>?): i32 =
+    query(back(this ?? return E_INVALIDARG, AT_INVOKE), riid, out)
+@When(os = "windows")
+internal fun invokeAddRef(this: Ptr<u8>?): u32 = addRef(back(this ?? return 0, AT_INVOKE))
+@When(os = "windows")
+internal fun invokeRelease(this: Ptr<u8>?): u32 = release(back(this ?? return 0, AT_INVOKE))
+@When(os = "windows")
+internal fun toggleQuery(this: Ptr<u8>?, riid: Ptr<u8>?, out: Ptr<u8>?): i32 =
+    query(back(this ?? return E_INVALIDARG, AT_TOGGLE), riid, out)
+@When(os = "windows")
+internal fun toggleAddRef(this: Ptr<u8>?): u32 = addRef(back(this ?? return 0, AT_TOGGLE))
+@When(os = "windows")
+internal fun toggleRelease(this: Ptr<u8>?): u32 = release(back(this ?? return 0, AT_TOGGLE))
+@When(os = "windows")
+internal fun valueQuery(this: Ptr<u8>?, riid: Ptr<u8>?, out: Ptr<u8>?): i32 =
+    query(back(this ?? return E_INVALIDARG, AT_VALUE), riid, out)
+@When(os = "windows")
+internal fun valueAddRef(this: Ptr<u8>?): u32 = addRef(back(this ?? return 0, AT_VALUE))
+@When(os = "windows")
+internal fun valueRelease(this: Ptr<u8>?): u32 = release(back(this ?? return 0, AT_VALUE))
+
+// --- IRawElementProviderSimple ---
+
+@When(os = "windows")
+internal fun providerOptions(this: Ptr<u8>?, out: Ptr<u8>?): i32 {
+    let o = out ?? return E_INVALIDARG
+    unsafe { o.cast<i32>().write(PROVIDER_SERVER_SIDE) }
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun patternProvider(this: Ptr<u8>?, pattern: i32, out: Ptr<u8>?): i32 {
+    let base = back(this ?? return E_INVALIDARG, AT_SIMPLE)
+    let n = nodeAt(base) ?? return nothing(out)
+    if not supports(n, pattern) {
+        return nothing(out)
+    }
+    let at = match pattern {
+        PATTERN_INVOKE -> AT_INVOKE
+        PATTERN_TOGGLE -> AT_TOGGLE
+        else           -> AT_VALUE
+    }
+    return give(out, n.id, at)
+}
+
+@When(os = "windows")
+internal fun propertyValue(this: Ptr<u8>?, property: i32, out: Ptr<u8>?): i32 {
+    let base = back(this ?? return E_INVALIDARG, AT_SIMPLE)
+    let v = out ?? return E_INVALIDARG
+    unsafe { v.cast<u16>().write(VT_EMPTY) }
+    let n = nodeAt(base) ?? return UIA_E_ELEMENTNOTAVAILABLE
+    let isRoot = n.id == uiaTree.rootId()
+    match property {
+        PROP_CONTROL_TYPE     -> variantInt(v, if isRoot then 50032 else controlType(n.role))
+        PROP_NAME             -> variantText(v, if isRoot then uiaTree.name() else n.name)
+        PROP_AUTOMATION_ID    -> variantText(v, n.key)
+        PROP_FRAMEWORK_ID     -> variantText(v, "Dovy")
+        PROP_HAS_FOCUS        -> variantBool(v, n.focused)
+        PROP_FOCUSABLE        -> variantBool(v, n.focusable)
+        PROP_ENABLED          -> variantBool(v, n.enabled)
+        PROP_CONTROL_ELEMENT  -> variantBool(v, true)
+        PROP_CONTENT_ELEMENT  -> variantBool(v, n.role != Role.None and n.role != Role.Group)
+        PROP_PROCESS_ID       -> variantInt(v, i32(unsafe { GetCurrentProcessId() }))
+        else                  -> {}
+    }
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun hostProvider(this: Ptr<u8>?, out: Ptr<u8>?): i32 {
+    let base = back(this ?? return E_INVALIDARG, AT_SIMPLE)
+    let o = out ?? return E_INVALIDARG
+    if idAt(base) == uiaTree.rootId() {
+        let f = uiaCalls.hostProvider ?? return nothing(out)
+        return unsafe { f(uiaTree.window(), o) }
+    }
+    return nothing(out)
+}
+
+// --- IRawElementProviderFragment ---
+
+@When(os = "windows")
+internal fun navigate(this: Ptr<u8>?, direction: i32, out: Ptr<u8>?): i32 {
+    let base = back(this ?? return E_INVALIDARG, AT_FRAGMENT)
+    let n = nodeAt(base) ?? return UIA_E_ELEMENTNOTAVAILABLE
+    let to = match Int(direction) {
+        0    -> if n.id == uiaTree.rootId() then 0 else n.parent
+        1    -> sibling(n, 1)
+        2    -> sibling(n, -1)
+        3    -> if n.children.isEmpty then 0 else n.children[0]
+        4    -> if n.children.isEmpty then 0 else n.children[n.children.count - 1]
+        else -> 0
+    }
+    return give(out, to, AT_FRAGMENT)
+}
+
+@When(os = "windows")
+internal fun sibling(n: UiaNode, by: Int): Int {
+    let p = uiaTree.node(n.parent) ?? return 0
+    let i = p.children.indexOf(n.id) ?? return 0
+    let j = i + by
+    return if j >= 0 and j < p.children.count then p.children[j] else 0
+}
+
+@When(os = "windows")
+internal fun runtimeId(this: Ptr<u8>?, out: Ptr<u8>?): i32 {
+    let base = back(this ?? return E_INVALIDARG, AT_FRAGMENT)
+    let o = out ?? return E_INVALIDARG
+    let id = idAt(base)
+    if id == uiaTree.rootId() {
+        return nothing(out)
+    }
+    unsafe {
+        let array = SafeArrayCreateVector(VT_I4, 0, 2)
+        let slot = calloc(1, 8) ?? fail("out of memory")
+        let value = calloc(1, 8) ?? fail("out of memory")
+        putI32(value, 0, 3)
+        SafeArrayPutElement(array, slot, value)
+        putI32(slot, 0, 1)
+        putI32(value, 0, i32(id))
+        SafeArrayPutElement(array, slot, value)
+        free(slot)
+        free(value)
+        o.cast<Ptr<Unit>?>().write(array)
+    }
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun boundingRectangle(this: Ptr<u8>?, out: Ptr<u8>?): i32 {
+    let base = back(this ?? return E_INVALIDARG, AT_FRAGMENT)
+    let o = out ?? return E_INVALIDARG
+    let n = nodeAt(base) ?? return UIA_E_ELEMENTNOTAVAILABLE
+    let isRoot = n.id == uiaTree.rootId()
+    unsafe {
+        o.cast<f64>().write(if isRoot then 0 else n.x)
+        o.offset(8).cast<f64>().write(if isRoot then 0 else n.y)
+        o.offset(16).cast<f64>().write(if isRoot then 0 else n.w)
+        o.offset(24).cast<f64>().write(if isRoot then 0 else n.h)
+    }
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun embeddedRoots(this: Ptr<u8>?, out: Ptr<u8>?): i32 = nothing(out)
+
+@When(os = "windows")
+internal fun setFocus(this: Ptr<u8>?): i32 {
+    let base = back(this ?? return E_INVALIDARG, AT_FRAGMENT)
+    let n = nodeAt(base) ?? return UIA_E_ELEMENTNOTAVAILABLE
+    uiaTree.act(UiaAction(n.key, ACT_FOCUS, ""))
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun fragmentRoot(this: Ptr<u8>?, out: Ptr<u8>?): i32 = give(out, uiaTree.rootId(), AT_ROOT)
+
+// --- IRawElementProviderFragmentRoot ---
+
+@When(os = "windows")
+internal fun fromPoint(this: Ptr<u8>?, x: f64, y: f64, out: Ptr<u8>?): i32 {
+    var at = uiaTree.rootId()
+    var going = true
+    while going {
+        going = false
+        let n = uiaTree.node(at) ?? break
+        // Later children are drawn over earlier ones: asked first.
+        var i = n.children.count - 1
+        while i >= 0 {
+            let c = uiaTree.node(n.children[i])
+            if c != null and x >= c.x and y >= c.y and x < c.x + c.w and y < c.y + c.h {
+                at = c.id
+                going = true
+                break
+            }
+            i -= 1
+        }
+    }
+    return give(out, at, AT_FRAGMENT)
+}
+
+@When(os = "windows")
+internal fun focusOf(this: Ptr<u8>?, out: Ptr<u8>?): i32 = give(out, uiaTree.focusId(), AT_FRAGMENT)
+
+// --- Patterns ---
+
+@When(os = "windows")
+internal fun invoke(this: Ptr<u8>?): i32 {
+    let n = nodeAt(back(this ?? return E_INVALIDARG, AT_INVOKE)) ?? return UIA_E_ELEMENTNOTAVAILABLE
+    uiaTree.act(UiaAction(n.key, ACT_INVOKE, ""))
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun toggle(this: Ptr<u8>?): i32 {
+    let n = nodeAt(back(this ?? return E_INVALIDARG, AT_TOGGLE)) ?? return UIA_E_ELEMENTNOTAVAILABLE
+    uiaTree.act(UiaAction(n.key, ACT_INVOKE, ""))
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun toggleState(this: Ptr<u8>?, out: Ptr<u8>?): i32 {
+    let n = nodeAt(back(this ?? return E_INVALIDARG, AT_TOGGLE)) ?? return UIA_E_ELEMENTNOTAVAILABLE
+    let o = out ?? return E_INVALIDARG
+    unsafe { o.cast<i32>().write(i32(max(n.checked, 0))) }
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun setValue(this: Ptr<u8>?, text: Ptr<u8>?): i32 {
+    let n = nodeAt(back(this ?? return E_INVALIDARG, AT_VALUE)) ?? return UIA_E_ELEMENTNOTAVAILABLE
+    let t = text ?? return E_INVALIDARG
+    var len = 0
+    while unsafe { t.cast<u16>().offset(len).read() } != 0 {
+        len += 1
+    }
+    uiaTree.act(UiaAction(n.key, ACT_SET, unsafe { fromUtf16(t.cast<u16>(), len) }))
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun getValue(this: Ptr<u8>?, out: Ptr<u8>?): i32 {
+    let n = nodeAt(back(this ?? return E_INVALIDARG, AT_VALUE)) ?? return UIA_E_ELEMENTNOTAVAILABLE
+    let o = out ?? return E_INVALIDARG
+    unsafe {
+        let w = wide(n.text)
+        o.cast<Ptr<u16>?>().write(SysAllocString(w))
+        free(w.cast<u8>())
+    }
+    return S_OK
+}
+
+@When(os = "windows")
+internal fun readOnly(this: Ptr<u8>?, out: Ptr<u8>?): i32 {
+    let n = nodeAt(back(this ?? return E_INVALIDARG, AT_VALUE)) ?? return UIA_E_ELEMENTNOTAVAILABLE
+    let o = out ?? return E_INVALIDARG
+    unsafe { o.cast<i32>().write(if n.editable and n.enabled then 0 else 1) }
+    return S_OK
+}
+
+// --- VARIANTs ---
+
+@When(os = "windows")
+internal fun variantInt(v: Ptr<u8>, n: i32) {
+    unsafe {
+        v.cast<u16>().write(VT_I4)
+        v.offset(8).cast<i32>().write(n)
+    }
+}
+
+@When(os = "windows")
+internal fun variantBool(v: Ptr<u8>, b: Bool) {
+    unsafe {
+        v.cast<u16>().write(VT_BOOL)
+        v.offset(8).cast<i16>().write(if b then i16(-1) else i16(0))
+    }
+}
+
+@When(os = "windows")
+internal fun variantText(v: Ptr<u8>, s: String) {
+    unsafe {
+        let w = wide(s)
+        v.cast<u16>().write(VT_BSTR)
+        v.offset(8).cast<Ptr<u16>?>().write(SysAllocString(w))
+        free(w.cast<u8>())
+    }
+}
+
+@When(os = "windows")
+internal const VT_EMPTY: u16 = 0
+@When(os = "windows")
+internal const VT_I4: u16 = 3
+@When(os = "windows")
+internal const VT_BSTR: u16 = 8
+@When(os = "windows")
+internal const VT_BOOL: u16 = 11
+@When(os = "windows")
+internal const PROVIDER_SERVER_SIDE: i32 = 1
+@When(os = "windows")
+internal const PROP_CONTROL_TYPE: i32 = 30003
+@When(os = "windows")
+internal const PROP_NAME: i32 = 30005
+@When(os = "windows")
+internal const PROP_HAS_FOCUS: i32 = 30008
+@When(os = "windows")
+internal const PROP_FOCUSABLE: i32 = 30009
+@When(os = "windows")
+internal const PROP_ENABLED: i32 = 30010
+@When(os = "windows")
+internal const PROP_AUTOMATION_ID: i32 = 30011
+@When(os = "windows")
+internal const PROP_PROCESS_ID: i32 = 30002
+@When(os = "windows")
+internal const PROP_CONTROL_ELEMENT: i32 = 30016
+@When(os = "windows")
+internal const PROP_CONTENT_ELEMENT: i32 = 30017
+@When(os = "windows")
+internal const PROP_FRAMEWORK_ID: i32 = 30024
+@When(os = "windows")
+internal const UIA_FOCUS_CHANGED: i32 = 20005
+@When(os = "windows")
+internal const UIA_ROOT_OBJECT_ID: i64 = 0xFFFFFFE7
+
+// --- The shell's side: the copy of the tree, the actions, the events. ---
+
+@When(os = "windows")
+extend AppWindow {
+    // Copies the tree for screen readers, runs what they asked, and tells
+    // them where the focus went.
+    internal fun syncAccessibility() {
+        if not uiaTree.wanted() {
+            return
+        }
+        for a in uiaTree.take() {
+            let h = ui.elementByKey(a.key) ?? continue
+            match a.kind {
+                ACT_INVOKE -> h.click()
+                ACT_FOCUS  -> h.focus()
+                else       -> h.setText(a.text)
+            }
+        }
+        let rootHandle = ui.rootElement ?? return
+        let origin = self.clientOrigin()
+        var nodes: Map<Int, UiaNode> = [:]
+        let rootId = self.copyNode(rootHandle, 0, origin, &nodes)
+        let f = ui.focusedElement
+        let focusId = if f == null then 0 else uiaTree.idOf(f.key)
+        let before = uiaTree.focusId()
+        uiaTree.set(nodes, rootId, focusId)
+        let listening = uiaCalls.listening
+        let raise = uiaCalls.raiseEvent
+        if focusId != before and focusId != 0 and listening != null and raise != null {
+            unsafe {
+                if Int(listening()) != 0 {
+                    raise(uiaTree.objectOf(focusId), UIA_FOCUS_CHANGED)
+                }
+            }
+        }
+    }
+
+    // The client area's top left corner on the screen, in pixels.
+    internal fun clientOrigin(): (f64, f64) {
+        unsafe {
+            let pt = calloc(1, 8) ?? fail("out of memory")
+            ClientToScreen(hwnd, pt)
+            let o = (f64(i32At(pt, 0)), f64(i32At(pt, 4)))
+            free(pt)
+            return o
+        }
+    }
+
+    internal fun copyNode(h: Handle, parent: Int, origin: (f64, f64), nodes: inout Map<Int, UiaNode>): Int {
+        let id = uiaTree.idOf(h.key)
+        var kids: List<Int> = []
+        for c in h.children {
+            if c.visible {
+                kids.add(self.copyNode(c, id, origin, &nodes))
+            }
+        }
+        let b = h.bounds
+        let (ox, oy) = origin
+        let s = f64(scale)
+        let checked = h.checked
+        nodes[id] = UiaNode(
+            id,
+            h.key,
+            parent,
+            kids,
+            h.role,
+            h.label ?? (h.text ?? ""),
+            ox + f64(b.x) * s,
+            oy + f64(b.y) * s,
+            f64(b.w) * s,
+            f64(b.h) * s,
+            h.focusable,
+            h.focused,
+            h.enabled,
+            if checked == null then -1 else if checked then 1 else 0,
+            h.editable,
+            h.text ?? "",
+        )
+        return id
+    }
+}

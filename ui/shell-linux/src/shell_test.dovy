@@ -7,11 +7,13 @@
 // --socket=wayland-dovy`, then `WAYLAND_DISPLAY=wayland-dovy`). Without a
 // display they say so and pass.
 
-import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text}
+import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
 import os
 import fs
 
 class Clicks(pub var n: Int = 0) {}
+
+class Got(pub var text: String = "") {}
 
 @View
 fun Counter(shown: Clicks) {
@@ -433,4 +435,220 @@ test "a still window puts no frame on the screen" {
     assert(app.presented == before)
     assert(not app.window.moving)
     app.close()
+}
+
+// Pumps the window and a drag source until `done` holds.
+fun dragUntil(app: AppWindow, src: DragSource, done: () -> Bool): Bool {
+    for _ in 0..<200 {
+        app.pump()
+        src.pump()
+        if done() {
+            return true
+        }
+        sleep(10ms)
+    }
+    return false
+}
+
+@View
+fun Desk(log: Clicks, got: Clicks, drops: Got) {
+    Column {
+        ContextMenu(menu = {
+            MenuItem("Rename") { log.n += 1 }
+            MenuItem("Delete") { log.n += 10 }
+        }) {
+            Button("report.txt") { got.n += 1 }
+        }
+        let take = Modifier.onDrop { d -> drops.text = "${d.files.join(",")}|${d.text}" }
+        Column(modifier = Modifier.width(Dp(300)) + Modifier.height(Dp(120)) + Modifier.label("Inbox") + take) {
+            Text("Drop files here")
+        }
+    }
+}
+
+@Serial
+test "a secondary click through the X server opens the context menu, and the Menu key too" {
+    let log = Clicks()
+    let app = openWindow("menus", 400, 300, backend = Backend.X11) { Desk(log, Clicks(), Got()) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("report.txt")).first()?.bounds ?? fail("no button")
+    d.rightClick(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { screen.find(byRole(Role.MenuItem)).all().count == 2 })
+    let item = screen.find(byLabel("Delete")).first()?.bounds ?? fail("no item")
+    d.click(Int((item.x + item.w / 2).floor()), Int((item.y + item.h / 2).floor()))
+    assert(until(app) { log.n == 10 })
+    assert(until(app) { screen.find(byRole(Role.MenuItem)).all().isEmpty })
+    // From the keyboard: the Menu key on the focused button, Enter on the
+    // first item.
+    d.key(0xff67)
+    assert(until(app) { screen.find(byRole(Role.MenuItem)).all().count == 2 })
+    d.key(0xff0d)
+    assert(until(app) { log.n == 11 })
+    d.close()
+    app.close()
+}
+
+@Serial
+test "files dragged from another application over XDND reach the element that takes them" {
+    let drops = Got()
+    let app = openWindow("drops", 400, 300, backend = Backend.X11) { Desk(Clicks(), Clicks(), drops) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    let screen = Screen(app.window)
+    let inbox = screen.find(byLabel("Inbox")).first()?.bounds ?? fail("no inbox")
+    let x = Int((inbox.x + inbox.w / 2).floor())
+    let y = Int((inbox.y + inbox.h / 2).floor())
+    let src = dragFiles(["/tmp/a report.txt", "/tmp/café.png"]) ?? fail("no source")
+    // Over the button the window refuses; over the inbox it takes it.
+    let b = screen.find(byText("report.txt")).first()?.bounds ?? fail("no button")
+    src.enter(app.id, Int(b.x + 4), Int(b.y + 4))
+    assert(dragUntil(app, src) { src.statuses == 1 })
+    assert(not src.accepted)
+    src.moveTo(x, y)
+    assert(dragUntil(app, src) { src.statuses == 2 })
+    assert(src.accepted)
+    src.drop()
+    assert(dragUntil(app, src) { src.finished })
+    assert(src.taken)
+    assert(drops.text == "/tmp/a report.txt,/tmp/café.png|")
+    src.close()
+    // Text, and a drop where nothing takes it.
+    let text = dragText("hello ✓") ?? fail("no source")
+    text.enter(app.id, x, y)
+    assert(dragUntil(app, text) { text.statuses == 1 })
+    text.drop()
+    assert(dragUntil(app, text) { text.finished })
+    assert(drops.text == "|hello ✓")
+    text.close()
+    let lost = dragText("lost") ?? fail("no source")
+    lost.enter(app.id, Int(b.x + 4), Int(b.y + 4))
+    assert(dragUntil(app, lost) { lost.statuses == 1 })
+    lost.drop()
+    assert(dragUntil(app, lost) { lost.finished })
+    assert(not lost.taken)
+    assert(drops.text == "|hello ✓")
+    lost.close()
+    app.close()
+}
+
+// A desktop portal's FileChooser that answers at once (python with Gio):
+// it notes each call in the file named by its first argument, then sends
+// the `Response` signal with the files of its second argument (none: the
+// person cancelled).
+const PORTAL: String = """
+import sys
+from gi.repository import Gio, GLib
+log, answer = sys.argv[1], sys.argv[2]
+XML = ('<node><interface name="org.freedesktop.portal.FileChooser">'
+    '<method name="OpenFile"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>'
+    '<method name="SaveFile"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>'
+    '</interface></node>')
+info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+def note(line):
+    with open(log, "a") as f:
+        f.write(line + chr(10))
+def call(conn, sender, path, iface, method, params, inv):
+    parent, title, opts = params.unpack()
+    token = opts.get("handle_token", "t")
+    handle = "/org/freedesktop/portal/desktop/request/%s/%s" % (sender[1:].replace(".", "_"), token)
+    filters = ";".join(n + "=" + ",".join(p for _, p in pats) for n, pats in opts.get("filters", []))
+    note("%s|%s|%s|%s|%s|%s" % (method, parent.split(":")[0], title, opts.get("multiple", False), opts.get("current_name", ""), filters))
+    inv.return_value(GLib.Variant("(o)", (handle,)))
+    uris = [u for u in answer.split(",") if u]
+    conn.emit_signal(sender, handle, "org.freedesktop.portal.Request", "Response",
+        GLib.Variant("(ua{sv})", (0 if uris else 1, {"uris": GLib.Variant("as", uris)})))
+def bus(conn, name):
+    conn.register_object("/org/freedesktop/portal/desktop", info, call, None, None)
+Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.portal.Desktop", 0, bus, lambda c, n: note("ready"), None)
+GLib.MainLoop().run()
+"""
+
+// A Python with Gio, to play the portal.
+fun gioPython(): String? {
+    for p in ["python3", "python3.12", "python3.13", "python3.11"] {
+        let r = os.run(p, ["-c", "from gi.repository import Gio"], timeout = 10s).ok()
+        if r != null and r.status == 0 {
+            return p
+        }
+    }
+    return null
+}
+
+@View
+fun Opener(got: Got) {
+    Column {
+        Button("Open") {
+            got.text = chooseFiles(title = "Pick notes", filters = [FileFilter("Text", ["*.txt", "*.md"])]).join(",")
+        }
+        Button("Save") {
+            got.text = chooseSaveFile(title = "Save notes", name = "notes.txt") ?? "cancelled"
+        }
+    }
+}
+
+// Starts the portal and waits until it owns its name.
+fun startPortal(python: String, address: String, log: String, answer: String): os.Process? {
+    let before = (fs.readText(log).ok() ?? "").split("ready").count
+    let p = os.start(
+        python,
+        ["-c", PORTAL, log, answer],
+        env = ["DBUS_SESSION_BUS_ADDRESS": address],
+        stdout = os.Stdio.Null,
+        stderr = os.Stdio.Null,
+    ).ok() ?? return null
+    for _ in 0..<500 {
+        if (fs.readText(log).ok() ?? "").split("ready").count > before {
+            return p
+        }
+        sleep(10ms)
+    }
+    return null
+}
+
+@Serial
+test "file dialogs go through the desktop portal: files chosen, and a cancel" {
+    let python = gioPython()
+    if python == null or os.env("DISPLAY") == null {
+        print("no python with Gio or no X display: portal test skipped")
+        return Ok(())
+    }
+    let bus = os.run("dbus-daemon", ["--session", "--fork", "--print-address=1", "--print-pid=1"], timeout = 10s).ok()
+    if bus == null or bus.status != 0 {
+        print("no dbus-daemon: portal test skipped")
+        return Ok(())
+    }
+    let lines = bus.stdout.trim().split("\n")
+    let address = lines[0].trim()
+    let pid = lines[1].trim()
+    test.env.set("DBUS_SESSION_BUS_ADDRESS", address)
+    let log = "/tmp/dovy-portal-$pid.log"
+    let portal = startPortal(python, address, log, "file:///home/ada/a%20note.txt,file:///home/ada/b.md") ?? fail("the portal did not start")
+    let got = Got()
+    let app = openWindow("portal", 400, 300, backend = Backend.X11) { Opener(got) }?
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Open")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { got.text != "" })
+    assert(got.text == "/home/ada/a note.txt,/home/ada/b.md")
+    _ = portal.kill()
+    // Now the person cancels.
+    let cancel = startPortal(python, address, log, "") ?? fail("the portal did not start")
+    let s = screen.find(byText("Save")).first()?.bounds ?? fail("no button")
+    d.click(Int((s.x + s.w / 2).floor()), Int((s.y + s.h / 2).floor()))
+    assert(until(app) { got.text == "cancelled" })
+    let calls = (fs.readText(log).ok() ?? "").split("\n").filter { it.contains("|") }
+    assert(calls == ["OpenFile|x11|Pick notes|True||Text=*.txt,*.md", "SaveFile|x11|Save notes|False|notes.txt|"])
+    d.close()
+    app.close()
+    _ = cancel.kill()
+    os.run("kill", [pid]).ok()
+    _ = fs.remove(log)
 }

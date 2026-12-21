@@ -131,8 +131,9 @@ extend Window {
             let g = sh.glyph
             let em = px / f64(fontSet.face(fi).unitsPerEm)
             pen += f64(sh.kern) * em
-            let whole = pen.floor()
-            let sub = Int(((pen - whole) * 4).floor())
+            let at0 = pen + f64(sh.dx) * em
+            let whole = at0.floor()
+            let sub = Int(((at0 - whole) * 4).floor())
             if not sh.blank {
                 let m = fontSet.mask(fi, g, px, sub)
                 if m.w > 0 {
@@ -144,7 +145,7 @@ extend Window {
                         slot = atlas.place(key, m)
                     }
                     let at = slot ?? fail("a glyph larger than the atlas")
-                    out.add(GlyphQuad(at, Int(whole) + at.left, baseY + at.top))
+                    out.add(GlyphQuad(at, Int(whole) + at.left, baseY - Int((f64(sh.dy) * em + 0.5).floor()) + at.top))
                 }
             }
             pen += f64(sh.advance) * em

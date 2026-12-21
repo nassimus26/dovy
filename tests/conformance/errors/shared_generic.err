@@ -1,0 +1,22 @@
+error: `nodes` is read from any fiber, so its type must be safe to share, and `Store<Node>` is not
+  --> shared_generic.dovy:26:10
+   |
+26 | lazy let nodes = Store<Node>()
+   |          ^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: `outer` is read from any fiber, so its type must be safe to share, and `Outer<Node>` is not
+  --> shared_generic.dovy:27:10
+   |
+27 | lazy let outer = Outer<Node>(Store<Node>())
+   |          ^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: an `async` block can use only what is safe to share between fibers, and `mine` is a `Store<Node>`
+  --> shared_generic.dovy:33:13
+   |
+33 |     let t = async { mine.put(2, Node()) }
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: a `shared class` is safe to share only when the types it is given are: give it values or `shared class` instances
+error: could not compile `shared_generic`: 3 errors

@@ -83,11 +83,25 @@ extend Lower {
             return true
         }
         let def = hir.adts[id]
+        let args = tys.argsOf(t)
         if def.kind == AdtKind.Class {
-            return def.shared
+            // A `shared class` that holds a type parameter in a field is
+            // safe to share only when the type given for it is (11.6).
+            if not def.shared {
+                return false
+            }
+            if def.trusted or args.count == 0 {
+                return true
+            }
+            let subst = adtSubst(t)
+            for f in def.fields {
+                if not shareableIn(tys.subst(f.ty, subst), &seen) {
+                    return false
+                }
+            }
+            return true
         }
         // A value is copied, so it is safe when what it holds is.
-        let args = tys.argsOf(t)
         let subst = adtSubst(t)
         for a in args {
             if not shareableIn(a, &seen) {

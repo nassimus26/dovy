@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// File dialogs (30.1): the system's own, through the shell. A shell sets
+// `Window.fileDialogs`; a window without one (headless, or a test) answers
+// from `ScriptedFileDialogs`, or that none is available.
+
+/// A kind of file a dialog offers: its name and its patterns
+/// (`FileFilter("Images", ["*.png", "*.jpg"])`).
+pub value FileFilter(pub name: String, pub patterns: List<String>) {}
+
+/// What the person chose in a file dialog: the paths, none when they
+/// cancelled; `Unavailable` when the system has no dialog to show.
+pub enum FileChoice {
+    Chosen(paths: List<String>)
+    Cancelled
+    Unavailable(reason: String)
+}
+
+/// The system's file dialogs, as a shell gives them.
+pub trait FileDialogs {
+    /// Files to open, or one folder with `folder`.
+    fun open(title: String, filters: List<FileFilter>, multiple: Bool, folder: Bool): FileChoice
+    /// Where to save, starting from the name `name`.
+    fun save(title: String, name: String, filters: List<FileFilter>): FileChoice
+}
+
+/// Dialogs that answer from a list, for tests and windows without a shell:
+/// each call takes the next answer, `Unavailable` when there is none. The
+/// calls made are kept in `asked`, as `open <title>` or `save <title> <name>`.
+pub class ScriptedFileDialogs(pub var answers: List<FileChoice> = []) : FileDialogs {
+    pub var asked: List<String> = []
+
+    fun open(title: String, filters: List<FileFilter>, multiple: Bool, folder: Bool): FileChoice {
+        asked.add("open $title")
+        return self.next()
+    }
+
+    fun save(title: String, name: String, filters: List<FileFilter>): FileChoice {
+        asked.add("save $title $name")
+        return self.next()
+    }
+
+    internal fun next(): FileChoice {
+        if answers.isEmpty {
+            return FileChoice.Unavailable("no file dialog in this window")
+        }
+        let a = answers[0]
+        answers.removeAt(0)
+        return a
+    }
+}
+
+/// Asks the person for a file to open, with the system's dialog: its path,
+/// or null when they cancel or no dialog can be shown. Call it from an
+/// action.
+pub fun chooseFile(title: String = "Open", filters: List<FileFilter> = []): String? = match openDialog(title, filters, false, false) {
+    FileChoice.Chosen(paths) if not paths.isEmpty -> paths[0]
+    else                                          -> null
+}
+
+/// Asks for files to open: their paths, none when the person cancels.
+pub fun chooseFiles(title: String = "Open", filters: List<FileFilter> = []): List<String> = match openDialog(title, filters, true, false) {
+    FileChoice.Chosen(paths) -> paths
+    else                     -> []
+}
+
+/// Asks for a folder: its path, or null.
+pub fun chooseFolder(title: String = "Choose a folder"): String? = match openDialog(title, [], false, true) {
+    FileChoice.Chosen(paths) if not paths.isEmpty -> paths[0]
+    else                                          -> null
+}
+
+/// Asks where to save, the dialog starting from `name`: the path, or null.
+pub fun chooseSaveFile(title: String = "Save", name: String = "", filters: List<FileFilter> = []): String? {
+    let w = currentWindow.get() ?? fail("`chooseSaveFile` is called outside a window")
+    return match w.fileDialogs.save(title, name, filters) {
+        FileChoice.Chosen(paths) if not paths.isEmpty -> paths[0]
+        else                                          -> null
+    }
+}
+
+internal fun openDialog(title: String, filters: List<FileFilter>, multiple: Bool, folder: Bool): FileChoice {
+    let w = currentWindow.get() ?? fail("a file dialog is asked for outside a window")
+    return w.fileDialogs.open(title, filters, multiple, folder)
+}

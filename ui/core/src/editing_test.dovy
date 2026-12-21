@@ -166,3 +166,73 @@ test "a field with a selection and a text area of several lines, as drawn" {
     screen.find(byLabel("Name")).first()?.selectText(0, 8)
     expect(screen).toMatchGolden("editing.png")
 }
+
+test "in Hebrew the caret runs right to left, and in a mixed line each run in its own direction" {
+    withScripts()
+    let w = textWidth("שלום", 14)
+    let he = caretStops("שלום", 14)
+    assert(he.count == 5)
+    assert((he[0] - w).abs() < 0.01 and he[4].abs() < 0.01)
+    for i in 0..<4 {
+        assert(he[i + 1] < he[i])
+    }
+    // "abc " left to right, then the Hebrew word from its right end.
+    let mixed = caretStops("abc שלום", 14)
+    let latin = textWidth("abc ", 14)
+    assert((mixed[4] - textWidth("abc שלום", 14)).abs() < 0.01)
+    assert((mixed[8] - latin).abs() < 0.01)
+    assert(mixed[1] < mixed[2] and mixed[5] < mixed[4])
+}
+
+test "a vowel mark takes no caret stop of its own, and a ligature shares its width between its letters" {
+    withScripts()
+    let marked = caretStops("بَب", 14)
+    assert((marked[1] - marked[2]).abs() < 0.01)
+    let lig = caretStops("لا", 14)
+    let w = textWidth("لا", 14)
+    assert((lig[1] - w / 2).abs() < 0.01)
+}
+
+test "a selection across both directions covers the characters chosen, in two spans" {
+    withScripts()
+    // "c" and the first two Hebrew letters: the c at the left, the
+    // letters at the line's right end, the rest of the Hebrew between.
+    let spans = selectionSpans("abc שלום", 2, 6, 14)
+    assert(spans.count == 2)
+    let edges = charEdges("abc שלום", 14)
+    assert((spans[0].0 - edges[2].0).abs() < 0.01)
+    assert((spans[1].1 - textWidth("abc שלום", 14)).abs() < 0.01)
+    assert(selectionSpans("שלום", 0, 4, 14).count == 1)
+}
+
+test "the arrows move the caret across Hebrew as it is drawn, and a click finds the letter under it" {
+    withScripts()
+    let Edited(screen, name, _, _) = editor("שלום")
+    let field = screen.find(byLabel("Name"))
+    field.focus()
+    screen.press(Key.End)
+    // The end of a Hebrew word is at its left: Left stays, Right goes
+    // back one letter.
+    screen.press(Key.Left)
+    assert(field.first()?.selection == TextRange(4, 4))
+    screen.press(Key.Right)
+    assert(field.first()?.selection == TextRange(3, 3))
+    screen.press(Key.Right)
+    screen.press(Key.Right)
+    screen.press(Key.Right)
+    assert(field.first()?.selection == TextRange(0, 0))
+    screen.press(Key.Left)
+    assert(field.first()?.selection == TextRange(1, 1))
+    // Shift with the arrow selects on screen too.
+    screen.pressKeys(KeyMods(shift = true) + Key.Left)
+    assert(field.first()?.selection == TextRange(1, 2))
+    screen.dispatch(InputEvent.TextInput("א"))
+    assert(name.value == "שאום")
+    // A click at the right end of the box puts the caret before the
+    // first letter.
+    let b = field.first()?.bounds ?? fail("no field")
+    let x = b.x + 12 + textWidth("שאום", 14) - 1
+    screen.dispatch(InputEvent.PointerDown(x, b.y + 20))
+    screen.dispatch(InputEvent.PointerUp(x, b.y + 20))
+    assert(field.first()?.selection == TextRange(0, 0))
+}

@@ -170,6 +170,7 @@
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
   root.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
     const p = at(e);
     send({ t: "down", x: p.x, y: p.y });
   });
@@ -178,8 +179,30 @@
     send({ t: "move", x: p.x, y: p.y });
   });
   root.addEventListener("pointerup", (e) => {
+    if (e.button !== 0) return;
     const p = at(e);
     send({ t: "up", x: p.x, y: p.y });
+  });
+  // A secondary click or a long press asks for the toolkit's own context
+  // menu, not the browser's.
+  root.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    const p = at(e);
+    send({ t: "context", x: p.x, y: p.y });
+  });
+  // Drops from other applications: text, and the names of files (a page
+  // is not given their paths).
+  root.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    const p = at(e);
+    send({ t: "dragover", x: p.x, y: p.y });
+  });
+  root.addEventListener("dragleave", () => send({ t: "dragleave" }));
+  root.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const p = at(e);
+    const files = Array.from(e.dataTransfer.files || []).map((f) => f.name);
+    send({ t: "drop", x: p.x, y: p.y, files: files.join("\n"), s: e.dataTransfer.getData("text/plain") || "" });
   });
   root.addEventListener("wheel", (e) => {
     e.preventDefault();
@@ -191,7 +214,8 @@
     Tab: "Tab", Enter: "Enter", " ": "Space", Escape: "Escape", ArrowLeft: "Left",
     ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down", Home: "Home", End: "End",
     PageUp: "PageUp", PageDown: "PageDown", Delete: "Delete", Backspace: "Backspace",
-    F1: "F1", F2: "F2", F3: "F3", F4: "F4", F5: "F5",
+    F1: "F1", F2: "F2", F3: "F3", F4: "F4", F5: "F5", F6: "F6", F7: "F7", F8: "F8", F9: "F9",
+    F10: "F10", F11: "F11", F12: "F12", ContextMenu: "ContextMenu",
   };
   document.addEventListener("keydown", (e) => {
     if (composing || e.isComposing) return;
