@@ -12,6 +12,9 @@ fun Hello() {
     let clicks = state(0)
     let name = state("")
     let dark = state(false)
+    let zoom = state(f32(1))
+    let moved = state(f32(0))
+    let held = state("no")
     // The window lays its content out inside the safe area itself.
     Column(gap = 16.dp, modifier = Modifier.padding(20.dp) + Modifier.fill()) {
         Text("Dovy-UI on iPhone", style = Type.Title)
@@ -24,6 +27,15 @@ fun Hello() {
             }
         }
         Text("Hello, ${if name.value == "" then "world" else name.value}!")
+        // Pinch, pan or hold here.
+        Card(
+            modifier = Modifier.fillWidth() + Modifier.height(120.dp) + Modifier.label("gestures")
+                + Modifier.onPinch { p -> zoom.value = p.scale }
+                + Modifier.onPan { p -> moved.value = p.dx }
+                + Modifier.onLongPress { _, _ -> held.value = "yes" },
+        ) {
+            Text("Zoom ${zoom.value}, moved ${moved.value}, held ${held.value}")
+        }
     }
 }
 
@@ -115,6 +127,17 @@ fun step(app: AppWindow, c: Check) {
             let activated = app.voiceOverActivate("Click") and screen.find(byText("Clicked 2 times")).all().count == 1
             print("dovy-ui-test: VoiceOver reads ${items.count} elements (${items.join(", ")}); ${if read then "as expected" else "wrong"}; activate ${if activated then "clicked" else "failed"}")
             c.ok = c.ok and read and activated
+            // Gestures: UIKit's three recognisers on the view, and their
+            // actions reaching the element that takes them.
+            let names = app.recognizers()
+            let attached = names.contains("UIPinchGestureRecognizer") and names.contains("UIPanGestureRecognizer") and names.contains("UILongPressGestureRecognizer")
+            let (gx, gy) = center(app, byLabel("gestures")) ?? (f32(-1), f32(-1))
+            app.pinchThroughUikit(gx, gy, 2.5)
+            app.panThroughUikit(gx, gy, 30, 0)
+            app.longPressThroughUikit(gx, gy)
+            let reached = screen.find(byText("Zoom 2.5, moved 30, held yes")).all().count == 1
+            print("dovy-ui-test: gestures ${if attached then "recognisers attached" else "recognisers missing: ${names.join(", ")}"}; pinch, pan and long press ${if reached then "reached the element" else "lost"}")
+            c.ok = c.ok and attached and reached
             // Launching counts as entering the foreground once already.
             c.resumed = app.resumes
             print("dovy-ui-test: waiting for the background")

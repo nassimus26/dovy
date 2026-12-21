@@ -27,6 +27,12 @@ pub enum InputEvent {
     DragLeave
     /// What the drag carried was dropped at (x, y).
     Drop(x: f32, y: f32, dropped: Dropped)
+    /// Two fingers pinching about (x, y): the scale since the pinch began.
+    Pinch(x: f32, y: f32, scale: f32, phase: GesturePhase)
+    /// A pan at (x, y), moved by (dx, dy) dp since it began.
+    Pan(x: f32, y: f32, dx: f32, dy: f32, phase: GesturePhase)
+    /// A finger resting at (x, y): the touch that follows clicks nothing.
+    LongPress(x: f32, y: f32)
 }
 
 extend Window {
@@ -107,6 +113,9 @@ extend Window {
             DragOver(x, y)     -> self.dragOver(x, y)
             DragLeave          -> self.dragOver(-1, -1)
             Drop(x, y, d)      -> self.drop(x, y, d)
+            Pinch(x, y, s, ph) -> self.pinch(Pinch(x, y, s, ph))
+            Pan(x, y, dx, dy, ph) -> self.pan(Pan(x, y, dx, dy, ph))
+            LongPress(x, y)    -> self.longPress(x, y)
             TextInput(text)    -> self.insertText(focusedEl, text)
             Compose(text)      -> self.compose(focusedEl, text)
             Resize(w, h)       -> {
