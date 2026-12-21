@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Training memory (bench/ai/memory): two pre-norm transformer blocks of
+// width 512 with 8 causal heads over [B, L, 512] (B = 8, L = 256), one AdamW
+// step at a time, as block.py. Prints the median step.
+
+import tensor.{Tensor, randn}
+import ml.{Layer, Sequential, Linear, GELU, Residual, LayerNorm, MultiHeadAttention, Adam}
+import os
+import time.{Instant}
+
+const D = 512
+
+fun block(seed: Int): List<any Layer> = [
+    Residual(Sequential([LayerNorm(D), MultiHeadAttention(D, 8, seed = seed)])),
+    Residual(Sequential([LayerNorm(D), Linear(D, 4 * D, seed = seed + 1), GELU(exact = true), Linear(4 * D, D, seed = seed + 2)])),
+]
+
+fun main() {
+    let b = (os.env("B") ?? "8").toInt() ?? 8
+    let l = (os.env("L") ?? "256").toInt() ?? 256
+    var layers: List<any Layer> = []
+    layers.addAll(block(10))
+    layers.addAll(block(20))
+    let model = Sequential(layers)
+    let parameters = model.parameters()
+    let optimizer = Adam(parameters, rate = f32(0.001), weightDecay = f32(0.01))
+    let x: Tensor<f32> = randn([b, l, D], seed = 1)
+    var times: List<f64> = []
+    for _ in 0..<4 {
+        let started = Instant.now()
+        let y = model.forward(x)
+        model.backwardParameters(y * (f32(2) / f32(y.count)))
+        optimizer.step()
+        times.add(started.elapsed().toSeconds() * 1000.0)
+    }
+    let s = times.drop(1).sortedBy { it }
+    print("step_ms ${s[1]}")
+}
