@@ -695,6 +695,7 @@ Customer: id name
         target.addStaticMethod(quote { pub fun tableName(): String = $table })
     }
 }</code></pre></div>
+<p>A wrapping annotation written on a class wraps each of its <code>pub</code> methods, the way an aspect does, but visible on the class: <code>@Timed(only = ["find*"]) class OrderService(...)</code>. <code>except</code> leaves methods out, <code>@Unwrapped(Timed)</code> opts one method out, and <code>dovy explain wrappers file.dovy</code> lists every wrapper around every function (<a href="../spec/13-annotations-and-comptime.html#aspects-wrapping-a-whole-type-and-composed-annotations">spec 13.6</a>).</p>
 <h2 id="memory">Memory</h2>
 <p>There is no garbage collector to pause the program, and no borrow checker. Values are reference counted, the compiler removes most of the counting, and a cycle collector reclaims cycles. <code>weak var</code> breaks a cycle by design. The <a href="02-memory-model.html">memory model</a> explains the details.</p>
 <aside class="licence" aria-label="Licence">

@@ -416,7 +416,7 @@ class OrderService(...) { ... }</code></pre></div>
 </table></div>
 </details>
 <details class="deep status"><summary>Implementation status</summary>
-<p><strong>Status:</strong> wrapping one function is done (above). Wrapping from a type, <code>only</code>, <code>except</code> and <code>@Unwrapped</code>, composed annotations, <code>call.receiver</code> and <code>call.proceedWith</code>, the wrapper list in the editor and <code>dovy explain wrappers</code>, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.</p>
+<p><strong>Status:</strong> wrapping one function is done (above), and in both compilers so are wrapping the methods of a class or value from the type, with <code>members</code>, <code>only</code>, <code>except</code>, <code>@Unwrapped</code> and the method's own use taking precedence, and <code>dovy explain wrappers &lt;file&gt;</code>. Wrapping from objects and <code>extend</code> blocks, composed annotations, <code>call.receiver</code>, <code>call.proceedWith</code> and <code>target.declaringType</code>, the wrapper list in the editor, and the forms listed under *Not yet* above are planned: roadmap Phase 7, *Aspects*.</p>
 </details>
 <h2 id="137-derive">13.7 <code>@Derive</code></h2>
 <p><code>@Derive(Json)</code> asks the package that declares <code>Json</code> to implement it for the type. That package provides the implementation once, generically, using compile-time reflection as in 13.5. Derivable traits in the standard library: <code>Eq</code>, <code>Hash</code>, <code>Ord</code>, <code>Show</code>, <code>Default</code>, <code>Json</code>, <code>Binary</code>, <code>Row</code> (database row mapping), <code>Args</code> (command-line parsing) and <code>Reflect</code> (runtime reflection, 13.5).</p>
