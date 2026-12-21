@@ -1367,7 +1367,7 @@ shared class OrderApi(orders: OrderRepo) {
     @Public                             // the one route that opts out, visibly
     fun stats(): Stats { ... }
 }</code></pre></div>
-<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>example.dovy</em></div><pre><code class="dovy"># config/security.toml
+<div class="code-card"><div class="code-head"><span></span><span></span><span></span><em>dovy.toml</em></div><pre><code class="sh"># config/security.toml
 [security]
 authentication = ["session", "bearer"]
 admin_role = "admin"                    # passes every role check
@@ -1391,16 +1391,22 @@ idle = "30min"</code></pre></div>
 <tr><td>Mutual TLS</td><td><code>"mtls"</code></td><td>The client certificate's subject or SAN as the principal, for services calling services</td></tr>
 <tr><td>HTTP Basic</td><td><code>"basic"</code></td><td>For tools and tests; refused over plain HTTP outside the <code>dev</code> profile</td></tr>
 </table></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>The principal is a context value</strong> (11.9). Authentication binds it for the request, so <code>Principal.current()</code> works in any function the handler calls, in the tasks it starts, and in remote tasks, which carry it to their node signed. A handler may also take <code>by: Principal</code> (never null under <code>@Auth</code>) or <code>by: Principal?</code>.</li>
 <li><strong>Your own users.</strong> A <code>@Component</code> that implements <code>UserStore</code> (<code>find(login)</code>, <code>roles(user)</code>) plugs a user table into form login; <code>security.passwords</code> hashes with Argon2id by default (bcrypt and scrypt read for migration, and rehashed on the next sign-in) and checks against a list of breached passwords when the configuration asks.</li>
+</ul>
+<ul>
 <li><strong>Login defences are on by default:</strong> attempts limited per account and per address, a constant-time answer whether or not the account exists, sessions ended on password change, and <code>security.events</code> (signed in, failed, locked, token refused) for auditing and metrics.</li>
 <li><strong>Outgoing calls.</strong> A typed client (24.5) marked <code>@Auth(clientCredentials = "billing")</code> gets and refreshes its own token; <code>@Auth(relay = true)</code> forwards the caller's.</li>
 </ul>
+</details>
 <h3 id="what-they-may-do">What they may do</h3>
 <ul>
 <li><strong><code>@Auth</code>, <code>@Auth(role = ...)</code>, <code>@Auth(scope = ...)</code>, <code>@Public</code></strong> go on a controller, a route, a <code>@Component</code> method or a whole component, as wrapping annotations (13.6). They are not limited to HTTP: a service method, a scheduled job and a repository method are checked the same way, against the principal in context.</li>
 <li><strong>Fail closed.</strong> In a program that imports <code>security</code>, a route with none of these, directly or from its class, is a compile error that names it, so a new endpoint cannot be public by accident. <code>@Public</code> is the explicit opt-out, and <code>dovy explain security</code> lists every route with its rule.</li>
+</ul>
+<ul>
 <li><strong>Rules are code, not strings.</strong> <code>@Allow(rule)</code> takes a function or a short expression checked by the compiler against the method's parameters and the principal: <code>@Allow(owner = "order.customerId")</code> compares a field of the value the method returns or receives with <code>principal.id</code>; <code>@Allow(::canRefund)</code> calls <code>fun canRefund(p: Principal, id: Int): Bool</code>. A misspelt field or parameter does not compile, where <code>@PreAuthorize("#order.custId == ...")</code> fails at run time.</li>
 <li><strong>Object-level checks in repositories.</strong> <code>@Owned(by = "customerId")</code> on a table type makes every repository query of that type filter by the principal (as <code>@TenantId</code> does for tenants, 24.6), unless the call is inside <code>security.asSystem { ... }</code>, which is logged.</li>
 <li><strong>Roles and permissions.</strong> Roles may imply others (<code>[security.roles] admin = ["support", "billing"]</code>); <code>@Auth(permission = "orders:refund")</code> reads permissions mapped from roles or token scopes.</li>
@@ -1432,7 +1438,9 @@ idle = "30min"</code></pre></div>
 <tr><td>Spring Session</td><td><code>[security.session] store</code></td></tr>
 <tr><td><code>@WithMockUser</code></td><td><code>asUser(...)</code></td></tr>
 </table></div>
+<details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> designed on 21 December 2026 (roadmap 7.5). What exists: <code>crypto</code> with bcrypt and the signatures JWT needs, <code>@Auth</code> on controllers as a middleware row of 24.5, and context values. Not yet: the <code>security</code> package itself.</p>
+</details>
 <aside class="licence" aria-label="Licence">
   <p><strong>Licence.</strong> © 2026 Nassim MOUALEK. This page and its code examples are licensed under <a rel="license" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">Creative Commons Attribution-NonCommercial-ShareAlike 4.0</a> (CC BY-NC-SA 4.0), like the rest of the documentation; see <a href="https://github.com/nassimus26/dovy/blob/main/LICENSE-DOCS">LICENSE-DOCS</a>. Commercial use of these texts, such as a paid book or course, needs a <a href="https://github.com/nassimus26/dovy/blob/main/COMMERCIAL-LICENSE.md">commercial licence</a> (12% royalty). The compiler and tools are MIT or Apache 2.0, and programs you write in Dovy are yours.</p>
 </aside>

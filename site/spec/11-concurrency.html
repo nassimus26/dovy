@@ -573,6 +573,7 @@ tenant.get() ?? fallback
 locale.get()                   // Locale: a key with a default is never empty
 
 with(locale to Locale.French) { render(page) }   // rebinding for an inner block</code></pre></div>
+<details class="deep"><summary>More details</summary>
 <ul>
 <li><strong>Values are shared, so they must be safe to share:</strong> <code>T</code> is a value type or <code>shared</code> (11.1). A <code>ContextKey&lt;MutableList&lt;String&gt;&gt;</code> does not compile; a counter that tasks update together is an <code>Atomic</code> or a <code>shared class</code>, bound like any value.</li>
 <li><strong><code>@Requires(key)</code> on a function</strong> states that it must run where the key is bound. The compiler checks every call: from a function with the same <code>@Requires</code>, inside <code>with(key to ...)</code>, or it reports the call. <code>@Requires(Principal.key)</code> is how a component says it only runs for a signed-in caller (24.12). Unchecked callers (function values, <code>any Trait</code>) are checked at run time instead.</li>
@@ -589,6 +590,7 @@ with(locale to Locale.French) { render(page) }   // rebinding for an inner block
 <tr><td><code>isBound()</code>, <code>orElse(x)</code>, <code>get()</code> throwing</td><td><code>isBound()</code>, <code>get() ?? x</code>, <code>require()</code></td></tr>
 <tr><td><code>StructuredTaskScope</code> inheritance</td><td>Every task started in the block (11.3)</td></tr>
 </table></div>
+</details>
 <details class="deep status"><summary>Implementation status</summary>
 <p><strong>Status:</strong> <code>ContextKey&lt;T&gt;</code> is in the prelude with <code>with</code> and <code>get</code> (<code>run/scopes.dovy</code>). Each fiber holds a chain of frames, and a new fiber starts with its creator's, so a value reaches every task started inside <code>with</code>, however long it runs; a key forgets a value when the last fiber holding its frame lets it go. The <code>log</code> package's <code>withFields</code> and the <code>trace</code> package's current span are context values. <code>timeout</code> sets a <code>Deadline</code> in the context, the earlier of its own and the outer one, which <code>Deadline.current()</code> reads and remote tasks take to their node (<a href="29-distributed-execution.html#294-remote-tasks">29.4</a>); keys made with <code>cluster.travelling</code> go with them too. Not yet (designed 21 December 2026, roadmap "Context values in full"): binding several keys at once, keys with a default, <code>isBound</code> and <code>require</code>, the check that <code>T</code> is shareable, <code>@Requires(key)</code>, the per-key read cache, <code>ContextKey.clearing</code>, <code>testContext</code>, and transactions carried this way.</p>
 </details>

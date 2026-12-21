@@ -536,6 +536,7 @@ pub fun openWindow(
             Ok(way) -> {
                 app.wl = way
                 ui.fileDialogs = PortalDialogs(app)
+                ui.clipboard = WlClipboard(way)
                 ui.settle()
                 app.present(true)
                 app.a11y = accessibility(app)
