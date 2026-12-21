@@ -18,4 +18,7 @@ ui = { path = "../core" }
 user32 = { system = "user32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
 gdi32 = { system = "gdi32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
 imm32 = { system = "imm32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+shell32 = { system = "shell32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+comdlg32 = { system = "comdlg32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
+ole32 = { system = "ole32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }
 advapi32 = { system = "advapi32", targets = ["windows-x64", "windows-arm64", "windows-x64-gnu"] }

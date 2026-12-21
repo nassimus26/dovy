@@ -475,13 +475,16 @@ internal class Wayland(internal var app: AppWindow) {
                 ui.send(InputEvent.PointerMove(pointerX, pointerY))
             }
             3    -> {
-                // BTN_LEFT is 0x110.
+                // BTN_LEFT is 0x110, BTN_RIGHT 0x111.
                 if argU32(args, 2) == 0x110 {
                     if argU32(args, 3) == 1 {
                         ui.send(InputEvent.PointerDown(pointerX, pointerY))
                     } else {
                         ui.send(InputEvent.PointerUp(pointerX, pointerY))
                     }
+                } else if argU32(args, 2) == 0x111 and argU32(args, 3) == 0 {
+                    // BTN_RIGHT let go: the context menu there (30.9).
+                    ui.send(InputEvent.ContextMenu(pointerX, pointerY))
                 }
             }
             4    -> {

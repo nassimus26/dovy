@@ -276,3 +276,9 @@ internal fun dbusArgs(msg: Ptr<u8>): List<String> {
     }
     return out
 }
+
+@Foreign
+internal unsafe fun dbus_bus_add_match(conn: Ptr<u8>?, rule: c.Str, err: Ptr<u8>?)
+
+internal const DBUS_SIGNAL: Int = 4
+internal const T_BYTE: c.Int = 121

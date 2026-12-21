@@ -3230,29 +3230,26 @@ fn dovyc_serves_a_debug_session_as_dovy_does() {
         "the stack and the values at the breakpoint"
     );
 
-    // Parked fibers are threads, each with its Dovy stack (20.3).
+    // Parked fibers are threads, each with its Dovy stack (20.3): a
+    // `fiber N` thread, or the carrier's own thread when the carrier,
+    // with nothing else to run, waits on the parked fiber's stack.
     let fibers = |who: &str| -> Vec<Vec<String>> {
         let (mut s, _) = stopped(who, "fibers.dovy", 6).unwrap();
         let threads = s.request("threads", json!({}));
-        let ids: Vec<Value> = threads["threads"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with("fiber ")))
-            .map(|t| t["id"].clone())
-            .collect();
+        let ids: Vec<Value> = threads["threads"].as_array().unwrap().iter().map(|t| t["id"].clone()).collect();
         let mut out = Vec::new();
         for id in ids {
             let stack = s.request("stackTrace", json!({ "threadId": id }));
-            out.push(
-                stack["stackFrames"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .filter(|f| f["name"] == "waitFor")
-                    .map(|f| format!("waitFor {}", f["line"]))
-                    .collect(),
-            );
+            let waits: Vec<String> = stack["stackFrames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["name"] == "waitFor")
+                .map(|f| format!("waitFor {}", f["line"]))
+                .collect();
+            if !waits.is_empty() {
+                out.push(waits);
+            }
         }
         assert_eq!(s.end(), Some(0), "{who}");
         out

@@ -233,7 +233,8 @@ fn stops_on_a_line_and_shows_dovy_values() {
 }
 
 /// Fibers parked in a channel show as threads, each with its Dovy stack
-/// (chapter 20.3), beside the carriers lldb lists.
+/// (chapter 20.3): a `fiber N` thread, or the carrier's own thread when the
+/// carrier, with nothing else to run, waits on the parked fiber's stack.
 #[test]
 #[cfg_attr(windows, ignore = "the session is driven through lldb-dap, which reads DWARF; Windows builds write PDB")]
 fn parked_fibers_show_as_threads() {
@@ -255,21 +256,16 @@ fn parked_fibers_show_as_threads() {
     s.request("configurationDone", json!({}));
     s.wait("stopped", |m| m["event"] == "stopped");
     let threads = s.request("threads", json!({}));
-    let fibers: Vec<&Value> = threads["threads"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|t| t["name"].as_str().is_some_and(|n| n.starts_with("fiber ")))
-        .collect();
-    assert_eq!(fibers.len(), 2, "{threads}");
-    for fiber in fibers {
-        let stack = s.request("stackTrace", json!({ "threadId": fiber["id"] }));
-        let names: Vec<&str> =
-            stack["stackFrames"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
-        assert!(names.contains(&"waitFor"), "{stack}");
-        let wait = stack["stackFrames"].as_array().unwrap().iter().find(|f| f["name"] == "waitFor").unwrap();
+    let mut waiting = 0;
+    for thread in threads["threads"].as_array().unwrap() {
+        let stack = s.request("stackTrace", json!({ "threadId": thread["id"] }));
+        let Some(wait) = stack["stackFrames"].as_array().unwrap().iter().find(|f| f["name"] == "waitFor") else {
+            continue;
+        };
         assert_eq!(wait["line"], 2, "{stack}");
+        waiting += 1;
     }
+    assert_eq!(waiting, 2, "{threads}");
     s.send("disconnect", json!({ "terminateDebuggee": true }));
     drop(s);
     drop(child);

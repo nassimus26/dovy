@@ -1,0 +1,102 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Context menus (30.9): a menu over a part of the window, opened where the
+// person asked for it. The shells turn a secondary click into
+// `InputEvent.ContextMenu`; the Menu key and Shift+F10 open it from the
+// keyboard under the focused element. Its items are the `MenuItem`s of a
+// `MenuButton`, in the same popup.
+
+/// A context menu over `content`: a secondary click on it, or the Menu key
+/// or Shift+F10 while the focus is inside it, opens `menu` (`MenuItem`s and
+/// `MenuDivider`s) at the pointer, or under the focused element. An item
+/// runs and closes the menu; Escape or a click outside closes it, and the
+/// focus goes back where it was.
+@Component
+pub fun ContextMenu(
+    menu: () -> Unit,
+    modifier: Modifier = Modifier.NONE,
+    @CallSite site: Int = 0,
+    content: () -> Unit,
+) {
+    let w = win()
+    let e = w.emit(K_COLUMN, modifier + Modifier.component("ContextMenu"), site)
+    let p = w.lines.find(w.arena.props[Int(e)])
+    if p == null {
+        w.arena.props[Int(e)] = w.lines.put(LineProps(0, Align.Start, 0))
+    }
+    w.open(e)
+    content()
+    if w.contextState.value == e {
+        popup({ w.closeContextMenu() }, site, at = w.contextAt, returnTo = w.contextReturn) {
+            let before = w.menuClosers.count
+            w.menuClosers.add({ w.closeContextMenu() })
+            menu()
+            while w.menuClosers.count > before {
+                w.menuClosers.removeLast()
+            }
+        }
+    }
+    w.close(e)
+}
+
+extend Window {
+    // The `ContextMenu` at or around `e`, or 0.
+    internal fun contextMenuOf(e: u32): u32 {
+        var c = e
+        while c != 0 {
+            let m = modsOf(c)
+            if m != null and m.component == "ContextMenu" and arena.kind[Int(c)] == K_COLUMN {
+                return c
+            }
+            c = arena.parent[Int(c)]
+        }
+        return 0
+    }
+
+    // Opens the context menu around `e` at (x, y) and focuses its first
+    // item; false when `e` is in none.
+    internal fun openContextMenu(e: u32, x: f32, y: f32): Bool {
+        let holder = contextMenuOf(e)
+        if holder == 0 {
+            dismissPopups()
+            return false
+        }
+        dismissPopups()
+        contextReturn = focusedEl
+        contextAt = (x, y)
+        contextState.value = holder
+        settle()
+        let pop = findIn(holder, Finder([Cond.Kind(K_POPUP)]))
+        if pop.isEmpty {
+            return true
+        }
+        let items = findIn(pop[pop.count - 1], Finder([Cond.RoleIs(Role.MenuItem)])).filter { isEnabled(it) }
+        if not items.isEmpty {
+            focusElement(items[0], true)
+        }
+        return true
+    }
+
+    // Closes the context menu, the focus back where it was.
+    internal fun closeContextMenu() {
+        let back = contextReturn
+        contextReturn = 0
+        contextState.value = 0
+        if back != 0 and arena.kind[Int(back)] != 0 {
+            focusElement(back, keyboardModality)
+        }
+    }
+
+    // The Menu key and Shift+F10: the context menu of the focused element,
+    // under it.
+    internal fun contextKey(s: Shortcut): Bool {
+        let asked = (s.key == Key.ContextMenu and not s.mods.primary and not s.mods.alt)
+            or (s.key == Key.F10 and s.mods.shift and not s.mods.primary and not s.mods.alt)
+        if not asked or focusedEl == 0 {
+            return false
+        }
+        let b = boundsOf(focusedEl)
+        return self.openContextMenu(focusedEl, b.x, b.y + b.h)
+    }
+}

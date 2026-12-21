@@ -1519,9 +1519,38 @@ that compares their dumps.
    once) to raise the rate, gdb `-batch` loops, and a temporary pool
    marker (write 0xDEADF00D at free, check at free and in the
    collector's `children`) that named the freed block.
-   Next in the peer's order: the main-branch failures (selfhost_lower
-   Badge.fromHandle, DAP fiber count; rtparts regenerated), then the
-   shells' menus, drag and drop, file dialogs, Windows UI Automation,
+   21 Dec: the main-branch failures fixed. selfhost_lower
+   Badge.fromHandle: a view handle type's members now take the place of
+   the @View function's name in both compilers (Rust `view_ats` beside
+   builders/soas in collect.rs; dovyc `viewAts`/`viewEnds` read by
+   `askedAt` in collected.dovy). DAP fiber count: not a compiler
+   difference: a carrier with nothing else to run waits (cond_wait in
+   `park_locked`) on the parked fiber's own stack, so that fiber has
+   `off_cpu = false` and lldb shows it as the carrier's thread, not
+   `fiber N`; selfhost_unit and debugger.rs now count `waitFor` frames on
+   every thread. Shells (5.5 desktop row 30% -> 42%): `ContextMenu`
+   (ui/core contextmenu.dovy; `InputEvent.ContextMenu`, Key.ContextMenu,
+   F6-F12, Shift+F10), drops (`Modifier.onDrop`, `Dropped`,
+   `InputEvent.DragOver/DragLeave/Drop`, `Window.takesDropAt`;
+   dragdrop.dovy), file dialogs (`Window.fileDialogs: any FileDialogs`,
+   `chooseFile/Files/Folder/SaveFile`, `FileChoice`,
+   `ScriptedFileDialogs`; files.dovy). X11: button 3, XDND 5 in
+   shell-linux/src/dnd.dovy (non-blocking; `DragSource` in driver.dovy
+   plays a file manager from a second connection), portal FileChooser in
+   shell-linux/src/files.dovy (test: dbus-daemon + python3.12 Gio fake
+   portal; plain python3 here has no working gi). Wayland: BTN_RIGHT
+   only; wl_data_device drops not yet. Windows: WM_RBUTTONUP, VK_APPS,
+   WM_DROPFILES (shell32), GetOpenFileNameW/GetSaveFileNameW (comdlg32),
+   SHBrowseForFolderW (+ole32 CoTaskMemFree); `Driver.rightClick`,
+   `Driver.dropFiles` (posts a DROPFILES block); a new test builds with
+   `DOVY_RUNTIME_TARGETS=x86_64-pc-windows-gnu CARGO_TARGET_DIR=/tmp/tx`
+   and `dovy test --target windows-x64-gnu --no-run`, but Wine still
+   aborts on any exe here. Gotchas: `@Foreign("Sym")` aliases of a
+   symbol already declared fail codegen (DuplicateDefinition); members
+   in `extend Window` are not visible from other packages, so shell-facing
+   API goes in window.dovy. Web: `contextmenu`, drag events (file names
+   only), F-keys; the Chromium test right-clicks and finds the menu.
+   Next in the peer's order: Windows UI Automation, Wayland drops,
    Arabic marks and RTL caret, live reload and IDE previews.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one

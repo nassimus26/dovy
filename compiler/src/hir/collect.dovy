@@ -240,6 +240,10 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
     // (30.2): by package and name until the function is declared, then by
     // the function, which holds the name in value positions.
     internal var viewTypes: Map<String, Int> = [:]
+    // Where the `@View` function that asked for a handle type writes its
+    // name, start and end, by the handle type.
+    internal var viewAts: Map<Int, Int> = [:]
+    internal var viewEnds: Map<Int, Int> = [:]
     internal var funcViews: Map<Int, Int> = [:]
     // The types declared `pub(read)`.
     internal var readOnly: List<Int> = []
@@ -1092,6 +1096,8 @@ internal class Collector(internal files: List<Tree>, internal layout: Layout) {
                 // The name the code of an `expose { }` block makes the handle by.
                 names.items["__dovy_view_$name"] = Item(ADT, id)
                 viewTypes["${pkgs.pkgOf(file)} $name"] = id
+                viewAts[id] = tree.starts[at]
+                viewEnds[id] = tree.ends[at]
                 program.generated.add(written)
                 return
             }
