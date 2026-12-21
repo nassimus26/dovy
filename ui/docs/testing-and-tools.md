@@ -72,7 +72,7 @@ What Dovy-UI takes from Flutter's test APIs (`WidgetTester`, finders, matchers, 
 
 ## Previews
 
-A function marked `@Preview` shows a component at a size, in a theme, under touch, at a text size or right to left: `@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)`. `dovy test --previews DIR` draws every preview of the project as a PNG file in `DIR`, with the reference rasterizer, and runs no other test. In VS Code, the command **Dovy: Show UI Previews** shows them side by side beside the editor and draws them again each time a Dovy file of the project is saved; the IntelliJ plugin comes next.
+A function marked `@Preview` shows a component at a size, in a theme, under touch, at a text size or right to left: `@Preview(name = "board-phone-dark", width = 390, height = 760, dark = true, touch = true)`. `dovy test --previews DIR` draws every preview of the project as a PNG file in `DIR`, with the reference rasterizer, and runs no other test. In VS Code, the command **Dovy: Show UI Previews** shows them side by side beside the editor and draws them again each time a Dovy file of the project is saved. In IntelliJ IDEA and Android Studio, **Tools > Show UI Previews** shows them in the Dovy Previews tool window, drawn again on save too.
 
 ## Inspector
 
