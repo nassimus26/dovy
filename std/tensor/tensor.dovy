@@ -1489,15 +1489,18 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         // block of `k`: with no bias to start from, `c` is not filled
         // first.
         let fresh = bias == null and not dotted and packs(m, k, n)
+        // With a bias, the tiles start each row's sums from it: `c` is
+        // not filled with copies of it first.
+        let biased = bias != null and not dotted and packs(m, k, n)
         let row = if bias != null { bias.contiguous() } else { null }
-        var c = if fresh { unset(kind.zero, stacks * m * n) } else { startProduct(kind.zero, stacks * m, n, row?.data, row?.start ?? 0, bytesOf(kind.name)) }
+        var c = if fresh or biased { unset(kind.zero, stacks * m * n) } else { startProduct(kind.zero, stacks * m, n, row?.data, row?.start ?? 0, bytesOf(kind.name)) }
         if dotted or packs(m, k, n) {
             // The tiles read each operand through its steps, so views
             // (transposes, heads split out of features) are not copied.
             // Many small products (attention's, one per example and head)
             // are shared out by whole products: each too small to share
             // out by rows.
-            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, dotted, not fresh, kind.zero, bytesOf(kind.name))
+            stacksShared(a.data, a.start, a.steps, b.data, b.start, b.steps, batch, stacks, &c, m, k, n, dotted, not fresh and not biased, if biased { row?.data } else { null }, row?.start ?? 0, kind.zero, bytesOf(kind.name))
             return Tensor(c, shape, rowMajor(shape), 0, kind)
         }
         let ac = a.contiguous()
@@ -3873,7 +3876,7 @@ fun gemmStrided<T: Add + Sub + Mul + Div>(
     let workers = Int(unsafe { dovy_rt_worker_count() })
     unsafe {
         let base = __bufferHold(c) ?? fail("an empty product has no parts")
-        gemmAt(a, ao, b, bo, strides, base.offset(co * size), n, m, k, n, true, zero, size, workers)
+        gemmAt(a, ao, b, bo, strides, base.offset(co * size), n, m, k, n, true, null, zero, size, workers)
         __bufferRelease(base)
     }
 }
@@ -3930,6 +3933,7 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
     k: Int,
     n: Int,
     load: Bool,
+    row: Ptr<u8>?,
     zero: T,
     size: Int,
     parts: Int,
@@ -3941,25 +3945,25 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
         if WIDE {
             if size == 4 {
                 if n <= 16 {
-                    gemmBlocks<T, 16, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                    gemmBlocks<T, 16, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
                 } else {
-                    gemmBlocks<T, 32, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                    gemmBlocks<T, 32, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
                 }
             } else if n <= 8 {
-                gemmBlocks<T, 8, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 8, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
             } else {
-                gemmBlocks<T, 16, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 16, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
             }
         } else if size == 4 {
             if n <= 8 {
-                gemmBlocks<T, 8, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 8, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
             } else {
-                gemmBlocks<T, 16, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+                gemmBlocks<T, 16, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
             }
         } else if n <= 4 {
-            gemmBlocks<T, 4, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+            gemmBlocks<T, 4, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
         } else {
-            gemmBlocks<T, 8, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, zero, size, parts)
+            gemmBlocks<T, 8, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
         }
     }
 }
@@ -3984,6 +3988,7 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     k: Int,
     n: Int,
     load: Bool,
+    row: Ptr<u8>?,
     zero: T,
     size: Int,
     parts: Int,
@@ -4041,6 +4046,8 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         setPtr(plan, 20, base.offset(packBytes))
         setSlot(plan, 21, each)
         setSlot(plan, 22, panels)
+        setSlot(plan, 27, if row != null { 1 } else { 0 })
+        setPtr(plan, 26, row ?? plan)
         if byRows and not direct {
             // `b` packed once, by as many parts as share the product
             // when it is large.
@@ -4094,8 +4101,9 @@ const PART_STACKS = 3
 // space and its bytes per part, 22 the panels of `b`, 23-25 for batches:
 // the address of each product's offsets in `a` and `b` and whether its
 // `b` is read where it is, the products, and the bytes between products
-// in `c`.
-const PLAN_SLOTS = 26
+// in `c`, 26-27 the address of the row the sums of each row of `c` start
+// from (a bias) and whether there is one.
+const PLAN_SLOTS = 28
 
 // The products whose parts run on the parallel loop, by element type
 // and tile: 1 to 8, the kernels `gemmPart` knows; 0 for others.
@@ -4195,22 +4203,24 @@ unsafe fun gemmPartOf<T: Add + Sub + Mul + Div, N: Int, R: Int>(p: Ptr<u8>, i: I
         let per = slot(p, 19)
         let scratch = slotPtr(p, 20).offset(i * slot(p, 21))
         let panels = slot(p, 22)
+        let row = slotPtr(p, 26)
+        let rowed = slot(p, 27) != 0
         let from = i * per
         if op == PART_PACK {
             let j1 = if from + per < panels { from + per } else { panels }
             packPanels<T, N>(bs, bo, bRow, bColumn, k, n, 0, panels, from, j1, bp, zero, size)
         } else if op == PART_ROWS {
             let i1 = if from + per < m { from + per } else { m }
-            blocks<T, N, R>(a, ao, ars, acs, bp, if direct { bRow } else { nr }, not direct, 0, from, i1, 0, panels, c, ldc, n, k, load, fetch, zero, size, scratch)
+            blocks<T, N, R>(a, ao, ars, acs, bp, if direct { bRow } else { nr }, not direct, 0, from, i1, 0, panels, c, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
         } else if op == PART_COLUMNS {
             let j1 = if from + per < panels { from + per } else { panels }
             if direct {
-                blocks<T, N, R>(a, ao, ars, acs, bp, bRow, false, 0, 0, m, from, j1, c, ldc, n, k, load, fetch, zero, size, scratch)
+                blocks<T, N, R>(a, ao, ars, acs, bp, bRow, false, 0, 0, m, from, j1, c, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
             } else {
                 // Its own panels, where they would be among all of them.
                 let own = bp.offset(k * from * nr * size)
                 packPanels<T, N>(bs, bo, bRow, bColumn, k, n, from, j1, from, j1, own, zero, size)
-                blocks<T, N, R>(a, ao, ars, acs, own, nr, true, from, 0, m, from, j1, c, ldc, n, k, load, fetch, zero, size, scratch)
+                blocks<T, N, R>(a, ao, ars, acs, own, nr, true, from, 0, m, from, j1, c, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
             }
         } else {
             // Whole products of a batch, each with the panels of its `b`
@@ -4226,10 +4236,10 @@ unsafe fun gemmPartOf<T: Add + Sub + Mul + Div, N: Int, R: Int>(p: Ptr<u8>, i: I
                 let sdirect = table.offset(st * 24 + 16).cast<i64>().read() != 0
                 let cs = c.offset(st * step)
                 if sdirect {
-                    blocks<T, N, R>(a, sao, ars, acs, bs.offset(sbo * size), bRow, false, 0, 0, m, 0, panels, cs, ldc, n, k, load, fetch, zero, size, scratch)
+                    blocks<T, N, R>(a, sao, ars, acs, bs.offset(sbo * size), bRow, false, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
                 } else {
                     packPanels<T, N>(bs, sbo, bRow, bColumn, k, n, 0, panels, 0, panels, packAt, zero, size)
-                    blocks<T, N, R>(a, sao, ars, acs, packAt, nr, true, 0, 0, m, 0, panels, cs, ldc, n, k, load, fetch, zero, size, scratch)
+                    blocks<T, N, R>(a, sao, ars, acs, packAt, nr, true, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
                 }
             }
         }
@@ -4251,6 +4261,7 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     k: Int,
     n: Int,
     load: Bool,
+    row: Ptr<u8>?,
     zero: T,
     size: Int,
     per: Int,
@@ -4308,6 +4319,8 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         setPtr(plan, 23, table)
         setSlot(plan, 24, stacks)
         setSlot(plan, 25, m * n * size)
+        setSlot(plan, 27, if row != null { 1 } else { 0 })
+        setPtr(plan, 26, row ?? plan)
         runParts<T, N, R>(plan, count, kind, zero, size)
         free(plan)
         __bufferRelease(held)
@@ -4330,6 +4343,7 @@ unsafe fun stacksAt<T: Add + Sub + Mul + Div>(
     k: Int,
     n: Int,
     load: Bool,
+    row: Ptr<u8>?,
     zero: T,
     size: Int,
     per: Int,
@@ -4338,25 +4352,25 @@ unsafe fun stacksAt<T: Add + Sub + Mul + Div>(
         if WIDE {
             if size == 4 {
                 if n <= 16 {
-                    stackBlocks<T, 16, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
+                    stackBlocks<T, 16, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
                 } else {
-                    stackBlocks<T, 32, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
+                    stackBlocks<T, 32, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
                 }
             } else if n <= 8 {
-                stackBlocks<T, 8, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
+                stackBlocks<T, 8, 24>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
             } else {
-                stackBlocks<T, 16, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
+                stackBlocks<T, 16, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
             }
         } else if size == 4 {
             if n <= 8 {
-                stackBlocks<T, 8, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
+                stackBlocks<T, 8, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
             } else {
-                stackBlocks<T, 16, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
+                stackBlocks<T, 16, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
             }
         } else if n <= 4 {
-            stackBlocks<T, 4, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
+            stackBlocks<T, 4, 12>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
         } else {
-            stackBlocks<T, 8, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, zero, size, per)
+            stackBlocks<T, 8, 6>(a, aStarts, b, bStarts, s, c, m, k, n, load, row, zero, size, per)
         }
     }
 }
@@ -4537,6 +4551,8 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     n: Int,
     k: Int,
     load: Bool,
+    row: Ptr<u8>,
+    rowed: Bool,
     fetch: Bool,
     zero: T,
     size: Int,
@@ -4555,8 +4571,10 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         while pk < k {
             let kn = if k - pk < KC { k - pk } else { KC }
             // The first block of `k` starts from zero unless `c` holds
-            // values; the others from what the block before stored.
-            let ld = load or pk > 0
+            // values, or from `row` when `rowed`; the others from what
+            // the block before stored.
+            let ld = load or pk > 0 or rowed
+            let fromRow = rowed and not load and pk == 0
             // A tile's rows of `a` stay in the first cache while it goes
             // along the panels of a chunk, which stay in the second.
             let chunk = max(PANELS_L2 / (kn * nr * size), 1)
@@ -4581,20 +4599,22 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                         let po = b.offset((if packed { pk * w + (j - jb) * kn * nr } else { pk * brs + j * nr }) * size)
                         let at = c.offset((i * ldc + j * nr) * size)
                         let next = if j + 1 < je { at.offset(nr * size) } else { c.offset(((i + R) * ldc + jc * nr) * size) }
+                        let src = if fromRow { row.offset(j * nr * size) } else { at }
+                        let srcLd = if fromRow { 0 } else { rowBytes }
                         if cols == nr {
                             if packA {
-                                packedTile<T, N, R>(ap, rows, po, brs * size, kn, at, rowBytes, ld, next, fetch, zero, size)
+                                packedTile<T, N, R>(ap, rows, po, brs * size, kn, at, rowBytes, ld, src, srcLd, next, fetch, zero, size)
                             } else {
-                                tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, at, rowBytes, ld, next, fetch, zero, size)
+                                tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, at, rowBytes, ld, src, srcLd, next, fetch, zero, size)
                             }
                         } else {
                             if ld {
-                                copyTile(at, rowBytes, ep, nr * size, rows, cols, zero, size)
+                                copyTile(src, srcLd, ep, nr * size, rows, cols, zero, size)
                             }
                             if packA {
-                                packedTile<T, N, R>(ap, rows, po, brs * size, kn, ep, nr * size, ld, next, false, zero, size)
+                                packedTile<T, N, R>(ap, rows, po, brs * size, kn, ep, nr * size, ld, ep, nr * size, next, false, zero, size)
                             } else {
-                                tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, next, false, zero, size)
+                                tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, ep, nr * size, next, false, zero, size)
                             }
                             copyTile(ep, nr * size, at, rowBytes, rows, cols, zero, size)
                         }
@@ -4616,14 +4636,14 @@ fun edgeBytes(nr: Int, rows: Int, size: Int): Int = (rows * nr * size + 63) / 64
 fun blockScratch(nr: Int, rows: Int, size: Int, k: Int): Int = edgeBytes(nr, rows, size) + rows * (if k < KC { k } else { KC }) * size
 
 // `tileA` for the size of a `T`, known to it as a constant.
-unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows: Int, b: Ptr<u8>, brs: Int, kn: Int, c: Ptr<u8>, ldc: Int, load: Bool, next: Ptr<u8>, fetch: Bool, zero: T, size: Int) {
+unsafe fun packedTile<T: Add + Sub + Mul + Div, N: Int, R: Int>(a: Ptr<u8>, rows: Int, b: Ptr<u8>, brs: Int, kn: Int, c: Ptr<u8>, ldc: Int, load: Bool, src: Ptr<u8>, srcLd: Int, next: Ptr<u8>, fetch: Bool, zero: T, size: Int) {
     unsafe {
         if size == 4 {
-            tileA<T, N, R, 4>(a, rows, b, brs, kn, c, ldc, load, next, fetch, zero)
+            tileA<T, N, R, 4>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
         } else if size == 8 {
-            tileA<T, N, R, 8>(a, rows, b, brs, kn, c, ldc, load, next, fetch, zero)
+            tileA<T, N, R, 8>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
         } else {
-            tileA<T, N, R, 2>(a, rows, b, brs, kn, c, ldc, load, next, fetch, zero)
+            tileA<T, N, R, 2>(a, rows, b, brs, kn, c, ldc, load, src, srcLd, next, fetch, zero)
         }
     }
 }
@@ -4763,6 +4783,8 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     n: Int,
     dotted: Bool,
     load: Bool,
+    row: List<T>?,
+    rowFrom: Int,
     zero: T,
     size: Int,
 ) {
@@ -4804,6 +4826,12 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     // A buffer of its own, which the products write in place.
     c[0] = c[0]
     let base = unsafe { __bufferHold(c) } ?? fail("an empty product has no parts")
+    // The row each row of `c` starts from, `n` elements from `rowFrom`.
+    if row != null {
+        require(rowFrom >= 0 and rowFrom + n <= row.count, "a bias is short")
+    }
+    let held: Ptr<u8>? = if row != null { unsafe { __bufferHold(row) } ?? fail("an empty bias") } else { null }
+    let start = unsafe { held?.offset(rowFrom * size) }
     // Whole products as the parts of one parallel loop, unless there are
     // too few of them to go round and each is large enough to be shared
     // out by rows itself.
@@ -4812,7 +4840,7 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
     let fewest = if wanted < byPart { wanted } else { byPart }
     let shared = if stacks < fewest { stacks } else { fewest }
     if workers < 2 or shared < 2 or (each >= TASK_WORK and stacks < 2 * workers) {
-        unsafe { stackGemms(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, base, m, k, n, load, zero, size, workers) }
+        unsafe { stackGemms(a, aStart, aSteps, b, bStart, bSteps, batch, 0, stacks, base, m, k, n, load, start, zero, size, workers) }
     } else {
         let r = batch.count
         var aStarts: List<Int> = []
@@ -4823,7 +4851,10 @@ fun stacksShared<T: Add + Sub + Mul + Div>(
             bStarts.add(bo)
         }
         let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
-        unsafe { stacksAt(a, aStarts, b, bStarts, strides, base, m, k, n, load, zero, size, (stacks + shared - 1) / shared) }
+        unsafe { stacksAt(a, aStarts, b, bStarts, strides, base, m, k, n, load, start, zero, size, (stacks + shared - 1) / shared) }
+    }
+    if held != null {
+        unsafe { __bufferRelease(held) }
     }
     unsafe { __bufferRelease(base) }
 }
@@ -4890,6 +4921,7 @@ unsafe fun stackGemms<T: Add + Sub + Mul + Div>(
     k: Int,
     n: Int,
     load: Bool,
+    row: Ptr<u8>?,
     zero: T,
     size: Int,
     parts: Int,
@@ -4898,7 +4930,7 @@ unsafe fun stackGemms<T: Add + Sub + Mul + Div>(
     for s in from..<until {
         let (ao, bo) = stackStarts(s, batch, aStart, aSteps, bStart, bSteps)
         let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
-        unsafe { gemmAt(a, ao, b, bo, strides, c.offset(s * m * n * size), n, m, k, n, load, zero, size, parts) }
+        unsafe { gemmAt(a, ao, b, bo, strides, c.offset(s * m * n * size), n, m, k, n, load, row, zero, size, parts) }
     }
 }
 
@@ -4914,6 +4946,8 @@ unsafe fun tileA<T: Add + Sub + Mul + Div, N: Int, R: Int, S: Int>(
     c: Ptr<u8>,
     ldc: Int,
     load: Bool,
+    src: Ptr<u8>,
+    srcLd: Int,
     next: Ptr<u8>,
     fetch: Bool,
     zero: T,
@@ -5100,80 +5134,80 @@ unsafe fun tileA<T: Add + Sub + Mul + Div, N: Int, R: Int, S: Int>(
     var c23: Simd<T, N> = Simd.splat(zero)
     if load {
         unsafe {
-            c0 = Simd.loadPtr(c.cast<T>())
+            c0 = Simd.loadPtr(src.cast<T>())
             if rows > 1 {
-                c1 = Simd.loadPtr(c.offset(1 * ldc).cast<T>())
+                c1 = Simd.loadPtr(src.offset(1 * srcLd).cast<T>())
             }
             if rows > 2 {
-                c2 = Simd.loadPtr(c.offset(2 * ldc).cast<T>())
+                c2 = Simd.loadPtr(src.offset(2 * srcLd).cast<T>())
             }
             if rows > 3 {
-                c3 = Simd.loadPtr(c.offset(3 * ldc).cast<T>())
+                c3 = Simd.loadPtr(src.offset(3 * srcLd).cast<T>())
             }
             if rows > 4 {
-                c4 = Simd.loadPtr(c.offset(4 * ldc).cast<T>())
+                c4 = Simd.loadPtr(src.offset(4 * srcLd).cast<T>())
             }
             if rows > 5 {
-                c5 = Simd.loadPtr(c.offset(5 * ldc).cast<T>())
+                c5 = Simd.loadPtr(src.offset(5 * srcLd).cast<T>())
             }
             if R > 6 {
                 if rows > 6 {
-                    c6 = Simd.loadPtr(c.offset(6 * ldc).cast<T>())
+                    c6 = Simd.loadPtr(src.offset(6 * srcLd).cast<T>())
                 }
                 if rows > 7 {
-                    c7 = Simd.loadPtr(c.offset(7 * ldc).cast<T>())
+                    c7 = Simd.loadPtr(src.offset(7 * srcLd).cast<T>())
                 }
                 if rows > 8 {
-                    c8 = Simd.loadPtr(c.offset(8 * ldc).cast<T>())
+                    c8 = Simd.loadPtr(src.offset(8 * srcLd).cast<T>())
                 }
                 if rows > 9 {
-                    c9 = Simd.loadPtr(c.offset(9 * ldc).cast<T>())
+                    c9 = Simd.loadPtr(src.offset(9 * srcLd).cast<T>())
                 }
                 if rows > 10 {
-                    c10 = Simd.loadPtr(c.offset(10 * ldc).cast<T>())
+                    c10 = Simd.loadPtr(src.offset(10 * srcLd).cast<T>())
                 }
                 if rows > 11 {
-                    c11 = Simd.loadPtr(c.offset(11 * ldc).cast<T>())
+                    c11 = Simd.loadPtr(src.offset(11 * srcLd).cast<T>())
                 }
             }
             if R > 12 {
                 if rows > 12 {
-                    c12 = Simd.loadPtr(c.offset(12 * ldc).cast<T>())
+                    c12 = Simd.loadPtr(src.offset(12 * srcLd).cast<T>())
                 }
                 if rows > 13 {
-                    c13 = Simd.loadPtr(c.offset(13 * ldc).cast<T>())
+                    c13 = Simd.loadPtr(src.offset(13 * srcLd).cast<T>())
                 }
                 if rows > 14 {
-                    c14 = Simd.loadPtr(c.offset(14 * ldc).cast<T>())
+                    c14 = Simd.loadPtr(src.offset(14 * srcLd).cast<T>())
                 }
                 if rows > 15 {
-                    c15 = Simd.loadPtr(c.offset(15 * ldc).cast<T>())
+                    c15 = Simd.loadPtr(src.offset(15 * srcLd).cast<T>())
                 }
                 if rows > 16 {
-                    c16 = Simd.loadPtr(c.offset(16 * ldc).cast<T>())
+                    c16 = Simd.loadPtr(src.offset(16 * srcLd).cast<T>())
                 }
                 if rows > 17 {
-                    c17 = Simd.loadPtr(c.offset(17 * ldc).cast<T>())
+                    c17 = Simd.loadPtr(src.offset(17 * srcLd).cast<T>())
                 }
             }
             if R > 18 {
                 if rows > 18 {
-                    c18 = Simd.loadPtr(c.offset(18 * ldc).cast<T>())
+                    c18 = Simd.loadPtr(src.offset(18 * srcLd).cast<T>())
                 }
                 if rows > 19 {
-                    c19 = Simd.loadPtr(c.offset(19 * ldc).cast<T>())
+                    c19 = Simd.loadPtr(src.offset(19 * srcLd).cast<T>())
                 }
                 if rows > 20 {
-                    c20 = Simd.loadPtr(c.offset(20 * ldc).cast<T>())
+                    c20 = Simd.loadPtr(src.offset(20 * srcLd).cast<T>())
                 }
                 if rows > 21 {
-                    c21 = Simd.loadPtr(c.offset(21 * ldc).cast<T>())
+                    c21 = Simd.loadPtr(src.offset(21 * srcLd).cast<T>())
                 }
                 if rows > 22 {
-                    c22 = Simd.loadPtr(c.offset(22 * ldc).cast<T>())
+                    c22 = Simd.loadPtr(src.offset(22 * srcLd).cast<T>())
                 }
                 if rows > 23 {
-                    c23 = Simd.loadPtr(c.offset(23 * ldc).cast<T>())
+                    c23 = Simd.loadPtr(src.offset(23 * srcLd).cast<T>())
                 }
             }
         }
@@ -5357,8 +5391,9 @@ unsafe fun tileA<T: Add + Sub + Mul + Div, N: Int, R: Int, S: Int>(
 // over `kn` steps: element `(r, p)` of `a` is at `ao + r * ars + p * acs`
 // (a row-major `a` read where it is, `acs` 1, or a transposed one, `ars`
 // 1), and the `N` values of `b` for `p` at the address `b` plus `p * brs`
-// bytes. The tile starts from `c` when `load`, from zero otherwise; each
-// element adds its products in the order of `p`. `R` rows are summed,
+// bytes. The tile starts from the rows at `src`, `srcLd` bytes apart
+// (`c` itself, or a bias: one row, 0 apart), when `load`, from zero
+// otherwise; each element adds its products in the order of `p`. `R` rows are summed,
 // those past `rows` reading the last row again, their sums dropped. A
 // tile is 12 rows of two registers where the processor has 32 vector
 // registers, 6 where it has 16 (24 and 12 rows of one register for a
@@ -5375,6 +5410,8 @@ unsafe fun tile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     c: Ptr<u8>,
     ldc: Int,
     load: Bool,
+    src: Ptr<u8>,
+    srcLd: Int,
     next: Ptr<u8>,
     fetch: Bool,
     zero: T,
@@ -5588,80 +5625,80 @@ unsafe fun tile<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     var c23: Simd<T, N> = Simd.splat(zero)
     if load {
         unsafe {
-            c0 = Simd.loadPtr(c.cast<T>())
+            c0 = Simd.loadPtr(src.cast<T>())
             if rows > 1 {
-                c1 = Simd.loadPtr(c.offset(1 * ldc).cast<T>())
+                c1 = Simd.loadPtr(src.offset(1 * srcLd).cast<T>())
             }
             if rows > 2 {
-                c2 = Simd.loadPtr(c.offset(2 * ldc).cast<T>())
+                c2 = Simd.loadPtr(src.offset(2 * srcLd).cast<T>())
             }
             if rows > 3 {
-                c3 = Simd.loadPtr(c.offset(3 * ldc).cast<T>())
+                c3 = Simd.loadPtr(src.offset(3 * srcLd).cast<T>())
             }
             if rows > 4 {
-                c4 = Simd.loadPtr(c.offset(4 * ldc).cast<T>())
+                c4 = Simd.loadPtr(src.offset(4 * srcLd).cast<T>())
             }
             if rows > 5 {
-                c5 = Simd.loadPtr(c.offset(5 * ldc).cast<T>())
+                c5 = Simd.loadPtr(src.offset(5 * srcLd).cast<T>())
             }
             if R > 6 {
                 if rows > 6 {
-                    c6 = Simd.loadPtr(c.offset(6 * ldc).cast<T>())
+                    c6 = Simd.loadPtr(src.offset(6 * srcLd).cast<T>())
                 }
                 if rows > 7 {
-                    c7 = Simd.loadPtr(c.offset(7 * ldc).cast<T>())
+                    c7 = Simd.loadPtr(src.offset(7 * srcLd).cast<T>())
                 }
                 if rows > 8 {
-                    c8 = Simd.loadPtr(c.offset(8 * ldc).cast<T>())
+                    c8 = Simd.loadPtr(src.offset(8 * srcLd).cast<T>())
                 }
                 if rows > 9 {
-                    c9 = Simd.loadPtr(c.offset(9 * ldc).cast<T>())
+                    c9 = Simd.loadPtr(src.offset(9 * srcLd).cast<T>())
                 }
                 if rows > 10 {
-                    c10 = Simd.loadPtr(c.offset(10 * ldc).cast<T>())
+                    c10 = Simd.loadPtr(src.offset(10 * srcLd).cast<T>())
                 }
                 if rows > 11 {
-                    c11 = Simd.loadPtr(c.offset(11 * ldc).cast<T>())
+                    c11 = Simd.loadPtr(src.offset(11 * srcLd).cast<T>())
                 }
             }
             if R > 12 {
                 if rows > 12 {
-                    c12 = Simd.loadPtr(c.offset(12 * ldc).cast<T>())
+                    c12 = Simd.loadPtr(src.offset(12 * srcLd).cast<T>())
                 }
                 if rows > 13 {
-                    c13 = Simd.loadPtr(c.offset(13 * ldc).cast<T>())
+                    c13 = Simd.loadPtr(src.offset(13 * srcLd).cast<T>())
                 }
                 if rows > 14 {
-                    c14 = Simd.loadPtr(c.offset(14 * ldc).cast<T>())
+                    c14 = Simd.loadPtr(src.offset(14 * srcLd).cast<T>())
                 }
                 if rows > 15 {
-                    c15 = Simd.loadPtr(c.offset(15 * ldc).cast<T>())
+                    c15 = Simd.loadPtr(src.offset(15 * srcLd).cast<T>())
                 }
                 if rows > 16 {
-                    c16 = Simd.loadPtr(c.offset(16 * ldc).cast<T>())
+                    c16 = Simd.loadPtr(src.offset(16 * srcLd).cast<T>())
                 }
                 if rows > 17 {
-                    c17 = Simd.loadPtr(c.offset(17 * ldc).cast<T>())
+                    c17 = Simd.loadPtr(src.offset(17 * srcLd).cast<T>())
                 }
             }
             if R > 18 {
                 if rows > 18 {
-                    c18 = Simd.loadPtr(c.offset(18 * ldc).cast<T>())
+                    c18 = Simd.loadPtr(src.offset(18 * srcLd).cast<T>())
                 }
                 if rows > 19 {
-                    c19 = Simd.loadPtr(c.offset(19 * ldc).cast<T>())
+                    c19 = Simd.loadPtr(src.offset(19 * srcLd).cast<T>())
                 }
                 if rows > 20 {
-                    c20 = Simd.loadPtr(c.offset(20 * ldc).cast<T>())
+                    c20 = Simd.loadPtr(src.offset(20 * srcLd).cast<T>())
                 }
                 if rows > 21 {
-                    c21 = Simd.loadPtr(c.offset(21 * ldc).cast<T>())
+                    c21 = Simd.loadPtr(src.offset(21 * srcLd).cast<T>())
                 }
                 if rows > 22 {
-                    c22 = Simd.loadPtr(c.offset(22 * ldc).cast<T>())
+                    c22 = Simd.loadPtr(src.offset(22 * srcLd).cast<T>())
                 }
                 if rows > 23 {
-                    c23 = Simd.loadPtr(c.offset(23 * ldc).cast<T>())
+                    c23 = Simd.loadPtr(src.offset(23 * srcLd).cast<T>())
                 }
             }
         }
