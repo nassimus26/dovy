@@ -1614,9 +1614,20 @@ that compares their dumps.
    (touch only) and sends st/sr/sb/sl/kb with `resize`; web.dovy
    `deviceOf` builds the Device (unit test in web_test). Responsive row
    96%: only macOS and mobile left.
-   Next: input methods on Wayland (zwp_text_input_v3), the inspector
-   tree in the IDEs, the macOS shell (needs a Mac); the web row's real
-   gap is Phase 7's WebAssembly targets.
+   Wayland input methods (21 Dec, shell-linux/src/wltext.dovy):
+   zwp_text_input_v3 enabled from `pump` (syncTextInput) while entered
+   and the focused element is editable, cursor rectangle = field box;
+   preedit -> Compose, commit_string -> TextInput at `done`.
+   delete_surrounding_text and set_surrounding_text not done. Weston
+   has only text-input v1: test under sway (`apt-get install sway`,
+   `WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+   sway -c conf`, socket wayland-1); the test is its own input method
+   via input-method-v2 on a second connection. Sway tiles, so the
+   "maps and shows" test compares with the configured size.
+   Skipped, needs a Mac: the macOS shell (AppKit, NSAccessibility,
+   Metal).
+   Next: the inspector tree in the IDEs; the web row's real gap is
+   Phase 7's WebAssembly targets.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
