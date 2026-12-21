@@ -1,0 +1,231 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The GPU renderer, opt-in: a shell built with the feature `uivulkan`
+// (`dovy build --features uivulkan`) draws its frames with Vulkan
+// (ui/vulkan) when `DOVY_UI_RENDERER=vulkan`, and with the reference
+// rasterizer otherwise. A frame drawn on the GPU is presented through a
+// Vulkan swapchain of the X11 window or the Wayland surface, never coming
+// back to the CPU; where no swapchain can be made (or with
+// `DOVY_UI_PRESENT=readback`) it is read back and shown as the reference
+// rasterizer's frames are. Without a Vulkan device the shell says so and
+// keeps the reference rasterizer, so asking for the GPU never stops a
+// window.
+
+@When(feature = "uivulkan")
+import uivulkan.{Gpu, Target, Renderer, Swapchain}
+import ui.{Window, Image, Op, displayList}
+import os
+
+// Whether this run asks for the GPU renderer.
+internal fun gpuAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "") == "vulkan"
+
+/// Draws a window's frames on the GPU.
+@When(feature = "uivulkan")
+internal class GpuFrames(internal gpu: Gpu, internal renderer: Renderer) {
+    internal var target: Target? = null
+    // The window's swapchain, made at the first frame; `chainTried` once
+    // it was tried, so a window system without one is asked only once.
+    internal var chain: Swapchain? = null
+    internal var chainTried: Bool = false
+    // Whether frames go through a swapchain when one can be made.
+    internal var direct: Bool = (os.env("DOVY_UI_PRESENT") ?? "") != "readback"
+    // Frames drawn, and frames presented through the swapchain.
+    internal var frames: Int = 0
+    internal var presentedDirect: Int = 0
+    // Whether the last frame shown went through the swapchain.
+    internal var lastDirect: Bool = false
+
+    // The pixels of the last frame presented through the swapchain, red,
+    // green, blue and alpha; null when the last frame went another way.
+    internal fun presentedPixels(): List<u8>? {
+        if not lastDirect {
+            return null
+        }
+        let t = target ?? return null
+        return t.read().ok()?.rgba()
+    }
+
+    // Draws the frame of `window` at `scale` into the target; false when
+    // the GPU failed.
+    internal fun draw(window: Window, scale: f32): Bool {
+        let w = max(1, Int((window.width * scale).ceil()))
+        let h = max(1, Int((window.height * scale).ceil()))
+        let old = target
+        if old == null or old.width != w or old.height != h {
+            old?.close()
+            target = null
+            match Target.open(gpu, w, h) {
+                Ok(opened) -> {
+                    target = opened
+                }
+                Err(e) -> {
+                    printError("dovy-ui: the Vulkan target failed (${e.show()}), drawing on the CPU")
+                    return false
+                }
+            }
+        }
+        let into = target ?? return false
+        let ops: List<Op> = window.displayList()
+        if renderer.draw(into, ops, scale) is Err {
+            printError("dovy-ui: a Vulkan frame failed, drawing on the CPU")
+            return false
+        }
+        frames += 1
+        return true
+    }
+
+    // The frame of `window` at `scale`, read back, or null when the GPU
+    // failed (the shell then draws this frame, and every later one, on the
+    // CPU).
+    internal fun frame(window: Window, scale: f32): Image? {
+        lastDirect = false
+        if not self.draw(window, scale) {
+            return null
+        }
+        let into = target ?? return null
+        match into.read() {
+            Ok(img) -> return img
+            Err(e) -> {
+                printError("dovy-ui: reading a Vulkan frame failed (${e.show()}), drawing on the CPU")
+                return null
+            }
+        }
+    }
+
+    // Draws the frame and presents it through the swapchain `make` gives
+    // at the first frame; false when the frame must be read back instead
+    // (no swapchain here, or it failed).
+    internal fun presentThrough(window: Window, scale: f32, make: () -> Result<Swapchain, String>): Bool {
+        if not direct {
+            return false
+        }
+        if chain == null {
+            if chainTried {
+                return false
+            }
+            chainTried = true
+            match make() {
+                Ok(c) -> {
+                    chain = c
+                }
+                Err(why) -> {
+                    printError("dovy-ui: no Vulkan swapchain for this window ($why), reading frames back")
+                    return false
+                }
+            }
+        }
+        let c = chain ?? return false
+        if not self.draw(window, scale) {
+            return false
+        }
+        let into = target ?? return false
+        if c.present(into) is Err {
+            printError("dovy-ui: presenting a Vulkan frame failed, reading frames back")
+            c.close()
+            chain = null
+            return false
+        }
+        presentedDirect += 1
+        lastDirect = true
+        return true
+    }
+
+    // Presents through a swapchain of the X11 window `xid`.
+    internal fun presentX11(window: Window, scale: f32, display: Ptr<Unit>?, xid: u64): Bool {
+        let w = max(1, Int((window.width * scale).ceil()))
+        let h = max(1, Int((window.height * scale).ceil()))
+        return self.presentThrough(window, scale) {
+            match Swapchain.xlib(gpu, display, xid, w, h) {
+                Ok(c) -> Ok(c)
+                Err(e) -> Err(e.show())
+            }
+        }
+    }
+
+    // Presents through a swapchain of the Wayland surface `surface`.
+    internal fun presentWayland(window: Window, scale: f32, display: Ptr<u8>?, surface: Ptr<u8>?): Bool {
+        let w = max(1, Int((window.width * scale).ceil()))
+        let h = max(1, Int((window.height * scale).ceil()))
+        return self.presentThrough(window, scale) {
+            match Swapchain.wayland(gpu, display, surface, w, h) {
+                Ok(c) -> Ok(c)
+                Err(e) -> Err(e.show())
+            }
+        }
+    }
+
+    internal fun close() {
+        chain?.close()
+        chain = null
+        target?.close()
+        target = null
+        renderer.close()
+        gpu.close()
+    }
+}
+
+// The GPU renderer when this run asks for it and a Vulkan device opens.
+@When(feature = "uivulkan")
+internal fun openGpuFrames(asked: Bool = gpuAsked()): GpuFrames? {
+    if not asked {
+        return null
+    }
+    match Gpu.open() {
+        Ok(gpu) -> {
+            match Renderer.open(gpu) {
+                Ok(r) -> return GpuFrames(gpu, r)
+                Err(e) -> {
+                    printError("dovy-ui: the Vulkan renderer failed to start (${e.show()}), drawing on the CPU")
+                    gpu.close()
+                    return null
+                }
+            }
+        }
+        Err(e) -> {
+            printError("dovy-ui: no Vulkan device (${e.show()}), drawing on the CPU")
+            return null
+        }
+    }
+}
+
+/// Without the feature `uivulkan` there is no GPU renderer.
+@When(not feature("uivulkan"))
+internal class GpuFrames {
+    internal var direct: Bool = false
+    internal var frames: Int = 0
+    internal var presentedDirect: Int = 0
+    internal fun presentedPixels(): List<u8>? = null
+    internal fun frame(window: Window, scale: f32): Image? = null
+    internal fun presentX11(window: Window, scale: f32, display: Ptr<Unit>?, xid: u64): Bool = false
+    internal fun presentWayland(window: Window, scale: f32, display: Ptr<u8>?, surface: Ptr<u8>?): Bool = false
+    internal fun close() {}
+}
+
+@When(not feature("uivulkan"))
+internal fun openGpuFrames(asked: Bool = gpuAsked()): GpuFrames? {
+    if asked {
+        printError("dovy-ui: DOVY_UI_RENDERER=vulkan, but this build leaves the GPU renderer out (build with --features uivulkan); drawing on the CPU")
+    }
+    return null
+}
+
+extend AppWindow {
+    /// Which renderer draws this window's frames: `vulkan` or `cpu`.
+    pub get renderer: String = if gpu != null { "vulkan" } else { "cpu" }
+
+    // The frame to show: drawn by the GPU when it draws this window,
+    // else by the reference rasterizer, only where it changed.
+    internal fun frameImage(scale: f32): Image {
+        let g = gpu
+        if g != null {
+            let img = g.frame(ui, scale)
+            if img != null {
+                return img
+            }
+            g.close()
+            gpu = null
+        }
+        return ui.drawn(scale)
+    }
+}

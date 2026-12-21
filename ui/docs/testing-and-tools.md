@@ -76,7 +76,9 @@ A function marked `@Preview` shows a component at a size, in a theme, under touc
 
 ## Inspector
 
-`dovy dap` shows the component tree, each component's state, layout bounds and redraw counts, and the frame timeline.
+Ctrl+Shift+I in a running window picks an element on the screen: the pointer highlights what is under it, a click picks it. The IDEs show the whole tree beside the code: VS Code's Dovy UI Inspector view (in the Explorer) and IntelliJ's Dovy UI Inspector tool window list the elements of a program run from the IDE, with each element's type, the component it comes from, its words, its box in dp and its state, kept up to date while it runs, and choosing one highlights it in the window. They meet through a file: the IDE names it in `DOVY_UI_INSPECT` for the programs it runs (and, in VS Code, its terminals), each window writes its tree there when it changes, at most four times a second, and reads the element to highlight from the same name with `.select` added.
+
+Planned: each component's state, redraw counts and the frame timeline in the same views, through `dovy dap`.
 
 
 ---

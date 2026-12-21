@@ -1,0 +1,294 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// The GPU renderers' shared front end (30.3): a display list turned into
+// what any GPU draws, the same for Vulkan, Metal and WebGPU, and the small
+// interface a back end implements (`GpuBackend`). Each operation becomes
+// two triangles over the pixels it may touch, with what the fragment
+// shader needs to find each pixel's coverage, by the reference
+// rasterizer's rules: boxes on whole pixels with their edges rounded to
+// the nearest one; shapes (rounded rectangles, outlines, shadows,
+// polygons, icons) as the very lines the reference rasterizer fills
+// (`Image.shapeLines`); text as quads of a glyph atlas holding the
+// reference rasterizer's own glyph masks (`textQuads`); pictures packed
+// into one texture and scaled in its integer arithmetic; clips as scissor
+// boxes on whole pixels, nested by intersection.
+//
+// A vertex is 14 32-bit floats: position (2), colour (4), shape box (4),
+// shape parameters (4). The second shape parameter is the kind: 0 a box
+// (covered), 3 a shape whose lines start at the first parameter (count in
+// the third), 4 a glyph (box = its pixel origin and atlas slot), 5 a
+// picture (box = its pixels; parameters = place in the texture as
+// y * 4096 + x, 5, its width, its height). `ui/vulkan/shaders/ui.frag`
+// is the reference shader.
+
+/// The floats of one vertex.
+pub const GPU_VERTEX_FLOATS: Int = 14
+/// The side of the pictures' texture, and of the glyph atlas.
+pub const GPU_PICTURES_SIDE: Int = 2048
+pub const GPU_ATLAS_SIDE: Int = 1024
+
+/// A box of whole pixels: a batch's scissor.
+pub value GpuClip(pub x0: Int, pub y0: Int, pub x1: Int, pub y1: Int) {
+    pub fun meet(o: GpuClip): GpuClip = GpuClip(max(x0, o.x0), max(y0, o.y0), min(x1, o.x1), min(y1, o.y1))
+    pub get isEmpty: Bool = x1 <= x0 or y1 <= y0
+}
+
+/// A run of triangles drawn with one scissor box: `count` vertices from
+/// vertex `first`.
+pub class GpuBatch(pub first: Int, pub var count: Int, pub clip: GpuClip) {}
+
+/// Why a GPU back end could not draw.
+pub value GpuError(pub message: String) : Error {}
+
+/// One frame for a GPU: the vertices, the shapes' lines, the batches, the
+/// pictures to put in their texture and the glyph atlas, built from a
+/// display list. Kept from frame to frame, so its lists and its atlas are
+/// reused.
+pub class GpuFrame {
+    /// The glyphs drawn so far.
+    pub let atlas: GlyphAtlas = GlyphAtlas(GPU_ATLAS_SIDE, GPU_ATLAS_SIDE)
+    /// The frame's size in pixels, and its density.
+    pub var width: Int = 0
+    pub var height: Int = 0
+    pub var scale: f64 = 1
+    pub var verts: List<f32> = []
+    pub var lines: List<f32> = []
+    pub var batches: List<GpuBatch> = []
+    /// The frame's pictures, and where each goes in their texture
+    /// (y * 4096 + x).
+    pub var pictures: List<Image> = []
+    pub var pictureAt: List<Int> = []
+    var atlasGeneration: Int = -1
+    var atlasCount: Int = -1
+    var shelfX: Int = 0
+    var shelfY: Int = 0
+    var shelfH: Int = 0
+    var clips: List<GpuClip> = []
+    var full: GpuClip = GpuClip(0, 0, 0, 0)
+
+    /// Whether the atlas changed since `atlasUploaded` was last called: a
+    /// back end copies it to its texture then.
+    pub get atlasChanged: Bool = atlas.generation != atlasGeneration or atlas.count != atlasCount
+
+    /// Notes that the back end holds the atlas as it is now.
+    pub fun atlasUploaded() {
+        atlasGeneration = atlas.generation
+        atlasCount = atlas.count
+    }
+
+    /// Builds the frame of `ops`, `width` by `height` pixels at `scale`
+    /// pixels per dp.
+    pub fun build(ops: List<Op>, width: Int, height: Int, scale: f64) {
+        self.width = width
+        self.height = height
+        self.scale = scale
+        verts = []
+        lines = []
+        pictures = []
+        pictureAt = []
+        shelfX = 0
+        shelfY = 0
+        shelfH = 0
+        batches = []
+        clips = []
+        full = GpuClip(0, 0, width, height)
+        batches.add(GpuBatch(0, 0, full))
+        for op in ops {
+            match op {
+                Fill(r, c)                   -> self.fill(r, c)
+                Stroke(r, c, w)              -> self.stroke(r, c, w)
+                Round(_, _, c)               -> self.shape(op, c)
+                RoundStroke(_, _, c, _)      -> self.shape(op, c)
+                Polygon(_, c)                -> self.shape(op, c)
+                Icon(_, _, c)                -> self.shape(op, c)
+                Shadow(r, radius, blur, c)   -> self.shadow(r, radius, blur, c)
+                Glyphs(x, y, t, size, c)     -> self.text(x, y, t, size, Weight.Regular, c)
+                Text(x, y, t, size, w, c)    -> self.text(x, y, t, size, w, c)
+                Picture(r, img)              -> self.picture(r, img)
+                Clip(r)                      -> self.clip(r)
+                Unclip                       -> {
+                    if not clips.isEmpty {
+                        clips.removeLast()
+                        self.newBatch()
+                    }
+                }
+            }
+        }
+    }
+
+    // Pixel edges rounded to the nearest whole pixel, as the reference
+    // rasterizer rounds them.
+    fun edge(v: f32): Int = Int((f64(v) * scale + 0.5).floor())
+
+    fun px(v: f32): f32 = f32(f64(v) * scale)
+
+    fun window(): GpuClip = if clips.isEmpty then full else clips[clips.count - 1]
+
+    fun newBatch() {
+        batches.add(GpuBatch(verts.count / GPU_VERTEX_FLOATS, 0, self.window()))
+    }
+
+    fun clip(r: Rect) {
+        clips.add(self.window().meet(GpuClip(self.edge(r.x), self.edge(r.y), self.edge(r.x + r.w), self.edge(r.y + r.h))))
+        self.newBatch()
+    }
+
+    // Two triangles over (x0, y0)-(x1, y1), each vertex with the shape.
+    fun quad(x0: f32, y0: f32, x1: f32, y1: f32, c: Color, shape: List<f32>) {
+        if x1 <= x0 or y1 <= y0 {
+            return
+        }
+        let corners = [x0, y0, x1, y0, x1, y1, x0, y0, x1, y1, x0, y1]
+        let col = [f32(Int(c.r)) / 255, f32(Int(c.g)) / 255, f32(Int(c.b)) / 255, f32(Int(c.a)) / 255]
+        var k = 0
+        while k < 12 {
+            verts.add(corners[k])
+            verts.add(corners[k + 1])
+            for v in col {
+                verts.add(v)
+            }
+            for v in shape {
+                verts.add(v)
+            }
+            k += 2
+        }
+        batches[batches.count - 1].count += 6
+    }
+
+    fun box(x0: Int, y0: Int, x1: Int, y1: Int, c: Color) {
+        self.quad(f32(x0), f32(y0), f32(x1), f32(y1), c, [0, 0, 0, 0, 0, 0, 0, 0])
+    }
+
+    fun fill(r: Rect, c: Color) {
+        self.box(self.edge(r.x), self.edge(r.y), self.edge(r.x + r.w), self.edge(r.y + r.h), c)
+    }
+
+    fun stroke(r: Rect, c: Color, w: f32) {
+        let x0 = self.edge(r.x)
+        let y0 = self.edge(r.y)
+        let x1 = self.edge(r.x + r.w)
+        let y1 = self.edge(r.y + r.h)
+        let t = max(1, self.edge(w))
+        self.box(x0, y0, x1, y0 + t, c)
+        self.box(x0, y1 - t, x1, y1, c)
+        self.box(x0, y0 + t, x0 + t, y1 - t, c)
+        self.box(x1 - t, y0 + t, x1, y1 - t, c)
+    }
+
+    // A shape: the reference rasterizer's lines for `op`, the pixels
+    // their bounds reach.
+    fun shape(op: Op, c: Color) {
+        let l = Image.shapeLines(op, f32(scale))
+        if l.isEmpty {
+            return
+        }
+        var x0 = l[0]
+        var y0 = l[1]
+        var x1 = l[0]
+        var y1 = l[1]
+        var i = 0
+        while i + 1 < l.count {
+            x0 = min(x0, l[i])
+            x1 = max(x1, l[i])
+            y0 = min(y0, l[i + 1])
+            y1 = max(y1, l[i + 1])
+            i += 2
+        }
+        let first = lines.count / 4
+        for v in l {
+            lines.add(f32(v))
+        }
+        self.quad(
+            f32(max(0.0, x0.floor())),
+            f32(max(0.0, y0.floor())),
+            f32(x1.ceil()),
+            f32(y1.ceil()),
+            c,
+            [0, 0, 0, 0, f32(first), 3, f32(l.count / 4), 0],
+        )
+    }
+
+    // A run of text: a quad of the atlas per glyph. When the atlas fills
+    // up and starts again during a frame, the frame's earlier glyphs read
+    // what replaced them: at 1024 by 1024 texels that takes thousands of
+    // distinct glyphs in one frame (not handled yet).
+    fun text(x: f32, y: f32, t: String, size: f32, weight: Weight, c: Color) {
+        for q in textQuads(atlas, x, y, t, size, weight, f32(scale)) {
+            let s = q.atlas
+            self.quad(f32(q.x), f32(q.y), f32(q.x + s.w), f32(q.y + s.h), c, [f32(q.x), f32(q.y), f32(s.x), f32(s.y), 0, 4, 0, 0])
+        }
+    }
+
+    // A picture scaled into `r`: packed into the frame's texture on
+    // shelves; one that does not fit is left out.
+    fun picture(r: Rect, img: Image) {
+        if img.width == 0 or img.height == 0 or img.width > GPU_PICTURES_SIDE {
+            return
+        }
+        if shelfX + img.width > GPU_PICTURES_SIDE {
+            shelfY += shelfH
+            shelfX = 0
+            shelfH = 0
+        }
+        if shelfY + img.height > GPU_PICTURES_SIDE {
+            return
+        }
+        let at = shelfY * 4096 + shelfX
+        pictures.add(img)
+        pictureAt.add(at)
+        shelfX += img.width
+        shelfH = max(shelfH, img.height)
+        let x0 = self.edge(r.x)
+        let y0 = self.edge(r.y)
+        let x1 = self.edge(r.x + r.w)
+        let y1 = self.edge(r.y + r.h)
+        self.quad(
+            f32(x0),
+            f32(y0),
+            f32(x1),
+            f32(y1),
+            Color(0, 0, 0, 255),
+            [f32(x0), f32(y0), f32(x1 - x0), f32(y1 - y0), f32(at), 5, f32(img.width), f32(img.height)],
+        )
+    }
+
+    // The reference rasterizer's shadow: rounded rectangles growing
+    // outward, each fainter.
+    fun shadow(r: Rect, radius: f32, blur: f32, c: Color) {
+        let steps = max(1, min(8, Int((f64(self.px(blur)) / 2).ceil())))
+        let each = Int(c.a) / steps
+        if each == 0 {
+            return
+        }
+        for i in 0..<steps {
+            let grow = f32(steps - i) * blur / f32(steps)
+            let color = Color(c.r, c.g, c.b, u8(each))
+            self.shape(Op.Round(Rect(r.x - grow / 2, r.y - grow / 4, r.w + grow, r.h + grow), radius + grow / 2, color), color)
+        }
+    }
+}
+
+/// What a GPU API (Vulkan, Metal, WebGPU) does to draw a `GpuFrame`: the
+/// whole interface of a back end. `drawFrame` calls the four in order.
+pub trait GpuBackend {
+    /// Starts a frame of `width` by `height` pixels, cleared to white.
+    fun beginFrame(width: Int, height: Int): Result<Unit, GpuError>
+    /// Copies what the frame needs to the GPU: its vertices and lines, the
+    /// atlas when it changed (`GpuFrame.atlasChanged`), its pictures.
+    fun upload(frame: GpuFrame): Result<Unit, GpuError>
+    /// Records the frame's batches, each with its scissor box.
+    fun drawBatches(frame: GpuFrame): Result<Unit, GpuError>
+    /// Ends the frame and hands it to where it goes (a target, a window).
+    fun present(): Result<Unit, GpuError>
+}
+
+/// Draws `ops` with `backend`, through `frame`: `width` by `height` pixels
+/// at `scale` pixels per dp.
+pub fun drawFrame(backend: any GpuBackend, frame: GpuFrame, ops: List<Op>, width: Int, height: Int, scale: f64): Result<Unit, GpuError> {
+    frame.build(ops, width, height, scale)
+    backend.beginFrame(width, height)?
+    backend.upload(frame)?
+    backend.drawBatches(frame)?
+    return backend.present()
+}

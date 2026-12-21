@@ -156,7 +156,7 @@ internal const WL_MARSHAL_FLAG_DESTROY: u32 = 1
 const XKB_STATE_MODS_EFFECTIVE: c.Int = 8
 
 // The kinds of object whose events the dispatcher reads.
-enum WlKind { Registry, WmBase, XdgSurface, Toplevel, Seat, Pointer, Keyboard, Buffer, DataDevice, DataOffer, DataSource, Other }
+enum WlKind { Registry, WmBase, XdgSurface, Toplevel, Seat, Pointer, Keyboard, Buffer, DataDevice, DataOffer, DataSource, TextInput, Other }
 
 // The xdg-shell protocol's interfaces, built once per process: the tables
 // libwayland reads, in C's layout (`struct wl_interface` is 40 bytes,
@@ -321,6 +321,10 @@ internal class Wayland(internal var app: AppWindow) {
     // Drops (wldrop.dovy): the data device, the types of each offer, the
     // drag under way, and the drop being read from its pipe.
     internal var dataManager: Ptr<u8>? = null
+    internal var textInputManager: Ptr<u8>? = null
+    internal var textInput: Ptr<u8>? = null
+    internal var textIfaces: TextInputInterfaces? = null
+    internal let textState: TextInputState = TextInputState()
     internal var dataDevice: Ptr<u8>? = null
     internal var offerTypes: Map<Int, List<String>> = [:]
     internal var dragOffer: Ptr<u8>? = null
@@ -388,11 +392,20 @@ internal class Wayland(internal var app: AppWindow) {
                     seat = self.bind(name, coreInterface("seat"), ifaceName, min(version, u32(4)))
                     self.note(seat, WlKind.Seat)
                     self.ensureDataDevice()
+                    self.ensureTextInput()
                 }
             }
             "wl_data_device_manager"     -> {
                 dataManager = self.bind(name, coreInterface("data_device_manager"), ifaceName, min(version, u32(3)))
                 self.ensureDataDevice()
+            }
+            "zwp_text_input_manager_v3"  -> {
+                if textIfaces == null {
+                    textIfaces = textInputInterfaces()
+                }
+                let t = textIfaces ?? return
+                textInputManager = self.bind(name, t.manager, ifaceName, u32(1))
+                self.ensureTextInput()
             }
             else                         -> {}
         }
@@ -482,6 +495,7 @@ internal class Wayland(internal var app: AppWindow) {
             WlKind.DataDevice -> self.dataDeviceEvent(opcode, args)
             WlKind.DataOffer  -> self.dataOfferEvent(proxy, opcode, args)
             WlKind.DataSource -> self.dataSourceEvent(proxy, opcode, args)
+            WlKind.TextInput  -> self.textInputEvent(opcode, args)
             WlKind.Other      -> {}
         }
     }
@@ -678,6 +692,7 @@ internal class Wayland(internal var app: AppWindow) {
             }
         }
         self.pumpDrop()
+        self.syncTextInput()
         self.repeat()
     }
 
@@ -752,7 +767,25 @@ internal class Wayland(internal var app: AppWindow) {
         if not always and app.drawnFrame == ui.paintCount {
             return
         }
-        let img = ui.drawn(app.scale)
+        // On the GPU, through a swapchain of the surface when it has one:
+        // the swapchain attaches and commits its own buffers.
+        let g = app.gpu
+        if g != null {
+            if app.scale >= 2 {
+                unsafe {
+                    wl_proxy_marshal_flags(surface, 8, null, wl_proxy_get_version(surface), 0, i32(app.scale))
+                }
+            }
+            if g.presentWayland(ui, app.scale, display, surface) {
+                app.drawnFrame = ui.paintCount
+                unsafe {
+                    wl_display_flush(display)
+                }
+                app.presented += 1
+                return
+            }
+        }
+        let img = app.frameImage(app.scale)
         let b = self.freeBuffer(img.width, img.height) ?? return
         app.drawnFrame = ui.paintCount
         let bytes = img.bgra()
@@ -809,6 +842,10 @@ internal class Wayland(internal var app: AppWindow) {
                 munmap(b.memory, u64(b.size))
             }
             buffers = []
+            if textInput != null {
+                wl_proxy_marshal_flags(textInput, 0, null, 1, WL_MARSHAL_FLAG_DESTROY)
+                textInput = null
+            }
             if decoration != null {
                 wl_proxy_marshal_flags(decoration, 0, null, 1, WL_MARSHAL_FLAG_DESTROY)
             }

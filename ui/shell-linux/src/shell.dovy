@@ -4,8 +4,8 @@
 // A top-level window holding a `ui.Window`, on a Wayland compositor
 // (wayland.dovy) or the X Window System: each event becomes an
 // `InputEvent` handed to `dispatch`, and each frame the window has changed
-// is drawn by the reference rasterizer and put on the screen. The GPU
-// renderer comes next (design 11).
+// is drawn by the reference rasterizer, or by the Vulkan renderer when the
+// build and the run ask for it (gpu.dovy), and put on the screen.
 
 import ui.{Window, InputEvent, Key, KeyMods, AmbientRoot, FrameWork, Device, PointerKind, FramePacer}
 import os
@@ -46,6 +46,9 @@ pub class AppWindow(internal var ui: Window) {
     internal var imageW: Int = 0
     internal var imageH: Int = 0
     internal var drawnFrame: Int = -1
+    // The GPU renderer, when the build has it and the run asks for it
+    // (gpu.dovy).
+    internal var gpu: GpuFrames? = null
     internal var clip: XClipboard? = null
     internal var dnd: XDnd? = null
     // The Wayland connection, when the window is on a compositor.
@@ -104,6 +107,54 @@ pub class AppWindow(internal var ui: Window) {
         return open
     }
 
+    /// How many times the loop of `run` or `runFor` woke.
+    pub var wakes: Int = 0
+
+    // Blocks until the display connection, or the accessibility bus, has
+    // something to read, or `d` has passed: the loop sleeps while nothing
+    // happens, and input is handled as soon as it comes.
+    internal fun waitForInput(d: Duration) {
+        wakes += 1
+        if d <= Duration(0) {
+            return
+        }
+        var fds: List<Int> = []
+        var most = d
+        let way = wl
+        unsafe {
+            if way != null {
+                wl_display_flush(way.display)
+                fds.add(Int(wl_display_get_fd(way.display)))
+                // A drop or a paste read from a pipe: look again soon.
+                if way.reading != null {
+                    most = pacer.inputStep
+                }
+            } else {
+                // Events Xlib has read already are not on the socket.
+                if Int(XPending(display)) > 0 {
+                    return
+                }
+                fds.add(Int(XConnectionNumber(display)))
+            }
+            let bus = a11y?.conn
+            if bus != null {
+                let fd = calloc(1, 4) ?? fail("out of memory")
+                if dbus_connection_get_unix_fd(bus, fd.cast<i32>()) != 0 {
+                    fds.add(Int(fd.cast<i32>().read()))
+                }
+                free(fd)
+            }
+            let set = calloc(u64(fds.count * 8), 1) ?? fail("out of memory")
+            for i in 0..<fds.count {
+                set.offset(i * 8).cast<i32>().write(i32(fds[i]))
+                set.offset(i * 8 + 4).cast<i16>().write(1)
+            }
+            let ms = (most.nanos + 999999) / 1000000
+            poll(set, u64(fds.count), i32(ms))
+            free(set)
+        }
+    }
+
     // Moves the window's clock and the caret's blink on.
     internal fun tick() {
         // The window's clock follows real time, at most 100 ms a step.
@@ -125,7 +176,7 @@ pub class AppWindow(internal var ui: Window) {
     /// milliseconds, frames on the display's grid (`pacer`).
     pub fun run() {
         while self.pump() {
-            sleep(pacer.wait(ui, Instant.now()))
+            self.waitForInput(pacer.idleWait(ui, Instant.now()))
         }
         self.close()
     }
@@ -138,7 +189,9 @@ pub class AppWindow(internal var ui: Window) {
             if not self.pump() {
                 return false
             }
-            sleep(pacer.wait(ui, Instant.now()))
+            let left = end - Instant.now()
+            let wait = pacer.idleWait(ui, Instant.now())
+            self.waitForInput(if left < wait then left else wait)
         }
         return open
     }
@@ -147,6 +200,8 @@ pub class AppWindow(internal var ui: Window) {
     pub fun close() {
         a11y?.close()
         a11y = null
+        gpu?.close()
+        gpu = null
         let way = wl
         if way != null {
             way.close()
@@ -271,9 +326,17 @@ pub class AppWindow(internal var ui: Window) {
             return
         }
         drawnFrame = ui.paintCount
-        let img = ui.drawn(scale)
-        // Only what changed goes to the X server again (30.3).
-        if image != null and imageW == img.width and imageH == img.height and not always {
+        // On the GPU, through the window's swapchain when it has one.
+        let g = gpu
+        if g != null and g.presentX11(ui, scale, display, xid) {
+            presented += 1
+            return
+        }
+        let onGpu = gpu != null
+        let img = self.frameImage(scale)
+        // Only what changed goes to the X server again (30.3); a GPU frame
+        // is drawn whole.
+        if not onGpu and image != null and imageW == img.width and imageH == img.height and not always {
             match ui.lastFrameWork {
                 FrameWork.Kept -> return
                 FrameWork.Partial(d) -> {
@@ -330,6 +393,12 @@ pub class AppWindow(internal var ui: Window) {
     pub fun screenshot(): List<u8> {
         let way = wl
         if way != null {
+            // A frame the swapchain presented never was in the shell's
+            // buffers.
+            let direct = gpu?.presentedPixels()
+            if direct != null {
+                return direct
+            }
             return way.screenshot()
         }
         var out: List<u8> = []
@@ -517,6 +586,7 @@ pub fun openWindow(
     ui.width = f32(width)
     ui.height = f32(height)
     let app = AppWindow(ui)
+    app.gpu = openGpuFrames()
     let chosen = os.env("DOVY_UI_BACKEND") ?? ""
     let wayland = match backend {
         Backend.Wayland -> true

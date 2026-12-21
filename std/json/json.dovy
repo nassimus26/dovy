@@ -68,16 +68,16 @@ pub enum JsonValue {
 
     // The text, on one line.
     pub fun show(): String {
-        let out = StringBuilder()
-        writeTree(self, out, false, 0)
-        return out.build()
+        var out = List<u8>()
+        writeTree(self, &out, false, 0)
+        return __string(out)
     }
 
     // The text, indented by two spaces at each level.
     pub fun pretty(): String {
-        let out = StringBuilder()
-        writeTree(self, out, true, 0)
-        return out.build()
+        var out = List<u8>()
+        writeTree(self, &out, true, 0)
+        return __string(out)
     }
 }
 
@@ -99,16 +99,49 @@ pub fun parse(text: String): Result<JsonValue, DecodeError> {
     p.skipSpace()
     let v = p.value(0)?
     p.skipSpace()
-    if p.i < p.bytes.count {
+    if p.i < p.n {
         return Err(p.fail("unexpected text after the document"))
     }
     return Ok(v)
 }
 
 // Read a document into a `T`, checking its shape against the type.
+// The `T` is read from the text directly; a document the direct reader
+// leaves alone (an error, or a rare form such as members out of order
+// with escaped names) is read again through the tree, which gives the
+// same value, or the error with its exact path and message.
+//
+// The tree reader rejects a malformed document before it builds anything,
+// while the direct reader builds values as it goes: a constructor that
+// fails (an `init` block's `require`) on a value before an error further
+// on would stop the program where the tree reader returns the error. So
+// the direct reader runs inside `catchFailure`, and such a failure sends
+// the document to the tree reader too, which then fails or not as it
+// always did.
 pub fun decode<T>(text: String): Result<T, DecodeError> {
+    let fast: Result<Result<T, Unread>, Failure> = catchFailure { readWhole<T>(text) }
+    match fast {
+        Ok(r) -> match r {
+            Ok(out) -> return checked(out, true)
+            Err(_) -> {}
+        }
+        Err(_) -> {}
+    }
     let tree = parse(text)?
     let out: T = fromJson<T>(tree)?
+    return Ok(out)
+}
+
+// The document read as a `T` by the direct reader, with nothing but
+// spaces after it.
+fun readWhole<T>(text: String): Result<T, Unread> {
+    let p = Parser(text)
+    p.skipSpace()
+    let out: T = readFrom(p, 0)?
+    p.skipSpace()
+    if p.i != p.n {
+        return Err(Unread(p.i))
+    }
     return Ok(out)
 }
 
@@ -116,6 +149,12 @@ pub fun decode<T>(text: String): Result<T, DecodeError> {
 // of 24.1 on it unless `check` is false.
 pub fun fromJson<T>(v: JsonValue, check: Bool = true): Result<T, DecodeError> {
     let out: T = read(v, "\$")?
+    return checked(out, check)
+}
+
+// `out`, or the first constraint of 24.1 it breaks unless `check` is
+// false.
+fun checked<T>(out: T, check: Bool): Result<T, DecodeError> {
     let found = if check { validation.violations(out) } else { [] }
     if found.count > 0 {
         let (path, reason) = validation.located(found, "\$")
@@ -124,19 +163,42 @@ pub fun fromJson<T>(v: JsonValue, check: Bool = true): Result<T, DecodeError> {
     return Ok(out)
 }
 
+// The bytes of `text`, then sixteen zero bytes.
+fun padded(text: String): List<u8> {
+    var out = List<u8>()
+    out.reserve(text.byteCount + 16)
+    out.__appendString(text)
+    out.__addCopies(u8(0), 16)
+    return out
+}
+
 internal class Parser(text: String) {
-    internal let bytes: Bytes = text.bytes()
+    // The bytes of the text, then sixteen zero bytes: a zero byte is
+    // nothing JSON allows outside a string and ends every scan, so the
+    // inner loops read past the text's end without a range check.
+    internal let data: List<u8> = padded(text)
+    internal let n: Int = text.byteCount
     internal var i: Int = 0
+    // Set by a reader that found an error, with the reason for `fail`.
+    internal var bad: Bool = false
+    var problem: String = ""
+    // Where a string with escapes is decoded.
+    var scratch: List<u8> = List()
+
+    // Byte `k`, for `k` at most a few bytes past the text's end: the
+    // padding is there.
+    @Inline
+    internal fun at(k: Int): u8 = unsafe { data.getUnchecked(k) }
 
     internal fun fail(reason: String): DecodeError {
         var line = 1
         var column = 1
         var k = 0
-        while k < i and k < bytes.count {
-            if bytes[k] == u8(10) {
+        while k < i and k < n {
+            if at(k) == u8(10) {
                 line += 1
                 column = 1
-            } else if bytes[k] < u8(0x80) or bytes[k] >= u8(0xC0) {
+            } else if at(k) < u8(0x80) or at(k) >= u8(0xC0) {
                 column += 1
             }
             k += 1
@@ -144,11 +206,12 @@ internal class Parser(text: String) {
         return DecodeError("", "line $line, column $column: $reason")
     }
 
+    // The zero byte after the text is not a space, so the loop stops
+    // there.
     internal fun skipSpace() {
         var k = i
-        let n = bytes.count
-        while k < n {
-            let b = bytes[k]
+        while true {
+            let b = at(k)
             if b == u8(32) or b == u8(10) or b == u8(13) or b == u8(9) {
                 k += 1
             } else {
@@ -158,16 +221,24 @@ internal class Parser(text: String) {
         i = k
     }
 
-    internal fun word(w: String, v: JsonValue): Result<JsonValue, DecodeError> {
-        let wb = w.bytes()
+    // Whether the text has `w` at `i`, which it then passes. A zero byte
+    // matches no letter, so the comparison stops at the text's end.
+    internal fun passWord(w: String): Bool {
         var k = 0
-        while k < wb.count {
-            if i + k >= bytes.count or bytes[i + k] != wb[k] {
-                return Err(fail("expected `$w`"))
+        while k < w.byteCount {
+            if Int(at(i + k)) != w.__byte(k) {
+                return false
             }
             k += 1
         }
-        i += wb.count
+        i += w.byteCount
+        return true
+    }
+
+    internal fun word(w: String, v: JsonValue): Result<JsonValue, DecodeError> {
+        if not passWord(w) {
+            return Err(fail("expected `$w`"))
+        }
         return Ok(v)
     }
 
@@ -175,10 +246,10 @@ internal class Parser(text: String) {
         if depth > 512 {
             return Err(fail("the document is nested more than 512 levels deep"))
         }
-        if i >= bytes.count {
+        if i >= n {
             return Err(fail("the document ends where a value is expected"))
         }
-        let b = bytes[i]
+        let b = at(i)
         if b == u8(123) {
             return object(depth)
         }
@@ -207,18 +278,18 @@ internal class Parser(text: String) {
         i += 1
         var members: List<JsonMember> = []
         skipSpace()
-        if i < bytes.count and bytes[i] == u8(125) {
+        if i < n and at(i) == u8(125) {
             i += 1
             return Ok(JsonValue.Object(members))
         }
         while true {
             skipSpace()
-            if i >= bytes.count or bytes[i] != u8(34) {
+            if i >= n or at(i) != u8(34) {
                 return Err(fail("expected a member name in quotes"))
             }
             let key = string()?
             skipSpace()
-            if i >= bytes.count or bytes[i] != u8(58) {
+            if i >= n or at(i) != u8(58) {
                 return Err(fail("expected `:` after the member name"))
             }
             i += 1
@@ -226,9 +297,9 @@ internal class Parser(text: String) {
             let v = value(depth + 1)?
             members.add(JsonMember(key, v))
             skipSpace()
-            if i < bytes.count and bytes[i] == u8(44) {
+            if i < n and at(i) == u8(44) {
                 i += 1
-            } else if i < bytes.count and bytes[i] == u8(125) {
+            } else if i < n and at(i) == u8(125) {
                 i += 1
                 return Ok(JsonValue.Object(members))
             } else {
@@ -242,7 +313,7 @@ internal class Parser(text: String) {
         i += 1
         var items: List<JsonValue> = []
         skipSpace()
-        if i < bytes.count and bytes[i] == u8(93) {
+        if i < n and at(i) == u8(93) {
             i += 1
             return Ok(JsonValue.Array(items))
         }
@@ -250,9 +321,9 @@ internal class Parser(text: String) {
             skipSpace()
             items.add(value(depth + 1)?)
             skipSpace()
-            if i < bytes.count and bytes[i] == u8(44) {
+            if i < n and at(i) == u8(44) {
                 i += 1
-            } else if i < bytes.count and bytes[i] == u8(93) {
+            } else if i < n and at(i) == u8(93) {
                 i += 1
                 return Ok(JsonValue.Array(items))
             } else {
@@ -262,14 +333,132 @@ internal class Parser(text: String) {
         return Err(fail("unreachable"))
     }
 
-    internal fun hex4(): Result<Int, DecodeError> {
+    internal fun string(): Result<String, DecodeError> {
+        let s = str()
+        if bad {
+            bad = false
+            return Err(fail(problem))
+        }
+        return Ok(s)
+    }
+
+    // The string at `i`, which it passes: the text between the quotes,
+    // its escapes decoded. On an error it sets `bad` and `problem` and
+    // leaves `i` where `fail` places the error.
+    internal fun str(): String {
+        i += 1
+        // Most strings have no escape: they are one piece of the text.
+        let first = i
+        let end = plainEnd(first)
+        if at(end) == u8(34) {
+            i = end + 1
+            return text.__slice(first, end)
+        }
+        return escaped(first)
+    }
+
+    fun wrong(reason: String): String {
+        bad = true
+        problem = reason
+        return ""
+    }
+
+    // The string from `first` that has escapes: the runs between them
+    // and what each escape stands for, gathered in `scratch`.
+    fun escaped(first: Int): String {
+        scratch.clear()
+        var run = first
+        var k = first
+        while true {
+            k = plainEnd(k)
+            let b = at(k)
+            if b == u8(34) {
+                scratch.__appendStringPart(text, run, k)
+                i = k + 1
+                return __string(scratch)
+            }
+            if b != u8(92) {
+                i = k
+                return wrong(if k < n { "a control character must be escaped in a string" } else { "the string is not closed" })
+            }
+            scratch.__appendStringPart(text, run, k)
+            i = k + 1
+            if i >= n {
+                return wrong("the string is not closed")
+            }
+            let e = at(i)
+            i += 1
+            if e == u8(34) or e == u8(92) or e == u8(47) {
+                scratch.add(e)
+            } else if e == u8(98) {
+                scratch.add(u8(8))
+            } else if e == u8(102) {
+                scratch.add(u8(12))
+            } else if e == u8(110) {
+                scratch.add(u8(10))
+            } else if e == u8(114) {
+                scratch.add(u8(13))
+            } else if e == u8(116) {
+                scratch.add(u8(9))
+            } else if e == u8(117) {
+                var c = hex4n()
+                if c < 0 {
+                    return wrong("the escape `\\u` needs four hexadecimal digits")
+                }
+                // A surrogate pair is one character.
+                if c >= 0xD800 and c < 0xDC00 {
+                    if i + 1 < n and at(i) == u8(92) and at(i + 1) == u8(117) {
+                        i += 2
+                        let low = hex4n()
+                        if low < 0 {
+                            return wrong("the escape `\\u` needs four hexadecimal digits")
+                        }
+                        if low < 0xDC00 or low >= 0xE000 {
+                            return wrong("a high surrogate must be followed by a low one")
+                        }
+                        c = 0x10000 + (c - 0xD800) * 0x400 + (low - 0xDC00)
+                    } else {
+                        return wrong("a high surrogate must be followed by a low one")
+                    }
+                } else if c >= 0xDC00 and c < 0xE000 {
+                    return wrong("a low surrogate without a high one")
+                }
+                utf8(c)
+            } else {
+                return wrong("unknown escape in a string")
+            }
+            run = i
+            k = i
+        }
+        return ""
+    }
+
+    // The UTF-8 bytes of the character `c` added to `scratch`.
+    fun utf8(c: Int) {
+        if c < 0x80 {
+            scratch.add(u8(c))
+        } else if c < 0x800 {
+            scratch.add(u8(0xC0 | c >> 6))
+            scratch.add(u8(0x80 | c & 0x3F))
+        } else if c < 0x10000 {
+            scratch.add(u8(0xE0 | c >> 12))
+            scratch.add(u8(0x80 | c >> 6 & 0x3F))
+            scratch.add(u8(0x80 | c & 0x3F))
+        } else {
+            scratch.add(u8(0xF0 | c >> 18))
+            scratch.add(u8(0x80 | c >> 12 & 0x3F))
+            scratch.add(u8(0x80 | c >> 6 & 0x3F))
+            scratch.add(u8(0x80 | c & 0x3F))
+        }
+    }
+
+    // The four hexadecimal digits at `i`, which it passes; -1, with `i`
+    // at the first byte that is not one, when there are fewer.
+    fun hex4n(): Int {
         var v = 0
         var k = 0
         while k < 4 {
-            if i >= bytes.count {
-                return Err(fail("the escape `\\u` needs four hexadecimal digits"))
-            }
-            let c = Int(bytes[i])
+            let c = Int(at(i))
             let d = if c >= 48 and c <= 57 {
                 c - 48
             } else if c >= 97 and c <= 102 {
@@ -277,133 +466,485 @@ internal class Parser(text: String) {
             } else if c >= 65 and c <= 70 {
                 c - 55
             } else {
-                return Err(fail("the escape `\\u` needs four hexadecimal digits"))
+                return -1
             }
             v = v * 16 + d
             i += 1
             k += 1
         }
-        return Ok(v)
+        return v
     }
 
-    internal fun string(): Result<String, DecodeError> {
-        i += 1
-        // Most strings have no escape: they are one piece of the text.
-        let first = i
-        let n = bytes.count
-        var k = first
-        while k < n {
-            let b = bytes[k]
-            if b == u8(34) {
-                i = k + 1
-                return Ok(text.__slice(first, k))
-            }
-            if b == u8(92) or b < u8(32) {
+    // Where the run of plain bytes from `from` ends: the first `"`, `\`
+    // or byte below 0x20, the zero byte after the text at the latest.
+    // Sixteen bytes are tested at once until a group holds one, which is
+    // then found byte by byte. `from` is at most the text's length, and a
+    // group without such a byte lies in the text, so every load stays in
+    // the padded bytes.
+    internal fun plainEnd(from: Int): Int {
+        let quote: Simd<u8, 16> = Simd.splat(u8(34))
+        let backslash: Simd<u8, 16> = Simd.splat(u8(92))
+        let space: Simd<u8, 16> = Simd.splat(u8(32))
+        var k = from
+        while true {
+            let v: Simd<u8, 16> = unsafe { Simd.loadUnchecked(data, k) }
+            if v.eq(quote).bitOr(v.eq(backslash)).bitOr(v.lt(space)).any() {
                 break
+            }
+            k += 16
+        }
+        while true {
+            let b = at(k)
+            if b == u8(34) or b == u8(92) or b < u8(32) {
+                return k
             }
             k += 1
         }
-        i = first
-        let out = StringBuilder()
-        var run = i
-        while i < bytes.count {
-            let b = bytes[i]
-            if b == u8(34) {
-                out.append(text.__slice(run, i))
-                i += 1
-                return Ok(out.build())
+        return k
+    }
+
+    // Whether the text at `k` is `name`, then a quote. `name` is `plain`
+    // when it has no quote, backslash or control byte, the bytes a name
+    // written in the text never has unescaped; a name that has them is
+    // never matched here, and is left to the tree reader.
+    internal fun keyIs(k: Int, name: String, plain: Bool): Bool {
+        let m = name.byteCount
+        if not plain or k + m > n or at(k + m) != u8(34) {
+            return false
+        }
+        var j = 0
+        while j < m {
+            if Int(at(k + j)) != name.__byte(j) {
+                return false
             }
-            if b < u8(32) {
-                return Err(fail("a control character must be escaped in a string"))
+            j += 1
+        }
+        return true
+    }
+
+    // The eight bytes from `k` as a little-endian number, which the
+    // optimizer reads in one load: `k` is at most one past the text's
+    // end, and the padding holds the rest.
+    @Inline
+    internal fun load8(k: Int): Int = Int(at(k)) | (Int(at(k + 1)) << 8) | (Int(at(k + 2)) << 16) | (Int(at(k + 3)) << 24)
+        | (Int(at(k + 4)) << 32) | (Int(at(k + 5)) << 40) | (Int(at(k + 6)) << 48) | (Int(at(k + 7)) << 56)
+
+    // Passes the next member and its `:`, after a `,` unless it is the
+    // object's first member, when its name is the one of `len` bytes
+    // that `mask` and `bits` describe (`nameMask` and `nameBits`): the
+    // name and its closing quote are compared in one step. False when
+    // the next member is another one.
+    internal fun member(mask: Int, bits: Int, len: Int, first: Bool): Bool {
+        skipSpace()
+        if not first {
+            if at(i) != u8(44) {
+                return false
             }
-            if b == u8(92) {
-                out.append(text.__slice(run, i))
+            i += 1
+            skipSpace()
+        }
+        if at(i) != u8(34) or (load8(i + 1) & mask) != bits {
+            return false
+        }
+        i += len + 2
+        skipSpace()
+        if at(i) != u8(58) {
+            return false
+        }
+        i += 1
+        skipSpace()
+        return true
+    }
+
+    // `member` for a longer name, or one with bytes a name in the text
+    // has escaped, compared byte by byte.
+    internal fun memberNamed(name: String, plain: Bool, first: Bool): Bool {
+        skipSpace()
+        if not first {
+            if at(i) != u8(44) {
+                return false
+            }
+            i += 1
+            skipSpace()
+        }
+        if at(i) != u8(34) or not keyIs(i + 1, name, plain) {
+            return false
+        }
+        i += name.byteCount + 2
+        skipSpace()
+        if at(i) != u8(58) {
+            return false
+        }
+        i += 1
+        skipSpace()
+        return true
+    }
+
+    // Passes the members left in an object and its `}`, checking them
+    // as the tree reader would; `none` is true when no member was read.
+    internal fun closeMembers(none: Bool, depth: Int): Bool {
+        skipSpace()
+        if at(i) == u8(125) {
+            i += 1
+            return true
+        }
+        if not none {
+            if at(i) != u8(44) {
+                return false
+            }
+            i += 1
+        }
+        while true {
+            skipSpace()
+            if at(i) != u8(34) or not skipString() {
+                return false
+            }
+            skipSpace()
+            if at(i) != u8(58) {
+                return false
+            }
+            i += 1
+            skipSpace()
+            if not skip(depth) {
+                return false
+            }
+            skipSpace()
+            let c = at(i)
+            if c == u8(44) {
                 i += 1
-                if i >= bytes.count {
-                    break
-                }
-                let e = bytes[i]
+            } else if c == u8(125) {
                 i += 1
-                if e == u8(34) {
-                    out.append("\"")
-                } else if e == u8(92) {
-                    out.append("\\")
-                } else if e == u8(47) {
-                    out.append("/")
-                } else if e == u8(98) {
-                    out.appendChar(Char(8))
-                } else if e == u8(102) {
-                    out.appendChar(Char(12))
-                } else if e == u8(110) {
-                    out.append("\n")
-                } else if e == u8(114) {
-                    out.append("\r")
-                } else if e == u8(116) {
-                    out.append("\t")
-                } else if e == u8(117) {
-                    var c = hex4()?
-                    // A surrogate pair is one character.
-                    if c >= 0xD800 and c < 0xDC00 {
-                        if i + 1 < bytes.count and bytes[i] == u8(92) and bytes[i + 1] == u8(117) {
-                            i += 2
-                            let low = hex4()?
-                            if low < 0xDC00 or low >= 0xE000 {
-                                return Err(fail("a high surrogate must be followed by a low one"))
-                            }
-                            c = 0x10000 + (c - 0xD800) * 0x400 + (low - 0xDC00)
-                        } else {
-                            return Err(fail("a high surrogate must be followed by a low one"))
-                        }
-                    } else if c >= 0xDC00 and c < 0xE000 {
-                        return Err(fail("a low surrogate without a high one"))
-                    }
-                    out.appendChar(Char(c))
-                } else {
-                    return Err(fail("unknown escape in a string"))
-                }
-                run = i
+                return true
             } else {
-                i += 1
+                return false
             }
         }
-        return Err(fail("the string is not closed"))
+        return false
+    }
+
+    // Whether the object at `i` has a member `name`, leaving `i` where
+    // it is; null when the object is not well formed or has a name
+    // written with escapes.
+    internal fun hasMember(name: String, plain: Bool, depth: Int): Bool? {
+        let start = i
+        var found = false
+        i += 1
+        skipSpace()
+        if at(i) == u8(125) {
+            i = start
+            return false
+        }
+        while true {
+            skipSpace()
+            if at(i) != u8(34) {
+                i = start
+                return null
+            }
+            let end = plainEnd(i + 1)
+            if at(end) != u8(34) {
+                i = start
+                return null
+            }
+            if keyIs(i + 1, name, plain) {
+                found = true
+            }
+            i = end + 1
+            skipSpace()
+            if at(i) != u8(58) {
+                i = start
+                return null
+            }
+            i += 1
+            skipSpace()
+            if not skip(depth + 1) {
+                i = start
+                return null
+            }
+            skipSpace()
+            let c = at(i)
+            if c == u8(44) {
+                i += 1
+            } else if c == u8(125) {
+                break
+            } else {
+                i = start
+                return null
+            }
+        }
+        i = start
+        return found
+    }
+
+    // Passes the string at `i`, checked as `string` checks it; one with
+    // escapes is decoded and dropped, so that its errors are the same.
+    internal fun skipString(): Bool {
+        let end = plainEnd(i + 1)
+        if at(end) == u8(34) {
+            i = end + 1
+            return true
+        }
+        return match string() {
+            Ok(_) -> true
+            Err(_) -> false
+        }
+    }
+
+    // Passes the number at `i`, checked as `number` checks it.
+    internal fun skipNumber(): Bool {
+        var k = i
+        if at(k) == u8(45) {
+            k += 1
+        }
+        let digits = k
+        while at(k) >= u8(48) and at(k) <= u8(57) {
+            k += 1
+        }
+        if k == digits or (k - digits > 1 and at(digits) == u8(48)) {
+            return false
+        }
+        if at(k) == u8(46) {
+            k += 1
+            let f = k
+            while at(k) >= u8(48) and at(k) <= u8(57) {
+                k += 1
+            }
+            if k == f {
+                return false
+            }
+        }
+        if at(k) == u8(101) or at(k) == u8(69) {
+            k += 1
+            if at(k) == u8(43) or at(k) == u8(45) {
+                k += 1
+            }
+            let e = k
+            while at(k) >= u8(48) and at(k) <= u8(57) {
+                k += 1
+            }
+            if k == e {
+                return false
+            }
+        }
+        i = k
+        return true
+    }
+
+    // Passes the value at `i`, checked as `value` checks it, building
+    // nothing: what the typed reader does with members it has no field
+    // for.
+    internal fun skip(depth: Int): Bool {
+        if depth > 512 {
+            return false
+        }
+        let b = at(i)
+        if b == u8(34) {
+            return skipString()
+        }
+        if b == u8(123) {
+            i += 1
+            return closeMembers(true, depth + 1)
+        }
+        if b == u8(91) {
+            i += 1
+            skipSpace()
+            if at(i) == u8(93) {
+                i += 1
+                return true
+            }
+            while true {
+                skipSpace()
+                if not skip(depth + 1) {
+                    return false
+                }
+                skipSpace()
+                let c = at(i)
+                if c == u8(44) {
+                    i += 1
+                } else if c == u8(93) {
+                    i += 1
+                    return true
+                } else {
+                    return false
+                }
+            }
+            return false
+        }
+        if b == u8(116) {
+            return passWord("true")
+        }
+        if b == u8(102) {
+            return passWord("false")
+        }
+        if b == u8(110) {
+            return passWord("null")
+        }
+        if b == u8(45) or (b >= u8(48) and b <= u8(57)) {
+            return skipNumber()
+        }
+        return false
+    }
+
+    // The whole number at `i` when it has at most 18 digits, which it
+    // then passes: the `JsonValue.Integer` the tree reader would make.
+    // Null for anything else (a fraction, an exponent, more digits, a
+    // malformed number), which the tree reader reads instead.
+    internal fun smallInt(): Int? {
+        var k = i
+        let negative = at(k) == u8(45)
+        if negative {
+            k += 1
+        }
+        let digits = k
+        var v = 0
+        while k - digits < 18 {
+            let b = at(k)
+            if b < u8(48) or b > u8(57) {
+                break
+            }
+            v = v * 10 + (Int(b) - 48)
+            k += 1
+        }
+        let next = at(k)
+        if k == digits or (k - digits > 1 and at(digits) == u8(48)) or (next >= u8(48) and next <= u8(57)) or next == u8(46) or next == u8(101) or next == u8(69) {
+            return null
+        }
+        i = k
+        return if negative { -v } else { v }
+    }
+
+    // The number at `i` as an `f64`, which it then passes: the value
+    // `readFloat` gives for the tree reader's number. A whole number of
+    // at most 18 digits is converted from its `Int`, as the tree reader's
+    // `Integer` is; a fraction whose digits fit 2^53 with a power of ten
+    // up to 22 is one exact division or product, correctly rounded
+    // (Clinger's fast path); any other number is read by `toFloat`. Null
+    // for a malformed number or a whole number of more digits.
+    internal fun float(): f64? {
+        let start = i
+        var k = i
+        let negative = at(k) == u8(45)
+        if negative {
+            k += 1
+        }
+        let digits = k
+        var m = 0
+        var significant = 0
+        var many = false
+        var scale = 0
+        while at(k) >= u8(48) and at(k) <= u8(57) {
+            if significant < 18 {
+                m = m * 10 + (Int(at(k)) - 48)
+                if m > 0 {
+                    significant += 1
+                }
+            } else {
+                many = true
+            }
+            k += 1
+        }
+        if k == digits or (k - digits > 1 and at(digits) == u8(48)) {
+            return null
+        }
+        var whole = true
+        if at(k) == u8(46) {
+            whole = false
+            k += 1
+            let f = k
+            while at(k) >= u8(48) and at(k) <= u8(57) {
+                if significant < 18 {
+                    m = m * 10 + (Int(at(k)) - 48)
+                    scale -= 1
+                    if m > 0 {
+                        significant += 1
+                    }
+                } else {
+                    many = true
+                }
+                k += 1
+            }
+            if k == f {
+                return null
+            }
+        }
+        if at(k) == u8(101) or at(k) == u8(69) {
+            whole = false
+            k += 1
+            var minus = false
+            if at(k) == u8(43) or at(k) == u8(45) {
+                minus = at(k) == u8(45)
+                k += 1
+            }
+            let e = k
+            var x = 0
+            while at(k) >= u8(48) and at(k) <= u8(57) {
+                if x < 100000 {
+                    x = x * 10 + (Int(at(k)) - 48)
+                }
+                k += 1
+            }
+            if k == e {
+                return null
+            }
+            scale += if minus { -x } else { x }
+        }
+        if whole {
+            if many {
+                return null
+            }
+            i = k
+            return f64(if negative { -m } else { m })
+        }
+        if not many and m < 9007199254740992 and scale >= -22 and scale <= 22 {
+            var p = 1.0
+            var e = if scale < 0 { -scale } else { scale }
+            while e > 0 {
+                p *= 10.0
+                e -= 1
+            }
+            let x = if scale < 0 { f64(m) / p } else { f64(m) * p }
+            i = k
+            return if negative { -x } else { x }
+        }
+        let x = text.__slice(start, k).toFloat() ?? return null
+        i = k
+        return x
     }
 
     internal fun number(): Result<JsonValue, DecodeError> {
         let start = i
-        if bytes[i] == u8(45) {
+        if at(i) == u8(45) {
             i += 1
         }
         let digits = i
-        while i < bytes.count and bytes[i] >= u8(48) and bytes[i] <= u8(57) {
+        while i < n and at(i) >= u8(48) and at(i) <= u8(57) {
             i += 1
         }
         if i == digits {
             return Err(fail("expected a digit"))
         }
-        if i - digits > 1 and bytes[digits] == u8(48) {
+        if i - digits > 1 and at(digits) == u8(48) {
             return Err(fail("a number does not start with 0"))
         }
         var whole = true
-        if i < bytes.count and bytes[i] == u8(46) {
+        if i < n and at(i) == u8(46) {
             whole = false
             i += 1
             let f = i
-            while i < bytes.count and bytes[i] >= u8(48) and bytes[i] <= u8(57) {
+            while i < n and at(i) >= u8(48) and at(i) <= u8(57) {
                 i += 1
             }
             if i == f {
                 return Err(fail("expected a digit after the decimal point"))
             }
         }
-        if i < bytes.count and (bytes[i] == u8(101) or bytes[i] == u8(69)) {
+        if i < n and (at(i) == u8(101) or at(i) == u8(69)) {
             whole = false
             i += 1
-            if i < bytes.count and (bytes[i] == u8(43) or bytes[i] == u8(45)) {
+            if i < n and (at(i) == u8(43) or at(i) == u8(45)) {
                 i += 1
             }
             let e = i
-            while i < bytes.count and bytes[i] >= u8(48) and bytes[i] <= u8(57) {
+            while i < n and at(i) >= u8(48) and at(i) <= u8(57) {
                 i += 1
             }
             if i == e {
@@ -415,7 +956,7 @@ internal class Parser(text: String) {
             var n = 0
             var k = digits
             while k < i {
-                n = n * 10 + (Int(bytes[k]) - 48)
+                n = n * 10 + (Int(at(k)) - 48)
                 k += 1
             }
             return Ok(JsonValue.Integer(if digits > start { -n } else { n }))
@@ -452,7 +993,7 @@ fun readInt(v: JsonValue, path: String, low: Int, high: Int): Result<Int, Decode
     let n = match v {
         JsonValue.Integer(n) -> n
         JsonValue.Number(x) -> {
-            if x < -9.2e18 or x > 9.2e18 or f64(Int(x)) != x {
+            if x < -9.2e18 or x > 9.2e18 or x.floor() != x {
                 return Err(wrong(v, path, "a whole number"))
             }
             Int(x)
@@ -510,6 +1051,9 @@ fun lookup(members: List<JsonMember>, key: String): JsonValue? {
     return null
 }
 
+// Whether `x` converts to an `f32`: within its range, or not finite.
+fun fitsFloat32(x: f64): Bool = x != x or x - x != 0.0 or (x <= 3.4028234663852886e38 and x >= -3.4028234663852886e38)
+
 fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
     comptime if T.name == "JsonValue" {
         return Ok(v)
@@ -537,7 +1081,11 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
         } else if T.name == "f64" {
             return Ok(readFloat(v, path)?)
         } else if T.name == "f32" {
-            return Ok(f32(readFloat(v, path)?))
+            let x = readFloat(v, path)?
+            if fitsFloat32(x) {
+                return Ok(f32(x))
+            }
+            return Err(DecodeError(path, "$x is out of range for a 32-bit number"))
         } else if T.name == "Bool" {
             return match v {
                 JsonValue.Bool(b) -> Ok(b)
@@ -694,13 +1242,690 @@ fun read<T>(v: JsonValue, path: String): Result<T, DecodeError> {
     }
 }
 
+// ------------------------------------------------------- reading typed
+
+// Why the typed reader stopped: the document has something it leaves to
+// the tree reader, such as an error, a number it does not read in place
+// or a member name written with escapes. `decode` then reads the document
+// again through the tree, which gives the same value or the exact error.
+value Unread(at: Int) : Error {
+    pub get message: String = "left to the tree reader at byte $at"
+}
+
+// `dummy`, after noting on `p` that the typed reader stopped: what
+// `direct` gives then, which its caller drops.
+fun bad<T>(p: Parser, dummy: T): T {
+    p.bad = true
+    return dummy
+}
+
+// Reads a `T` from the text at `p.i`, which it passes, with no tree in
+// between: what `read<T>` would make of the value the tree reader would
+// build there, or `Unread` whenever that reader or `read<T>` might fail
+// or the value is one this reader leaves to them. It has the same
+// reflection as `read<T>`: strings without escapes are one slice of the
+// text, numbers are read from the bytes where they are, member names are
+// compared with the field names where they are, and members without a
+// field are passed over without building anything. Strings, numbers,
+// lists, sets, maps and nullable values are read by `direct`.
+fun readFrom<T>(p: Parser, depth: Int): Result<T, Unread> {
+    if depth > 512 {
+        return Err(Unread(p.i))
+    }
+    comptime if readsDirect<T>() {
+        let v: T = direct<T>(p, depth)
+        if p.bad {
+            return Err(Unread(p.i))
+        }
+        return Ok(v)
+    } else if T.kind == Enum {
+        if p.at(p.i) == u8(34) {
+            let name = p.str()
+            if p.bad {
+                return Err(Unread(p.i))
+            }
+            comptime for variant in T.variants {
+                comptime if not variant.hasFields {
+                    if name == variant.name {
+                        return Ok(variant.value)
+                    }
+                }
+            }
+            return Err(Unread(p.i))
+        }
+        // An object of exactly one member, the variant's name.
+        if p.at(p.i) != u8(123) {
+            return Err(Unread(p.i))
+        }
+        p.i += 1
+        p.skipSpace()
+        if p.at(p.i) != u8(34) {
+            return Err(Unread(p.i))
+        }
+        let name = p.str()
+        if p.bad {
+            return Err(Unread(p.i))
+        }
+        p.skipSpace()
+        if p.at(p.i) != u8(58) {
+            return Err(Unread(p.i))
+        }
+        p.i += 1
+        p.skipSpace()
+        comptime for variant in T.variants {
+            comptime if variant.hasFields {
+                if name == variant.name {
+                    // The fields in the order they are declared; any other
+                    // order is left to the tree reader.
+                    if p.at(p.i) != u8(123) {
+                        return Err(Unread(p.i))
+                    }
+                    p.i += 1
+                    var first = true
+                    let made = variant.construct { f ->
+                        if not (if comptime { nameMask(f.name) } != 0 { p.member(comptime { nameMask(f.name) }, comptime { nameBits(f.name) }, comptime { f.name.byteCount }, first) } else { p.memberNamed(comptime { f.name }, comptime { plainText(f.name) }, first) }) {
+                            return Err(Unread(p.i))
+                        }
+                        first = false
+                        comptime if readsDirect<f.type>() {
+                            let v: f.type = direct<f.type>(p, depth + 2)
+                            if p.bad {
+                                return Err(Unread(p.i))
+                            }
+                            v
+                        } else {
+                            match readFrom<f.type>(p, depth + 2) {
+                                Ok(x) -> x
+                                Err(_) -> return Err(Unread(p.i))
+                            }
+                        }
+                    }
+                    if not p.closeMembers(first, depth + 2) {
+                        return Err(Unread(p.i))
+                    }
+                    p.skipSpace()
+                    if p.at(p.i) != u8(125) {
+                        return Err(Unread(p.i))
+                    }
+                    p.i += 1
+                    return Ok(made)
+                }
+            } else {
+                if name == variant.name {
+                    if not p.skip(depth + 1) {
+                        return Err(Unread(p.i))
+                    }
+                    p.skipSpace()
+                    if p.at(p.i) != u8(125) {
+                        return Err(Unread(p.i))
+                    }
+                    p.i += 1
+                    return Ok(variant.value)
+                }
+            }
+        }
+        return Err(Unread(p.i))
+    } else if T.kind == Tuple {
+        if p.at(p.i) != u8(91) {
+            return Err(Unread(p.i))
+        }
+        p.i += 1
+        var first = true
+        let made = T.construct { f ->
+            p.skipSpace()
+            if not first {
+                if p.at(p.i) != u8(44) {
+                    return Err(Unread(p.i))
+                }
+                p.i += 1
+                p.skipSpace()
+            }
+            first = false
+            comptime if readsDirect<f.type>() {
+                let v: f.type = direct<f.type>(p, depth + 1)
+                if p.bad {
+                    return Err(Unread(p.i))
+                }
+                v
+            } else {
+                match readFrom<f.type>(p, depth + 1) {
+                    Ok(x) -> x
+                    Err(_) -> return Err(Unread(p.i))
+                }
+            }
+        }
+        p.skipSpace()
+        if p.at(p.i) != u8(93) {
+            return Err(Unread(p.i))
+        }
+        p.i += 1
+        return Ok(made)
+    } else if T.kind == Value or T.kind == Class {
+        // A value of one field is that field, unless the text is an object
+        // naming it (see `read`).
+        comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
+            var named = false
+            comptime for f in T.fields {
+                comptime if f.type.kind == Value or f.type.kind == Class or f.type.name == "Map" or f.type.name == "JsonValue" {
+                    if p.at(p.i) == u8(123) {
+                        named = p.hasMember(comptime { fieldName<T>(f.annotation<Name>()?.name ?? f.name) }, comptime { plainText(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) }, depth) ?? return Err(Unread(p.i))
+                    }
+                } else {
+                    named = p.at(p.i) == u8(123)
+                }
+            }
+            if not named {
+                return Ok(T.construct { f ->
+                    comptime if readsDirect<f.type>() {
+                        let v: f.type = direct<f.type>(p, depth)
+                        if p.bad {
+                            return Err(Unread(p.i))
+                        }
+                        v
+                    } else {
+                        match readFrom<f.type>(p, depth) {
+                            Ok(x) -> x
+                            Err(_) -> return Err(Unread(p.i))
+                        }
+                    }
+                })
+            }
+        }
+        if p.at(p.i) != u8(123) {
+            return Err(Unread(p.i))
+        }
+        let start = p.i
+        p.i += 1
+        // The members are expected in the order of the fields, as `encode`
+        // writes them; at the first other member the object is read again
+        // in any order.
+        var first = true
+        let made = T.construct { f ->
+            comptime if f.annotation<Skip>() != null {
+                f.default
+            } else {
+                if p.bad {
+                    return Err(Unread(p.i))
+                }
+                if not (if comptime { nameMask(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) } != 0 { p.member(comptime { nameMask(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) }, comptime { nameBits(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) }, comptime { fieldName<T>(f.annotation<Name>()?.name ?? f.name).byteCount }, first) } else { p.memberNamed(comptime { fieldName<T>(f.annotation<Name>()?.name ?? f.name) }, comptime { plainText(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) }, first) }) {
+                    return readAnyOrder<T>(p, start, depth)
+                }
+                first = false
+                comptime if readsDirect<f.type>() {
+                    comptime if f.name == lastField<T>() {
+                        let v: f.type = direct<f.type>(p, depth + 1)
+                        if p.bad {
+                            return Err(Unread(p.i))
+                        }
+                        v
+                    } else {
+                        direct<f.type>(p, depth + 1)
+                    }
+                } else {
+                    match readFrom<f.type>(p, depth + 1) {
+                        Ok(x) -> x
+                        Err(_) -> return Err(Unread(p.i))
+                    }
+                }
+            }
+        }
+        comptime if T.annotation<Strict>() != null {
+            p.skipSpace()
+            if p.at(p.i) != u8(125) {
+                return readAnyOrder<T>(p, start, depth)
+            }
+            p.i += 1
+        } else {
+            if not p.closeMembers(first, depth + 1) {
+                return Err(Unread(p.i))
+            }
+        }
+        return Ok(made)
+    } else {
+        // `read<T>` reports the types it cannot read.
+        return Err(Unread(p.i))
+    }
+}
+
+// Whether `direct` reads a `T`.
+fun readsDirect<T>(): Bool {
+    comptime if T.kind == Nullable or T.name == "JsonValue" or T.name == "List" or T.name == "Set" or T.name == "Map" or T.name == "String" or T.name == "Int" or T.name == "i64" or T.name == "i32" or T.name == "i16" or T.name == "i8" or T.name == "u32" or T.name == "u16" or T.name == "u8" or T.name == "f64" or T.name == "f32" or T.name == "Bool" or T.name == "Char" {
+        return true
+    }
+    return false
+}
+
+// Whether a `T` is written as the object of its fields, which a list of
+// them reads with `objectInto`.
+fun readsObject<T>(): Bool {
+    comptime if (T.kind == Value or T.kind == Class) and not (T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null) {
+        return true
+    }
+    return false
+}
+
+// The name of the last field of `T` read from members: a field before
+// it may leave a failure for the next field's block to catch, the last
+// one catches its own before the constructor runs.
+fun lastField<T>(): String {
+    var name = ""
+    comptime for f in T.fields {
+        comptime if f.annotation<Skip>() == null {
+            name = f.name
+        }
+    }
+    return name
+}
+
+// `readFrom` for strings, numbers, `Bool`, `Char`, `JsonValue`, lists,
+// sets, maps and nullable values: the value itself, which goes into a
+// constructor or a list without passing through a `Result`. When the
+// typed reader stops it sets `p.bad` and gives an empty or zero value,
+// which the caller drops before building anything with it.
+fun direct<T>(p: Parser, depth: Int): T {
+    comptime if T.name == "JsonValue" {
+        if depth > 512 {
+            return bad(p, JsonValue.Null)
+        }
+        return match p.value(depth) {
+            Ok(v) -> v
+            Err(_) -> bad(p, JsonValue.Null)
+        }
+    } else if T.kind == Nullable {
+        if depth > 512 {
+            return bad(p, null)
+        }
+        if p.at(p.i) == u8(110) {
+            if p.passWord("null") {
+                return null
+            }
+            return bad(p, null)
+        }
+        comptime if readsDirect<T.inner>() {
+            let v: T.inner = direct<T.inner>(p, depth)
+            if p.bad {
+                return null
+            }
+            return v
+        } else {
+            return match readFrom<T.inner>(p, depth) {
+                Ok(x) -> x
+                Err(_) -> bad(p, null)
+            }
+        }
+    } else if T.kind == Primitive {
+        comptime if T.name == "Int" or T.name == "i64" {
+            return p.smallInt() ?? return bad(p, 0)
+    } else if T.name == "i32" {
+        let n = p.smallInt() ?? return bad(p, i32(0))
+        if n < -2147483648 or n > 2147483647 {
+            return bad(p, i32(0))
+        }
+        return i32(n)
+    } else if T.name == "i16" {
+        let n = p.smallInt() ?? return bad(p, i16(0))
+        if n < -32768 or n > 32767 {
+            return bad(p, i16(0))
+        }
+        return i16(n)
+    } else if T.name == "i8" {
+        let n = p.smallInt() ?? return bad(p, i8(0))
+        if n < -128 or n > 127 {
+            return bad(p, i8(0))
+        }
+        return i8(n)
+    } else if T.name == "u32" {
+        let n = p.smallInt() ?? return bad(p, u32(0))
+        if n < 0 or n > 4294967295 {
+            return bad(p, u32(0))
+        }
+        return u32(n)
+    } else if T.name == "u16" {
+        let n = p.smallInt() ?? return bad(p, u16(0))
+        if n < 0 or n > 65535 {
+            return bad(p, u16(0))
+        }
+        return u16(n)
+    } else if T.name == "u8" {
+        let n = p.smallInt() ?? return bad(p, u8(0))
+        if n < 0 or n > 255 {
+            return bad(p, u8(0))
+        }
+        return u8(n)
+        } else if T.name == "f64" {
+            return p.float() ?? return bad(p, 0.0)
+        } else if T.name == "f32" {
+            let x = p.float() ?? return bad(p, f32(0))
+            if fitsFloat32(x) {
+                return f32(x)
+            }
+            return bad(p, f32(0))
+        } else if T.name == "Bool" {
+            if p.passWord("true") {
+                return true
+            }
+            if p.passWord("false") {
+                return false
+            }
+            return bad(p, false)
+        } else if T.name == "String" {
+            if p.at(p.i) != u8(34) {
+                return bad(p, "")
+            }
+            return p.str()
+        } else {
+            // A `Char`.
+            if p.at(p.i) != u8(34) {
+                return bad(p, ' ')
+            }
+            let s = p.str()
+            let cs = s.chars().toList()
+            if p.bad or cs.count != 1 {
+                return bad(p, ' ')
+            }
+            return cs[0]
+        }
+    } else if T.name == "List" {
+        var out: T = []
+        if depth > 512 or p.at(p.i) != u8(91) {
+            return bad(p, out)
+        }
+        p.i += 1
+        p.skipSpace()
+        if p.at(p.i) == u8(93) {
+            p.i += 1
+            return out
+        }
+        while true {
+            p.skipSpace()
+            comptime if readsDirect<T.inner>() {
+                out.add(direct<T.inner>(p, depth + 1))
+                if p.bad {
+                    return out
+                }
+            } else if readsObject<T.inner>() {
+                if not objectInto<T.inner>(p, depth + 1, &out) {
+                    return bad(p, out)
+                }
+            } else {
+                match readFrom<T.inner>(p, depth + 1) {
+                    Ok(x) -> out.add(x)
+                    Err(_) -> return bad(p, out)
+                }
+            }
+            p.skipSpace()
+            let c = p.at(p.i)
+            if c == u8(44) {
+                p.i += 1
+            } else if c == u8(93) {
+                p.i += 1
+                return out
+            } else {
+                return bad(p, out)
+            }
+        }
+        return bad(p, out)
+    } else if T.name == "Set" {
+        var out: T = Set()
+        if depth > 512 or p.at(p.i) != u8(91) {
+            return bad(p, out)
+        }
+        p.i += 1
+        p.skipSpace()
+        if p.at(p.i) == u8(93) {
+            p.i += 1
+            return out
+        }
+        while true {
+            p.skipSpace()
+            // The compiler does not tell what a set holds to `comptime if`:
+            // its elements come through `readFrom`.
+            match readFrom<T.inner>(p, depth + 1) {
+                Ok(x) -> out.add(x)
+                Err(_) -> return bad(p, out)
+            }
+            p.skipSpace()
+            let c = p.at(p.i)
+            if c == u8(44) {
+                p.i += 1
+            } else if c == u8(93) {
+                p.i += 1
+                return out
+            } else {
+                return bad(p, out)
+            }
+        }
+        return bad(p, out)
+    } else {
+        // A `Map` from member names.
+        var out: T = Map()
+        if depth > 512 or p.at(p.i) != u8(123) {
+            return bad(p, out)
+        }
+        p.i += 1
+        p.skipSpace()
+        if p.at(p.i) == u8(125) {
+            p.i += 1
+            return out
+        }
+        while true {
+            p.skipSpace()
+            if p.at(p.i) != u8(34) {
+                return bad(p, out)
+            }
+            let key = p.str()
+            if p.bad {
+                return out
+            }
+            p.skipSpace()
+            if p.at(p.i) != u8(58) {
+                return bad(p, out)
+            }
+            p.i += 1
+            p.skipSpace()
+            // A name written twice keeps its last value, as in `read`.
+            match readFrom<T.inner>(p, depth + 1) {
+                Ok(x) -> out.set(key, x)
+                Err(_) -> return bad(p, out)
+            }
+            p.skipSpace()
+            let c = p.at(p.i)
+            if c == u8(44) {
+                p.i += 1
+            } else if c == u8(125) {
+                p.i += 1
+                return out
+            } else {
+                return bad(p, out)
+            }
+        }
+        return bad(p, out)
+    }
+}
+
+// Reads an object as a `T`, a value or class written as an object, and
+// adds it to `out`, which a list reader passes: the value goes from its
+// constructor into the list with nothing in between. False when the
+// typed reader stops.
+fun objectInto<T>(p: Parser, depth: Int, out: inout List<T>): Bool {
+    if depth > 512 or p.at(p.i) != u8(123) {
+        return false
+    }
+    let start = p.i
+    p.i += 1
+    var first = true
+    out.add(T.construct { f ->
+        comptime if f.annotation<Skip>() != null {
+            f.default
+        } else {
+            if p.bad {
+                return false
+            }
+            if not (if comptime { nameMask(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) } != 0 { p.member(comptime { nameMask(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) }, comptime { nameBits(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) }, comptime { fieldName<T>(f.annotation<Name>()?.name ?? f.name).byteCount }, first) } else { p.memberNamed(comptime { fieldName<T>(f.annotation<Name>()?.name ?? f.name) }, comptime { plainText(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) }, first) }) {
+                return anyOrderInto<T>(p, start, depth, &out)
+            }
+            first = false
+            comptime if readsDirect<f.type>() {
+                comptime if f.name == lastField<T>() {
+                    let v: f.type = direct<f.type>(p, depth + 1)
+                    if p.bad {
+                        return false
+                    }
+                    v
+                } else {
+                    direct<f.type>(p, depth + 1)
+                }
+            } else {
+                match readFrom<f.type>(p, depth + 1) {
+                    Ok(x) -> x
+                    Err(_) -> return false
+                }
+            }
+        }
+    })
+    comptime if T.annotation<Strict>() != null {
+        p.skipSpace()
+        if p.at(p.i) != u8(125) {
+            _ = out.removeLast()
+            return anyOrderInto<T>(p, start, depth, &out)
+        }
+        p.i += 1
+    } else {
+        if not p.closeMembers(first, depth + 1) {
+            return false
+        }
+    }
+    return true
+}
+
+fun anyOrderInto<T>(p: Parser, start: Int, depth: Int, out: inout List<T>): Bool = match readAnyOrder<T>(p, start, depth) {
+    Ok(x) -> {
+        out.add(x)
+        true
+    }
+    Err(_) -> false
+}
+
+// The object at `start` read as a `T` whatever the order of its members:
+// one pass notes where the value of each field's first member is, as
+// `lookup` finds it, and passes over the others; the fields are then read
+// from there.
+fun readAnyOrder<T>(p: Parser, start: Int, depth: Int): Result<T, Unread> {
+    var count = 0
+    comptime for f in T.fields {
+        count += 1
+    }
+    var places: List<Int> = []
+    places.__addCopies(-1, count)
+    p.i = start + 1
+    p.skipSpace()
+    if p.at(p.i) == u8(125) {
+        p.i += 1
+    } else {
+        while true {
+            p.skipSpace()
+            if p.at(p.i) != u8(34) {
+                return Err(Unread(p.i))
+            }
+            let name = p.i + 1
+            let end = p.plainEnd(name)
+            if p.at(end) != u8(34) {
+                return Err(Unread(p.i))
+            }
+            p.i = end + 1
+            p.skipSpace()
+            if p.at(p.i) != u8(58) {
+                return Err(Unread(p.i))
+            }
+            p.i += 1
+            p.skipSpace()
+            var known = false
+            var index = 0
+            comptime for f in T.fields {
+                comptime if f.annotation<Skip>() == null {
+                    if not known and p.keyIs(name, comptime { fieldName<T>(f.annotation<Name>()?.name ?? f.name) }, comptime { plainText(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) }) {
+                        known = true
+                        if places[index] < 0 {
+                            places[index] = p.i
+                        }
+                    }
+                }
+                index += 1
+            }
+            comptime if T.annotation<Strict>() != null {
+                if not known {
+                    return Err(Unread(p.i))
+                }
+            }
+            if not p.skip(depth + 1) {
+                return Err(Unread(p.i))
+            }
+            p.skipSpace()
+            let c = p.at(p.i)
+            if c == u8(44) {
+                p.i += 1
+            } else if c == u8(125) {
+                p.i += 1
+                break
+            } else {
+                return Err(Unread(p.i))
+            }
+        }
+    }
+    let end = p.i
+    var index = 0
+    let made = T.construct { f ->
+        index += 1
+        comptime if f.annotation<Skip>() != null {
+            f.default
+        } else {
+            if p.bad {
+                return Err(Unread(p.i))
+            }
+            let at = places[index - 1]
+            if at < 0 {
+                comptime if f.hasDefault {
+                    f.default
+                } else {
+                    comptime if f.type.kind == Nullable {
+                        null
+                    } else {
+                        return Err(Unread(start))
+                    }
+                }
+            } else {
+                p.i = at
+                comptime if readsDirect<f.type>() {
+                    comptime if f.name == lastField<T>() {
+                        let v: f.type = direct<f.type>(p, depth + 1)
+                        if p.bad {
+                            return Err(Unread(p.i))
+                        }
+                        v
+                    } else {
+                        direct<f.type>(p, depth + 1)
+                    }
+                } else {
+                    match readFrom<f.type>(p, depth + 1) {
+                        Ok(x) -> x
+                        Err(_) -> return Err(Unread(p.i))
+                    }
+                }
+            }
+        }
+    }
+    p.i = end
+    return Ok(made)
+}
+
 // ------------------------------------------------------------- writing
 
 // The text of `x`; with `pretty`, indented by two spaces at each level.
 pub fun encode<T>(x: T, pretty: Bool = false): String {
-    let out = StringBuilder()
-    write(x, out, pretty, 0)
-    return out.build()
+    var out = List<u8>()
+    out.reserve(256)
+    write(x, &out, pretty, 0)
+    return __string(out)
 }
 
 // `x` as a tree, to change before writing it.
@@ -719,7 +1944,7 @@ pub fun rename(name: String, style: NamingStyle): String {
     if style == NamingStyle.Camel {
         return name
     }
-    let out = StringBuilder()
+    let out = StringBuilder(0)
     var first = true
     for c in name.chars() {
         if style == NamingStyle.Pascal {
@@ -736,255 +1961,400 @@ pub fun rename(name: String, style: NamingStyle): String {
     return out.build()
 }
 
-fun newline(out: StringBuilder, pretty: Bool, depth: Int) {
-    if pretty {
-        out.append("\n")
-        var k = 0
-        while k < depth {
-            out.append("  ")
-            k += 1
-        }
-    }
+// Everything is written into one growing list of bytes, which becomes
+// the string at the end: no string is made for a part.
+fun newline(out: inout List<u8>, depth: Int) {
+    out.add(u8(10))
+    out.__addCopies(u8(32), 2 * depth)
 }
 
-fun quote(s: String, out: StringBuilder) {
-    out.append("\"")
-    // Most strings need no escape: they are written whole.
-    var plain = true
+// Whether `s` needs no escape in a JSON string.
+fun plainText(s: String): Bool {
     var k = 0
     while k < s.byteCount {
         let b = s.__byte(k)
         if b < 32 or b == 34 or b == 92 {
-            plain = false
+            return false
+        }
+        k += 1
+    }
+    return true
+}
+
+// For a name of at most seven bytes that needs no escape, the bits of
+// a little-endian number that its bytes and closing quote fill; 0 for
+// any other name, which `member` compares byte by byte.
+fun nameMask(name: String): Int {
+    let m = name.byteCount + 1
+    if m > 8 or not plainText(name) {
+        return 0
+    }
+    return if m == 8 { -1 } else { (1 << (8 * m)) - 1 }
+}
+
+// The bytes of a name `nameMask` keeps, then its closing quote, as a
+// little-endian number.
+fun nameBits(name: String): Int {
+    if nameMask(name) == 0 {
+        return 0
+    }
+    var bits = 34 << (8 * name.byteCount)
+    var k = 0
+    while k < name.byteCount {
+        bits = bits | (name.__byte(k) << (8 * k))
+        k += 1
+    }
+    return bits
+}
+
+// `"name":`, the start of a member, with the escapes JSON needs.
+fun memberStart(name: String): String {
+    var out: List<u8> = []
+    quote(name, &out)
+    out.add(u8(58))
+    return __string(out)
+}
+
+fun hexDigit(d: Int): u8 = u8(if d < 10 { 48 + d } else { 87 + d })
+
+fun quote(s: String, out: inout List<u8>) {
+    out.add(u8(34))
+    // Most strings need no escape: they are written whole, in one copy.
+    let n = s.byteCount
+    var k = 0
+    while k < n {
+        let b = s.__byte(k)
+        if b < 32 or b == 34 or b == 92 {
             break
         }
         k += 1
     }
-    if plain {
-        out.append(s)
-        out.append("\"")
+    if k == n {
+        out.__appendString(s)
+        out.add(u8(34))
         return
     }
     // The runs between escapes are written whole.
     var run = 0
     var i = k
-    while i < s.byteCount {
+    while i < n {
         let b = s.__byte(i)
         if b < 32 or b == 34 or b == 92 {
             if i > run {
-                out.append(s.__slice(run, i))
+                out.__appendStringPart(s, run, i)
             }
-            if b == 34 {
-                out.append("\\\"")
-            } else if b == 92 {
-                out.append("\\\\")
+            out.add(u8(92))
+            if b == 34 or b == 92 {
+                out.add(u8(b))
             } else if b == 10 {
-                out.append("\\n")
+                out.add(u8(110))
             } else if b == 13 {
-                out.append("\\r")
+                out.add(u8(114))
             } else if b == 9 {
-                out.append("\\t")
+                out.add(u8(116))
             } else {
-                out.append(if b < 16 { "\\u000" } else { "\\u001" })
-                out.append("0123456789abcdef".__slice(b % 16, b % 16 + 1))
+                out.add(u8(117))
+                out.add(u8(48))
+                out.add(u8(48))
+                out.add(hexDigit(b / 16))
+                out.add(hexDigit(b % 16))
             }
             run = i + 1
         }
         i += 1
     }
-    if s.byteCount > run {
-        out.append(s.__slice(run, s.byteCount))
+    if n > run {
+        out.__appendStringPart(s, run, n)
     }
-    out.append("\"")
+    out.add(u8(34))
 }
 
-fun writeFloat(x: f64, out: StringBuilder) {
-    if x != x or x == 1.0 / 0.0 or x == -1.0 / 0.0 {
-        out.append("null")
+// How many decimal digits `v`, which is not negative, has.
+fun digitCount(v: Int): Int {
+    var d = 1
+    var x = v
+    while x >= 10 {
+        x /= 10
+        d += 1
+    }
+    return d
+}
+
+// The last `count` decimal digits of `v`, which is not negative, with
+// zeros in front when it has fewer: written from the last digit back
+// into room made for them.
+fun writeDigits(v: Int, count: Int, out: inout List<u8>) {
+    let at = out.count
+    out.__addUnset(count, u8(48))
+    var x = v
+    var k = at + count - 1
+    while k >= at {
+        out.set(k, u8(48 + x % 10))
+        x /= 10
+        k -= 1
+    }
+}
+
+fun writeInt(n: Int, out: inout List<u8>) {
+    if n >= 0 {
+        writeDigits(n, digitCount(n), &out)
+    } else if n == -9223372036854775807 - 1 {
+        out.__appendString("$n")
     } else {
-        out.append("$x")
+        out.add(u8(45))
+        writeDigits(-n, digitCount(-n), &out)
     }
 }
 
-fun writeTree(v: JsonValue, out: StringBuilder, pretty: Bool, depth: Int) {
+// `x` as `"$x"` writes it: the shortest decimal that reads back as `x`,
+// without exponent. A number that is `d / 10^j` for an integer `d` below
+// 2^50 is written from `d`: with the smallest such `j`, that decimal is
+// the shortest one, and the only one of its length that reads back as
+// `x`, since the numbers `d / 10^j` that close are apart by more than the
+// gap between two floats. Any other number is formatted by the runtime.
+fun writeFloat(x: f64, out: inout List<u8>) {
+    if x != x or x == 1.0 / 0.0 or x == -1.0 / 0.0 {
+        out.__appendString("null")
+        return
+    }
+    let negative = x < 0.0 or (x == 0.0 and 1.0 / x < 0.0)
+    let a = if negative { -x } else { x }
+    var scale = 1.0
+    var j = 0
+    while j <= 17 {
+        let scaled = a * scale
+        if scaled >= 1125899906842624.0 {
+            break
+        }
+        // The nearest integer, by the rounding of an addition that leaves
+        // no fraction: exact below 2^51.
+        let d = (scaled + 4503599627370496.0) - 4503599627370496.0
+        if d / scale == a {
+            if negative {
+                out.add(u8(45))
+            }
+            let digits = Int(d)
+            let count = digitCount(digits)
+            if j == 0 {
+                writeDigits(digits, count, &out)
+            } else if count <= j {
+                out.add(u8(48))
+                out.add(u8(46))
+                writeDigits(digits, j, &out)
+            } else {
+                var p = 1
+                var e = 0
+                while e < j {
+                    p *= 10
+                    e += 1
+                }
+                writeDigits(digits / p, count - j, &out)
+                out.add(u8(46))
+                writeDigits(digits % p, j, &out)
+            }
+            return
+        }
+        scale *= 10.0
+        j += 1
+    }
+    out.__appendString("$x")
+}
+
+fun writeTree(v: JsonValue, out: inout List<u8>, pretty: Bool, depth: Int) {
     match v {
-        JsonValue.Null -> out.append("null")
-        JsonValue.Bool(b) -> out.append(if b { "true" } else { "false" })
-        JsonValue.Integer(n) -> out.append("$n")
-        JsonValue.Number(x) -> writeFloat(x, out)
-        JsonValue.Str(s) -> quote(s, out)
+        JsonValue.Null -> out.__appendString("null")
+        JsonValue.Bool(b) -> out.__appendString(if b { "true" } else { "false" })
+        JsonValue.Integer(n) -> writeInt(n, &out)
+        JsonValue.Number(x) -> writeFloat(x, &out)
+        JsonValue.Str(s) -> quote(s, &out)
         JsonValue.Array(items) -> {
-            out.append("[")
+            out.add(u8(91))
             var k = 0
             for item in items {
                 if k > 0 {
-                    out.append(",")
+                    out.add(u8(44))
                 }
-                newline(out, pretty, depth + 1)
-                writeTree(item, out, pretty, depth + 1)
+                if pretty {
+                    newline(&out, depth + 1)
+                }
+                writeTree(item, &out, pretty, depth + 1)
                 k += 1
             }
-            if k > 0 {
-                newline(out, pretty, depth)
+            if k > 0 and pretty {
+                newline(&out, depth)
             }
-            out.append("]")
+            out.add(u8(93))
         }
         JsonValue.Object(members) -> {
-            out.append("{")
+            out.add(u8(123))
             var k = 0
             for m in members {
                 if k > 0 {
-                    out.append(",")
+                    out.add(u8(44))
                 }
-                newline(out, pretty, depth + 1)
-                quote(m.key, out)
-                out.append(if pretty { ": " } else { ":" })
-                writeTree(m.value, out, pretty, depth + 1)
+                if pretty {
+                    newline(&out, depth + 1)
+                }
+                quote(m.key, &out)
+                out.__appendString(if pretty { ": " } else { ":" })
+                writeTree(m.value, &out, pretty, depth + 1)
                 k += 1
             }
-            if k > 0 {
-                newline(out, pretty, depth)
+            if k > 0 and pretty {
+                newline(&out, depth)
             }
-            out.append("}")
+            out.add(u8(125))
         }
     }
 }
 
-fun write<T>(x: T, out: StringBuilder, pretty: Bool, depth: Int) {
+fun write<T>(x: T, out: inout List<u8>, pretty: Bool, depth: Int) {
     comptime if T.name == "JsonValue" {
-        writeTree(x, out, pretty, depth)
+        writeTree(x, &out, pretty, depth)
         return
     } else if T.kind == Nullable {
         if x == null {
-            out.append("null")
+            out.__appendString("null")
         } else {
             let inner: T.inner = x
-            write(inner, out, pretty, depth)
+            write(inner, &out, pretty, depth)
         }
         return
     } else if T.kind == Primitive {
         comptime if T.name == "String" {
-            quote(x, out)
+            quote(x, &out)
+        } else if T.name == "Char" {
+            quote("$x", &out)
+        } else if T.name == "f64" {
+            writeFloat(x, &out)
+        } else if T.name == "f32" {
+            writeFloat(f64(x), &out)
+        } else if T.name == "Bool" {
+            out.__appendString(if x { "true" } else { "false" })
+        } else if T.name == "Int" or T.name == "i64" or T.name == "i32" or T.name == "i16" or T.name == "i8" or T.name == "u32" or T.name == "u16" or T.name == "u8" {
+            writeInt(Int(x), &out)
         } else {
-            comptime if T.name == "Char" {
-                quote("$x", out)
-            } else {
-                comptime if T.name == "f64" {
-                    writeFloat(x, out)
-                } else {
-                    comptime if T.name == "f32" {
-                        writeFloat(f64(x), out)
-                    } else {
-                        out.append("$x")
-                    }
-                }
-            }
+            out.__appendString("$x")
         }
         return
     } else if T.name == "Set" {
-        write(x.elements, out, pretty, depth)
+        write(x.elements, &out, pretty, depth)
         return
     } else if T.name == "List" {
-        out.append("[")
+        out.add(u8(91))
         var k = 0
         for item in x {
             if k > 0 {
-                out.append(",")
+                out.add(u8(44))
             }
-            newline(out, pretty, depth + 1)
-            write(item, out, pretty, depth + 1)
+            if pretty {
+                newline(&out, depth + 1)
+            }
+            write(item, &out, pretty, depth + 1)
             k += 1
         }
-        if k > 0 {
-            newline(out, pretty, depth)
+        if k > 0 and pretty {
+            newline(&out, depth)
         }
-        out.append("]")
+        out.add(u8(93))
         return
     } else if T.name == "Map" {
-        out.append("{")
+        out.add(u8(123))
         var k = 0
         for (key, value) in x.entries {
             if k > 0 {
-                out.append(",")
+                out.add(u8(44))
             }
-            newline(out, pretty, depth + 1)
-            quote("$key", out)
-            out.append(if pretty { ": " } else { ":" })
-            write(value, out, pretty, depth + 1)
+            if pretty {
+                newline(&out, depth + 1)
+            }
+            quote("$key", &out)
+            out.__appendString(if pretty { ": " } else { ":" })
+            write(value, &out, pretty, depth + 1)
             k += 1
         }
-        if k > 0 {
-            newline(out, pretty, depth)
+        if k > 0 and pretty {
+            newline(&out, depth)
         }
-        out.append("}")
+        out.add(u8(125))
         return
     } else if T.kind == Enum {
         comptime for variant in T.variants {
             comptime if variant.hasFields {
                 if x.isVariant(variant) {
-                    out.append("{")
-                    quote(variant.name, out)
-                    out.append(if pretty { ": {" } else { ":{" })
+                    out.add(u8(123))
+                    quote(variant.name, &out)
+                    out.__appendString(if pretty { ": {" } else { ":{" })
                     var k = 0
                     comptime for f in variant.fields {
                         if k > 0 {
-                            out.append(",")
+                            out.add(u8(44))
                         }
-                        newline(out, pretty, depth + 1)
-                        quote(f.name, out)
-                        out.append(if pretty { ": " } else { ":" })
-                        write(x.get(f), out, pretty, depth + 1)
+                        if pretty {
+                            newline(&out, depth + 1)
+                        }
+                        quote(f.name, &out)
+                        out.__appendString(if pretty { ": " } else { ":" })
+                        write(x.get(f), &out, pretty, depth + 1)
                         k += 1
                     }
-                    newline(out, pretty, depth)
-                    out.append("}}")
+                    if pretty {
+                        newline(&out, depth)
+                    }
+                    out.__appendString("}}")
                     return
                 }
             } else {
                 if x.isVariant(variant) {
-                    quote(variant.name, out)
+                    quote(variant.name, &out)
                     return
                 }
             }
         }
         return
     } else if T.kind == Tuple {
-        out.append("[")
+        out.add(u8(91))
         var k = 0
         comptime for f in T.fields {
             if k > 0 {
-                out.append(",")
+                out.add(u8(44))
             }
-            write(x.get(f), out, pretty, depth + 1)
+            write(x.get(f), &out, pretty, depth + 1)
             k += 1
         }
-        out.append("]")
+        out.add(u8(93))
         return
     } else if T.kind == Value or T.kind == Class {
         comptime if T.kind == Value and T.fields.count == 1 and T.annotation<AsObject>() == null {
             comptime for f in T.fields {
-                write(x.get(f), out, pretty, depth)
+                write(x.get(f), &out, pretty, depth)
             }
             return
         }
-        out.append("{")
+        out.add(u8(123))
         var k = 0
         comptime for f in T.fields {
             comptime if f.annotation<Skip>() == null {
                 if k > 0 {
-                    out.append(",")
+                    out.add(u8(44))
                 }
-                newline(out, pretty, depth + 1)
-                quote(fieldName<T>(f.annotation<Name>()?.name ?? f.name), out)
-                out.append(if pretty { ": " } else { ":" })
-                write(x.get(f), out, pretty, depth + 1)
+                if pretty {
+                    newline(&out, depth + 1)
+                }
+                // The name in quotes and the colon are one text the
+                // compiler makes.
+                out.__appendString(comptime { memberStart(fieldName<T>(f.annotation<Name>()?.name ?? f.name)) })
+                if pretty {
+                    out.add(u8(32))
+                }
+                write(x.get(f), &out, pretty, depth + 1)
                 k += 1
             }
         }
-        if k > 0 {
-            newline(out, pretty, depth)
+        if k > 0 and pretty {
+            newline(&out, depth)
         }
-        out.append("}")
+        out.add(u8(125))
         return
     } else {
         compileError("JSON does not write a `${T.name}`")

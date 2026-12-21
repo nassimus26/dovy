@@ -1,0 +1,181 @@
+Rec: 91 documents, 0 different
+{"id":1,"name":"a","score":1.5,"small":0,"wide":0,"on":false,"kind":"Small","inner":null,"tags":[],"counts":{},"maybe":null,"re-named":0}
+{"id":1,"name":"a","score":100,"small":127,"wide":4294967295,"on":false,"kind":"Small","inner":null,"tags":[],"counts":{},"maybe":null,"re-named":0}
+{"id":0,"name":"a","score":-0,"small":0,"wide":0,"on":false,"kind":"Small","inner":null,"tags":[],"counts":{},"maybe":null,"re-named":0}
+{"id":1,"name":"q\"uote \\ / \u0008\u000c\n\r\t é 😀","score":1,"small":0,"wide":0,"on":false,"kind":"Small","inner":null,"tags":[],"counts":{},"maybe":null,"re-named":0}
+{"id":1,"name":"a","score":1,"small":0,"wide":0,"on":false,"kind":"Small","inner":{"x":3,"label":"l"},"tags":[],"counts":{},"maybe":null,"re-named":0}
+{"id":1,"name":"a","score":1,"small":0,"wide":0,"on":false,"kind":"Small","inner":null,"tags":["x","y\n",""],"counts":{},"maybe":null,"re-named":0}
+{"id":1,"name":"a","score":1,"small":0,"wide":0,"on":false,"kind":"Small","inner":null,"tags":[],"counts":{"a":3,"b":2},"maybe":null,"re-named":0}
+{"id":1,"name":"a","score":1,"small":0,"wide":0,"on":false,"kind":"Small","inner":null,"tags":[],"counts":{"ké":1,"":0},"maybe":null,"re-named":0}
+{"id":1,"name":"a","score":1,"small":0,"wide":0,"on":false,"kind":"Small","inner":null,"tags":[],"counts":{},"maybe":null,"re-named":2.5}
+[0.1,1000000000000000000000,0.0000001,123456789.125,-0,0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005,179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000]
+{"":1,"k\"q":2,"\u0001":3}
+[null,-9223372036854775808,9223372036854775807]
+{
+  "id": 1,
+  "name": "a",
+  "score": 0.5,
+  "small": 0,
+  "wide": 0,
+  "on": false,
+  "kind": "Small",
+  "inner": {
+    "x": 2,
+    "label": "none"
+  },
+  "tags": [
+    "x"
+  ],
+  "counts": {
+    "c": 1
+  },
+  "maybe": null,
+  "re-named": 0
+}
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same
+same

@@ -1589,7 +1589,7 @@ that compares their dumps.
    `dovy.showPreviews` (webview, redraw on save; tsc and esbuild pass,
    the in-VS Code test was not extended since VS Code can't be fetched
    here). Not done: reloading changed functions in place (the spec's
-   machine-code reuse), IntelliJ previews, inspector tree in the IDEs.
+   machine-code reuse), inspector tree in the IDEs.
    Wayland drops and clipboard (21 Dec, shell-linux/src/wldrop.dovy):
    wl_data_device_manager v3, offers' types, accept/set_actions on
    enter, receive into a non-blocking pipe read in `pump`; the selection
@@ -1606,9 +1606,113 @@ that compares their dumps.
    Dovy.ShowPreviews in Tools and the editor menu, light project service
    running `dovy test --previews` in a Task.Backgroundable, redraw on
    save); unit test DovyPreviewsTest. NOT compiled here: Gradle could
-   not resolve plugins (Maven Central answered 429). Build it on the Mac
-   before the next plugin release.
-   Next: the open 5.5 rows and the web row.
+   not resolve plugins (Maven Central answered 429, then the proxy
+   refused JetBrains' host). Build it on the Mac before the next plugin
+   release.
+   Web device facts (21 Dec): host.js reads env(safe-area-inset-*)
+   through a hidden padded probe and the keyboard from visualViewport
+   (touch only) and sends st/sr/sb/sl/kb with `resize`; web.dovy
+   `deviceOf` builds the Device (unit test in web_test). Responsive row
+   96%: only macOS and mobile left.
+   Wayland input methods (21 Dec, shell-linux/src/wltext.dovy):
+   zwp_text_input_v3 enabled from `pump` (syncTextInput) while entered
+   and the focused element is editable, cursor rectangle = field box;
+   preedit -> Compose, commit_string -> TextInput at `done`.
+   delete_surrounding_text and set_surrounding_text not done. Weston
+   has only text-input v1: test under sway (`apt-get install sway`,
+   `WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+   sway -c conf`, socket wayland-1); the test is its own input method
+   via input-method-v2 on a second connection. Sway tiles, so the
+   "maps and shows" test compares with the configured size.
+   Skipped, needs a Mac: the macOS shell (AppKit, NSAccessibility,
+   Metal).
+   IDE inspector tree (21 Dec): ui/core inspector.dovy keepForInspector
+   (end of every frame, every 250 ms real time): writes inspectJson to
+   $DOVY_UI_INSPECT when it changed, reads `<file>.select` (a handle
+   key "index_gen") and highlights it. VS Code: src/inspector.ts +
+   inspecttree.ts (pure, tested by scripts/test-inspector.mjs in npm
+   test), view `dovy.inspector` in the Explorer, env set for terminals
+   (environmentVariableCollection) and for `dovy run` tasks and debug.
+   IntelliJ: inspector/DovyInspector.kt tool window polling the file,
+   env added to RUN configurations; NOT compiled (Gradle blocked here).
+   Waiting instead of polling (21 Dec): FramePacer.idleWait (next slot
+   while moving, else idleStep 50 ms); shell-linux waitForInput polls
+   the X/Wayland fd + AT-SPI bus fd (XPending first); Windows
+   MsgWaitForMultipleObjects (built, not run: Wine aborts here).
+   AppWindow.wakes counts loop wakes. reload_test's two tests that
+   change the global `version` are @Serial now (they raced).
+   Vulkan rasterizer (21 Dec, ui/vulkan, package uivulkan): needs
+   `apt-get install mesa-vulkan-drivers libvulkan-dev glslang-tools`.
+   Handles are u64, structs built with `Raw` at offsets printed from
+   the headers (scratch C program with offsetof; sizes in comments of
+   gpu.dovy calls). Step 1 done: Gpu.open, Target (RGBA8 image +
+   readback buffer), clear/read. Step 2 done: Renderer (one pipeline,
+   shaders/ui.vert+ui.frag, `shaders/build.sh` makes the committed
+   .spv). Boxes: quads on edge()-rounded pixels, exact. Shapes: the CPU's
+   own flattened lines (`Image.shapeLines`, new pub in ui/core) in a
+   storage buffer; ui.frag computes per pixel the same signed-area sum
+   in closed form (mean of clamp(edge - x)); f32 vs f64 gives <=1 level
+   off on some pixels (shadows, icons). Clips = scissor batches
+   (tested in step 3). Step 3 done: text = `textQuads` (new pub free
+   fn in ui/core atlas.dovy) into Renderer.atlas (R8 1024^2, uploaded
+   when generation/count change), kind 4; pictures shelf-packed each
+   frame into a 2048^2 RGBA texture, kind 5, integer bilerp in the
+   shader (exact). lavapipe's blend of translucent over colour is +-1
+   level (fixed point), so those tests allow 1; on white it is exact.
+   Not handled: atlas reset mid-frame. Step 4 done: ui/shell-linux has
+   `uivulkan` as an optional dependency; `--features uivulkan` +
+   DOVY_UI_RENDERER=vulkan makes AppWindow.gpu (src/gpu.dovy, @When
+   both ways) draw whole frames on the GPU and read them back into the
+   XImage / wl_shm buffer (`frameImage`, no damage rows); failures fall
+   back to the CPU. `AppWindow.renderer` says which. Test: "with the GPU
+   renderer..." (skips without the feature); the Wayland "maps and
+   shows" test allows the GPU rounding when renderer == vulkan.
+   Extension members of another package must be imported by name
+   (`import ui.{displayList}`).
+   Swapchain (done): Gpu enables VK_KHR_surface/xlib/wayland when the
+   loader has them (`gpu.surfaces`) and VK_KHR_swapchain (`gpu.swapchains`).
+   ui/vulkan/src/swapchain.dovy: Swapchain.xlib/.wayland, B8G8R8A8 or
+   R8G8B8A8 UNORM, mailbox > immediate > FIFO, acquire with a fence,
+   vkCmdBlitImage target -> image (same size, so a channel swap), present;
+   OUT_OF_DATE/SUBOPTIMAL rebuild. Shell: GpuFrames.presentX11 /
+   presentWayland (swapchain made at the first frame, tried once; any
+   failure falls back to readback); DOVY_UI_PRESENT=readback or
+   `g.direct = false` forces readback. On Wayland the swapchain owns
+   attach/commit (the shell still sets buffer scale first); screenshot()
+   returns the target's pixels when the last frame went direct. Tests:
+   X11 direct + readback; Wayland test reads sway's screen with `grim`
+   (apt-get install grim) at the window rect from `swaymsg -s
+   $XDG_RUNTIME_DIR/sway-ipc.* -t get_tree`, asserts exact GPU pixels.
+   GPU PLAN (peer order of 21 Dec; goals: UI speed + stability; keep a
+   step only if it measurably wins in ui/bench):
+   0 measure (done: ui/bench, package uibench, `FRAMES=20 dovy run
+     --release`; Gpu.submissions/bytesUp/bytesDown counters; baseline
+     in bench/PERF.md). 1 (done) one renderer interface: ui/core
+     gpuframe.dovy GpuFrame (front: build(ops,w,h,scale) -> verts,
+     lines, batches w/ GpuClip, pictures/pictureAt, atlas +
+     atlasChanged/atlasUploaded), trait GpuBackend {beginFrame, upload,
+     drawBatches, present}, drawFrame(); uivulkan Renderer implements it
+     (Renderer.draw sets `current` target then drawFrame). Bench: no
+     change (within 3%). Validation: apt-get install
+     vulkan-validationlayers; ui/vulkan/validate.sh runs uivulkan +
+     shell (--features uivulkan) with sync validation, fails on any
+     message (found and fixed a RAW hazard: transition lacked
+     COLOR_ATTACHMENT_READ). Was: one renderer interface (front: batching,
+     damage, layers, atlas, caches; back end: begin frame, upload, draw
+     batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
+     swapchain (done) + one submission per frame, 2 frames in flight on
+     fences, no vkQueueWaitIdle. 3 damage: redraw only damaged rects,
+     wl_surface.damage_buffer, VK_KHR_incremental_present. 4 shapes by
+     distance formulas as instanced quads (tolerance 1-2 levels, edge
+     loop only for paths). 5 layers for scroll/animated subtrees. 6
+     persistent mapped buffers + VkPipelineCache on disk.
+   Rules: any Vulkan error/lost device -> CPU for that window, one note,
+   no crash; tests with validation layers on lavapipe, fail on any
+   message; a driver deny-list hook; GPU opt-in until step 4 passes the
+   bench and the shell suite on all 4 display setups, then default.
+   Next: layers, state/redraw counts
+   in the inspector; the web row's real gap is Phase 7's WebAssembly
+   targets.
 
 10. **5.2 Dovy-Cache** (cloud thread, 15-16 Dec; `cache/`). Done: one
    node (`cache/server` is the `dovy-cache` command, on package
