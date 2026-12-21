@@ -1431,6 +1431,40 @@ pub value Tensor<T: Add + Sub + Mul + Div + Ord>(
         return productFrom(other, bias)
     }
 
+    // `matmulAdd(other, bias)` and its GELU (`geluExact()` when `exact`,
+    // `gelu()` otherwise), the pair a linear layer and the activation
+    // after it give. For an `f32` matrix the parts of the product apply
+    // the GELU to their rows of `c` as soon as they are summed, while
+    // they are in the caches, instead of in a pass of its own after.
+    pub fun matmulAddGelu(other: Tensor<T>, bias: Tensor<T>, exact: Bool): (Tensor<T>, Tensor<T>) {
+        let fn = if exact { 4 } else { 2 }
+        if __sameType<T, f32>() and rank == 2 and other.rank == 2 and bias.rank == 1 and bias.count == other.dims[1] and other.dims[0] == dims[1] {
+            let (m, k, n) = (dims[0], dims[1], other.dims[1])
+            let dotted = (m < 2 * MR or n < 16) and k >= 32 and steps[1] == 1 and other.steps[0] == 1
+            if not dotted and packs(m, k, n) {
+                let row = bias.contiguous()
+                var c = unset(kind.zero, m * n)
+                var post = unset(kind.zero, m * n)
+                c[0] = c[0]
+                post[0] = post[0]
+                let size = bytesOf(kind.name)
+                let workers = Int(unsafe { dovy_rt_worker_count() })
+                unsafe {
+                    let ch = __bufferHold(c) ?? fail("an empty product")
+                    let ph = __bufferHold(post) ?? fail("an empty product")
+                    let rh = __bufferHold(row.data) ?? fail("an empty bias")
+                    gemmAt(data, start, other.data, other.start, Strides(steps[0], steps[1], other.steps[0], other.steps[1]), ch, n, m, k, n, false, rh.offset(row.start * size), fn, ph, kind.zero, size, workers)
+                    __bufferRelease(rh)
+                    __bufferRelease(ph)
+                    __bufferRelease(ch)
+                }
+                return (Tensor(c, [m, n], rowMajor([m, n]), 0, kind), Tensor(post, [m, n], rowMajor([m, n]), 0, kind))
+            }
+        }
+        let y = matmulAdd(other, bias)
+        return (y, if exact { y.geluExact() } else { y.gelu() })
+    }
+
     // `(self @ other).transposed(1, 2).reshaped([b, m, h * n])` for a
     // `[b, h, m, k]` by a `[b, h, k, n]`: attention's heads merged back
     // into the features, each product written where its rows go in the
@@ -3893,7 +3927,7 @@ fun gemmStrided<T: Add + Sub + Mul + Div>(
     let workers = Int(unsafe { dovy_rt_worker_count() })
     unsafe {
         let base = __bufferHold(c) ?? fail("an empty product has no parts")
-        gemmAt(a, ao, b, bo, strides, base.offset(co * size), n, m, k, n, true, null, zero, size, workers)
+        gemmAt(a, ao, b, bo, strides, base.offset(co * size), n, m, k, n, true, null, -1, null, zero, size, workers)
         __bufferRelease(base)
     }
 }
@@ -3951,6 +3985,8 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
     n: Int,
     load: Bool,
     row: Ptr<u8>?,
+    act: Int,
+    post: Ptr<u8>?,
     zero: T,
     size: Int,
     parts: Int,
@@ -3962,25 +3998,25 @@ unsafe fun gemmAt<T: Add + Sub + Mul + Div>(
         if WIDE {
             if size == 4 {
                 if n <= 16 {
-                    gemmBlocks<T, 16, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
+                    gemmBlocks<T, 16, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
                 } else {
-                    gemmBlocks<T, 32, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
+                    gemmBlocks<T, 32, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
                 }
             } else if n <= 8 {
-                gemmBlocks<T, 8, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
+                gemmBlocks<T, 8, 24>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
             } else {
-                gemmBlocks<T, 16, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
+                gemmBlocks<T, 16, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
             }
         } else if size == 4 {
             if n <= 8 {
-                gemmBlocks<T, 8, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
+                gemmBlocks<T, 8, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
             } else {
-                gemmBlocks<T, 16, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
+                gemmBlocks<T, 16, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
             }
         } else if n <= 4 {
-            gemmBlocks<T, 4, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
+            gemmBlocks<T, 4, 12>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
         } else {
-            gemmBlocks<T, 8, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, zero, size, parts)
+            gemmBlocks<T, 8, 6>(a, ao, b, bo, strides, c, ldc, m, k, n, load, row, act, post, zero, size, parts)
         }
     }
 }
@@ -4006,6 +4042,8 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     n: Int,
     load: Bool,
     row: Ptr<u8>?,
+    act: Int,
+    post: Ptr<u8>?,
     zero: T,
     size: Int,
     parts: Int,
@@ -4065,6 +4103,8 @@ unsafe fun gemmBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         setSlot(plan, 22, panels)
         setSlot(plan, 27, if row != null { 1 } else { 0 })
         setPtr(plan, 26, row ?? plan)
+        setSlot(plan, 28, act)
+        setPtr(plan, 29, post ?? plan)
         if byRows and not direct {
             // `b` packed once, by as many parts as share the product
             // when it is large.
@@ -4119,8 +4159,10 @@ const PART_STACKS = 3
 // the address of each product's offsets in `a` and `b`, whether its
 // `b` is read where it is and its offset in bytes in `c`, the products,
 // and the bytes of a product of `m * n` (unused), 26-27 the address of the row the sums of each row of `c` start
-// from (a bias) and whether there is one.
-const PLAN_SLOTS = 28
+// from (a bias) and whether there is one, 28-29 the lane function
+// (`lanesAt`) the parts apply to their rows once summed, -1 for none,
+// and the address of the result it writes, laid out as `c`.
+const PLAN_SLOTS = 30
 
 // The products whose parts run on the parallel loop, by element type
 // and tile: 1 to 8, the kernels `gemmPart` knows; 0 for others.
@@ -4195,6 +4237,18 @@ fun gemmPart(arg: Ptr<Unit>?, i: Int) {
     }
 }
 
+// Lane function `fn` of the `n` `f32` at `x`, into `out`: what a
+// product's parts apply to their sums (`matmulAddGelu`).
+unsafe fun afterSums(fn: Int, out: Ptr<u8>, x: Ptr<u8>, n: Int) {
+    unsafe {
+        if WIDE {
+            lanesAt<16>(fn, out.cast<f32>(), x.cast<f32>(), x.cast<f32>(), n)
+        } else {
+            lanesAt<8>(fn, out.cast<f32>(), x.cast<f32>(), x.cast<f32>(), n)
+        }
+    }
+}
+
 // Part `i` of the product whose plan is at `p` (`PLAN_SLOTS`).
 unsafe fun gemmPartOf<T: Add + Sub + Mul + Div, N: Int, R: Int>(p: Ptr<u8>, i: Int, zero: T, size: Int) {
     let nr = N
@@ -4222,22 +4276,24 @@ unsafe fun gemmPartOf<T: Add + Sub + Mul + Div, N: Int, R: Int>(p: Ptr<u8>, i: I
         let panels = slot(p, 22)
         let row = slotPtr(p, 26)
         let rowed = slot(p, 27) != 0
+        let act = slot(p, 28)
+        let post = slotPtr(p, 29)
         let from = i * per
         if op == PART_PACK {
             let j1 = if from + per < panels { from + per } else { panels }
             packPanels<T, N>(bs, bo, bRow, bColumn, k, n, 0, panels, from, j1, bp, zero, size)
         } else if op == PART_ROWS {
             let i1 = if from + per < m { from + per } else { m }
-            blocks<T, N, R>(a, ao, ars, acs, bp, if direct { bRow } else { nr }, not direct, 0, from, i1, 0, panels, c, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
+            blocks<T, N, R>(a, ao, ars, acs, bp, if direct { bRow } else { nr }, not direct, 0, from, i1, 0, panels, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch)
         } else if op == PART_COLUMNS {
             let j1 = if from + per < panels { from + per } else { panels }
             if direct {
-                blocks<T, N, R>(a, ao, ars, acs, bp, bRow, false, 0, 0, m, from, j1, c, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
+                blocks<T, N, R>(a, ao, ars, acs, bp, bRow, false, 0, 0, m, from, j1, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch)
             } else {
                 // Its own panels, where they would be among all of them.
                 let own = bp.offset(k * from * nr * size)
                 packPanels<T, N>(bs, bo, bRow, bColumn, k, n, from, j1, from, j1, own, zero, size)
-                blocks<T, N, R>(a, ao, ars, acs, own, nr, true, from, 0, m, from, j1, c, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
+                blocks<T, N, R>(a, ao, ars, acs, own, nr, true, from, 0, m, from, j1, c, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch)
             }
         } else {
             // Whole products of a batch, each with the panels of its `b`
@@ -4252,10 +4308,10 @@ unsafe fun gemmPartOf<T: Add + Sub + Mul + Div, N: Int, R: Int>(p: Ptr<u8>, i: I
                 let sdirect = table.offset(st * 32 + 16).cast<i64>().read() != 0
                 let cs = c.offset(table.offset(st * 32 + 24).cast<i64>().read())
                 if sdirect {
-                    blocks<T, N, R>(a, sao, ars, acs, bs.offset(sbo * size), bRow, false, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
+                    blocks<T, N, R>(a, sao, ars, acs, bs.offset(sbo * size), bRow, false, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch)
                 } else {
                     packPanels<T, N>(bs, sbo, bRow, bColumn, k, n, 0, panels, 0, panels, packAt, zero, size)
-                    blocks<T, N, R>(a, sao, ars, acs, packAt, nr, true, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, fetch, zero, size, scratch)
+                    blocks<T, N, R>(a, sao, ars, acs, packAt, nr, true, 0, 0, m, 0, panels, cs, ldc, n, k, load, row, rowed, act, post, fetch, zero, size, scratch)
                 }
             }
         }
@@ -4340,6 +4396,8 @@ unsafe fun stackBlocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
         setSlot(plan, 25, m * n * size)
         setSlot(plan, 27, if row != null { 1 } else { 0 })
         setPtr(plan, 26, row ?? plan)
+        setSlot(plan, 28, -1)
+        setPtr(plan, 29, plan)
         runParts<T, N, R>(plan, count, kind, zero, size)
         free(plan)
         __bufferRelease(held)
@@ -4552,7 +4610,9 @@ unsafe fun packPanels<T: Add + Sub + Mul + Div, N: Int>(
 // past the last column of `c` goes through a full one. `a` is the
 // address of its element 0 and the caller has checked that the rows read
 // are there; `scratch` holds `blockScratch` bytes from a 64-byte
-// boundary. Nothing is allocated, nothing waits: a part of the parallel
+// boundary. When `act` is a lane function (`afterSums`), each row of
+// tiles, once summed, goes through it into `post` (laid out as `c`).
+// Nothing is allocated, nothing waits: a part of the parallel
 // loop runs this.
 unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     a: Ptr<u8>,
@@ -4574,6 +4634,8 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
     load: Bool,
     row: Ptr<u8>,
     rowed: Bool,
+    act: Int,
+    post: Ptr<u8>,
     fetch: Bool,
     zero: T,
     size: Int,
@@ -4638,6 +4700,16 @@ unsafe fun blocks<T: Add + Sub + Mul + Div, N: Int, R: Int>(
                                 tile<T, N, R>(a, ai, ars, acs, rows, po, brs * size, kn, ep, nr * size, ld, ep, nr * size, next, false, zero, size)
                             }
                             copyTile(ep, nr * size, at, rowBytes, rows, cols, zero, size)
+                        }
+                    }
+                    // Rows done (the last block of `k`, the last chunk of
+                    // panels): lane function `act` of them, into `post`,
+                    // while they are in the caches.
+                    if act >= 0 and pk + KC >= k and je == j1 {
+                        let c0 = j0 * nr
+                        let c1 = if j1 * nr < n { j1 * nr } else { n }
+                        for r in i..<i + rows {
+                            afterSums(act, post.offset((r * ldc + c0) * size), c.offset((r * ldc + c0) * size), c1 - c0)
                         }
                     }
                     i += R
@@ -4961,7 +5033,7 @@ unsafe fun stackGemms<T: Add + Sub + Mul + Div>(
     for s in from..<until {
         let (ao, bo) = stackStarts(s, batch, aStart, aSteps, bStart, bSteps)
         let strides = Strides(aSteps[r], aSteps[r + 1], bSteps[r], bSteps[r + 1])
-        unsafe { gemmAt(a, ao, b, bo, strides, c.offset(stackAt(s, m, n, heads, ldc) * size), ldc, m, k, n, load, row, zero, size, parts) }
+        unsafe { gemmAt(a, ao, b, bo, strides, c.offset(stackAt(s, m, n, heads, ldc) * size), ldc, m, k, n, load, row, -1, null, zero, size, parts) }
     }
 }
 
