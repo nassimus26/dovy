@@ -1013,7 +1013,49 @@ impl<'a> Prover<'a> {
             self.info(st, s).counted = true;
         }
         self.write_view(st, r, off, ty, Av::Sym(s));
+        if origin == Origin::Param
+            && let Region::Local(l) = r
+        {
+            self.guard_param(st, s, l, off, born);
+        }
         Av::Sym(s)
+    }
+
+    /// The conditions for a word of an enum parameter to be a reference:
+    /// the tags of the variants that hold one there. In the other variants
+    /// the same bytes are plain data (an `Int` field), which a function may
+    /// store anywhere without retaining it.
+    fn guard_param(&self, st: &mut State, s: Sym, l: u32, off: u32, born: (u32, u32)) {
+        let MTy::Agg(layout) = self.func.locals[l as usize] else { return };
+        let slots: Vec<&RefSlot> = self.layout_refs(layout).iter().filter(|r| r.offset == off).collect();
+        if slots.is_empty() || slots.iter().any(|r| r.guards.is_empty()) {
+            return;
+        }
+        let mut guard: Option<Vec<(Av, Cond)>> = None;
+        let mut alts: Vec<Vec<(Av, Cond)>> = Vec::new();
+        for slot in slots {
+            let g: Vec<(Av, Cond)> =
+                slot.guards.iter().map(|g| (self.read(st, Region::Local(l), g.offset, g.ty, born), g.test.into())).collect();
+            guard = Some(match guard {
+                None => g,
+                Some(prev) => match either(&prev, &g) {
+                    Some(merged) => merged,
+                    None => {
+                        if !alts.contains(&g) {
+                            alts.push(g);
+                        }
+                        prev
+                    }
+                },
+            });
+        }
+        let guard = guard.unwrap_or_default();
+        if guard.is_empty() {
+            return;
+        }
+        let i = self.info(st, s);
+        i.guard = guard;
+        i.alts = alts;
     }
 
     fn resolve(&self, st: &mut State, p: &Place, pos: &Pos, born: (u32, u32)) -> Res<(Region, u32)> {

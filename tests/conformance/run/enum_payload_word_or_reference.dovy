@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Enum payloads (chapter 2.6) that share their bytes: `Block` holds an
+// `Int` where `Rest` holds a list. A `match` on an enum parameter that
+// puts the `Int` into a new list in one arm and returns the list as it is
+// in another must read the `Int` as a number, not as the list's reference
+// (this crashed the compiler's ownership check: the self-hosted
+// compiler's `partNodes`).
+
+enum Part {
+    Block(node: Int)
+    Elif(node: Int)
+    Rest(stmts: List<Int>)
+    Stop(name: String)
+    Nothing
+}
+
+fun nodes(p: Part): List<Int> = match p {
+    Part.Block(node) -> [node]
+    Part.Elif(node) -> [node, node]
+    Part.Rest(stmts) -> stmts
+    Part.Stop(_) -> []
+    Part.Nothing -> []
+}
+
+// The same with the reference kept in a local, and a string variant.
+fun label(p: Part): String {
+    let text = match p {
+        Part.Stop(name) -> name
+        Part.Block(node) -> "block $node"
+        else -> "other"
+    }
+    return text
+}
+
+fun main() {
+    let parts = [Part.Block(3), Part.Elif(4), Part.Rest([5, 6, 7]), Part.Stop("end"), Part.Nothing]
+    for p in parts {
+        print("${nodes(p)} ${label(p)}")
+    }
+    let shared = [8, 9]
+    let rest = Part.Rest(shared)
+    var copy = nodes(rest)
+    copy.add(10)
+    print("$shared $copy ${nodes(rest)}")
+}

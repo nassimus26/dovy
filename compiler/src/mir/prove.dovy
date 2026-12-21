@@ -1114,7 +1114,67 @@ class Prover(program: Program, func: Function, pass: String) {
             info(st, s).counted = true
         }
         st.put(r, off, ty, Av.Sym(s))
+        if origin == Origin.Param {
+            guardParam(st, s, r.id, off, born)
+        }
         return Av.Sym(s)
+    }
+
+    // The conditions for a word of an enum parameter to be a reference:
+    // the tags of the variants that hold one there. In the other variants
+    // the same bytes are plain data (an `Int` field), which a function may
+    // store anywhere without retaining it.
+    fun guardParam(st: State, s: Int, l: Int, off: Int, born: Born) {
+        let layout = match func.locals[l] {
+            MTy.Agg(id) -> id
+            else -> return
+        }
+        var slots: List<RefSlot> = []
+        for slot in program.layouts[layout].refs {
+            if slot.offset == off {
+                if slot.guards.count == 0 {
+                    return
+                }
+                slots.add(slot)
+            }
+        }
+        if slots.count == 0 {
+            return
+        }
+        var guard: List<Guarded> = []
+        var alts: List<List<Guarded>> = []
+        var first = true
+        for slot in slots {
+            var g: List<Guarded> = []
+            for gd in slot.guards {
+                g.add(Guarded(read(st, localRegion(l), gd.offset, gd.ty, born), condOf(gd.test)))
+            }
+            if first {
+                guard = g
+                first = false
+            } else {
+                let merged = either(guard, g)
+                if merged != null {
+                    guard = merged
+                } else {
+                    var known = false
+                    for a in alts {
+                        if sameGuard(a, g) {
+                            known = true
+                        }
+                    }
+                    if not known {
+                        alts.add(g)
+                    }
+                }
+            }
+        }
+        if guard.count == 0 {
+            return
+        }
+        let i = info(st, s)
+        i.guard = guard
+        i.alts = alts
     }
 
     fun resolve(st: State, p: Place, pos: Pos, born: Born): Spot {
