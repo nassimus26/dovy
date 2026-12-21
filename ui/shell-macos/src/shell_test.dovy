@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// What the macOS shell decides without a window. Tests run off the main
+// thread, where AppKit refuses windows, so the window itself is checked by
+// `ui/examples/hello-mac` (`./check.sh` here runs it with Metal and the
+// validation layer).
+
+import ui.{Key, Text}
+
+test "a window is refused off the main thread, with a reason" {
+    // The runner may give a test the main thread; the window then opens.
+    let main = onMainThread()
+    let opened = openWindow("test", content = { Text("hi") })
+    match opened {
+        Ok(w) -> {
+            assert main, "a window opened off the main thread"
+            w.close()
+        }
+        Err(e) -> {
+            assert e.message.contains("main thread") or e.message.contains("only on macOS")
+        }
+    }
+}
+
+test "Mac key codes name the keys that are not text" {
+    assert keyOf(123) == Key.Left
+    assert keyOf(36) == Key.Enter
+    assert keyOf(51) == Key.Backspace
+    assert keyOf(0) == null
+    assert letterKey("s") == Key.S
+    assert letterKey("ß") == null
+}
+
+test "typed text leaves out control and function-key characters" {
+    assert typed("a") == "a"
+    assert typed("\u{f702}") == ""
+    assert typed("\u{1b}") == ""
+    assert typed("é") == "é"
+}
+

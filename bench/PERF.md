@@ -424,6 +424,30 @@ kept blocks raised the three peaks by 7 to 35 MB.
 Tests: dev conformance `tensor`, `ml_`, `autodiff`, `list`, `bytes`,
 `string`, `map`, `task`, `parallel`, `json`.
 
+## 2026-12-21: JSON read straight into the type
+
+`json.decode<T>` no longer builds a `JsonValue` tree and converts it: a
+reader made by the same compile-time reflection reads the `T` from the
+text (member names matched in place, numbers read from the bytes, strings
+without escapes taken as one slice). Anything it does not handle (an
+error, a rare form) sends the document to the tree reader, which gives
+the same value or the same error as before. `json.encode` writes into
+one byte buffer.
+
+200,000 records (`Int`, `String`, `List<String>`, `f64`, `Bool`) encoded
+and decoded: 0.42 to 0.58 s before, 0.15 to 0.16 s after (2.9 times
+faster; the C reference measured 0.13 s in the earlier run).
+
+New conformance program `json_typed`: 91 documents for one record type
+and 147 more for lists, maps, strings and numbers, well formed, oddly
+formed and malformed, each read both ways and compared, value or error;
+none differ. The encoder's text is the same as main's on 99 lines of
+cases (floats at both ends of the range, escapes, nested and pretty
+forms). Two faults found by the comparison and fixed: a number too large
+for an `f32` field, or one that does not fit an `Int`, stopped the
+program in the tree reader instead of returning an error.
+
+Tests: dev and release conformance of the 21 programs that use JSON.
 
 ## 2026-12-21: Dovy-UI frames, reference rasterizer against the Vulkan renderer (baseline)
 
@@ -544,3 +568,24 @@ CPU time is 0.1 to 0.6 ms higher after (recording into a buffer of its
 own per frame, checking the fence), within this machine's swings on most
 rows; to be watched in the next steps. The shell's test now
 checks one submission per frame through the swapchain. Kept.
+
+## 2026-12-21: ConcurrentMap on flat bins
+
+`ConcurrentMap` was 16 persistent hash tries: a `get` cost 463 ns against
+42 ns for a plain `Map`, a `set` 1790 ns. It is now one table of bins
+that doubles as the map grows; a bin is a small list that is never
+changed once published (a writer swaps in a copy), readers take no lock
+and writers lock one of 16 stripes; a table is moved stripe by stripe
+under the same locks, so no update is lost. In the runtime, entering an
+epoch needs no fence while the program has a single thread.
+
+`bench/collections` concurrent-map program (500,001 keys set, then
+2,000,000 uncontended `get`): 1.19 to 1.64 s before, 0.27 to 0.48 s
+after, three runs each on a loaded machine (about 3.5 times faster).
+
+Tests: dev and release conformance `sync`, `cache`, `cluster`,
+`collection`, `task`, `channel`; the new `sync_concurrent_map_growth`
+(four readers and eight writers through several growths) 80 times in a
+release build, 20 of them on two carriers, with no difference. Found on
+the way: `sync_lockfree` printed a line that depended on which fiber ran
+last (8 of 60 runs on main); the test now sets that key before printing.
