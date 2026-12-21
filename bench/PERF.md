@@ -144,3 +144,35 @@ to 64 elements are moved in vectors.
 
 `x.transposed(1, 2).contiguous()` on `[16, 4, 64, 16]` (the transformer's
 shape): 95 µs before, 23 µs after. It was 4.6% of the transformer's step.
+
+## 2026-12-21: direct convolution, relu on lanes, max pooling without branches
+
+`Conv2d` (and `conv2d`) of stride 1 no longer unfolds its input: each image
+is copied once into a buffer padded with zeros, and a kernel sums four
+filters at four runs of 16 output columns in 16 registers over every
+channel and tap, a few channels at a time so the input stays in the
+first-level cache (`convTile`). The input gradient is the same kernel on
+the output gradient with the filters turned half a turn and their channel
+axes swapped; the weight gradient sums the nine taps of two filters in 18
+registers (`gradTile3`), the batch in chunks or the filters in pairs as
+the shapes decide, so results do not depend on the worker count. Other
+strides still unfold. `relu` and its adjoint run on 16 lanes (a `Mask`
+`select` is lowered lane by lane with branches, so the adjoint masks bits
+instead), `ReLU` keeps its output rather than its input, and `MaxPool2d`
+takes the largest of four with no branch and finds it again in the
+backward pass instead of keeping an index per output.
+
+Old (main at 8b65d76) and new binaries run in turn, ms:
+
+| | Before | After | PyTorch, 4 threads (same hour) |
+|---|---|---|---|
+| Convolutional classifier, step | 11.2 | 3.9 | 4.5 to 4.9 |
+| Convolutional classifier, inference of 1024 | 108 | 31 | 34.4 |
+| Five convolutions, batch 8 of 3x128x128, step | 1470 | 577 | 367 |
+
+One 3x3 convolution of 64 channels to 64 on 8 images of 128x128, 4
+threads: forward 128, weight gradient 101, input gradient 117 billion
+multiply-adds per second (32 to 42 on one thread). What remains on the
+five convolutions: the kernels (about 65% of the time), the copies of
+each task's part of the result into the whole (`writeRunF32`, until
+`Simd` stores through pointers land), the padded copies, relu and pooling.
