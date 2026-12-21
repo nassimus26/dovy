@@ -13,23 +13,14 @@ pub class SiLU() : Layer {
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         input = x
-        return x * logistic(x)
+        return x.silu()
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = siluBack(grad, input)
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = grad.siluBackward(input)
 
-    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (x * logistic(x), { g -> siluBack(g, x) })
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (x.silu(), { g -> g.siluBackward(x) })
 
     pub fun named(): List<(String, Parameter)> = []
-}
-
-// The logistic function, element by element, through `tanh`.
-fun logistic(x: Tensor<f32>): Tensor<f32> = (x * f32(0.5)).tanh() * f32(0.5) + f32(0.5)
-
-// `d/dx x s(x) = s(x) (1 + x (1 - s(x)))`.
-fun siluBack(grad: Tensor<f32>, x: Tensor<f32>): Tensor<f32> {
-    let s = logistic(x)
-    return grad * s * (x * (f32(1) - s) + f32(1))
 }
 
 // Normalization of `[batch, channels, ...]` over each of `groups` groups
@@ -46,14 +37,25 @@ pub class GroupNorm(groups: Int, channels: Int, epsilon: f32 = f32(1e-5)) : Laye
         if x.rank < 2 or x.shape[1] != channels or channels % groups != 0 {
             fail("GroupNorm(${groups}, ${channels}) takes [batch, ${channels}, ...] with channels a multiple of groups, not ${x.shape}")
         }
-        // Each row is one sample's group: [batch * groups, rest].
-        let rows = x.contiguous().reshaped([x.shape[0] * groups, -1])
-        let mean = rows.mean(1, keep = true)
-        let centered = rows - mean
-        let variance = (centered * centered).mean(1, keep = true)
-        inverse = (variance + epsilon).sqrt().map { f32(1) / it }
-        normal = (centered * inverse).reshaped(x.shape)
-        return normal * perChannel(weight.value, x.rank) + perChannel(bias.value, x.rank)
+        // Each row is one sample's group, [batch * groups, rest], and
+        // goes through `layerNormRows` in one pass: row `r` takes the
+        // weights of group `r % groups`, each channel's repeated over its
+        // positions.
+        let c = if x.isContiguous { x } else { x.contiguous() }
+        let rows = x.shape[0] * groups
+        let n = if rows == 0 { 0 } else { c.count / rows }
+        var normals: List<f32> = []
+        normals.__addUnset(c.count, f32(0))
+        var inverses: List<f32> = []
+        inverses.__addUnset(rows, f32(0))
+        var out: List<f32> = []
+        out.__addUnset(c.count, f32(0))
+        let w = overPositions(weight.value, n * groups / channels)
+        let b = overPositions(bias.value, n * groups / channels)
+        layerNormRows(c.storage, c.storageStart, rows, n, w.storage, w.storageStart, b.storage, b.storageStart, epsilon, groups, &normals, &inverses, &out)
+        normal = tensor(normals, x.shape)
+        inverse = tensor(inverses, [rows])
+        return tensor(out, x.shape)
     }
 
     pub fun backward(grad: Tensor<f32>): Tensor<f32> = backThrough(grad, normal, inverse)
@@ -64,31 +66,34 @@ pub class GroupNorm(groups: Int, channels: Int, epsilon: f32 = f32(1e-5)) : Laye
         return (y, { g -> backThrough(g, n, inv) })
     }
 
-    // As `LayerNorm`'s, per row of a group: `(m d - sum(d) - xhat
-    // sum(d xhat)) * inverse / m`, with `d` the gradient of `xhat`.
+    // As `LayerNorm`'s, per row of a group, in one pass
+    // (`layerNormBackRows`): `(m d - sum(d) - xhat sum(d xhat)) * inverse
+    // / m`, with `d` the gradient of `xhat`. The sums for the weight and
+    // the bias come per sample and channel and are added over the samples.
     fun backThrough(grad: Tensor<f32>, normal: Tensor<f32>, inverse: Tensor<f32>): Tensor<f32> {
-        let shape = grad.shape
-        let byChannel = [shape[0], channels, -1]
-        weight.accumulate((grad * normal).contiguous().reshaped(byChannel).sum(2).sum(0))
-        bias.accumulate(grad.contiguous().reshaped(byChannel).sum(2).sum(0))
-        let d = (grad * perChannel(weight.value, grad.rank)).contiguous().reshaped([shape[0] * groups, -1])
-        let xhat = normal.contiguous().reshaped([shape[0] * groups, -1])
-        let m = f32(d.shape[1])
-        let dx = (d * m - d.sum(1, keep = true) - xhat * (d * xhat).sum(1, keep = true)) * inverse / m
-        return dx.reshaped(shape)
+        let g = if grad.isContiguous { grad } else { grad.contiguous() }
+        let rows = inverse.count
+        let n = if rows == 0 { 0 } else { g.count / rows }
+        let positions = n * groups / channels
+        var out: List<f32> = []
+        out.__addUnset(g.count, f32(0))
+        // One sum per sample and channel.
+        let batch = rows / groups
+        var gw: List<f32> = []
+        gw.__addCopies(f32(0), batch * channels)
+        var gb: List<f32> = []
+        gb.__addCopies(f32(0), batch * channels)
+        let w = overPositions(weight.value, positions)
+        layerNormBackRows(g.storage, g.storageStart, normal.storage, normal.storageStart, inverse.storage, inverse.storageStart, rows, n, w.storage, w.storageStart, groups, positions, &gw, &gb, &out)
+        weight.accumulate(tensor(gw, [batch, channels]).sum(0))
+        bias.accumulate(tensor(gb, [batch, channels]).sum(0))
+        return tensor(out, grad.shape)
     }
 
     pub fun named(): List<(String, Parameter)> = [("weight", weight), ("bias", bias)]
 
-    // `[channels]` as `[1, channels, 1, ...]`, to broadcast over a tensor
-    // of rank `rank`.
-    fun perChannel(v: Tensor<f32>, rank: Int): Tensor<f32> {
-        var shape = [1, channels]
-        for i in 2..<rank {
-            shape.add(1)
-        }
-        return v.reshaped(shape)
-    }
+    // `[channels]` with each value repeated `positions` times, in order.
+    fun overPositions(v: Tensor<f32>, positions: Int): Tensor<f32> = v.reshaped([channels, 1]) * ones([channels, positions])
 }
 
 // `[batch, channels * r * r, height, width]` to `[batch, channels,
