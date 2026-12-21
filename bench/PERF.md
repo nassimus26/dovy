@@ -144,3 +144,23 @@ to 64 elements are moved in vectors.
 
 `x.transposed(1, 2).contiguous()` on `[16, 4, 64, 16]` (the transformer's
 shape): 95 µs before, 23 µs after. It was 4.6% of the transformer's step.
+
+## 2026-12-21: element-wise kernels on 16 lanes
+
+`exp`, `tanh`, GELU (both forms, forward and backward), softmax, and the
+plain loops (`x + y`, sums, Adam's update) ran on 8 lanes whatever the
+processor. They are now generic in the lane count and take 16 where the
+build has AVX-512. Every element has the same bits as before; only sums
+along a row add in another order on AVX-512 builds.
+
+`[4096, 256]` f32, one thread, ms: `geluExact` 1.57 to 1.30, its backward
+2.63 to 2.34, `exp` 0.89 to 0.75, `tanh` 1.56 to 1.21, `softmax` 1.88 to
+1.64, `x + g` (in cache) 1.86 to 1.20 µs per 8192. With AVX2 the same
+functions gained 6 to 22% from being inlined into their loops.
+
+Not the 2x hoped for: on this Xeon a 512-bit loop of this kind is barely
+faster than a 256-bit one; the gain is the halved per-vector overhead.
+Found on the way, and next on the compiler's list: on 16 lanes
+`Simd.min`, `max`, `abs` and `Mask.select` are lowered lane by lane and
+stay calls (4 to 6 times slower until worked around with whole-vector
+arithmetic in `std/tensor`). They should be lowered as whole vectors.
