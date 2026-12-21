@@ -157,16 +157,21 @@ pub class Linear(inputs: Int, outputs: Int, seed: Int = 0) : Layer {
 
 // `max(x, 0)`.
 pub class ReLU() : Layer {
-    var input: Tensor<f32> = zeros([0])
+    // The output, positive exactly where the input is: the next layer
+    // often keeps it too, so the pair holds one tensor, not two.
+    var output: Tensor<f32> = zeros([0])
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
-        input = x
-        return x.relu()
+        output = x.relu()
+        return output
     }
 
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> = reluBack(grad, input)
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = reluBack(grad, output)
 
-    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) = (x.relu(), { g -> reluBack(g, x) })
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let y = x.relu()
+        return (y, { g -> reluBack(g, y) })
+    }
 
     pub fun named(): List<(String, Parameter)> = []
 }
@@ -654,6 +659,9 @@ pub class Sigmoid() : Layer {
 }
 
 internal fun reluBack(grad: Tensor<f32>, input: Tensor<f32>): Tensor<f32> {
+    if grad.shape == input.shape {
+        return grad.reluBackward(input)
+    }
     let zero = f32(0)
     return grad.zip(input, { g, x -> if x > zero { g } else { zero } })
 }

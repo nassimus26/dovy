@@ -11,9 +11,20 @@ import tensor.{Tensor, zeros, ones, tensor}
 // `filters` filters of `channels x kernel x kernel`, moved by `stride`
 // over the input padded with `padding` zeros on each side. The weight is
 // `[filters, channels, kernel, kernel]`, initialized as `Linear`'s (He).
-pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int = 1, pub padding: Int = 0, seed: Int = 0) : Layer {
+pub class Conv2d(
+    channels: Int,
+    filters: Int,
+    pub kernel: Int,
+    pub stride: Int = 1,
+    pub padding: Int = 0,
+    seed: Int = 0,
+) : Layer {
     pub let weight: Parameter = Parameter(
-        scaledNormal([filters, channels, kernel, kernel], (2.0 / f64(channels * kernel * kernel)).sqrt(), seed),
+        scaledNormal(
+            [filters, channels, kernel, kernel],
+            (2.0 / f64(channels * kernel * kernel)).sqrt(),
+            seed,
+        ),
     )
     pub let bias: Parameter = Parameter(zeros([filters]))
     // The input, kept for the backward pass, which unfolds it again: an
@@ -33,7 +44,11 @@ pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int =
         shape = x.shape
         input = x
         let n = shape[0]
-        let geometry = ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
+        let geometry =
+            ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
+        if directFits(kernel, stride, padding, precision) {
+            return directForward(x, weight.value, bias.value.toList(), padding)
+        }
         let size = geometry.rows * geometry.cols
         let w = weight.value.reshaped([filters, -1])
         let b = bias.value.toList()
@@ -76,11 +91,24 @@ pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int =
     // when `withInput` (an empty tensor otherwise), the input unfolded
     // again part by part. The parts' gradients are added in order, so
     // they do not depend on how many run at once.
-    fun backThrough(grad: Tensor<f32>, x: Tensor<f32>, shape: List<Int>, withInput: Bool): Tensor<f32> {
+    fun backThrough(
+        grad: Tensor<f32>,
+        x: Tensor<f32>,
+        shape: List<Int>,
+        withInput: Bool,
+    ): Tensor<f32> {
         let n = shape[0]
-        let geometry = ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
+        let geometry =
+            ConvGeometry(kernel, stride, padding, outputSize(shape[2]), outputSize(shape[3]))
+        if directFits(kernel, stride, padding, precision) {
+            let (dw, db, dx) = directBackward(grad, x, weight.value, padding, withInput)
+            weight.accumulate(dw)
+            bias.accumulate(db)
+            return dx
+        }
         let w = weight.value.reshaped([filters, -1])
-        let parts = convParts(n, channels * kernel * kernel * geometry.rows * geometry.cols, unfoldLimit)
+        let parts =
+            convParts(n, channels * kernel * kernel * geometry.rows * geometry.cols, unfoldLimit)
         if parts.count == 1 {
             let (dw, db, dx) = convBackPart(grad, x, w, geometry, precision, withInput)
             weight.accumulate(dw.reshaped(weight.value.shape))
@@ -88,7 +116,10 @@ pub class Conv2d(channels: Int, filters: Int, pub kernel: Int, pub stride: Int =
             return dx
         }
         let p = precision
-        let wave = convWave(parts[0].1 * channels * kernel * kernel * geometry.rows * geometry.cols, unfoldLimit)
+        let wave = convWave(
+            parts[0].1 * channels * kernel * kernel * geometry.rows * geometry.cols,
+            unfoldLimit,
+        )
         let each = shape[1] * shape[2] * shape[3]
         var out: List<f32> = []
         if withInput {
@@ -184,7 +215,13 @@ fun convWave(values: Int, limit: Int): Int {
 
 // `Conv2d`'s output for some images: the images unfolded, multiplied by
 // the filters `w` (`[filters, channels * kernel * kernel]`), plus `b`.
-fun convForwardPart(x: Tensor<f32>, w: Tensor<f32>, b: List<f32>, g: ConvGeometry, precision: Precision): Tensor<f32> {
+fun convForwardPart(
+    x: Tensor<f32>,
+    w: Tensor<f32>,
+    b: List<f32>,
+    g: ConvGeometry,
+    precision: Precision,
+): Tensor<f32> {
     let n = x.shape[0]
     // `columnsᵀ @ wᵀ`, `[n * rows * cols, filters]`: packing reads the
     // unfolded input where it is and copies only the filters; seen as
@@ -218,8 +255,17 @@ fun convBackPart(
 // `[batch, filters, length out]` out, with `filters` kernels of
 // `kernel` positions over every channel, as PyTorch's `Conv1d`; weight
 // `[filters, channels, kernel]`, initialized as `Conv2d`'s.
-pub class Conv1d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padding: Int = 0, seed: Int = 0) : Layer {
-    pub let weight: Parameter = Parameter(scaledNormal([filters, channels, kernel], (2.0 / f64(channels * kernel)).sqrt(), seed))
+pub class Conv1d(
+    channels: Int,
+    filters: Int,
+    kernel: Int,
+    stride: Int = 1,
+    padding: Int = 0,
+    seed: Int = 0,
+) : Layer {
+    pub let weight: Parameter = Parameter(
+        scaledNormal([filters, channels, kernel], (2.0 / f64(channels * kernel)).sqrt(), seed),
+    )
     pub let bias: Parameter = Parameter(zeros([filters]))
     var columns: Tensor<f32> = zeros([0])
     var shape: List<Int> = []
@@ -289,7 +335,14 @@ fun unfoldLine(x: Tensor<f32>, kernel: Int, stride: Int, padding: Int, out: Int)
 }
 
 // The adjoint of `unfoldLine`.
-fun foldLine(columns: Tensor<f32>, shape: List<Int>, kernel: Int, stride: Int, padding: Int, out: Int): Tensor<f32> {
+fun foldLine(
+    columns: Tensor<f32>,
+    shape: List<Int>,
+    kernel: Int,
+    stride: Int,
+    padding: Int,
+    out: Int,
+): Tensor<f32> {
     let n = shape[0]
     let c = shape[1]
     let len = shape[2]
@@ -320,9 +373,20 @@ fun foldLine(columns: Tensor<f32>, shape: List<Int>, kernel: Int, stride: Int, p
 // `[batch, filters, (h - 1) * stride - 2 * padding + kernel, ...]`. Its
 // weight is `[channels, filters, kernel, kernel]`, as PyTorch's
 // `ConvTranspose2d`, and its forward pass is a `Conv2d`'s input gradient.
-pub class ConvTranspose2d(channels: Int, filters: Int, kernel: Int, stride: Int = 1, padding: Int = 0, seed: Int = 0) : Layer {
+pub class ConvTranspose2d(
+    channels: Int,
+    filters: Int,
+    kernel: Int,
+    stride: Int = 1,
+    padding: Int = 0,
+    seed: Int = 0,
+) : Layer {
     pub let weight: Parameter = Parameter(
-        scaledNormal([channels, filters, kernel, kernel], (2.0 / f64(channels * kernel * kernel)).sqrt(), seed),
+        scaledNormal(
+            [channels, filters, kernel, kernel],
+            (2.0 / f64(channels * kernel * kernel)).sqrt(),
+            seed,
+        ),
     )
     pub let bias: Parameter = Parameter(zeros([filters]))
     var input: Tensor<f32> = zeros([0])
@@ -336,7 +400,15 @@ pub class ConvTranspose2d(channels: Int, filters: Int, kernel: Int, stride: Int 
         let rows = outputSize(x.shape[2])
         let cols = outputSize(x.shape[3])
         let spread = weight.value.reshaped([channels, -1]).t @ fromImages(x)
-        let y = foldRows(spread, [n, filters, rows, cols], kernel, stride, padding, x.shape[2], x.shape[3])
+        let y = foldRows(
+            spread,
+            [n, filters, rows, cols],
+            kernel,
+            stride,
+            padding,
+            x.shape[2],
+            x.shape[3],
+        )
         return y + bias.value.reshaped([1, filters, 1, 1])
     }
 
@@ -364,7 +436,9 @@ pub class ConvTranspose2d(channels: Int, filters: Int, kernel: Int, stride: Int 
     fun outputSize(size: Int): Int {
         let out = (size - 1) * stride - 2 * padding + kernel
         if out < 1 {
-            fail("ConvTranspose2d: ${size} with a kernel of ${kernel} and padding ${padding} gives no output")
+            fail(
+                "ConvTranspose2d: ${size} with a kernel of ${kernel} and padding ${padding} gives no output",
+            )
         }
         return out
     }
@@ -373,103 +447,147 @@ pub class ConvTranspose2d(channels: Int, filters: Int, kernel: Int, stride: Int 
 // The largest element of each `kernel x kernel` window, moved by
 // `stride` (by default the kernel, so windows do not overlap).
 pub class MaxPool2d(pub kernel: Int, pub stride: Int = 0) : Layer {
-    var picked: List<Int> = []
-    var shape: List<Int> = []
+    var input: Tensor<f32> = zeros([0])
 
     pub fun forward(x: Tensor<f32>): Tensor<f32> {
         if x.rank != 4 {
             fail("MaxPool2d takes [batch, channels, height, width], not ${x.shape}")
         }
-        let step = if stride > 0 { stride } else { kernel }
-        shape = x.shape
-        let planes = shape[0] * shape[1]
-        let h = shape[2]
-        let w = shape[3]
-        let rows = (h - kernel) / step + 1
-        let cols = (w - kernel) / step + 1
-        let data = x.contiguous().toList()
-        let total = planes * rows * cols
-        // Both are written whole below.
-        var out: List<f32> = []
-        out.__addUnset(total, f32(0))
-        var chosen: List<Int> = []
-        chosen.__addUnset(total, 0)
-        var o = 0
-        if kernel == 2 and step == 2 {
-            // The common case, unrolled: the first of equal maxima wins,
-            // in the order of the general loop below.
-            for p in 0..<planes {
-                for r in 0..<rows {
-                    let top = p * h * w + r * 2 * w
-                    for c in 0..<cols {
-                        let a = top + c * 2
-                        let b = a + w
-                        var best = a
-                        var value = data[a]
-                        if data[a + 1] > value {
-                            value = data[a + 1]
-                            best = a + 1
-                        }
-                        if data[b] > value {
-                            value = data[b]
-                            best = b
-                        }
-                        if data[b + 1] > value {
-                            value = data[b + 1]
-                            best = b + 1
-                        }
-                        out[o] = value
-                        chosen[o] = best
-                        o += 1
-                    }
-                }
-            }
-            picked = chosen
-            return tensor(out, [shape[0], shape[1], rows, cols])
-        }
-        for p in 0..<planes {
-            for r in 0..<rows {
-                let top = p * h * w + r * step * w
-                for c in 0..<cols {
-                    let corner = top + c * step
-                    var best = corner
-                    var value = data[corner]
-                    for ky in 0..<kernel {
-                        let line = corner + ky * w
-                        for kx in 0..<kernel {
-                            let v = data[line + kx]
-                            if v > value {
-                                value = v
-                                best = line + kx
-                            }
-                        }
-                    }
-                    out[o] = value
-                    chosen[o] = best
-                    o += 1
-                }
-            }
-        }
-        picked = chosen
-        return tensor(out, [shape[0], shape[1], rows, cols])
+        input = x.contiguous()
+        return poolForward(input, kernel, if stride > 0 { stride } else { kernel })
     }
 
-    // The flat index of the element each output came from.
-    internal fun chosen(): List<Int> = picked
+    // Each gradient goes to the element that was the largest (the first
+    // of equal ones), found again in the input.
+    pub fun backward(grad: Tensor<f32>): Tensor<f32> = poolBackward(grad, input, kernel, if stride > 0 { stride } else { kernel })
 
-    // Each gradient goes to the element that was the largest.
-    pub fun backward(grad: Tensor<f32>): Tensor<f32> {
-        let g = grad.contiguous().toList()
-        var out: List<f32> = []
-        out.__addCopies(f32(0), shape[0] * shape[1] * shape[2] * shape[3])
-        for i in 0..<picked.count {
-            let at = picked[i]
-            out[at] = out[at] + g[i]
-        }
-        return tensor(out, shape)
+    pub override fun apply(x: Tensor<f32>): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
+        let kept = x.contiguous()
+        let step = if stride > 0 { stride } else { kernel }
+        let k = kernel
+        return (poolForward(kept, k, step), { g -> poolBackward(g, kept, k, step) })
     }
 
     pub fun named(): List<(String, Parameter)> = []
+}
+
+// The fewest input elements worth pooling on several cores.
+const POOL_SHARED = 131072
+
+// `MaxPool2d`'s output for the contiguous `x`, planes shared over the
+// cores.
+fun poolForward(x: Tensor<f32>, kernel: Int, step: Int): Tensor<f32> {
+    let s = x.shape
+    let rows = (s[2] - kernel) / step + 1
+    let cols = (s[3] - kernel) / step + 1
+    let out = poolShared(false, x.storage, x.storageStart, x.storage, 0, s[0] * s[1], s[2], s[3], kernel, step, rows, cols)
+    return tensor(out, [s[0], s[1], rows, cols])
+}
+
+// `MaxPool2d`'s input gradient: each output's gradient added to the
+// element of `x` (contiguous) that was its window's largest.
+fun poolBackward(grad: Tensor<f32>, x: Tensor<f32>, kernel: Int, step: Int): Tensor<f32> {
+    let s = x.shape
+    let g = grad.contiguous()
+    let out = poolShared(true, x.storage, x.storageStart, g.storage, g.storageStart, s[0] * s[1], s[2], s[3], kernel, step, g.shape[2], g.shape[3])
+    return tensor(out, s)
+}
+
+// The pooled planes (`back` false) or the input gradient (`back` true,
+// from the output gradient `g` at `go`) of `planes` planes of `x` from
+// `xo`, in parts of whole planes on several cores when large.
+fun poolShared(back: Bool, x: List<f32>, xo: Int, g: List<f32>, go: Int, planes: Int, h: Int, w: Int, kernel: Int, step: Int, rows: Int, cols: Int): List<f32> {
+    let each = if back { h * w } else { rows * cols }
+    let total = planes * each
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let most = planes * h * w / POOL_SHARED
+    let parts = min(planes, min(workers, most))
+    var out: List<f32> = []
+    out.__addUnset(total, f32(0))
+    if parts < 2 {
+        poolPlanes(back, x, xo, g, go, 0, planes, h, w, kernel, step, rows, cols, &out, 0)
+        return out
+    }
+    let base = unsafe { __bufferHold(out) } ?? fail("an empty pool")
+    var tasks = List<Task<Unit>>()
+    for t in 0..<parts {
+        let p0 = planes * t / parts
+        let p1 = planes * (t + 1) / parts
+        tasks.add(async {
+            var part: List<f32> = []
+            part.__addUnset((p1 - p0) * each, f32(0))
+            poolPlanes(back, x, xo, g, go, p0, p1, h, w, kernel, step, rows, cols, &part, p0 * each)
+            unsafe { writeRunF32(base, p0 * each, part, part.count) }
+        })
+    }
+    for t in tasks {
+        await t
+    }
+    unsafe { __bufferRelease(base) }
+    return out
+}
+
+// Planes `p0..<p1` of `poolShared` into `out`, which holds the result
+// from its element `first`.
+fun poolPlanes(
+    back: Bool,
+    x: List<f32>,
+    xo: Int,
+    g: List<f32>,
+    go: Int,
+    p0: Int,
+    p1: Int,
+    h: Int,
+    w: Int,
+    kernel: Int,
+    step: Int,
+    rows: Int,
+    cols: Int,
+    out: inout List<f32>,
+    first: Int,
+) {
+    let plane = h * w
+    if kernel == 2 and step == 2 {
+        if back {
+            poolBack2(x, xo, g, go, p0, p1, h, w, rows, cols, &out, first)
+        } else {
+            pool2(x, xo, p0, p1, h, w, rows, cols, &out, first)
+        }
+        return
+    }
+    if back {
+        for i in 0..<(p1 - p0) * plane {
+            out[i] = f32(0)
+        }
+    }
+    for p in p0..<p1 {
+        let top = xo + p * plane
+        for r in 0..<rows {
+            let line = top + r * step * w
+            let o = (p * rows + r) * cols
+            for c in 0..<cols {
+                let corner = line + c * step
+                // The first largest element, without a branch.
+                var best = corner
+                var value = x[corner]
+                for ky in 0..<kernel {
+                    let at = corner + ky * w
+                    for kx in 0..<kernel {
+                        let v = x[at + kx]
+                        let more = v > value
+                        value = if more { v } else { value }
+                        best = if more { at + kx } else { best }
+                    }
+                }
+                if back {
+                    let to = best - xo - first
+                    out[to] = out[to] + g[go + o + c]
+                } else {
+                    out[o + c - first] = value
+                }
+            }
+        }
+    }
 }
 
 // Batch normalization over `[batch, channels, height, width]`: each
@@ -842,6 +960,13 @@ pub fun conv2dVjp(
     }
     let rows = (shape[2] + 2 * padding - kernel) / stride + 1
     let cols = (shape[3] + 2 * padding - kernel) / stride + 1
+    if directFits(kernel, stride, padding, Precision.F32) and rows > 0 and cols > 0 {
+        let out = directForward(x, weight, bias.toList(), padding)
+        return (out, { g ->
+            let (dw, db, dx) = directBackward(g, x, weight, padding, true)
+            (dx, dw, db)
+        })
+    }
     let columns = unfoldRows(x, kernel, stride, padding, rows, cols)
     let flat = weight.reshaped([filters, -1])
     let out = toImages(flat @ columns, bias.toList(), shape[0], rows * cols, [shape[0], filters, rows, cols])
@@ -859,19 +984,1009 @@ pub fun maxPool2d(x: Tensor<f32>, kernel: Int, stride: Int): Tensor<f32> = maxPo
 // Each gradient goes back to the element that was the largest.
 @Derivative(of = maxPool2d)
 pub fun maxPool2dVjp(x: Tensor<f32>, kernel: Int, stride: Int): (Tensor<f32>, (Tensor<f32>) -> Tensor<f32>) {
-    let pool = MaxPool2d(kernel, stride)
-    let out = pool.forward(x)
-    let shape = x.shape
-    let total = shape[0] * shape[1] * shape[2] * shape[3]
-    let picked = pool.chosen()
-    return (out, { g ->
-        let flat = g.contiguous().toList()
-        var back: List<f32> = []
-        back.__addCopies(f32(0), total)
-        for i in 0..<picked.count {
-            let at = picked[i]
-            back[at] = back[at] + flat[i]
+    let kept = x.contiguous()
+    let step = if stride > 0 { stride } else { kernel }
+    let out = poolForward(kept, kernel, step)
+    return (out, { g -> poolBackward(g, kept, kernel, step) })
+}
+
+// `poolPlanes` for 2x2 windows moved by 2: the largest of four, with
+// no branch.
+fun pool2(x: List<f32>, xo: Int, p0: Int, p1: Int, h: Int, w: Int, rows: Int, cols: Int, out: inout List<f32>, first: Int) {
+    require(xo >= 0 and xo + p1 * h * w <= x.count and p0 * rows * cols - first >= 0 and p1 * rows * cols - first <= out.count, "planes outside their lists")
+    for p in p0..<p1 {
+        for r in 0..<rows {
+            let a = xo + p * h * w + 2 * r * w
+            let o = (p * rows + r) * cols - first
+            for c in 0..<cols {
+                let i = a + 2 * c
+                let top = max(unsafe { x.getUnchecked(i) }, unsafe { x.getUnchecked(i + 1) })
+                let bottom = max(unsafe { x.getUnchecked(i + w) }, unsafe { x.getUnchecked(i + w + 1) })
+                out[o + c] = max(top, bottom)
+            }
         }
-        tensor(back, shape)
-    })
+    }
+}
+
+// The input gradient of `pool2`: each window's gradient written to the
+// first of its elements equal to its largest, zeros to the others and
+// to the rows and columns no window covers.
+fun poolBack2(x: List<f32>, xo: Int, g: List<f32>, go: Int, p0: Int, p1: Int, h: Int, w: Int, rows: Int, cols: Int, out: inout List<f32>, first: Int) {
+    let plane = h * w
+    require(xo >= 0 and xo + p1 * plane <= x.count and go >= 0 and go + p1 * rows * cols <= g.count, "planes outside their lists")
+    require(p0 * plane - first >= 0 and p1 * plane - first <= out.count, "planes outside the result")
+    let zero = f32(0)
+    for p in p0..<p1 {
+        let base = p * plane - first
+        for r in 0..<rows {
+            let a = xo + p * plane + 2 * r * w
+            let o = base + 2 * r * w
+            let gr = go + (p * rows + r) * cols
+            for c in 0..<cols {
+                let i = a + 2 * c
+                let x0 = unsafe { x.getUnchecked(i) }
+                let x1 = unsafe { x.getUnchecked(i + 1) }
+                let x2 = unsafe { x.getUnchecked(i + w) }
+                let x3 = unsafe { x.getUnchecked(i + w + 1) }
+                let m = max(max(x0, x1), max(x2, x3))
+                let d = unsafe { g.getUnchecked(gr + c) }
+                let t0 = x0 == m
+                let t1 = x1 == m and not t0
+                let t2 = x2 == m and not t0 and not t1
+                let t3 = not t0 and not t1 and not t2
+                let at = o + 2 * c
+                out[at] = if t0 { d } else { zero }
+                out[at + 1] = if t1 { d } else { zero }
+                out[at + w] = if t2 { d } else { zero }
+                out[at + w + 1] = if t3 { d } else { zero }
+            }
+            for c in 2 * cols..<w {
+                out[o + c] = zero
+                out[o + w + c] = zero
+            }
+        }
+        for i in 2 * rows * w..<plane {
+            out[base + i] = zero
+        }
+    }
+}
+
+// --- Direct convolution ---
+//
+// A convolution of stride 1 computed straight from the images, as oneDNN
+// does, with no unfolded copy of them: each image is copied once into a
+// buffer padded with zeros (`padImage`), then a kernel in registers sums
+// four filters at four runs of `N` output columns over every channel and
+// tap (`convTile`). The input gradient is the same convolution of the
+// output gradient, padded by `kernel - 1 - padding`, with the filters
+// flipped and their two channel axes swapped; the weight gradient sums
+// the output gradient times the padded input in lanes (`gradTile3`,
+// `gradTile`). Every result is summed in an order that does not depend
+// on how the work is shared over the cores.
+
+const FUSED: Bool = Target.cpuHas("fma")
+const WIDE_LANES: Bool = Target.cpuHas("avx512f")
+// The fewest multiply-adds worth sharing a convolution over the cores.
+const DIRECT_SHARED = 1000000
+// The positions of an image's planes summed at once by the weight
+// gradient, so that a band of every channel stays in cache while all the
+// filters read it.
+const GRAD_BAND = 1024
+
+@Foreign
+unsafe fun memcpy(dst: Ptr<u8>?, src: Ptr<u8>?, n: c.Size): Ptr<u8>?
+
+// The layout of a padded image: `channels` planes of `rows` rows of
+// `width` (the input's width plus both paddings), `plane` apart; zeros
+// around the input and after each plane.
+value PadLayout(channels: Int, rows: Int, width: Int, plane: Int, pad: Int)
+
+fun padLayout(channels: Int, h: Int, w: Int, pad: Int, lanes: Int, k: Int): PadLayout {
+    let rows = h + 2 * pad
+    let width = w + 2 * pad
+    return PadLayout(channels, rows, width, rows * width + lanes + k, pad)
+}
+
+// Image `i` of `x` (`[n, channels, h, w]` from `xo`) into `buf`, laid
+// out as `p`; `buf` holds zeros wherever the image does not go.
+fun padImage(buf: inout List<f32>, p: PadLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int) {
+    padImageAt(&buf, 0, p, x, xo, i, h, w)
+}
+
+// `padImage` into `buf` from its element `at`.
+fun padImageAt(buf: inout List<f32>, at: Int, p: PadLayout, x: List<f32>, xo: Int, i: Int, h: Int, w: Int) {
+    for c in 0..<p.channels {
+        let from = xo + (i * p.channels + c) * h * w
+        let to = at + c * p.plane + p.pad * p.width + p.pad
+        for y in 0..<h {
+            copyLanes(&buf, to + y * p.width, x, from + y * w, w)
+        }
+    }
+}
+
+// The filters `w` (`[filters, channels, k, k]`) in blocks of four, each
+// `[channels][k][k][4]`, zeros past the last filter; `flipped` packs
+// the filters of the input gradient instead: `[channels]` blocks over
+// `filters` with every kernel turned half a turn.
+fun packFilters(w: List<f32>, filters: Int, channels: Int, k: Int, flipped: Bool): List<f32> {
+    let outs = if flipped { channels } else { filters }
+    let ins = if flipped { filters } else { channels }
+    let blocks = (outs + 3) / 4
+    let kk = k * k
+    var packed: List<f32> = []
+    packed.__addCopies(f32(0), blocks * ins * kk * 4)
+    for o in 0..<outs {
+        for c in 0..<ins {
+            for t in 0..<kk {
+                let at = (((o / 4) * ins + c) * kk + t) * 4 + o % 4
+                packed[at] = if flipped { w[(c * channels + o) * kk + kk - 1 - t] } else { w[(o * channels + c) * kk + t] }
+            }
+        }
+    }
+    return packed
+}
+
+// The stride-1 convolution of `x` (`[n, channels, h, w]` from `xo`)
+// padded by `pad` with the packed filters `wp` (`packFilters`) for
+// `filters` outputs, plus `bias` (one per filter, or empty):
+// `[n, filters, h + 2 * pad - k + 1, ...]`, in row-major order.
+fun directConv(x: List<f32>, xo: Int, n: Int, channels: Int, h: Int, w: Int, wp: List<f32>, filters: Int, k: Int, pad: Int, bias: List<f32>): List<f32> {
+    if WIDE_LANES {
+        return directConvLanes<16>(x, xo, n, channels, h, w, wp, filters, k, pad, bias)
+    }
+    return directConvLanes<8>(x, xo, n, channels, h, w, wp, filters, k, pad, bias)
+}
+
+fun directConvLanes<N: Int>(x: List<f32>, xo: Int, n: Int, channels: Int, h: Int, w: Int, wp: List<f32>, filters: Int, k: Int, pad: Int, bias: List<f32>): List<f32> {
+    let rows = h + 2 * pad - k + 1
+    let cols = w + 2 * pad - k + 1
+    let size = rows * cols
+    let total = n * filters * size
+    let blocks = (filters + 3) / 4
+    // Units of work: an image's filter blocks, a group of them; units in
+    // order cover the output in order, so a range of them is one run.
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let work = n * filters * size * channels * k * k
+    let parts = if work < DIRECT_SHARED or workers < 2 { 1 } else { workers }
+    let groups = if n >= parts { 1 } else { min(blocks, (parts + n - 1) / n) }
+    let units = n * groups
+    let tasks = min(parts, units)
+    var out: List<f32> = []
+    out.__addUnset(total, f32(0))
+    if tasks < 2 {
+        convUnits<N>(x, xo, n, channels, h, w, wp, filters, k, pad, bias, groups, 0, units, &out, 0)
+        return out
+    }
+    let base = unsafe { __bufferHold(out) } ?? fail("an empty convolution")
+    var running = List<Task<Unit>>()
+    for t in 0..<tasks {
+        let u0 = units * t / tasks
+        let u1 = units * (t + 1) / tasks
+        if u0 == u1 {
+            continue
+        }
+        running.add(async {
+            let first = unitStart(u0, groups, blocks, filters, size)
+            let last = unitStart(u1, groups, blocks, filters, size)
+            var part: List<f32> = []
+            part.__addUnset(last - first, f32(0))
+            convUnits<N>(x, xo, n, channels, h, w, wp, filters, k, pad, bias, groups, u0, u1, &part, first)
+            unsafe { writeRunF32(base, first, part, last - first) }
+        })
+    }
+    for r in running {
+        await r
+    }
+    unsafe { __bufferRelease(base) }
+    return out
+}
+
+// Where unit `u` starts in the output.
+fun unitStart(u: Int, groups: Int, blocks: Int, filters: Int, size: Int): Int {
+    let i = u / groups
+    let f = min(filters, blocks * (u % groups) / groups * 4)
+    return (i * filters + f) * size
+}
+
+// `part.count` elements of `part` into the list whose elements start at
+// `base`, from its element `at`.
+unsafe fun writeRunF32(base: Ptr<u8>, at: Int, part: List<f32>, n: Int) {
+    if n <= 0 {
+        return
+    }
+    unsafe {
+        let src = __bufferHold(part) ?? fail("an empty part")
+        _ = memcpy(base.offset(at * 4), src, u64(n * 4))
+        __bufferRelease(src)
+    }
+}
+
+// Units `u0..<u1` of `directConvLanes` into `out`, which holds the
+// output from its element `first`.
+fun convUnits<N: Int>(
+    x: List<f32>,
+    xo: Int,
+    n: Int,
+    channels: Int,
+    h: Int,
+    w: Int,
+    wp: List<f32>,
+    filters: Int,
+    k: Int,
+    pad: Int,
+    bias: List<f32>,
+    groups: Int,
+    u0: Int,
+    u1: Int,
+    out: inout List<f32>,
+    first: Int,
+) {
+    let layout = padLayout(channels, h, w, pad, N, k)
+    let rows = h + 2 * pad - k + 1
+    let cols = w + 2 * pad - k + 1
+    let size = rows * cols
+    let blocks = (filters + 3) / 4
+    let perRow = (cols + N - 1) / N
+    let runs = rows * perRow
+    var buf: List<f32> = []
+    buf.__addCopies(f32(0), channels * layout.plane)
+    // The filters' biases, zeros past the last block.
+    var biases: List<f32> = []
+    biases.__addCopies(f32(0), blocks * 4)
+    for f in 0..<bias.count {
+        biases[f] = bias[f]
+    }
+    // The channels whose inputs for four runs fit in 32 KB.
+    let spanned = (3 + perRow) / perRow + k
+    let chunk = max(1, 8192 / (spanned * layout.width))
+    var image = -1
+    for u in u0..<u1 {
+        let i = u / groups
+        if i != image {
+            padImage(&buf, layout, x, xo, i, h, w)
+            image = i
+        }
+        let g = u % groups
+        let b0 = blocks * g / groups
+        let b1 = blocks * (g + 1) / groups
+        // Four runs at a time; their input, a few channels at a time,
+        // stays in the first-level cache while every filter block reads
+        // it. A chunk after the first adds to the sums the one before
+        // stored, which gives the same sums as one pass.
+        var run = 0
+        while run < runs {
+            let nr = min(4, runs - run)
+            // Four runs, the last repeated when fewer are left.
+            let r0 = run
+            let r1 = run + min(1, nr - 1)
+            let r2 = run + min(2, nr - 1)
+            let r3 = run + min(3, nr - 1)
+            let wd = layout.width
+            let i0 = runAt(r0, perRow, wd, N)
+            let i1 = runAt(r1, perRow, wd, N)
+            let i2 = runAt(r2, perRow, wd, N)
+            let i3 = runAt(r3, perRow, wd, N)
+            let q0 = runAt(r0, perRow, cols, N)
+            let q1 = runAt(r1, perRow, cols, N)
+            let q2 = runAt(r2, perRow, cols, N)
+            let q3 = runAt(r3, perRow, cols, N)
+            var c0 = 0
+            while c0 < channels {
+                let c1 = min(channels, c0 + chunk)
+                for blk in b0..<b1 {
+                    let f0 = blk * 4
+                    let nf = min(4, filters - f0)
+                    let planeOut = (i * filters + f0) * size - first
+                    let wo = (blk * channels + c0) * k * k * 4
+                    let at = c0 * layout.plane
+                    convTile<N>(
+                        buf,
+                        i0 + at,
+                        i1 + at,
+                        i2 + at,
+                        i3 + at,
+                        layout.plane,
+                        wd,
+                        k,
+                        c1 - c0,
+                        wp,
+                        wo,
+                        biases,
+                        f0,
+                        c0 == 0,
+                        &out,
+                        planeOut,
+                        q0,
+                        q1,
+                        q2,
+                        q3,
+                        size,
+                        nf,
+                        nr,
+                    )
+                }
+                c0 = c1
+            }
+            run += 4
+        }
+    }
+}
+
+// Where run `run` of an image's runs (`perRow` of `lanes` columns a row)
+// starts in a plane of rows `width` apart.
+fun runAt(run: Int, perRow: Int, width: Int, lanes: Int): Int = (run / perRow) * width + (run % perRow) * lanes
+
+// Four filters at four runs of `N` output columns: each sum starts at
+// the filter's bias and adds, for every channel and tap in order, the
+// padded input `xp` (the runs' first taps at `x0..x3` in channel 0,
+// channels `plane` apart, rows `row` apart) times the packed weight
+// (`wp` from `wo`). The sums go to `out` at `planeOut` plus `o0..o3`
+// (filters `size` apart), for the first `nf` filters and `nr` runs. A
+// run's lanes past its row go on into the rows after it, which are
+// written after it, so only the last run of a plane is cut short.
+fun convTile<N: Int>(
+    xp: List<f32>,
+    x0: Int,
+    x1: Int,
+    x2: Int,
+    x3: Int,
+    plane: Int,
+    row: Int,
+    k: Int,
+    channels: Int,
+    wp: List<f32>,
+    wo: Int,
+    bias: List<f32>,
+    f0: Int,
+    fresh: Bool,
+    out: inout List<f32>,
+    planeOut: Int,
+    o0: Int,
+    o1: Int,
+    o2: Int,
+    o3: Int,
+    size: Int,
+    nf: Int,
+    nr: Int,
+) {
+    let span = (channels - 1) * plane + (k - 1) * row + k - 1 + N
+    require(x0 >= 0 and x1 >= x0 and x2 >= x1 and x3 >= x2 and x3 + span <= xp.count, "a run is outside the padded image")
+    require(wo >= 0 and wo + channels * k * k * 4 <= wp.count, "a filter block is short")
+    let z0: Simd<f32, N> = Simd.splat(bias[f0])
+    let z1: Simd<f32, N> = Simd.splat(bias[f0 + 1])
+    let z2: Simd<f32, N> = Simd.splat(bias[f0 + 2])
+    let z3: Simd<f32, N> = Simd.splat(bias[f0 + 3])
+    var a00 = z0
+    var a01 = z0
+    var a02 = z0
+    var a03 = z0
+    var a10 = z1
+    var a11 = z1
+    var a12 = z1
+    var a13 = z1
+    var a20 = z2
+    var a21 = z2
+    var a22 = z2
+    var a23 = z2
+    var a30 = z3
+    var a31 = z3
+    var a32 = z3
+    var a33 = z3
+    if not fresh {
+        let p1 = planeOut + size
+        let p2 = p1 + size
+        let p3 = p2 + size
+        a00 = if planeOut + o0 + N <= out.count { Simd.load(out, planeOut + o0) } else { takeRun<N>(out, planeOut + o0) }
+        a01 = if planeOut + o1 + N <= out.count { Simd.load(out, planeOut + o1) } else { takeRun<N>(out, planeOut + o1) }
+        a02 = if planeOut + o2 + N <= out.count { Simd.load(out, planeOut + o2) } else { takeRun<N>(out, planeOut + o2) }
+        a03 = if planeOut + o3 + N <= out.count { Simd.load(out, planeOut + o3) } else { takeRun<N>(out, planeOut + o3) }
+        if nf > 1 {
+            a10 = if p1 + o0 + N <= out.count { Simd.load(out, p1 + o0) } else { takeRun<N>(out, p1 + o0) }
+            a11 = if p1 + o1 + N <= out.count { Simd.load(out, p1 + o1) } else { takeRun<N>(out, p1 + o1) }
+            a12 = if p1 + o2 + N <= out.count { Simd.load(out, p1 + o2) } else { takeRun<N>(out, p1 + o2) }
+            a13 = if p1 + o3 + N <= out.count { Simd.load(out, p1 + o3) } else { takeRun<N>(out, p1 + o3) }
+        }
+        if nf > 2 {
+            a20 = if p2 + o0 + N <= out.count { Simd.load(out, p2 + o0) } else { takeRun<N>(out, p2 + o0) }
+            a21 = if p2 + o1 + N <= out.count { Simd.load(out, p2 + o1) } else { takeRun<N>(out, p2 + o1) }
+            a22 = if p2 + o2 + N <= out.count { Simd.load(out, p2 + o2) } else { takeRun<N>(out, p2 + o2) }
+            a23 = if p2 + o3 + N <= out.count { Simd.load(out, p2 + o3) } else { takeRun<N>(out, p2 + o3) }
+        }
+        if nf > 3 {
+            a30 = if p3 + o0 + N <= out.count { Simd.load(out, p3 + o0) } else { takeRun<N>(out, p3 + o0) }
+            a31 = if p3 + o1 + N <= out.count { Simd.load(out, p3 + o1) } else { takeRun<N>(out, p3 + o1) }
+            a32 = if p3 + o2 + N <= out.count { Simd.load(out, p3 + o2) } else { takeRun<N>(out, p3 + o2) }
+            a33 = if p3 + o3 + N <= out.count { Simd.load(out, p3 + o3) } else { takeRun<N>(out, p3 + o3) }
+        }
+    }
+    let fused = FUSED
+    var wi = wo
+    var cx = 0
+    for _ in 0..<channels {
+        var ty = cx
+        for _ in 0..<k {
+            var t = ty
+            for _ in 0..<k {
+                let v0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x0.wrappingAdd(t)) }
+                let v1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x1.wrappingAdd(t)) }
+                let v2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x2.wrappingAdd(t)) }
+                let v3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, x3.wrappingAdd(t)) }
+                let s0: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi) })
+                let s1: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(1)) })
+                if fused {
+                    a00 = v0.fma(s0, a00)
+                    a01 = v1.fma(s0, a01)
+                    a02 = v2.fma(s0, a02)
+                    a03 = v3.fma(s0, a03)
+                    a10 = v0.fma(s1, a10)
+                    a11 = v1.fma(s1, a11)
+                    a12 = v2.fma(s1, a12)
+                    a13 = v3.fma(s1, a13)
+                } else {
+                    a00 = a00 + v0 * s0
+                    a01 = a01 + v1 * s0
+                    a02 = a02 + v2 * s0
+                    a03 = a03 + v3 * s0
+                    a10 = a10 + v0 * s1
+                    a11 = a11 + v1 * s1
+                    a12 = a12 + v2 * s1
+                    a13 = a13 + v3 * s1
+                }
+                let s2: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(2)) })
+                let s3: Simd<f32, N> = Simd.splat(unsafe { wp.getUnchecked(wi.wrappingAdd(3)) })
+                if fused {
+                    a20 = v0.fma(s2, a20)
+                    a21 = v1.fma(s2, a21)
+                    a22 = v2.fma(s2, a22)
+                    a23 = v3.fma(s2, a23)
+                    a30 = v0.fma(s3, a30)
+                    a31 = v1.fma(s3, a31)
+                    a32 = v2.fma(s3, a32)
+                    a33 = v3.fma(s3, a33)
+                } else {
+                    a20 = a20 + v0 * s2
+                    a21 = a21 + v1 * s2
+                    a22 = a22 + v2 * s2
+                    a23 = a23 + v3 * s2
+                    a30 = a30 + v0 * s3
+                    a31 = a31 + v1 * s3
+                    a32 = a32 + v2 * s3
+                    a33 = a33 + v3 * s3
+                }
+                wi = wi.wrappingAdd(4)
+                t = t.wrappingAdd(1)
+            }
+            ty = ty.wrappingAdd(row)
+        }
+        cx = cx.wrappingAdd(plane)
+    }
+    if size - o0 >= N {
+        out.store(planeOut + o0, a00)
+    } else {
+        putRun<N>(&out, planeOut + o0, size - o0, a00)
+    }
+    if nr > 1 {
+        if size - o1 >= N {
+            out.store(planeOut + o1, a01)
+        } else {
+            putRun<N>(&out, planeOut + o1, size - o1, a01)
+        }
+    }
+    if nr > 2 {
+        if size - o2 >= N {
+            out.store(planeOut + o2, a02)
+        } else {
+            putRun<N>(&out, planeOut + o2, size - o2, a02)
+        }
+    }
+    if nr > 3 {
+        if size - o3 >= N {
+            out.store(planeOut + o3, a03)
+        } else {
+            putRun<N>(&out, planeOut + o3, size - o3, a03)
+        }
+    }
+    if nf > 1 {
+        let p = planeOut + size
+        if size - o0 >= N {
+            out.store(p + o0, a10)
+        } else {
+            putRun<N>(&out, p + o0, size - o0, a10)
+        }
+        if nr > 1 {
+            if size - o1 >= N {
+                out.store(p + o1, a11)
+            } else {
+                putRun<N>(&out, p + o1, size - o1, a11)
+            }
+        }
+        if nr > 2 {
+            if size - o2 >= N {
+                out.store(p + o2, a12)
+            } else {
+                putRun<N>(&out, p + o2, size - o2, a12)
+            }
+        }
+        if nr > 3 {
+            if size - o3 >= N {
+                out.store(p + o3, a13)
+            } else {
+                putRun<N>(&out, p + o3, size - o3, a13)
+            }
+        }
+    }
+    if nf > 2 {
+        let p = planeOut + 2 * size
+        if size - o0 >= N {
+            out.store(p + o0, a20)
+        } else {
+            putRun<N>(&out, p + o0, size - o0, a20)
+        }
+        if nr > 1 {
+            if size - o1 >= N {
+                out.store(p + o1, a21)
+            } else {
+                putRun<N>(&out, p + o1, size - o1, a21)
+            }
+        }
+        if nr > 2 {
+            if size - o2 >= N {
+                out.store(p + o2, a22)
+            } else {
+                putRun<N>(&out, p + o2, size - o2, a22)
+            }
+        }
+        if nr > 3 {
+            if size - o3 >= N {
+                out.store(p + o3, a23)
+            } else {
+                putRun<N>(&out, p + o3, size - o3, a23)
+            }
+        }
+    }
+    if nf > 3 {
+        let p = planeOut + 3 * size
+        if size - o0 >= N {
+            out.store(p + o0, a30)
+        } else {
+            putRun<N>(&out, p + o0, size - o0, a30)
+        }
+        if nr > 1 {
+            if size - o1 >= N {
+                out.store(p + o1, a31)
+            } else {
+                putRun<N>(&out, p + o1, size - o1, a31)
+            }
+        }
+        if nr > 2 {
+            if size - o2 >= N {
+                out.store(p + o2, a32)
+            } else {
+                putRun<N>(&out, p + o2, size - o2, a32)
+            }
+        }
+        if nr > 3 {
+            if size - o3 >= N {
+                out.store(p + o3, a33)
+            } else {
+                putRun<N>(&out, p + o3, size - o3, a33)
+            }
+        }
+    }
+}
+
+// The sums a run of `convTile` stored at `at`; lanes past the end of
+// `out` are zeros.
+fun takeRun<N: Int>(out: List<f32>, at: Int): Simd<f32, N> = Simd.loadPartial(out, at)
+
+// The lanes of `v` at `at`, as many as `room` allows.
+fun putRun<N: Int>(out: inout List<f32>, at: Int, room: Int, v: Simd<f32, N>) {
+    if room >= N {
+        out.store(at, v)
+    } else {
+        for j in 0..<room {
+            out[at + j] = v.get(j)
+        }
+    }
+}
+
+// The gradients of a stride-1 convolution's filters (`[filters,
+// channels, k, k]`, row-major) and bias, from its input `x` (`[n,
+// channels, h, w]` from `xo`, padded by `pad`) and output gradient `g`
+// (from `go`). The filters are shared over the cores in pairs; each
+// task reads every image, so every sum runs in the same order whatever
+// the number of workers.
+fun directGrads(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: Int, channels: Int, h: Int, w: Int, filters: Int, k: Int, pad: Int): (List<f32>, List<f32>) {
+    if WIDE_LANES {
+        return directGradsLanes<16>(x, xo, g, go, n, channels, h, w, filters, k, pad)
+    }
+    return directGradsLanes<8>(x, xo, g, go, n, channels, h, w, filters, k, pad)
+}
+
+fun directGradsLanes<N: Int>(x: List<f32>, xo: Int, g: List<f32>, go: Int, n: Int, channels: Int, h: Int, w: Int, filters: Int, k: Int, pad: Int): (List<f32>, List<f32>) {
+    let rows = h + 2 * pad - k + 1
+    let cols = w + 2 * pad - k + 1
+    let ckk = channels * k * k
+    let bank = filters * ckk + filters
+    let workers = Int(unsafe { dovy_rt_worker_count() })
+    let work = n * filters * rows * cols * ckk
+    let shared = work >= DIRECT_SHARED and workers > 1
+    // A small bank of filters: the batch in chunks (as many as the batch
+    // size gives, whatever the number of workers), each chunk's gradients
+    // added in chunk order. A large one: the filters in pairs, each pair
+    // over the whole batch.
+    let chunks = min(n, GRAD_CHUNKS)
+    if bank * chunks <= GRAD_PARTIALS {
+        var parts: List<List<f32>> = []
+        if shared {
+            var running = List<Task<List<f32>>>()
+            for c in 0..<chunks {
+                let i0 = n * c / chunks
+                let i1 = n * (c + 1) / chunks
+                running.add(async { gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, 0, filters, i0, i1) })
+            }
+            for t in running {
+                parts.add(await t)
+            }
+        } else {
+            for c in 0..<chunks {
+                parts.add(gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, 0, filters, n * c / chunks, n * (c + 1) / chunks))
+            }
+        }
+        var total = parts[0]
+        for c in 1..<chunks {
+            addLanes(&total, 0, parts[c], 0, bank)
+        }
+        return (segmentF32(total, 0, filters * ckk), segmentF32(total, filters * ckk, bank))
+    }
+    let pairs = (filters + 1) / 2
+    let tasks = if shared { min(workers, pairs) } else { 1 }
+    if tasks < 2 {
+        let both = gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, 0, filters, 0, n)
+        return (segmentF32(both, 0, filters * ckk), segmentF32(both, filters * ckk, bank))
+    }
+    var running = List<Task<List<f32>>>()
+    for t in 0..<tasks {
+        let f0 = min(filters, 2 * (pairs * t / tasks))
+        let f1 = min(filters, 2 * (pairs * (t + 1) / tasks))
+        running.add(async { gradFilters<N>(x, xo, g, go, n, channels, h, w, filters, k, pad, f0, f1, 0, n) })
+    }
+    var dw: List<f32> = []
+    dw.reserve(filters * ckk)
+    var db: List<f32> = []
+    db.reserve(filters)
+    for t in 0..<tasks {
+        let part = await running[t]
+        let nf = part.count / (ckk + 1)
+        dw.addAll(segmentF32(part, 0, nf * ckk))
+        db.addAll(segmentF32(part, nf * ckk, part.count))
+    }
+    return (dw, db)
+}
+
+// The most chunks of a batch whose weight gradients are summed apart,
+// and the most values of those partial gradients together.
+const GRAD_CHUNKS = 16
+const GRAD_PARTIALS = 65536
+// About the most values of padded images and gradients summed together.
+const GRAD_GROUP = 65536
+
+fun segmentF32(list: List<f32>, from: Int, until: Int): List<f32> {
+    var out: List<f32> = []
+    out.__addUnset(until - from, f32(0))
+    copyLanes(&out, 0, list, from, until - from)
+    return out
+}
+
+// The gradients of filters `f0..<f1` from images `i0..<i1`: their
+// weights' then their biases'. Small images are taken a few at a time,
+// their sums kept in lanes from one image to the next.
+fun gradFilters<N: Int>(
+    x: List<f32>,
+    xo: Int,
+    g: List<f32>,
+    go: Int,
+    n: Int,
+    channels: Int,
+    h: Int,
+    w: Int,
+    filters: Int,
+    k: Int,
+    pad: Int,
+    f0: Int,
+    f1: Int,
+    i0: Int,
+    i1: Int,
+): List<f32> {
+    let rows = h + 2 * pad - k + 1
+    let cols = w + 2 * pad - k + 1
+    let layout = padLayout(channels, h, w, pad, N, k)
+    let width = layout.width
+    // Each filter's output gradient in rows of the padded width, zeros
+    // past each row's outputs, so it lines up with the padded input.
+    let gplane = (rows * width + N - 1) / N * N
+    let nf = f1 - f0
+    let ckk = channels * k * k
+    var acc: List<f32> = []
+    acc.__addCopies(f32(0), nf * ckk + nf)
+    if nf == 0 or i1 <= i0 {
+        return acc
+    }
+    // Images per group, from the shapes alone.
+    let group = max(1, min(i1 - i0, GRAD_GROUP / (channels * layout.plane + 2 * gplane)))
+    let xs = channels * layout.plane
+    let gs = nf * gplane
+    var xbuf: List<f32> = []
+    xbuf.__addCopies(f32(0), group * xs)
+    var gbuf: List<f32> = []
+    gbuf.__addCopies(f32(0), group * gs)
+    var j0 = i0
+    while j0 < i1 {
+        let imgs = min(group, i1 - j0)
+        for j in 0..<imgs {
+            let i = j0 + j
+            padImageAt(&xbuf, j * xs, layout, x, xo, i, h, w)
+            for f in 0..<nf {
+                let from = go + (i * filters + f0 + f) * rows * cols
+                let to = j * gs + f * gplane
+                for r in 0..<rows {
+                    copyLanes(&gbuf, to + r * width, g, from + r * cols, cols)
+                }
+                acc[nf * ckk + f] = acc[nf * ckk + f] + laneSum<N>(gbuf, to, gplane / N)
+            }
+        }
+        var b0 = 0
+        while b0 < gplane {
+            let len = min(GRAD_BAND, gplane - b0)
+            if k == 3 {
+                var f = 0
+                while f < nf {
+                    let f2 = min(f + 1, nf - 1)
+                    for c in 0..<channels {
+                        gradTile3<N>(
+                            gbuf,
+                            f * gplane + b0,
+                            f2 * gplane + b0,
+                            gs,
+                            xbuf,
+                            c * layout.plane + b0,
+                            xs,
+                            imgs,
+                            width,
+                            len / N,
+                            &acc,
+                            f * ckk + c * 9,
+                            f2 * ckk + c * 9,
+                            f2 != f,
+                        )
+                    }
+                    f += 2
+                }
+            } else {
+                for f in 0..<nf {
+                    for c in 0..<channels {
+                        for ky in 0..<k {
+                            for kx in 0..<k {
+                                let at = f * ckk + (c * k + ky) * k + kx
+                                var sum = f32(0)
+                                for j in 0..<imgs {
+                                    sum = sum + dotLanes<N>(gbuf, j * gs + f * gplane + b0, xbuf, j * xs + c * layout.plane + b0 + ky * width + kx, len / N)
+                                }
+                                acc[at] = acc[at] + sum
+                            }
+                        }
+                    }
+                }
+            }
+            b0 += len
+        }
+        j0 += imgs
+    }
+    return acc
+}
+
+// The sum of `count` runs of `N` elements of `a` from `ao`.
+fun laneSum<N: Int>(a: List<f32>, ao: Int, count: Int): f32 {
+    var s: Simd<f32, N> = Simd.splat(f32(0))
+    var o = ao
+    for _ in 0..<count {
+        let v: Simd<f32, N> = Simd.load(a, o)
+        s = s + v
+        o += N
+    }
+    return s.sum()
+}
+
+// The dot product of `count` runs of `N` elements of `a` from `ao` and
+// of `b` from `bo`.
+fun dotLanes<N: Int>(a: List<f32>, ao: Int, b: List<f32>, bo: Int, count: Int): f32 {
+    var s: Simd<f32, N> = Simd.splat(f32(0))
+    var o = 0
+    for _ in 0..<count {
+        let u: Simd<f32, N> = Simd.load(a, ao + o)
+        let v: Simd<f32, N> = Simd.load(b, bo + o)
+        s = if FUSED { u.fma(v, s) } else { s + u * v }
+        o += N
+    }
+    return s.sum()
+}
+
+// The nine taps of a 3x3 kernel's gradient for one channel and two
+// filters: `count` runs of `N` positions of the filters' output
+// gradients (`gp` at `g0` and `g1`) times the padded input (`xp` from
+// `xo`, rows `row` apart) under each tap, added to `acc` at `at0` and,
+// when `two`, at `at1`.
+fun gradTile3<N: Int>(
+    gp: List<f32>,
+    g0: Int,
+    g1: Int,
+    gs: Int,
+    xp: List<f32>,
+    xo: Int,
+    xs: Int,
+    imgs: Int,
+    row: Int,
+    count: Int,
+    acc: inout List<f32>,
+    at0: Int,
+    at1: Int,
+    two: Bool,
+) {
+    let gl = (imgs - 1) * gs + count * N
+    require(imgs >= 1 and g0 >= 0 and g1 >= 0 and g0 + gl <= gp.count and g1 + gl <= gp.count, "a gradient band is short")
+    require(xo >= 0 and xo + (imgs - 1) * xs + count * N + 2 * row + 2 <= xp.count, "an input band is short")
+    let zero: Simd<f32, N> = Simd.splat(f32(0))
+    var p00 = zero
+    var p01 = zero
+    var p02 = zero
+    var p03 = zero
+    var p04 = zero
+    var p05 = zero
+    var p06 = zero
+    var p07 = zero
+    var p08 = zero
+    var p10 = zero
+    var p11 = zero
+    var p12 = zero
+    var p13 = zero
+    var p14 = zero
+    var p15 = zero
+    var p16 = zero
+    var p17 = zero
+    var p18 = zero
+    let fused = FUSED
+    let row2 = row + row
+    var gi = 0
+    var xi = 0
+    for _ in 0..<imgs {
+        var o = 0
+        let ga0 = g0.wrappingAdd(gi)
+        let gb0 = g1.wrappingAdd(gi)
+        let xa0 = xo.wrappingAdd(xi)
+        for _ in 0..<count {
+            let ga: Simd<f32, N> = unsafe { Simd.loadUnchecked(gp, ga0.wrappingAdd(o)) }
+            let gb: Simd<f32, N> = unsafe { Simd.loadUnchecked(gp, gb0.wrappingAdd(o)) }
+            let r0 = xa0.wrappingAdd(o)
+            let r1 = r0.wrappingAdd(row)
+            let r2 = r0.wrappingAdd(row2)
+            let x0: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r0) }
+            let x1: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r0.wrappingAdd(1)) }
+            let x2: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r0.wrappingAdd(2)) }
+            if fused {
+                p00 = x0.fma(ga, p00)
+                p10 = x0.fma(gb, p10)
+                p01 = x1.fma(ga, p01)
+                p11 = x1.fma(gb, p11)
+                p02 = x2.fma(ga, p02)
+                p12 = x2.fma(gb, p12)
+            } else {
+                p00 = p00 + x0 * ga
+                p10 = p10 + x0 * gb
+                p01 = p01 + x1 * ga
+                p11 = p11 + x1 * gb
+                p02 = p02 + x2 * ga
+                p12 = p12 + x2 * gb
+            }
+            let x3: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r1) }
+            let x4: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r1.wrappingAdd(1)) }
+            let x5: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r1.wrappingAdd(2)) }
+            if fused {
+                p03 = x3.fma(ga, p03)
+                p13 = x3.fma(gb, p13)
+                p04 = x4.fma(ga, p04)
+                p14 = x4.fma(gb, p14)
+                p05 = x5.fma(ga, p05)
+                p15 = x5.fma(gb, p15)
+            } else {
+                p03 = p03 + x3 * ga
+                p13 = p13 + x3 * gb
+                p04 = p04 + x4 * ga
+                p14 = p14 + x4 * gb
+                p05 = p05 + x5 * ga
+                p15 = p15 + x5 * gb
+            }
+            let x6: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r2) }
+            let x7: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r2.wrappingAdd(1)) }
+            let x8: Simd<f32, N> = unsafe { Simd.loadUnchecked(xp, r2.wrappingAdd(2)) }
+            if fused {
+                p06 = x6.fma(ga, p06)
+                p16 = x6.fma(gb, p16)
+                p07 = x7.fma(ga, p07)
+                p17 = x7.fma(gb, p17)
+                p08 = x8.fma(ga, p08)
+                p18 = x8.fma(gb, p18)
+            } else {
+                p06 = p06 + x6 * ga
+                p16 = p16 + x6 * gb
+                p07 = p07 + x7 * ga
+                p17 = p17 + x7 * gb
+                p08 = p08 + x8 * ga
+                p18 = p18 + x8 * gb
+            }
+            o = o.wrappingAdd(N)
+        }
+        gi = gi.wrappingAdd(gs)
+        xi = xi.wrappingAdd(xs)
+    }
+    acc[at0] = acc[at0] + p00.sum()
+    acc[at0 + 1] = acc[at0 + 1] + p01.sum()
+    acc[at0 + 2] = acc[at0 + 2] + p02.sum()
+    acc[at0 + 3] = acc[at0 + 3] + p03.sum()
+    acc[at0 + 4] = acc[at0 + 4] + p04.sum()
+    acc[at0 + 5] = acc[at0 + 5] + p05.sum()
+    acc[at0 + 6] = acc[at0 + 6] + p06.sum()
+    acc[at0 + 7] = acc[at0 + 7] + p07.sum()
+    acc[at0 + 8] = acc[at0 + 8] + p08.sum()
+    if two {
+        acc[at1] = acc[at1] + p10.sum()
+        acc[at1 + 1] = acc[at1 + 1] + p11.sum()
+        acc[at1 + 2] = acc[at1 + 2] + p12.sum()
+        acc[at1 + 3] = acc[at1 + 3] + p13.sum()
+        acc[at1 + 4] = acc[at1 + 4] + p14.sum()
+        acc[at1 + 5] = acc[at1 + 5] + p15.sum()
+        acc[at1 + 6] = acc[at1 + 6] + p16.sum()
+        acc[at1 + 7] = acc[at1 + 7] + p17.sum()
+        acc[at1 + 8] = acc[at1 + 8] + p18.sum()
+    }
+}
+
+// Whether a convolution of `stride` and `padding` runs directly.
+fun directFits(kernel: Int, stride: Int, padding: Int, precision: Precision): Bool {
+    let full = match precision {
+        F32  -> true
+        else -> false
+    }
+    return full and stride == 1 and padding <= kernel - 1
+}
+
+// A stride-1 convolution's output, `[n, filters, rows, cols]`.
+fun directForward(x: Tensor<f32>, weight: Tensor<f32>, bias: List<f32>, padding: Int): Tensor<f32> {
+    let s = x.shape
+    let filters = weight.shape[0]
+    let k = weight.shape[2]
+    let xc = x.contiguous()
+    let wp = packFilters(weight.contiguous().toList(), filters, s[1], k, false)
+    let out = directConv(xc.storage, xc.storageStart, s[0], s[1], s[2], s[3], wp, filters, k, padding, bias)
+    return tensor(out, [s[0], filters, s[2] + 2 * padding - k + 1, s[3] + 2 * padding - k + 1])
+}
+
+// A stride-1 convolution's gradients: the filters' (as `weight`), the
+// bias's and, when `withInput`, the input's (an empty tensor otherwise).
+fun directBackward(grad: Tensor<f32>, x: Tensor<f32>, weight: Tensor<f32>, padding: Int, withInput: Bool): (Tensor<f32>, Tensor<f32>, Tensor<f32>) {
+    let s = x.shape
+    let filters = weight.shape[0]
+    let k = weight.shape[2]
+    let xc = x.contiguous()
+    let gc = grad.contiguous()
+    let (dw, db) = directGrads(xc.storage, xc.storageStart, gc.storage, gc.storageStart, s[0], s[1], s[2], s[3], filters, k, padding)
+    let dweight = tensor(dw, weight.shape)
+    let dbias = tensor(db, [filters])
+    if not withInput {
+        return (dweight, dbias, zeros([0]))
+    }
+    let wp = packFilters(weight.contiguous().toList(), filters, s[1], k, true)
+    let rows = gc.shape[2]
+    let cols = gc.shape[3]
+    let dx = directConv(gc.storage, gc.storageStart, s[0], filters, rows, cols, wp, s[1], k, k - 1 - padding, [])
+    return (dweight, dbias, tensor(dx, s))
 }
