@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // A window's CAMetalLayer: set on the window's content view (a
-// layer-hosting view), BGRA, sRGB, only ever drawn to (framebufferOnly),
+// layer-hosting view; on iOS a UIView's own CAMetalLayer, `fromLayer`), BGRA, sRGB, only ever drawn to (framebufferOnly),
 // its drawable size the view's size in pixels. Three drawables: one on
 // the screen and two frames in flight.
 
@@ -21,6 +21,25 @@ pub class Surface(pub gpu: Gpu, pub var layer: Id) {
             return Err(MetalError("no CAMetalLayer"))
         }
         let layer = rt.send(rt.send(cls, "layer"), "retain")
+        let s = Surface.configure(gpu, layer, width, height, scale)
+        // A layer-hosting NSView: the layer first, then wantsLayer.
+        let _ = rt.send1(view, "setLayer:", layer)
+        let _ = rt.sendB(view, "setWantsLayer:", true)
+        return Ok(s)
+    }
+
+    /// The surface of a CAMetalLayer someone else made: the layer of a
+    /// UIView whose `layerClass` is CAMetalLayer (iOS, iPadOS), which
+    /// cannot be replaced. Retained here.
+    pub static fun fromLayer(gpu: Gpu, layer: Id, width: Int, height: Int, scale: f32): Result<Surface, MetalError> {
+        if layer == null or gpu.rt.cls("CAMetalLayer") == null {
+            return Err(MetalError("no CAMetalLayer"))
+        }
+        return Ok(Surface.configure(gpu, gpu.rt.send(layer, "retain"), width, height, scale))
+    }
+
+    internal static fun configure(gpu: Gpu, layer: Id, width: Int, height: Int, scale: f32): Surface {
+        let rt = gpu.rt
         let _ = rt.send1(layer, "setDevice:", gpu.device)
         let _ = rt.sendU(layer, "setPixelFormat:", PIXEL_BGRA8)
         let _ = rt.sendB(layer, "setFramebufferOnly:", true)
@@ -31,12 +50,9 @@ pub class Surface(pub gpu: Gpu, pub var layer: Id) {
             let _ = rt.send1(layer, "setColorspace:", space)
         }
         let _ = unsafe { rt.f(layer, rt.sel("setContentsScale:"), f64(scale)) }
-        // A layer-hosting view: the layer first, then wantsLayer.
-        let _ = rt.send1(view, "setLayer:", layer)
-        let _ = rt.sendB(view, "setWantsLayer:", true)
         let s = Surface(gpu, layer)
         s.resize(width, height, scale)
-        return Ok(s)
+        return s
     }
 
     /// Follows the view's new size in pixels.
@@ -44,8 +60,9 @@ pub class Surface(pub gpu: Gpu, pub var layer: Id) {
         if width == self.width and height == self.height {
             return
         }
-        self.width = max(1, width)
-        self.height = max(1, height)
+        // No bigger than the GPU's largest texture.
+        self.width = clamp(width, 1, gpu.maxTextureSide)
+        self.height = clamp(height, 1, gpu.maxTextureSide)
         let rt = gpu.rt
         let _ = unsafe { rt.f(layer, rt.sel("setContentsScale:"), f64(scale)) }
         let _ = unsafe { rt.ff(layer, rt.sel("setDrawableSize:"), f64(self.width), f64(self.height)) }

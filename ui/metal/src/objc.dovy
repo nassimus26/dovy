@@ -56,6 +56,7 @@ pub type SendFFFF = @Convention(C) (Id, Id, f64, f64, f64, f64) -> Id
 pub type SendWindow = @Convention(C) (Id, Id, f64, f64, f64, f64, u64, u64, u8) -> Id
 pub type SendEvent = @Convention(C) (Id, Id, u64, Id, Id, u8) -> Id
 pub type GetU = @Convention(C) (Id, Id) -> u64
+pub type GetUU = @Convention(C) (Id, Id, u64) -> u64
 pub type GetF = @Convention(C) (Id, Id) -> f64
 pub type GetPair = @Convention(C) (Id, Id) -> Pair
 pub type GetQuad = @Convention(C) (Id, Id) -> Quad
@@ -86,6 +87,7 @@ pub class Objc(
     pub window: SendWindow,
     pub event: SendEvent,
     pub u: GetU,
+    pub uu: GetUU,
     pub getF: GetF,
     pub pair: GetPair,
     pub quad: GetQuad,
@@ -185,6 +187,12 @@ pub class MetalError(pub what: String) {
     pub fun show(): String = what
 }
 
+// Metal's API is the same on macOS, iOS and iPadOS, and this package uses
+// only what all three have: shared and private storage (never managed),
+// a CAMetalLayer configured the same from an NSView or a UIView's own
+// layer, memoryless textures for transient targets. When Dovy gains its
+// iOS target, `onApple` takes it too.
+
 // Whether this machine's calling convention is the one the messages above
 // are typed for (64-bit Arm; an Intel Mac passes large structures on the
 // stack, so it draws on the CPU).
@@ -247,6 +255,7 @@ pub fun loadObjc(): Result<Objc, MetalError> {
         unsafe { slot.cast<SendWindow>().read() },
         unsafe { slot.cast<SendEvent>().read() },
         unsafe { slot.cast<GetU>().read() },
+        unsafe { slot.cast<GetUU>().read() },
         unsafe { slot.cast<GetF>().read() },
         unsafe { slot.cast<GetPair>().read() },
         unsafe { slot.cast<GetQuad>().read() },

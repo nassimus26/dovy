@@ -18,7 +18,8 @@ import ui.{Op, Image, GlyphAtlas}
 pub const FRAMES_IN_FLIGHT: Int = 2
 
 internal const STORAGE_SHARED: u64 = 0
-internal const STORAGE_MANAGED: u64 = 1
+internal const STORAGE_MEMORYLESS: u64 = 3
+const STORE_DONT_CARE: u64 = 0
 internal const USAGE_READ: u64 = 1
 internal const USAGE_TARGET: u64 = 4
 internal const LOAD_CLEAR: u64 = 2
@@ -49,6 +50,9 @@ pub class Renderer(pub gpu: Gpu) {
     internal var atlasGeneration: Int = -1
     internal var atlasCount: Int = -1
     internal var slots: List<Slot> = []
+    /// True while the application is in the background: nothing is
+    /// committed (iOS ends applications that use the GPU there).
+    pub var suspended: Bool = false
     /// Frames committed so far.
     pub var committed: u64 = 0
     /// Frames drawn and handed to a layer.
@@ -75,7 +79,7 @@ pub class Renderer(pub gpu: Gpu) {
             rt.uuub(rt.cls("MTLTextureDescriptor"), rt.sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), format, u64(w), u64(h), 0)
         }
         let _ = rt.sendU(desc, "setUsage:", usage)
-        let _ = rt.sendU(desc, "setStorageMode:", if gpu.unified then STORAGE_SHARED else STORAGE_MANAGED)
+        let _ = rt.sendU(desc, "setStorageMode:", STORAGE_SHARED)
         return rt.send1(gpu.device, "newTextureWithDescriptor:", desc)
     }
 
@@ -194,7 +198,7 @@ pub class Renderer(pub gpu: Gpu) {
     // its render pass into a new command buffer drawing on `texture`,
     // cleared to white as the reference rasterizer starts. Returns the
     // command buffer, not yet committed, and its slot.
-    internal fun encode(texture: Id, ops: List<Op>, width: Int, height: Int, scale: f32): Result<(Id, Slot), MetalError> {
+    internal fun encode(texture: Id, ops: List<Op>, width: Int, height: Int, scale: f32, store: u64 = STORE_STORE): Result<(Id, Slot), MetalError> {
         let rt = gpu.rt
         frame.build(ops, width, height, f64(scale))
         let s = self.nextSlot()?
@@ -220,7 +224,7 @@ pub class Renderer(pub gpu: Gpu) {
         let _ = rt.send1(color, "setTexture:", texture)
         let _ = rt.sendU(color, "setLoadAction:", LOAD_CLEAR)
         let _ = unsafe { rt.ffff(color, rt.sel("setClearColor:"), 1, 1, 1, 1) }
-        let _ = rt.sendU(color, "setStoreAction:", STORE_STORE)
+        let _ = rt.sendU(color, "setStoreAction:", store)
         let enc = rt.send1(cmd, "renderCommandEncoderWithDescriptor:", pass)
         if enc == null {
             return Err(MetalError("no render encoder"))
@@ -261,11 +265,6 @@ pub class Renderer(pub gpu: Gpu) {
         let rt = gpu.rt
         return rt.pool {
             let (cmd, s) = self.encode(t.texture, ops, t.width, t.height, scale)?
-            if not gpu.unified {
-                let blit = rt.send(cmd, "blitCommandEncoder")
-                let _ = rt.send1(blit, "synchronizeResource:", t.texture)
-                let _ = rt.send(blit, "endEncoding")
-            }
             self.commitSignal(cmd, s)
             let _ = rt.send(cmd, "waitUntilCompleted")
             if rt.getU(cmd, "status") == STATUS_ERROR {
@@ -290,6 +289,9 @@ pub class Renderer(pub gpu: Gpu) {
     /// to give (the window is hidden); an error when Metal failed, after
     /// which the window should draw on the CPU.
     pub fun present(surface: Surface, ops: List<Op>, scale: f32): Result<Bool, MetalError> {
+        if suspended {
+            return Ok(false)
+        }
         let rt = gpu.rt
         return rt.pool {
             let drawable = rt.send(surface.layer, "nextDrawable")
@@ -302,6 +304,65 @@ pub class Renderer(pub gpu: Gpu) {
             self.commitSignal(cmd, s)
             presented += 1
             Ok(true)
+        }
+    }
+
+    /// The application went to the background: commits nothing more and
+    /// waits for the frames already on the GPU.
+    pub fun suspend() {
+        suspended = true
+        let _ = self.finish()
+    }
+
+    /// The application is in front again; the next frame draws whole.
+    pub fun resume() {
+        suspended = false
+    }
+
+    /// A memory warning: lets go of every buffer and texture that the next
+    /// frame can make again (the frames' buffers and pictures), after the
+    /// frames in flight finished. The glyph atlas stays.
+    pub fun trim() {
+        let _ = self.finish()
+        let rt = gpu.rt
+        for s in slots {
+            rt.release(s.instances)
+            rt.release(s.lines)
+            rt.release(s.pictures)
+            s.instances = null
+            s.lines = null
+            s.pictures = null
+            s.instanceBytes = 0
+            s.lineBytes = 0
+        }
+    }
+
+    /// A texture for a target that lives only during one render pass
+    /// (a layer's intermediate, a multisampled target): memoryless where
+    /// the GPU has tile memory, so it costs no memory bandwidth; drawn
+    /// with the store action "don't care". Private elsewhere.
+    pub fun transientTexture(width: Int, height: Int): Id {
+        let rt = gpu.rt
+        let desc = unsafe {
+            rt.uuub(rt.cls("MTLTextureDescriptor"), rt.sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), PIXEL_BGRA8, u64(width), u64(height), 0)
+        }
+        let _ = rt.sendU(desc, "setUsage:", USAGE_TARGET)
+        let _ = rt.sendU(desc, "setStorageMode:", if gpu.memoryless then STORAGE_MEMORYLESS else 2)
+        return rt.send1(gpu.device, "newTextureWithDescriptor:", desc)
+    }
+
+    // Draws `ops` into a transient texture and drops the result: checks
+    // that a memoryless pass encodes and runs (tests).
+    internal fun drawTransient(texture: Id, width: Int, height: Int, ops: List<Op>): Result<Unit, MetalError> {
+        let rt = gpu.rt
+        return rt.pool {
+            let (cmd, s) = self.encode(texture, ops, width, height, 1, STORE_DONT_CARE)?
+            self.commitSignal(cmd, s)
+            let _ = rt.send(cmd, "waitUntilCompleted")
+            if rt.getU(cmd, "status") == STATUS_ERROR {
+                return Err(MetalError("a transient pass failed: ${rt.describe(rt.send(cmd, "error"))}"))
+            }
+            Ok(())
         }
     }
 
@@ -335,13 +396,16 @@ pub class Target(pub gpu: Gpu, pub width: Int, pub height: Int) {
 
     /// A target of `width` by `height` pixels.
     pub static fun open(gpu: Gpu, width: Int, height: Int): Result<Target, MetalError> {
+        if width < 1 or height < 1 or width > gpu.maxTextureSide or height > gpu.maxTextureSide {
+            return Err(MetalError("a ${width}x$height target is beyond this GPU's ${gpu.maxTextureSide} texels a side"))
+        }
         let t = Target(gpu, width, height)
         let rt = gpu.rt
         let desc = unsafe {
             rt.uuub(rt.cls("MTLTextureDescriptor"), rt.sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), PIXEL_BGRA8, u64(width), u64(height), 0)
         }
         let _ = rt.sendU(desc, "setUsage:", USAGE_TARGET | USAGE_READ)
-        let _ = rt.sendU(desc, "setStorageMode:", if gpu.unified then STORAGE_SHARED else STORAGE_MANAGED)
+        let _ = rt.sendU(desc, "setStorageMode:", STORAGE_SHARED)
         t.texture = rt.send1(gpu.device, "newTextureWithDescriptor:", desc)
         if t.texture == null {
             return Err(MetalError("no ${width}x$height target texture"))

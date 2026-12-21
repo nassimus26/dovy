@@ -235,3 +235,44 @@ test "frames in flight: many frames drawn back to back reuse two slots and stay 
     r.close()
     gpu.close()
 }
+
+test "suspended, nothing is committed; a memory warning frees the frames' buffers and the next frame makes them again" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    assert(gpu.maxTextureSide >= 8192)
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let t = Target.open(gpu, 80, 40).ok() ?? fail("no target")
+    let ops = [Op.Fill(Rect(5, 5, 30, 20), Color(30, 90, 200, 255))]
+    r.draw(t, ops, 1).ok() ?? fail("draw failed")
+    r.suspend()
+    assert(r.suspended)
+    r.trim()
+    for s in r.slots {
+        assert(s.instances == null and s.pictures == null)
+    }
+    r.resume()
+    r.draw(t, ops, 1).ok() ?? fail("draw after trim failed")
+    let g = t.read()
+    assert(compare(g, Image.drawing(g.width, g.height, ops, 1)).pixels == 0)
+    // Targets beyond the GPU's largest texture are refused, not crashed on.
+    assert(Target.open(gpu, gpu.maxTextureSide + 1, 10) is Err)
+    t.close()
+    r.close()
+    gpu.close()
+}
+
+test "a transient target is memoryless on Apple GPUs and a pass into it runs" {
+    let gpu = gpuOrSkip() ?? return Ok(())
+    let r = Renderer.open(gpu).ok() ?? fail("no renderer")
+    let tex = r.transientTexture(64, 64)
+    assert(tex != null)
+    if gpu.memoryless {
+        assert(gpu.rt.getU(tex, "storageMode") == 3)
+    }
+    match r.drawTransient(tex, 64, 64, [Op.Round(Rect(4, 4, 50, 50), 10, Color(0, 0, 0, 255))]) {
+        Ok(_) -> {}
+        Err(e) -> fail(e.show())
+    }
+    gpu.rt.release(tex)
+    r.close()
+    gpu.close()
+}

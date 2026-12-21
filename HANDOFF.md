@@ -1731,6 +1731,27 @@ that compares their dumps.
    menus, clipboard, a11y on macOS; real-input test; Retina run (only
    checked on a 1x display); SDF shapes (kept the reference's lines to
    match it).
+   iOS readiness (21 Dec): ui/metal uses only APIs macOS and iOS share:
+   shared storage (managed path removed), private/memoryless for
+   transients (`Renderer.transientTexture`, memoryless on every Apple GPU,
+   store action DontCare; no MSAA or layer intermediates exist yet),
+   `Gpu.maxTextureSide` (8192, 16384 from Apple3) clamps targets and
+   drawables, `Surface.fromLayer` takes a UIView's own CAMetalLayer
+   (`attach` is the NSView path), `Renderer.suspend/resume` (nothing
+   committed in the background, in-flight frames finished) and `trim`
+   (memory warning: frame buffers and picture textures freed, atlas kept);
+   tests in metal_test.dovy. Not possible yet: Dovy has no `ios` target
+   (`@When(os)` knows linux/macos/windows/wasi/web), so no Simulator test;
+   when it lands, add "ios" to `onApple` in objc.dovy. The iOS shell will
+   need: a UIView subclass whose layerClass is CAMetalLayer (an
+   Objective-C class made at run time with objc_allocateClassPair, or a
+   small static shim), `Surface.fromLayer` with the screen's scale; a
+   CADisplayLink driving frames (preferredFrameRateRange up to 120 for
+   ProMotion, CADisableMinimumFrameDurationOnPhone in Info.plist);
+   UIApplication lifecycle hooks: didEnterBackground -> suspend,
+   willEnterForeground -> resume, didReceiveMemoryWarning -> trim; touch
+   events, safe area and the keyboard (UIKeyInput); the app bundle and
+   signing from the build.
    Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.
