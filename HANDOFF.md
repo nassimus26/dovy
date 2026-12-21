@@ -1683,7 +1683,23 @@ that compares their dumps.
    X11 direct + readback; Wayland test reads sway's screen with `grim`
    (apt-get install grim) at the window rect from `swaymsg -s
    $XDG_RUNTIME_DIR/sway-ipc.* -t get_tree`, asserts exact GPU pixels.
-   Next for Vulkan: GPU layers (a layer per scrolling/animated subtree).
+   GPU PLAN (peer order of 21 Dec; goals: UI speed + stability; keep a
+   step only if it measurably wins in ui/bench):
+   0 measure (done: ui/bench, package uibench, `FRAMES=20 dovy run
+     --release`; Gpu.submissions/bytesUp/bytesDown counters; baseline
+     in bench/PERF.md). 1 one renderer interface (front: batching,
+     damage, layers, atlas, caches; back end: begin frame, upload, draw
+     batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
+     swapchain (done) + one submission per frame, 2 frames in flight on
+     fences, no vkQueueWaitIdle. 3 damage: redraw only damaged rects,
+     wl_surface.damage_buffer, VK_KHR_incremental_present. 4 shapes by
+     distance formulas as instanced quads (tolerance 1-2 levels, edge
+     loop only for paths). 5 layers for scroll/animated subtrees. 6
+     persistent mapped buffers + VkPipelineCache on disk.
+   Rules: any Vulkan error/lost device -> CPU for that window, one note,
+   no crash; tests with validation layers on lavapipe, fail on any
+   message; a driver deny-list hook; GPU opt-in until step 4 passes the
+   bench and the shell suite on all 4 display setups, then default.
    Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.

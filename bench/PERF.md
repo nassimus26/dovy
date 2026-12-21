@@ -423,3 +423,74 @@ kept blocks raised the three peaks by 7 to 35 MB.
 
 Tests: dev conformance `tensor`, `ml_`, `autodiff`, `list`, `bytes`,
 `string`, `map`, `task`, `parallel`, `json`.
+
+
+## 2026-12-21: Dovy-UI frames, reference rasterizer against the Vulkan renderer (baseline)
+
+The baseline for the GPU work of Dovy-UI (the owner's goals: speed of the
+interface and stability on every device). `ui/bench` (package `uibench`)
+draws three screens of 1920 by 1080 dp, at density 1 (1080p) and 2 (4K),
+each changed a little before every frame: a list of 2000 people that
+scrolls by 3 dp, a form whose name field gets a letter, a dashboard of six
+elevated cards (shadows, a 560 by 320 picture each, a progress bar) whose
+counter and bars change. Three ways of drawing:
+
+- **cpu**: `Window.drawn`, the reference rasterizer drawing again only
+  the box that changed, as the Linux shell does today;
+- **gpu**: the Vulkan renderer drawing the whole frame into a target,
+  what a frame presented through the swapchain costs (the present itself
+  left out);
+- **gpu+read**: the same, read back to the CPU, the shell's fallback.
+
+Columns: median wall time of a frame; CPU time of the calling thread and
+of the whole process per frame; submissions to the Vulkan queue and KiB
+copied to and from the GPU per frame. 20 frames each after 2 to warm up,
+on the 4-core cloud machine. **The GPU is lavapipe**, Mesa's Vulkan on the
+CPU: its frame times are llvmpipe rasterizing on the other cores (the
+process column), so only the thread CPU, submission and byte columns
+carry over to a real GPU.
+
+| Screen | Size | Way | Frame, ms (median) | Thread CPU, ms | Process CPU, ms | Submissions | KiB up | KiB down |
+|---|---|---|---|---|---|---|---|---|
+| list | 1080p | cpu | 15.71 | 15.69 | 15.69 | 0 | 0 | 0 |
+| list | 1080p | gpu | 14.24 | 3.99 | 32.17 | 1 | 862.61 | 0 |
+| list | 1080p | gpu+read | 37.82 | 27.78 | 55.81 | 2 | 889.33 | 8100 |
+| form | 1080p | cpu | 0.67 | 0.68 | 0.68 | 0 | 0 | 0 |
+| form | 1080p | gpu | 7.74 | 0.44 | 26.95 | 1 | 72.99 | 0 |
+| form | 1080p | gpu+read | 33.69 | 25.19 | 53.57 | 2 | 80.21 | 8100 |
+| dashboard | 1080p | cpu | 286.53 | 283.72 | 283.73 | 0 | 0 | 0 |
+| dashboard | 1080p | gpu | 75.57 | 3.69 | 283.15 | 1 | 4294.51 | 0 |
+| dashboard | 1080p | gpu+read | 99.02 | 24.15 | 308.99 | 2 | 4345.68 | 8100 |
+| list | 4K | cpu | 46.56 | 46.54 | 46.54 | 0 | 0 | 0 |
+| list | 4K | gpu | 34.87 | 4.1 | 109.96 | 1 | 868.21 | 0 |
+| list | 4K | gpu+read | 137.72 | 101.31 | 211.98 | 2 | 895.11 | 32400 |
+| form | 4K | cpu | 1.67 | 1.67 | 1.67 | 0 | 0 | 0 |
+| form | 4K | gpu | 32.8 | 0.58 | 119.22 | 1 | 77.35 | 0 |
+| form | 4K | gpu+read | 141.34 | 99.15 | 226.29 | 2 | 84.57 | 32400 |
+| dashboard | 4K | cpu | 1837.92 | 1834.07 | 1834.08 | 0 | 0 | 0 |
+| dashboard | 4K | gpu | 500.73 | 3.61 | 1976.42 | 1 | 4316.64 | 0 |
+| dashboard | 4K | gpu+read | 594.31 | 85.35 | 2065.97 | 2 | 4316.6 | 32400 |
+
+What it says, for the steps that follow:
+
+- With the GPU drawing, the interface thread spends 0.4 to 4 ms a frame,
+  against 16 to 1834 ms with the reference rasterizer: building the display
+  list and the vertices is cheap; what costs is rasterizing.
+- Reading frames back costs 25 to 100 ms of the interface thread (8 MiB a
+  frame at 1080p, 32 MiB at 4K): the swapchain removes it (done for X11 and
+  Wayland); readback stays for tests and as the fallback.
+- Every frame is two waits for the GPU today (`vkQueueWaitIdle` after the
+  one submission, two with readback): the next step to remove.
+- The dashboard copies 4.2 MiB up every frame: its pictures go into the
+  texture again each frame. Keeping textures between frames is a clear win
+  to take.
+- The GPU redraws the whole frame where the reference rasterizer redraws
+  only what changed: on the form, whose change is one field, the reference
+  rasterizer wins (0.7 ms against 7.7 ms on lavapipe). Damage on the GPU
+  is the step for that.
+- The dashboard on the reference rasterizer (287 ms at 1080p) is pictures
+  scaled smoothly and soft shadows over most of the screen, since the
+  changed bars span every card.
+
+Rerun: `cd ui/bench && FRAMES=20 dovy run --release` (needs a Vulkan
+driver: `apt-get install mesa-vulkan-drivers libvulkan-dev`).

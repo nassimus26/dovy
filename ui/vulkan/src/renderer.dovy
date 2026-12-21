@@ -214,6 +214,7 @@ pub class Renderer(pub gpu: Gpu) {
             }
             let st = atlasStaging ?? return Err(VulkanError("no staging buffer", -1))
             let px = atlas.pixels
+            gpu.bytesUp += px.count
             unsafe {
                 for i in 0..<px.count {
                     st.mapped.offset(i).write(px[i])
@@ -240,6 +241,7 @@ pub class Renderer(pub gpu: Gpu) {
         for k in 0..<pictures.count {
             let img = pictures[k]
             let px = img.rgba()
+            gpu.bytesUp += px.count
             unsafe {
                 for i in 0..<px.count {
                     st.mapped.offset(offset + i).write(px[i])
@@ -342,6 +344,7 @@ pub class Renderer(pub gpu: Gpu) {
             vertices = gpu.buffer(max(bytes * 2, 65536), BUFFER_VERTEX)?
         }
         let vb = vertices ?? return Err(VulkanError("no vertex buffer", -1))
+        gpu.bytesUp += verts.count * 4 + lines.count * 4
         unsafe {
             let p = vb.mapped.cast<f32>()
             for i in 0..<verts.count {
