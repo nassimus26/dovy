@@ -1,0 +1,259 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Dovy-UI's frame benchmark. Each screen is changed a little before every
+// frame (the list scrolls by 3 dp, the form's text and the dashboard's
+// counter change), then drawn three ways:
+//
+// - cpu: `Window.drawn`, the reference rasterizer, which draws again only
+//   the box that changed, as the Linux shell does;
+// - gpu: the Vulkan renderer drawing the frame into a target, as a frame
+//   presented through a swapchain costs (the present itself left out);
+//   like the cpu way it draws again only the box that changed, and a
+//   frame with no change is not submitted;
+// - gpu at 60 Hz: the same, frames started 16.7 ms apart as a display
+//   paces them: the GPU has time to finish, so the CPU need not wait;
+// - gpu+read: the same, read back to the CPU, as the shell's fallback.
+//
+// For each it prints the median wall time of a frame, the CPU time of the
+// calling thread and of the whole process per frame (on lavapipe the
+// GPU's work is the process's other threads), the submissions to the
+// queue, the bytes copied up and down and the times the CPU blocked waiting
+// for the GPU, per frame.
+//
+// `FRAMES=20 dovy run --release` (20 frames by default).
+
+import ui.{Window, Image, Screen, Column, Row, Text, TextField, TextArea, Checkbox, Select, Switch, Button, Card, Grid, Track, Picture, ProgressBar, Avatar, LazyColumn, Modifier, state, View, byRole, Role, Op, displayList, dp}
+import uivulkan.{Gpu, Target, Renderer}
+import os
+import time.{Instant}
+
+@Foreign
+unsafe fun clock_gettime(clock: c.Int, out: Ptr<u8>?): c.Int
+
+@Foreign
+unsafe fun calloc(n: u64, size: u64): Ptr<u8>?
+
+const CLOCK_PROCESS: c.Int = 2
+const CLOCK_THREAD: c.Int = 3
+
+// The CPU time `clock` has spent, in milliseconds.
+fun cpuMs(clock: c.Int): f64 {
+    unsafe {
+        let ts = calloc(16, 1) ?? fail("out of memory")
+        clock_gettime(clock, ts)
+        let s = ts.cast<i64>().read()
+        let ns = ts.offset(8).cast<i64>().read()
+        return f64(s) * 1000.0 + f64(ns) / 1000000.0
+    }
+}
+
+// How a screen is changed before each frame.
+class Poke(pub var bump: () -> Unit = {}) {}
+
+class Row3(pub id: Int, pub name: String, pub detail: String) {}
+
+@View
+fun ListScreen(rows: List<Row3>) {
+    LazyColumn(rows, key = { it.id }, label = { it.name }, modifier = Modifier.fill()) { r ->
+        Row(gap = 12.dp, modifier = Modifier.padding(8.dp)) {
+            Avatar(r.name, size = 32.dp)
+            Column {
+                Text(r.name)
+                Text(r.detail)
+            }
+        }
+    }
+}
+
+@View
+fun FormScreen(poke: Poke) {
+    let name = state("Ada Lovelace")
+    let mail = state("ada@example.org")
+    let notes = state("Analytical engine notes: the first program, a method for Bernoulli numbers.")
+    let agree = state(true)
+    let news = state(false)
+    let country = state(2)
+    poke.bump = { name.value = name.value + "a" }
+    Column(gap = 12.dp, modifier = Modifier.padding(24.dp)) {
+        Text("Your details")
+        TextField(name, label = "Name")
+        TextField(mail, label = "Email")
+        Select(country, ["Algeria", "Brazil", "France", "Japan"], label = "Country")
+        TextArea(notes, label = "Notes", rows = 6)
+        Checkbox(agree, label = "I agree to the terms")
+        Switch(news, label = "Send me news")
+        Row(gap = 8.dp) {
+            Button("Cancel") {}
+            Button("Save") {}
+        }
+    }
+}
+
+@View
+fun DashboardScreen(poke: Poke, pictures: List<Image>) {
+    let n = state(0)
+    poke.bump = { n.value += 1 }
+    Column(gap = 16.dp, modifier = Modifier.padding(24.dp)) {
+        Text("Dashboard, refresh ${n.value}")
+        Grid(columns = [Track.Fr(1), Track.Fr(1), Track.Fr(1)], gap = 16.dp, rowGap = 16.dp) {
+            for i in 0..<6 {
+                Card(elevated = true) {
+                    Text("Region ${i + 1}")
+                    Picture(pictures[i % pictures.count], label = "chart ${i + 1}", modifier = Modifier.size(280.dp, 160.dp))
+                    ProgressBar(f64((i * 17 + n.value) % 100) / 100.0, label = "load")
+                    Text("${(i + 1) * 1234} requests, ${i * 3 + 2} errors")
+                }
+            }
+        }
+    }
+}
+
+// A picture of `w` by `h` pixels: a gradient with bars, like a chart.
+fun chart(w: Int, h: Int, seed: Int): Image {
+    var px: List<u8> = []
+    px.reserve(w * h * 4)
+    for y in 0..<h {
+        for x in 0..<w {
+            let bar = ((x / 24 + seed) * 37) % h
+            let on = h - y < bar
+            px.add(u8(if on then 40 + (x * 3) % 120 else 240))
+            px.add(u8(if on then 90 + (y * 2) % 100 else 244))
+            px.add(u8(if on then 200 else 250))
+            px.add(u8(255))
+        }
+    }
+    return Image.fromRgba(w, h, px)
+}
+
+class Stats(pub var wall: List<f64> = [], pub var thread: f64 = 0, pub var process: f64 = 0, pub var submits: Int = 0, pub var up: Int = 0, pub var down: Int = 0, pub var waits: Int = 0) {}
+
+fun median(xs: List<f64>): f64 {
+    let s = xs.sorted()
+    return s[s.count / 2]
+}
+
+fun show(x: f64): String {
+    let r = (x * 100.0).round() / 100.0
+    return "$r"
+}
+
+// One way of drawing, `frames` times after two to warm up.
+fun measure(win: Window, frames: Int, change: () -> Unit, gpu: Gpu?, paced: Bool = false, draw: () -> Unit): Stats {
+    let st = Stats()
+    var next = Instant.now()
+    for i in 0..<(frames + 2) {
+        change()
+        win.settle()
+        // At 60 Hz, a frame starts on the display's grid, as the shells
+        // pace them (the time spent idle is not counted).
+        if paced {
+            next = next + 16667us
+            let now = Instant.now()
+            if next > now {
+                sleep(next - now)
+            } else {
+                next = now
+            }
+        }
+        let s0 = gpu?.submissions ?? 0
+        let u0 = gpu?.bytesUp ?? 0
+        let d0 = gpu?.bytesDown ?? 0
+        let k0 = gpu?.waits ?? 0
+        let t0 = cpuMs(CLOCK_THREAD)
+        let p0 = cpuMs(CLOCK_PROCESS)
+        let w0 = Instant.now()
+        draw()
+        let wall = f64((Instant.now() - w0).nanos) / 1000000.0
+        if i >= 2 {
+            st.wall.add(wall)
+            st.thread += cpuMs(CLOCK_THREAD) - t0
+            st.process += cpuMs(CLOCK_PROCESS) - p0
+            st.submits += (gpu?.submissions ?? 0) - s0
+            st.up += (gpu?.bytesUp ?? 0) - u0
+            st.down += (gpu?.bytesDown ?? 0) - d0
+            st.waits += (gpu?.waits ?? 0) - k0
+        }
+    }
+    return st
+}
+
+fun line(screen: String, size: String, way: String, st: Stats, frames: Int) {
+    let f = f64(frames)
+    print("| $screen | $size | $way | ${show(median(st.wall))} | ${show(st.thread / f)} | ${show(st.process / f)} | ${show(f64(st.submits) / f)} | ${show(f64(st.up) / f / 1024.0)} | ${show(f64(st.down) / f / 1024.0)} | ${show(f64(st.waits) / f)} |")
+}
+
+// The window of `screen`.
+fun openScreen(screen: String, poke: Poke, rows: List<Row3>, pictures: List<Image>): Window {
+    if screen == "list" {
+        return Window("list") { ListScreen(rows) }
+    }
+    if screen == "form" {
+        return Window("form") { FormScreen(poke) }
+    }
+    return Window("dashboard") { DashboardScreen(poke, pictures) }
+}
+
+fun main() {
+    let frames = (os.env("FRAMES") ?? "20").toInt() ?? 20
+    let gpu = match Gpu.open() {
+        Ok(g) -> g
+        Err(e) -> fail("no Vulkan device: ${e.show()}")
+    }
+    let renderer = match Renderer.open(gpu) {
+        Ok(r) -> r
+        Err(e) -> fail("the Vulkan renderer failed: ${e.show()}")
+    }
+    print("Device: ${gpu.name}; $frames frames each, after 2 to warm up.")
+    print("")
+    print("| Screen | Size | Way | Frame, ms (median) | Thread CPU, ms | Process CPU, ms | Submissions | KiB up | KiB down | CPU waits |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
+    var rows: List<Row3> = []
+    for i in 0..<2000 {
+        rows.add(Row3(i, "Person number $i", "Joined ${2000 + i % 25}, ${i % 7 + 1} projects, last seen ${i % 60} minutes ago"))
+    }
+    var pictures: List<Image> = []
+    for i in 0..<3 {
+        pictures.add(chart(560, 320, i))
+    }
+    for (size, scale) in [("1080p", f32(1)), ("4K", f32(2))] {
+        for screen in ["list", "form", "dashboard"] {
+            let poke = Poke()
+            let win = openScreen(screen, poke, rows, pictures)
+            win.width = 1920
+            win.height = 1080
+            win.settle()
+            if screen == "list" {
+                let lazy = Screen(win).find(byRole(Role.List)).first()
+                poke.bump = { lazy?.scrollBy(3) }
+            }
+            let w = Int((win.width * scale).ceil())
+            let h = Int((win.height * scale).ceil())
+            let t = match Target.open(gpu, w, h) {
+                Ok(x) -> x
+                Err(e) -> fail("no target: ${e.show()}")
+            }
+            let cpu = measure(win, frames, poke.bump, null) { win.drawn(scale) }
+            line(screen, size, "cpu", cpu, frames)
+            let g = measure(win, frames, poke.bump, gpu) {
+                let ops: List<Op> = win.displayList()
+                renderer.draw(t, ops, scale, win).ok() ?? fail("draw failed")
+            }
+            line(screen, size, "gpu", g, frames)
+            let paced = measure(win, frames, poke.bump, gpu, paced = true) {
+                let ops: List<Op> = win.displayList()
+                renderer.draw(t, ops, scale, win).ok() ?? fail("draw failed")
+            }
+            line(screen, size, "gpu at 60 Hz", paced, frames)
+            let gr = measure(win, frames, poke.bump, gpu) {
+                let ops: List<Op> = win.displayList()
+                renderer.draw(t, ops, scale, win).ok() ?? fail("draw failed")
+                t.read().ok() ?? fail("read failed")
+            }
+            line(screen, size, "gpu+read", gr, frames)
+            t.close()
+        }
+    }
+    renderer.close()
+    gpu.close()
+}

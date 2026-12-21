@@ -200,6 +200,9 @@ fun sorted() {
         ss.add(x)
     }
     print("${ss.floor(4)} ${ss.ceiling(4)} ${ss.pollLast()} ${ss.last} $ss")
+    // Whether 999 is left depends on which fiber ran last (one puts it,
+    // another removes it): put here so that the line is the same each run.
+    _ = map.put(999, Item(999))
     print("${map.lower(0)} ${map.higher(998)?.0} ${map.floor(-1)} ${map.ceiling(1000)}")
     map.clear()
     print(map.isEmpty)

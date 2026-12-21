@@ -13,6 +13,7 @@
 import ui.{Screen, Column, Button, TextField, Switch, byText, byLabel, byRole, state, View, Window, PointerKind, State, animate, Motion, Easing, Box, Modifier, Dp, Color, Text, ContextMenu, MenuItem, Role, chooseFiles, chooseSaveFile, FileFilter}
 import os
 import fs
+import json
 import time.{Instant}
 
 class Clicks(pub var n: Int = 0) {}
@@ -88,7 +89,217 @@ test "what the person sees is what the reference renderer drew" {
         }
         i += 1
     }
-    assert(differ == 0)
+    // The GPU draws shapes and shadows to a level or two of the
+    // reference rasterizer.
+    if app.renderer == "vulkan" {
+        assert(nearly(seen, drawn))
+    } else {
+        assert(differ == 0)
+    }
+    app.close()
+}
+
+// Draws `app` with the reference rasterizer, whatever renderer it opened
+// with: for tests of the CPU's own path.
+fun onCpu(app: AppWindow) {
+    app.gpu?.close()
+    app.gpu = null
+}
+
+// Whether a GPU frame shows the reference rasterizer's pixels: each colour
+// channel within a level, except where two such roundings meet (a shadow
+// under a stroke), within two, on a few pixels.
+fun nearly(a: List<u8>, b: List<u8>): Bool {
+    assert(a.count == b.count)
+    var two = 0
+    var i = 0
+    while i < a.count {
+        if i % 4 != 3 {
+            let d = Int(a[i]) - Int(b[i])
+            let far = if d < 0 then -d else d
+            if far > 2 {
+                return false
+            }
+            if far == 2 {
+                two += 1
+            }
+        }
+        i += 1
+    }
+    return two <= 16
+}
+
+// Opens a window on X11 drawn by the GPU, presenting through a Vulkan
+// swapchain when `direct`, else reading frames back, and checks that the
+// screen shows the reference rasterizer's pixels before and after a click.
+fun gpuScreen(direct: Bool): Result<Unit, any Error> {
+    let shown = Clicks()
+    let app = openWindow("gpu", 400, 300, backend = Backend.X11) { Counter(shown) }.ok()
+    if app == null {
+        print("no X display: application test skipped")
+        return Ok(())
+    }
+    // This test's own GPU renderer, in place of one the window may have.
+    onCpu(app)
+    let g = openGpuFrames(true)
+    if g == null {
+        print("no GPU renderer (build with --features uivulkan, with a Vulkan device): test skipped")
+        app.close()
+        return Ok(())
+    }
+    g.direct = direct
+    app.gpu = g
+    assert(app.renderer == "vulkan")
+    app.present(true)
+    // A swapchain may show its image a moment after the present.
+    assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    // Counted before the click: the pump that takes the click may draw its
+    // frame at once, and the frames after it, unchanged, are kept.
+    let before = g.frames
+    let submitted = g.submissions
+    let d = driver() ?? fail("no driver")
+    let screen = Screen(app.window)
+    let b = screen.find(byText("Clicked 0")).first()?.bounds ?? fail("no button")
+    d.click(Int((b.x + b.w / 2).floor()), Int((b.y + b.h / 2).floor()))
+    assert(until(app) { shown.n == 1 })
+    d.close()
+    assert(until(app) { g.frames > before })
+    // Through the swapchain, one submission a frame, drawing and copying
+    // to the window together.
+    if direct {
+        assert(g.submissions - submitted == g.frames - before)
+    }
+    assert(until(app) { nearly(app.screenshot(), app.window.drawn().rgba()) })
+    assert(app.renderer == "vulkan")
+    // Through the swapchain every frame, or none.
+    if direct {
+        assert(g.presentedDirect == g.frames)
+    } else {
+        assert(g.presentedDirect == 0)
+    }
+    app.close()
+    return Ok(())
+}
+
+@Serial
+test "with the GPU renderer, frames presented through a Vulkan swapchain show the reference rasterizer's pixels" {
+    gpuScreen(true)?
+}
+
+@Serial
+test "with the GPU renderer and frames read back, the screen shows the reference rasterizer's pixels" {
+    gpuScreen(false)?
+}
+
+// What the compositor shows of the window titled `title`: its pixels on
+// sway's screen, through sway's IPC (where the window is) and `grim`
+// (screencopy). Null on another compositor, or without them.
+fun compositorShot(title: String): List<u8>? {
+    let dir = os.env("XDG_RUNTIME_DIR") ?? return null
+    let socks = (fs.list(dir).ok() ?? []).filter { it.startsWith("sway-ipc.") }
+    let sock = socks.first ?? return null
+    let tree = os.run("swaymsg", ["-s", "$dir/$sock", "-t", "get_tree"], timeout = 5s).ok() ?? return null
+    let root = json.parse(tree.stdout).ok() ?? return null
+    let view = findView(root, title) ?? return null
+    let rect = view.get("rect") ?? return null
+    let inner = view.get("window_rect") ?? return null
+    let x = intOf(rect.get("x")) + intOf(inner.get("x"))
+    let y = intOf(rect.get("y")) + intOf(inner.get("y"))
+    let w = intOf(inner.get("width"))
+    let h = intOf(inner.get("height"))
+    let file = "$dir/dovy-shot.ppm"
+    let grabbed = os.run("grim", ["-g", "$x,$y ${w}x$h", "-t", "ppm", file], timeout = 5s).ok() ?? return null
+    if grabbed.status != 0 {
+        return null
+    }
+    let bytes = fs.readBytes(file).ok() ?? return null
+    fs.remove(file).ok()
+    // P6, the width and height, 255, then the pixels' red, green, blue.
+    var at = 0
+    var fields = 0
+    while fields < 4 and at < bytes.count {
+        if bytes.get(at) == u8(10) or bytes.get(at) == u8(32) {
+            fields += 1
+        }
+        at += 1
+    }
+    var out: List<u8> = []
+    out.reserve(w * h * 4)
+    while at + 2 < bytes.count {
+        out.add(bytes.get(at))
+        out.add(bytes.get(at + 1))
+        out.add(bytes.get(at + 2))
+        out.add(u8(255))
+        at += 3
+    }
+    return out
+}
+
+// The window titled `title` in sway's tree.
+fun findView(node: json.JsonValue, title: String): json.JsonValue? {
+    let name = node.get("name")
+    if name == json.JsonValue.Str(title) and node.get("pid") != null {
+        return node
+    }
+    for key in ["nodes", "floating_nodes"] {
+        let kids = node.get(key) ?? continue
+        var i = 0
+        while true {
+            let kid = kids.at(i) ?? break
+            let found = findView(kid, title)
+            if found != null {
+                return found
+            }
+            i += 1
+        }
+    }
+    return null
+}
+
+fun intOf(v: json.JsonValue?): Int = match v {
+    json.JsonValue.Integer(n) -> n
+    else -> 0
+}
+
+@Serial
+test "on Wayland, frames presented through a Vulkan swapchain reach the compositor" {
+    let shown = Clicks()
+    let app = openWindow("gpu wayland", 400, 300, backend = Backend.Wayland) { Counter(shown) }.ok()
+    if app == null {
+        print("no Wayland compositor: application test skipped")
+        return Ok(())
+    }
+    onCpu(app)
+    let g = openGpuFrames(true)
+    if g == null {
+        print("no GPU renderer (build with --features uivulkan, with a Vulkan device): test skipped")
+        app.close()
+        return Ok(())
+    }
+    app.gpu = g
+    app.present(true)
+    assert(g.presentedDirect == 1)
+    // Asked again with nothing changed: nothing drawn, submitted or
+    // presented; the compositor keeps showing the last frame.
+    let submitted = g.submissions
+    app.present(true)
+    assert(g.presentedDirect == 1)
+    assert(g.submissions == submitted)
+    // What sway shows of the window is the GPU's frame.
+    let first = compositorShot("gpu wayland")
+    if first == null {
+        print("no sway screencopy here: the compositor's pixels are not checked")
+    } else {
+        let drawn = app.window.drawn().rgba()
+        assert(until(app) {
+            let seen = compositorShot("gpu wayland") ?? []
+            seen.count == drawn.count and nearly(seen, drawn)
+        })
+        // Exactly the GPU's pixels: no frame of the CPU's reached it.
+        let gpuFrame = (g.frame(app.window, app.scale) ?? fail("no GPU frame")).rgba()
+        assert(gpuFrame != drawn)
+        assert(compositorShot("gpu wayland") == gpuFrame)
+    }
     app.close()
 }
 
@@ -100,6 +311,9 @@ test "after a change only the damaged box is sent, and the screen still matches"
         print("no X display: application test skipped")
         return Ok(())
     }
+    // The reference rasterizer's damage, sent to the X server (the GPU's
+    // is checked in ui/vulkan).
+    onCpu(app)
     app.pump()
     let before = app.window.partialFrames
     let d = driver() ?? fail("no driver")
@@ -202,15 +416,20 @@ test "on a Wayland compositor the window maps and shows what the renderer drew" 
     // 400 by 300 unless the compositor tiles windows (sway gives the
     // window the whole screen): the size the window was configured to.
     assert(seen.count == drawn.count and seen.count > 0)
-    var differ = 0
-    var i = 0
-    while i < seen.count {
-        if seen[i] != drawn[i] and i % 4 != 3 {
-            differ += 1
+    // On the GPU (the default) within its rounding.
+    if app.renderer == "vulkan" {
+        assert(nearly(seen, drawn))
+    } else {
+        var differ = 0
+        var i = 0
+        while i < seen.count {
+            if seen[i] != drawn[i] and i % 4 != 3 {
+                differ += 1
+            }
+            i += 1
         }
-        i += 1
+        assert(differ == 0)
     }
-    assert(differ == 0)
     // A change is drawn and given to the compositor again.
     let before = app.presented
     shown.n = 0
@@ -218,6 +437,15 @@ test "on a Wayland compositor the window maps and shows what the renderer drew" 
     screen.find(byText("Clicked 0")).click()
     assert(until(app) { app.presented > before })
     assert(screen.find(byText("Clicked 1")).all().count == 1)
+    // On the CPU only the box the click changed went to the compositor,
+    // and what it shows (on sway) is still the whole frame.
+    if app.renderer == "cpu" {
+        assert((app.wl?.damagedFrames ?? 0) > 0)
+        if compositorShot("wayland") != null {
+            let drawn = app.window.drawn().rgba()
+            assert(until(app) { compositorShot("wayland") == drawn })
+        }
+    }
     app.close()
     assert(not app.open)
 }

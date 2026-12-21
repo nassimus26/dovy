@@ -1653,9 +1653,243 @@ that compares their dumps.
    storage buffer; ui.frag computes per pixel the same signed-area sum
    in closed form (mean of clamp(edge - x)); f32 vs f64 gives <=1 level
    off on some pixels (shadows, icons). Clips = scissor batches
-   (already in, untested until step 3). Steps left: 3 glyph atlas and
-   pictures (plus clip tests), 4 Linux shell opt-in flag.
-   Next: the Vulkan steps above, layers, state/redraw counts
+   (tested in step 3). Step 3 done: text = `textQuads` (new pub free
+   fn in ui/core atlas.dovy) into Renderer.atlas (R8 1024^2, uploaded
+   when generation/count change), kind 4; pictures shelf-packed each
+   frame into a 2048^2 RGBA texture, kind 5, integer bilerp in the
+   shader (exact). lavapipe's blend of translucent over colour is +-1
+   level (fixed point), so those tests allow 1; on white it is exact.
+   Not handled: atlas reset mid-frame. Step 4 done: ui/shell-linux has
+   `uivulkan` as an optional dependency; `--features uivulkan` +
+   DOVY_UI_RENDERER=vulkan makes AppWindow.gpu (src/gpu.dovy, @When
+   both ways) draw whole frames on the GPU and read them back into the
+   XImage / wl_shm buffer (`frameImage`, no damage rows); failures fall
+   back to the CPU. `AppWindow.renderer` says which. Test: "with the GPU
+   renderer..." (skips without the feature); the Wayland "maps and
+   shows" test allows the GPU rounding when renderer == vulkan.
+   Extension members of another package must be imported by name
+   (`import ui.{displayList}`).
+   Swapchain (done): Gpu enables VK_KHR_surface/xlib/wayland when the
+   loader has them (`gpu.surfaces`) and VK_KHR_swapchain (`gpu.swapchains`).
+   ui/vulkan/src/swapchain.dovy: Swapchain.xlib/.wayland, B8G8R8A8 or
+   R8G8B8A8 UNORM, mailbox > immediate > FIFO, acquire with a fence,
+   vkCmdBlitImage target -> image (same size, so a channel swap), present;
+   OUT_OF_DATE/SUBOPTIMAL rebuild. Shell: GpuFrames.presentX11 /
+   presentWayland (swapchain made at the first frame, tried once; any
+   failure falls back to readback); DOVY_UI_PRESENT=readback or
+   `g.direct = false` forces readback. On Wayland the swapchain owns
+   attach/commit (the shell still sets buffer scale first); screenshot()
+   returns the target's pixels when the last frame went direct. Tests:
+   X11 direct + readback; Wayland test reads sway's screen with `grim`
+   (apt-get install grim) at the window rect from `swaymsg -s
+   $XDG_RUNTIME_DIR/sway-ipc.* -t get_tree`, asserts exact GPU pixels.
+   GPU PLAN (peer order of 21 Dec; goals: UI speed + stability; keep a
+   step only if it measurably wins in ui/bench):
+   0 measure (done: ui/bench, package uibench, `FRAMES=20 dovy run
+     --release`; Gpu.submissions/bytesUp/bytesDown counters; baseline
+     in bench/PERF.md). 1 (done) one renderer interface: ui/core
+     gpuframe.dovy GpuFrame (front: build(ops,w,h,scale) -> verts,
+     lines, batches w/ GpuClip, pictures/pictureAt, atlas +
+     atlasChanged/atlasUploaded), trait GpuBackend {beginFrame, upload,
+     drawBatches, present}, drawFrame(); uivulkan Renderer implements it
+     (Renderer.draw sets `current` target then drawFrame). Bench: no
+     change (within 3%). Validation: apt-get install
+     vulkan-validationlayers; ui/vulkan/validate.sh runs uivulkan +
+     shell (--features uivulkan) with sync validation, fails on any
+     message (found and fixed a RAW hazard: transition lacked
+     COLOR_ATTACHMENT_READ). 2 (done) no CPU waits: Renderer.slots
+     (FRAMES_IN_FLIGHT=2 FrameSlot: cmd, fence, acquire semaphore, set,
+     vertices/lines/staging); beginFrame waits the slot's fence
+     (Gpu.waitFence counts real blocks in gpu.waits), submitFrame resets
+     the fence just before vkQueueSubmit (a failed frame leaves it
+     signalled). Renderer.show(t, swapchain, ops, scale): acquireFor on
+     the slot semaphore, recordCopy in the same command buffer,
+     submitFrame(wait acquired, signal done[image], fence), queuePresent
+     waits done[image]. Gpu.begin/submit (one-off + vkQueueWaitIdle) only
+     for setup and Target.read/clear. Bench has "gpu at 60 Hz" + CPU
+     waits; PERF.md entry. 3 (done) damage: GpuFrame.build(ops, w, h,
+     scale, window) compares with the last display list
+     (Window.damageBetween, extracted from drawnFrame; text sizes cached
+     per window in damageTextSizes, which made the comparison ~0.3 ms
+     instead of 2.5 ms), sets `damage` (pixel GpuClip, +-1 margin) or
+     `kept`; skips ops outside except clips; more than half the frame ->
+     whole; after 3 such frames in a row, 8 frames are not compared
+     (`untracked`). Renderer clears only when damage == null, invalidates
+     the frame when the target changes; drawFrame returns early when kept
+     (nothing submitted or presented). Swapchain.queuePresent passes the
+     box with VkPresentRegionsKHR when Gpu.incrementalPresent. Wayland
+     CPU frames send wl_surface.damage_buffer (surface v>=4) with
+     FrameWork.Partial; GPU frames full damage on the wl side (the WSI
+     does its own). Bench passes the window. 4 (done) instances + shapes:
+     GpuFrame.instances (GPU_INSTANCE_FLOATS=16: box x0 y0 x1 y1,
+     colour, rect, params; Metal's layout), batches count instances;
+     Vulkan binding input rate 1, vkCmdDraw(6, count, 0, first), ui.vert
+     makes corners from gl_VertexIndex. Kind 6 = Round/RoundStroke (rect
+     px, params radius, 6, outline width), kind 7 = Shadow (params radius,
+     7, blur px, steps; colour alpha = each layer's). ui.frag roundCover:
+     box overlap away from corners, the reference's own quad chords (n as
+     Path.quadTo counts) only for pixels touching a corner square; pure
+     SDF was off by up to 58 levels (reference flattens to 1/5 px). An
+     outline wider than half the box still goes through lines (kind 3).
+     Tolerance: shapes <= 1 level, shadows <= 2. GPU DEFAULT (done):
+     vk.dovy entry points are `lazy let pX: FnX? = vulkanSymbol(...)`
+     (dlopen libvulkan.so.1, no c-dependency), vulkanPresent(); Gpu.open
+     checks it and driverDenied(name, vendor, device, driver) (built-in
+     deniedDrivers() empty, DOVY_UI_GPU_DENY names/`vvvv:dddd`).
+     shell-linux [features] default = ["uivulkan"]; gpuAsked() unless
+     DOVY_UI_RENDERER=cpu. Suite checked: default (GPU), =cpu,
+     --no-default-features, DOVY_UI_GPU_DENY=llvmpipe, and libvulkan
+     hidden (`unshare -m` + bind /dev/null over libvulkan.so*: 22 pass,
+     one note a window). Tests of the CPU path call onCpu(app). Next:
+     step 5 layers, step 6 persistent buffers + VkPipelineCache.
+     PAUSED 21 Dec (owner's order) in step 6, work in progress on branch
+     claude/friendly-wozniak-5xw0d6 (not main): bulk memcpy copies
+     (copyInto, __bufferHold), pictures kept in the texture between
+     frames (Renderer.held, HeldPicture; Image.fingerprint now pub), a
+     VkPipelineCache on disk (pipelineCacheDir/Path, DOVY_UI_CACHE_DIR;
+     lavapipe saves only the 32-byte header). Tests pass (uivulkan 10,
+     ui/core 202, shell 22 on 4 setups, validate.sh); left: the bench run
+     and PERF.md entry, docs, merge. Then step 5 (layers).
+     Self-host tests failing ON MAIN too (not from any lane's merge, as of
+     21 Dec): selfhost signatures (quote_methods.dovy: dovyc drops the
+     closing quote of `"tagged"`), selfhost_llvm (autodiff_branch_calls IR
+     declaration order; ml_loader object size), selfhost_test (bench
+     bytes/run 3856 vs 3904), selfhost_unit (rtparts.dovy out of date: run
+     python3 compiler/tools/components.py; ui/shell-linux signatures: the
+     @When(feature) GpuFrames methods differ between the compilers). Was: one renderer interface (front: batching,
+     damage, layers, atlas, caches; back end: begin frame, upload, draw
+     batches, present) shared by Vulkan/Metal/WebGPU. 2 no CPU waits:
+     swapchain (done) + one submission per frame, 2 frames in flight on
+     fences, no vkQueueWaitIdle. 3 damage: redraw only damaged rects,
+     wl_surface.damage_buffer, VK_KHR_incremental_present. 4 shapes by
+     distance formulas as instanced quads (tolerance 1-2 levels, edge
+     loop only for paths). 5 layers for scroll/animated subtrees. 6
+     persistent mapped buffers + VkPipelineCache on disk.
+   Rules: any Vulkan error/lost device -> CPU for that window, one note,
+   no crash; tests with validation layers on lavapipe, fail on any
+   message; a driver deny-list hook; GPU opt-in until step 4 passes the
+   bench and the shell suite on all 4 display setups, then default.
+   (`import ui.{displayList}`). Next for Vulkan: a swapchain
+   (VK_KHR_wayland_surface / xlib_surface) instead of readback.
+   Metal rasterizer + macOS shell (21 Dec, ui/metal package uimetal,
+   ui/shell-macos package uishellmac, ui/examples/hello-mac): Metal,
+   AppKit, QuartzCore, CoreGraphics and libobjc are dlopen'ed; every
+   message is objc_msgSend cast to a @Convention(C) type (objc.dovy;
+   structs <= 4 doubles pass as f64 args/@Layout(C) returns, bigger ones
+   by pointer: arm64 only, Intel Macs get CPU). No offline Metal compiler
+   here (`xcodebuild -downloadComponent MetalToolchain` not run), so
+   shaders/ui.metal compiles at start and the pipeline goes into an
+   MTLBinaryArchive in ~/Library/Caches/dovy-ui. frame.dovy is the API-free
+   half (instances, lines, batches, pictures) to move behind the shared
+   renderer interface when that lands. 2 frames in flight on an
+   MTLSharedEvent, CPU waits only on frame n-2. Tests: `cd ui/metal &&
+   MTL_DEBUG_LAYER=1 dovy test` (7 pass; text/pictures/clips exact, shapes
+   <=1 level). Tests run off the main thread (sometimes on it), so the
+   window is checked by `ui/shell-macos/check.sh` (opens hello-mac with
+   Metal + validation, compares its frame). Not done: input methods,
+   menus, clipboard, a11y on macOS; real-input test; Retina run (only
+   checked on a 1x display); SDF shapes (kept the reference's lines to
+   match it).
+   iOS readiness (21 Dec): ui/metal uses only APIs macOS and iOS share:
+   shared storage (managed path removed), private/memoryless for
+   transients (`Renderer.transientTexture`, memoryless on every Apple GPU,
+   store action DontCare; no MSAA or layer intermediates exist yet),
+   `Gpu.maxTextureSide` (8192, 16384 from Apple3) clamps targets and
+   drawables, `Surface.fromLayer` takes a UIView's own CAMetalLayer
+   (`attach` is the NSView path), `Renderer.suspend/resume` (nothing
+   committed in the background, in-flight frames finished) and `trim`
+   (memory warning: frame buffers and picture textures freed, atlas kept);
+   tests in metal_test.dovy, which also pass in the iOS Simulator
+   (`ui/metal/sim-test.sh`; the Simulator's Metal asserts on binary
+   archives, so `openArchive` skips them when SIMULATOR_UDID is set).
+
+   iOS (21 Dec). Targets `ios-arm64` (aarch64-apple-ios) and
+   `ios-arm64-sim` (aarch64-apple-ios-sim), `os == "ios"` in `@When`
+   (both compilers' lists). Linking uses Xcode's clang (`xcrun --sdk
+   iphoneos|iphonesimulator -f clang`, `-isysroot` the SDK, triple
+   `arm64-apple-ios16.0[-simulator]`), no lld. The runtimes for these
+   targets need Rust's iOS std, which Homebrew's rust (first on PATH, it
+   builds the CLI) lacks: build the CLI with
+   `DOVY_RUNTIME_TARGETS=aarch64-apple-ios-sim,aarch64-apple-ios
+   DOVY_RUNTIME_CARGO=~/.rustup/toolchains/1.99.1-aarch64-apple-darwin/bin/cargo
+   cargo build -p dovy_cli --bin dovy` (rustup has the iOS targets
+   installed; build.rs sets RUSTC next to that cargo). Test:
+   `crates/dovy_cli/tests/ios.rs` builds hello world for the Simulator,
+   checks the Mach-O platform and runs it with `xcrun simctl spawn` on a
+   booted simulator (boots one with DOVY_TEST_SIMULATOR=1).
+   The iOS shell (`ui/shell-ios`, package uishellios): `run(title, ready)
+   { content }` builds the window, then calls UIApplicationMain inside
+   `current.with(window)`: ContextKey is the one shared type that may hold
+   a non-shared object, and UIKit's calls (C functions registered as
+   methods of classes made at run time: DovyAppDelegate,
+   DovySceneDelegate, DovyView with +layerClass CAMetalLayer) run as the
+   fiber that called UIApplicationMain, so `current.get()` finds the
+   window. Do not pump the run loop yourself from inside a callback:
+   CADisplayLink does not fire there. Two traps found: the display link
+   must be added in CoreFoundation's own kCFRunLoopCommonModes (dlsym'd;
+   an NSString with the same text never fires, modes are compared by
+   address), and the screen's scale comes from UIScreen (the view says 1
+   before it is in a window). Frames on CADisplayLink (30-120 Hz,
+   CADisableMinimumFrameDurationOnPhone), Metal on the view's layer via
+   `Surface.fromLayer`, CPU rasterizer as layer contents on failure;
+   touches (single touch: down/move/up), safe area from safeAreaInsets
+   (core lays the root inside it), keyboard: becomeFirstResponder while
+   an editable element is focused, UIKeyInput insertText/deleteBackward,
+   the keyboard's height from UIKeyboardWillChangeFrameNotification into
+   `Device.keyboard`; scene background -> suspend (display link paused),
+   foreground -> resume, applicationDidReceiveMemoryWarning -> trim.
+   `DOVY_UI_TRACE=1` traces it. `bundle.sh [project] [target]` builds and
+   makes the .app (Info.plist with the scene manifest, ad-hoc codesign;
+   CODESIGN_IDENTITY for devices, no provisioning yet). `sim-check.sh`
+   runs `ui/examples/hello-ios` in the Simulator with DOVY_UI_TEST=1 and
+   the Metal validation layer: Metal's frame vs the reference (153 px
+   differ, at most 1 level, 1206x2622 at 3x), a tap reaching the button,
+   the keyboard up for the field and text typed through UIKit's
+   insertText: reaching it, then Settings launched and the app relaunched
+   (1 suspend, resumed). The tap goes through `AppWindow.tap`, the path
+   touchesBegan: takes after reading the UITouch: a script cannot make a
+   real UITouch. Not tested: memory warnings (no simctl command; the
+   Simulator's menu item works by hand), a real device.
+   Text input (21 Dec, `textinput.dovy`): DovyView adopts UITextInput.
+   UIKit sees the focused field as a document of UTF-16 units, the
+   field's text with the composition (marked text) at the caret;
+   `TextModel` converts to the field's character indices (a character
+   beyond the BMP is two units). setMarkedText:selectedRange: sends
+   `InputEvent.Compose`, unmarkText and replaceRange:withText: send
+   `TextInput`; positions and ranges are DovyTextPosition/DovyTextRange
+   (UITextPosition/UITextRange subclasses made at run time, offsets in
+   class_addIvar ivars, autoreleased); caretRectForPosition: and
+   firstRectForRange: use the new core `Handle.caretRect(index)`; the
+   tokenizer is UITextInputStringTokenizer; a change UIKit did not make
+   (a tap moving the caret) is told to its inputDelegate each beat.
+   VoiceOver (21 Dec, `accessibility.dovy`): the view is an accessibility
+   container (isAccessibilityElement NO, accessibilityElements) whose
+   elements are DovyAccessibilityElement objects, one per handle key, made
+   from the same Handle tree, roles, labels, text, checked state, values
+   and bounds the AT-SPI bridge reads (`readable` and `spokenWith`, unit
+   tested on macOS); accessibilityActivate clicks (or focuses a field),
+   increment/decrement press the arrows on a slider; the array is rebuilt
+   only when `paintCount` moved, and a change of its shape posts
+   UIAccessibilityLayoutChangedNotification. The macOS shell has no
+   NSAccessibility bridge yet; it can share `readable`/`spokenWith`.
+   Gestures (21 Dec): core has `InputEvent.Pinch/Pan/LongPress`,
+   `GesturePhase` and `Modifier.onPinch/onPan/onLongPress`
+   (`ui/core/src/gestures.dovy`, tests in `gestures_test.dovy`): a pinch
+   or pan goes to the element where it began until it ends; a long press
+   runs the element's own or opens the context menu, and the release
+   clicks nothing. The iOS shell puts UIKit's pinch, pan and long-press
+   recognisers on the view (recognising together, cancelsTouchesInView
+   NO), multipleTouchEnabled YES, and the pointer follows the first
+   finger only. sim-check also checks composition (marked text shown,
+   committed), a dictation-style replaceRange, the caret rectangle, the
+   elements VoiceOver reads and a double tap through them, and the three
+   recognisers with their actions called by a stand-in recogniser
+   (DovyFakeGesture: a script cannot put two fingers on the Simulator).
+   Left: device signing and provisioning, rotation checked by a test,
+   selectionRectsForRange (empty: no selection handles yet), the macOS
+   NSAccessibility bridge, trackpad pinch on macOS. The iOS runtimes
+   vanish from the CLI when it is rebuilt without DOVY_RUNTIME_TARGETS.
+   Next: layers, state/redraw counts
    in the inspector; the web row's real gap is Phase 7's WebAssembly
    targets.
 
@@ -2774,6 +3008,77 @@ that compares their dumps.
    `DeclVisitor`/`SyntaxVisitor` (object expressions do not parse yet),
    `emitResource`, `finish`/`after`, `assertExpands`, generated code in
    the language servers, `@Builder` on the API.
+
+20. **Performance lane** (cloud thread, 21 Dec; owner's ask: Dovy-AI was
+   slower than PyTorch, the goal is to be faster, then the rest of the
+   stack). Everything measured is in [bench/PERF.md](bench/PERF.md), one
+   entry per change with before/after figures and the tests run; read
+   its last entries first. Tools: `bench/ai/run.py` (whole suite, rewrites
+   `assets/bench/ai-*.svg`: `git checkout assets/bench` unless the charts
+   are wanted), `bench/ai/matmul/run.sh` (products by shape),
+   `bench/ai/memory/run.py`, PyTorch in `/opt/torchenv`, data in
+   `target/ai-data`, `DOVY_THREADS=1` for one thread; the machine is a
+   noisy 4-core VM, so old and new binaries are run alternately.
+   On main: LayerNorm and crossEntropy in one pass; `dovy_rt_parallel`
+   (spec 11.1), a loop whose indices idle carriers take with no task
+   (body: a top-level `@Convention(C)` function that must not park or
+   allocate; fixed-size groups so results do not depend on the carrier
+   count; the pattern is `layerNormRows` in `std/ml/ml.dovy` and
+   `gemmPart`/`elementPart` in `std/tensor/tensor.dovy`);
+   `Simd.loadPtr`/`storePtr`/`Ptr.prefetch` (spec 10.8, both compilers);
+   16-lane kernels; matrix products on pointers with packed operands,
+   level with MKL per core; products, GELU, softmax and the element-wise
+   helpers on the parallel loop; direct convolution (from the paused
+   convolution session, whose branch is fully merged); freed blocks of
+   64 KiB to 2 MiB kept by the allocator (`pool.rs`, 8 MiB at most:
+   larger budgets raise peak memory); `json.decode` straight into the
+   type with conformance `json_typed` comparing it with the tree reader;
+   `ConcurrentMap` on flat bins. Result on 21 Dec, 4 threads, ms, Dovy
+   against PyTorch: perceptron step 1.30 / 1.41, classifier step 2.9 /
+   4.6, transformer step 8.6 / 9.1 (the baseline was 2.44, 8.39, 26.2);
+   peak memory 60 / 157 / 43 MB against 785 / 789 / 798 (5 to 18 times
+   less, 12 on average; "28x" came from one run that does not
+   reproduce, see PERF.md).
+   Later the same day: library packages lowered on demand (builds of
+   ML programs twice as fast); `Simd` members always inlined; inference
+   kernels; fills, sums and `accumulate` on the parallel loop; the
+   allocator's kept blocks follow the program's peak (`kept_most` in
+   `pool.rs`); loop pullbacks start adjoints at their first
+   contribution and keep shapes instead of values, list gradients start
+   as `zerosView()` (both compilers, `diff.rs` and
+   `compiler/src/hir/diff.dovy`). Now: transformer step 7.5 / 9.1,
+   perceptron step 1.05 / 1.41, classifier step 2.4 / 4.6.
+   `bench/ai/large` is the public larger transformer through autodiff
+   (width 512, 4 blocks, 256 tokens, batch 8; its release build takes
+   1 min 40 s, 13 minutes before the loop pullbacks): Dovy 0.52-0.59 s
+   a step and 887 MB, against PyTorch 0.52-0.55 s and 1.5 GB (1.15 s
+   in the morning). Broadcast `x op y`, `x op scalar`, Adam's loops,
+   axis sums and copies of views are on the parallel loop
+   (`spreadInto`, `runsInto`, `gatherPart` in `tensor.dovy`); adjoints
+   first written in a branch start as `zerosView()`; `softmax(-1)` goes
+   back through `softmaxBackward`; the worker count is read once
+   (`threads_wanted`), which made one example as fast on four threads
+   as on one. Evening figures, Dovy / PyTorch, ms: perceptron step 0.9
+   / 1.41, batch 2.4 / 2.87, one 0.0204 / 0.023; classifier step 2.5 /
+   4.64; transformer step 7.5 / 9.14, one 0.39 / 0.455.
+   Full suite on main that evening: 543 of 544 conformance programs
+   (`tls.dovy` is a timing race under load, not from this lane),
+   self-host all passing once the `quote_methods` listing was fixed.
+   Left, by size of the measured gap: batch inference of the small
+   transformer (3.3-4.4 against 2.8 ms: per-core GELU and softmax, and
+   the head split/merge copies below the 64 Ki threshold); on the large
+   benchmark products are 61% (packing 9%) and equal-shape `x op y` of
+   the generated adjoints 8.6% (a LayerNorm written from operations has
+   no fused adjoint); callee pullbacks compute gradients `wrt` excludes
+   (design in PERF.md, last entries: variants written on demand in both
+   compilers; stake 1 to 2% and 68 MB on the large benchmark);
+   `Set` (1.96x its C reference) and
+   `List` (1.20x); then compiler speed, Dovy-UI, Dovy-Stream, HTTP,
+   none measured by this lane yet; the charts and
+   `bench/results` of the AI suite, the README and roadmap figures still
+   show 20 December. JSON does not read a `u64`. Old branches
+   `claude/peaceful-lovelace-nbwtw0-layernorm`, `-json`, `-cmap` on
+   origin are merged in substance and can be deleted.
 
 ## Deploying dovy.cc
 

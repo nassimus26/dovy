@@ -34,28 +34,7 @@ extend Window {
             or last.image.height != Int((height * scale).ceil()) {
             return wholeFrame(ops, keys, scale)
         }
-        // The operations new in this frame and gone from the last.
-        var counts: Map<String, Int> = [:]
-        for k in last.keys {
-            counts[k] = (counts[k] ?? 0) + 1
-        }
-        var box: Rect? = null
-        for (i, k) in keys.indexed() {
-            let n = counts[k] ?? 0
-            if n > 0 {
-                counts[k] = n - 1
-            } else {
-                box = joined(box, opBounds(ops[i]))
-            }
-        }
-        for (i, k) in last.keys.indexed() {
-            let n = counts[k] ?? 0
-            if n > 0 {
-                counts[k] = n - 1
-                box = joined(box, opBounds(last.ops[i]))
-            }
-        }
-        let damage = box ?? {
+        let damage = damageBetween(last.ops, last.keys, ops, keys) ?? {
             lastWork = FrameWork.Kept
             framesKept += 1
             last.ops = ops
@@ -98,6 +77,33 @@ extend Window {
         return img
     }
 
+    // The box, in dp, around the operations new in `keys` and gone from
+    // `oldKeys` (each operation's key, `opKey`); null when the two lists
+    // draw the same.
+    internal fun damageBetween(oldOps: List<Op>, oldKeys: List<String>, ops: List<Op>, keys: List<String>): Rect? {
+        var counts: Map<String, Int> = [:]
+        for k in oldKeys {
+            counts[k] = (counts[k] ?? 0) + 1
+        }
+        var box: Rect? = null
+        for (i, k) in keys.indexed() {
+            let n = counts[k] ?? 0
+            if n > 0 {
+                counts[k] = n - 1
+            } else {
+                box = joined(box, opBounds(ops[i]))
+            }
+        }
+        for (i, k) in oldKeys.indexed() {
+            let n = counts[k] ?? 0
+            if n > 0 {
+                counts[k] = n - 1
+                box = joined(box, opBounds(oldOps[i]))
+            }
+        }
+        return box
+    }
+
     // The box, in dp, that an operation can change, with a margin for
     // antialiasing; a clip changes what the operations inside it show.
     internal fun opBounds(op: Op): Rect? = match op {
@@ -116,7 +122,15 @@ extend Window {
     }
 
     internal fun glyphBounds(x: f32, y: f32, t: String, size: f32, weight: Weight): Rect {
-        let s = textSize(t, size, INF, weight)
+        let key = "$size/${weight.name}/$t"
+        let s = damageTextSizes[key] ?? {
+            if damageTextSizes.count >= 4096 {
+                damageTextSizes = [:]
+            }
+            let m = textSize(t, size, INF, weight)
+            damageTextSizes[key] = m
+            m
+        }
         return Rect(x - size, y - size, s.w + 2 * size, s.h + 2 * size)
     }
 }

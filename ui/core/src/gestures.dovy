@@ -1,0 +1,127 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// Gestures of touch screens and trackpads (30.6): the shells recognise
+// them with the platform's own recognisers (UIKit's on iOS) and send
+// `InputEvent.Pinch`, `Pan` and `LongPress`; an element takes them with
+// `Modifier.onPinch`, `onPan` and `onLongPress`. A pinch or a pan goes to
+// the element under the point where it began, or the nearest around it
+// that takes it, until it ends; the pointer events of the same touches
+// still reach the window, so a pan over a slider still moves it.
+
+/// Where a gesture is.
+pub enum GesturePhase {
+    Began
+    Changed
+    Ended
+    Cancelled
+}
+
+/// A pinch about (x, y): `scale` is the distance between the fingers over
+/// what it was when the pinch began.
+pub value Pinch(pub x: f32, pub y: f32, pub scale: f32, pub phase: GesturePhase) {}
+
+/// A pan at (x, y), moved by (dx, dy) dp since it began.
+pub value Pan(pub x: f32, pub y: f32, pub dx: f32, pub dy: f32, pub phase: GesturePhase) {}
+
+internal enum GestureHandler {
+    OnPinch(f: (Pinch) -> Unit)
+    OnPan(f: (Pan) -> Unit)
+    OnLongPress(f: (f32, f32) -> Unit)
+}
+
+// The gestures one element takes.
+internal class Gestures(
+    internal var pinch: ((Pinch) -> Unit)? = null,
+    internal var pan: ((Pan) -> Unit)? = null,
+    internal var longPress: ((f32, f32) -> Unit)? = null,
+) {}
+
+internal fun gestureCallbacksOf(m: Modifier): Gestures? {
+    let g = Gestures()
+    var any = false
+    for it in m.items {
+        match it {
+            OnGesture(h) -> {
+                any = true
+                match h {
+                    OnPinch(f)     -> {
+                        g.pinch = f
+                    }
+                    OnPan(f)       -> {
+                        g.pan = f
+                    }
+                    OnLongPress(f) -> {
+                        g.longPress = f
+                    }
+                }
+            }
+            else         -> {}
+        }
+    }
+    return if any then g else null
+}
+
+extend Window {
+    // The element at (x, y) or around it whose gestures `takes` accepts.
+    internal fun gestureTargetAt(x: f32, y: f32, takes: (Gestures) -> Bool): u32 {
+        if gestureCallbacks.isEmpty {
+            return 0
+        }
+        var c = self.hitAt(root, x, y)
+        while c != 0 {
+            let g = gestureCallbacks[c]
+            if g != null and takes(g) and isEnabled(c) and reachable(c) {
+                return c
+            }
+            c = arena.parent[Int(c)]
+        }
+        return 0
+    }
+
+    internal fun pinch(p: Pinch) {
+        if p.phase == GesturePhase.Began {
+            pinchTarget = self.gestureTargetAt(p.x, p.y) { it.pinch != null }
+        }
+        let at = pinchTarget
+        if p.phase == GesturePhase.Ended or p.phase == GesturePhase.Cancelled {
+            pinchTarget = 0
+        }
+        if at == 0 or arena.kind[Int(at)] == 0 {
+            return
+        }
+        let g = gestureCallbacks[at] ?? return
+        let f = g.pinch ?? return
+        f(p)
+    }
+
+    internal fun pan(p: Pan) {
+        if p.phase == GesturePhase.Began {
+            panTarget = self.gestureTargetAt(p.x, p.y) { it.pan != null }
+        }
+        let at = panTarget
+        if p.phase == GesturePhase.Ended or p.phase == GesturePhase.Cancelled {
+            panTarget = 0
+        }
+        if at == 0 or arena.kind[Int(at)] == 0 {
+            return
+        }
+        let g = gestureCallbacks[at] ?? return
+        let f = g.pan ?? return
+        f(p)
+    }
+
+    // A finger resting at (x, y): the element's own long press, else the
+    // context menu. Either way the touch's release clicks nothing.
+    internal fun longPress(x: f32, y: f32) {
+        pressed = 0
+        let at = self.gestureTargetAt(x, y) { it.longPress != null }
+        if at != 0 {
+            let g = gestureCallbacks[at] ?? return
+            let f = g.longPress ?? return
+            f(x, y)
+            return
+        }
+        self.openContextMenu(self.hitAt(root, x, y), x, y)
+    }
+}

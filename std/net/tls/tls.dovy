@@ -914,6 +914,29 @@ pub class TlsStream(internal tcp: TcpStream, internal isServer: Bool) : Closeabl
             alert.put8(2)
             alert.put8(description)
             _ = sendRecord(ALERT, alert.done())
+            // Closing with the peer's records still unread makes TCP send a
+            // reset, which can discard the alert before the peer reads it.
+            // So: end this side, read what the peer still sends until it
+            // closes (for a second at most), then close.
+            let ended = match tcp.shutdownWrite() {
+                Ok(_) -> true
+                Err(_) -> false
+            }
+            if ended {
+                _ = timeout(Duration(1000000000)) {
+                    var left = 64
+                    while left > 0 {
+                        left -= 1
+                        let more = match tcp.read() {
+                            Ok(got) -> got.count > 0
+                            Err(_) -> false
+                        }
+                        if not more {
+                            break
+                        }
+                    }
+                }
+            }
         }
         closed = true
         tcp.close()

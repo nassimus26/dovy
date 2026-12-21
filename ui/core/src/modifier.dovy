@@ -82,6 +82,7 @@ internal enum ModItem {
     Ink(c: Color)
     Tooltip(text: String)
     Component(name: String)
+    OnGesture(g: GestureHandler)
 }
 
 /// Styling, identity, focus and semantics of an element.
@@ -143,6 +144,16 @@ pub value Modifier(items: List<ModItem>) : Add<Modifier, Modifier>, ViewModifier
     /// files or text, given to `f` when dropped. While a drag is over the
     /// element it is outlined.
     pub static fun onDrop(f: (Dropped) -> Unit): Modifier = Modifier([ModItem.OnDrop(f)])
+    /// Follows two fingers pinching on the element (30.6): `f` is told
+    /// the scale since the pinch began, about the point between them.
+    pub static fun onPinch(f: (Pinch) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPinch(f))])
+    /// Follows a finger (or two) panning on the element: `f` is told the
+    /// distance moved since the pan began, in dp.
+    pub static fun onPan(f: (Pan) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnPan(f))])
+    /// Runs `f` with the point, in dp, when a finger rests on the element;
+    /// the touch then clicks nothing. Without one, a long press opens the
+    /// context menu.
+    pub static fun onLongPress(f: (f32, f32) -> Unit): Modifier = Modifier([ModItem.OnGesture(GestureHandler.OnLongPress(f))])
     /// The tracks a child of a `Grid` covers.
     @ChildOf("Grid")
     pub static fun span(columns: Int = 1, rows: Int = 1): Modifier =
@@ -309,6 +320,7 @@ internal fun resolveMods(m: Modifier): Mods {
             Component(n)         -> {
                 r.component = n
             }
+            OnGesture(_)         -> {}
         }
     }
     return r

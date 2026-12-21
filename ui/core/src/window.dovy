@@ -60,6 +60,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     internal var repaints: Int = 0
     // The last frame `drawn` gave, and what it did (damage.dovy).
     internal var lastFrame: LastFrame? = null
+    // Text sizes the damage boxes were measured with, by size, weight and
+    // text: a scroll moves the same lines from frame to frame.
+    internal var damageTextSizes: Map<String, Size> = [:]
     internal var lastWork: FrameWork = FrameWork.Whole
     internal var framesKept: Int = 0
     internal var framesPartial: Int = 0
@@ -105,6 +108,11 @@ pub class Window(pub title: String, pub content: () -> Unit) {
     // application is over now (dragdrop.dovy).
     internal var dropCallbacks: Map<u32, (Dropped) -> Unit> = [:]
     internal var dropOver: u32 = 0
+    // What gestures on an element run, and the elements a pinch and a pan
+    // under way go to (gestures.dovy).
+    internal var gestureCallbacks: Map<u32, Gestures> = [:]
+    internal var pinchTarget: u32 = 0
+    internal var panTarget: u32 = 0
     internal var toastList: List<Toast> = []
     // The element emitted last, for components that adjust it.
     internal var lastEmitted: u32 = 0
@@ -418,6 +426,12 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         } else if not dropCallbacks.isEmpty {
             dropCallbacks.remove(e)
         }
+        let gestures = gestureCallbacksOf(m)
+        if gestures != null {
+            gestureCallbacks[e] = gestures
+        } else if not gestureCallbacks.isEmpty {
+            gestureCallbacks.remove(e)
+        }
         if r.id != null {
             let name = r.id ?? ""
             let prior = ids[name]
@@ -444,6 +458,9 @@ pub class Window(pub title: String, pub content: () -> Unit) {
         layoutCallbacks.remove(e)
         if not dropCallbacks.isEmpty {
             dropCallbacks.remove(e)
+        }
+        if not gestureCallbacks.isEmpty {
+            gestureCallbacks.remove(e)
         }
         arena.set(e, F_HAS_MODS, false)
     }

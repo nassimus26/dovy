@@ -820,6 +820,17 @@ pub value Handle(window: Window, index: u32, gen: u32, identity: u64) {
         return TextRange(min(p.anchor, p.caret), max(p.anchor, p.caret))
     }
 
+    /// Where a text field draws the caret before character `index`, in dp:
+    /// a line's height, 2 dp wide. What a platform's input method needs to
+    /// place its candidates and its dictation cursor (iOS `caretRectForPosition:`).
+    pub fun caretRect(index: Int): Rect? {
+        let e = live()
+        if e == 0 or window.arena.kind[Int(e)] != K_FIELD {
+            return null
+        }
+        return window.caretRectOf(e, index)
+    }
+
     /// Selects characters `start` to `end` of a text field (the caret at
     /// `end`).
     pub fun selectText(start: Int, end: Int) {

@@ -394,3 +394,659 @@ allocator instead of returned to the system.
 
 Tests: dev conformance `ml_`, `autodiff_tensor`, `parallel_loop`; release
 `ml_norm`, `ml_transformer`, `ml_xor`.
+
+## 2026-12-21: freed large blocks kept for reuse
+
+A training step makes and frees arrays of the same sizes over and over,
+and the C library returned their memory to the system each time: the
+transformer took 1350 page faults per step (300,000 in a run of 200
+steps), about half of its system time. The runtime's allocator now keeps
+freed blocks of 64 KiB to 2 MiB, 8 MiB at most in all, in 64 slots that
+any thread fills and takes from; the block kept longest makes way.
+
+| Whole run | Page faults before | after | System time before | after | Peak memory before | after |
+|---|---|---|---|---|---|---|
+| Transformer | 299,000 | 16,600 | 1.0 to 1.4 s | 0.4 s | 43 MB | 43 MB |
+| Image classifier | 50,900 | 50,700 | 0.2 s | 0.2 s | 156 MB | 156 MB |
+| Perceptron | 32,600 | 33,300 | 0.1 s | 0.1 s | 60 MB | 63 MB |
+
+Step times were taken while another build loaded the machine, so they
+are only indicative: transformer median of five 23.8 ms against 26.5 ms
+at that load, perceptron 1.74 against 2.13 ms; to be measured again on a
+quiet machine with the next entry.
+
+Tried and dropped: the same through glibc's own limits (`mallopt`, no
+`mmap` under 32 MiB and no trim under 64 MiB) removed as many faults but
+raised the perceptron's peak from 60 to 77 MB, because buffers freed by
+other threads stay in those threads' arenas; a budget of 32 MiB for the
+kept blocks raised the three peaks by 7 to 35 MB.
+
+Tests: dev conformance `tensor`, `ml_`, `autodiff`, `list`, `bytes`,
+`string`, `map`, `task`, `parallel`, `json`.
+
+## 2026-12-21: JSON read straight into the type
+
+`json.decode<T>` no longer builds a `JsonValue` tree and converts it: a
+reader made by the same compile-time reflection reads the `T` from the
+text (member names matched in place, numbers read from the bytes, strings
+without escapes taken as one slice). Anything it does not handle (an
+error, a rare form) sends the document to the tree reader, which gives
+the same value or the same error as before. `json.encode` writes into
+one byte buffer.
+
+200,000 records (`Int`, `String`, `List<String>`, `f64`, `Bool`) encoded
+and decoded: 0.42 to 0.58 s before, 0.15 to 0.16 s after (2.9 times
+faster; the C reference measured 0.13 s in the earlier run).
+
+New conformance program `json_typed`: 91 documents for one record type
+and 147 more for lists, maps, strings and numbers, well formed, oddly
+formed and malformed, each read both ways and compared, value or error;
+none differ. The encoder's text is the same as main's on 99 lines of
+cases (floats at both ends of the range, escapes, nested and pretty
+forms). Two faults found by the comparison and fixed: a number too large
+for an `f32` field, or one that does not fit an `Int`, stopped the
+program in the tree reader instead of returning an error.
+
+Tests: dev and release conformance of the 21 programs that use JSON.
+
+## 2026-12-21: Dovy-UI frames, reference rasterizer against the Vulkan renderer (baseline)
+
+The baseline for the GPU work of Dovy-UI (the owner's goals: speed of the
+interface and stability on every device). `ui/bench` (package `uibench`)
+draws three screens of 1920 by 1080 dp, at density 1 (1080p) and 2 (4K),
+each changed a little before every frame: a list of 2000 people that
+scrolls by 3 dp, a form whose name field gets a letter, a dashboard of six
+elevated cards (shadows, a 560 by 320 picture each, a progress bar) whose
+counter and bars change. Three ways of drawing:
+
+- **cpu**: `Window.drawn`, the reference rasterizer drawing again only
+  the box that changed, as the Linux shell does today;
+- **gpu**: the Vulkan renderer drawing the whole frame into a target,
+  what a frame presented through the swapchain costs (the present itself
+  left out);
+- **gpu+read**: the same, read back to the CPU, the shell's fallback.
+
+Columns: median wall time of a frame; CPU time of the calling thread and
+of the whole process per frame; submissions to the Vulkan queue and KiB
+copied to and from the GPU per frame. 20 frames each after 2 to warm up,
+on the 4-core cloud machine. **The GPU is lavapipe**, Mesa's Vulkan on the
+CPU: its frame times are llvmpipe rasterizing on the other cores (the
+process column), so only the thread CPU, submission and byte columns
+carry over to a real GPU.
+
+| Screen | Size | Way | Frame, ms (median) | Thread CPU, ms | Process CPU, ms | Submissions | KiB up | KiB down |
+|---|---|---|---|---|---|---|---|---|
+| list | 1080p | cpu | 15.71 | 15.69 | 15.69 | 0 | 0 | 0 |
+| list | 1080p | gpu | 14.24 | 3.99 | 32.17 | 1 | 862.61 | 0 |
+| list | 1080p | gpu+read | 37.82 | 27.78 | 55.81 | 2 | 889.33 | 8100 |
+| form | 1080p | cpu | 0.67 | 0.68 | 0.68 | 0 | 0 | 0 |
+| form | 1080p | gpu | 7.74 | 0.44 | 26.95 | 1 | 72.99 | 0 |
+| form | 1080p | gpu+read | 33.69 | 25.19 | 53.57 | 2 | 80.21 | 8100 |
+| dashboard | 1080p | cpu | 286.53 | 283.72 | 283.73 | 0 | 0 | 0 |
+| dashboard | 1080p | gpu | 75.57 | 3.69 | 283.15 | 1 | 4294.51 | 0 |
+| dashboard | 1080p | gpu+read | 99.02 | 24.15 | 308.99 | 2 | 4345.68 | 8100 |
+| list | 4K | cpu | 46.56 | 46.54 | 46.54 | 0 | 0 | 0 |
+| list | 4K | gpu | 34.87 | 4.1 | 109.96 | 1 | 868.21 | 0 |
+| list | 4K | gpu+read | 137.72 | 101.31 | 211.98 | 2 | 895.11 | 32400 |
+| form | 4K | cpu | 1.67 | 1.67 | 1.67 | 0 | 0 | 0 |
+| form | 4K | gpu | 32.8 | 0.58 | 119.22 | 1 | 77.35 | 0 |
+| form | 4K | gpu+read | 141.34 | 99.15 | 226.29 | 2 | 84.57 | 32400 |
+| dashboard | 4K | cpu | 1837.92 | 1834.07 | 1834.08 | 0 | 0 | 0 |
+| dashboard | 4K | gpu | 500.73 | 3.61 | 1976.42 | 1 | 4316.64 | 0 |
+| dashboard | 4K | gpu+read | 594.31 | 85.35 | 2065.97 | 2 | 4316.6 | 32400 |
+
+What it says, for the steps that follow:
+
+- With the GPU drawing, the interface thread spends 0.4 to 4 ms a frame,
+  against 16 to 1834 ms with the reference rasterizer: building the display
+  list and the vertices is cheap; what costs is rasterizing.
+- Reading frames back costs 25 to 100 ms of the interface thread (8 MiB a
+  frame at 1080p, 32 MiB at 4K): the swapchain removes it (done for X11 and
+  Wayland); readback stays for tests and as the fallback.
+- Every frame is two waits for the GPU today (`vkQueueWaitIdle` after the
+  one submission, two with readback): the next step to remove.
+- The dashboard copies 4.2 MiB up every frame: its pictures go into the
+  texture again each frame. Keeping textures between frames is a clear win
+  to take.
+- The GPU redraws the whole frame where the reference rasterizer redraws
+  only what changed: on the form, whose change is one field, the reference
+  rasterizer wins (0.7 ms against 7.7 ms on lavapipe). Damage on the GPU
+  is the step for that.
+- The dashboard on the reference rasterizer (287 ms at 1080p) is pictures
+  scaled smoothly and soft shadows over most of the screen, since the
+  changed bars span every card.
+
+Rerun: `cd ui/bench && FRAMES=20 dovy run --release` (needs a Vulkan
+driver: `apt-get install mesa-vulkan-drivers libvulkan-dev`).
+
+
+## 2026-12-21: Dovy-UI on the GPU: two frames in flight, one submission a frame
+
+Before, every GPU frame was submitted and waited for (`vkQueueWaitIdle`),
+and a frame shown through the swapchain was two submissions and three
+waits (the drawing, the image acquired with a fence, the copy into it).
+Now the Vulkan renderer keeps two frames in flight, each with its own
+command buffer, fence, descriptors, vertex, line and staging buffers: the
+CPU records a frame while the GPU draws the one before, and waits only on
+the fence of the frame before last, never on the frame it just submitted.
+A frame shown through the swapchain is one submission: the image is
+acquired on a semaphore the submission waits on, the copy into it is
+recorded with the drawing, and the present waits on a semaphore the
+submission signals. Reading back (tests, the fallback) still waits, as
+it must.
+
+`ui/bench` gained a mode **gpu at 60 Hz** (frames started 16.7 ms apart,
+as the shells pace them) and a column of CPU waits, the times the CPU
+had to block on the GPU. Main before this change against after, run
+back to back (frame time, median / thread CPU, ms; the build before had
+no paced mode, and waited for the GPU every frame, so its one figure stands
+for both):
+
+| Screen | Size | Way | Before | After | CPU waits a frame, after |
+|---|---|---|---|---|---|
+| list | 1080p | gpu | 11.24 / 2.88 | 11.03 / 3.47 | 1 |
+| list | 1080p | gpu at 60 Hz | 11.24 / 2.88 | 3.98 / 3.98 | 0 |
+| form | 1080p | gpu | 7.74 / 0.4 | 9.2 / 0.53 | 1 |
+| form | 1080p | gpu at 60 Hz | 7.74 / 0.4 | 0.65 / 0.66 | 0 |
+| dashboard | 1080p | gpu | 63.51 / 2.86 | 57.32 / 2.76 | 1 |
+| dashboard | 1080p | gpu at 60 Hz | 63.51 / 2.86 | 53.85 / 2.49 | 1 |
+| list | 4K | gpu | 32.87 / 3.56 | 28.21 / 3.91 | 1 |
+| list | 4K | gpu at 60 Hz | 32.87 / 3.56 | 28.27 / 3.84 | 1 |
+| form | 4K | gpu | 26.94 / 0.45 | 29.6 / 0.56 | 1 |
+| form | 4K | gpu at 60 Hz | 26.94 / 0.45 | 34.93 / 0.56 | 1 |
+| dashboard | 4K | gpu | 461.08 / 3.13 | 462.4 / 3.53 | 1 |
+| dashboard | 4K | gpu at 60 Hz | 461.08 / 3.13 | 443.92 / 2.98 | 1 |
+
+On lavapipe the GPU is the CPU's other cores, so when frames come back to
+back, or a frame takes lavapipe longer than 16.7 ms (4K, the dashboard),
+the queue fills and the CPU blocks on the frame before last: frame times
+are then lavapipe's, as before. Where it keeps up (the list and the form
+at 1080p) a frame costs the interface thread 4.0 and 0.65 ms instead of
+11.2 and 7.7, with no wait: on a real GPU, which draws these frames in
+well under a millisecond, that is every screen. The interface thread's
+CPU time is 0.1 to 0.6 ms higher after (recording into a buffer of its
+own per frame, checking the fence), within this machine's swings on most
+rows; to be watched in the next steps. The shell's test now
+checks one submission per frame through the swapchain. Kept.
+
+## 2026-12-21: Dovy-UI on the GPU: one instance a quad, rounded rectangles and shadows from their box
+
+Two changes to what the GPU front end (`ui/core` `GpuFrame`) hands the
+back end. Every quad is now one instance of 16 floats (its pixel box,
+colour, shape box and parameters, as Metal's) instead of six vertices of
+14: the vertex shader makes the corners. And rounded rectangles, their
+outlines and shadows are no longer the reference rasterizer's lines
+uploaded per shape (made on the CPU every frame, and summed by every
+pixel of the shape's box): an instance carries the box and radius, and
+the fragment shader finds the coverage, from the pixel's overlap with the
+box along straight edges, and only for the pixels reaching into a corner
+from the reference rasterizer's own curves, cut into the same lines
+(`roundCover` in `ui.frag`). A shadow's layers are one instance, blended
+in one. Pure distance formulas were tried first: the reference rasterizer
+cuts each quarter circle into lines within a fifth of a pixel, so an exact
+circle differed from it by up to 58 levels at small radii; made from the
+same lines, rounded rectangles and outlines stay within one level of the
+reference rasterizer (most are exact) and shadows within two (their layers
+blended in one, not rounded one by one).
+
+`ui/bench` (frame time, median / thread CPU / process CPU, ms; KiB copied
+up a frame; before is the build of the entry below):
+
+| Screen | Size | Way | Before | After | KiB up, before / after |
+|---|---|---|---|---|---|
+| list | 1080p | gpu | 4.24 / 3.61 / 14.59 | 2.89 / 2.86 / 10.82 | 863 / 161 |
+| list | 1080p | gpu at 60 Hz | 4.15 / 3.83 / 3.83 | 2.78 / 2.91 / 2.9 | 889 / 166 |
+| form | 1080p | gpu | 0.51 / 0.25 / 2.66 | 0.42 / 0.3 / 2.73 | 20 / 3.7 |
+| dashboard | 1080p | gpu | 47.07 / 3.32 / 183.75 | 19.51 / 4.05 / 73.03 | 4295 / 4214 |
+| dashboard | 1080p | gpu at 60 Hz | 51.37 / 3.49 / 200.69 | 21.03 / 3.94 / 73.96 | 4346 / 4265 |
+| list | 4K | gpu | 11.33 / 3.9 / 41.3 | 10.24 / 3.01 / 37.15 | 868 / 161 |
+| list | 4K | gpu at 60 Hz | 3.56 / 3.58 / 4.62 | 3.01 / 3 / 3 | 895 / 166 |
+| form | 4K | gpu | 1.44 / 0.25 / 9.79 | 1.08 / 0.3 / 8.54 | 21 / 3.7 |
+| dashboard | 4K | gpu | 301.51 / 3.05 / 1174.01 | 72.63 / 3.21 / 287.46 | 4317 / 4214 |
+| dashboard | 4K | gpu at 60 Hz | 304.42 / 3.24 / 1207.45 | 71.64 / 3.67 / 294.17 | 4317 / 4214 |
+
+The bytes copied up fall to a fifth (the dashboard's are its pictures,
+copied every frame: for step 6), the dashboard, all cards and shadows,
+costs the GPU a quarter of what it did (72.6 ms a frame at 4K on lavapipe
+against 301.5, and 2,035 for the reference rasterizer), and the list's
+frame costs the interface thread 2.9 ms instead of 3.6 to 3.8. The
+dashboard's interface thread is 0.4 to 0.7 ms higher, within this
+machine's swings on that row in earlier runs. Tests: `uivulkan` 7 (the
+shapes test now with outlines, square corners and a small radius, shadows
+on their own to two levels), `ui/core` 202, the Linux shell 22 on the four
+display setups with `--features uivulkan`, `validate.sh` with no message.
+Kept.
+
+## 2026-12-21: Dovy-UI on the GPU: only what changed is drawn again
+
+With its window, the GPU front end (`ui/core` `GpuFrame`) now compares the
+display list with the last frame's, as the reference rasterizer does, and
+draws again only the operations that reach into the box around what is
+new or gone, scissored to it, over the pixels the target kept: the same
+pixels as a whole frame's (checked against whole frames in
+`vulkan_test.dovy`). A frame with no change is neither submitted nor
+presented. The box goes to the compositor with the present
+(`VK_KHR_incremental_present` where offered), and the Wayland shell's CPU
+frames now pass theirs with `wl_surface.damage_buffer` instead of the
+whole surface. Comparing costs the CPU: the text sizes of the boxes are
+now cached per window (a scroll moves the same lines), which brought the
+comparison of the list's 187 operations from about 2.5 ms to 0.3 ms; and
+when frames keep changing over most of the window, comparing pauses for 8
+frames after 3 in a row.
+
+`ui/bench`, the GPU ways now given the window, as the shells do (frame
+time, median / thread CPU / process CPU, ms; before is main with the
+frames drawn whole, run on the same machine minutes apart):
+
+| Screen | Size | Way | Before | After |
+|---|---|---|---|---|
+| list | 1080p | gpu | 8.29 / 2.96 / 26.7 | 4.24 / 3.61 / 14.59 |
+| list | 1080p | gpu at 60 Hz | 3.39 / 3.36 / 3.65 | 4.15 / 3.83 / 3.83 |
+| form | 1080p | gpu | 7.06 / 0.43 / 25.09 | 0.51 / 0.25 / 2.66 |
+| form | 1080p | gpu at 60 Hz | 0.48 / 0.5 / 0.5 | 0.43 / 0.46 / 0.46 |
+| dashboard | 1080p | gpu | 61.54 / 3.05 / 239.75 | 47.07 / 3.32 / 183.75 |
+| dashboard | 1080p | gpu at 60 Hz | 64.08 / 3.03 / 246.23 | 51.37 / 3.49 / 200.69 |
+| list | 4K | gpu | 28.96 / 3.27 / 99.15 | 11.33 / 3.9 / 41.3 |
+| list | 4K | gpu at 60 Hz | 30.73 / 4.1 / 110.19 | 3.56 / 3.58 / 4.62 |
+| form | 4K | gpu | 29.4 / 0.49 / 103.57 | 1.44 / 0.25 / 9.79 |
+| form | 4K | gpu at 60 Hz | 28.31 / 0.5 / 101.92 | 0.44 / 0.46 / 0.46 |
+| dashboard | 4K | gpu | 416.9 / 3.05 / 1611.37 | 301.51 / 3.05 / 1174.01 |
+| dashboard | 4K | gpu at 60 Hz | 407.08 / 2.69 / 1627.24 | 304.42 / 3.24 / 1207.45 |
+
+The GPU's work (the process's other threads on lavapipe) falls by a
+quarter to nine tenths, and the list at 4K now keeps up at 60 Hz with no
+CPU wait (30.7 ms a frame before, 3.6 after). The list at 1080p is the one
+row without a gain: its scroll changes the rows, which hold nearly all its
+vertices, so the box saves little, and the comparison adds about 0.3 ms on
+the interface thread, within this machine's swings (the cpu way of the
+same row moved from 11.7 to 9.5 ms between runs). Scrolling is what step 5
+(layers) is for. The dashboard still copies its 4.2 MiB of pictures up
+every frame: for step 6. Tests: `ui/core` 202, `uivulkan` 7, the Linux
+shell 22 on the four display setups with and without `--features
+uivulkan`, `validate.sh` with no message. Kept.
+
+## 2026-12-21: ConcurrentMap on flat bins
+
+`ConcurrentMap` was 16 persistent hash tries: a `get` cost 463 ns against
+42 ns for a plain `Map`, a `set` 1790 ns. It is now one table of bins
+that doubles as the map grows; a bin is a small list that is never
+changed once published (a writer swaps in a copy), readers take no lock
+and writers lock one of 16 stripes; a table is moved stripe by stripe
+under the same locks, so no update is lost. In the runtime, entering an
+epoch needs no fence while the program has a single thread.
+
+`bench/collections` concurrent-map program (500,001 keys set, then
+2,000,000 uncontended `get`): 1.19 to 1.64 s before, 0.27 to 0.48 s
+after, three runs each on a loaded machine (about 3.5 times faster).
+
+Tests: dev and release conformance `sync`, `cache`, `cluster`,
+`collection`, `task`, `channel`; the new `sync_concurrent_map_growth`
+(four readers and eight writers through several growths) 80 times in a
+release build, 20 of them on two carriers, with no difference. Found on
+the way: `sync_lockfree` printed a line that depended on which fiber ran
+last (8 of 60 runs on main); the test now sets that key before printing.
+
+## 2026-12-21: products, GELU, softmax and the element-wise helpers on the parallel loop
+
+The parts of a matrix product (and each product of a batched one) are
+now indices of `dovy_rt_parallel` instead of tasks: a part reads a plan
+of addresses and works only through pointers, in scratch space taken
+before the loop, so it never allocates or touches a list. A part is
+worth at least 393,216 multiply-adds (about 5 µs); 64x64x64 stays on one
+thread. `exp`, `tanh`, GELU and their slopes, relu, and the softmax rows
+(plain, scaled, causal, backward), which ran on one thread, run in
+fixed-size groups on the same loop; results are byte-identical whatever
+the number of carriers.
+
+Whole suite on a quiet machine, five alternating runs, median (min to
+max), ms. "Before" is main with the block cache of the entry above.
+
+| | Dovy before | Dovy now | Dovy now, 1 thread | PyTorch, 4 threads | PyTorch, 1 thread |
+|---|---|---|---|---|---|
+| Perceptron, step | 1.56 (1.27 to 1.73) | **1.30** (1.16 to 1.53) | 1.90 | 1.41 (1.18 to 1.72) | 2.71 |
+| Classifier, step | 2.38 (2.20 to 2.66) | **2.92** (2.15 to 3.10) | 3.84 | 4.64 (2.94 to 5.11) | 9.04 |
+| Transformer, step | 11.32 (9.52 to 13.54) | **8.61** (7.42 to 10.17) | 14.72 | 9.14 (8.50 to 9.86) | 14.83 |
+| Perceptron, inference of 2048 | 4.95 | 4.71 | 9.46 | **2.87** | 8.04 |
+| Classifier, inference of 1024 | 15.98 | **16.57** | 34.50 | 31.78 | 91.80 |
+| Transformer, inference of 32 | 9.60 | 6.62 | 13.65 | **2.80** | 8.56 |
+| Perceptron, one example | 0.050 | 0.047 | 0.033 | **0.023** | 0.022 |
+| Classifier, one example | 0.037 | **0.037** | 0.025 | 0.078 | 0.087 |
+| Transformer, one example | 0.578 | 0.634 | 0.523 | **0.455** | 0.486 |
+
+The three training steps are now ahead of PyTorch on four threads (the
+baseline of this log was 2.44, 8.39 and 26.2 ms). The classifier's step
+measured again alone, eight runs each: 2.21 before, 2.36 now (medians),
+within the spread. What still trails: inference of a batch for the
+perceptron (1.6x) and the transformer (2.4x), and one example for the
+perceptron (2x, where one thread is faster than four: the work is too
+small to share) and the transformer (1.4x).
+
+Products by shape, 4 threads, billions of multiply-adds per second,
+before to now (ranges of three rounds on a loaded machine): 256x256x256
+163-259 to 203-291; 128x784x256 `a@b.t` 67-93 to 159-245; 128x256x128
+`a@b.t` 62-86 to 125-221; 1024x64x256 134-217 to 184-229. One thread is
+unchanged.
+
+Tests: dev conformance `tensor`, `ml_`, `autodiff`, `simd`, `learn`,
+`parallel_loop`; release `ml_norm`, `ml_transformer`, `ml_xor`,
+`ml_conv`, `tensor_matmul`, `ml_attention`.
+
+## 2026-12-21: library packages compiled on demand (build time)
+
+Measured first: a release build of the transformer of the AI suite took
+about two minutes (229 s of processor time on four cores), a debug build
+4.8 s. The program was 102 MB of LLVM IR in 3,963 functions: every
+function of every imported package was compiled, used or not (the
+recurrent, convolution and normalization layers, JSON, time zones), and
+with them every kernel they instantiate. Only the prelude was compiled
+on demand.
+
+Now the standard library's packages are too, in both compilers: a
+function of a `std.` package is lowered when something reaches it. The
+program's own packages and its dependencies are still lowered whole,
+since their functions may be found by name (a script's host).
+
+| Release build | Processor time before | after | Wall time after (loaded machine) | Binary before | after |
+|---|---|---|---|---|---|
+| Transformer | 229 s | 103 s | 52 s | 13.0 MB | 8.4 MB |
+| Perceptron | not measured | 89 s | 45 s | 13.0 MB | 7.8 MB |
+
+Same loss, same step time. What is left of the build is mostly the
+product kernels: 45 MB of the IR was `tile`, `tileA` and `packRows`
+instantiated for every element type, lane count and row count, chosen by
+run-time tests of the element size and by a build constant, and the
+`f64` kernels are named by the parallel loop's non-generic part function.
+Skipping a branch whose condition the compiler knows (`__sameType`, a
+`const`) was tried in the Rust compiler and worked, but it changes
+function bodies that the verifier and the self-hosted compiler check, so
+it is left for a change made in both at once, together with choosing the
+kernels by type in `std/tensor`.
+
+Tests: the whole dev conformance suite (544 programs), `selfhost_lower`,
+release conformance for `ml_xor`, `json`, `script`, `http_server`,
+`tensor_matmul`, `cache`, `inject`, `time`, `fs`, `regex`. Found on the
+way: `dovy_mir`'s `every_conformance_program_is_proven` fails on main for
+`string_search` (not from this change).
+
+## 2026-12-21: a larger transformer through autodiff (baseline)
+
+New benchmark `bench/ai/large`: a decoder-only transformer written by
+hand from tensor operations inside `@Differentiable` functions (width
+512, 8 heads, 4 pre-norm blocks, feed-forward of 2048 with exact GELU,
+256 tokens, batch 8, 12.7 million parameters), trained with Adam through
+`valueAndGrad`, and the same model from the same operations in PyTorch.
+Losses match (3.52 to 3.07 against 3.56 to 3.07 in six steps).
+
+| | Step | Processor time per step | Cores busy | Peak memory | Page faults per step |
+|---|---|---|---|---|---|
+| Dovy | 1.14 to 1.17 s | 2.3 s + 0.15 s system | 2.1 | 988 MB | 111,000 |
+| Dovy, one thread | 2.1 to 2.5 s | 2.2 s | 1.0 | 981 MB | 112,000 |
+| PyTorch, 4 threads | 0.58 to 0.63 s | 2.4 s | 3.8 | 1,512 to 1,523 MB | under 14,000 |
+| PyTorch, 1 thread | 1.55 to 1.61 s | 1.5 s | 1.0 | 1,503 to 1,545 MB | under 3,000 |
+
+Dovy holds a third less memory and is twice as slow on four threads.
+Where the time goes (`perf`, all threads): matrix products 58% (level
+with MKL per core: about 125 GFLOP/s); element-wise and broadcast
+operations, exp/GELU/softmax lanes 18%; allocation and page faults 11%;
+adding into gradients 7.5%; copies 2%. The main thread has 48% of the
+samples and 65% of those are outside the parallel kernels: about 0.7 s
+of each 1.15 s step runs on one thread. Serial today: `combine` /
+`lanewise` (every `+ - * /` of two tensors and every `+=` the backward
+pass emits), `withScalar`, `zerosLike`, `accumulate`, the reductions
+(`sum`, `mean`, `sumTo`), `spread`, `contiguous`/`gathered`, `sqrt`,
+`log`, the optimizer's `adamRun`; the adjoint of softmax is emitted as
+four passes instead of the library's `softmaxBackward`.
+
+What the generated backward pass keeps alive, per block, about 130 MB:
+seven activations in the loop records (four of them only for their
+shape), the centered and normalized inputs of both norms, the softmax
+output and the scores before scaling (kept only for a gradient of the
+scale that `wrt` excludes), two `[2048, 2048]` tensors of the
+feed-forward. The gradients of the mask and scale are computed although
+`wrt = 0` asks for the parameters alone. A LayerNorm written from tensor
+operations and `ml.layerNorm` give the same code, so no difference in
+memory between them shows here.
+
+Not expressible in a `@Differentiable` function today (worked around in
+the benchmark): a `List<Int>` or `Bool` parameter, reading `.shape`, a
+top-level `const`, converting an `Int` to a float, a `let` of type `Int`
+(the generated code fails to type-check, reported at the last line of
+the file), `scaledSoftmax(causal = true)`, `valueAndStep` with a list of
+tensors. The release build takes 13 to 18 minutes: the pullback is one
+function of 600,000 lines of IR (2.5 million with the blocks inline),
+and the unused derivative for every argument is generated as well.
+
+Order of work by measured gain: the element-wise, reduction, fill and
+copy paths on the parallel loop; adjoints assigned on their first
+contribution instead of zeros then add; large freed blocks kept (next
+entry); only what `wrt` asks computed and kept; fused adjoints for
+softmax and LayerNorm; the size of the generated pullback.
+
+## 2026-12-21: large freed blocks kept in proportion to the program
+
+The allocator kept freed blocks of 64 KiB to 2 MiB, 8 MiB in all: right
+for the small models, nothing for a model whose activations are 4 to 17
+MiB. It now follows the most memory the program held in big blocks: the
+budget is an eighth of that peak (8 MiB at least), blocks up to an
+eighth of the budget are kept as before, and blocks of 8 MiB and more
+up to a quarter of the budget. Blocks between 2 and 8 MiB of a small
+program are still returned (keeping them raised the image classifier
+from 156 to 167-193 MB).
+
+| `bench/ai/large`, 6 steps | Page faults | System time | Peak memory |
+|---|---|---|---|
+| before | 826,000 | 1.3 to 1.6 s | 985 MB |
+| after | 282,000 | 0.54 to 0.70 s | 985 MB |
+
+Small models unchanged: language model 38-39 MB, image classifier
+152-153 MB, perceptron 59 MB, same fault counts.
+
+## 2026-12-21: loop pullbacks without zeros, list gradients without sums
+
+The generated backward pass treated a loop's body worse than the
+function's own level: every value of an iteration was kept in a list,
+its adjoint started as `zerosLike()` and each contribution made a new
+tensor (`d += g`), and the gradient of a `List<Tensor>` parameter was
+a list of zeros added to (`d[i] = d[i] + g`). In a stack of layers
+written as a `for` that is everything. Now, in both compilers:
+
+- an adjoint inside a loop starts at its first contribution and later
+  ones add in place (`accumulate`);
+- a value the backward pass reads only for its shape has its shape kept
+  per iteration, and a value it never reads is not kept;
+- the adjoint of a list starts as `zerosView()` (no storage) and takes
+  each first gradient as it is (`accumulated`).
+
+`bench/ai/large`, alternated on a quiet machine: step 1.07-1.13 s to
+0.95-1.03 s, peak memory 985 to 914 MB, page faults 282,000 to 252,000,
+loss identical to the last digit (3.0666869). Checks: `dovy_hir` unit
+tests 29 passed, dev conformance `autodiff,ml_,learn,tensor` passed.
+The self-hosted comparison of written members passes for every autodiff
+program; it reports one difference in `quote_methods`, which has no
+`@Differentiable` function (not from this change). The `incremental`
+test of `dovy_hir` ran 17 minutes without ending and was stopped; it
+exercises parsing and checking, not this code.
+
+## 2026-12-21: inference kernels, element-wise sums on the parallel loop
+
+Four changes from the inference work, merged with the two entries above
+and measured together. `Simd` members (`min`, `max`, `abs`, `sum`...)
+were real calls passing a 512-bit value through memory: they are now
+always inlined, in both compilers (`relu` of 64x256: 7.4 to 1.7 µs).
+Causal softmax tails use the vector `exp`; batches of small products
+are shared whole; a contiguous batch times one matrix is one flat
+product; narrow products (fewer than 16 columns by a transposed
+operand) take the shared dot path with bounds checked once; a product
+that starts from a bias is not zero-filled first; fills, `x op y` of
+equal shapes and `accumulate` from 64 Ki `f32` elements run on the
+parallel loop.
+
+Quiet machine, 4 threads, ms, two alternated runs each, before (main at
+438d8bd6) and after; PyTorch 4 threads from the earlier table:
+
+| | Before | After | PyTorch |
+|---|---|---|---|
+| transformer, step | 8.8 to 9.5 | 7.4 to 7.7 | 9.14 |
+| transformer, batch of 32 | 8.2 to 8.8 | 3.9 to 4.6 | 2.80 |
+| transformer, one | 0.65 to 0.67 | 0.41 to 0.42 | 0.455 |
+| perceptron, step | 1.32 to 1.55 | 1.04 to 1.09 | 1.41 |
+| perceptron, batch of 2048 | 5.2 to 5.5 | 2.99 to 3.01 | 2.87 |
+| perceptron, one | 0.046 | 0.032 to 0.033 | 0.023 |
+| classifier, step | 2.6 to 3.1 | 2.3 to 2.5 | 4.64 |
+| classifier, batch | 17.7 | 11.5 to 12.2 | 31.8 |
+
+Peak memory unchanged or lower (60, 155-159, 39 MB). The larger
+transformer does not move with these (0.95 to 1.08 s both): its
+serial part is elsewhere (next entry). Still behind PyTorch: batch
+inference of the transformer (1.5 times) and one example of the
+perceptron on 4 threads (0.0205 with one thread, ahead).
+
+Checks on the combined tree: dev conformance
+`tensor,ml_,autodiff,simd,learn,parallel_loop,list,json` passed;
+release conformance `ml_norm,ml_transformer,ml_xor,ml_conv,
+tensor_matmul,ml_attention,autodiff` passed; `selfhost_lower` 4
+passed.
+
+## 2026-12-21: the serial part of a large training step
+
+Profile of `bench/ai/large` after the entries above: the main thread
+had 47% of the samples and each of the three others 17.5%, so what ran
+on one thread set the step time. In order of size, now on the parallel
+loop (`f32`, from 64 Ki elements, results bit-identical to the serial
+loops on 1, 3 and 4 threads, checked on programs that compare old and
+new binaries):
+
+- `x op y` with broadcasting (a bias added to every row, a row scaled
+  by a column, a tensor and a mask) and `x op scalar`: rows of the last
+  axis shared out (`spreadInto`), 5.2% of all samples on one thread
+  before;
+- adjoints first written inside a branch start as `zerosView()` (no
+  storage) and take their first contribution as it is; `spreadAlong`
+  returns a view instead of zeros plus a sum plus a division;
+- Adam's three loops (`scaledAdd`, `scaledAddSquares`, `adamApply`);
+- sums along an axis: each row's along the last axis, groups of 128
+  columns along another, every element added in the same order as
+  before.
+
+| `bench/ai/large`, 4 threads | Step | Peak memory |
+|---|---|---|
+| morning baseline | 1.14 to 1.17 s | 988 MB |
+| loop pullbacks, block cache | 0.95 to 1.03 s | 914 MB |
+| broadcast on the parallel loop | 0.78 to 0.83 s | 908 MB |
+| this entry | 0.60 to 0.81 s | 907 MB |
+| PyTorch 4 threads, same hour | 0.54 to 0.95 s | 1,512 MB |
+
+The machine was noisy for the last two rows (PyTorch's three runs:
+0.54, 0.72, 0.95 s; Dovy's, alternated with them: 0.64, 0.79, 0.77 s):
+the two are level where Dovy was twice as slow, with 40% less memory.
+After the broadcast change the main thread had 33.5% of the samples
+against 22% for each other thread; what was still serial then is what
+this entry moves (not profiled again yet). Small models unchanged
+(classifier step 2.06-2.21 before, 2.08-2.27 after; perceptron 1.0;
+transformer 7.4-8.2 both; same losses, same peak memory).
+
+Checks: `dovy_hir` unit tests 29 passed; dev conformance
+`tensor,ml_,autodiff,simd,learn,parallel_loop` passed; release
+conformance `ml_norm,ml_transformer,ml_xor,ml_attention,ml_optim,
+autodiff_tensor,autodiff_loop,tensor` passed; self-hosted comparison
+of written members: only `quote_methods` differs, as before this work.
+
+## 2026-12-21: full suite on main; softmax adjoint in one pass; worker count read once
+
+**Full checks on main (f372ba9b + handoff):** all 544 conformance
+programs in dev builds: 543 pass; `tls.dovy` failed once on one carrier
+(the server reported a reset where it expects the client's alert). It
+is a timing race: run directly under load it fails 2 to 7 times in 25
+on four carriers with today's binary and 3 in 25 with a binary from
+before the day's last batches, 0 in 20 on one carrier when the machine
+is quiet. Self-host tests: 10 of 11 pass, `selfhost_lower` 4 of 4. The
+failing one, the comparison of written members on `quote_methods`
+(added 21 Dec 04:51 by another lane), was a listing difference: a
+quoted member's text has no final line break, and the self-hosted
+listing dropped its last character. Both listings now end each member
+with a line break; the comparison passes.
+
+**Softmax adjoint.** `softmax(-1)` in a `@Differentiable` function
+goes back through `softmaxBackward` (one pass over the rows) instead
+of `y * (d - sum(d * y))` in four. No expected output changed: the
+sums differ in the last bits only (the large benchmark's loss reads
+3.0666866 for 3.0666869). Peak memory of `bench/ai/large` 907 to
+887 MB.
+
+**Build time of `bench/ai/large`.** 13 to 15 minutes this morning,
+1 min 38 s now. The cause was not the size of the source but the
+generated backward function releasing every live tensor on each of its
+81 failure exits (18,700 release calls, each inlined: 622,000 lines of
+optimized IR for one function). The loop pullbacks of the entries above
+no longer declare an adjoint and a zero for every value of an
+iteration, which removed most of those locals. Nothing else was needed.
+
+**One example on four threads.** `dovy_rt_worker_count` and every
+shared loop asked the system for the number of cores (a file read)
+when `DOVY_THREADS` is not set: 0.7 s of system time in 200,000 small
+products. The count is read once now. A 1x784 by 784x256 product:
+18.0 µs on four threads to 14.0, the same as on one.
+
+Quiet machine, 4 threads, ms, three runs each; PyTorch from the table
+of the morning except the larger transformer, run alternately:
+
+| | Dovy | PyTorch |
+|---|---|---|
+| perceptron: step / batch of 2048 / one | 0.78-0.96 / 2.2-2.5 / 0.0204 | 1.41 / 2.87 / 0.023 |
+| classifier: step / batch / one | 2.1-2.8 / 11.0-11.8 / 0.0227 | 4.64 / 31.8 / 0.078 |
+| transformer: step / batch of 32 / one | 7.5-8.3 / 3.6-4.4 / 0.37-0.44 | 9.14 / 2.80 / 0.455 |
+| larger transformer, step | 0.61-0.70 s | 0.52-0.55 s |
+
+Behind PyTorch now: batch inference of the small transformer (1.3 to
+1.5 times) and the larger transformer's step (12 to 15%, at 887 MB
+against 1.5 GB). Batch inference scales 3 times from one thread to
+four (12.1-14.0 ms to 3.9-4.8) with the threads balanced (main 26.7%
+of the samples, others 24.5%); 19% of the samples are carriers
+spinning while the main thread copies (`gathered`, `rows`, `memmove`:
+the split and merge of attention heads) and wakes them. What is left
+there is per-core cost (GELU 10%, softmax 9%) and those copies.
+
+Not done: pullbacks of called functions still compute the gradients
+`wrt` excludes. Each variant of a function is written whole, so the
+caller's variant can name a callee variant (`f__vjp_0_1`) and renumber
+its `__gN.k`; what it needs is variants written on demand (the sets are
+collected from call sites before any function is written) in both
+compilers. Measured stake on the large benchmark: the mask's and the
+scale's gradients, about 1 to 2% of the step and 68 MB.
+
+Checks for this entry: dev conformance `autodiff,ml_,tensor,parallel,
+task,channel,quote` passed; release `autodiff_tensor,ml_attention,
+ml_transformer,parallel_loop` passed; `dovy_hir` unit tests 29 passed;
+self-hosted comparison of written members passed.
+
+## 2026-12-21: copies of views on the parallel loop
+
+`gathered` (what `contiguous`, and any kernel given a transposed view,
+copy through: the split and merge of attention heads) ran on one
+thread. For `f32` views from 64 Ki elements it now gives each position
+along the first axis to the parallel loop; a transposed matrix keeps
+its tiled copy. Same bytes as before on 1 and 4 threads (a program
+comparing digests of eight views with the old binary).
+
+`bench/ai/large`, alternated, quiet machine: step 0.57-0.61 s before,
+0.52-0.59 s after; PyTorch the same hour 0.52-0.55 s. Small
+transformer unchanged within noise (batch inference 3.3-4.1 ms both).
+
+Checks: dev conformance `tensor,ml_,autodiff,learn` passed; release
+`ml_attention,ml_transformer,tensor_matmul,autodiff_tensor,ml_norm`
+passed.
+
+## 21 December, night: `tls.dovy` no longer depends on timing
+
+The one program that failed the full run (`tls.dovy`, 2 to 7 runs in 25 under
+load) was a real race in the library, not in the test. A side that refuses a
+handshake sent its fatal alert and closed the socket at once. If records from
+the peer were still unread, TCP answers the close with a reset, and the reset
+can discard the alert before the peer reads it: the server reported
+"connection reset by the peer" instead of "TLS alert from the peer:
+bad_certificate".
+
+`TlsStream.abort` now ends its sending side after the alert, reads what the
+peer still sends until the peer closes (64 reads or one second at most), and
+only then closes. 80 runs of 80 pass under load (40 on four carriers, 40 on
+one); the network conformance programs pass.

@@ -14,5 +14,5 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 ui = { path = "../core" }
 
-[c-dependencies]
-vulkan = { system = "vulkan", install = { apt = "libvulkan-dev", dnf = "vulkan-loader-devel" } }
+# The Vulkan loader (libvulkan.so.1) is opened at run time, not linked: a
+# program built with this package starts where there is no Vulkan.

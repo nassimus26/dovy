@@ -73,5 +73,21 @@ name     = "ui"
 source   = "path+ui/core"
 
 [[package]]
+name     = "uimetal"
+source   = "path+ui/metal"
+
+[[package]]
 name     = "uishell"
 source   = "path+ui/shell-linux"
+
+[[package]]
+name     = "uishellios"
+source   = "path+ui/shell-ios"
+
+[[package]]
+name     = "uishellmac"
+source   = "path+ui/shell-macos"
+
+[[package]]
+name     = "uivulkan"
+source   = "path+ui/vulkan"

@@ -1,0 +1,987 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// UIKit owns the main thread: `run` builds the window, then calls
+// UIApplicationMain, which never returns, inside `current.with(window)`.
+// UIKit calls into Dovy through Objective-C classes made at run time (an
+// application delegate, a scene delegate, and a UIView whose layer class is
+// CAMetalLayer), their methods C functions. Those run as the fiber that
+// called UIApplicationMain, on the main thread, so they find the window
+// with `current.get()`: a context value, the one way a C callback reaches
+// an object that is not shared between fibers. CADisplayLink's beats draw
+// the frames, Metal on the view's own CAMetalLayer, the reference
+// rasterizer as the layer's contents when Metal fails.
+
+import ui.{GesturePhase, Window, InputEvent, Key, KeyMods, AmbientRoot, Device, PointerKind, Insets, Image, Op, Rect, displayList}
+import uimetal.{Objc, Id, Gpu, Renderer, Surface, Target, Pair, Quad, SendO, SendOO, SendOOO, SendOOOO, SendB, SendS, SendFFFF, GetF, GetQuad, Lookup, loadObjc}
+import os
+import time.{Instant}
+
+pub value ShellError(pub message: String) : Error {}
+
+@Foreign("dlopen")
+internal unsafe fun dlopen(path: c.Str, mode: c.Int): Ptr<Unit>?
+
+@Foreign("dlsym")
+internal unsafe fun dlsym(lib: Ptr<Unit>?, name: c.Str): Ptr<Unit>?
+
+@Foreign
+internal unsafe fun calloc(count: c.Size, size: c.Size): Ptr<u8>?
+
+@Foreign
+internal unsafe fun free(p: Ptr<u8>?)
+
+@Foreign("exit")
+internal unsafe fun cexit(code: c.Int)
+
+/// Ends the application at once with `code` (tests).
+pub fun exitNow(code: Int) {
+    unsafe {
+        cexit(i32(code))
+    }
+}
+
+// The runtime's class-making calls and UIKit's entry.
+internal type AllocClass = @Convention(C) (Id, c.Str, u64) -> Id
+internal type RegisterClass = @Convention(C) (Id) -> Unit
+internal type AddMethod = @Convention(C) (Id, Id, Ptr<Unit>?, c.Str) -> u8
+internal type ClassOf = @Convention(C) (Id) -> Id
+internal type GetProtocol = @Convention(C) (c.Str) -> Id
+internal type AddProtocol = @Convention(C) (Id, Id) -> u8
+internal type AppMain = @Convention(C) (c.Int, Ptr<u8>?, Id, Id) -> c.Int
+internal type SendPairO = @Convention(C) (Id, Id, Id) -> Pair
+internal type SendRange = @Convention(C) (Id, Id, f32, f32, f32) -> Id
+internal type SendQuadO = @Convention(C) (Id, Id, Id) -> Quad
+internal type SendO4 = @Convention(C) (Id, Id, Id, Id, Id, Id) -> Id
+
+// The methods' C types, receiver and selector first.
+internal type ImpO = @Convention(C) (Id, Id) -> Id
+internal type ImpB = @Convention(C) (Id, Id) -> u8
+internal type ImpV = @Convention(C) (Id, Id) -> Unit
+internal type ImpV1 = @Convention(C) (Id, Id, Id) -> Unit
+internal type ImpV2 = @Convention(C) (Id, Id, Id, Id) -> Unit
+internal type ImpB2 = @Convention(C) (Id, Id, Id, Id) -> u8
+internal type ImpV3 = @Convention(C) (Id, Id, Id, Id, Id) -> Unit
+
+// What the C functions use: C function pointers only, so a value any
+// fiber may read.
+internal value Calls(
+    alloc: AllocClass,
+    register: RegisterClass,
+    addMethod: AddMethod,
+    classOf: ClassOf,
+    protocol: GetProtocol,
+    addProtocol: AddProtocol,
+    appMain: AppMain?,
+    commonModes: Id,
+    selector: Lookup,
+    getClass: Lookup,
+    o: SendO,
+    oo: SendOO,
+    ooo: SendOOO,
+    oooo: SendOOOO,
+    b: SendB,
+    s: SendS,
+    ffff: SendFFFF,
+    getF: GetF,
+    quad: GetQuad,
+    pairO: SendPairO,
+    range: SendRange,
+    o4: SendO4,
+    quadO: SendQuadO,
+    u: GetU,
+    setU: SetU,
+    setF: SetF,
+    uo: GetUO,
+) {
+    internal fun sel(name: String): Id = unsafe { selector(name.toC()) }
+
+    internal fun cls(name: String): Id = unsafe { getClass(name.toC()) }
+
+    internal fun send(to: Id, name: String): Id = unsafe { o(to, self.sel(name)) }
+
+    internal fun send1(to: Id, name: String, a: Id): Id = unsafe { oo(to, self.sel(name), a) }
+
+    internal fun sendB(to: Id, name: String, a: Bool): Id = unsafe { b(to, self.sel(name), if a then 1 else 0) }
+
+    internal fun string(text: String): Id = unsafe { s(self.cls("NSString"), self.sel("stringWithUTF8String:"), text.toC()) }
+
+    internal fun text(str: Id): String {
+        if str == null {
+            return ""
+        }
+        let p = self.send(str, "UTF8String")
+        if p == null {
+            return ""
+        }
+        return unsafe { String.fromC(p.cast<u8>()) }
+    }
+
+    internal fun rect(to: Id, name: String): Quad = unsafe { quad(to, self.sel(name)) }
+
+    internal fun number(to: Id, name: String): f64 = unsafe { getF(to, self.sel(name)) }
+
+    internal fun add(cls: Id, name: String, imp: Ptr<Unit>?, types: String) {
+        let _ = unsafe { addMethod(cls, self.sel(name), imp, types.toC()) }
+    }
+}
+
+internal unsafe fun word(slot: Ptr<u8>, i: Int): Ptr<u8> = unsafe { slot.offset(i * 8) }
+
+internal fun loadCalls(): Calls? {
+    unsafe {
+        let objc = dlopen("/usr/lib/libobjc.A.dylib".toC(), 1)
+        let uikit = dlopen("/System/Library/Frameworks/UIKit.framework/UIKit".toC(), 1)
+        let cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation".toC(), 1)
+        let modesAt = if cf == null then null else dlsym(cf, "kCFRunLoopCommonModes".toC())
+        if objc == null {
+            return null
+        }
+        let send = dlsym(objc, "objc_msgSend".toC())
+        let names = ["objc_allocateClassPair", "objc_registerClassPair", "class_addMethod", "object_getClass", "objc_getProtocol", "class_addProtocol", "sel_registerName", "objc_getClass"]
+        let slot = calloc(32, 8) ?? fail("out of memory")
+        for i in 0..<names.count {
+            let p = dlsym(objc, names[i].toC())
+            if p == null {
+                free(slot)
+                return null
+            }
+            word(slot, i).cast<Ptr<Unit>?>().write(p)
+        }
+        word(slot, 8).cast<Ptr<Unit>?>().write(if uikit == null then null else dlsym(uikit, "UIApplicationMain".toC()))
+        for i in 10..<27 {
+            word(slot, i).cast<Ptr<Unit>?>().write(send)
+        }
+        let main = word(slot, 8).cast<Ptr<Unit>?>().read()
+        let calls = Calls(
+            word(slot, 0).cast<AllocClass>().read(),
+            word(slot, 1).cast<RegisterClass>().read(),
+            word(slot, 2).cast<AddMethod>().read(),
+            word(slot, 3).cast<ClassOf>().read(),
+            word(slot, 4).cast<GetProtocol>().read(),
+            word(slot, 5).cast<AddProtocol>().read(),
+            if main == null then null else word(slot, 8).cast<AppMain>().read(),
+            if modesAt == null then null else modesAt.cast<Ptr<Unit>?>().read(),
+            word(slot, 6).cast<Lookup>().read(),
+            word(slot, 7).cast<Lookup>().read(),
+            word(slot, 10).cast<SendO>().read(),
+            word(slot, 11).cast<SendOO>().read(),
+            word(slot, 12).cast<SendOOO>().read(),
+            word(slot, 13).cast<SendOOOO>().read(),
+            word(slot, 14).cast<SendB>().read(),
+            word(slot, 15).cast<SendS>().read(),
+            word(slot, 16).cast<SendFFFF>().read(),
+            word(slot, 17).cast<GetF>().read(),
+            word(slot, 18).cast<GetQuad>().read(),
+            word(slot, 19).cast<SendPairO>().read(),
+            word(slot, 20).cast<SendRange>().read(),
+            word(slot, 21).cast<SendO4>().read(),
+            word(slot, 22).cast<SendQuadO>().read(),
+            word(slot, 23).cast<GetU>().read(),
+            word(slot, 24).cast<SetU>().read(),
+            word(slot, 25).cast<SetF>().read(),
+            word(slot, 26).cast<GetUO>().read(),
+        )
+        free(slot)
+        return calls
+    }
+}
+
+internal lazy let calls: Calls = loadCalls() ?? fail("no Objective-C runtime")
+
+/// What UIKit told the shell.
+internal enum Note {
+    Touch(phase: Int, x: f32, y: f32)
+    Pinch(x: f32, y: f32, scale: f32, phase: GesturePhase)
+    Pan(x: f32, y: f32, dx: f32, dy: f32, phase: GesturePhase)
+    LongPress(x: f32, y: f32)
+    Size(width: f32, height: f32, scale: f32, top: f32, right: f32, bottom: f32, left: f32)
+    Text(text: String)
+    Backspace
+    Keyboard(height: f32)
+    Beat
+    Background
+    Foreground
+    MemoryWarning
+}
+
+// The window, for UIKit's calls: set around UIApplicationMain.
+internal lazy let current: ContextKey<AppWindow> = ContextKey<AppWindow>()
+
+internal fun post(n: Note) {
+    let w = current.get() ?? return
+    w.handle(n)
+}
+
+// `DOVY_UI_TRACE=1`: what the shell does, on standard error.
+internal fun trace(what: String) {
+    if os.env("DOVY_UI_TRACE") == "1" {
+        printError("dovy-ui-trace: $what")
+    }
+}
+
+// The address of a C function, as `class_addMethod` takes it.
+internal fun impO(f: ImpO): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpO>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impB(f: ImpB): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpB>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impV(f: ImpV): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpV>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impV1(f: ImpV1): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpV1>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impV2(f: ImpV2): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpV2>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impB2(f: ImpB2): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpB2>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+internal fun impV3(f: ImpV3): Ptr<Unit>? = unsafe {
+    let s = calloc(1, 8) ?? fail("out of memory")
+    s.cast<ImpV3>().write(f)
+    let p = s.cast<Ptr<Unit>?>().read()
+    free(s)
+    p
+}
+
+// ---- The methods UIKit calls ----
+
+internal fun didFinish(me: Id, cmd: Id, app: Id, options: Id): u8 = 1
+
+internal fun memoryWarning(me: Id, cmd: Id, app: Id) {
+    post(Note.MemoryWarning)
+}
+
+// The scene is shown: its window, a view controller and the Dovy view,
+// and the display link that beats the frames.
+internal fun sceneConnect(me: Id, cmd: Id, scene: Id, session: Id, options: Id) {
+    let k = calls
+    let window = k.send1(k.send(k.cls("UIWindow"), "alloc"), "initWithWindowScene:", scene)
+    let controller = k.send(k.send(k.cls("UIViewController"), "alloc"), "init")
+    let bounds = k.rect(window, "bounds")
+    let view = unsafe { k.ffff(k.send(k.cls("DovyView"), "alloc"), k.sel("initWithFrame:"), 0, 0, bounds.w, bounds.h) }
+    let w = current.get() ?? return
+    w.view = view
+    addRecognizers(view)
+    let _ = k.send1(controller, "setView:", view)
+    let _ = k.send1(window, "setRootViewController:", controller)
+    let _ = k.send(window, "makeKeyAndVisible")
+    // Kept for the application's life: the scene delegate would hold it.
+    let _ = k.send(window, "retain")
+    // The keyboard's frame, to keep the focused field above it.
+    let center = k.send(k.cls("NSNotificationCenter"), "defaultCenter")
+    let _ = unsafe {
+        k.o4(center, k.sel("addObserver:selector:name:object:"), view, k.sel("dovyKeyboard:"), k.string("UIKeyboardWillChangeFrameNotification"), null)
+    }
+    // Frames on the display's beat: up to 120 Hz on ProMotion screens
+    // (with CADisableMinimumFrameDurationOnPhone in Info.plist), in the
+    // common modes so they go on while a touch is tracked. The mode is
+    // CoreFoundation's own constant: run loops compare it by address.
+    let link = unsafe { k.ooo(k.cls("CADisplayLink"), k.sel("displayLinkWithTarget:selector:"), view, k.sel("dovyBeat:")) }
+    let _ = unsafe { k.range(link, k.sel("setPreferredFrameRateRange:"), 30, 120, 120) }
+    let _ = unsafe { k.ooo(link, k.sel("addToRunLoop:forMode:"), k.send(k.cls("NSRunLoop"), "mainRunLoop"), k.commonModes) }
+    w.link = link
+    trace("scene connected")
+    noteSize(view)
+    let ready = w.ready ?? return
+    w.ready = null
+    ready(w)
+}
+
+internal fun sceneBackground(me: Id, cmd: Id, scene: Id) {
+    // Before UIKit returns: no GPU work is committed from here on.
+    post(Note.Background)
+}
+
+internal fun sceneForeground(me: Id, cmd: Id, scene: Id) {
+    post(Note.Foreground)
+}
+
+internal fun layerClass(me: Id, cmd: Id): Id = calls.cls("CAMetalLayer")
+
+internal fun yes(me: Id, cmd: Id): u8 = 1
+
+internal fun noteSize(view: Id) {
+    let k = calls
+    let b = k.rect(view, "bounds")
+    // The screen's scale: the view's own is 1 until it is in a window.
+    let scale = k.number(k.send(k.cls("UIScreen"), "mainScreen"), "scale")
+    // UIEdgeInsets: top, left, bottom, right.
+    let safe = k.rect(view, "safeAreaInsets")
+    post(Note.Size(f32(b.w), f32(b.h), f32(scale), f32(safe.x), f32(safe.h), f32(safe.w), f32(safe.y)))
+}
+
+internal fun layout(me: Id, cmd: Id) {
+    noteSize(me)
+}
+
+// The pointer follows the first finger down until it is lifted; the
+// others are only the gestures'.
+internal fun touches(me: Id, set: Id, phase: Int) {
+    let k = calls
+    let w = current.get() ?? return
+    var touch = w.finger
+    if phase == 0 {
+        if touch != null {
+            return
+        }
+        touch = k.send(set, "anyObject")
+        if touch == null {
+            return
+        }
+        w.finger = touch
+    } else if touch == null or (unsafe { k.uo(set, k.sel("containsObject:"), touch) } & 0xff) == 0 {
+        return
+    }
+    if phase == 2 {
+        w.finger = null
+    }
+    let p = unsafe { k.pairO(touch, k.sel("locationInView:"), me) }
+    post(Note.Touch(phase, f32(p.a), f32(p.b)))
+}
+
+internal fun touchesBegan(me: Id, cmd: Id, set: Id, event: Id) {
+    touches(me, set, 0)
+}
+
+internal fun touchesMoved(me: Id, cmd: Id, set: Id, event: Id) {
+    touches(me, set, 1)
+}
+
+internal fun touchesEnded(me: Id, cmd: Id, set: Id, event: Id) {
+    touches(me, set, 2)
+}
+
+internal fun insertText(me: Id, cmd: Id, text: Id) {
+    let t = calls.text(text)
+    if t != "" {
+        post(Note.Text(t))
+    }
+}
+
+internal fun deleteBackward(me: Id, cmd: Id) {
+    post(Note.Backspace)
+}
+
+// A display-link beat: a frame may be drawn.
+internal fun beat(me: Id, cmd: Id, link: Id) {
+    post(Note.Beat)
+}
+
+internal fun keyboardFrame(me: Id, cmd: Id, notification: Id) {
+    let k = calls
+    let info = k.send(notification, "userInfo")
+    let value = k.send1(info, "objectForKey:", k.string("UIKeyboardFrameEndUserInfoKey"))
+    if value == null {
+        return
+    }
+    let frame = k.rect(value, "CGRectValue")
+    let screen = k.rect(k.send(k.cls("UIScreen"), "mainScreen"), "bounds")
+    post(Note.Keyboard(f32(max(0.0, screen.h - frame.y))))
+}
+
+// Makes the application's classes, once.
+internal fun makeClasses(): Result<Unit, ShellError> {
+    let k = calls
+    let responder = k.cls("UIResponder")
+    let uiview = k.cls("UIView")
+    if responder == null or uiview == null {
+        return Err(ShellError("no UIKit"))
+    }
+    let app = unsafe { k.alloc(responder, "DovyAppDelegate".toC(), 0) }
+    k.add(app, "application:didFinishLaunchingWithOptions:", impB2(didFinish), "B@:@@")
+    k.add(app, "applicationDidReceiveMemoryWarning:", impV1(memoryWarning), "v@:@")
+    let _ = unsafe { k.addProtocol(app, k.protocol("UIApplicationDelegate".toC())) }
+    unsafe {
+        k.register(app)
+    }
+    let scene = unsafe { k.alloc(responder, "DovySceneDelegate".toC(), 0) }
+    k.add(scene, "scene:willConnectToSession:options:", impV3(sceneConnect), "v@:@@@")
+    k.add(scene, "sceneDidEnterBackground:", impV1(sceneBackground), "v@:@")
+    k.add(scene, "sceneWillEnterForeground:", impV1(sceneForeground), "v@:@")
+    let _ = unsafe { k.addProtocol(scene, k.protocol("UIWindowSceneDelegate".toC())) }
+    unsafe {
+        k.register(scene)
+    }
+    let view = unsafe { k.alloc(uiview, "DovyView".toC(), 0) }
+    k.add(view, "layoutSubviews", impV(layout), "v@:")
+    k.add(view, "safeAreaInsetsDidChange", impV(layout), "v@:")
+    k.add(view, "touchesBegan:withEvent:", impV2(touchesBegan), "v@:@@")
+    k.add(view, "touchesMoved:withEvent:", impV2(touchesMoved), "v@:@@")
+    k.add(view, "touchesEnded:withEvent:", impV2(touchesEnded), "v@:@@")
+    k.add(view, "touchesCancelled:withEvent:", impV2(touchesEnded), "v@:@@")
+    k.add(view, "canBecomeFirstResponder", impB(yes), "B@:")
+    k.add(view, "hasText", impB(yes), "B@:")
+    k.add(view, "insertText:", impV1(insertText), "v@:@")
+    k.add(view, "deleteBackward", impV(deleteBackward), "v@:")
+    k.add(view, "dovyBeat:", impV1(beat), "v@:@")
+    k.add(view, "dovyKeyboard:", impV1(keyboardFrame), "v@:@")
+    makeTextClasses(view)
+    makeA11yClasses(view)
+    addGestureMethods(view)
+    // `+layerClass` is a class method: it goes on the metaclass.
+    k.add(unsafe { k.classOf(view) }, "layerClass", impO(layerClass), "#@:")
+    unsafe {
+        k.register(view)
+    }
+    return Ok(())
+}
+
+// ---- The window ----
+
+/// An application's one window on iPhone or iPad.
+pub class AppWindow(internal var ui: Window, internal rt: Objc) {
+    internal var gpu: Gpu? = null
+    internal var metal: Renderer? = null
+    internal var surface: Surface? = null
+    internal var graphics: Graphics? = null
+    internal var space: Id = null
+    internal var drawnFrame: Int = -1
+    /// Pixels per dp: the screen's scale (2 or 3).
+    pub var scale: f32 = 2
+    /// How many frames were put on the screen.
+    pub var presented: Int = 0
+    /// Display-link beats seen.
+    pub var beats: Int = 0
+    /// Times the application went to the background, came back, and was
+    /// asked to free memory.
+    pub var suspends: Int = 0
+    pub var resumes: Int = 0
+    pub var trims: Int = 0
+    internal var lastTick: Instant = Instant.now()
+    internal var lastBlink: Instant = Instant.now()
+    internal var caretShown: Bool = true
+    /// The screen's edges the system covers, in dp.
+    pub var safe: Insets = Insets()
+    /// The height the on-screen keyboard covers, in dp.
+    pub var keyboard: f32 = 0
+    internal var sized: Bool = false
+    internal var background: Bool = false
+    internal var keyboardShown: Bool = false
+    internal var view: Id = null
+    internal var link: Id = null
+    internal var ready: ((AppWindow) -> Unit)? = null
+    // Text input (textinput.dovy): the composition, its selection in UTF-16
+    // units and its field; UIKit's input delegate and tokenizer; the field
+    // as UIKit last knew it.
+    internal var marked: String = ""
+    internal var markedFrom: Int = 0
+    internal var markedTo: Int = 0
+    internal var markedField: u64 = 0
+    internal var inputDelegate: Id = null
+    internal var tokenizerObj: Id = null
+    internal var seenText: String = ""
+    // VoiceOver (accessibility.dovy): the elements by handle key, the array
+    // last given, the frame it was made for and the keys it held.
+    internal var a11yObjects: Map<String, Id> = [:]
+    internal var a11yArray: Id = null
+    internal var a11yFrame: Int = -1
+    internal var a11yShape: String = ""
+    // The touch the pointer follows, and how many gesture events came.
+    internal var finger: Id = null
+    pub var gestures: Int = 0
+    /// Called after each display-link beat, once its frame is drawn: tests,
+    /// and programs that watch the window.
+    pub var onFrame: ((AppWindow) -> Unit)? = null
+
+    /// The window's content, for queries and handles (30.10).
+    pub get window: Window = ui
+
+    /// Which renderer draws the frames: `metal`, or `cpu` when Metal failed.
+    pub get renderer: String = if metal != null { "metal" } else { "cpu" }
+
+    internal fun handle(n: Note) {
+        match n {
+            Touch(phase, x, y) -> {
+                ui.send(if phase == 0 then InputEvent.PointerDown(x, y) else if phase == 1 then InputEvent.PointerMove(x, y) else InputEvent.PointerUp(x, y))
+            }
+            Pinch(x, y, s, ph) -> {
+                gestures += 1
+                ui.send(InputEvent.Pinch(x, y, s, ph))
+            }
+            Pan(x, y, dx, dy, ph) -> {
+                gestures += 1
+                ui.send(InputEvent.Pan(x, y, dx, dy, ph))
+            }
+            LongPress(x, y) -> {
+                gestures += 1
+                ui.send(InputEvent.LongPress(x, y))
+            }
+            Size(w, h, s, top, right, bottom, left) -> {
+                trace("size $w x $h at $s, safe $top $right $bottom $left")
+                safe = Insets(top, right, bottom, left)
+                if s > 0 {
+                    scale = s
+                }
+                if w > 0 and h > 0 {
+                    if w != ui.width or h != ui.height or not sized {
+                        ui.send(InputEvent.Resize(w, h))
+                    }
+                    sized = true
+                    self.facts()
+                    self.attach()
+                    drawnFrame = -1
+                }
+            }
+            Text(t) -> {
+                // Typed text replaces a composition.
+                marked = ""
+                markedFrom = 0
+                markedTo = 0
+                if t == "\n" and not (self.field()?.multiline ?? false) {
+                    ui.send(InputEvent.Compose(""))
+                    ui.send(InputEvent.KeyDown(Key.Enter, KeyMods()))
+                } else {
+                    ui.send(InputEvent.TextInput(t))
+                }
+                self.edited()
+            }
+            Backspace -> {
+                ui.send(InputEvent.KeyDown(Key.Backspace, KeyMods()))
+                self.edited()
+            }
+            Keyboard(h) -> {
+                keyboard = h
+                self.facts()
+            }
+            Beat -> {
+                beats += 1
+                self.frame()
+                self.watched()
+            }
+            Background -> {
+                background = true
+                suspends += 1
+                let _ = rt.sendB(link, "setPaused:", true)
+                metal?.suspend()
+            }
+            Foreground -> {
+                background = false
+                resumes += 1
+                metal?.resume()
+                let _ = rt.sendB(link, "setPaused:", false)
+                drawnFrame = -1
+            }
+            MemoryWarning -> {
+                trims += 1
+                metal?.trim()
+            }
+        }
+    }
+
+    internal fun watched() {
+        let watch = onFrame ?? return
+        watch(self)
+    }
+
+    internal fun facts() {
+        ui.setDevice(Device(width = ui.width, height = ui.height, pointer = PointerKind.Touch, hover = false, safeArea = safe, keyboard = keyboard, textScale = 1))
+    }
+
+    // The Metal surface on the view's layer, once the view has a size.
+    internal fun attach() {
+        let g = gpu ?? return
+        if metal == null or view == null {
+            return
+        }
+        let pw = Int((ui.width * scale).ceil())
+        let ph = Int((ui.height * scale).ceil())
+        let s = surface
+        if s != null {
+            s.resize(pw, ph, scale)
+            return
+        }
+        match Surface.fromLayer(g, rt.send(view, "layer"), pw, ph, scale) {
+            Ok(made) -> {
+                surface = made
+            }
+            Err(e) -> {
+                printError("dovy-ui: the Metal layer failed (${e.show()}), drawing on the CPU")
+                self.stopMetal()
+            }
+        }
+    }
+
+    internal fun stopMetal() {
+        metal?.close()
+        metal = null
+        surface?.close()
+        surface = null
+        gpu?.close()
+        gpu = null
+    }
+
+    // A beat: the clock moves, and the frame is drawn when it changed.
+    internal fun frame() {
+        let now = Instant.now()
+        let step = now - lastTick
+        lastTick = now
+        ui.tick(if step > 100ms then 100ms else step)
+        ui.settle()
+        if Instant.now() - lastBlink >= 530ms {
+            lastBlink = Instant.now()
+            caretShown = not caretShown
+            ui.setCaret(caretShown)
+        }
+        // The keyboard follows the focus: up while a field is edited.
+        self.syncText()
+        self.syncAccessibility()
+        let focused = ui.focusedElement
+        let wanted = focused != null and focused.editable
+        if wanted != keyboardShown and view != null {
+            keyboardShown = wanted
+            let _ = rt.send(view, if wanted then "becomeFirstResponder" else "resignFirstResponder")
+        }
+        if background or not sized or drawnFrame == ui.paintCount {
+            return
+        }
+        drawnFrame = ui.paintCount
+        trace("frame ${ui.paintCount}, metal ${metal != null}, surface ${surface != null}")
+        let r = metal
+        let s = surface
+        if r != null and s != null {
+            let ops: List<Op> = ui.displayList()
+            match r.present(s, ops, scale) {
+                Ok(true) -> {
+                    presented += 1
+                }
+                Ok(false) -> {
+                    drawnFrame = -1
+                }
+                Err(e) -> {
+                    printError("dovy-ui: a Metal frame failed (${e.show()}), drawing on the CPU")
+                    self.stopMetal()
+                    self.presentCpu()
+                }
+            }
+        } else {
+            self.presentCpu()
+        }
+    }
+
+    // Without Metal: the reference rasterizer's frame as the layer's
+    // contents.
+    internal fun presentCpu() {
+        let g = graphics ?? return
+        let img = ui.drawn(scale)
+        let px = img.rgba()
+        unsafe {
+            let held = __bufferHold(px)
+            let data = g.dataCreate(null, held, i64(px.count))
+            __bufferRelease(held)
+            let provider = g.provider(data)
+            let image = g.image(u64(img.width), u64(img.height), 8, 32, u64(img.width * 4), space, 5, provider, null, 0, 0)
+            let _ = rt.send1(rt.send(view, "layer"), "setContents:", image)
+            g.release(image)
+            g.release(provider)
+            g.release(data)
+        }
+        presented += 1
+    }
+
+    /// The window's frame as the renderer draws it: drawn again offscreen
+    /// by the GPU when Metal draws the window (drawables are never read
+    /// back), else by the reference rasterizer.
+    pub fun screenshot(): Image {
+        let g = gpu
+        let r = metal
+        let w = Int((ui.width * scale).ceil())
+        let h = Int((ui.height * scale).ceil())
+        if g != null and r != null {
+            match Target.open(g, w, h) {
+                Ok(t) -> {
+                    let ops: List<Op> = ui.displayList()
+                    let drawn = r.draw(t, ops, scale)
+                    let img = t.read()
+                    t.close()
+                    if drawn is Ok {
+                        return img
+                    }
+                }
+                Err(_) -> {}
+            }
+        }
+        return ui.drawn(scale)
+    }
+
+    /// Whether the view is the first responder, so the on-screen keyboard
+    /// is up: while a field is focused for editing.
+    pub get keyboardUp: Bool = view != null and rt.send(view, "isFirstResponder") != null
+
+    /// Types `text` through UIKit's own entry, the view's `insertText:`
+    /// (UIKeyInput), as the on-screen keyboard does: for tests.
+    pub fun insertText(text: String) {
+        let _ = rt.send1(view, "insertText:", rt.string(text))
+        ui.settle()
+    }
+
+    // For tests: UIKit's own entries on the view, as a composing keyboard
+    // and dictation call them (a script cannot type on the Simulator's
+    // keyboard).
+    /// Composes `text`, caret at its end: `setMarkedText:selectedRange:`.
+    pub fun uikitMark(text: String) {
+        rt.pool {
+            let _ = unsafe { rt.oouu(view, rt.sel("setMarkedText:selectedRange:"), rt.string(text), u64(utf16Count(text)), 0) }
+        }
+        ui.settle()
+    }
+
+    /// Commits the composition: `unmarkText`.
+    pub fun uikitUnmark() {
+        rt.pool {
+            let _ = rt.send(view, "unmarkText")
+        }
+        ui.settle()
+    }
+
+    /// Replaces the selection with `text`: `replaceRange:withText:` on
+    /// `selectedTextRange`, as dictation inserts its result.
+    pub fun uikitReplace(text: String) {
+        rt.pool {
+            let r = rt.send(view, "selectedTextRange")
+            let _ = unsafe { rt.ooo(view, rt.sel("replaceRange:withText:"), r, rt.string(text)) }
+        }
+        ui.settle()
+    }
+
+    /// The whole document as UIKit reads it: `textInRange:` from
+    /// `beginningOfDocument` to `endOfDocument`.
+    pub fun uikitDocument(): String = rt.pool {
+        let b = rt.send(view, "beginningOfDocument")
+        let e = rt.send(view, "endOfDocument")
+        let r = unsafe { rt.ooo(view, rt.sel("textRangeFromPosition:toPosition:"), b, e) }
+        rt.text(rt.send1(view, "textInRange:", r))
+    }
+
+    /// The caret's rectangle as UIKit asks for it, in points:
+    /// `caretRectForPosition:` at the end of the selection.
+    pub fun uikitCaret(): Rect {
+        let q = rt.pool {
+            let r = rt.send(view, "selectedTextRange")
+            let end = rt.send(r, "end")
+            unsafe { calls.quadO(view, calls.sel("caretRectForPosition:"), end) }
+        }
+        return Rect(f32(q.x), f32(q.y), f32(q.w), f32(q.h))
+    }
+
+    // For tests: what VoiceOver reads, through UIKit's own accessibility
+    // container methods on the view.
+
+    /// The view's accessibility elements as "label|value" strings, in
+    /// VoiceOver's order: `accessibilityElements`.
+    pub fun voiceOverItems(): List<String> = rt.pool {
+        var out: List<String> = []
+        let isEl = unsafe { rt.u(view, rt.sel("isAccessibilityElement")) } & 0xff
+        let array = rt.send(view, "accessibilityElements")
+        let n = Int(unsafe { rt.u(array, rt.sel("count")) })
+        for i in 0..<n {
+            let el = rt.sendU(array, "objectAtIndex:", u64(i))
+            out.add("${rt.text(rt.send(el, "accessibilityLabel"))}|${rt.text(rt.send(el, "accessibilityValue"))}")
+        }
+        if isEl != 0 {
+            out.add("the view hides its elements")
+        }
+        out
+    }
+
+    /// Activates the element VoiceOver reads as `label`, as a double tap
+    /// does: `accessibilityActivate`. False when none is found or it refuses.
+    pub fun voiceOverActivate(label: String): Bool {
+        let done = rt.pool {
+            let array = rt.send(view, "accessibilityElements")
+            let n = Int(unsafe { rt.u(array, rt.sel("count")) })
+            var ok = false
+            for i in 0..<n {
+                let el = rt.sendU(array, "objectAtIndex:", u64(i))
+                if rt.text(rt.send(el, "accessibilityLabel")) == label {
+                    ok = (unsafe { rt.u(el, rt.sel("accessibilityActivate")) } & 0xff) != 0
+                    break
+                }
+            }
+            ok
+        }
+        ui.settle()
+        return done
+    }
+
+    /// For tests: the class names of the view's gesture recognisers.
+    pub fun recognizers(): List<String> = rt.pool { recognizerNames(view) }
+
+    /// For tests: a pinch about (x, y), begun then changed to `scale` then
+    /// ended, through the view's own action as UIKit's recogniser calls it.
+    pub fun pinchThroughUikit(x: f32, y: f32, scale: f32) {
+        rt.pool {
+            for (state, s) in [(u64(1), f64(1)), (u64(2), f64(scale)), (u64(3), f64(scale))] {
+                sendFake(view, "dovyPinch:", Fake(state, s, f64(x), f64(y)))
+            }
+        }
+        ui.settle()
+    }
+
+    /// For tests: a pan from (x, y) moved by (dx, dy), then ended.
+    pub fun panThroughUikit(x: f32, y: f32, dx: f32, dy: f32) {
+        rt.pool {
+            sendFake(view, "dovyPan:", Fake(1, 1, f64(x), f64(y)))
+            sendFake(view, "dovyPan:", Fake(2, 1, f64(x + dx), f64(y + dy), f64(dx), f64(dy)))
+            sendFake(view, "dovyPan:", Fake(3, 1, f64(x + dx), f64(y + dy), f64(dx), f64(dy)))
+        }
+        ui.settle()
+    }
+
+    /// For tests: a finger resting at (x, y): the long press's action.
+    pub fun longPressThroughUikit(x: f32, y: f32) {
+        rt.pool {
+            sendFake(view, "dovyLongPress:", Fake(1, 1, f64(x), f64(y)))
+        }
+        ui.settle()
+    }
+
+    /// A touch at (x, y) dp, down then up, through the path UIKit's touches
+    /// take from `touchesBegan:` on: for tests, as a script cannot touch the
+    /// Simulator's screen.
+    pub fun tap(x: f32, y: f32) {
+        self.handle(Note.Touch(0, x, y))
+        self.handle(Note.Touch(2, x, y))
+        ui.settle()
+    }
+}
+
+// CoreGraphics' calls for the frames drawn on the CPU.
+internal type CFDataCreate = @Convention(C) (Id, Ptr<u8>?, i64) -> Id
+internal type CGProviderFromData = @Convention(C) (Id) -> Id
+internal type CGImageCreate = @Convention(C) (u64, u64, u64, u64, u64, Id, u32, Id, Ptr<Unit>?, u8, i32) -> Id
+internal type CFRelease = @Convention(C) (Id) -> Unit
+
+internal class Graphics(
+    internal dataCreate: CFDataCreate,
+    internal provider: CGProviderFromData,
+    internal image: CGImageCreate,
+    internal release: CFRelease,
+) {}
+
+internal fun loadGraphics(): Graphics? {
+    unsafe {
+        let cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation".toC(), 1)
+        let cg = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics".toC(), 1)
+        if cf == null or cg == null {
+            return null
+        }
+        let slot = calloc(4, 8) ?? fail("out of memory")
+        word(slot, 0).cast<Ptr<Unit>?>().write(dlsym(cf, "CFDataCreate".toC()))
+        word(slot, 1).cast<Ptr<Unit>?>().write(dlsym(cg, "CGDataProviderCreateWithCFData".toC()))
+        word(slot, 2).cast<Ptr<Unit>?>().write(dlsym(cg, "CGImageCreate".toC()))
+        word(slot, 3).cast<Ptr<Unit>?>().write(dlsym(cf, "CFRelease".toC()))
+        for i in 0..<4 {
+            if word(slot, i).cast<Ptr<Unit>?>().read() == null {
+                free(slot)
+                return null
+            }
+        }
+        let g = Graphics(
+            word(slot, 0).cast<CFDataCreate>().read(),
+            word(slot, 1).cast<CGProviderFromData>().read(),
+            word(slot, 2).cast<CGImageCreate>().read(),
+            word(slot, 3).cast<CFRelease>().read(),
+        )
+        free(slot)
+        return g
+    }
+}
+
+@When(os == "ios")
+internal fun onIos(): Bool = true
+
+@When(os != "ios")
+internal fun onIos(): Bool = false
+
+// Whether this run asks for the CPU renderer: `DOVY_UI_RENDERER=cpu`. On
+// iOS Metal is the default, the CPU what a Metal failure leaves.
+internal fun cpuAsked(): Bool = (os.env("DOVY_UI_RENDERER") ?? "") == "cpu"
+
+/// Runs `content` as the application's one window, until the system ends
+/// the application: UIApplicationMain takes the main thread and never
+/// returns. `ready` is called with the window once its scene is shown.
+/// Call it from `main`, in an application bundle (ui/shell-ios/bundle.sh).
+pub fun run(
+    title: String,
+    ready: ((AppWindow) -> Unit)? = null,
+    @AmbientRoot content: () -> Unit,
+): Result<Unit, ShellError> {
+    if not onIos() {
+        return Err(ShellError("the iOS shell runs only on iOS (build with --target ios-arm64-sim or ios-arm64)"))
+    }
+    let k = loadCalls() ?? return Err(ShellError("no Objective-C runtime"))
+    let uikit = k.appMain ?? return Err(ShellError("no UIKit"))
+    let rt = match loadObjc() {
+        Ok(r) -> r
+        Err(e) -> return Err(ShellError(e.show()))
+    }
+    makeClasses()?
+    let w = AppWindow(Window(title, content), rt)
+    w.ready = ready
+    w.graphics = loadGraphics()
+    let make = rt.colorSpace
+    if make != null and rt.srgbName != null {
+        w.space = unsafe { make(rt.srgbName) }
+    }
+    w.facts()
+    if not cpuAsked() {
+        match Gpu.open() {
+            Ok(g) -> {
+                w.gpu = g
+                match Renderer.open(g) {
+                    Ok(r) -> {
+                        w.metal = r
+                    }
+                    Err(e) -> printError("dovy-ui: the Metal renderer failed to start (${e.show()}), drawing on the CPU")
+                }
+            }
+            Err(e) -> printError("dovy-ui: no Metal device (${e.show()}), drawing on the CPU")
+        }
+        if w.metal == null {
+            w.stopMetal()
+        }
+    }
+    trace("renderer ${w.renderer}")
+    current.with(w) {
+        unsafe {
+            let argv = calloc(2, 8) ?? fail("out of memory")
+            argv.cast<c.Str>().write(title.toC())
+            let _ = uikit(1, argv, null, k.string("DovyAppDelegate"))
+        }
+    }
+    return Ok(())
+}

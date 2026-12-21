@@ -12,6 +12,13 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 ui = { path = "../core" }
+# The GPU renderer, on by default (Vulkan opened at run time, the CPU
+# when there is none): `--no-default-features` leaves it out, and
+# DOVY_UI_RENDERER=cpu turns it off for a run.
+uivulkan = { path = "../vulkan", optional = true }
+
+[features]
+default = ["uivulkan"]
 
 [c-dependencies]
 x11 = { system = "x11", install = { apt = "libx11-dev", dnf = "libX11-devel" } }

@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Nassim MOUALEK
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+// AI suite: a larger transformer language model trained with the
+// compiler's autodiff. The whole model is one `@Differentiable` loss
+// written from tensor operations (no `ml` layers): token and positional
+// embeddings of 512, four pre-norm blocks of causal self-attention with 8
+// heads and a GELU feed-forward of 2048, a final LayerNorm and a linear
+// head over the 32 characters, cross-entropy, Adam. large.py is the same
+// model in PyTorch.
+//
+// Environment: AI_DATA (the data of the AI suite), AI_STEPS (6), AI_BATCH
+// (8), LARGE_NORM=manual|builtin (manual: LayerNorm written here from
+// tensor operations; builtin: `ml.layerNorm`), and for quick checks
+// LARGE_SIZE (512), LARGE_LAYERS (4), LARGE_LENGTH (256).
+
+import tensor.{Tensor, tensor, randn, zeros, full, loadNpy}
+import ml.{Parameter, Adam, layerNorm, crossEntropyLoss}
+import math.diff.{valueAndGrad}
+import os
+import time.{Instant}
+
+const VOCAB = 32
+// The parameters are, in order: the token and position tables, 12 per
+// block (see `initial`), and 4 for the final norm and the head.
+
+// LayerNorm over the last axis, from tensor operations: mean, variance,
+// square root, scale and shift.
+@Differentiable
+fun manualNorm(x: Tensor<f32>, g: Tensor<f32>, b: Tensor<f32>): Tensor<f32> {
+    let centered = x - x.mean(-1, true)
+    let variance = (centered * centered).mean(-1, true)
+    return centered / (variance + f32(0.00001)).sqrt() * g + b
+}
+
+@Differentiable
+fun norm(x: Tensor<f32>, g: Tensor<f32>, b: Tensor<f32>, builtin: Int): Tensor<f32> {
+    var y = x
+    if builtin == 1 {
+        y = layerNorm(x, g, b)
+    } else {
+        y = manualNorm(x, g, b)
+    }
+    return y
+}
+
+// Causal self-attention of `h` (`[batch * length, size]`) with `heads`
+// heads of `width`: the query, key and value projections, the scores
+// scaled and masked, softmax, the weighted values and the output
+// projection.
+@Differentiable
+fun selfAttention(
+    h: Tensor<f32>,
+    wq: Tensor<f32>,
+    wk: Tensor<f32>,
+    wv: Tensor<f32>,
+    wo: Tensor<f32>,
+    mask: Tensor<f32>,
+    size: Int,
+    width: Int,
+    heads: Int,
+    batch: Int,
+    length: Int,
+    scale: f32,
+): Tensor<f32> {
+    let q = (h @ wq).reshaped([batch, length, heads, width]).transposed(1, 2)
+    let k = (h @ wk).reshaped([batch, length, heads, width]).transposed(1, 2)
+    let v = (h @ wv).reshaped([batch, length, heads, width]).transposed(1, 2)
+    let scores = (q @ k.transposed(-2, -1)) * scale + mask
+    let attended = (scores.softmax(-1) @ v).transposed(1, 2).reshaped([batch * length, size])
+    return attended @ wo
+}
+
+// The feed-forward of a block: `size -> 4 size -> size` with GELU in its
+// exact form (PyTorch's default). The tensor method `geluExact()` has a
+// fused adjoint; `ml.geluExact` is written from `erf`.
+@Differentiable
+fun feedForward(f: Tensor<f32>, w1: Tensor<f32>, b1: Tensor<f32>, w2: Tensor<f32>, b2: Tensor<f32>): Tensor<f32> =
+    (f @ w1 + b1).geluExact() @ w2 + b2
+
+// The mean cross-entropy of the next character over `batch` windows of
+// `length` tokens. `ps` holds every parameter (see `initial`), `tokens`
+// the tokens one-hot row after row (`[batch * length, VOCAB]`, so the
+// embedding is a product: a `List<Int>` parameter is not differentiable
+// yet, nor `rows` of one), `targets` the next tokens one-hot, `mask` the
+// causal mask added to the attention scores.
+@Differentiable
+fun lmLoss(
+    ps: List<Tensor<f32>>,
+    tokens: Tensor<f32>,
+    targets: Tensor<f32>,
+    mask: Tensor<f32>,
+    // The width of the model, of a head (`size / 8`), and the heads: the
+    // shape of a tensor cannot be read in a @Differentiable function yet,
+    // nor a top-level `const`, nor an `Int` `let` computed there.
+    size: Int,
+    width: Int,
+    heads: Int,
+    batch: Int,
+    length: Int,
+    layers: Int,
+    builtin: Int,
+    // 1 / sqrt(size / 8): converting an `Int` to a float is not
+    // differentiable yet, so the caller computes it.
+    scale: f32,
+): f32 {
+    var x = ((tokens @ ps[0]).reshaped([batch, length, size]) + ps[1]).reshaped([batch * length, size])
+    for l in 0..<layers {
+        let h = norm(x, ps[2 + 12 * l], ps[2 + 12 * l + 1], builtin)
+        x = x + selfAttention(h, ps[2 + 12 * l + 2], ps[2 + 12 * l + 3], ps[2 + 12 * l + 4], ps[2 + 12 * l + 5], mask, size, width, heads, batch, length, scale)
+        let f = norm(x, ps[2 + 12 * l + 6], ps[2 + 12 * l + 7], builtin)
+        x = x + feedForward(f, ps[2 + 12 * l + 8], ps[2 + 12 * l + 9], ps[2 + 12 * l + 10], ps[2 + 12 * l + 11])
+    }
+    let logits = norm(x, ps[2 + 12 * layers], ps[2 + 12 * layers + 1], builtin) @ ps[2 + 12 * layers + 2] + ps[2 + 12 * layers + 3]
+    return crossEntropyLoss(logits, targets)
+}
+
+fun scaled(shape: List<Int>, seed: Int, s: f32): Tensor<f32> {
+    let t: Tensor<f32> = randn(shape, seed = seed)
+    return t * s
+}
+
+// Weights normal with deviation 0.02, biases zero, LayerNorm gains one.
+fun initial(size: Int, length: Int, layers: Int): List<Tensor<f32>> {
+    let s = f32(0.02)
+    var ps: List<Tensor<f32>> = [scaled([VOCAB, size], 1, s), scaled([length, size], 2, s)]
+    for l in 0..<layers {
+        let seed = 10 + 10 * l
+        ps.add(full([size], f32(1)))
+        ps.add(zeros([size]))
+        ps.add(scaled([size, size], seed, s))
+        ps.add(scaled([size, size], seed + 1, s))
+        ps.add(scaled([size, size], seed + 2, s))
+        ps.add(scaled([size, size], seed + 3, s))
+        ps.add(full([size], f32(1)))
+        ps.add(zeros([size]))
+        ps.add(scaled([size, 4 * size], seed + 4, s))
+        ps.add(zeros([4 * size]))
+        ps.add(scaled([4 * size, size], seed + 5, s))
+        ps.add(zeros([size]))
+    }
+    ps.add(full([size], f32(1)))
+    ps.add(zeros([size]))
+    ps.add(scaled([size, VOCAB], 100, s))
+    ps.add(zeros([VOCAB]))
+    return ps
+}
+
+// Zero on and below the diagonal, a large negative number above it.
+fun causalMask(length: Int): Tensor<f32> {
+    var xs: List<f32> = []
+    for i in 0..<length {
+        for j in 0..<length {
+            xs.add(if j > i { f32(-1e9) } else { f32(0) })
+        }
+    }
+    return tensor(xs, [length, length])
+}
+
+fun median(xs: List<f64>): f64 {
+    let s = xs.sortedBy { it }
+    return s[s.count / 2]
+}
+
+fun envInt(name: String, fallback: Int): Int = (os.env(name) ?? "").toInt() ?? fallback
+
+fun main(): Result<Unit> {
+    let dir = os.env("AI_DATA") ?? "target/ai-data"
+    let steps = envInt("AI_STEPS", 6)
+    let batch = envInt("AI_BATCH", 8)
+    let size = envInt("LARGE_SIZE", 512)
+    let layers = envInt("LARGE_LAYERS", 4)
+    let length = envInt("LARGE_LENGTH", 256)
+    // 1 for `ml.layerNorm` (a `Bool` parameter is not differentiable yet).
+    let builtin = if (os.env("LARGE_NORM") ?? "manual") == "builtin" { 1 } else { 0 }
+    let train: Tensor<f32> = loadNpy("${dir}/lm-train.npy")?
+    let data = train.toList()
+    let mask = causalMask(length)
+    let scale = f32(1.0 / f64(size / 8).sqrt())
+    let parameters = initial(size, length, layers).map { Parameter(it) }
+    let optimizer = Adam(parameters, rate = f32(0.0003))
+    var times: List<f64> = []
+    var loss = f32(0)
+    let span = data.count - length - 1
+    for step in 0..<steps {
+        let started = Instant.now()
+        var tokens: List<f32> = []
+        var hot: List<f32> = []
+        for b in 0..<batch {
+            let s = ((step * batch + b) * 7919) % span
+            for t in 0..<length {
+                let id = Int(data[s + t])
+                let next = Int(data[s + t + 1])
+                for c in 0..<VOCAB {
+                    tokens.add(if c == id { f32(1) } else { f32(0) })
+                    hot.add(if c == next { f32(1) } else { f32(0) })
+                }
+            }
+        }
+        let input = tensor(tokens, [batch * length, VOCAB])
+        let targets = tensor(hot, [batch * length, VOCAB])
+        let ps = parameters.map { it.value }
+        let (l, grads) = valueAndGrad(lmLoss, wrt = 0)(ps, input, targets, mask, size, size / 8, 8, batch, length, layers, builtin, scale)
+        optimizer.stepWith(grads)
+        times.add(started.elapsed().toSeconds() * 1000.0)
+        loss = l
+        if os.env("LARGE_TRACE") != null {
+            print("step ${step} loss ${l}")
+        }
+    }
+    print("first_step_ms ${times[0]}")
+    print("step_ms ${if times.count > 1 { median(times.drop(1)) } else { times[0] }}")
+    print("items_per_step ${batch * length}")
+    print("loss ${loss}")
+    return Ok(Unit)
+}
